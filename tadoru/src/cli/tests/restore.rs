@@ -1415,7 +1415,7 @@ fn a_restore_takes_a_stub_at_a_cut_that_an_update_added() {
                         transport: tadoru_core::Transport::Tcp,
                     },
                 },
-                200,
+                UnixSeconds::new(200),
             )
             .unwrap();
         generation(

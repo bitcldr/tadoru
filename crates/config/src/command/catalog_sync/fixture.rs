@@ -253,7 +253,7 @@ impl Server {
         };
         self.manager()
             .zones()
-            .submit_catalog_sync(sync, added_in_window, now)
+            .submit_catalog_sync(sync, added_in_window, UnixSeconds::new(now))
     }
 
     /// Sync the catalog as a new try, and name the row that it writes `name`
@@ -305,7 +305,7 @@ impl Server {
         let now = self.now();
         self.manager()
             .zones()
-            .catalog_plan(&catalog_id(), 0, now)
+            .catalog_plan(&catalog_id(), 0, UnixSeconds::new(now))
             .unwrap()
     }
 

@@ -422,7 +422,10 @@ fn at(t0: std::time::Instant, seconds: i64) -> std::time::Instant {
 fn update_n(manager: &ConfigManager, n: usize, now: i64) {
     manager
         .zones()
-        .submit_update(command(&format!("u{n}"), add(&format!("h{n}"), 1)), now)
+        .submit_update(
+            command(&format!("u{n}"), add(&format!("h{n}"), 1)),
+            UnixSeconds::new(now),
+        )
         .unwrap();
 }
 
@@ -940,7 +943,7 @@ fn remade(
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     generation(&manager, "note", note(), 250);
     let first = manager.control.places_of(&id("u1")).unwrap()[0].journal;
@@ -1015,7 +1018,7 @@ fn marked() -> (tempfile::TempDir, [u8; 16]) {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     generation(&manager, "note", note(), 250);
     let first = manager.control.places_of(&id("u1")).unwrap()[0].journal;
@@ -1073,7 +1076,7 @@ fn three(case: &str) -> (tempfile::TempDir, [u8; 16]) {
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
         manager
             .zones()
-            .submit_update(command(name, add(label, last)), 200)
+            .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
             .unwrap();
     }
     generation(&manager, "note", note(), 250);
@@ -1137,7 +1140,7 @@ fn mended_four() -> (tempfile::TempDir, [u8; 16]) {
     ] {
         manager
             .zones()
-            .submit_update(command(name, add(label, last)), 200)
+            .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
             .unwrap();
     }
     generation(&manager, "note", note(), 250);
@@ -1287,12 +1290,12 @@ fn mended_then_damaged() -> tempfile::TempDir {
     let delete = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
     manager
         .zones()
-        .submit_update(command_other("o1", delete), 200)
+        .submit_update(command_other("o1", delete), UnixSeconds::new(200))
         .unwrap();
     let address = update_in(OTHER, &address_record(25), b"\x04mail");
     manager
         .zones()
-        .submit_update(command_other("o2", address), 201)
+        .submit_update(command_other("o2", address), UnixSeconds::new(201))
         .unwrap();
     let records = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
     let edit = crate::command::tests::replace("zones/example-test/records.zone", &records);
@@ -1319,7 +1322,7 @@ fn other_stopped(dir: &tempfile::TempDir, manager: ConfigManager) {
         let more = update_in(OTHER, &address_record(last), b"\x04more");
         manager
             .zones()
-            .submit_update(command_other(name, more), 200)
+            .submit_update(command_other(name, more), UnixSeconds::new(200))
             .unwrap();
     }
     drop(manager);
@@ -1410,7 +1413,9 @@ fn unsettle(manager: &ConfigManager, armed: &AtomicBool, command: Command) {
     };
     armed.store(true, Ordering::SeqCst);
     let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.zones().submit_update(command, 200)
+        manager
+            .zones()
+            .submit_update(command, UnixSeconds::new(200))
     }));
     assert!(first.is_err(), "the hook panicked");
     assert!(matches!(manager.head(&zone), Some(Head::Unsettled { .. })));
@@ -1467,7 +1472,10 @@ fn forward_under_deleted_cuts(manager: &ConfigManager, labels: &[&str]) {
             },
         };
         let now = 230 + i64::try_from(at).unwrap();
-        manager.zones().submit_update(command, now).unwrap();
+        manager
+            .zones()
+            .submit_update(command, UnixSeconds::new(now))
+            .unwrap();
         forwards.push_str(&format!(
             "[[forward]]\nsuffix = \"iot.{label}.test\"\nto = [\"192.0.2.53\"]\n"
         ));
@@ -1513,7 +1521,10 @@ fn forward_at_added_cut(manager: &ConfigManager) {
     cut.extend_from_slice(b"\x02ns\x07example\x03org\x00");
     manager
         .zones()
-        .submit_update(command("cut", update(&cut, b"\x03iot")), 200)
+        .submit_update(
+            command("cut", update(&cut, b"\x03iot")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     let forward = crate::command::tests::replace("server.toml", FORWARD);
     generation(manager, "forward", forward, 260);
@@ -1627,30 +1638,39 @@ fn need_each_other(manager: &ConfigManager) {
     let address = |last: u8| [0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last];
     manager
         .zones()
-        .submit_update(command("e1", update(&delete_alias(), b"\x04mail")), 200)
+        .submit_update(
+            command("e1", update(&delete_alias(), b"\x04mail")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     manager
         .zones()
-        .submit_update(command("e2", update(&address(25), b"\x04mail")), 201)
+        .submit_update(
+            command("e2", update(&address(25), b"\x04mail")),
+            UnixSeconds::new(201),
+        )
         .unwrap();
     let mx = update_in(OTHER, &mx_to(b"\x07example\x04test\x00"), b"\x02mx");
     manager
         .zones()
-        .submit_update(command_other("o1", mx), 202)
+        .submit_update(command_other("o1", mx), UnixSeconds::new(202))
         .unwrap();
     let alias = update_in(OTHER, &delete_alias(), b"\x04mail");
     manager
         .zones()
-        .submit_update(command_other("o2", alias), 203)
+        .submit_update(command_other("o2", alias), UnixSeconds::new(203))
         .unwrap();
     let other_address = update_in(OTHER, &address(26), b"\x04mail");
     manager
         .zones()
-        .submit_update(command_other("o3", other_address), 204)
+        .submit_update(command_other("o3", other_address), UnixSeconds::new(204))
         .unwrap();
     manager
         .zones()
-        .submit_update(command("e3", update(&mx_to(OTHER), b"\x02mx")), 205)
+        .submit_update(
+            command("e3", update(&mx_to(OTHER), b"\x02mx")),
+            UnixSeconds::new(205),
+        )
         .unwrap();
 }
 
@@ -1660,11 +1680,11 @@ fn damaged_journal() -> tempfile::TempDir {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 201)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(201))
         .unwrap();
     drop(manager);
     let path = journal(&dir);
@@ -1984,7 +2004,11 @@ impl Million {
     fn apply(&mut self, name: &str, update: Update<'static>) -> std::time::Duration {
         let command = Self::command(name, update);
         let now = self.tick();
-        let (took, done) = timed(|| self.manager.zones().submit_update(command, now));
+        let (took, done) = timed(|| {
+            self.manager
+                .zones()
+                .submit_update(command, UnixSeconds::new(now))
+        });
         assert_eq!(done.expect("an update"), UpdateDone::Applied);
         took
     }
@@ -2075,7 +2099,7 @@ fn pruned_before_the_ledger() -> (tempfile::TempDir, [u8; 16]) {
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
         manager
             .zones()
-            .submit_update(command(name, add(label, last)), 200)
+            .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
             .unwrap();
     }
     made(
@@ -2085,7 +2109,7 @@ fn pruned_before_the_ledger() -> (tempfile::TempDir, [u8; 16]) {
     );
     manager
         .zones()
-        .submit_update(command("u4", add("d", 4)), 310)
+        .submit_update(command("u4", add("d", 4)), UnixSeconds::new(310))
         .unwrap();
     let journal = manager.control.places_of(&id("u4")).unwrap()[0].journal;
     drop(manager);
@@ -2110,7 +2134,7 @@ fn checkpointed_at_three() -> (tempfile::TempDir, [u8; 16]) {
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
         manager
             .zones()
-            .submit_update(command(name, add(label, last)), 200)
+            .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
             .unwrap();
     }
     made(
@@ -2120,7 +2144,7 @@ fn checkpointed_at_three() -> (tempfile::TempDir, [u8; 16]) {
     );
     manager
         .zones()
-        .submit_update(command("u4", add("d", 4)), 310)
+        .submit_update(command("u4", add("d", 4)), UnixSeconds::new(310))
         .unwrap();
     let journal = manager.control.places_of(&id("u4")).unwrap()[0].journal;
     (dir, journal)
@@ -2171,7 +2195,7 @@ fn checkpointed_then(after: u64) -> (tempfile::TempDir, ConfigManager, Arc<Live>
     ] {
         manager
             .zones()
-            .submit_update(command(name, add(label, last)), 200)
+            .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
             .unwrap();
     }
     made(
@@ -2190,7 +2214,7 @@ fn checkpointed_then(after: u64) -> (tempfile::TempDir, ConfigManager, Arc<Live>
     }
     manager
         .zones()
-        .submit_update(command("u6", add("f", 6)), 400)
+        .submit_update(command("u6", add("f", 6)), UnixSeconds::new(400))
         .unwrap();
     let journal = manager.control.places_of(&id("u6")).unwrap()[0].journal;
     state::prune_lock::PruneLock::make(&dir.path().join("state")).unwrap();
@@ -2386,7 +2410,7 @@ fn renamed_and_changed(
     );
     let refused = manager
         .zones()
-        .submit_update(command("u7", add("g", 7)), 500)
+        .submit_update(command("u7", add("g", 7)), UnixSeconds::new(500))
         .unwrap_err();
     assert!(
         refused

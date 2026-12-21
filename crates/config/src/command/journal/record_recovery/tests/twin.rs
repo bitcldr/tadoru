@@ -12,6 +12,7 @@ use crate::command::journal::updates::Head;
 use crate::command::journal::updates::tests::{
     add, command as update, restarted, restarted_recovered, serving,
 };
+use tadoru_core::UnixSeconds;
 
 /// The random part of the command id that both copies draw.
 const DRAWN: [u8; 16] = [0x5a; 16];
@@ -75,7 +76,7 @@ fn root_before(before: Before) -> tempfile::TempDir {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 100)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(100))
         .unwrap();
     drop(manager);
     match before {

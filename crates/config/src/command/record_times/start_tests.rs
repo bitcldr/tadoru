@@ -112,7 +112,7 @@ fn a_zone_with_no_point_starts_with_no_rows_and_no_start_writes_nothing() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 9)), 200)
+        .submit_update(command("u1", add("a", 9)), UnixSeconds::new(200))
         .unwrap();
     assert!(manager.locked_for_tests(|locked| locked.times_known(&example()).is_none()));
     let written: i64 =
@@ -151,7 +151,7 @@ fn the_start_keeps_a_point_at_the_zone_alone() {
     let (manager, _live, _replayed) = restarted(&dir);
     manager
         .zones()
-        .submit_update(command("u1", add("a", 9)), 200)
+        .submit_update(command("u1", add("a", 9)), UnixSeconds::new(200))
         .unwrap();
     drop(manager);
     let (manager, _live, _replayed) = restarted(&dir);
@@ -166,11 +166,11 @@ fn the_start_keeps_a_point_at_the_zone_alone() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 9)), 200)
+        .submit_update(command("u1", add("a", 9)), UnixSeconds::new(200))
         .unwrap();
     manager
         .zones()
-        .submit_update(command("u2", add("b", 8)), 210)
+        .submit_update(command("u2", add("b", 8)), UnixSeconds::new(210))
         .unwrap();
     manager.zones().start_record_times_as_a_start();
     seed(&manager, &[row(150)]);
@@ -199,7 +199,7 @@ fn a_zone_that_the_start_stops() {
     let (dir, manager, _live) = ready();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 9)), 200)
+        .submit_update(command("u1", add("a", 9)), UnixSeconds::new(200))
         .unwrap();
     seed(&manager, &[row(150)]);
     drop(manager);
@@ -216,7 +216,7 @@ fn a_zone_that_the_start_stops() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 9)), 200)
+        .submit_update(command("u1", add("a", 9)), UnixSeconds::new(200))
         .unwrap();
     drop(manager);
     damage(&dir);
@@ -347,7 +347,7 @@ fn a_writer_that_panics_stops_the_times() {
     generation(&manager, "note", note(), 300);
     manager
         .zones()
-        .submit_update(command("u1", add("a", 9)), 310)
+        .submit_update(command("u1", add("a", 9)), UnixSeconds::new(310))
         .unwrap();
     assert!(
         manager.locked_for_tests(|locked| locked.times_known(&example()).is_none()),
@@ -395,13 +395,13 @@ fn a_change_that_changes_nothing_builds_no_view() {
     let (_dir, manager, _live) = ready();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 9)), 200)
+        .submit_update(command("u1", add("a", 9)), UnixSeconds::new(200))
         .unwrap();
     let before = manager.view.load_full().unwrap();
     let changes = manager.locked_for_tests(|locked| locked.zone_book().times_changes_for_tests());
     let again = manager
         .zones()
-        .submit_update(command("u2", add("a", 9)), 210)
+        .submit_update(command("u2", add("a", 9)), UnixSeconds::new(210))
         .unwrap();
     assert!(
         matches!(

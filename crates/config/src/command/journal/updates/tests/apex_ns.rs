@@ -288,7 +288,7 @@ fn journal_of(
     );
     manager
         .zones()
-        .submit_update(command("u1", add("x", 9)), 200)
+        .submit_update(command("u1", add("x", 9)), UnixSeconds::new(200))
         .unwrap();
     drop(manager);
     let first = frames_of(&dir).remove(0);

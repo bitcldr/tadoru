@@ -57,13 +57,13 @@ fn an_update_past_the_combined_budget_is_refused() {
     let (_dir, manager, live) = full();
     let refused = manager
         .zones()
-        .submit_update(command("u1", add("h1", 1)), 200)
+        .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(200))
         .unwrap_err();
     assert!(refused.to_string().contains(WORDS), "{refused}");
     live.record_reserve().set(0);
     manager
         .zones()
-        .submit_update(command("u2", add("h2", 2)), 210)
+        .submit_update(command("u2", add("h2", 2)), UnixSeconds::new(210))
         .unwrap();
 }
 

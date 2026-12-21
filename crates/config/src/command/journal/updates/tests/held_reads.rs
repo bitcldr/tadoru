@@ -279,7 +279,7 @@ fn the_gauge_skips_a_place_that_is_not_read_and_counts_the_next_zone() {
     add_room_zone(&manager);
     manager
         .zones()
-        .submit_update(other_command("o1", 9), 210)
+        .submit_update(other_command("o1", 9), UnixSeconds::new(210))
         .unwrap();
     let other = zone::ZoneId::new("other-test").unwrap();
     let mut manager = Some(manager);
@@ -424,7 +424,7 @@ fn the_check_of_the_copy_of_a_prune_refuses_a_place_swapped_in() {
                 *hook.borrow_mut() = Some(Box::new(|manager: &ConfigManager| {
                     manager
                         .zones()
-                        .submit_update(command("u7", add("g", 7)), 450)
+                        .submit_update(command("u7", add("g", 7)), UnixSeconds::new(450))
                         .unwrap();
                 }));
             });
@@ -504,7 +504,10 @@ fn the_finish_of_a_new_journal_refuses_a_place_that_is_not_read() {
         let (back, done, state, checkpoint) = within_deadline("the update", move || {
             let done = taken
                 .zones()
-                .submit_update(command(&format!("n{n}"), add(&format!("n{n}"), 1)), 300)
+                .submit_update(
+                    command(&format!("n{n}"), add(&format!("n{n}"), 1)),
+                    UnixSeconds::new(300),
+                )
                 .map(|_| ())
                 .map_err(|error| format!("{error:?}"));
             let state = taken

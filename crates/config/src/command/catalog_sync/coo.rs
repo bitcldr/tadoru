@@ -6,6 +6,7 @@
 //! break.
 
 use std::path::PathBuf;
+use tadoru_core::UnixSeconds;
 
 use tadoru_core::CommandState;
 use zone::ZoneId;
@@ -85,7 +86,10 @@ fn sync_x(server: &Server, attempt: u32) -> Result<Synced, CommandError> {
         attempt,
     };
     let now = server.now();
-    server.manager().zones().submit_catalog_sync(sync, 0, now)
+    server
+        .manager()
+        .zones()
+        .submit_catalog_sync(sync, 0, UnixSeconds::new(now))
 }
 
 /// The plan of X now.
@@ -94,7 +98,7 @@ fn plan_of_x(server: &Server) -> PlanRead {
     server
         .manager()
         .zones()
-        .catalog_plan(&other_id(), 0, now)
+        .catalog_plan(&other_id(), 0, UnixSeconds::new(now))
         .unwrap()
 }
 
@@ -103,7 +107,7 @@ fn plan_at(server: &Server, now: i64) -> PlanRead {
     server
         .manager()
         .zones()
-        .catalog_plan(&catalog_id(), 0, now)
+        .catalog_plan(&catalog_id(), 0, UnixSeconds::new(now))
         .unwrap()
 }
 

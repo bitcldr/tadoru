@@ -10,7 +10,10 @@ use super::*;
 fn an_update_sent_again_to_a_zone_turned_off_gets_its_answer() {
     let (dir, manager, _live) = serving();
     let first = command("u1", add_host());
-    let done = manager.zones().submit_update(first.clone(), 200).unwrap();
+    let done = manager
+        .zones()
+        .submit_update(first.clone(), UnixSeconds::new(200))
+        .unwrap();
     assert_eq!(done, UpdateDone::Applied);
     generation(
         &manager,
@@ -24,7 +27,7 @@ fn an_update_sent_again_to_a_zone_turned_off_gets_its_answer() {
     let row = manager.control.get(&id("u1")).unwrap();
     let again = manager
         .zones()
-        .submit_update(first, 400)
+        .submit_update(first, UnixSeconds::new(400))
         .expect("its first answer");
     assert_eq!(again, UpdateDone::Repeated);
     assert_eq!(transactions(&dir).len(), 1, "no new transaction");
@@ -35,7 +38,7 @@ fn an_update_sent_again_to_a_zone_turned_off_gets_its_answer() {
     );
     let refused = manager
         .zones()
-        .submit_update(command("u2", add("other", 7)), 500)
+        .submit_update(command("u2", add("other", 7)), UnixSeconds::new(500))
         .expect_err("a new update of a zone turned off");
     assert_eq!(refused.rcode(), Rcode::REFUSED, "{refused}");
 }
@@ -47,7 +50,7 @@ fn a_zone_turned_off_makes_no_journal_again() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add_host()), 200)
+        .submit_update(command("u1", add_host()), UnixSeconds::new(200))
         .unwrap();
     generation(
         &manager,
@@ -61,7 +64,7 @@ fn a_zone_turned_off_makes_no_journal_again() {
     std::fs::remove_file(journal(&dir)).unwrap();
     let refused = manager
         .zones()
-        .submit_update(command("u2", add("other", 7)), 400)
+        .submit_update(command("u2", add("other", 7)), UnixSeconds::new(400))
         .expect_err("a zone turned off");
     assert_eq!(refused.rcode(), Rcode::REFUSED, "{refused}");
     assert!(!journal(&dir).exists(), "no journal was made again");
@@ -80,7 +83,7 @@ fn an_update_is_journaled_published_and_makes_no_revision() {
     assert!(!holds_new(&live));
     let done = manager
         .zones()
-        .submit_update(command("u1", add_host()), 200)
+        .submit_update(command("u1", add_host()), UnixSeconds::new(200))
         .unwrap();
     assert_eq!(done, UpdateDone::Applied);
     assert!(holds_new(&live), "the live pointer holds the new record");
@@ -142,7 +145,7 @@ fn a_refused_update_is_recorded_and_writes_nothing() {
     let failing = Update::parse(&bytes).unwrap().into_owned();
     let error = manager
         .zones()
-        .submit_update(command("u1", failing.clone()), 200)
+        .submit_update(command("u1", failing.clone()), UnixSeconds::new(200))
         .expect_err("the prerequisite fails");
     assert_eq!(error.rcode(), Rcode::NXRRSET, "{error}");
     let row = manager.control.get(&id("u1")).unwrap().unwrap();
@@ -151,13 +154,13 @@ fn a_refused_update_is_recorded_and_writes_nothing() {
     // A retry of a refused command gets the same code back.
     let again = manager
         .zones()
-        .submit_update(command("u1", failing), 210)
+        .submit_update(command("u1", failing), UnixSeconds::new(210))
         .expect_err("refused before");
     assert_eq!(again.rcode(), Rcode::NXRRSET, "{again}");
     // The same identifier with another update is another change, and is refused.
     let other = manager
         .zones()
-        .submit_update(command("u1", add_host()), 215)
+        .submit_update(command("u1", add_host()), UnixSeconds::new(215))
         .expect_err("another change under one identifier");
     assert!(matches!(other, UpdateFailed::Failed { .. }), "{other}");
 
@@ -172,7 +175,7 @@ fn a_refused_update_is_recorded_and_writes_nothing() {
     };
     let error = manager
         .zones()
-        .submit_update(other, 220)
+        .submit_update(other, UnixSeconds::new(220))
         .expect_err("no such zone");
     assert_eq!(error.rcode(), Rcode::NOTAUTH, "{error}");
     assert!(!holds_new(&live));
@@ -190,11 +193,11 @@ fn two_updates_in_a_row_follow_each_other() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 210)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(210))
         .unwrap();
     assert_eq!(transactions(&dir), [(1, 1, 2), (2, 2, 3)]);
 }
@@ -212,7 +215,7 @@ fn a_journal_that_cannot_be_read_refuses_the_generation() {
         let (dir, manager, live) = serving();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         if case == "read-only" {
             #[cfg(unix)]
@@ -295,7 +298,7 @@ fn a_refusal_of_the_journal_before_any_write_is_settled() {
         for name in ["u1", "u2"] {
             let error = manager
                 .zones()
-                .submit_update(command(name, add("a", 1)), 200)
+                .submit_update(command(name, add("a", 1)), UnixSeconds::new(200))
                 .expect_err("past the highest sequence");
             assert!(
                 matches!(error, UpdateFailed::Failed { .. }),
@@ -407,7 +410,7 @@ fn an_empty_journal_needs_no_first_revision() {
     assert!(replayed.replayed.is_empty());
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 300)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(300))
         .unwrap();
     let (_, reading) = Journal::open(&zones_dir, &example_test()).unwrap();
     assert_eq!(
@@ -444,7 +447,7 @@ fn leaving_a_zone_out_keeps_the_zones_of_the_passes() {
     );
     manager
         .zones()
-        .submit_update(command_in("fourth", "f1", k), 210)
+        .submit_update(command_in("fourth", "f1", k), UnixSeconds::new(210))
         .unwrap();
     forward_under_deleted_cuts(&manager, &["third"]);
     drop(manager);
@@ -458,7 +461,7 @@ fn leaving_a_zone_out_keeps_the_zones_of_the_passes() {
     );
     manager
         .zones()
-        .submit_update(command_in("fourth", "f2", k2), 300)
+        .submit_update(command_in("fourth", "f2", k2), UnixSeconds::new(300))
         .unwrap();
     assert!(holds_name(&live, "k.fourth.test") && holds_name(&live, "k2.fourth.test"));
 }
@@ -472,7 +475,7 @@ fn nothing_is_decided_against_a_zone_that_lacks_its_journal() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     generation_of_files(&manager, "note", note(), 250);
     // Delete the A set at a.example.test: class ANY, type A, no data.
@@ -486,7 +489,7 @@ fn nothing_is_decided_against_a_zone_that_lacks_its_journal() {
     for (name, update) in [("delete", delete), ("condition", condition)] {
         let error = manager
             .zones()
-            .submit_update(command(name, update), 300)
+            .submit_update(command(name, update), UnixSeconds::new(300))
             .expect_err("the zone lacks its journal");
         assert!(
             matches!(error, UpdateFailed::Failed { .. }),
@@ -526,7 +529,7 @@ fn a_listed_zone_is_refused_whatever_its_journal_holds() {
     assert_eq!(record.unmarked, ["example-test"]);
     let error = manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .expect_err("the zone is listed");
     assert!(matches!(error, UpdateFailed::Failed { .. }), "{error}");
     assert!(transactions(&dir).is_empty());
@@ -543,7 +546,7 @@ fn a_record_that_does_not_decode_is_a_failure() {
         .stage_again_for_tests(&id("add-zone"), b"not a generation");
     let error = manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .expect_err("the record does not decode");
     assert!(matches!(error, UpdateFailed::Failed { .. }), "{error}");
     let row = manager.control.get(&id("u1")).unwrap().unwrap();
@@ -557,7 +560,7 @@ fn an_update_before_the_first_publish_is_a_failure() {
     let manager = manager.with_live(Arc::new(Live::starting()));
     let error = manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .expect_err("nothing is published");
     assert!(matches!(error, UpdateFailed::Failed { .. }), "{error}");
     let row = manager.control.get(&id("u1")).unwrap().unwrap();
@@ -629,7 +632,7 @@ fn an_update_runs_the_zones_hook_alone() {
     assert_eq!(commits.load(Ordering::SeqCst), 1);
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     assert_eq!(commits.load(Ordering::SeqCst), 1, "the generation hook ran");
     assert_eq!(zone_commits.load(Ordering::SeqCst), 1);
@@ -659,7 +662,7 @@ fn a_refused_update_still_finishes_what_an_earlier_writer_left() {
     let refused = sent_by(command("s1", add("c", 3)), stranger(), Transport::Tcp);
     let error = manager
         .zones()
-        .submit_update(refused, 600)
+        .submit_update(refused, UnixSeconds::new(600))
         .expect_err("no rule names it");
     assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
     assert!(
@@ -704,10 +707,12 @@ fn an_update_is_asked_under_the_lock_before_anything_is_made() {
             assert!(manager.applier.held_for_tests(), "asked under the lock");
             wanted
         };
-        let outcome =
-            manager
-                .zones()
-                .submit_update_while(command("u1", add("a", 1)), 300, &asked, &|| 300);
+        let outcome = manager.zones().submit_update_while(
+            command("u1", add("a", 1)),
+            UnixSeconds::new(300),
+            &asked,
+            &|| UnixSeconds::new(300),
+        );
         if wanted {
             assert_eq!(outcome.unwrap(), UpdateDone::Applied);
             assert!(journal(&dir).exists(), "made again");
@@ -733,10 +738,12 @@ fn an_update_that_nobody_waits_for_before_its_row_writes_nothing() {
         assert!(manager.applier.held_for_tests(), "asked under the lock");
         asked.fetch_add(1, Ordering::SeqCst) == 0
     };
-    let outcome =
-        manager
-            .zones()
-            .submit_update_while(command("u1", add("a", 1)), 200, &wanted, &|| 200);
+    let outcome = manager.zones().submit_update_while(
+        command("u1", add("a", 1)),
+        UnixSeconds::new(200),
+        &wanted,
+        &|| UnixSeconds::new(200),
+    );
     assert!(
         matches!(outcome, Err(UpdateFailed::Abandoned)),
         "{outcome:?}"
@@ -751,20 +758,24 @@ fn an_update_that_nobody_waits_for_before_its_row_writes_nothing() {
 #[test]
 fn an_update_that_nobody_waits_for_under_the_lock_writes_nothing() {
     let (dir, manager, _live) = serving();
-    let outcome =
-        manager
-            .zones()
-            .submit_update_while(command("u1", add("a", 1)), 200, &|| false, &|| 200);
+    let outcome = manager.zones().submit_update_while(
+        command("u1", add("a", 1)),
+        UnixSeconds::new(200),
+        &|| false,
+        &|| UnixSeconds::new(200),
+    );
     assert!(
         matches!(outcome, Err(UpdateFailed::Abandoned)),
         "{outcome:?}"
     );
     assert!(manager.control.get(&id("u1")).unwrap().is_none());
     assert!(!journal(&dir).exists());
-    let outcome =
-        manager
-            .zones()
-            .submit_update_while(command("u2", add("a", 1)), 210, &|| true, &|| 210);
+    let outcome = manager.zones().submit_update_while(
+        command("u2", add("a", 1)),
+        UnixSeconds::new(210),
+        &|| true,
+        &|| UnixSeconds::new(210),
+    );
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
 }
 
@@ -854,7 +865,12 @@ fn measure_step_three() {
                 let name = format!("nothing-{transactions}-{run}");
                 let command = Million::command(&name, Million::unchanged());
                 let now = million.tick();
-                let (took, done) = timed(|| million.manager.zones().submit_update(command, now));
+                let (took, done) = timed(|| {
+                    million
+                        .manager
+                        .zones()
+                        .submit_update(command, UnixSeconds::new(now))
+                });
                 assert_eq!(done.expect("an update"), UpdateDone::Unchanged);
                 took
             })

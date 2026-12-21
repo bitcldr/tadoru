@@ -355,7 +355,7 @@ fn the_checks_of_a_move_replay_each_held_zone() {
                 "u2",
                 crate::command::journal::updates::tests::add("b", 2),
             ),
-            NOW + 110,
+            UnixSeconds::new(NOW + 110),
         )
         .unwrap();
     manager.locked_for_tests(|locked| {

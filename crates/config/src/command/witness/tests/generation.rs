@@ -1242,7 +1242,7 @@ fn a_zone_that_serves_its_journal_waits_for_a_serial_move() {
         let (_dir, manager, live) = running(1);
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), NOW + 5)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(NOW + 5))
             .unwrap();
         let meta = |enabled: bool| Payload::ReplaceFile {
             path: std::path::PathBuf::from("zones/example-test/zone.toml"),

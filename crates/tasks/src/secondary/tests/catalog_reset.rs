@@ -139,7 +139,11 @@ fn sync(running: &Running, attempt: u32) -> zone::catalog::Planned {
         attempt,
     };
     let now = wall_seconds(running);
-    match running.manager.zones().submit_catalog_sync(sync, 0, now) {
+    match running
+        .manager
+        .zones()
+        .submit_catalog_sync(sync, 0, UnixSeconds::new(now))
+    {
         Ok(config::Synced::Applied { planned, .. }) => planned,
         other => panic!("the sync did not apply: {other:?}"),
     }

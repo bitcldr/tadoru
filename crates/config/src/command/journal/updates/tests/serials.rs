@@ -149,7 +149,7 @@ fn an_update_moves_the_serial_by_the_scheme_of_the_table() {
     ] {
         manager
             .zones()
-            .submit_update(command(name, add(label, 1)), now)
+            .submit_update(command(name, add(label, 1)), UnixSeconds::new(now))
             .unwrap();
     }
     assert_eq!(
@@ -189,7 +189,7 @@ fn the_serial_of_zone_toml_wins_over_the_table() {
     for (name, label) in [("u1", "a"), ("u2", "b")] {
         manager
             .zones()
-            .submit_update(command(name, add(label, 1)), NOON)
+            .submit_update(command(name, add(label, 1)), UnixSeconds::new(NOON))
             .unwrap();
     }
     assert_eq!(transactions(&dir), [(1, 1, 2), (2, 2, 3)]);
@@ -204,7 +204,7 @@ fn the_serial_of_zone_toml_wins_over_the_table() {
     for (name, label, now) in [("u1", "a", NOON), ("u2", "b", NOON + 60)] {
         manager
             .zones()
-            .submit_update(command(name, add(label, 1)), now)
+            .submit_update(command(name, add(label, 1)), UnixSeconds::new(now))
             .unwrap();
     }
     assert_eq!(
@@ -222,12 +222,12 @@ fn a_new_scheme_counts_from_the_next_update() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     scheme(&manager, "unixtime", "unixtime", 250);
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), NOON)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(NOON))
         .unwrap();
     scheme(&manager, "date", "date", NOON + 10);
     drop(manager);
@@ -236,7 +236,7 @@ fn a_new_scheme_counts_from_the_next_update() {
     assert_eq!(served_serial(&live), 1_792_152_000, "the serial recorded");
     manager
         .zones()
-        .submit_update(command("u3", add("c", 3)), NOON + 20)
+        .submit_update(command("u3", add("c", 3)), UnixSeconds::new(NOON + 20))
         .unwrap();
     assert_eq!(
         transactions(&dir),
@@ -265,11 +265,16 @@ fn the_serial_reads_its_clock_under_the_lock() {
     };
     let clock = || {
         asked.borrow_mut().push("clock");
-        NOON
+        UnixSeconds::new(NOON)
     };
     manager
         .zones()
-        .submit_update_while(command("u1", add("a", 1)), 200, &wanted, &clock)
+        .submit_update_while(
+            command("u1", add("a", 1)),
+            UnixSeconds::new(200),
+            &wanted,
+            &clock,
+        )
         .unwrap();
     assert_eq!(*asked.borrow(), ["wanted", "wanted", "clock"]);
     assert_eq!(transactions(&dir), [(1, 1, 1_792_152_000)]);
@@ -279,10 +284,12 @@ fn the_serial_reads_its_clock_under_the_lock() {
         (UnixSeconds::new(200), Some(UnixSeconds::new(200)))
     );
 
-    let dropped =
-        manager
-            .zones()
-            .submit_update_while(command("u2", add("b", 2)), 300, &|| false, &clock);
+    let dropped = manager.zones().submit_update_while(
+        command("u2", add("b", 2)),
+        UnixSeconds::new(300),
+        &|| false,
+        &clock,
+    );
     assert!(
         matches!(dropped, Err(UpdateFailed::Abandoned)),
         "{dropped:?}"
@@ -300,7 +307,7 @@ fn a_clock_before_1970_is_refused() {
     let (dir, manager, _live) = serving();
     let error = manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), -5)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(-5))
         .expect_err("the clock is wrong");
     assert!(matches!(error, UpdateFailed::Failed { .. }), "{error}");
     assert!(!journal(&dir).exists());

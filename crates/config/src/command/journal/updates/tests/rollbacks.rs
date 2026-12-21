@@ -27,12 +27,12 @@ fn a_rollback_to_the_mx_is_refused_while_it_lists_the_zone() {
     let delete = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
     manager
         .zones()
-        .submit_update(command_other("o1", delete), 200)
+        .submit_update(command_other("o1", delete), UnixSeconds::new(200))
         .unwrap();
     let address = update_in(OTHER, &address_record(25), b"\x04mail");
     manager
         .zones()
-        .submit_update(command_other("o2", address), 201)
+        .submit_update(command_other("o2", address), UnixSeconds::new(201))
         .unwrap();
     let records = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
     let edit = crate::command::tests::replace("zones/example-test/records.zone", &records);
@@ -58,7 +58,7 @@ fn a_staged_generation_beside_a_rewritten_zone_toml_finishes() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     generation(&manager, "note", note(), 250);
     let running = manager.generations.current().unwrap().unwrap();
@@ -151,7 +151,7 @@ fn a_staged_policy_edit_over_a_rewritten_zone_toml_counts_as_a_change() {
         for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
             manager
                 .zones()
-                .submit_update(command(name, add(label, last)), 200)
+                .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
                 .unwrap();
         }
         generation(&manager, "note", note(), 250);

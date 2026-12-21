@@ -264,7 +264,7 @@ fn a_hand_edit_at_the_serial_of_the_journal_is_refused() {
         let (dir, manager, _live) = serving();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         let edit = || crate::command::tests::replace("zones/example-test/records.zone", &at_two);
         if marked {
@@ -283,7 +283,7 @@ fn a_hand_edit_at_the_serial_of_the_journal_is_refused() {
         }
         let error = manager
             .zones()
-            .submit_update(command("u2", add("b", 2)), 400)
+            .submit_update(command("u2", add("b", 2)), UnixSeconds::new(400))
             .expect_err("the file does not hold the journal");
         assert!(
             matches!(error, UpdateFailed::Failed { .. }),

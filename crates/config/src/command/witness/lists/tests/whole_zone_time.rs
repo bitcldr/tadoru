@@ -112,7 +112,7 @@ fn update(manager: &ConfigManager, (zone, apex): (&str, &str), name: &str, now: 
     let update = update_of(apex, &[(name, 60, true)]);
     manager
         .zones()
-        .submit_update(sent(name, zone, update), now)
+        .submit_update(sent(name, zone, update), UnixSeconds::new(now))
         .unwrap();
 }
 
@@ -774,7 +774,7 @@ fn a_publish_that_fails_counts_no_empty_list() {
     let prime = update_of("example.test", &[("p", 50, true)]);
     manager
         .zones()
-        .submit_update(sent("u0", "example-test", prime), 200)
+        .submit_update(sent("u0", "example-test", prime), UnixSeconds::new(200))
         .unwrap();
     let owners: Vec<String> = (0..20).map(|host| format!("h{host:02}")).collect();
     let records: Vec<(&str, u8, bool)> = owners
@@ -790,7 +790,7 @@ fn a_publish_that_fails_counts_no_empty_list() {
         assert!(
             manager
                 .zones()
-                .submit_update(sent("u1", "example-test", update), 210)
+                .submit_update(sent("u1", "example-test", update), UnixSeconds::new(210))
                 .is_err()
         );
     });
@@ -799,7 +799,7 @@ fn a_publish_that_fails_counts_no_empty_list() {
         let update = update_of("example.test", &records);
         manager
             .zones()
-            .submit_update(sent("u2", "example-test", update), 220)
+            .submit_update(sent("u2", "example-test", update), UnixSeconds::new(220))
             .unwrap();
     });
     assert_eq!((counts.emptied("bound"), counts.total()), (1, 1));
@@ -902,7 +902,10 @@ fn the_line_of_a_new_history_goes_out_once_its_publish_lands() {
         assert!(
             manager
                 .zones()
-                .submit_update(sent("f1", "example-test", update), until - 100)
+                .submit_update(
+                    sent("f1", "example-test", update),
+                    UnixSeconds::new(until - 100)
+                )
                 .is_err()
         );
     });

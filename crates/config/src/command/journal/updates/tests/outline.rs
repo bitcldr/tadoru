@@ -44,7 +44,7 @@ fn served_with_a_long_frame(directory: &std::path::Path) -> (tempfile::TempDir, 
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add_host()), 200)
+        .submit_update(command("u1", add_host()), UnixSeconds::new(200))
         .unwrap();
     let frame = std::fs::read(directory.join("frame")).unwrap();
     let mut file = std::fs::OpenOptions::new()
@@ -87,7 +87,7 @@ fn an_update_holds_no_record_of_its_journal() {
             "update" => report(peak_of(|| {
                 let refused = manager
                     .zones()
-                    .submit_update(command("u2", add("b", 2)), 300)
+                    .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
                     .unwrap_err();
                 assert!(
                     refused
@@ -197,7 +197,7 @@ fn measure_a_start_and_an_update() {
             let update = command(&format!("m{at}"), many(at * 1_000, 1_000));
             let done = manager
                 .zones()
-                .submit_update(update, 200 + i64::try_from(at).unwrap());
+                .submit_update(update, UnixSeconds::new(200 + i64::try_from(at).unwrap()));
             assert_eq!(done.unwrap(), UpdateDone::Applied);
         }
         assert_eq!(frames_in(&dir), 50, "{name}: a frame for each update");
@@ -252,7 +252,7 @@ fn measure_a_start_and_an_update() {
             let update = command(&format!("u{at}"), many(at, 1));
             let done = manager
                 .zones()
-                .submit_update(update, 400 + i64::try_from(at).unwrap());
+                .submit_update(update, UnixSeconds::new(400 + i64::try_from(at).unwrap()));
             assert_eq!(done.unwrap(), UpdateDone::Applied);
         }
         assert_eq!(frames_in(&dir), 999, "999 frames before the update");
@@ -268,7 +268,9 @@ fn measure_a_start_and_an_update() {
         );
         let update = command("u999", many(999, 1));
         let started = std::time::Instant::now();
-        let done = manager.zones().submit_update(update, 2_000);
+        let done = manager
+            .zones()
+            .submit_update(update, UnixSeconds::new(2_000));
         let took = started.elapsed();
         assert_eq!(done.unwrap(), UpdateDone::Applied);
         took

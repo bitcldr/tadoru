@@ -202,7 +202,7 @@ fn a_first_revision_that_the_ledger_cannot_give_is_a_warning() {
     hand_made_journal(&dir);
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     drop(manager);
     let manager = stopped(&dir);
@@ -316,7 +316,7 @@ fn a_listed_journal_that_cannot_be_read_stops_the_zone() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     // The records of a dynamic zone, edited by hand, so the revision lists the zone.
     crate::command::hand_edit::uncheck_hand_edits();
@@ -347,7 +347,7 @@ fn a_listed_journal_whose_row_is_unread_fails() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     // The records of a dynamic zone, edited by hand, so the revision lists the zone.
     crate::command::hand_edit::uncheck_hand_edits();
@@ -382,7 +382,7 @@ fn an_unplaced_journal_whose_row_is_unread_fails() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     drop(manager);
     let manager = stopped(&dir);

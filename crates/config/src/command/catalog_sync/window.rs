@@ -73,7 +73,7 @@ pub struct SyncSeen {
     /// When the revision ran at the latest, in seconds since 1970, or `None` where it can run now
     /// or where its time says nothing: a staged row, a row of the recovery that no stamp settled,
     /// or a row of [`Ran::Not`].
-    pub at: Option<i64>,
+    pub at: Option<tadoru_core::UnixSeconds>,
     /// The names that the sync added and that had no row of the serial witness.
     pub new_names: u32,
 }
@@ -109,7 +109,7 @@ impl ZonesHandle<'_> {
     /// # Errors
     ///
     /// A read of the ledger that fails.
-    pub fn catalog_syncs(self, since: i64) -> Result<SyncRows, CommandError> {
+    pub fn catalog_syncs(self, since: tadoru_core::UnixSeconds) -> Result<SyncRows, CommandError> {
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         super::hooks::unread(self.manager)?;
         let control = &self.manager.control;
@@ -117,7 +117,7 @@ impl ZonesHandle<'_> {
         let mut rows = Vec::new();
         let mut before = None;
         loop {
-            let read = control.catalog_rows(UnixSeconds::new(since), MARKS, before, page())?;
+            let read = control.catalog_rows(since, MARKS, before, page())?;
             let full = read.len() >= page();
             before = read.last().and_then(|row| row.revision);
             rows.extend(read.into_iter().filter_map(seen));
@@ -172,11 +172,8 @@ impl ZonesHandle<'_> {
     /// # Errors
     ///
     /// A write of the ledger that fails.
-    pub fn settle_catalog_syncs(self, at: i64) -> Result<usize, CommandError> {
-        let stamped = self
-            .manager
-            .control
-            .settle_catalog_rows(UnixSeconds::new(at), MARKS)?;
+    pub fn settle_catalog_syncs(self, at: tadoru_core::UnixSeconds) -> Result<usize, CommandError> {
+        let stamped = self.manager.control.settle_catalog_rows(at, MARKS)?;
         Ok(stamped)
     }
 }
@@ -205,7 +202,7 @@ fn seen(row: state::Recorded) -> Option<SyncSeen> {
         catalog,
         revision: Revision::new(revision),
         ran,
-        at,
+        at: at.map(UnixSeconds::new),
         new_names,
     })
 }

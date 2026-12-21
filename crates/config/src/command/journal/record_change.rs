@@ -1404,7 +1404,7 @@ mod tests {
         assert_eq!(manager.generations.current().unwrap(), before);
         let refused = manager
             .zones()
-            .submit_update(command("u1", held), 100)
+            .submit_update(command("u1", held), UnixSeconds::new(100))
             .expect_err("no update takes it");
         assert!(
             refused.to_string().contains("submit_record_change"),

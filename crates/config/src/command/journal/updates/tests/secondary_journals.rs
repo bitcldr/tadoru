@@ -112,7 +112,7 @@ fn an_update_onto_a_secondary_is_refused() {
     for name in ["update", "again"] {
         match manager
             .zones()
-            .submit_update(command(name, add_host()), 200)
+            .submit_update(command(name, add_host()), UnixSeconds::new(200))
             .expect_err("an update of a secondary")
         {
             UpdateFailed::Refused { rcode, reason } => {
@@ -132,14 +132,15 @@ fn an_update_onto_a_secondary_is_refused() {
 fn a_change_of_records_onto_a_secondary_is_refused() {
     let (dir, manager, _live) = secondary();
     let sent = submission("example-test", "k1", None, "op");
-    let answer =
-        |now: i64| match manager
-            .zones()
-            .submit_record_change(&sent, &|| now, &|| true, &|| now)
-        {
-            RecordChangeOutcome::Answered(RecordChangeAnswer::Stored(stored)) => stored,
-            other => panic!("not a stored answer: {other:?}"),
-        };
+    let answer = |now: i64| match manager.zones().submit_record_change(
+        &sent,
+        &|| UnixSeconds::new(now),
+        &|| true,
+        &|| UnixSeconds::new(now),
+    ) {
+        RecordChangeOutcome::Answered(RecordChangeAnswer::Stored(stored)) => stored,
+        other => panic!("not a stored answer: {other:?}"),
+    };
     let first = answer(200);
     assert_eq!(first.status, 422);
     let value: serde_json::Value = serde_json::from_slice(&first.body).unwrap();
@@ -161,7 +162,10 @@ fn an_acme_record_onto_a_secondary_is_refused() {
         id(ADD),
     )
     .unwrap();
-    match manager.zones().submit_acme_record(record, id(REMOVE), 200) {
+    match manager
+        .zones()
+        .submit_acme_record(record, id(REMOVE), UnixSeconds::new(200))
+    {
         AcmeOutcome::RefusedFinal(reason) => lasting(&reason),
         other => panic!("not refused for good: {other:?}"),
     }

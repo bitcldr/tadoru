@@ -258,7 +258,7 @@ fn the_seed_takes_the_serial_of_the_replayed_journal() {
     let (dir, manager, live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let (head, _) = served(&live, "example-test");
     assert_ne!(head, 1, "the update moved the serial");
@@ -275,11 +275,11 @@ fn the_seed_takes_the_serial_of_the_replayed_journal() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 201)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(201))
         .unwrap();
     drop(manager);
     let path = journal(&dir);

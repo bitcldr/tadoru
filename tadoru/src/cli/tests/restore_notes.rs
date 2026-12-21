@@ -111,7 +111,7 @@ fn note_www(manager: &ConfigManager, key: &str, comment: &str, expires_at: u64) 
         QuotaScope::Shared,
     )
     .unwrap();
-    let now = || i64::try_from(seconds()).unwrap();
+    let now = || UnixSeconds::new(i64::try_from(seconds()).unwrap());
     let answered = manager
         .zones()
         .submit_record_change(&sent, &now, &|| true, &now);
@@ -386,7 +386,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
             QuotaScope::Shared,
         )
         .unwrap();
-        let now = || i64::try_from(seconds()).unwrap();
+        let now = || UnixSeconds::new(i64::try_from(seconds()).unwrap());
         manager
             .zones()
             .submit_record_change(&sent, &now, &|| true, &now)
@@ -419,7 +419,9 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
     );
     let clock = SharedClock::new(clock, sample, |_| tadoru_core::Clock::Synchronized);
     let now = i64::try_from(seconds()).unwrap() + 7200;
-    let swept = manager.zones().submit_record_expiry(&id, &clock, now);
+    let swept = manager
+        .zones()
+        .submit_record_expiry(&id, &clock, UnixSeconds::new(now));
     assert!(
         matches!(
             swept,
@@ -450,7 +452,9 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
     // The time between the file of the clock and the start ahead is the outage of a stopped
     // server, inside which a record waits for the resume.
     clock.resume().unwrap();
-    let swept = manager.zones().submit_record_expiry(&id, &clock, now + 1);
+    let swept = manager
+        .zones()
+        .submit_record_expiry(&id, &clock, UnixSeconds::new(now + 1));
     assert!(
         matches!(swept, config::ExpiryOutcome::Removed { removed: 1, .. }),
         "{swept:?}"

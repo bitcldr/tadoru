@@ -24,7 +24,7 @@ fn a_listed_zone_that_a_remake_anchored_takes_no_hand_edit_past_its_updates() {
     let (manager, _live, _replayed) = restarted(&dir);
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 600)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(600))
         .unwrap();
     assert_eq!(running_record(&manager).1, ["example-test"]);
     let edit = |name: &str| {
@@ -135,7 +135,7 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
     Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     drop(manager);
     let (manager, _live, replayed) = restarted(&dir);
@@ -153,7 +153,7 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
     assert!(
         manager
             .zones()
-            .submit_update(command("u2", add("b", 2)), 310)
+            .submit_update(command("u2", add("b", 2)), UnixSeconds::new(310))
             .is_err(),
         "control: the zone takes no update"
     );
@@ -195,11 +195,11 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 201)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(201))
         .unwrap();
     with_records(&manager, "host IN A 192.0.2.80\n");
     assert_eq!(running_record(&manager).1, ["example-test"], "listed");
@@ -347,7 +347,7 @@ fn a_lost_remake_keeps_the_anchor_not_the_floor() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
     let zones = dir.path().join("state").join(crate::ZONES_DIR);
@@ -410,7 +410,7 @@ fn a_remake_of_a_listed_zone_is_marked_from_its_floor() {
         let (dir, manager, _live) = serving();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         with_records(&manager, "host IN A 192.0.2.80\n");
         assert_eq!(running_record(&manager).1, ["example-test"]);
@@ -632,7 +632,7 @@ fn a_remake_comes_only_after_its_check() {
             "refused" => sent_by(command("u1", add("a", 1)), stranger(), Transport::Tcp),
             _ => command("u1", add("a", 1)),
         };
-        let result = manager.zones().submit_update(sent, 300);
+        let result = manager.zones().submit_update(sent, UnixSeconds::new(300));
         let made = journal(&dir).exists();
         match case {
             "remade" => {
@@ -657,7 +657,7 @@ fn a_remake_comes_only_after_its_check() {
                     .unwrap();
                 manager
                     .zones()
-                    .submit_update(command("u2", add("b", 2)), 310)
+                    .submit_update(command("u2", add("b", 2)), UnixSeconds::new(310))
                     .unwrap();
                 assert!(journal(&dir).exists() && !new.exists(), "{case}");
                 assert_eq!(rows(&manager), 2, "{case}");
@@ -753,7 +753,7 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
         }
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 300)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(300))
             .expect_err("no remake is made");
         let named = states(&manager);
         assert_eq!(named.len(), 1, "{case}: {named:?}");
@@ -783,7 +783,7 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
                     .unwrap();
                 manager
                     .zones()
-                    .submit_update(command("u2", add("b", 2)), 310)
+                    .submit_update(command("u2", add("b", 2)), UnixSeconds::new(310))
                     .unwrap();
             }
             "file back" => {
@@ -791,7 +791,7 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
                 drop(Journal::create(&zones, &header).unwrap());
                 manager
                     .zones()
-                    .submit_update(command("u2", add("b", 2)), 310)
+                    .submit_update(command("u2", add("b", 2)), UnixSeconds::new(310))
                     .unwrap();
             }
             "fails" => {
@@ -806,7 +806,7 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
                     .unwrap();
                 let error = manager
                     .zones()
-                    .submit_update(command("u2", add("b", 2)), 310)
+                    .submit_update(command("u2", add("b", 2)), UnixSeconds::new(310))
                     .expect_err("the row of the update fails");
                 assert!(error.to_string().contains("no row"), "{error}");
                 assert!(journal(&dir).exists(), "{case}: the remake is made");
@@ -815,7 +815,7 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
                 std::fs::remove_dir(&new).unwrap();
                 manager
                     .zones()
-                    .submit_update(command("u2", add("b", 2)), 310)
+                    .submit_update(command("u2", add("b", 2)), UnixSeconds::new(310))
                     .unwrap();
             }
         }
@@ -1151,7 +1151,7 @@ fn a_stop_after_a_failed_read_of_the_ledger_is_a_failure() {
     let (manager, _live, _replayed) = restarted(&dir);
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 260)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(260))
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
     let zones = dir.path().join("state").join(crate::ZONES_DIR);
@@ -1218,7 +1218,7 @@ fn a_stop_after_a_failed_read_of_the_ledger_is_a_failure() {
     Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     drop(manager);
     let manager = stopped(&dir);
@@ -1386,7 +1386,7 @@ fn a_header_with_the_id_of_zeros_does_not_read() {
     assert!(
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .is_err()
     );
     assert!(manager.control.places_of(&id("u1")).unwrap().is_empty());
@@ -1711,7 +1711,7 @@ fn a_remake_stopped_after_each_step_is_finished_with_one_row() {
             );
             manager
                 .zones()
-                .submit_update(command("u2", add("b", 2)), 600)
+                .submit_update(command("u2", add("b", 2)), UnixSeconds::new(600))
                 .unwrap();
             let place = manager.control.places_of(&id("u2")).unwrap()[0].journal;
             assert_ne!(place, first, "{case}: the update goes to the remake");
@@ -1815,7 +1815,7 @@ fn an_update_that_finishes_a_remake_leaves_the_command_nothing_to_do() {
     assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
     let error = manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 600)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(600))
         .expect_err("the zone is stopped");
     assert!(error.to_string().contains("stopped"), "{error}");
     assert!(
@@ -1844,7 +1844,7 @@ fn a_remade_listed_zone_takes_updates_past_a_generation() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     with_records(&manager, "host IN A 192.0.2.80\n");
     assert_eq!(running_record(&manager).1, ["example-test"]);
@@ -1857,7 +1857,7 @@ fn a_remade_listed_zone_takes_updates_past_a_generation() {
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 600)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(600))
         .unwrap();
     drop(manager);
     drop(live);
@@ -1870,7 +1870,7 @@ fn a_remade_listed_zone_takes_updates_past_a_generation() {
     assert!(serves(&live, "b"));
     manager
         .zones()
-        .submit_update(command("u3", add("c", 3)), 700)
+        .submit_update(command("u3", add("c", 3)), UnixSeconds::new(700))
         .unwrap();
     assert!(serves(&live, "c"));
     assert_eq!(remake_rows(&dir), 1);
@@ -2056,7 +2056,7 @@ fn a_remake_left_in_its_new_file_is_finished_by_the_next_update() {
         .unwrap();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 300)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(300))
         .unwrap();
     assert_eq!(
         manager.control.places_of(&id("u1")).unwrap()[0].journal,
@@ -2125,12 +2125,12 @@ fn mx_mended_by_other(stopped: bool) -> tempfile::TempDir {
     let delete = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
     manager
         .zones()
-        .submit_update(command_other("o1", delete), 200)
+        .submit_update(command_other("o1", delete), UnixSeconds::new(200))
         .unwrap();
     let address = update_in(OTHER, &address_record(25), b"\x04mail");
     manager
         .zones()
-        .submit_update(command_other("o2", address), 201)
+        .submit_update(command_other("o2", address), UnixSeconds::new(201))
         .unwrap();
     let records = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
     let edit = crate::command::tests::replace("zones/example-test/records.zone", &records);
@@ -2138,7 +2138,7 @@ fn mx_mended_by_other(stopped: bool) -> tempfile::TempDir {
     for (name, last) in [("u1", 1), ("u2", 2)] {
         manager
             .zones()
-            .submit_update(command(name, add("a", last)), 310)
+            .submit_update(command(name, add("a", last)), UnixSeconds::new(310))
             .unwrap();
     }
     drop(manager);
@@ -2223,7 +2223,7 @@ fn a_remake_is_refused_where_another_zones_journal_breaks_the_rule() {
     let (manager, _live, _replayed) = restarted(&dir);
     let outcome = manager
         .zones()
-        .submit_update(command("e1", mx_at_other_mail()), 300);
+        .submit_update(command("e1", mx_at_other_mail()), UnixSeconds::new(300));
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     drop(manager);
     refused_with(
@@ -2247,7 +2247,7 @@ fn a_remake_of_a_zone_with_no_anchor_is_checked_too() {
         let more = update_in(OTHER, &address_record(last), b"\x04more");
         manager
             .zones()
-            .submit_update(command_other(name, more), 200)
+            .submit_update(command_other(name, more), UnixSeconds::new(200))
             .unwrap();
     }
     generation(&manager, "note", note(), 210);

@@ -387,7 +387,7 @@ fn a_thaw_sent_around_the_command_is_refused_by_the_gate() {
                 let (dir, manager, _live) = serving();
                 manager
                     .zones()
-                    .submit_update(command("u1", add("a", 1)), 200)
+                    .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
                     .unwrap();
                 freeze(&manager, "example-test", 250);
                 drop(manager);

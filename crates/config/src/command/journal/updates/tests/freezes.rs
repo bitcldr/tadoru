@@ -437,7 +437,7 @@ fn a_frozen_zone_that_the_start_stops_is_not_kept_frozen() {
     let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
     manager
         .zones()
-        .submit_update(command("u1", delete), 200)
+        .submit_update(command("u1", delete), UnixSeconds::new(200))
         .unwrap();
     generation_of_files(
         &manager,
@@ -1509,7 +1509,7 @@ fn a_freeze_of_a_zone_whose_journal_is_missing_names_the_first_update() {
 
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 310)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(310))
         .unwrap();
     let (_, reading) = Journal::open(
         &dir.path().join("state").join(crate::ZONES_DIR),
@@ -1726,7 +1726,7 @@ fn a_freeze_whose_publish_panics_leaves_the_zone_unsettled() {
     assert!(
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 310)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(310))
             .is_err()
     );
 }
@@ -1806,7 +1806,7 @@ fn a_frozen_zone_refuses_an_update_and_a_checkpoint_by_hand() {
     let bytes = std::fs::read(journal(&dir)).unwrap();
     let refused = manager
         .zones()
-        .submit_update(command("u-late", add("late", 9)), 310)
+        .submit_update(command("u-late", add("late", 9)), UnixSeconds::new(310))
         .expect_err("a frozen zone takes no update");
     assert_eq!(refused.rcode(), Rcode::REFUSED, "{refused}");
     assert!(refused.to_string().contains("frozen"), "{refused}");
@@ -1967,7 +1967,7 @@ fn a_rollback_that_makes_a_zone_over_a_frozen_journal_lands_as_a_make() {
             serves_the_files_frozen(manager.live.as_ref().unwrap(), serial, &case);
             let refused = manager
                 .zones()
-                .submit_update(command("u-frozen", add("b", 8)), 400)
+                .submit_update(command("u-frozen", add("b", 8)), UnixSeconds::new(400))
                 .unwrap_err();
             assert!(
                 matches!(refused, UpdateFailed::Frozen { .. }),

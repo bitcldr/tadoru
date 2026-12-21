@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use tadoru_core::UnixSeconds;
 
 use super::fixture::{Server, catalog_copy, catalog_id};
 use super::{BEFORE_SYNC_LOCK, SyncEnded, SyncTry, Synced, Unplanned};
@@ -36,7 +37,11 @@ fn a_sync_that_waits_for_the_lock_judges_the_deadline_after_it() {
     let synced = server
         .manager()
         .zones()
-        .submit_catalog_sync_with_clock(sync(), 0, Arc::new(move || reading.load(Ordering::SeqCst)))
+        .submit_catalog_sync_with_clock(
+            sync(),
+            0,
+            Arc::new(move || UnixSeconds::new(reading.load(Ordering::SeqCst))),
+        )
         .unwrap();
     assert_eq!(
         synced,
@@ -48,7 +53,11 @@ fn a_sync_that_waits_for_the_lock_judges_the_deadline_after_it() {
     let synced = server
         .manager()
         .zones()
-        .submit_catalog_sync_with_clock(sync(), 0, Arc::new(move || reading.load(Ordering::SeqCst)))
+        .submit_catalog_sync_with_clock(
+            sync(),
+            0,
+            Arc::new(move || UnixSeconds::new(reading.load(Ordering::SeqCst))),
+        )
         .unwrap();
     assert!(matches!(synced, Synced::Applied { .. }), "{synced:?}");
 }
@@ -64,7 +73,7 @@ fn the_row_of_a_sync_is_stamped_after_the_publish() {
     let counted = Arc::clone(&readings);
     let clock = Arc::new(move || {
         let reading = counted.fetch_add(1, Ordering::SeqCst);
-        loaded + 10 + 10 * i64::try_from(reading.min(1)).unwrap()
+        UnixSeconds::new(loaded + 10 + 10 * i64::try_from(reading.min(1)).unwrap())
     });
     let synced = server
         .manager()

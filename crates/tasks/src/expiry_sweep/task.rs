@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use tadoru_core::UnixSeconds;
 
 use config::{ConfigManager, ExpiryOutcome};
 use tokio::time::Instant;
@@ -653,7 +654,7 @@ async fn sweep(
         }
         manager
             .zones()
-            .submit_record_expiry(&id, &clock, crate::unix_time())
+            .submit_record_expiry(&id, &clock, UnixSeconds::new(crate::unix_time()))
     })
     .await
 }

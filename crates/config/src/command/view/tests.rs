@@ -139,7 +139,7 @@ fn the_version_moves_with_a_change_of_its_zone_alone() {
     assert_eq!(note(&manager), start, "another file");
     manager
         .zones()
-        .submit_update(updates_tests::other_command("o1", 1), 210)
+        .submit_update(updates_tests::other_command("o1", 1), UnixSeconds::new(210))
         .unwrap();
     assert_eq!(note(&manager), start, "an update of another zone");
     manager
@@ -154,7 +154,7 @@ fn the_version_moves_with_a_change_of_its_zone_alone() {
 
     manager
         .zones()
-        .submit_update(command("u1", add("h1", 1)), 230)
+        .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(230))
         .unwrap();
     let updated = note(&manager);
     assert_ne!(updated, start, "an update of the zone");
@@ -226,7 +226,7 @@ fn a_zone_stopped_for_its_journal_has_no_version() {
     for (name, label, last) in [("u1", "h1", 1), ("u2", "h2", 2)] {
         manager
             .zones()
-            .submit_update(command(name, add(label, last)), 200)
+            .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
             .unwrap();
     }
     drop(manager);
@@ -261,7 +261,7 @@ fn a_zone_turned_off_and_stopped_has_no_version() {
     for (name, label, last) in [("u1", "h1", 1), ("u2", "h2", 2)] {
         manager
             .zones()
-            .submit_update(command(name, add(label, last)), 200)
+            .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
             .unwrap();
     }
     let off = Command {
@@ -317,7 +317,7 @@ fn a_start_after_a_checkpoint_or_a_thaw_keeps_the_version() {
     let (dir, manager) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("h1", 1)), 200)
+        .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(200))
         .unwrap();
     manager
         .zones()
@@ -330,7 +330,7 @@ fn a_start_after_a_checkpoint_or_a_thaw_keeps_the_version() {
 
     manager
         .zones()
-        .submit_update(command("u2", add("h2", 2)), 300)
+        .submit_update(command("u2", add("h2", 2)), UnixSeconds::new(300))
         .unwrap();
     let by_hand = crate::command::tests::by_hand();
     manager
@@ -364,7 +364,7 @@ fn a_rollback_to_the_files_gives_the_version_of_the_files() {
     let at_files = read_now(&manager).expect("a version");
     manager
         .zones()
-        .submit_update(command("u1", add("h1", 1)), 200)
+        .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(200))
         .unwrap();
     let updated = read_now(&manager).expect("a version");
     assert_ne!(updated, at_files);
@@ -407,7 +407,7 @@ fn a_journal_that_does_not_read_moves_no_version() {
     updates_tests::add_room_zone(&manager);
     manager
         .zones()
-        .submit_update(command("u1", add("h1", 1)), 200)
+        .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(200))
         .unwrap();
     let before = version_now(&manager);
     let path = updates_tests::journal(&dir);
@@ -415,7 +415,7 @@ fn a_journal_that_does_not_read_moves_no_version() {
     std::fs::rename(&path, &aside).unwrap();
     manager
         .zones()
-        .submit_update(updates_tests::other_command("o1", 1), 210)
+        .submit_update(updates_tests::other_command("o1", 1), UnixSeconds::new(210))
         .unwrap();
     assert_eq!(version_now(&manager), before);
     std::fs::rename(&aside, &path).unwrap();
@@ -452,7 +452,7 @@ fn each_part_of_a_head_moves_the_version() {
     let (_dir, manager) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("h1", 1)), 200)
+        .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(200))
         .unwrap();
     manager
         .submit(set_retries("r1", "4"), UnixSeconds::new(210))
@@ -518,7 +518,7 @@ fn a_journal_that_goes_missing_keeps_the_version_of_its_head() {
     let (dir, manager) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("h1", 1)), 200)
+        .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(200))
         .unwrap();
     manager
         .submit(set_retries("r1", "4"), UnixSeconds::new(210))
@@ -529,7 +529,7 @@ fn a_journal_that_goes_missing_keeps_the_version_of_its_head() {
     assert!(
         manager
             .zones()
-            .submit_update(command("u2", add("h2", 2)), 220)
+            .submit_update(command("u2", add("h2", 2)), UnixSeconds::new(220))
             .is_err()
     );
     assert!(
@@ -624,11 +624,17 @@ fn one_version_names_one_set_of_records() {
             let done = match kind {
                 0 => running
                     .zones()
-                    .submit_update(command(&name("u"), add(&name("h"), last)), now)
+                    .submit_update(
+                        command(&name("u"), add(&name("h"), last)),
+                        UnixSeconds::new(now),
+                    )
                     .is_ok(),
                 1 => {
                     let other = updates_tests::other_command(&name("o"), last);
-                    running.zones().submit_update(other, now).is_ok()
+                    running
+                        .zones()
+                        .submit_update(other, UnixSeconds::new(now))
+                        .is_ok()
                 }
                 2 => running
                     .submit(
@@ -878,7 +884,12 @@ fn a_record_that_failed_to_read_once_reads_again_at_the_next_writer() {
         stranger(),
         tadoru_core::Transport::Tcp,
     );
-    assert!(manager.zones().submit_update(refused, 200).is_err());
+    assert!(
+        manager
+            .zones()
+            .submit_update(refused, UnixSeconds::new(200))
+            .is_err()
+    );
     let view = manager.zones().zone_view().unwrap();
     assert_eq!(view.snapshot.revision, revision);
     assert!(view.zones().unwrap().contains_key(&example_test()));
@@ -897,7 +908,12 @@ fn a_refused_update_builds_no_view() {
             stranger(),
             tadoru_core::Transport::Tcp,
         );
-        assert!(manager.zones().submit_update(refused, 200).is_err());
+        assert!(
+            manager
+                .zones()
+                .submit_update(refused, UnixSeconds::new(200))
+                .is_err()
+        );
     }
     // The prerequisite "new.example.test has an A record" fails, after the update is bound to
     // its journal.
@@ -909,13 +925,13 @@ fn a_refused_update_builds_no_view() {
     let failing = dns_proto::Update::parse(&bytes).unwrap().into_owned();
     let error = manager
         .zones()
-        .submit_update(command("r3", failing), 250)
+        .submit_update(command("r3", failing), UnixSeconds::new(250))
         .expect_err("the prerequisite fails");
     assert_eq!(error.rcode(), dns_proto::Rcode::NXRRSET, "{error}");
     assert!(Arc::ptr_eq(&before, &manager.zones().zone_view().unwrap()));
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 300)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(300))
         .unwrap();
     let after = manager.zones().zone_view().unwrap();
     assert!(!Arc::ptr_eq(&before, &after));
@@ -1004,7 +1020,7 @@ fn a_reader_gets_the_view_before_or_after_a_writer_whole() {
                 true => {
                     manager
                         .zones()
-                        .submit_update(command("u1", add("a", 1)), 300)
+                        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(300))
                         .unwrap();
                 }
                 false => {
@@ -1073,7 +1089,7 @@ fn a_writer_that_panics_leaves_a_view_that_does_not_read() {
     let update = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
     }));
     assert!(update.is_err());
     assert!(manager.zones().zone_view().unwrap().zones().is_err());

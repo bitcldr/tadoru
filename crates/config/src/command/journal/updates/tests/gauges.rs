@@ -126,7 +126,7 @@ fn the_gauge_says_what_it_cannot_count() {
     );
     let failed = manager
         .zones()
-        .submit_update(command("u7", add("h7", 1)), 260)
+        .submit_update(command("u7", add("h7", 1)), UnixSeconds::new(260))
         .expect_err("the writer follows no link");
     let failed = format!("{failed:?}");
     assert!(failed.contains("is a symbolic link"), "{failed}");

@@ -46,7 +46,7 @@ pub(super) fn seeded_pair() -> tempfile::TempDir {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     checkpointed(&manager);
     add_zone(&manager, "lab", 3, 210);
@@ -263,7 +263,7 @@ fn a_zone_in_doubt_is_neither_judged_nor_seeded() {
         let (dir, manager, _live) = serving();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         checkpointed(&manager);
         add_zone(&manager, "lab", 3, 210);
@@ -745,7 +745,7 @@ fn a_remake_records_what_it_read() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     generation(
         &manager,
@@ -811,7 +811,7 @@ fn remade_twice(doubt: bool) -> state::FreezeRead {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let edit = |manager: &ConfigManager, host: u8, now: i64| {
         generation(
@@ -859,7 +859,7 @@ fn remade_twice(doubt: bool) -> state::FreezeRead {
     let (manager, _live) = started_without_witness(&dir, 300);
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 310)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(310))
         .unwrap();
     edit(&manager, 81, 320);
     drop(manager);
@@ -901,7 +901,7 @@ fn an_update_that_makes_a_missing_journal_again_records_held() {
         };
         manager
             .zones()
-            .submit_update(command("u2", add("b", 2)), NOW + 150)
+            .submit_update(command("u2", add("b", 2)), UnixSeconds::new(NOW + 150))
             .unwrap();
         assert_eq!(stop_in(&live, "example-test"), Some(None));
         let current = manager
@@ -1014,7 +1014,7 @@ fn an_id_that_the_start_read_keeps_the_answer_of_the_start() {
     assert_eq!(stop_in(&live, "example-test"), Some(None));
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), NOW + 150)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(NOW + 150))
         .unwrap();
     let current = manager
         .control
@@ -1213,7 +1213,7 @@ fn a_process_with_no_witness_keeps_the_reading_of_a_fresh_zone() {
         std::fs::remove_file(example_journal(&dir)).unwrap();
         manager
             .zones()
-            .submit_update(command("u2", add("b", 2)), NOW + 150)
+            .submit_update(command("u2", add("b", 2)), UnixSeconds::new(NOW + 150))
             .unwrap();
         let current = manager
             .control

@@ -20,6 +20,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use tadoru_core::UnixSeconds;
 
 use config::{CommandError, ConfigManager, PlanRead, SyncEnded, SyncTry, Synced};
 use dns_proto::Serial;
@@ -135,22 +136,23 @@ pub(super) fn run(
     }
     let now = (wall.now(), Instant::now());
     let count = locked(pace).count(now.1);
-    let (serial, held) = match manager
-        .zones()
-        .catalog_plan(&catalog, count, seconds(now.0))
-    {
-        Ok(PlanRead::Planned { serial, plan }) => match *plan {
-            CatalogPlan::Held(planned, _) => (serial, planned),
-            CatalogPlan::Ready(_) | CatalogPlan::Over(_) => {
-                return (pending, CatalogReleased::NotHeld, None);
+    let (serial, held) =
+        match manager
+            .zones()
+            .catalog_plan(&catalog, count, UnixSeconds::new(seconds(now.0)))
+        {
+            Ok(PlanRead::Planned { serial, plan }) => match *plan {
+                CatalogPlan::Held(planned, _) => (serial, planned),
+                CatalogPlan::Ready(_) | CatalogPlan::Over(_) => {
+                    return (pending, CatalogReleased::NotHeld, None);
+                }
+            },
+            Ok(PlanRead::Unplanned(config::Unplanned::Gone)) => {
+                return (pending, CatalogReleased::NotCatalog, None);
             }
-        },
-        Ok(PlanRead::Unplanned(config::Unplanned::Gone)) => {
-            return (pending, CatalogReleased::NotCatalog, None);
-        }
-        Ok(PlanRead::Unplanned(_)) => return (pending, CatalogReleased::NotHeld, None),
-        Err(error) => return (pending, CatalogReleased::Failed(error.to_string()), None),
-    };
+            Ok(PlanRead::Unplanned(_)) => return (pending, CatalogReleased::NotHeld, None),
+            Err(error) => return (pending, CatalogReleased::Failed(error.to_string()), None),
+        };
     let seen = |done: Done| Some((catalog.clone(), planned_at(serial, done)));
     for _ in 0..REPEATS {
         let now = (wall.now(), Instant::now());
@@ -259,7 +261,7 @@ fn moved_to(
 ) -> Option<zone::catalog::Held> {
     match manager
         .zones()
-        .catalog_plan(catalog, count, seconds(wall.now()))
+        .catalog_plan(catalog, count, UnixSeconds::new(seconds(wall.now())))
     {
         Ok(PlanRead::Planned { plan, .. }) => match *plan {
             CatalogPlan::Held(_, held) => Some(held),

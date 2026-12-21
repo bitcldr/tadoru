@@ -11,12 +11,12 @@ fn a_journal_short_of_what_is_known_is_refused() {
     let (dir, manager, live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let after_one = std::fs::read(journal(&dir)).unwrap();
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 210)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(210))
         .unwrap();
     std::fs::write(journal(&dir), &after_one).unwrap();
     for restarted in [false, true] {
@@ -27,7 +27,7 @@ fn a_journal_short_of_what_is_known_is_refused() {
         let name = format!("u3-{restarted}");
         let error = manager
             .zones()
-            .submit_update(command(&name, add("c", 3)), 220)
+            .submit_update(command(&name, add("c", 3)), UnixSeconds::new(220))
             .expect_err("the journal ends short");
         assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
         assert_eq!(transactions(&dir).len(), 1);
@@ -59,7 +59,7 @@ fn the_check_of_a_generation_writes_nothing_and_stops_what_the_start_stops() {
             for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
                 manager
                     .zones()
-                    .submit_update(command(name, add(label, last)), 200)
+                    .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
                     .unwrap();
             }
         }
@@ -165,7 +165,7 @@ fn a_rollback_and_a_restore_list_a_zone_whose_journal_is_lost() {
         if updated {
             manager
                 .zones()
-                .submit_update(command("u1", add("a", 1)), 200)
+                .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
                 .unwrap();
         } else {
             let header = Header {
@@ -395,7 +395,7 @@ fn a_remade_journal_takes_updates_until_it_is_lost() {
     assert_eq!(
         manager
             .zones()
-            .submit_update(command("u2", add("b", 2)), 300)
+            .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
             .unwrap(),
         UpdateDone::Applied
     );
@@ -413,7 +413,7 @@ fn a_remade_journal_takes_updates_until_it_is_lost() {
         .unwrap();
     let error = manager
         .zones()
-        .submit_update(command("u3", add("c", 3)), 310)
+        .submit_update(command("u3", add("c", 3)), UnixSeconds::new(310))
         .expect_err("the journal is lost");
     assert!(error.to_string().contains("is lost"), "{error}");
 }
@@ -426,7 +426,7 @@ fn a_lost_journal_stops_and_one_lost_at_a_generation_comes_back() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     generation(&manager, "note", note(), 250);
     drop(manager);
@@ -446,7 +446,7 @@ fn a_lost_journal_stops_and_one_lost_at_a_generation_comes_back() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let path = journal(&dir);
     let aside = path.with_extension("aside");
@@ -513,11 +513,17 @@ fn the_passes_of_the_start_count_a_zone_not_yet_kept_as_stopped() {
     cut.extend_from_slice(b"\x02ns\x07example\x03org\x00");
     manager
         .zones()
-        .submit_update(command("e1", update(&cut, b"\x03iot")), 200)
+        .submit_update(
+            command("e1", update(&cut, b"\x03iot")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     manager
         .zones()
-        .submit_update(command_other("o1", update_in(OTHER, &cut, b"\x03iot")), 201)
+        .submit_update(
+            command_other("o1", update_in(OTHER, &cut, b"\x03iot")),
+            UnixSeconds::new(201),
+        )
         .unwrap();
     forward_under_deleted_cuts(&manager, &["third", "fourth"]);
     drop(manager);
@@ -555,7 +561,7 @@ fn a_damaged_zone_under_such_a_forward_stops_alone() {
     add_other(&manager);
     manager
         .zones()
-        .submit_update(command("a", add("a", 1)), 190)
+        .submit_update(command("a", add("a", 1)), UnixSeconds::new(190))
         .unwrap();
     forward_at_added_cut(&manager);
     let mut bytes = std::fs::read(journal(&dir)).unwrap();
@@ -661,7 +667,7 @@ fn a_stopped_zone_takes_no_update() {
     std::fs::rename(journal(&dir), journal(&dir).with_extension("aside")).unwrap();
     let refused = manager
         .zones()
-        .submit_update(command("u3", add("c", 3)), 300);
+        .submit_update(command("u3", add("c", 3)), UnixSeconds::new(300));
     assert!(
         matches!(&refused, Err(UpdateFailed::Failed { reason }) if reason.contains("stopped")),
         "{refused:?}"
@@ -703,7 +709,7 @@ fn an_update_reads_a_stopped_zone_by_its_name() {
         for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
             manager
                 .zones()
-                .submit_update(command(name, add(label, last)), 200)
+                .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
                 .unwrap();
         }
         drop(manager);
@@ -717,9 +723,10 @@ fn an_update_reads_a_stopped_zone_by_its_name() {
         assert_eq!(replayed.stopped.len(), usize::from(damaged));
         let mut alias = vec![0, 5, 0, 1, 0, 0, 1, 0x2c, 0, 22];
         alias.extend_from_slice(b"\x03www\x03lab\x07example\x04test\x00");
-        let outcome = manager
-            .zones()
-            .submit_update(command_other("o1", update_in(OTHER, &alias, b"\x01t")), 300);
+        let outcome = manager.zones().submit_update(
+            command_other("o1", update_in(OTHER, &alias, b"\x01t")),
+            UnixSeconds::new(300),
+        );
         if damaged {
             assert_eq!(outcome.unwrap(), UpdateDone::Applied);
         } else {
@@ -738,7 +745,7 @@ fn a_journal_behind_a_link_to_nothing_stops_the_zone() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     drop(manager);
     let zone_dir = journal(&dir).parent().unwrap().to_path_buf();
@@ -762,7 +769,7 @@ fn a_zones_directory_behind_a_link_to_nothing_stops_the_zone() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     drop(manager);
     let zones_dir = dir.path().join("state").join(crate::ZONES_DIR);
@@ -789,12 +796,12 @@ fn the_policy_refuses_before_the_stop() {
     let stranger = sent_by(command("s1", add("c", 3)), stranger(), Transport::Tcp);
     let error = manager
         .zones()
-        .submit_update(stranger, 300)
+        .submit_update(stranger, UnixSeconds::new(300))
         .expect_err("no rule names it");
     assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
     let error = manager
         .zones()
-        .submit_update(command("s2", add("c", 3)), 300)
+        .submit_update(command("s2", add("c", 3)), UnixSeconds::new(300))
         .expect_err("a stopped zone");
     assert!(
         matches!(&error, UpdateFailed::Failed { reason } if reason.contains("stopped")),
@@ -837,13 +844,13 @@ fn a_publish_that_did_not_return_stops_the_zone() {
     let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
     }));
     assert!(first.is_err(), "the hook panicked");
     assert!(!holds_new_named(&live, "a.example.test"));
     let error = manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 210)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(210))
         .expect_err("the zone is unsettled");
     assert!(
         matches!(&error, UpdateFailed::Failed { reason } if reason.contains("did not settle")),
@@ -863,7 +870,7 @@ fn a_journal_replaced_after_a_generation_is_lost() {
         let (dir, manager, _live) = serving();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         std::fs::remove_file(journal(&dir)).unwrap();
         note_of(&manager, files_alone);
@@ -879,7 +886,7 @@ fn a_journal_replaced_after_a_generation_is_lost() {
         std::fs::write(journal(&dir), &bytes).unwrap();
         let error = manager
             .zones()
-            .submit_update(command("u2", add("b", 2)), 300)
+            .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
             .expect_err("this process wrote another journal");
         assert!(
             refused_and_stopped(&manager, &error, files_alone, "the journal is lost"),
@@ -908,7 +915,7 @@ fn a_listed_zone_with_its_last_journal_missing_keeps_its_update() {
         let (dir, manager, _live) = serving();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         with_records(&manager, "host IN A 192.0.2.80\n");
         let revision = manager.generations.current().unwrap().unwrap();

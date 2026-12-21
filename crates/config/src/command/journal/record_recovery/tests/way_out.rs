@@ -7,6 +7,7 @@
 use crate::command::journal::record_submit::tests::DamageLedger as _;
 use dns_proto::Serial;
 use tadoru_core::CommandId;
+use tadoru_core::UnixSeconds;
 
 use super::pending::{crashed, journal_cut, journal_remake, pending_at, row};
 use super::{crashed_after_its_frame, file_journal, id, settled_by_another, stop_of, two_zones};
@@ -191,7 +192,7 @@ fn a_cut_or_a_remake_takes_a_zone_that_the_start_stops() {
             assert!(manager.owed_barrier(&id()).is_none(), "{case}");
             manager
                 .zones()
-                .submit_update(update("u9", add("z", 9)), 400)
+                .submit_update(update("u9", add("z", 9)), UnixSeconds::new(400))
                 .unwrap_or_else(|error| panic!("{case}: {error}"));
             if stop == Stop::AnotherHolder {
                 let sent = crate::command::journal::record_submit::tests::submission(

@@ -450,7 +450,7 @@ fn a_base_past_a_pending_place_stops_its_zone_before_the_marks() {
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
         manager
             .zones()
-            .submit_update(update(name, add(label, last)), 100)
+            .submit_update(update(name, add(label, last)), UnixSeconds::new(100))
             .unwrap();
     }
     let checkpointed = manager

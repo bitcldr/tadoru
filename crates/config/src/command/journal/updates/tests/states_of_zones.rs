@@ -13,7 +13,7 @@ fn a_zone_turned_off_is_held_named_and_takes_no_update() {
     let (dir, manager, live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add_host()), 200)
+        .submit_update(command("u1", add_host()), UnixSeconds::new(200))
         .unwrap();
     let meta = |text: String| Payload::ReplaceFile {
         path: std::path::PathBuf::from("zones/example-test/zone.toml"),
@@ -38,7 +38,7 @@ fn a_zone_turned_off_is_held_named_and_takes_no_update() {
     assert_eq!(states[0].1, ZoneState::Off);
     let refused = manager
         .zones()
-        .submit_update(command("u2", add("other", 7)), 400)
+        .submit_update(command("u2", add("other", 7)), UnixSeconds::new(400))
         .expect_err("a zone turned off");
     assert!(
         matches!(
@@ -60,7 +60,7 @@ fn a_zone_turned_off_is_held_named_and_takes_no_update() {
     assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
     let done = manager
         .zones()
-        .submit_update(command("u3", add("other", 7)), 600)
+        .submit_update(command("u3", add("other", 7)), UnixSeconds::new(600))
         .unwrap();
     assert_eq!(done, UpdateDone::Applied);
     assert_eq!(transactions(&dir).len(), 2, "on the journal it had");
@@ -76,13 +76,13 @@ fn an_update_after_a_generation_follows_the_journal() {
         let (dir, manager, live) = serving();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         if files_alone {
             generation_of_files(&manager, "note", note(), 300);
             let error = manager
                 .zones()
-                .submit_update(command("u2", add("b", 2)), 400)
+                .submit_update(command("u2", add("b", 2)), UnixSeconds::new(400))
                 .expect_err("the zone does not hold the journal");
             assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
             assert_eq!(transactions(&dir), [(1, 1, 2)]);
@@ -93,7 +93,7 @@ fn an_update_after_a_generation_follows_the_journal() {
         assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
         manager
             .zones()
-            .submit_update(command("u2", add("b", 2)), 400)
+            .submit_update(command("u2", add("b", 2)), UnixSeconds::new(400))
             .unwrap();
         assert_eq!(transactions(&dir), [(1, 1, 2), (2, 2, 3)]);
     }
@@ -144,7 +144,7 @@ fn a_missing_journal_in_place_leaves_its_zone_at_its_files() {
         .unwrap();
     let error = manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 300)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(300))
         .expect_err("the zone takes no update");
     assert!(error.to_string().contains("missing"), "{error}");
     assert!(!error.to_string().contains("lost"), "{error}");
@@ -161,7 +161,7 @@ fn a_start_refused_after_its_reconcile_keeps_what_the_reconcile_published() {
     add_other(&manager);
     manager
         .zones()
-        .submit_update(command("a", add("a", 1)), 200)
+        .submit_update(command("a", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     drop(manager);
     let live = Arc::new(Live::starting());
@@ -203,11 +203,11 @@ fn a_records_edit_after_an_update_leaves_the_zone_its_files() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 201)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(201))
         .unwrap();
     with_records(&manager, "host IN A 192.0.2.80\n");
     drop(manager);
@@ -268,7 +268,7 @@ fn a_journal_with_no_first_revision_leaves_the_zone_its_files() {
     Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     drop(manager);
     let (manager, live, replayed) = restarted(&dir);
@@ -284,7 +284,7 @@ fn a_journal_with_no_first_revision_leaves_the_zone_its_files() {
     assert!(
         manager
             .zones()
-            .submit_update(command("u2", add("b", 2)), 290)
+            .submit_update(command("u2", add("b", 2)), UnixSeconds::new(290))
             .is_err()
     );
     assert_eq!(manager.zones().zone_states(&live.snapshot()).len(), 1);
@@ -294,7 +294,9 @@ fn a_journal_with_no_first_revision_leaves_the_zone_its_files() {
     std::fs::remove_file(journal(&dir)).unwrap();
     let nothing = update(&[0, 1, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04none");
     assert!(matches!(
-        manager.zones().submit_update(command("u3", nothing), 300),
+        manager
+            .zones()
+            .submit_update(command("u3", nothing), UnixSeconds::new(300)),
         Ok(UpdateDone::Unchanged)
     ));
     assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
@@ -317,11 +319,11 @@ fn a_generation_after_an_update_names_the_zone_at_its_files() {
     );
     manager
         .zones()
-        .submit_update(command_other("o1", more), 200)
+        .submit_update(command_other("o1", more), UnixSeconds::new(200))
         .unwrap();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 201)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(201))
         .unwrap();
     assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
     generation_of_files(&manager, "note", note(), 250);
@@ -390,7 +392,7 @@ fn a_later_listing_names_its_own_reason() {
     hand_made_journal(&dir);
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     drop(manager);
     let (manager, live, replayed) = restarted(&dir);
@@ -410,7 +412,7 @@ fn a_listed_zone_is_named_for_its_listing() {
     let (_dir, manager, live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     generation(&manager, "note", note(), 250);
     generation(
@@ -436,7 +438,7 @@ fn a_head_names_the_zone_only_under_a_later_revision() {
     generation(&manager, "note", note(), 250);
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 300)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(300))
         .unwrap();
     assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
     let older = crate::command::tests::served_of(&manager, first.value());
@@ -470,7 +472,7 @@ fn an_unsettled_zone_is_named() {
     let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
     }));
     assert!(first.is_err());
     let states = manager.zones().zone_states(&live.snapshot());

@@ -47,7 +47,7 @@ fn a_start_takes_the_base_of_a_file_that_a_prune_raised() {
     assert_eq!(row.base, 3);
     manager
         .zones()
-        .submit_update(command("u5", add("e", 5)), 400)
+        .submit_update(command("u5", add("e", 5)), UnixSeconds::new(400))
         .unwrap();
     assert!(serves(&live, "e"));
 }
@@ -153,7 +153,7 @@ fn a_due_journal_is_pruned_behind_its_kept_revisions() {
     );
     manager
         .zones()
-        .submit_update(command("u7", add("g", 7)), 500)
+        .submit_update(command("u7", add("g", 7)), UnixSeconds::new(500))
         .unwrap();
     for label in ["a", "e", "f", "g"] {
         assert!(serves(&live, label), "{label}");
@@ -197,7 +197,7 @@ fn an_update_during_the_copy_comes_with_the_last_step() {
         *hook.borrow_mut() = Some(Box::new(|manager: &ConfigManager| {
             manager
                 .zones()
-                .submit_update(command("u7", add("g", 7)), 450)
+                .submit_update(command("u7", add("g", 7)), UnixSeconds::new(450))
                 .unwrap();
         }));
     });
@@ -232,7 +232,7 @@ fn an_update_during_the_copy_comes_with_the_last_step() {
     assert_eq!(journal_frames(&dir), (5, vec![6, 7]));
     manager
         .zones()
-        .submit_update(command("u8", add("h", 8)), 500)
+        .submit_update(command("u8", add("h", 8)), UnixSeconds::new(500))
         .unwrap();
     assert!(serves(&live, "g") && serves(&live, "h"));
 }
@@ -262,7 +262,7 @@ fn an_update_goes_through_while_the_copy_runs() {
         scope.spawn(|| {
             let sent = manager
                 .zones()
-                .submit_update(command("u7", add("g", 7)), 450);
+                .submit_update(command("u7", add("g", 7)), UnixSeconds::new(450));
             let _ = done.send(sent.is_ok());
         });
         let during = landed.recv_timeout(std::time::Duration::from_secs(20));
@@ -373,7 +373,7 @@ fn two_zones_due_one_damaged() -> (tempfile::TempDir, ConfigManager) {
     ] {
         manager
             .zones()
-            .submit_update(command(name, add(label, last)), 200)
+            .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
             .unwrap();
     }
     let address = |last: u8| [0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last];
@@ -388,7 +388,7 @@ fn two_zones_due_one_damaged() -> (tempfile::TempDir, ConfigManager) {
             .zones()
             .submit_update(
                 command_other(name, update_in(OTHER, &address(last), owner)),
-                200,
+                UnixSeconds::new(200),
             )
             .unwrap();
     }
@@ -413,13 +413,13 @@ fn two_zones_due_one_damaged() -> (tempfile::TempDir, ConfigManager) {
     }
     manager
         .zones()
-        .submit_update(command("u6", add("f", 6)), 400)
+        .submit_update(command("u6", add("f", 6)), UnixSeconds::new(400))
         .unwrap();
     manager
         .zones()
         .submit_update(
             command_other("o6", update_in(OTHER, &address(16), b"\x02h6")),
-            400,
+            UnixSeconds::new(400),
         )
         .unwrap();
     state::prune_lock::PruneLock::make(&dir.path().join("state")).unwrap();
@@ -617,7 +617,7 @@ fn a_failed_sync_after_the_rename_holds_the_zone_until_the_start() {
     );
     let refused = manager
         .zones()
-        .submit_update(command("u7", add("g", 7)), 500)
+        .submit_update(command("u7", add("g", 7)), UnixSeconds::new(500))
         .unwrap_err();
     assert!(
         refused
@@ -702,7 +702,7 @@ fn a_copy_that_does_not_read_back_gives_the_prune_up() {
                 *hook.borrow_mut() = Some(Box::new(|manager: &ConfigManager| {
                     manager
                         .zones()
-                        .submit_update(command("u7", add("g", 7)), 450)
+                        .submit_update(command("u7", add("g", 7)), UnixSeconds::new(450))
                         .unwrap();
                 }));
             });
@@ -767,11 +767,11 @@ fn an_update_goes_through_while_the_copy_is_checked() {
             let address = [0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 31];
             let other = manager.zones().submit_update(
                 command_other("o1", update_in(OTHER, &address, b"\x02h1")),
-                460,
+                UnixSeconds::new(460),
             );
             let own = manager
                 .zones()
-                .submit_update(command("u7", add("g", 7)), 460);
+                .submit_update(command("u7", add("g", 7)), UnixSeconds::new(460));
             let _ = done.send((other.is_ok(), own.is_ok()));
         });
         let during = landed.recv_timeout(std::time::Duration::from_secs(20));
@@ -792,7 +792,7 @@ fn an_update_goes_through_while_the_copy_is_checked() {
     assert!(serves(&live, "g"));
     manager
         .zones()
-        .submit_update(command("u8", add("h", 8)), 500)
+        .submit_update(command("u8", add("h", 8)), UnixSeconds::new(500))
         .unwrap();
     assert!(serves(&live, "h"));
 }

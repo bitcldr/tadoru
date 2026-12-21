@@ -745,7 +745,7 @@ fn a_held_zone_counts_with_its_replay_in_the_set_of_a_load() {
     let mx = crate::command::journal::updates::tests::update(&rest, b"\x02mx");
     manager
         .zones()
-        .submit_update(command("mx", mx), NOW + 210)
+        .submit_update(command("mx", mx), UnixSeconds::new(NOW + 210))
         .unwrap();
     let example = zone::ZoneId::new("example-test").unwrap();
     let at = manager.head(&example).unwrap();
@@ -992,7 +992,7 @@ fn a_held_zone_counts_with_its_replay_for_a_secondary_turned_off() {
         .collect();
     manager
         .zones()
-        .submit_update(command("h1", add("h1", 9)), NOW + 160)
+        .submit_update(command("h1", add("h1", 9)), UnixSeconds::new(NOW + 160))
         .unwrap();
     let example = zone::ZoneId::new("example-test").unwrap();
     let at = manager.head(&example).unwrap();

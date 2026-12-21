@@ -379,7 +379,7 @@ fn a_linked_folder_with_no_journal_makes_none_and_stops_the_zone() {
         };
         let failed = manager
             .zones()
-            .submit_update(command("linked", add("h1", 1)), 200)
+            .submit_update(command("linked", add("h1", 1)), UnixSeconds::new(200))
             .expect_err("the writer follows no link");
         let failed = format!("{failed:?}");
         assert!(failed.contains("is a symbolic link"), "{case}: {failed}");

@@ -119,7 +119,7 @@ fn a_cut_keeps_a_frame_past_the_bound_of_the_writer() {
             };
             manager
                 .zones()
-                .submit_update(command(name, update), 200)
+                .submit_update(command(name, update), UnixSeconds::new(200))
                 .unwrap();
             let served = live.load();
             let zone = served
@@ -217,7 +217,7 @@ fn a_cut_keeps_a_frame_past_the_bound_of_the_writer() {
         assert_eq!(replayed.replayed, expected, "{case}");
         manager
             .zones()
-            .submit_update(command("u4", add("d", 4)), 600)
+            .submit_update(command("u4", add("d", 4)), UnixSeconds::new(600))
             .unwrap();
         let place = manager.control.places_of(&id("u4")).unwrap()[0];
         assert_eq!(

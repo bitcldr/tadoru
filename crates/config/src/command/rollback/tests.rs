@@ -601,7 +601,10 @@ fn three_updates() -> (tempfile::TempDir, super::ConfigManager, u64, u32, u32) {
     let made = manager.generations.current().unwrap().unwrap();
     for n in 0..3 {
         let update = command(&format!("u{n}"), add(&format!("h{n}"), 1));
-        manager.zones().submit_update(update, 200 + n).unwrap();
+        manager
+            .zones()
+            .submit_update(update, UnixSeconds::new(200 + n))
+            .unwrap();
     }
     let note = Payload::CreateFile {
         path: PathBuf::from("notes/a.md"),

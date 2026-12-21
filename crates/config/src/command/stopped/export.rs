@@ -177,7 +177,10 @@ mod tests {
     fn updated() -> (tempfile::TempDir, PathBuf) {
         let (dir, manager, _live) = serving();
         let update = crate::command::journal::updates::tests::command("u1", add_host());
-        manager.zones().submit_update(update, 200).unwrap();
+        manager
+            .zones()
+            .submit_update(update, UnixSeconds::new(200))
+            .unwrap();
         drop(manager);
         let journal = state_of(&dir)
             .join("zones/example-test")
@@ -261,7 +264,10 @@ mod tests {
     fn a_frozen_zone_exports_the_zone_at_its_freeze() {
         let (dir, manager, _live) = serving();
         let update = crate::command::journal::updates::tests::command("u1", add_host());
-        manager.zones().submit_update(update, 200).unwrap();
+        manager
+            .zones()
+            .submit_update(update, UnixSeconds::new(200))
+            .unwrap();
         let origin = tadoru_core::ChangeOrigin::Api {
             user: "operator".into(),
         };
@@ -469,7 +475,7 @@ mod tests {
             .zones()
             .submit_update(
                 crate::command::journal::updates::tests::command("u1", delete),
-                200,
+                UnixSeconds::new(200),
             )
             .unwrap();
         let forward = crate::command::tests::replace(

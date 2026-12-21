@@ -964,7 +964,11 @@ impl ZonesHandle<'_> {
     /// draws 128 random bits for each new update, so no other command takes its id. A retry of
     /// the same update repeats its id, and the 7 days cover those repeats. A caller that passes an
     /// id of its own is outside that guarantee.
-    pub fn submit_update(self, command: Command, now: i64) -> Result<UpdateDone, UpdateFailed> {
+    pub fn submit_update(
+        self,
+        command: Command,
+        now: UnixSeconds,
+    ) -> Result<UpdateDone, UpdateFailed> {
         self.submit_update_while(command, now, &|| true, &|| now)
     }
 
@@ -990,9 +994,9 @@ impl ZonesHandle<'_> {
     pub fn submit_update_while(
         self,
         command: Command,
-        now: i64,
+        now: UnixSeconds,
         wanted: &dyn Fn() -> bool,
-        serial_now: &dyn Fn() -> i64,
+        serial_now: &dyn Fn() -> UnixSeconds,
     ) -> Result<UpdateDone, UpdateFailed> {
         // The record of a challenge has an entry point of its own, and so has a change
         // of records through the API.
@@ -1011,7 +1015,8 @@ impl ZonesHandle<'_> {
                 "an expiry sweep goes through submit_record_expiry",
             ));
         }
-        self.manager.submit_change(command, now, wanted, serial_now)
+        self.manager
+            .submit_change(command, now.value(), wanted, &|| serial_now().value())
     }
 }
 

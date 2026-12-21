@@ -66,7 +66,7 @@ fn a_rule_moved_to_another_key_while_an_update_waits_refuses_it() {
         if moved {
             generation(&manager, "k2", ruled(&of_key("k2.test")), 160);
         }
-        let outcome = manager.zones().submit_update(update, 200);
+        let outcome = manager.zones().submit_update(update, UnixSeconds::new(200));
         if !moved {
             assert_eq!(outcome.unwrap(), UpdateDone::Applied, "{case}");
             assert!(holds_a(&live), "{case}");
@@ -103,7 +103,7 @@ fn a_rule_by_address_put_under_a_relayed_update_refuses_it() {
         if moved {
             generation(&manager, "address", ruled(by_address), 160);
         }
-        let outcome = manager.zones().submit_update(update, 200);
+        let outcome = manager.zones().submit_update(update, UnixSeconds::new(200));
         match moved {
             false => assert_eq!(outcome.unwrap(), UpdateDone::Applied, "{case}"),
             true => {
@@ -159,16 +159,22 @@ fn an_unsigned_update_keeps_the_summary_of_before() {
 
     let (_dir, manager, _live) = serving();
     assert_eq!(
-        manager.zones().submit_update(base.clone(), 200).unwrap(),
+        manager
+            .zones()
+            .submit_update(base.clone(), UnixSeconds::new(200))
+            .unwrap(),
         UpdateDone::Applied
     );
     assert_eq!(
-        manager.zones().submit_update(base, 210).unwrap(),
+        manager
+            .zones()
+            .submit_update(base, UnixSeconds::new(210))
+            .unwrap(),
         UpdateDone::Repeated
     );
     let error = manager
         .zones()
-        .submit_update(keyed, 220)
+        .submit_update(keyed, UnixSeconds::new(220))
         .expect_err("another change");
     assert!(error.to_string().contains("another change"), "{error}");
 }
@@ -228,7 +234,7 @@ fn a_way_that_does_not_agree_with_the_transport_is_refused() {
             (sender(), way, over),
             Some("k1.test."),
         );
-        let outcome = manager.zones().submit_update(update, 200);
+        let outcome = manager.zones().submit_update(update, UnixSeconds::new(200));
         match applies {
             true => assert_eq!(outcome.unwrap(), UpdateDone::Applied, "{case}"),
             false => {

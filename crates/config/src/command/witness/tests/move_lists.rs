@@ -22,7 +22,7 @@ fn example_at_3() -> tempfile::TempDir {
     let update = update_of("example.test", &[("h03", 203, true)]);
     manager
         .zones()
-        .submit_update(sent("u1", "example-test", update), 200)
+        .submit_update(sent("u1", "example-test", update), UnixSeconds::new(200))
         .unwrap();
     assert_eq!(served(&live, "example-test").0, 3);
     drop(manager);
@@ -82,7 +82,7 @@ fn update_after(manager: &ConfigManager, now: i64) {
     let update = update_of("example.test", &[("h30", 30, true)]);
     manager
         .zones()
-        .submit_update(sent("u2", "example-test", update), now)
+        .submit_update(sent("u2", "example-test", update), UnixSeconds::new(now))
         .unwrap();
 }
 
@@ -122,7 +122,7 @@ fn a_serial_move_starts_the_list_empty_with_the_reason_move() {
         let update = update_of("lab.test", &[(name, last, true)]);
         manager
             .zones()
-            .submit_update(sent(name, "lab-test", update), now)
+            .submit_update(sent(name, "lab-test", update), UnixSeconds::new(now))
             .unwrap();
     }
     armed.store(true, Ordering::SeqCst);
@@ -130,7 +130,7 @@ fn a_serial_move_starts_the_list_empty_with_the_reason_move() {
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         manager
             .zones()
-            .submit_update(sent("l3", "lab-test", update), NOW + 130)
+            .submit_update(sent("l3", "lab-test", update), UnixSeconds::new(NOW + 130))
     }));
     assert!(panicked.is_err());
     assert!(!serials(&live, "lab-test").unwrap().is_empty());

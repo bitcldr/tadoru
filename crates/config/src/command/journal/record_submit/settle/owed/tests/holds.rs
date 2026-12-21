@@ -18,10 +18,12 @@ fn a_try_puts_back_the_head_of_a_refusal_that_a_hold_left() {
     assert_eq!(try_at(&row, 130), Tried::Settled);
     assert_eq!(row.manager.head(&row.id), Some(row.before.head()));
     let next = super::super::super::super::tests::submission("example-test", "k2", None, "op");
-    let answered = row
-        .manager
-        .zones()
-        .submit_record_change(&next, &|| 140, &|| true, &|| 140);
+    let answered = row.manager.zones().submit_record_change(
+        &next,
+        &|| UnixSeconds::new(140),
+        &|| true,
+        &|| UnixSeconds::new(140),
+    );
     let stored = row
         .manager
         .control

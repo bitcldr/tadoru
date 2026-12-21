@@ -13,7 +13,7 @@ fn a_replaced_journal_is_refused() {
         let (dir, manager, _live) = serving();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         if marked {
             generation(&manager, "note", note(), 250);
@@ -31,7 +31,7 @@ fn a_replaced_journal_is_refused() {
         std::fs::write(journal(&dir), &bytes).unwrap();
         let error = manager
             .zones()
-            .submit_update(command("u2", add("b", 2)), 300)
+            .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
             .expect_err("another journal");
         assert_eq!(error.rcode(), Rcode::SERVFAIL, "{marked}: {error}");
         assert!(transactions(&dir).is_empty(), "{marked}");
@@ -47,12 +47,12 @@ fn a_zone_whose_append_did_not_settle_takes_no_update() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u0", add("z", 9)), 150)
+        .submit_update(command("u0", add("z", 9)), UnixSeconds::new(150))
         .unwrap();
     zone_store::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
     let error = manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .expect_err("the write fails");
     assert!(matches!(error, UpdateFailed::Unsettled { .. }), "{error}");
     assert_eq!(error.rcode(), Rcode::SERVFAIL);
@@ -60,7 +60,7 @@ fn a_zone_whose_append_did_not_settle_takes_no_update() {
     assert_eq!(row.state, CommandState::Received, "left for the recovery");
     let next = manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 210)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(210))
         .expect_err("unsettled");
     assert!(matches!(next, UpdateFailed::Failed { .. }), "{next}");
     assert_eq!(transactions(&dir).len(), 1, "nothing more was appended");
@@ -84,7 +84,7 @@ fn an_append_to_a_journal_of_unknown_origin_records_no_first_revision() {
     Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let (on_disk, _) = Header::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
     assert_eq!(
@@ -110,7 +110,7 @@ fn a_frame_replaced_at_the_same_sequence_is_refused() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let bytes = std::fs::read(journal(&dir)).unwrap();
     let reading = zone::journal::read(&bytes).unwrap();
@@ -122,7 +122,7 @@ fn a_frame_replaced_at_the_same_sequence_is_refused() {
     std::fs::write(journal(&dir), &replaced).unwrap();
     let error = manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 300)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
         .expect_err("another frame at sequence 1");
     assert!(matches!(error, UpdateFailed::Failed { .. }), "{error}");
     assert_eq!(transactions(&dir).len(), 1);
@@ -152,7 +152,7 @@ fn a_header_with_another_base_checksum_is_refused() {
     std::fs::write(journal(&dir), &bytes).unwrap();
     let error = manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .expect_err("another base checksum");
     assert!(
         matches!(&error, UpdateFailed::Failed { reason } if reason.contains("lost")),
@@ -169,11 +169,11 @@ fn an_earlier_frame_replaced_is_refused() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 210)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(210))
         .unwrap();
     let bytes = std::fs::read(journal(&dir)).unwrap();
     let reading = zone::journal::read(&bytes).unwrap();
@@ -188,7 +188,7 @@ fn an_earlier_frame_replaced_is_refused() {
     std::fs::write(journal(&dir), &replaced).unwrap();
     let error = manager
         .zones()
-        .submit_update(command("u3", add("c", 3)), 300)
+        .submit_update(command("u3", add("c", 3)), UnixSeconds::new(300))
         .expect_err("frame 1 is another frame");
     assert!(
         matches!(&error, UpdateFailed::Failed { reason } if reason.contains("lost")),
@@ -230,7 +230,7 @@ fn a_generation_whose_commit_panics_keeps_the_heads() {
     );
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let delete = |name: &str| Payload::DeleteFile {
         path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
@@ -250,7 +250,7 @@ fn a_generation_whose_commit_panics_keeps_the_heads() {
     std::fs::remove_file(journal(&dir)).unwrap();
     let error = manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 300)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
         .expect_err("the zone served lacks its journal");
     assert!(
         matches!(&error, UpdateFailed::Failed { reason } if reason.contains("lost")),
@@ -278,7 +278,7 @@ fn an_append_names_its_write_or_its_sync() {
         hook.with(|fail| fail.set(true));
         let error = manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .expect_err("the append fails");
         assert!(
             matches!(&error, UpdateFailed::Unsettled { reason } if reason.contains(words)),
@@ -296,7 +296,7 @@ fn an_append_names_its_place_and_its_stage() {
     let (dir, manager, live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 100)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(100))
         .unwrap();
     let revision = live.snapshot().revision;
     let open = || match manager.bound_reading(

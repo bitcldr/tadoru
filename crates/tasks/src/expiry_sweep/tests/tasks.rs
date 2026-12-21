@@ -615,10 +615,12 @@ pub(super) async fn noted(
     let (answered, answer) = std::sync::mpsc::channel();
     let changing = Arc::clone(manager);
     std::thread::spawn(move || {
-        let changed =
-            changing
-                .zones()
-                .submit_record_change(&submission, &|| 200, &|| true, &|| 200);
+        let changed = changing.zones().submit_record_change(
+            &submission,
+            &|| UnixSeconds::new(200),
+            &|| true,
+            &|| UnixSeconds::new(200),
+        );
         let _ = answered.send(changed);
     });
     let changed = tokio::task::spawn_blocking(move || answer.recv_timeout(Duration::from_secs(30)))

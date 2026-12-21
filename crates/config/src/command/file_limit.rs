@@ -512,7 +512,7 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
                 "u1",
                 crate::command::journal::updates::tests::add("h1", 1),
             ),
-            210,
+            UnixSeconds::new(210),
         )
         .unwrap();
     match manager.zones().checkpoint(

@@ -14,7 +14,9 @@ fn a_challenge_record_takes_a_row_and_its_removal_deletes_it() {
     let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
     let add = acme_id();
     assert_eq!(
-        manager.zones().submit_acme_record(record, add.clone(), 200),
+        manager
+            .zones()
+            .submit_acme_record(record, add.clone(), UnixSeconds::new(200)),
         AcmeOutcome::Applied
     );
     let set = txt(&live);
@@ -35,7 +37,7 @@ fn a_challenge_record_takes_a_row_and_its_removal_deletes_it() {
     assert_eq!(
         manager
             .zones()
-            .submit_acme_record(removal(VALUE, &add), removing, 220),
+            .submit_acme_record(removal(VALUE, &add), removing, UnixSeconds::new(220)),
         AcmeOutcome::Applied
     );
     assert_eq!(row(&manager), None);
@@ -61,7 +63,9 @@ fn an_add_past_a_held_zone_names_it_and_its_way_out() {
     let total: u64 = record.manifest.iter().map(|entry| entry.bytes).sum();
     manager.set_room_for_tests(1 << 20, total + (1 << 19));
     let add = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
-    let outcome = manager.zones().submit_acme_record(add, acme_id(), 200);
+    let outcome = manager
+        .zones()
+        .submit_acme_record(add, acme_id(), UnixSeconds::new(200));
     let AcmeOutcome::RefusedRetry(reason) = outcome else {
         panic!("an add past a held zone waits: {outcome:?}");
     };

@@ -1038,7 +1038,7 @@ pub(super) fn lost_pair() -> tempfile::TempDir {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 100)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(100))
         .unwrap();
     add_zone(&manager, "lab", 3, 110);
     drop(manager);

@@ -21,7 +21,7 @@ fn an_update_of_a_zone_not_held_is_answered_as_the_query_path_answers() {
         };
         manager
             .zones()
-            .submit_update(command, 200)
+            .submit_update(command, UnixSeconds::new(200))
             .expect_err("no such zone")
             .rcode()
     };
@@ -49,11 +49,11 @@ fn the_serve_with_the_server_stopped_holds_back_a_zone_whose_journal_the_start_r
     add_room_zone(&manager);
     manager
         .zones()
-        .submit_update(other_command("o1", 1), 200)
+        .submit_update(other_command("o1", 1), UnixSeconds::new(200))
         .unwrap();
     manager
         .zones()
-        .submit_update(command("u1", add("h1", 1)), 220)
+        .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(220))
         .unwrap();
     drop(manager);
     let other = dir
@@ -126,7 +126,7 @@ fn a_host_of_a_stopped_zone_holds_through_a_generation_and_a_start() {
         let more = update_in(OTHER, &address, b"\x04more");
         manager
             .zones()
-            .submit_update(command_other(name, more), 200)
+            .submit_update(command_other(name, more), UnixSeconds::new(200))
             .unwrap();
     }
     drop(manager);
@@ -135,7 +135,7 @@ fn a_host_of_a_stopped_zone_holds_through_a_generation_and_a_start() {
     assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
     let outcome = manager
         .zones()
-        .submit_update(command("e1", mx_at_other_mail()), 300);
+        .submit_update(command("e1", mx_at_other_mail()), UnixSeconds::new(300));
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     generation(&manager, "note", note(), 400);
     drop(manager);
@@ -153,7 +153,7 @@ fn an_update_publishes_a_held_zone_by_its_arc() {
     let before = live.snapshot();
     let outcome = manager
         .zones()
-        .submit_update(command("e1", add("a", 1)), 300);
+        .submit_update(command("e1", add("a", 1)), UnixSeconds::new(300));
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     let after = live.snapshot();
     let zone = |snapshot: &settings::live::Snapshot, id: zone::ZoneId| {
@@ -187,7 +187,7 @@ fn a_held_journal_that_cannot_be_read_fails_the_update_before_its_row() {
     }
     let outcome = manager
         .zones()
-        .submit_update(command("e1", add("a", 1)), 300);
+        .submit_update(command("e1", add("a", 1)), UnixSeconds::new(300));
     let nowhere = Command {
         payload: Payload::ZoneUpdate {
             zone: zone::ZoneId::new("nowhere-test").unwrap(),
@@ -197,9 +197,13 @@ fn a_held_journal_that_cannot_be_read_fails_the_update_before_its_row() {
         },
         ..command("n1", add("a", 1))
     };
-    let nowhere = manager.zones().submit_update(nowhere, 300);
+    let nowhere = manager
+        .zones()
+        .submit_update(nowhere, UnixSeconds::new(300));
     let refused = sent_by(command("s1", add("a", 1)), stranger(), Transport::Tcp);
-    let refused = manager.zones().submit_update(refused, 300);
+    let refused = manager
+        .zones()
+        .submit_update(refused, UnixSeconds::new(300));
     std::fs::set_permissions(&directory, mode(0o755)).unwrap();
     let error = nowhere.expect_err("a zone that this server does not hold");
     assert_eq!(error.rcode(), Rcode::NOTAUTH, "{error}");
@@ -212,7 +216,7 @@ fn a_held_journal_that_cannot_be_read_fails_the_update_before_its_row() {
     assert!(manager.control.get(&id("e1")).unwrap().is_none());
     let outcome = manager
         .zones()
-        .submit_update(command("e1", add("a", 1)), 400);
+        .submit_update(command("e1", add("a", 1)), UnixSeconds::new(400));
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
 }
 
@@ -236,7 +240,7 @@ fn refused_for_a_held_zone(
 
     let error = manager
         .zones()
-        .submit_update(command(name, add("a", 1)), 300)
+        .submit_update(command(name, add("a", 1)), UnixSeconds::new(300))
         .expect_err("a held zone that is not as recorded");
     assert_eq!(error.rcode(), Rcode::SERVFAIL, "{name}: {error}");
     assert!(error.to_string().contains(says), "{name}: {error}");
@@ -363,7 +367,7 @@ fn an_update_holds_the_files_of_its_held_zones_alone() {
             "update" => report(peak_of(|| {
                 let outcome = manager
                     .zones()
-                    .submit_update(command("e1", add("a", 1)), 300);
+                    .submit_update(command("e1", add("a", 1)), UnixSeconds::new(300));
                 assert_eq!(outcome.unwrap(), UpdateDone::Applied);
             })),
             other => panic!("no step {other}"),
@@ -549,7 +553,7 @@ fn every_path_refuses_an_aname_behind_a_forward_under_a_narrow_node_toml() {
     let update = |name: &str| command_other(name, update_in(OTHER, &alias, b"\x01t"));
     let refused = manager
         .zones()
-        .submit_update(update("u-narrow"), 200)
+        .submit_update(update("u-narrow"), UnixSeconds::new(200))
         .expect_err("the default allow_recursion");
     assert_eq!(refused.rcode(), Rcode::REFUSED, "{refused}");
     assert!(
@@ -568,7 +572,7 @@ fn every_path_refuses_an_aname_behind_a_forward_under_a_narrow_node_toml() {
     assert_eq!(
         manager
             .zones()
-            .submit_update(update("u-open"), 220)
+            .submit_update(update("u-open"), UnixSeconds::new(220))
             .unwrap(),
         UpdateDone::Applied
     );

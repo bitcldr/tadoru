@@ -65,14 +65,15 @@ fn a_change_of_records_onto_a_catalog_is_refused() {
     let (dir, manager, live) = catalog();
     assert!(live.snapshot().catalogs.contains(&example_test()));
     let sent = submission("example-test", "k1", None, "op");
-    let answer =
-        |now: i64| match manager
-            .zones()
-            .submit_record_change(&sent, &|| now, &|| true, &|| now)
-        {
-            RecordChangeOutcome::Answered(RecordChangeAnswer::Stored(stored)) => stored,
-            other => panic!("not a stored answer: {other:?}"),
-        };
+    let answer = |now: i64| match manager.zones().submit_record_change(
+        &sent,
+        &|| UnixSeconds::new(now),
+        &|| true,
+        &|| UnixSeconds::new(now),
+    ) {
+        RecordChangeOutcome::Answered(RecordChangeAnswer::Stored(stored)) => stored,
+        other => panic!("not a stored answer: {other:?}"),
+    };
     let first = answer(200);
     assert_eq!(first.status, 422);
     let value: serde_json::Value = serde_json::from_slice(&first.body).unwrap();
@@ -97,7 +98,7 @@ fn the_barrier_of_a_catalog_answers_its_kind() {
     drop(held);
     match manager
         .zones()
-        .submit_update(command("update", add_host()), 200)
+        .submit_update(command("update", add_host()), UnixSeconds::new(200))
         .expect_err("an update of a catalog")
     {
         UpdateFailed::Refused { rcode, reason } => {
@@ -114,7 +115,10 @@ fn the_barrier_of_a_catalog_answers_its_kind() {
         id(ADD),
     )
     .unwrap();
-    match manager.zones().submit_acme_record(record, id(REMOVE), 210) {
+    match manager
+        .zones()
+        .submit_acme_record(record, id(REMOVE), UnixSeconds::new(210))
+    {
         AcmeOutcome::RefusedFinal(reason) => lasting(&reason),
         other => panic!("not refused for good: {other:?}"),
     }
@@ -229,7 +233,7 @@ fn a_stopped_catalog_holds_no_update_of_another_zone() {
     drop(held);
     manager
         .zones()
-        .submit_update(command("update", add_host()), 200)
+        .submit_update(command("update", add_host()), UnixSeconds::new(200))
         .expect("the update of the primary lands");
 }
 
@@ -356,6 +360,6 @@ fn a_held_catalog_over_a_journal_stops_in_the_update() {
     drop(held);
     manager
         .zones()
-        .submit_update(command("update", add_host()), 200)
+        .submit_update(command("update", add_host()), UnixSeconds::new(200))
         .expect("the update of the primary lands");
 }

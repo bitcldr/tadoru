@@ -206,10 +206,12 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
     // The sender whole, its way and its key with it, so the second check reads what the first read.
     let command = config::command::update_command(zone.clone(), update, sender, transport);
     let id = command.id.clone();
-    let answer = match manager
-        .zones()
-        .submit_update_while(command, now, &wanted, &crate::unix_time)
-    {
+    let answer = match manager.zones().submit_update_while(
+        command,
+        tadoru_core::UnixSeconds::new(now),
+        &wanted,
+        &|| tadoru_core::UnixSeconds::new(crate::unix_time()),
+    ) {
         Err(UpdateFailed::Abandoned) => {
             tracing::debug!(target: TARGET, %zone, command = %id, "an update that nobody waits for was dropped");
             return None;

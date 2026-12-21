@@ -92,7 +92,7 @@ fn a_change_of_a_setting_keeps_every_row() {
     let (dir, manager, live) = ready();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 9)), 200)
+        .submit_update(command("u1", add("a", 9)), UnixSeconds::new(200))
         .unwrap();
     let before = known(&manager).unwrap();
     generation(&manager, "note", note(), 300);
@@ -121,7 +121,7 @@ fn a_checkpoint_keeps_every_row_across_a_restart() {
     let (dir, manager, live) = ready();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 9)), 200)
+        .submit_update(command("u1", add("a", 9)), UnixSeconds::new(200))
         .unwrap();
     manager
         .zones()
@@ -171,7 +171,7 @@ fn a_thaw_is_one_change_at_its_time() {
     let (dir, manager, live) = ready();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 9)), 200)
+        .submit_update(command("u1", add("a", 9)), UnixSeconds::new(200))
         .unwrap();
     assert!(matches!(
         manager
@@ -212,7 +212,7 @@ fn a_deleted_zone_loses_its_rows() {
     let (dir, manager, live) = ready();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 9)), 200)
+        .submit_update(command("u1", add("a", 9)), UnixSeconds::new(200))
         .unwrap();
     let a = digest_at(&live, "a").unwrap();
     let files = |name: &str| std::path::PathBuf::from(format!("zones/example-test/{name}"));
@@ -365,7 +365,7 @@ fn a_zone_dropped_and_made_again_in_one_lock_is_one_write() {
     let (dir, manager, live) = ready();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 9)), 200)
+        .submit_update(command("u1", add("a", 9)), UnixSeconds::new(200))
         .unwrap();
     let a = digest_at(&live, "a").unwrap();
     super::DELETES.with(|deletes| deletes.set(0));
@@ -389,7 +389,7 @@ fn a_zone_dropped_and_made_again_in_one_lock_is_one_write() {
     let (dir, manager, _live) = ready();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 9)), 200)
+        .submit_update(command("u1", add("a", 9)), UnixSeconds::new(200))
         .unwrap();
     let before = super::start_tests::stored(&dir).unwrap();
     FAIL_WRITES.with(|fail| fail.set(true));

@@ -174,7 +174,7 @@ fn a_freeze_over_updates_past_the_files_is_refused() {
             replay(&manager, &live, true).unwrap();
             manager
                 .zones()
-                .submit_update(command("u9", add("c", 3)), NOW + 70)
+                .submit_update(command("u9", add("c", 3)), UnixSeconds::new(NOW + 70))
                 .unwrap();
         }
         let head = if updates { 3 } else { 2 };

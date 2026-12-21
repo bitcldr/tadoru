@@ -31,6 +31,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::{Name, Serial};
 use tadoru_core::{Again, ChangeOrigin, Revision};
@@ -98,7 +99,7 @@ mod window_tests;
 
 /// The wall clock of a sync, in seconds since 1970, which the applier reads under its lock and
 /// again after the publish of the revision ([`ZonesHandle::submit_catalog_sync_with_clock`]).
-pub type SyncClock = Arc<dyn Fn() -> i64 + Send + Sync>;
+pub type SyncClock = Arc<dyn Fn() -> UnixSeconds + Send + Sync>;
 
 /// Why a secondary catalog zone gives no plan. Its members stay as they are, and serve on their
 /// own timers (RFC 9432 section 5.1).
@@ -252,11 +253,14 @@ impl ZonesHandle<'_> {
         self,
         id: &ZoneId,
         added_in_window: usize,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<PlanRead, CommandError> {
         let applying = self.manager.hold_applying()?;
         Ok(
-            match applying.locked().plan_catalog(id, added_in_window, now)? {
+            match applying
+                .locked()
+                .plan_catalog(id, added_in_window, now.value())?
+            {
                 Err(unplanned) => PlanRead::Unplanned(unplanned),
                 Ok(basis) => PlanRead::Planned {
                     serial: basis.serial,
@@ -289,7 +293,7 @@ impl ZonesHandle<'_> {
         self,
         sync: SyncTry,
         added_in_window: usize,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Synced, CommandError> {
         self.submit_catalog_sync_with_clock(sync, added_in_window, Arc::new(move || now))
     }
@@ -327,7 +331,7 @@ impl ZonesHandle<'_> {
             copy,
             base,
             plan,
-        } = match locked.plan_catalog(&catalog, added_in_window, now)? {
+        } = match locked.plan_catalog(&catalog, added_in_window, now.value())? {
             Err(unplanned) => return Ok(Synced::Ended(SyncEnded::Unplanned(unplanned))),
             Ok(basis) => basis,
         };
@@ -391,7 +395,7 @@ impl ZonesHandle<'_> {
             clock,
         });
         let clear = ClearPrepared { manager };
-        let applied = manager.apply_locked(tried.generation(), command, Again::Never, now);
+        let applied = manager.apply_locked(tried.generation(), command, Again::Never, now.value());
         drop(clear);
         Ok(Synced::Applied {
             applied: applied?,
@@ -404,9 +408,9 @@ impl ConfigManager {
     /// The `finished_at` of the row of a command that the applier finishes at `now`: for a sync, the
     /// clock of the sync read after the publish, and never before `now`.
     pub(in crate::command) fn finished_at(&self, now: i64) -> i64 {
-        self.prepared_sync()
-            .as_ref()
-            .map_or(now, |prepared| (prepared.clock)().max(now))
+        self.prepared_sync().as_ref().map_or(now, |prepared| {
+            ((prepared.clock)().max(UnixSeconds::new(now))).value()
+        })
     }
 
     /// The cell of the sync that the applier prepared under its lock.

@@ -270,7 +270,7 @@ fn an_update_adds_one_difference_at_the_owners_of_its_change() {
     let prime = update_of("example.test", &[("p", 50, true)]);
     manager
         .zones()
-        .submit_update(sent("u0", "example-test", prime), 200)
+        .submit_update(sent("u0", "example-test", prime), UnixSeconds::new(200))
         .unwrap();
     let before = zone_of(&live, "example-test");
     let held = serials(&live, "example-test").expect("a list").len();
@@ -285,7 +285,7 @@ fn an_update_adds_one_difference_at_the_owners_of_its_change() {
     );
     manager
         .zones()
-        .submit_update(sent("u1", "example-test", change), 210)
+        .submit_update(sent("u1", "example-test", change), UnixSeconds::new(210))
         .unwrap();
     let after = zone_of(&live, "example-test");
     let (from, to) = (before.soa().serial, after.soa().serial);
@@ -327,24 +327,33 @@ fn an_acme_record_adds_one_difference_and_its_removal_another() {
     let submit =
         |record: AcmeRecord, add, now| manager.zones().submit_acme_record(record, add, now);
     let first = AcmeRecord::add(&live.load(), "example.test", OTHER).unwrap();
-    assert_eq!(submit(first, acme_id(), 200), AcmeOutcome::Applied);
+    assert_eq!(
+        submit(first, acme_id(), UnixSeconds::new(200)),
+        AcmeOutcome::Applied
+    );
     let before = zone_of(&live, "example-test");
     let held = serials(&live, "example-test").expect("a list").len();
     let add = acme_id();
     let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
-    assert_eq!(submit(record, add.clone(), 210), AcmeOutcome::Applied);
+    assert_eq!(
+        submit(record, add.clone(), UnixSeconds::new(210)),
+        AcmeOutcome::Applied
+    );
     assert_eq!(serials(&live, "example-test").unwrap().len(), held + 1);
     applies(&live, "example-test", &before);
     let middle = zone_of(&live, "example-test");
     let owner = Name::from_text("_acme-challenge.example.test").unwrap();
     let never = AcmeRecord::remove(example(), owner.clone(), VALUE, acme_id()).unwrap();
     assert!(matches!(
-        submit(never, acme_id(), 215),
+        submit(never, acme_id(), UnixSeconds::new(215)),
         AcmeOutcome::RefusedFinal(_)
     ));
     assert_eq!(serials(&live, "example-test").unwrap().len(), held + 1);
     let removal = AcmeRecord::remove(example(), owner, VALUE, add).unwrap();
-    assert_eq!(submit(removal, acme_id(), 220), AcmeOutcome::Applied);
+    assert_eq!(
+        submit(removal, acme_id(), UnixSeconds::new(220)),
+        AcmeOutcome::Applied
+    );
     assert_eq!(serials(&live, "example-test").unwrap().len(), held + 2);
     applies(&live, "example-test", &middle);
     applies(&live, "example-test", &before);
@@ -362,7 +371,7 @@ fn a_change_of_times_alone_keeps_the_list() {
     let prime = update_of("example.test", &[("p", 50, true)]);
     manager
         .zones()
-        .submit_update(sent("u0", "example-test", prime), 200)
+        .submit_update(sent("u0", "example-test", prime), UnixSeconds::new(200))
         .unwrap();
     let reading = |seconds: u64| zone::AgingNow::Running(zone::Refreshed::new(seconds).unwrap());
     let sender = IpAddr::from(SENDER);
@@ -424,7 +433,7 @@ fn a_change_of_notes_alone_keeps_the_list() {
     let prime = update_of("example.test", &[("p", 50, true)]);
     manager
         .zones()
-        .submit_update(sent("u0", "example-test", prime), 200)
+        .submit_update(sent("u0", "example-test", prime), UnixSeconds::new(200))
         .unwrap();
     let list = list_at(&live.load().zones, "example-test").unwrap();
     let held = serials(&live, "example-test").unwrap();
@@ -468,7 +477,7 @@ fn a_change_of_notes_alone_keeps_the_list() {
     let control = update_of("example.test", &[("u", 77, true)]);
     manager
         .zones()
-        .submit_update(sent("u1", "example-test", control), 300)
+        .submit_update(sent("u1", "example-test", control), UnixSeconds::new(300))
         .unwrap();
     assert_eq!(
         serials(&live, "example-test").unwrap().len(),
@@ -487,7 +496,7 @@ fn a_change_of_records_adds_one_difference() {
     let prime = update_of("example.test", &[("p", 50, true)]);
     manager
         .zones()
-        .submit_update(sent("u0", "example-test", prime), 200)
+        .submit_update(sent("u0", "example-test", prime), UnixSeconds::new(200))
         .unwrap();
     let before = zone_of(&live, "example-test");
     let held = serials(&live, "example-test").expect("a list").len();
@@ -505,10 +514,12 @@ fn a_change_of_records_adds_one_difference() {
     };
     let answer = |key: &str, precondition: Option<&str>, now: i64| {
         let sent = submission_of("example-test", key, precondition, "op", lists.clone());
-        match manager
-            .zones()
-            .submit_record_change(&sent, &|| now, &|| true, &|| now)
-        {
+        match manager.zones().submit_record_change(
+            &sent,
+            &|| UnixSeconds::new(now),
+            &|| true,
+            &|| UnixSeconds::new(now),
+        ) {
             RecordChangeOutcome::Answered(answer) => answer,
             RecordChangeOutcome::Abandoned => panic!("abandoned"),
         }
@@ -562,20 +573,20 @@ fn a_zone_whose_head_did_not_settle_keeps_its_list_through_an_update_of_another(
         let update = update_of("example.test", &[(name, last, true)]);
         manager
             .zones()
-            .submit_update(sent(name, "example-test", update), now)
+            .submit_update(sent(name, "example-test", update), UnixSeconds::new(now))
             .unwrap();
     }
     let update = update_of("other.test", &[("o0", 60, true)]);
     manager
         .zones()
-        .submit_update(sent("o0", "other-test", update), 215)
+        .submit_update(sent("o0", "other-test", update), UnixSeconds::new(215))
         .unwrap();
     armed.store(true, Ordering::SeqCst);
     let update = update_of("example.test", &[("u2", 52, true)]);
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         manager
             .zones()
-            .submit_update(sent("u2", "example-test", update), 220)
+            .submit_update(sent("u2", "example-test", update), UnixSeconds::new(220))
     }));
     assert!(panicked.is_err());
     let list = list_at(&live.load().zones, "example-test").expect("a list");
@@ -584,7 +595,7 @@ fn a_zone_whose_head_did_not_settle_keeps_its_list_through_an_update_of_another(
     let update = update_of("other.test", &[("o1", 61, true)]);
     manager
         .zones()
-        .submit_update(sent("o1", "other-test", update), 230)
+        .submit_update(sent("o1", "other-test", update), UnixSeconds::new(230))
         .unwrap();
     assert_eq!(serials(&live, "other-test").unwrap().len(), other + 1);
     assert_eq!(list_at(&live.load().zones, "example-test"), Some(list));
@@ -603,7 +614,7 @@ fn a_journal_publish_off_its_base_walks_every_owner() {
     let prime = update_of("example.test", &[("p", 50, true)]);
     manager
         .zones()
-        .submit_update(sent("u0", "example-test", prime), 200)
+        .submit_update(sent("u0", "example-test", prime), UnixSeconds::new(200))
         .unwrap();
     let snapshot = live.snapshot();
     let copy = zone_of(&live, "example-test");
@@ -669,7 +680,7 @@ fn no_list_exists_where_the_switch_is_off() {
             let update = update_of("example.test", &[(name, last, true)]);
             manager
                 .zones()
-                .submit_update(sent(name, "example-test", update), now)
+                .submit_update(sent(name, "example-test", update), UnixSeconds::new(now))
                 .unwrap();
         }
         let built = super::OWNERS_BUILT.with(core::cell::Cell::get);
@@ -700,7 +711,7 @@ fn the_line_of_an_empty_list_goes_out_once_its_publish_lands() {
     let prime = update_of("example.test", &[("p", 50, true)]);
     manager
         .zones()
-        .submit_update(sent("u0", "example-test", prime), 200)
+        .submit_update(sent("u0", "example-test", prime), UnixSeconds::new(200))
         .unwrap();
     let list = list_at(&live.load().zones, "example-test").expect("a list");
     let owners: Vec<String> = (0..20).map(|host| format!("h{host:02}")).collect();
@@ -715,7 +726,7 @@ fn the_line_of_an_empty_list_goes_out_once_its_publish_lands() {
         let update = update_of("example.test", &records);
         let failed = manager
             .zones()
-            .submit_update(sent("u1", "example-test", update), 210);
+            .submit_update(sent("u1", "example-test", update), UnixSeconds::new(210));
         assert!(failed.is_err(), "{failed:?}");
     });
     assert_eq!(
@@ -728,7 +739,7 @@ fn the_line_of_an_empty_list_goes_out_once_its_publish_lands() {
         let update = update_of("example.test", &records);
         manager
             .zones()
-            .submit_update(sent("u2", "example-test", update), 220)
+            .submit_update(sent("u2", "example-test", update), UnixSeconds::new(220))
             .unwrap();
     });
     assert_eq!(emptied(&logs, "example-test"), ["bound"], "{logs}");
@@ -746,7 +757,7 @@ fn a_start_publishes_an_empty_list_and_the_next_update_adds_one() {
         let update = update_of("example.test", &[(name, last, true)]);
         manager
             .zones()
-            .submit_update(sent(name, "example-test", update), now)
+            .submit_update(sent(name, "example-test", update), UnixSeconds::new(now))
             .unwrap();
     }
     assert!(
@@ -778,7 +789,7 @@ fn a_start_publishes_an_empty_list_and_the_next_update_adds_one() {
     let update = update_of("example.test", &[("u2", 52, true)]);
     manager
         .zones()
-        .submit_update(sent("u2", "example-test", update), 400)
+        .submit_update(sent("u2", "example-test", update), UnixSeconds::new(400))
         .unwrap();
     assert_eq!(
         serials(&live, "example-test"),
@@ -1023,7 +1034,7 @@ fn a_checkpoint_keeps_the_list() {
         let update = update_of("example.test", &[(name, last, true)]);
         manager
             .zones()
-            .submit_update(sent(name, "example-test", update), now)
+            .submit_update(sent(name, "example-test", update), UnixSeconds::new(now))
             .unwrap();
     }
     let list = list_at(&live.load().zones, "example-test").expect("a list");
@@ -1044,7 +1055,7 @@ fn a_checkpoint_keeps_the_list() {
     let update = update_of("example.test", &[("u2", 52, true)]);
     manager
         .zones()
-        .submit_update(sent("u2", "example-test", update), 310)
+        .submit_update(sent("u2", "example-test", update), UnixSeconds::new(310))
         .unwrap();
     assert_eq!(serials(&live, "example-test").unwrap().len(), held + 1);
 }
@@ -1058,7 +1069,7 @@ fn a_freeze_keeps_the_list() {
     let update = update_of("example.test", &[("u0", 50, true)]);
     manager
         .zones()
-        .submit_update(sent("u0", "example-test", update), 200)
+        .submit_update(sent("u0", "example-test", update), UnixSeconds::new(200))
         .unwrap();
     assert!(
         !serials(&live, "example-test").unwrap().is_empty(),

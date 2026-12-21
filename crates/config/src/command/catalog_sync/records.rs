@@ -68,7 +68,7 @@ fn plan_of_x(server: &Server) -> PlanRead {
     server
         .manager()
         .zones()
-        .catalog_plan(&other_id(), 0, now)
+        .catalog_plan(&other_id(), 0, UnixSeconds::new(now))
         .unwrap()
 }
 
@@ -578,7 +578,11 @@ fn a_record_with_no_catalogs_makes_a_catalog_with_members_wait() {
         attempt: 1,
     };
     let now = server.now();
-    let (_, planned) = applied(server.manager().zones().submit_catalog_sync(sync, 0, now));
+    let (_, planned) = applied(server.manager().zones().submit_catalog_sync(
+        sync,
+        0,
+        UnixSeconds::new(now),
+    ));
     assert_eq!(planned.add().len(), 1);
 }
 
@@ -955,7 +959,7 @@ fn a_new_plan_at_the_same_try_is_another_command() {
     let full = server
         .manager()
         .zones()
-        .catalog_plan(&catalog_id(), 199, now)
+        .catalog_plan(&catalog_id(), 199, UnixSeconds::new(now))
         .unwrap();
     assert_eq!(ready(full).add().len(), 1, "the window takes one name");
     crashed(&mut server, CrashBefore::Mark, |server| {

@@ -15,7 +15,7 @@ fn the_start_reads_a_zone_of_a_change_of_records_held() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 100)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(100))
         .unwrap();
     let sent = submission("example-test", "k1", None, "op");
     assert!(landed(&answer(&manager, &sent, 200)));

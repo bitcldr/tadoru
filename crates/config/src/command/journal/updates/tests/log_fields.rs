@@ -51,7 +51,7 @@ fn the_event_of_a_checkpoint_writes_the_revision_as_a_number() {
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
         manager
             .zones()
-            .submit_update(command(name, add(label, last)), 200)
+            .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
             .unwrap();
     }
     let mut ran = None;

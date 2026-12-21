@@ -10,7 +10,7 @@ use dns_proto::{Class, Name, RData, Record, Ttl, Update, UpdateRecord};
 use sha2::Digest;
 use state::{AcmeAction, AcmeEntry, ControlStore, StoreError};
 use tadoru_core::acme::{AcmeOutcome, is_acme_id};
-use tadoru_core::{ChangeOrigin, CommandId, CommandState};
+use tadoru_core::{ChangeOrigin, CommandId, CommandState, UnixSeconds};
 
 use super::updates::{UpdateDone, UpdateFailed};
 #[cfg(test)]
@@ -400,7 +400,12 @@ impl ZonesHandle<'_> {
     /// command takes its id. The task retries an add with the same id (`DNS01_TRIES` of the `acme`
     /// crate), and the 7 days cover those repeats. A caller that passes an id of its own is outside
     /// that guarantee.
-    pub fn submit_acme_record(self, record: AcmeRecord, id: CommandId, now: i64) -> AcmeOutcome {
+    pub fn submit_acme_record(
+        self,
+        record: AcmeRecord,
+        id: CommandId,
+        now: UnixSeconds,
+    ) -> AcmeOutcome {
         if !is_acme_id(&id) {
             return AcmeOutcome::RefusedFinal(format!(
                 "{id} is not the id of an ACME record, acme: and 32 hex digits"
@@ -416,7 +421,8 @@ impl ZonesHandle<'_> {
             payload: Payload::AcmeRecord(record),
         };
         outcome_of(
-            self.manager.submit_change(command, now, &|| true, &|| now),
+            self.manager
+                .submit_change(command, now.value(), &|| true, &|| now.value()),
             removal,
         )
     }

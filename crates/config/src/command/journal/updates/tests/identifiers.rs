@@ -11,19 +11,19 @@ fn a_repeat_and_an_update_that_changes_nothing_write_nothing() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add_host()), 200)
+        .submit_update(command("u1", add_host()), UnixSeconds::new(200))
         .unwrap();
     assert_eq!(
         manager
             .zones()
-            .submit_update(command("u1", add_host()), 210)
+            .submit_update(command("u1", add_host()), UnixSeconds::new(210))
             .unwrap(),
         UpdateDone::Repeated
     );
     assert_eq!(
         manager
             .zones()
-            .submit_update(command("u2", add_host()), 220)
+            .submit_update(command("u2", add_host()), UnixSeconds::new(220))
             .unwrap(),
         UpdateDone::Unchanged
     );
@@ -43,7 +43,7 @@ fn an_update_needs_its_own_identifier_and_a_published_zone() {
     let (_dir, manager, _live) = serving();
     let error = manager
         .zones()
-        .submit_update(command("add-zone", add_host()), 200)
+        .submit_update(command("add-zone", add_host()), UnixSeconds::new(200))
         .expect_err("the identifier names a revision");
     assert!(matches!(
         error,
@@ -53,7 +53,7 @@ fn an_update_needs_its_own_identifier_and_a_published_zone() {
     let (_dir, bare) = crate::command::tests::manager();
     let error = bare
         .zones()
-        .submit_update(command("u1", add_host()), 200)
+        .submit_update(command("u1", add_host()), UnixSeconds::new(200))
         .expect_err("nothing is published");
     assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
 }
@@ -228,7 +228,9 @@ fn the_same_add_sent_twice_applies_once_and_is_never_repeated() {
         zone::Sender::new(sender(), zone::Transport::Stream),
         Transport::Tcp,
     );
-    let outcome = manager.zones().submit_update(first.clone(), 200);
+    let outcome = manager
+        .zones()
+        .submit_update(first.clone(), UnixSeconds::new(200));
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     let second = update_command(
         example_test(),
@@ -236,9 +238,9 @@ fn the_same_add_sent_twice_applies_once_and_is_never_repeated() {
         zone::Sender::new(sender(), zone::Transport::Stream),
         Transport::Tcp,
     );
-    let outcome = manager.zones().submit_update(second, 210);
+    let outcome = manager.zones().submit_update(second, UnixSeconds::new(210));
     assert_eq!(outcome.unwrap(), UpdateDone::Unchanged);
-    let outcome = manager.zones().submit_update(first, 220);
+    let outcome = manager.zones().submit_update(first, UnixSeconds::new(220));
     assert_eq!(outcome.unwrap(), UpdateDone::Repeated);
 }
 
@@ -258,15 +260,18 @@ fn a_reused_id_is_told_apart_by_its_transport_not_its_sender() {
     assert_ne!(derived(&base), derived(&tls));
     let (_dir, manager, _live) = serving();
     assert_eq!(
-        manager.zones().submit_update(base, 200).unwrap(),
+        manager
+            .zones()
+            .submit_update(base, UnixSeconds::new(200))
+            .unwrap(),
         UpdateDone::Applied
     );
     let error = manager
         .zones()
-        .submit_update(tls, 210)
+        .submit_update(tls, UnixSeconds::new(210))
         .expect_err("another change");
     assert!(error.to_string().contains("another change"), "{error}");
-    let outcome = manager.zones().submit_update(other, 220);
+    let outcome = manager.zones().submit_update(other, UnixSeconds::new(220));
     assert_eq!(outcome.unwrap(), UpdateDone::Repeated);
     let row = manager.control.get(&id("x")).unwrap().unwrap();
     let address = stranger().to_string();
@@ -279,7 +284,7 @@ fn a_reused_identifier_for_another_zone_is_refused() {
     let (_dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let other = Command {
         payload: Payload::ZoneUpdate {
@@ -292,7 +297,7 @@ fn a_reused_identifier_for_another_zone_is_refused() {
     };
     let error = manager
         .zones()
-        .submit_update(other, 210)
+        .submit_update(other, UnixSeconds::new(210))
         .expect_err("another change");
     assert!(matches!(error, UpdateFailed::Failed { .. }), "{error}");
 }

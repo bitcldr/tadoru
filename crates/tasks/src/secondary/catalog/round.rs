@@ -19,6 +19,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use config::{CommandError, ConfigManager, PlanRead, SyncEnded, SyncTry, Synced, Unplanned};
 use dns_proto::Serial;
@@ -183,7 +184,7 @@ pub(in super::super) fn round(
         shared.hooks.catalog.before_plan(manager);
         let read = manager
             .zones()
-            .catalog_plan(&id, count, seconds(wall.now()));
+            .catalog_plan(&id, count, UnixSeconds::new(seconds(wall.now())));
         #[cfg(test)]
         shared
             .hooks
@@ -323,7 +324,7 @@ fn filled(
             shared.hooks.catalog.before_read(manager);
             let wall = accounting.low_at(Instant::now());
             let since = seconds(wall) - i64::try_from(DAY.as_secs() + 1).unwrap_or(i64::MAX);
-            manager.zones().catalog_syncs(since)
+            manager.zones().catalog_syncs(UnixSeconds::new(since))
         }
         false => manager.zones().catalog_syncs_after(Revision::new(counted)),
     }
@@ -341,7 +342,9 @@ fn filled(
     }
     // The stamp is no earlier than the moment that the pace began to count the rows a full day.
     let stamp = accounting.high_at(instant);
-    let settled = manager.zones().settle_catalog_syncs(seconds(stamp));
+    let settled = manager
+        .zones()
+        .settle_catalog_syncs(UnixSeconds::new(seconds(stamp)));
     Ok(settled.err().map(|error| error.to_string()))
 }
 
@@ -446,7 +449,9 @@ pub(super) fn submit(
     let _ = shared;
     let clock = move || {
         let now = wall.now();
-        seconds(accounting.map_or(now, |accounting| accounting.stamp(now, Instant::now())))
+        UnixSeconds::new(seconds(
+            accounting.map_or(now, |accounting| accounting.stamp(now, Instant::now())),
+        ))
     };
     manager
         .zones()

@@ -6,6 +6,7 @@
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use tadoru_core::UnixSeconds;
 
 use zone::catalog::CatalogReleased;
 
@@ -362,7 +363,11 @@ async fn a_release_with_no_catalog_zone_answers_at_once() {
         .running
         .manager
         .zones()
-        .catalog_plan(&super::super::zone_id(X), 0, server.wall())
+        .catalog_plan(
+            &super::super::zone_id(X),
+            0,
+            UnixSeconds::new(server.wall()),
+        )
         .unwrap();
     let config::PlanRead::Planned { plan, .. } = read else {
         panic!("no plan: {read:?}");

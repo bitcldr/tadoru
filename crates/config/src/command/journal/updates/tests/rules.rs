@@ -111,7 +111,7 @@ fn an_update_applied_after_the_list_narrowed_is_refused() {
         generation(&manager, name, narrowing, 150);
         let refused = manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .expect_err("the sender left the list");
         assert!(
             matches!(&refused, UpdateFailed::Refused { rcode: Rcode::REFUSED, reason }
@@ -128,7 +128,7 @@ fn an_update_applied_after_the_list_narrowed_is_refused() {
         generation(&manager, name, widening, 150);
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         assert_eq!(transactions(&dir), [(1, 1, 2)], "{name}");
     }
@@ -149,12 +149,12 @@ fn a_rule_that_the_files_break_and_a_journal_mends_refuses_nothing() {
             let delete = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
             manager
                 .zones()
-                .submit_update(command_other("o1", delete), 200)
+                .submit_update(command_other("o1", delete), UnixSeconds::new(200))
                 .unwrap();
             let address = update_in(OTHER, &address_record(25), b"\x04mail");
             manager
                 .zones()
-                .submit_update(command_other("o2", address), 201)
+                .submit_update(command_other("o2", address), UnixSeconds::new(201))
                 .unwrap();
         }
         let records = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
@@ -257,7 +257,10 @@ fn a_refusal_of_the_set_alone_is_refused() {
     rest.extend_from_slice(b"\x02c8\x07example\x04test\x00");
     let error = manager
         .zones()
-        .submit_update(command("u1", update(&rest, b"\x02c7")), 200)
+        .submit_update(
+            command("u1", update(&rest, b"\x02c7")),
+            UnixSeconds::new(200),
+        )
         .expect_err("nine links");
     assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
     assert!(
@@ -295,7 +298,7 @@ fn an_update_that_breaks_a_check_across_files_is_refused() {
     let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
     let error = manager
         .zones()
-        .submit_update(command("u1", delete), 200)
+        .submit_update(command("u1", delete), UnixSeconds::new(200))
         .expect_err("the forward would land in the zone");
     assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
     assert!(!journal(&dir).exists(), "nothing was written");
@@ -326,7 +329,7 @@ fn a_rule_removed_while_an_update_waits_refuses_it() {
         generation(&manager, "rules", edit, 150);
         let outcome = manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200);
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200));
         if applies {
             assert_eq!(outcome.unwrap(), UpdateDone::Applied, "{case}");
             continue;
@@ -367,19 +370,22 @@ fn a_deletion_of_a_name_reads_the_types_it_holds_under_the_lock() {
         generation(&manager, "rules", edit, 150);
         let outcome = manager
             .zones()
-            .submit_update(command("a1", add("n", 1)), 200);
+            .submit_update(command("a1", add("n", 1)), UnixSeconds::new(200));
         assert_eq!(outcome.unwrap(), UpdateDone::Applied);
         if txt_first {
             let second = std::net::IpAddr::from([192, 0, 2, 2]);
             let txt = sent_by(command("t1", txt.clone()), second, Transport::Tcp);
             assert_eq!(
-                manager.zones().submit_update(txt, 210).unwrap(),
+                manager
+                    .zones()
+                    .submit_update(txt, UnixSeconds::new(210))
+                    .unwrap(),
                 UpdateDone::Applied
             );
         }
         let outcome = manager
             .zones()
-            .submit_update(command("d1", delete.clone()), 220);
+            .submit_update(command("d1", delete.clone()), UnixSeconds::new(220));
         match txt_first {
             true => {
                 let error = outcome.expect_err("the name holds a TXT set");
@@ -408,33 +414,29 @@ fn udp_without_its_rule_is_refused_under_the_lock() {
             })
         )
     };
-    assert!(refused(
-        manager
-            .zones()
-            .submit_update(over("u1", Transport::Udp), 200)
-    ));
-    assert!(refused(
-        manager
-            .zones()
-            .submit_update(over("h1", Transport::Https), 200)
-    ));
+    assert!(refused(manager.zones().submit_update(
+        over("u1", Transport::Udp),
+        UnixSeconds::new(200)
+    )));
+    assert!(refused(manager.zones().submit_update(
+        over("h1", Transport::Https),
+        UnixSeconds::new(200)
+    )));
     let udp = format!("{ZONE_META}udp = true\n");
     let edit = crate::command::tests::replace("zones/example-test/zone.toml", &udp);
     generation(&manager, "udp", edit, 250);
     let outcome = manager
         .zones()
-        .submit_update(over("u2", Transport::Udp), 300);
+        .submit_update(over("u2", Transport::Udp), UnixSeconds::new(300));
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
-    assert!(refused(
-        manager
-            .zones()
-            .submit_update(over("h2", Transport::Https), 300)
-    ));
-    assert!(refused(
-        manager
-            .zones()
-            .submit_update(over("h3", Transport::Http3), 300)
-    ));
+    assert!(refused(manager.zones().submit_update(
+        over("h2", Transport::Https),
+        UnixSeconds::new(300)
+    )));
+    assert!(refused(manager.zones().submit_update(
+        over("h3", Transport::Http3),
+        UnixSeconds::new(300)
+    )));
 }
 
 /// A zone that the revision lists as unmarked, with no anchor, whose file base is below the
@@ -449,11 +451,11 @@ fn a_listed_zone_keeps_the_rule_of_the_base() {
         let (dir, manager, _live) = serving();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         manager
             .zones()
-            .submit_update(command("u2", add("b", 2)), 201)
+            .submit_update(command("u2", add("b", 2)), UnixSeconds::new(201))
             .unwrap();
         with_records(&manager, "host IN A 192.0.2.80\n");
         let journal_id = manager.control.places_of(&id("u2")).unwrap()[0].journal;

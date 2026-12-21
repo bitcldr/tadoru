@@ -13,7 +13,7 @@ fn a_journal_cut_to_its_header_is_refused_by_the_ledger() {
     let header_only = {
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         let bytes = std::fs::read(journal(&dir)).unwrap();
         let (_, length) = Header::read(&bytes).unwrap();
@@ -23,7 +23,7 @@ fn a_journal_cut_to_its_header_is_refused_by_the_ledger() {
     manager.heads.lock().unwrap().clear();
     let error = manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 210)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(210))
         .expect_err("the ledger knows sequence 1");
     assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
     assert!(transactions(&dir).is_empty());
@@ -299,7 +299,7 @@ fn a_frozen_journal_takes_no_remake_and_no_cut() {
     assert!(
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 310)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(310))
             .is_err()
     );
     assert!(!journal(&dir).exists(), "no journal made again");
@@ -316,7 +316,7 @@ fn a_cut_below_the_head_mark_moves_the_marks() {
     for (name, label, at) in [("u1", "a", 200), ("u2", "b", 201), ("u3", "c", 202)] {
         manager
             .zones()
-            .submit_update(command(name, add(label, 1)), at)
+            .submit_update(command(name, add(label, 1)), UnixSeconds::new(at))
             .unwrap();
     }
     generation(&manager, "n1", note_at("one"), 250);
@@ -371,7 +371,7 @@ fn a_cut_below_the_head_mark_moves_the_marks() {
     assert!(serves(&live, "a") && !serves(&live, "b"));
     manager
         .zones()
-        .submit_update(command("u4", add("d", 4)), 400)
+        .submit_update(command("u4", add("d", 4)), UnixSeconds::new(400))
         .unwrap();
     generation(&manager, "n3", note_at("three"), 450);
     let marks = running_marks(&manager);
@@ -396,7 +396,7 @@ fn a_cut_short_of_its_point_keeps_the_marks() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     generation(&manager, "n1", note_at("one"), 250);
     let parent = running_marks(&manager);
@@ -405,7 +405,7 @@ fn a_cut_short_of_its_point_keeps_the_marks() {
     let (manager, _live, _replayed) = restarted(&dir);
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 260)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(260))
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
     let zones = dir.path().join("state").join(crate::ZONES_DIR);
@@ -456,7 +456,7 @@ fn a_cut_of_an_unmarked_journal_is_marked_from_its_floor() {
     for (name, label, at) in [("u1", "a", 200), ("u2", "b", 201)] {
         manager
             .zones()
-            .submit_update(command(name, add(label, 1)), at)
+            .submit_update(command(name, add(label, 1)), UnixSeconds::new(at))
             .unwrap();
     }
     let revision = manager.generations.current().unwrap().unwrap();
@@ -558,18 +558,18 @@ fn the_count_of_a_remake_reads_the_cut_point_and_no_pair_behind_a_remake() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     generation(&manager, "n1", note_at("one"), 250);
     drop(manager);
     let (manager, _live, _replayed) = restarted(&dir);
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 260)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(260))
         .unwrap();
     manager
         .zones()
-        .submit_update(command("u3", add("c", 3)), 261)
+        .submit_update(command("u3", add("c", 3)), UnixSeconds::new(261))
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
     let zones = dir.path().join("state").join(crate::ZONES_DIR);
@@ -825,7 +825,7 @@ fn the_last_whole_frame_alone_gives_the_count() {
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
         manager
             .zones()
-            .submit_update(command(name, add(label, last)), 200)
+            .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
             .unwrap();
     }
     drop(manager);
@@ -857,7 +857,7 @@ fn a_cut_of_a_stopped_zone_starts_from_its_files() {
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
         manager
             .zones()
-            .submit_update(command(name, add(label, last)), 200)
+            .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
             .unwrap();
     }
     drop(manager);
@@ -893,7 +893,7 @@ fn a_cut_keeps_the_header_base_where_the_floor_is_above_it() {
     let (dir, manager, live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let after_one = live
         .load()
@@ -905,7 +905,7 @@ fn a_cut_keeps_the_header_base_where_the_floor_is_above_it() {
     for (name, label, last) in [("u2", "b", 2), ("u3", "c", 3)] {
         manager
             .zones()
-            .submit_update(command(name, add(label, last)), 210)
+            .submit_update(command(name, add(label, last)), UnixSeconds::new(210))
             .unwrap();
     }
     let records = crate::command::tests::replace("zones/example-test/records.zone", &after_one);
@@ -1293,7 +1293,7 @@ fn cut_starts_and_takes_updates(dir: &tempfile::TempDir, point: u64, case: &str)
     assert_eq!(replayed.replayed, [(example_test(), count)], "{case}");
     manager
         .zones()
-        .submit_update(command("u9", add("z", 9)), 600)
+        .submit_update(command("u9", add("z", 9)), UnixSeconds::new(600))
         .unwrap();
     let place = manager.control.places_of(&id("u9")).unwrap()[0];
     let (header, _) = Header::read(&std::fs::read(journal(dir)).unwrap()).unwrap();
@@ -1356,7 +1356,7 @@ fn a_cut_stopped_after_each_step_is_finished_with_one_row() {
             );
             manager
                 .zones()
-                .submit_update(command("u4", add("d", 4)), 600)
+                .submit_update(command("u4", add("d", 4)), UnixSeconds::new(600))
                 .unwrap();
             let place = manager.control.places_of(&id("u4")).unwrap()[0];
             assert_eq!((place.journal, place.sequence), (cut, 3), "{case}");
@@ -1388,7 +1388,7 @@ fn a_cut_at_the_header_base_keeps_no_frame() {
     assert!(replayed.replayed.is_empty(), "{:?}", replayed.replayed);
     manager
         .zones()
-        .submit_update(command("u4", add("d", 4)), 600)
+        .submit_update(command("u4", add("d", 4)), UnixSeconds::new(600))
         .unwrap();
     let place = manager.control.places_of(&id("u4")).unwrap()[0];
     assert_eq!(
@@ -1593,7 +1593,10 @@ fn a_cut_survives_a_generation_that_marks_past_it() {
         let name = format!("u{last}");
         manager
             .zones()
-            .submit_update(command(&name, add(&format!("h{last}"), last)), 200)
+            .submit_update(
+                command(&name, add(&format!("h{last}"), last)),
+                UnixSeconds::new(200),
+            )
             .unwrap();
     }
     // The head mark that the generation must record: transaction 100, with its checksum.
@@ -1704,7 +1707,7 @@ fn the_start_moves_a_header_cut_short_aside() {
     );
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 300)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(300))
         .unwrap();
     assert!(path.exists());
 }
@@ -1723,7 +1726,7 @@ fn a_remake_is_refused_where_a_forward_needs_a_cut_of_its_journal() {
         .zones()
         .submit_update(
             command_other("o1", update_in(OTHER, &delegation, b"\x03iot")),
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     let forward = "[[forward]]\nsuffix = \"iot.other.test\"\nto = [\"192.0.2.53\"]\n";
@@ -1762,7 +1765,7 @@ fn a_cut_that_keeps_a_breaking_frame_and_drops_its_mend_is_refused() {
     for (name, change) in [("o1", delete.clone()), ("o2", alias), ("o3", delete)] {
         manager
             .zones()
-            .submit_update(command_other(name, change), 200)
+            .submit_update(command_other(name, change), UnixSeconds::new(200))
             .unwrap();
     }
     let records = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
@@ -1771,7 +1774,7 @@ fn a_cut_that_keeps_a_breaking_frame_and_drops_its_mend_is_refused() {
     let more = update_in(OTHER, &address_record(26), b"\x04more");
     manager
         .zones()
-        .submit_update(command_other("o4", more), 260)
+        .submit_update(command_other("o4", more), UnixSeconds::new(260))
         .unwrap();
     drop(manager);
     damage_other(&dir);
@@ -1901,7 +1904,10 @@ fn a_stub_at_a_cut_that_an_update_added_passes() {
     cut.extend_from_slice(b"\x02ns\x07example\x03org\x00");
     manager
         .zones()
-        .submit_update(command("cut", update(&cut, b"\x03iot")), 200)
+        .submit_update(
+            command("cut", update(&cut, b"\x03iot")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     generation(&manager, "stub", stub_at_iot("example.test"), 260);
     assert!(matches!(
@@ -1949,7 +1955,7 @@ fn an_update_that_removes_the_cut_over_a_stub_is_refused() {
     };
     let refused = manager
         .zones()
-        .submit_update(command, 230)
+        .submit_update(command, UnixSeconds::new(230))
         .expect_err("the cut over a stub");
     let said = format!("{refused:?}");
     assert!(said.contains("inside the zone third-test"), "{said}");
@@ -1970,7 +1976,7 @@ fn a_listed_journal_is_not_cut_and_must_be_its_own() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     with_records(&manager, "host IN A 192.0.2.80\n");
     drop(manager);
@@ -2014,7 +2020,7 @@ fn a_header_cut_short_is_moved_aside_only_where_nothing_marks_it() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     generation(&manager, "note", note(), 250);
     drop(manager);
@@ -2036,7 +2042,7 @@ fn a_header_cut_short_is_moved_aside_only_where_nothing_marks_it() {
     assert!(path.with_extension("jnl.torn").exists(), "moved aside");
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 300)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(300))
         .unwrap();
 }
 
@@ -2047,7 +2053,7 @@ fn the_start_cuts_a_torn_append() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     drop(manager);
     let path = journal(&dir);
@@ -2066,7 +2072,7 @@ fn the_start_cuts_a_torn_append() {
     assert!(serves(&live, "a"));
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 300)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
         .unwrap();
 }
 
@@ -2082,7 +2088,7 @@ fn a_journal_cut_below_the_head_of_its_marks_is_refused() {
     let (elsewhere, other, _other_live) = serving();
     other
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let bytes = std::fs::read(journal(&elsewhere)).unwrap();
     let (dir, manager, _live) = serving();
@@ -2109,7 +2115,7 @@ fn a_journal_cut_below_the_head_of_its_marks_is_refused() {
     std::fs::write(journal(&dir), &bytes[..length]).unwrap();
     let error = manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 300)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
         .expect_err("the marks name transaction 1");
     assert!(
         matches!(&error, UpdateFailed::Failed { reason } if reason.contains("lost")),
@@ -2128,7 +2134,7 @@ fn a_header_rewritten_with_a_cut_is_refused() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let bytes = std::fs::read(journal(&dir)).unwrap();
     let (mut header, length) = Header::read(&bytes).unwrap();
@@ -2142,7 +2148,7 @@ fn a_header_rewritten_with_a_cut_is_refused() {
     std::fs::write(journal(&dir), &rewritten).unwrap();
     let error = manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 300)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
         .expect_err("another header");
     assert!(
         matches!(&error, UpdateFailed::Failed { reason } if reason.contains("lost")),
@@ -2162,7 +2168,7 @@ fn a_journal_cut_to_the_place_of_the_head_is_lost() {
         let (dir, manager, _live) = serving();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         let bytes = std::fs::read(journal(&dir)).unwrap();
         let reading = zone::journal::read(&bytes).unwrap();
@@ -2185,7 +2191,7 @@ fn a_journal_cut_to_the_place_of_the_head_is_lost() {
         );
         let error = manager
             .zones()
-            .submit_update(command("u2", add("b", 2)), 300)
+            .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
             .expect_err("another history");
         assert!(
             refused_and_stopped(&manager, &error, files_alone, "does not hold the marks"),

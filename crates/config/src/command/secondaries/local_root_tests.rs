@@ -241,7 +241,7 @@ fn a_local_root_over_a_journal_takes_no_change_of_kind() {
     let (_dir, manager, _live) = serving_with(|manager| manager);
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 110)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(110))
         .expect("an update journals a transaction");
     let meta = std::path::PathBuf::from("zones/example-test/zone.toml");
     let submit = |name: &str, payload: Payload, at: i64| {
@@ -341,7 +341,7 @@ fn a_checkpoint_of_a_local_root_is_refused_before_the_journal() {
     assert!(first.contains("it has no journal"), "{first}");
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 110)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(110))
         .expect("an update journals a transaction");
     let meta = std::path::PathBuf::from("zones/example-test/zone.toml");
     let submit = |name: &str, payload: Payload, at: i64| {

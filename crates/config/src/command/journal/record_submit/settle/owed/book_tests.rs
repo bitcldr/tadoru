@@ -204,7 +204,7 @@ fn a_try_of_a_zone_that_a_generation_deleted() {
             let held = row
                 .manager
                 .zones()
-                .submit_update(update("u8", add("x", 7)), 127)
+                .submit_update(update("u8", add("x", 7)), UnixSeconds::new(127))
                 .expect_err("the old result holds the zone until a try");
             assert!(
                 held.to_string().contains("owes the result"),
@@ -225,7 +225,7 @@ fn a_try_of_a_zone_that_a_generation_deleted() {
         let next = row
             .manager
             .zones()
-            .submit_update(update("u9", add("y", 8)), 140);
+            .submit_update(update("u9", add("y", 8)), UnixSeconds::new(140));
         match case {
             "another journal" => {
                 next.unwrap();

@@ -83,7 +83,7 @@ fn an_update_counts_past_a_row_ahead_of_its_head() {
         fail_next(&manager, committed);
         let refused = manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), NOW + 10)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(NOW + 10))
             .unwrap_err();
         assert!(
             matches!(&refused, UpdateFailed::Failed { reason } if reason.contains("serial witness")),
@@ -97,7 +97,7 @@ fn an_update_counts_past_a_row_ahead_of_its_head() {
         assert_eq!(row_serial(&manager), Some(ahead), "committed: {committed}");
         manager
             .zones()
-            .submit_update(command("u2", add("b", 2)), NOW + 20)
+            .submit_update(command("u2", add("b", 2)), UnixSeconds::new(NOW + 20))
             .unwrap();
         let expected = ahead + 1;
         assert_eq!(served(&live, "example-test").0, expected);
@@ -121,7 +121,7 @@ fn a_failed_row_refuses_the_update_before_its_append() {
         }
         let answered = manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), NOW + 10);
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(NOW + 10));
         let recorded = manager
             .control
             .get(&crate::command::tests::id("u1"))
@@ -489,8 +489,9 @@ fn answer(
 ) -> crate::command::journal::record_submit::RecordChangeAnswer {
     match manager
         .zones()
-        .submit_record_change(sent, &|| now, &|| true, &|| now)
-    {
+        .submit_record_change(sent, &|| UnixSeconds::new(now), &|| true, &|| {
+            UnixSeconds::new(now)
+        }) {
         crate::command::journal::record_submit::RecordChangeOutcome::Answered(answer) => answer,
         crate::command::journal::record_submit::RecordChangeOutcome::Abandoned => {
             panic!("abandoned")
@@ -609,13 +610,13 @@ fn an_acme_record_counts_past_a_row_ahead_of_its_head() {
         fail_next(&manager, committed);
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), NOW + 10)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(NOW + 10))
             .unwrap_err();
         let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
         assert_eq!(
             manager
                 .zones()
-                .submit_acme_record(record, acme_id(), NOW + 20),
+                .submit_acme_record(record, acme_id(), UnixSeconds::new(NOW + 20)),
             AcmeOutcome::Applied
         );
         assert!(serves_challenge(&live));
@@ -643,7 +644,7 @@ fn a_failed_row_refuses_an_acme_record_for_a_retry() {
     let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
     match manager
         .zones()
-        .submit_acme_record(record, first.clone(), NOW + 10)
+        .submit_acme_record(record, first.clone(), UnixSeconds::new(NOW + 10))
     {
         AcmeOutcome::RefusedRetry(reason) => {
             assert!(reason.contains("serial witness"), "{reason}");
@@ -658,7 +659,7 @@ fn a_failed_row_refuses_an_acme_record_for_a_retry() {
     assert_eq!(
         manager
             .zones()
-            .submit_acme_record(record, acme_id(), NOW + 20),
+            .submit_acme_record(record, acme_id(), UnixSeconds::new(NOW + 20)),
         AcmeOutcome::Applied
     );
     assert!(serves_challenge(&live));
@@ -691,7 +692,7 @@ fn a_writer_at_the_end_of_its_history_stops_its_zone() {
         let answered = tracing::dispatcher::with_default(&dispatch, || {
             manager
                 .zones()
-                .submit_update(command("u1", add("a", 1)), NOW + 20)
+                .submit_update(command("u1", add("a", 1)), UnixSeconds::new(NOW + 20))
         });
         let lines = super::bound_lines(&logs());
         assert_eq!(lines.len(), usize::from(last), "{lines:?}");
@@ -753,14 +754,24 @@ fn a_clock_past_the_bound_gives_a_writer_the_serial_after_the_row() {
     let jumped: i64 = 1 + (1 << 31) + 10;
     manager
         .zones()
-        .submit_update_while(command("u1", add("a", 1)), NOW + 20, &|| true, &|| jumped)
+        .submit_update_while(
+            command("u1", add("a", 1)),
+            UnixSeconds::new(NOW + 20),
+            &|| true,
+            &|| UnixSeconds::new(jumped),
+        )
         .unwrap();
     assert_eq!(served(&live, "example-test").0, 1001);
     assert_eq!(row_serial(&manager), Some(1001));
     let inside: i64 = 1 + (1 << 31) - 10;
     manager
         .zones()
-        .submit_update_while(command("u2", add("b", 2)), NOW + 30, &|| true, &|| inside)
+        .submit_update_while(
+            command("u2", add("b", 2)),
+            UnixSeconds::new(NOW + 30),
+            &|| true,
+            &|| UnixSeconds::new(inside),
+        )
         .unwrap();
     assert_eq!(served(&live, "example-test").0, 2_147_483_639);
 }
@@ -779,7 +790,7 @@ fn a_row_out_of_reach_stops_its_zone_and_names_a_restart() {
         }
         let answered = manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), NOW + 20);
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(NOW + 20));
         match far {
             true => {
                 let reason = answered.unwrap_err().to_string();
@@ -807,7 +818,7 @@ fn a_crash_between_the_row_and_the_append_costs_one_serial() {
         WRITER_CRASH.with(|crash| crash.set(Some(step)));
         let crashed = manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), NOW + 10);
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(NOW + 10));
         WRITER_CRASH.with(|crash| crash.set(None));
         assert!(
             matches!(crashed, Err(UpdateFailed::Abandoned)),
@@ -911,7 +922,7 @@ fn a_row_that_does_not_read_back_stops_its_zone() {
         }
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), NOW + 10)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(NOW + 10))
             .unwrap_err();
         match reads {
             true => assert_eq!(stop_in(&live, "example-test"), Some(None)),
@@ -962,13 +973,13 @@ fn a_checkpoint_keeps_a_row_ahead_of_what_it_serves() {
         let (_dir, manager, live) = example();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), NOW + 10)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(NOW + 10))
             .unwrap();
         if ahead {
             fail_next(&manager, true);
             manager
                 .zones()
-                .submit_update(command("u2", add("b", 2)), NOW + 20)
+                .submit_update(command("u2", add("b", 2)), UnixSeconds::new(NOW + 20))
                 .unwrap_err();
         }
         let row = if ahead { 3 } else { 2 };
@@ -981,7 +992,7 @@ fn a_checkpoint_keeps_a_row_ahead_of_what_it_serves() {
         assert_eq!(row_serial(&manager), Some(row));
         manager
             .zones()
-            .submit_update(command("u3", add("c", 3)), NOW + 40)
+            .submit_update(command("u3", add("c", 3)), UnixSeconds::new(NOW + 40))
             .unwrap();
         assert_eq!(served(&live, "example-test").0, row + 1, "ahead: {ahead}");
     }
@@ -1011,13 +1022,13 @@ fn a_spent_history_stops_whichever_zone_serves_its_apex() {
         super::thaws::raise_row(&manager, "example.test", LAST - 1);
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), NOW + 10)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(NOW + 10))
             .unwrap();
         assert_eq!(served(&live, "example-test").0, LAST);
         if spent {
             manager
                 .zones()
-                .submit_update(command("u2", add("b", 2)), NOW + 20)
+                .submit_update(command("u2", add("b", 2)), UnixSeconds::new(NOW + 20))
                 .unwrap_err();
         }
         let file = |id: &str, name: &str, content: String| Payload::CreateFile {

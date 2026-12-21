@@ -11,6 +11,7 @@ pub mod request;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use tadoru_core::UnixSeconds;
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
@@ -300,7 +301,9 @@ async fn settled(
         if let Some(stall) = stall {
             stall.wait();
         }
-        config.zones().record_repeat(&sent, now_seconds())
+        config
+            .zones()
+            .record_repeat(&sent, UnixSeconds::new(now_seconds()))
     });
     match tokio::time::timeout_at(deadline, looking).await {
         Ok(Ok(RecordRepeat::Settled(answer))) => Some(answer),
@@ -523,9 +526,10 @@ async fn submitted(
         let _place = place;
         let _keep = keep;
         let still = || still_wanted(&wanted, deadline);
+        let seconds_now = || tadoru_core::UnixSeconds::new(now_seconds());
         config
             .zones()
-            .submit_record_change(&sent, &now_seconds, &still, &now_seconds)
+            .submit_record_change(&sent, &seconds_now, &still, &seconds_now)
     });
     match tokio::time::timeout_at(deadline, working).await {
         Ok(Ok(RecordChangeOutcome::Answered(answer))) => answer::response_of(answer, id),

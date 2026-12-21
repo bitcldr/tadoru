@@ -559,13 +559,13 @@ impl ZonesHandle<'_> {
     pub fn submit_record_change(
         self,
         submission: &RecordSubmission,
-        clock: &dyn Fn() -> i64,
+        clock: &dyn Fn() -> UnixSeconds,
         wanted: &dyn Fn() -> bool,
-        serial_now: &dyn Fn() -> i64,
+        serial_now: &dyn Fn() -> UnixSeconds,
     ) -> RecordChangeOutcome {
         self.manager.submit_record_change_within(
             submission,
-            (clock, serial_now),
+            (&|| clock().value(), &|| serial_now().value()),
             wanted,
             &RECORD_LIMITS,
         )
@@ -1383,13 +1383,13 @@ impl ZonesHandle<'_> {
     pub fn record_answer_now(
         self,
         submission: &RecordSubmission,
-        now: i64,
+        now: UnixSeconds,
     ) -> Option<RecordChangeAnswer> {
         let change = submission.change();
         match self
             .manager
             .control
-            .stored_record_change(&submission.key(), UnixSeconds::new(now))
+            .stored_record_change(&submission.key(), now)
         {
             Err(error) => Some(store_answer(&error)),
             Ok(row) => answer_of(repeat_of(
@@ -1405,12 +1405,12 @@ impl ZonesHandle<'_> {
     /// and request answers, and another request under the key is `key-reused`. Anything else goes
     /// on to the lock, where [`ZonesHandle::submit_record_change`] looks again, so this writes
     /// nothing and holds nothing.
-    pub fn record_repeat(self, submission: &RecordSubmission, now: i64) -> RecordRepeat {
+    pub fn record_repeat(self, submission: &RecordSubmission, now: UnixSeconds) -> RecordRepeat {
         let change = submission.change();
         let Ok(row) = self
             .manager
             .control
-            .stored_record_change(&submission.key(), UnixSeconds::new(now))
+            .stored_record_change(&submission.key(), now)
         else {
             return RecordRepeat::Continue;
         };

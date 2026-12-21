@@ -560,11 +560,13 @@ impl Synced {
 
     /// The time of the sync of `revision` in the ledger.
     pub(super) fn finished(&self, revision: u64) -> i64 {
-        self.syncs()
+        (self
+            .syncs()
             .iter()
             .find(|row| row.revision == revision)
             .and_then(|row| row.at)
-            .expect("the sync has a time")
+            .expect("the sync has a time"))
+        .value()
     }
 
     /// The refusals of the report of `apex` for the budget of the witness.
@@ -587,7 +589,11 @@ impl Synced {
             .running
             .manager
             .zones()
-            .catalog_plan(&super::super::zone_id(apex), 0, self.wall())
+            .catalog_plan(
+                &super::super::zone_id(apex),
+                0,
+                UnixSeconds::new(self.wall()),
+            )
             .unwrap();
         match read {
             config::PlanRead::Planned { plan, .. } => match *plan {

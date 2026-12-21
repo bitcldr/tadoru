@@ -104,13 +104,13 @@ async fn the_daily_bound_holds_through_a_panic_and_a_restart() {
                 .is_some_and(|report| report.state == zone::catalog::CatalogState::Paced)
         })
         .await;
-    server.run_to(first + DAY - 1).await;
+    server.run_to(first.value() + DAY - 1).await;
     assert_eq!(
         server.syncs().len(),
         144,
         "nothing a second before the bound frees"
     );
-    server.run_to(first + DAY + 3).await;
+    server.run_to(first.value() + DAY + 3).await;
     synced(&server, 145).await;
 }
 

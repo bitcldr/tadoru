@@ -536,7 +536,7 @@ mod tests {
                     "u1",
                     crate::command::journal::updates::tests::add("a", 1),
                 ),
-                200,
+                UnixSeconds::new(200),
             )
             .unwrap();
         let zone = zone::ZoneId::new("example-test").unwrap();

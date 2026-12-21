@@ -398,7 +398,7 @@ fn a_thaw_is_appended_after_its_flip() {
     );
     manager
         .zones()
-        .submit_update(command("u-after", add("after", 7)), 500)
+        .submit_update(command("u-after", add("after", 7)), UnixSeconds::new(500))
         .expect("a thawed zone takes an update");
     drop(manager);
     let (_manager, live, replayed) = restarted(&dir);
@@ -626,7 +626,7 @@ fn a_thaw_with_a_new_record_and_a_larger_serial_serves_it() {
     );
     manager
         .zones()
-        .submit_update(command("u-after", add("after", 7)), 500)
+        .submit_update(command("u-after", add("after", 7)), UnixSeconds::new(500))
         .expect("a thawed zone takes an update");
     // A start reads the zone thawed.
     drop(manager);
@@ -1889,7 +1889,7 @@ fn the_start_appends_a_thaw_that_its_journal_lacks() {
     assert!(holds_new(&live));
     manager
         .zones()
-        .submit_update(command("u-after", add("after", 7)), 500)
+        .submit_update(command("u-after", add("after", 7)), UnixSeconds::new(500))
         .expect("a thawed zone takes an update");
     drop(manager);
     let (_manager, _live, recovered) = started(&dir);
@@ -2057,11 +2057,11 @@ fn a_freeze_of_a_frozen_listed_zone_names_the_thaw() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 201)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(201))
         .unwrap();
     with_records(&manager, "host IN A 192.0.2.80\n");
     drop(manager);
@@ -2096,7 +2096,7 @@ fn a_freeze_of_a_frozen_journal_not_made_while_served_names_the_thaw() {
     Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     drop(manager);
     append_freeze_by_hand(&dir);

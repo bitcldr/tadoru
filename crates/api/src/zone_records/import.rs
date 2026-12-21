@@ -8,6 +8,7 @@
 //! the lock, an apex that moved is a `503`, so the parse stays outside the lock.
 
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -200,7 +201,10 @@ pub async fn merge(
                     // first: a settled exact retry gets its stored answer, though the lookup before
                     // the parse did not run, as where every place among the lookups is taken. A
                     // ledger that does not answer says to send it again.
-                    Err(refused) => match config.zones().record_answer_now(&sent, now_seconds()) {
+                    Err(refused) => match config
+                        .zones()
+                        .record_answer_now(&sent, UnixSeconds::new(now_seconds()))
+                    {
                         Some(answer) => Ok(Parsed::Answered(answer)),
                         None => Err(refusal_of(&zone, refused)),
                     },

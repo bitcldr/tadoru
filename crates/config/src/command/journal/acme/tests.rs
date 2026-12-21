@@ -109,7 +109,9 @@ fn added_at(
     let record = AcmeRecord::add(&live.load(), "example.test", value).unwrap();
     let add = acme_id();
     assert_eq!(
-        manager.zones().submit_acme_record(record, add.clone(), now),
+        manager
+            .zones()
+            .submit_acme_record(record, add.clone(), UnixSeconds::new(now)),
         AcmeOutcome::Applied
     );
     add
@@ -161,7 +163,12 @@ fn a_request_comes_from_a_name_of_acme_names_or_from_its_line() {
         revision: None,
         payload: Payload::AcmeRecord(record),
     };
-    assert!(manager.zones().submit_update(command.clone(), 200).is_err());
+    assert!(
+        manager
+            .zones()
+            .submit_update(command.clone(), UnixSeconds::new(200))
+            .is_err()
+    );
     assert!(manager.submit(command, UnixSeconds::new(200)).is_err());
     assert!(txt(&live).is_empty(), "nothing went in");
 }
@@ -234,9 +241,10 @@ fn a_challenge_record_comes_and_goes_without_an_update_policy() {
     let (_dir, manager, live) = serving();
     let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
     let add = acme_id();
-    let outcome = manager
-        .zones()
-        .submit_acme_record(record.clone(), add.clone(), 200);
+    let outcome =
+        manager
+            .zones()
+            .submit_acme_record(record.clone(), add.clone(), UnixSeconds::new(200));
     assert_eq!(outcome, AcmeOutcome::Applied);
     let set = txt(&live);
     assert_eq!((set.len(), set[0].ttl.seconds()), (1, DNS01_LIFETIME));
@@ -258,13 +266,17 @@ fn a_challenge_record_comes_and_goes_without_an_update_policy() {
         record: Some(words),
     };
     assert_eq!(manager.control.held_adds().unwrap(), [holding]);
-    let again = manager.zones().submit_acme_record(record, add.clone(), 210);
+    let again = manager
+        .zones()
+        .submit_acme_record(record, add.clone(), UnixSeconds::new(210));
     assert_eq!(again, AcmeOutcome::Applied, "a repeat");
 
     let removing = acme_id();
-    let outcome = manager
-        .zones()
-        .submit_acme_record(removal(VALUE, &add), removing.clone(), 220);
+    let outcome = manager.zones().submit_acme_record(
+        removal(VALUE, &add),
+        removing.clone(),
+        UnixSeconds::new(220),
+    );
     assert_eq!(outcome, AcmeOutcome::Applied);
     assert!(txt(&live).is_empty());
     assert!(!held(&manager, &add));
@@ -281,9 +293,11 @@ fn a_challenge_record_comes_and_goes_without_an_update_policy() {
     };
     let before = serial(&live);
     let second = acme_id();
-    let outcome = manager
-        .zones()
-        .submit_acme_record(removal(VALUE, &add), second.clone(), 230);
+    let outcome = manager.zones().submit_acme_record(
+        removal(VALUE, &add),
+        second.clone(),
+        UnixSeconds::new(230),
+    );
     assert_eq!(outcome, AcmeOutcome::Gone);
     assert_eq!((places(&second), serial(&live)), (0, before));
 }
@@ -305,9 +319,10 @@ fn an_add_is_held_to_its_name() {
         },
     );
     let refused = acme_id();
-    let outcome = manager
-        .zones()
-        .submit_acme_record(record, refused.clone(), 200);
+    let outcome =
+        manager
+            .zones()
+            .submit_acme_record(record, refused.clone(), UnixSeconds::new(200));
     let AcmeOutcome::RefusedFinal(reason) = outcome else {
         panic!("a name gone from acme_names is refused for good");
     };
@@ -328,26 +343,30 @@ fn a_challenge_record_takes_its_own_entry_point_and_proves_itself() {
         "acme:0123",
         "acme:0123456789ABCDEF0123456789ABCDEF",
     ] {
-        let outcome = manager
-            .zones()
-            .submit_acme_record(record.clone(), id(forged), 200);
+        let outcome =
+            manager
+                .zones()
+                .submit_acme_record(record.clone(), id(forged), UnixSeconds::new(200));
         assert!(matches!(outcome, AcmeOutcome::RefusedFinal(_)), "{forged}");
         assert_eq!(manager.control.get(&id(forged)).unwrap(), None, "{forged}");
     }
     let add = added(&manager, &live, VALUE);
     let again = AcmeRecord::add(&live.load(), "example.test", OTHER).unwrap();
-    let outcome = manager
-        .zones()
-        .submit_acme_record(again.clone(), add.clone(), 210);
+    let outcome =
+        manager
+            .zones()
+            .submit_acme_record(again.clone(), add.clone(), UnixSeconds::new(210));
     assert!(
         matches!(outcome, AcmeOutcome::RefusedFinal(_)),
         "an id used again"
     );
     assert_eq!(txt(&live).len(), 1);
     for (value, claimed) in [(OTHER, add.clone()), (VALUE, acme_id())] {
-        let refused = manager
-            .zones()
-            .submit_acme_record(removal(value, &claimed), acme_id(), 220);
+        let refused = manager.zones().submit_acme_record(
+            removal(value, &claimed),
+            acme_id(),
+            UnixSeconds::new(220),
+        );
         let AcmeOutcome::RefusedFinal(reason) = refused else {
             panic!("{value}: an unproved removal is refused for good: {refused:?}");
         };
@@ -360,9 +379,10 @@ fn a_challenge_record_takes_its_own_entry_point_and_proves_itself() {
     // the entry point and where the row comes first.
     let taken = acme_id();
     change(&manager, taken.as_str(), Payload::Adopt);
-    let outcome = manager
-        .zones()
-        .submit_acme_record(again.clone(), taken.clone(), 215);
+    let outcome =
+        manager
+            .zones()
+            .submit_acme_record(again.clone(), taken.clone(), UnixSeconds::new(215));
     assert!(
         matches!(outcome, AcmeOutcome::RefusedFinal(_)),
         "{outcome:?}"
@@ -397,9 +417,11 @@ fn a_change_is_refused_for_now_or_for_good() {
     for record in [record, removal(VALUE, &add)] {
         let tried = acme_id();
         for at in [310, 320] {
-            let outcome = manager
-                .zones()
-                .submit_acme_record(record.clone(), tried.clone(), at);
+            let outcome = manager.zones().submit_acme_record(
+                record.clone(),
+                tried.clone(),
+                UnixSeconds::new(at),
+            );
             let AcmeOutcome::RefusedRetry(reason) = outcome else {
                 panic!("{at}: a frozen zone refuses for now: {outcome:?}");
             };
@@ -426,9 +448,10 @@ fn a_change_is_refused_for_now_or_for_good() {
             crate::ThawSerial::AsWritten,
         )
         .unwrap();
-    let outcome = manager
-        .zones()
-        .submit_acme_record(removal(VALUE, &add), acme_id(), 340);
+    let outcome =
+        manager
+            .zones()
+            .submit_acme_record(removal(VALUE, &add), acme_id(), UnixSeconds::new(340));
     assert_eq!(outcome, AcmeOutcome::Applied);
     assert!(!held(&manager, &add));
 
@@ -441,9 +464,10 @@ fn a_change_is_refused_for_now_or_for_good() {
         content: off.into(),
     };
     change(&manager, "turn-off", replace);
-    let outcome = manager
-        .zones()
-        .submit_acme_record(removal(VALUE, &add), acme_id(), 310);
+    let outcome =
+        manager
+            .zones()
+            .submit_acme_record(removal(VALUE, &add), acme_id(), UnixSeconds::new(310));
     let AcmeOutcome::RefusedRetry(reason) = outcome else {
         panic!("a zone turned off refuses for now: {outcome:?}");
     };
@@ -458,9 +482,10 @@ fn a_change_is_refused_for_now_or_for_good() {
         delete("zones/example-test/records.zone"),
     ]);
     change(&manager, "delete-zone", gone);
-    let outcome = manager
-        .zones()
-        .submit_acme_record(removal(VALUE, &add), acme_id(), 320);
+    let outcome =
+        manager
+            .zones()
+            .submit_acme_record(removal(VALUE, &add), acme_id(), UnixSeconds::new(320));
     let AcmeOutcome::RefusedFinal(reason) = outcome else {
         panic!("a zone that is gone refuses for good: {outcome:?}");
     };
@@ -486,9 +511,10 @@ fn an_add_that_the_ledger_did_not_finish_is_unsettled() {
     let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
     let add = acme_id();
     for at in [200, 210] {
-        let outcome = manager
-            .zones()
-            .submit_acme_record(record.clone(), add.clone(), at);
+        let outcome =
+            manager
+                .zones()
+                .submit_acme_record(record.clone(), add.clone(), UnixSeconds::new(at));
         assert!(
             matches!(outcome, AcmeOutcome::Unsettled(_)),
             "{at}: {outcome:?}"
@@ -517,7 +543,9 @@ fn a_removal_waits_for_an_add_that_has_no_outcome_yet() {
         .unwrap();
     let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
     let add = acme_id();
-    let outcome = manager.zones().submit_acme_record(record, add.clone(), 200);
+    let outcome = manager
+        .zones()
+        .submit_acme_record(record, add.clone(), UnixSeconds::new(200));
     assert!(matches!(outcome, AcmeOutcome::Unsettled(_)), "{outcome:?}");
     manager
         .control
@@ -525,9 +553,11 @@ fn a_removal_waits_for_an_add_that_has_no_outcome_yet() {
         .execute_batch("DROP TRIGGER no_journal_places")
         .unwrap();
     let removing = acme_id();
-    let outcome = manager
-        .zones()
-        .submit_acme_record(removal(VALUE, &add), removing.clone(), 210);
+    let outcome = manager.zones().submit_acme_record(
+        removal(VALUE, &add),
+        removing.clone(),
+        UnixSeconds::new(210),
+    );
     let AcmeOutcome::Unsettled(reason) = outcome else {
         panic!("a removal of an add with no outcome waits: {outcome:?}");
     };
@@ -640,9 +670,10 @@ fn a_removal_is_proved_past_a_checkpoint() {
         .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
         .unwrap();
     assert!(held(&manager, &add));
-    let outcome = manager
-        .zones()
-        .submit_acme_record(removal(VALUE, &add), acme_id(), 310);
+    let outcome =
+        manager
+            .zones()
+            .submit_acme_record(removal(VALUE, &add), acme_id(), UnixSeconds::new(310));
     assert_eq!(outcome, AcmeOutcome::Applied);
     assert!(txt(&live).is_empty());
     assert!(!held(&manager, &add));
@@ -807,9 +838,11 @@ fn a_removal_follows_the_lifetime_and_the_apex_of_the_zone() {
             [ttl]
         );
         drop(snapshot);
-        let outcome = manager
-            .zones()
-            .submit_acme_record(removal(VALUE, &add), acme_id(), 310);
+        let outcome = manager.zones().submit_acme_record(
+            removal(VALUE, &add),
+            acme_id(),
+            UnixSeconds::new(310),
+        );
         assert_eq!(outcome, AcmeOutcome::Applied, "{name}");
         let snapshot = live.load();
         let zone = snapshot
@@ -842,7 +875,9 @@ fn a_cname_of_the_challenge_sends_the_record_to_its_target() {
     let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
     assert_eq!((record.zone(), record.owner()), (&challenges, &target));
     let add = acme_id();
-    let outcome = manager.zones().submit_acme_record(record, add.clone(), 200);
+    let outcome = manager
+        .zones()
+        .submit_acme_record(record, add.clone(), UnixSeconds::new(200));
     assert_eq!(outcome, AcmeOutcome::Applied);
     let found = |id: &zone::ZoneId, owner: &Name<'_>| {
         let snapshot = live.load();
@@ -869,7 +904,9 @@ fn a_cname_of_the_challenge_sends_the_record_to_its_target() {
     };
     change(&manager, "moved-alias", replace);
     let removal = AcmeRecord::remove(challenges.clone(), target.clone(), VALUE, add).unwrap();
-    let outcome = manager.zones().submit_acme_record(removal, acme_id(), 210);
+    let outcome = manager
+        .zones()
+        .submit_acme_record(removal, acme_id(), UnixSeconds::new(210));
     assert_eq!(outcome, AcmeOutcome::Applied);
     assert_eq!(found(&challenges, &target), Some(0));
 
@@ -885,7 +922,9 @@ fn a_cname_of_the_challenge_sends_the_record_to_its_target() {
         content: off.into(),
     };
     change(&manager, "alias-off", turn_off);
-    let outcome = manager.zones().submit_acme_record(record, acme_id(), 220);
+    let outcome = manager
+        .zones()
+        .submit_acme_record(record, acme_id(), UnixSeconds::new(220));
     let AcmeOutcome::RefusedFinal(reason) = outcome else {
         panic!("a zone of the alias turned off places nothing: {outcome:?}");
     };
@@ -922,9 +961,11 @@ fn the_add_and_the_removal_move_the_serial_by_the_scheme() {
         assert_eq!(serial(), 1, "{scheme}");
         let add = added_at(&manager, &live, VALUE, 200);
         assert_eq!(serial(), added, "{scheme}: the add");
-        let outcome = manager
-            .zones()
-            .submit_acme_record(removal(VALUE, &add), acme_id(), 210);
+        let outcome = manager.zones().submit_acme_record(
+            removal(VALUE, &add),
+            acme_id(),
+            UnixSeconds::new(210),
+        );
         assert_eq!(outcome, AcmeOutcome::Applied);
         assert_eq!(serial(), removed, "{scheme}: the removal");
     }
@@ -943,9 +984,10 @@ fn a_zone_that_owes_a_result_takes_no_challenge() {
     );
     let waiting = acme_id();
     let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
-    let outcome = manager
-        .zones()
-        .submit_acme_record(record, waiting.clone(), 200);
+    let outcome =
+        manager
+            .zones()
+            .submit_acme_record(record, waiting.clone(), UnixSeconds::new(200));
     let AcmeOutcome::RefusedRetry(reason) = outcome else {
         panic!("a zone that owes a result: {outcome:?}");
     };
@@ -964,16 +1006,19 @@ fn a_zone_that_owes_a_result_takes_no_challenge() {
         )
         .unwrap();
     let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
-    let outcome = manager
-        .zones()
-        .submit_acme_record(record, waiting.clone(), 210);
+    let outcome =
+        manager
+            .zones()
+            .submit_acme_record(record, waiting.clone(), UnixSeconds::new(210));
     assert!(
         matches!(&outcome, AcmeOutcome::RefusedRetry(reason) if reason.contains("owes the result")),
         "{outcome:?}"
     );
     manager.owed.lock().unwrap().clear();
     let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
-    let outcome = manager.zones().submit_acme_record(record, waiting, 220);
+    let outcome = manager
+        .zones()
+        .submit_acme_record(record, waiting, UnixSeconds::new(220));
     assert!(
         matches!(&outcome, AcmeOutcome::RefusedFinal(reason) if reason.contains("another command")),
         "{outcome:?}"

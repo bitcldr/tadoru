@@ -753,7 +753,7 @@ pub(super) fn journaled(roots: &Roots, id: &str, name: &str) {
                         transport: tadoru_core::Transport::Tcp,
                     },
                 },
-                200,
+                UnixSeconds::new(200),
             )
             .unwrap();
     }

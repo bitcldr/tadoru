@@ -382,7 +382,7 @@ fn a_catalog_with_no_usable_copy_gives_no_plan() {
         let read = server
             .manager()
             .zones()
-            .catalog_plan(&catalog_id(), 0, now)
+            .catalog_plan(&catalog_id(), 0, UnixSeconds::new(now))
             .unwrap();
         assert_eq!(read, PlanRead::Unplanned(unplanned.clone()));
         let synced = server.sync_try_at(None, 1, 0, now);
@@ -641,7 +641,11 @@ pub(super) fn other_synced(server: &Server) {
         attempt: 1,
     };
     let now = server.now();
-    let (_, planned) = applied(server.manager().zones().submit_catalog_sync(sync, 0, now));
+    let (_, planned) = applied(server.manager().zones().submit_catalog_sync(
+        sync,
+        0,
+        UnixSeconds::new(now),
+    ));
     assert_eq!(adds(&planned), [id_of(ONE)]);
 }
 
@@ -1010,7 +1014,11 @@ fn a_commit_hook_that_panics_leaves_no_old_copy() {
 
     // The snapshot before still serves, so no catalog zone plans until a revision publishes.
     let now = server.now();
-    match server.manager().zones().catalog_plan(&catalog_id(), 0, now) {
+    match server
+        .manager()
+        .zones()
+        .catalog_plan(&catalog_id(), 0, UnixSeconds::new(now))
+    {
         Err(CommandError::ZoneState(error)) => assert!(
             error.to_string().contains(&format!(
                 "revision {} runs and revision {before} serves",

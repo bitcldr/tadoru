@@ -81,9 +81,9 @@ fn a_closed_manager_writes_nothing() {
     );
     let update = manager.zones().submit_update_while(
         command("u", replace("server.toml", "# u\n")),
-        200,
+        UnixSeconds::new(200),
         &|| true,
-        &|| 200,
+        &|| UnixSeconds::new(200),
     );
     assert!(
         matches!(&update, Err(UpdateFailed::Command(CommandError::Stopping))),

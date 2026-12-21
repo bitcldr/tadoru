@@ -3,6 +3,7 @@
 
 use std::time::{Duration, SystemTime};
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use config::{Ran, SyncRows, SyncSeen};
 use tokio::time::Instant;
@@ -34,7 +35,7 @@ fn row(catalog: ZoneId, revision: u64, ran: Ran, at: Option<i64>, names: u32) ->
         catalog,
         revision: Revision::new(revision),
         ran,
-        at,
+        at: at.map(UnixSeconds::new),
         new_names: names,
     }
 }

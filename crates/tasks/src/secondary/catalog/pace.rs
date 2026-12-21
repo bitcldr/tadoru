@@ -417,7 +417,7 @@ impl Pace {
 fn left_of(row: &SyncSeen, wall: SystemTime) -> Duration {
     let age = row
         .at
-        .and_then(|at| u64::try_from(at).ok())
+        .and_then(|at| u64::try_from(at.value()).ok())
         .map(|at| SystemTime::UNIX_EPOCH + Duration::from_secs(at))
         .and_then(|at| wall.duration_since(at).ok())
         .unwrap_or(Duration::ZERO)

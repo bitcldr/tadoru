@@ -636,7 +636,10 @@ fn an_orphan_or_a_waiting_thaw_says_what_the_restored_revision_does() {
             .unwrap_or_else(|| panic!("{case}: the zone is served"));
         let refused = manager
             .zones()
-            .submit_update(an_update(&format!("{kind:?}-{at:?}-update")), 300)
+            .submit_update(
+                an_update(&format!("{kind:?}-{at:?}-update")),
+                UnixSeconds::new(300),
+            )
             .unwrap_err();
         match at {
             ArchiveAt::AfterFreeze => {
@@ -1025,7 +1028,7 @@ fn a_thaw_after_marks_out_of_order_still_says_to_start_first() {
         for (id, label) in [("first", b'a'), ("second", b'b')] {
             manager
                 .zones()
-                .submit_update(an_update_of(id, label), 300)
+                .submit_update(an_update_of(id, label), UnixSeconds::new(300))
                 .unwrap();
         }
     }

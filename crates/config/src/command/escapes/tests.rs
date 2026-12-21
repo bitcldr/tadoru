@@ -538,7 +538,7 @@ fn a_freeze_writes_a_backslash_before_a_crlf_line_end_only_where_it_checkpoints(
             );
             manager
                 .zones()
-                .submit_update(update, 200)
+                .submit_update(update, UnixSeconds::new(200))
                 .expect("an update");
         }
         match manager

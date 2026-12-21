@@ -152,7 +152,7 @@ fn a_carried_time_holds_over_a_crash_after_the_append_and_after_the_publication(
     let (dir, manager, live) = serving_marked(None);
     manager
         .zones()
-        .submit_update(command("u1", new_lifetime()), 200)
+        .submit_update(command("u1", new_lifetime()), UnixSeconds::new(200))
         .unwrap();
     assert_eq!(time_in(&live, &host("www", 80, 600)), Refreshed::new(DAY_1));
     drop(manager);
@@ -189,7 +189,7 @@ fn a_checkpoint_after_a_carry_keeps_the_time_of_the_carry() {
         let (dir, manager, live) = serving_marked(None);
         manager
             .zones()
-            .submit_update(command("u1", new_lifetime()), 200)
+            .submit_update(command("u1", new_lifetime()), UnixSeconds::new(200))
             .unwrap();
         assert_eq!(times_of(&live), marked, "whole {whole}: before");
         if whole {
@@ -235,11 +235,17 @@ fn a_kept_checkpoint_takes_away_a_mark_whose_time_the_zone_dropped() {
     let (dir, manager, live) = serving_marked(None);
     manager
         .zones()
-        .submit_update(command("u1", update_of(&[www(254, 0)])), 200)
+        .submit_update(
+            command("u1", update_of(&[www(254, 0)])),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     manager
         .zones()
-        .submit_update(command("u2", update_of(&[www(1, 60)])), 201)
+        .submit_update(
+            command("u2", update_of(&[www(1, 60)])),
+            UnixSeconds::new(201),
+        )
         .unwrap();
     let web = format!("web.example.test. A 192.0.2.81 {DAY_2}");
     assert!(serves_as_written(&live, &host("www", 80, 60)));

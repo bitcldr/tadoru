@@ -1197,7 +1197,7 @@ mod owed_tests {
             let refusal = row
                 .manager
                 .zones()
-                .submit_update(update("u2", add("b", 2)), 300)
+                .submit_update(update("u2", add("b", 2)), UnixSeconds::new(300))
                 .expect_err("the zone owes a result");
             owed::LEDGER_FAILS.with(|fails| fails.set(0));
             assert!(refusal.to_string().contains("owes the result"), "{refusal}");
@@ -1271,12 +1271,12 @@ mod stop_tests {
         ));
         row.manager
             .zones()
-            .submit_update(other_command("o2", 8), 300)
+            .submit_update(other_command("o2", 8), UnixSeconds::new(300))
             .unwrap();
         let refusal = row
             .manager
             .zones()
-            .submit_update(update("u2", add("b", 2)), 310)
+            .submit_update(update("u2", add("b", 2)), UnixSeconds::new(310))
             .expect_err("the zone is stopped");
         assert!(refusal.to_string().contains("stopped"), "{refusal}");
     }
@@ -1492,7 +1492,7 @@ mod tests {
             let refusal = row
                 .manager
                 .zones()
-                .submit_update(update("u2", add("b", 2)), 300)
+                .submit_update(update("u2", add("b", 2)), UnixSeconds::new(300))
                 .expect_err("the zone owes a result");
             owed::LEDGER_FAILS.with(|fails| fails.set(0));
             assert!(refusal.to_string().contains("owes the result"), "{refusal}");
@@ -1792,10 +1792,12 @@ mod landing {
     };
 
     fn answer(manager: &ConfigManager, sent: &RecordSubmission, now: i64) -> RecordChangeAnswer {
-        match manager
-            .zones()
-            .submit_record_change(sent, &|| now, &|| true, &|| now)
-        {
+        match manager.zones().submit_record_change(
+            sent,
+            &|| UnixSeconds::new(now),
+            &|| true,
+            &|| UnixSeconds::new(now),
+        ) {
             RecordChangeOutcome::Answered(answer) => answer,
             RecordChangeOutcome::Abandoned => panic!("abandoned"),
         }
@@ -1830,7 +1832,7 @@ mod landing {
         super::owed::LEDGER_FAILS.with(|fails| fails.set(2));
         let refused = manager
             .zones()
-            .submit_update(update("u9", add("z", 9)), 900)
+            .submit_update(update("u9", add("z", 9)), UnixSeconds::new(900))
             .expect_err("the zone owes a result");
         assert!(refused.to_string().contains("owes the result"), "{refused}");
         let u9 = CommandId::new("u9").unwrap();
@@ -1914,7 +1916,7 @@ mod landing {
             let (_dir, manager, _live) = serving();
             manager
                 .zones()
-                .submit_update(update("u1", add("a", 1)), 100)
+                .submit_update(update("u1", add("a", 1)), UnixSeconds::new(100))
                 .unwrap();
             let Some(Head::At { place: before, .. }) = manager.head(&id()) else {
                 panic!("a head at the journal");
@@ -1953,7 +1955,7 @@ mod landing {
         let (dir, manager, _live) = serving();
         manager
             .zones()
-            .submit_update(update("u1", add("a", 1)), 100)
+            .submit_update(update("u1", add("a", 1)), UnixSeconds::new(100))
             .unwrap();
         let bytes = std::fs::read(crate::command::journal::updates::tests::journal(&dir)).unwrap();
         let head = manager.head(&id());
@@ -1978,7 +1980,7 @@ mod landing {
         assert!(manager.owed_barrier(&id()).is_none());
         manager
             .zones()
-            .submit_update(update("u2", add("b", 2)), 300)
+            .submit_update(update("u2", add("b", 2)), UnixSeconds::new(300))
             .unwrap();
     }
 
@@ -2090,7 +2092,7 @@ mod landing {
             add_room_zone(&manager);
             manager
                 .zones()
-                .submit_update(update("u0", add("z", 9)), 100)
+                .submit_update(update("u0", add("z", 9)), UnixSeconds::new(100))
                 .unwrap();
             let journal_path = crate::command::journal::updates::tests::journal(&dir);
             let second = state::ControlStore::open(&dir.path().join("state")).unwrap();
@@ -2166,7 +2168,7 @@ mod landing {
                 .zones()
                 .submit_update(
                     crate::command::journal::updates::tests::other_command("o1", 7),
-                    420,
+                    UnixSeconds::new(420),
                 )
                 .unwrap();
         }
@@ -2314,14 +2316,15 @@ mod landing {
                 );
             }
             let sent = submission("example-test", "k1", None, "op");
-            let first =
-                match manager
-                    .zones()
-                    .submit_record_change(&sent, &|| 200, &|| true, &|| clock)
-                {
-                    RecordChangeOutcome::Answered(answer) => answer,
-                    RecordChangeOutcome::Abandoned => panic!("abandoned"),
-                };
+            let first = match manager.zones().submit_record_change(
+                &sent,
+                &|| UnixSeconds::new(200),
+                &|| true,
+                &|| UnixSeconds::new(clock),
+            ) {
+                RecordChangeOutcome::Answered(answer) => answer,
+                RecordChangeOutcome::Abandoned => panic!("abandoned"),
+            };
             assert!(landed(&first), "{extra}: {first:?}");
             let first = stored(first);
             let body: serde_json::Value = serde_json::from_slice(&first.body).unwrap();
@@ -2489,14 +2492,15 @@ mod landing {
                     "op",
                     h0_in(list),
                 );
-                let first =
-                    match manager
-                        .zones()
-                        .submit_record_change(&sent, &|| 200, &|| true, &|| clock)
-                    {
-                        RecordChangeOutcome::Answered(answer) => answer,
-                        RecordChangeOutcome::Abandoned => panic!("abandoned"),
-                    };
+                let first = match manager.zones().submit_record_change(
+                    &sent,
+                    &|| UnixSeconds::new(200),
+                    &|| true,
+                    &|| UnixSeconds::new(clock),
+                ) {
+                    RecordChangeOutcome::Answered(answer) => answer,
+                    RecordChangeOutcome::Abandoned => panic!("abandoned"),
+                };
                 assert!(landed(&first), "{extra} {list:?}: {first:?}");
                 let first = stored(first);
                 let body: serde_json::Value = serde_json::from_slice(&first.body).unwrap();
@@ -2607,7 +2611,7 @@ mod landing {
         let (dir, manager, _live) = serving();
         manager
             .zones()
-            .submit_update(update("u1", add("a", 1)), 100)
+            .submit_update(update("u1", add("a", 1)), UnixSeconds::new(100))
             .unwrap();
         let head = manager.head(&id());
         let sent = submission("example-test", "k1", None, "op");
@@ -2650,7 +2654,7 @@ mod landing {
         );
         manager
             .zones()
-            .submit_update(update("u2", add("b", 2)), 300)
+            .submit_update(update("u2", add("b", 2)), UnixSeconds::new(300))
             .unwrap();
     }
 }

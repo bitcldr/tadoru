@@ -31,12 +31,12 @@ fn pruned() -> (tempfile::TempDir, ConfigManager, u64, state::JournalPlace) {
     let (dir, manager, _live) = serving_with(|manager| manager);
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let short = std::fs::metadata(journal(&dir)).unwrap().len();
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 201)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(201))
         .unwrap();
     let place = manager.control.places_of(&id("u2")).unwrap()[0];
     let start = Instant::now();
@@ -60,7 +60,7 @@ fn a_pruned_update_leaves_the_highest_sequence_and_the_journal_replays() {
     assert_eq!(highest, Some(place.sequence));
     manager
         .zones()
-        .submit_update(command("u3", add("c", 3)), 300)
+        .submit_update(command("u3", add("c", 3)), UnixSeconds::new(300))
         .unwrap();
     let next = manager.control.places_of(&id("u3")).unwrap();
     assert_eq!(next.len(), 1);
@@ -163,7 +163,9 @@ pub(super) fn try_add(
     now: i64,
 ) -> AcmeOutcome {
     let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
-    manager.zones().submit_acme_record(record, add.clone(), now)
+    manager
+        .zones()
+        .submit_acme_record(record, add.clone(), UnixSeconds::new(now))
 }
 
 fn repeat(manager: &ConfigManager, add: &CommandId) -> Option<AcmeOutcome> {
@@ -279,7 +281,7 @@ fn a_finished_removal_whose_add_went_answers_its_repeat() {
     assert_eq!(
         manager
             .zones()
-            .submit_acme_record(removal(), removed.clone(), at),
+            .submit_acme_record(removal(), removed.clone(), UnixSeconds::new(at)),
         AcmeOutcome::Applied
     );
     let served = live.load().revision;
@@ -290,7 +292,7 @@ fn a_finished_removal_whose_add_went_answers_its_repeat() {
     assert_eq!(
         manager
             .zones()
-            .submit_acme_record(removal(), removed, 200 + 8 * DAY),
+            .submit_acme_record(removal(), removed, UnixSeconds::new(200 + 8 * DAY)),
         AcmeOutcome::Applied
     );
     assert_eq!(live.load().revision, served);

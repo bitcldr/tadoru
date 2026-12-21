@@ -160,10 +160,12 @@ pub(in crate::command) fn submission_of(
 }
 
 fn answer(manager: &ConfigManager, submission: &RecordSubmission, now: i64) -> RecordChangeAnswer {
-    match manager
-        .zones()
-        .submit_record_change(submission, &|| now, &|| true, &|| now)
-    {
+    match manager.zones().submit_record_change(
+        submission,
+        &|| UnixSeconds::new(now),
+        &|| true,
+        &|| UnixSeconds::new(now),
+    ) {
         RecordChangeOutcome::Answered(answer) => answer,
         RecordChangeOutcome::Abandoned => panic!("abandoned"),
     }
@@ -333,9 +335,9 @@ fn each_refusal_of_the_gates_is_stored_under_the_key() {
 
     let abandoned = manager.zones().submit_record_change(
         &submission("example-test", "k2", None, "op"),
-        &|| 120,
+        &|| UnixSeconds::new(120),
         &|| false,
-        &|| 120,
+        &|| UnixSeconds::new(120),
     );
     assert_eq!(abandoned, RecordChangeOutcome::Abandoned);
     let key = submission("example-test", "k2", None, "op").key();
@@ -349,9 +351,9 @@ fn each_refusal_of_the_gates_is_stored_under_the_key() {
     // Before step 5, so a zone not held stores nothing either.
     let abandoned = manager.zones().submit_record_change(
         &submission("no-zone", "k5", None, "op"),
-        &|| 120,
+        &|| UnixSeconds::new(120),
         &|| false,
-        &|| 120,
+        &|| UnixSeconds::new(120),
     );
     assert_eq!(abandoned, RecordChangeOutcome::Abandoned);
     let key = submission("no-zone", "k5", None, "op").key();
@@ -720,7 +722,7 @@ fn the_bases_pin_a_place_that_a_reading_needs() {
     use crate::command::journal::updates::tests::{add, command as update};
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 100)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(100))
         .unwrap();
     let id = zone::ZoneId::new("example-test").unwrap();
     let journal = match manager.head(&id) {
@@ -845,7 +847,7 @@ pub(super) fn first_journal(manager: &ConfigManager) -> ([u8; 16], u64) {
     use crate::command::journal::updates::tests::{add, command as update};
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 100)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(100))
         .unwrap();
     let id = zone::ZoneId::new("example-test").unwrap();
     let journal = match manager.head(&id) {
@@ -1463,7 +1465,9 @@ fn a_pending_row_with_other_lines_goes_on_to_the_lock() {
     start(&manager, &waits, 100, |_| pending());
     let others = submission_of("example-test", "k1", None, "op", adds(2));
     assert_eq!(
-        manager.zones().record_repeat(&others, 110),
+        manager
+            .zones()
+            .record_repeat(&others, UnixSeconds::new(110)),
         RecordRepeat::Continue
     );
     assert_eq!(
@@ -1511,22 +1515,24 @@ fn the_lookup_alone_answers_a_settled_row_and_holds_nothing() {
     };
     assert_eq!(kept.status, 200);
     assert_eq!(
-        manager.zones().record_repeat(&sent, 110),
+        manager.zones().record_repeat(&sent, UnixSeconds::new(110)),
         RecordRepeat::Settled(first.clone())
     );
     let reused = submission_of("example-test", "k1", None, "op", adds(2));
-    assert!(matches!(manager.zones().record_repeat(&reused, 110),
+    assert!(
+        matches!(manager.zones().record_repeat(&reused, UnixSeconds::new(110)),
             RecordRepeat::Settled(RecordChangeAnswer::KeyReused { body, .. })
-                if String::from_utf8_lossy(&body).contains("key-reused")),);
+                if String::from_utf8_lossy(&body).contains("key-reused")),
+    );
     let new = submission("example-test", "k2", None, "op");
     assert_eq!(
-        manager.zones().record_repeat(&new, 110),
+        manager.zones().record_repeat(&new, UnixSeconds::new(110)),
         RecordRepeat::Continue
     );
     let waits = submission("other-test", "k3", None, "op");
     start(&manager, &waits, 120, |_| pending());
     assert_eq!(
-        manager.zones().record_repeat(&waits, 130),
+        manager.zones().record_repeat(&waits, UnixSeconds::new(130)),
         RecordRepeat::Continue
     );
     assert_eq!(
@@ -1549,7 +1555,7 @@ fn the_lookup_alone_answers_a_settled_row_and_holds_nothing() {
         ))
         .unwrap();
     assert_eq!(
-        manager.zones().record_repeat(&sent, 150),
+        manager.zones().record_repeat(&sent, UnixSeconds::new(150)),
         RecordRepeat::Continue
     );
     assert_eq!(
@@ -1577,7 +1583,7 @@ fn an_unsettled_head_stores_nothing() {
     let (_dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(update("u1", add("h1", 1)), 100)
+        .submit_update(update("u1", add("h1", 1)), UnixSeconds::new(100))
         .unwrap();
     let id = zone::ZoneId::new("example-test").unwrap();
     let place = match manager.head(&id) {
@@ -1609,7 +1615,7 @@ fn a_listed_zone_and_a_lost_journal_are_stored() {
     let (_dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 200)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     generation(
         &manager,
@@ -1661,7 +1667,7 @@ fn a_listed_zone_and_a_lost_journal_are_stored() {
     );
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 200)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     std::fs::remove_file(crate::command::journal::updates::tests::journal(&dir)).unwrap();
     manager.heads.lock().unwrap().clear();
@@ -1738,7 +1744,7 @@ fn the_gates_answer_in_their_order() {
     let (_dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 200)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     generation(&manager, "note", note(), 250);
     generation(
@@ -1766,9 +1772,12 @@ fn the_gates_answer_in_their_order() {
         asked.get() == 1
     };
     let sent = submission("example-test", "k5", None, "op");
-    let outcome = manager
-        .zones()
-        .submit_record_change(&sent, &|| 100, &once, &|| 100);
+    let outcome =
+        manager
+            .zones()
+            .submit_record_change(&sent, &|| UnixSeconds::new(100), &once, &|| {
+                UnixSeconds::new(100)
+            });
     assert_eq!(outcome, RecordChangeOutcome::Abandoned);
     assert_eq!(asked.get(), 2, "asked at step 2 and at step 7");
     assert!(
@@ -2362,7 +2371,7 @@ fn the_settings_of_a_change_come_from_its_zone_first() {
 fn a_change_plans_with_the_settings_of_its_zone() {
     let (_dir, manager, _live) = serving();
     // 2027-01-15 in UTC.
-    let clock = || 1_800_000_000;
+    let clock = || UnixSeconds::new(1_800_000_000);
     // Each key adds a name of its own, so each change acts on the zone that the one before
     // it changed.
     let planned = |key: &str| {
@@ -2383,7 +2392,7 @@ fn a_change_plans_with_the_settings_of_its_zone() {
         let sent = submission_of("example-test", key, None, "op", lists);
         manager
             .zones()
-            .submit_record_change(&sent, &|| 200, &|| true, &clock);
+            .submit_record_change(&sent, &|| UnixSeconds::new(200), &|| true, &clock);
         let planned = PLANNED
             .with(|planned| planned.take())
             .expect("a planned zone");
@@ -2586,12 +2595,12 @@ fn the_clock_of_the_serial_is_read_once() {
         let read = std::cell::Cell::new(0);
         let clock = || {
             read.set(read.get() + 1);
-            100
+            UnixSeconds::new(100)
         };
         let sent = submission_of("example-test", key, None, "op", lists);
         manager
             .zones()
-            .submit_record_change(&sent, &|| 100, &|| true, &clock);
+            .submit_record_change(&sent, &|| UnixSeconds::new(100), &|| true, &clock);
         assert_eq!(read.get(), 1, "{key}");
     }
 }
@@ -2608,10 +2617,12 @@ fn a_change_that_lands_reaches_the_append() {
         "op",
         one(zone::EditList::Add, "new.example.test.", 9),
     );
-    let late = match manager
-        .zones()
-        .submit_record_change(&landing, &|| 100, &|| true, &|| -1)
-    {
+    let late = match manager.zones().submit_record_change(
+        &landing,
+        &|| UnixSeconds::new(100),
+        &|| true,
+        &|| UnixSeconds::new(-1),
+    ) {
         RecordChangeOutcome::Answered(answer) => answer,
         RecordChangeOutcome::Abandoned => panic!("abandoned"),
     };
@@ -2697,7 +2708,7 @@ fn a_check_across_files_is_stored() {
                 "cut",
                 crate::command::journal::updates::tests::update(ns, b"\x03sub"),
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
     generation(
@@ -2742,7 +2753,7 @@ fn a_set_past_the_room_notes_the_zones_with_updates_due() {
     add_room_zone(&manager);
     manager
         .zones()
-        .submit_update(other_command("o1", 7), 150)
+        .submit_update(other_command("o1", 7), UnixSeconds::new(150))
         .unwrap();
     let other = zone::ZoneId::new("other-test").unwrap();
     let snapshot = live.load();
@@ -2806,7 +2817,7 @@ fn a_bound_that_drifted_is_counted_again() {
     let (_dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(update("u1", add("h1", 1)), 100)
+        .submit_update(update("u1", add("h1", 1)), UnixSeconds::new(100))
         .unwrap();
     let id = zone::ZoneId::new("example-test").unwrap();
     manager.set_text_bound_for_tests(&id, 1);
@@ -2983,7 +2994,7 @@ fn a_start_that_cannot_read_the_rows_decides_no_change() {
     zone_store::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 110)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(110))
         .expect_err("the write fails");
     // The start cannot read the rows where the ledger lost their table. The loss stands through
     // the start.
@@ -3026,7 +3037,7 @@ fn a_zone_that_owes_a_result_takes_no_change() {
 
     let refused = manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 300)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(300))
         .expect_err("the zone owes a result");
     assert!(
         matches!(&refused, crate::UpdateFailed::Failed { reason } if reason.contains("owes the result")),
@@ -3234,7 +3245,7 @@ fn an_owed_zone_stays_unsettled_through_generations() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 100)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(100))
         .unwrap();
     let sent = submission("example-test", "k1", None, "op");
     let state::RecordStarted::New(_) = start(&manager, &sent, 110, |_| pending()) else {
@@ -3313,7 +3324,7 @@ fn a_pending_command_with_no_zone_holds_every_zone() {
     assert_eq!(recovered.owed_records, std::slice::from_ref(&command));
     let refused = manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 300)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(300))
         .expect_err("every zone is held");
     assert!(refused.to_string().contains("does not read"), "{refused}");
     assert!(
@@ -3440,7 +3451,7 @@ fn an_owed_row_whose_zone_the_ledger_gives_wrong_holds_every_zone() {
         assert_eq!(recovered.owed_records, std::slice::from_ref(&command));
         let refused = manager
             .zones()
-            .submit_update(update("u2", add("b", 2)), 300)
+            .submit_update(update("u2", add("b", 2)), UnixSeconds::new(300))
             .expect_err("every zone is held");
         assert!(refused.to_string().contains(held), "{refused}");
         let u2 = tadoru_core::CommandId::new("u2").unwrap();
@@ -3469,7 +3480,7 @@ fn a_pending_row_with_a_whole_frame_is_served_and_settled() {
     let (dir, manager, live) = serving();
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 100)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(100))
         .unwrap();
     let id = zone::ZoneId::new("example-test").unwrap();
     let journal = match manager.head(&id) {
@@ -3540,7 +3551,7 @@ fn a_pending_row_with_a_whole_frame_is_served_and_settled() {
     );
     manager
         .zones()
-        .submit_update(update("u2", add("b", 2)), 300)
+        .submit_update(update("u2", add("b", 2)), UnixSeconds::new(300))
         .unwrap();
 }
 
@@ -3775,12 +3786,12 @@ fn an_owed_zone_meets_the_barrier_before_the_clock() {
             0,
             "one sample, before the lock"
         );
-        100
+        UnixSeconds::new(100)
     };
     let sent = submission("example-test", "k1", None, "op");
     let answered = match manager
         .zones()
-        .submit_record_change(&sent, &clock, &|| true, &|| 100)
+        .submit_record_change(&sent, &clock, &|| true, &|| UnixSeconds::new(100))
     {
         RecordChangeOutcome::Answered(answer) => answer,
         RecordChangeOutcome::Abandoned => panic!("abandoned"),
@@ -3900,7 +3911,7 @@ fn a_row_started_before_the_admission_is_held() {
         crate::command::journal::updates::tests::add_room_zone(&manager);
         manager
             .zones()
-            .submit_update(update("u0", add("z", 9)), 100)
+            .submit_update(update("u0", add("z", 9)), UnixSeconds::new(100))
             .unwrap();
         let journal_path = journal(&dir);
         let bytes = std::fs::read(&journal_path).unwrap();
@@ -3979,7 +3990,7 @@ fn a_row_started_before_the_admission_is_held() {
         assert_eq!(owner, Some(command.clone()));
         let refused = manager
             .zones()
-            .submit_update(update("u1", add("a", 1)), 210)
+            .submit_update(update("u1", add("a", 1)), UnixSeconds::new(210))
             .expect_err("the zone owes a result");
         assert!(refused.to_string().contains("owes the result"), "{refused}");
         let freeze = manager
@@ -4007,7 +4018,7 @@ fn a_row_started_before_the_admission_is_held() {
             .zones()
             .submit_update(
                 crate::command::journal::updates::tests::other_command("o1", 7),
-                230,
+                UnixSeconds::new(230),
             )
             .unwrap();
     }

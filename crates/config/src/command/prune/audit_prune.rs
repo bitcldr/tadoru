@@ -151,7 +151,7 @@ mod tests {
         let (dir, manager, _live) = serving();
         manager
             .zones()
-            .submit_update(update("u1", add("a", 1)), 100)
+            .submit_update(update("u1", add("a", 1)), UnixSeconds::new(100))
             .unwrap();
         let id = zone::ZoneId::new("example-test").unwrap();
         let journal = match manager.head(&id) {

@@ -10,7 +10,7 @@ fn a_lost_journal_is_not_started_over() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add_host()), 200)
+        .submit_update(command("u1", add_host()), UnixSeconds::new(200))
         .unwrap();
     // A generation after the first update marks the journal.
     manager
@@ -42,7 +42,7 @@ fn a_lost_journal_is_not_started_over() {
                     b"\x04more",
                 ),
             ),
-            400,
+            UnixSeconds::new(400),
         )
         .expect_err("the journal is lost");
     assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
@@ -72,7 +72,7 @@ fn a_journal_whose_write_fails_records_nothing() {
     }
     let result = manager
         .zones()
-        .submit_update(command("u1", add_host()), 200);
+        .submit_update(command("u1", add_host()), UnixSeconds::new(200));
     std::fs::set_permissions(&state, mode(0o755)).unwrap();
     let error = result.expect_err("the journal cannot be made");
     assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
@@ -114,7 +114,7 @@ fn a_journal_not_recorded_in_place_is_recorded_before_its_append() {
         .unwrap();
     let error = manager
         .zones()
-        .submit_update(command("u1", add_host()), 200)
+        .submit_update(command("u1", add_host()), UnixSeconds::new(200))
         .expect_err("the journal is not recorded in place");
     assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
     assert!(journal(&dir).exists(), "the file stays in place");
@@ -138,7 +138,7 @@ fn a_journal_not_recorded_in_place_is_recorded_before_its_append() {
 
     manager
         .zones()
-        .submit_update(command("u2", add("a", 1)), 210)
+        .submit_update(command("u2", add("a", 1)), UnixSeconds::new(210))
         .unwrap();
     let places = manager.control.places_of(&id("u2")).unwrap();
     assert_eq!(places.len(), 1);
@@ -197,7 +197,7 @@ fn a_crash_after_each_step_of_a_new_journal_is_finished() {
         };
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         let place = manager.control.places_of(&id("u1")).unwrap()[0];
         let directory = zones.join("example-test");
@@ -219,7 +219,7 @@ fn a_crash_after_each_step_of_a_new_journal_is_finished() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let stray = Header {
@@ -232,7 +232,7 @@ fn a_crash_after_each_step_of_a_new_journal_is_finished() {
     Journal::write_new(&zones, &stray).unwrap();
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 210)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(210))
         .unwrap();
     let first = manager.control.places_of(&id("u1")).unwrap()[0].journal;
     assert_eq!(
@@ -269,7 +269,7 @@ fn a_new_journal_of_an_earlier_revision_is_moved_aside() {
     let (manager, _live, _replayed) = restarted(&dir);
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let place = manager.control.places_of(&id("u1")).unwrap()[0];
     assert_ne!(place.journal, header.id.octets());
@@ -299,7 +299,7 @@ fn the_finish_of_a_new_journal_over_a_journal_in_place() {
         let (dir, manager, _live) = serving();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         let manager = if case == "no link" {
             generation(&manager, "n1", note_at("one"), 250);
@@ -340,7 +340,7 @@ fn the_finish_of_a_new_journal_over_a_journal_in_place() {
                 // The update can be refused after the finish; the files are what count here.
                 let _ = manager
                     .zones()
-                    .submit_update(command("u2", add("b", 2)), 300);
+                    .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300));
                 let (_, placed) = Journal::open(&zones, &example_test()).unwrap();
                 assert_eq!(placed.header.id, remake.id, "{case}");
                 let row = manager
@@ -357,7 +357,7 @@ fn the_finish_of_a_new_journal_over_a_journal_in_place() {
                 Journal::write_new(&zones, &reading.header).unwrap();
                 manager
                     .zones()
-                    .submit_update(command("u2", add("b", 2)), 300)
+                    .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
                     .unwrap();
                 assert_eq!(transactions(&dir).len(), 2, "{case}");
                 assert!(
@@ -381,7 +381,7 @@ fn the_finish_of_a_new_journal_over_a_journal_in_place() {
                 Journal::write_new(&zones, &stray).unwrap();
                 manager
                     .zones()
-                    .submit_update(command("u2", add("b", 2)), 300)
+                    .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
                     .unwrap();
                 assert_eq!(transactions(&dir).len(), 2, "{case}");
                 let (_, placed) = Journal::open(&zones, &example_test()).unwrap();
@@ -395,7 +395,7 @@ fn the_finish_of_a_new_journal_over_a_journal_in_place() {
                 std::fs::create_dir(directory.join(format!("{FILE}.new"))).unwrap();
                 let error = manager
                     .zones()
-                    .submit_update(command("u2", add("b", 2)), 300)
+                    .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
                     .expect_err("the new journal cannot be read");
                 assert!(error.to_string().contains("cannot be read"), "{error}");
             }
@@ -419,7 +419,7 @@ fn a_link_in_place_of_a_first_journal_writes_nothing() {
     std::os::unix::fs::symlink(dir.path().join("nowhere"), directory.join(FILE)).unwrap();
     let error = manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .expect_err("a link to nothing holds no journal");
     assert!(error.to_string().contains("holds no journal"), "{error}");
     assert!(!directory.join(format!("{FILE}.new")).exists());
@@ -461,7 +461,7 @@ fn a_torn_create_is_moved_aside_by_the_next_update() {
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let place = manager.control.places_of(&id("u1")).unwrap()[0];
     assert_ne!(place.journal, header.id.octets());
@@ -481,12 +481,12 @@ fn a_journal_lost_before_any_generation_is_not_started_over() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     std::fs::remove_file(journal(&dir)).unwrap();
     let error = manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 210)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(210))
         .expect_err("the journal is lost");
     assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
     assert!(!journal(&dir).exists());
@@ -518,7 +518,7 @@ fn a_journal_not_in_place_is_recorded_before_its_append() {
     assert!(replayed.stopped.is_empty() && replayed.at_files.is_empty());
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 300)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(300))
         .unwrap();
     let row = manager
         .control
@@ -542,7 +542,7 @@ fn a_journal_not_in_place_is_recorded_before_its_append() {
     assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 300)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(300))
         .unwrap();
     let first = manager.control.places_of(&id("u1")).unwrap()[0].journal;
     assert_ne!(first, header.id.octets(), "a first journal of its own");
@@ -567,7 +567,7 @@ fn a_refused_update_records_nothing_in_place() {
     drop(Journal::create(&zones, &header).unwrap());
     let error = manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 300)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
         .expect_err("another floor");
     assert!(error.to_string().contains("does not hold"), "{error}");
     assert!(!ledger.journal(remake).unwrap().unwrap().in_place);
@@ -581,13 +581,13 @@ fn a_journal_lost_before_an_unrelated_generation_is_lost() {
         let (dir, manager, _live) = serving();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         std::fs::remove_file(journal(&dir)).unwrap();
         note_of(&manager, files_alone);
         let error = manager
             .zones()
-            .submit_update(command("u2", add("b", 2)), 300)
+            .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
             .expect_err("this process wrote the journal");
         assert!(
             refused_and_stopped(&manager, &error, files_alone, "the journal is lost"),

@@ -434,7 +434,7 @@ fn a_load_counts_the_held_zones_with_the_root() {
         .collect();
     manager
         .zones()
-        .submit_update(command("h1", add("h1", 9)), NOW + 160)
+        .submit_update(command("h1", add("h1", 9)), UnixSeconds::new(NOW + 160))
         .unwrap();
     let example = zone::ZoneId::new("example-test").unwrap();
     let held_at = manager.head(&example).unwrap();
@@ -545,7 +545,7 @@ fn a_load_counts_the_published_set_where_a_held_replay_shrinks_it() {
     let (_dir, manager, live) = rooted();
     manager
         .zones()
-        .submit_update(command("h1", add("h1", 9)), NOW + 160)
+        .submit_update(command("h1", add("h1", 9)), UnixSeconds::new(NOW + 160))
         .unwrap();
     let big = big_zones();
     let room = zone::MAX_SET_RECORDS - records_of(&crowd_of(&live, 0, &big));
@@ -594,7 +594,7 @@ fn a_load_counts_the_held_set_without_the_copy_before() {
     assert_eq!(live.record_reserve().get(), room);
     manager
         .zones()
-        .submit_update(command("h1", add("h1", 9)), NOW + 160)
+        .submit_update(command("h1", add("h1", 9)), UnixSeconds::new(NOW + 160))
         .unwrap();
     publish_crowd(&live, crowd_of(&live, 0, &big));
     hold_example(&manager);
@@ -633,7 +633,10 @@ fn a_load_beside_a_held_replay_past_the_bound_on_its_own_counts_the_published_se
         let last = u8::try_from(at % 250 + 1).unwrap();
         manager
             .zones()
-            .submit_update(command(&label, add(&label, last)), NOW + 160)
+            .submit_update(
+                command(&label, add(&label, last)),
+                UnixSeconds::new(NOW + 160),
+            )
             .unwrap();
     }
     publish_crowd(&live, crowd_of(&live, 0, &big));

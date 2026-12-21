@@ -122,14 +122,15 @@ fn a_record_change_onto_a_secondary_catalog_is_refused() {
             .contains(&zone::ZoneId::new("example-test").unwrap())
     );
     let sent = submission("example-test", "k1", None, "op");
-    let answer =
-        |now: i64| match manager
-            .zones()
-            .submit_record_change(&sent, &|| now, &|| true, &|| now)
-        {
-            RecordChangeOutcome::Answered(RecordChangeAnswer::Stored(stored)) => stored,
-            other => panic!("not a stored answer: {other:?}"),
-        };
+    let answer = |now: i64| match manager.zones().submit_record_change(
+        &sent,
+        &|| UnixSeconds::new(now),
+        &|| true,
+        &|| UnixSeconds::new(now),
+    ) {
+        RecordChangeOutcome::Answered(RecordChangeAnswer::Stored(stored)) => stored,
+        other => panic!("not a stored answer: {other:?}"),
+    };
     let first = answer(NOW + 10);
     assert_eq!(first.status, 422);
     let value: serde_json::Value = serde_json::from_slice(&first.body).unwrap();

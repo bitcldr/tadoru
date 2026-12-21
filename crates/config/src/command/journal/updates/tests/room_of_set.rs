@@ -12,13 +12,13 @@ fn an_update_past_the_room_of_a_zone_file_is_refused() {
     let (dir, manager, live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("h1", 1)), 200)
+        .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(200))
         .unwrap();
     let room = text_bound(&live);
     manager.set_room_for_tests(room, u64::MAX);
     let refused = manager
         .zones()
-        .submit_update(command("u2", add("h2", 2)), 210);
+        .submit_update(command("u2", add("h2", 2)), UnixSeconds::new(210));
     let Err(UpdateFailed::Refused { rcode, reason }) = refused else {
         panic!("an update past the room is refused: {refused:?}");
     };
@@ -41,12 +41,12 @@ fn an_update_past_the_room_of_a_zone_file_is_refused() {
     let removal = update(&[0, 1, 0, 0xfe, 0, 0, 0, 0, 0, 4, 192, 0, 2, 1], b"\x02h1");
     manager
         .zones()
-        .submit_update(command("u3", removal), 220)
+        .submit_update(command("u3", removal), UnixSeconds::new(220))
         .unwrap();
     assert!(!serves(&live, "h1"));
     let refused = manager
         .zones()
-        .submit_update(command("u4", add("h3", 1)), 230);
+        .submit_update(command("u4", add("h3", 1)), UnixSeconds::new(230));
     assert!(
         matches!(refused, Err(UpdateFailed::Refused { .. })),
         "{refused:?}"
@@ -54,7 +54,7 @@ fn an_update_past_the_room_of_a_zone_file_is_refused() {
     manager.set_room_for_tests(room, u64::MAX);
     manager
         .zones()
-        .submit_update(command("u5", add("h3", 1)), 240)
+        .submit_update(command("u5", add("h3", 1)), UnixSeconds::new(240))
         .unwrap();
     assert!(serves(&live, "h3"));
 }
@@ -69,7 +69,7 @@ fn the_bound_of_a_zone_is_carried_from_update_to_update() {
     for (name, label) in [("u1", "h1"), ("u2", "h2"), ("u3", "h3")] {
         manager
             .zones()
-            .submit_update(command(name, add(label, 1)), 200)
+            .submit_update(command(name, add(label, 1)), UnixSeconds::new(200))
             .unwrap();
         assert_eq!(
             manager.kept_text_bound(&example_test()),
@@ -82,7 +82,7 @@ fn the_bound_of_a_zone_is_carried_from_update_to_update() {
     generation(&manager, "note", note(), 210);
     manager
         .zones()
-        .submit_update(command("u4", add("h4", 1)), 220)
+        .submit_update(command("u4", add("h4", 1)), UnixSeconds::new(220))
         .unwrap();
     made(
         manager
@@ -91,7 +91,7 @@ fn the_bound_of_a_zone_is_carried_from_update_to_update() {
     );
     manager
         .zones()
-        .submit_update(command("u5", add("h5", 1)), 240)
+        .submit_update(command("u5", add("h5", 1)), UnixSeconds::new(240))
         .unwrap();
     assert_eq!(counts() - start, 1, "carried across both revisions");
     assert_eq!(
@@ -108,11 +108,13 @@ fn a_bound_that_drifted_refuses_and_is_counted_again() {
     let (dir, manager, live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("h1", 1)), 200)
+        .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(200))
         .unwrap();
     manager.set_text_bound_for_tests(&example_test(), 1);
     let removal = || update(&[0, 1, 0, 0xfe, 0, 0, 0, 0, 0, 4, 192, 0, 2, 1], b"\x02h1");
-    let refused = manager.zones().submit_update(command("u2", removal()), 210);
+    let refused = manager
+        .zones()
+        .submit_update(command("u2", removal()), UnixSeconds::new(210));
     let Err(UpdateFailed::Failed { reason }) = refused else {
         panic!("a drifted bound refuses: {refused:?}");
     };
@@ -121,7 +123,7 @@ fn a_bound_that_drifted_refuses_and_is_counted_again() {
     assert_eq!(manager.kept_text_bound(&example_test()), None);
     manager
         .zones()
-        .submit_update(command("u3", removal()), 220)
+        .submit_update(command("u3", removal()), UnixSeconds::new(220))
         .unwrap();
     assert_eq!(
         manager.kept_text_bound(&example_test()),
@@ -182,7 +184,9 @@ fn a_zone_past_the_file_cap_takes_no_change_that_grows_its_text() {
         applied.zone.export().len() > before.export().len(),
         "the text grows"
     );
-    let refused = manager.zones().submit_update(command("u1", update), 200);
+    let refused = manager
+        .zones()
+        .submit_update(command("u1", update), UnixSeconds::new(200));
     let Err(UpdateFailed::Refused { reason, .. }) = refused else {
         panic!("a change that grows the text past a cap is refused: {refused:?}");
     };
@@ -228,7 +232,9 @@ fn a_zone_past_the_cap_by_its_export_takes_a_shorter_text_only_where_it_fits() {
     assert!(export < u64::try_from(before.export().len()).unwrap());
     assert!(after.text_bound() > export, "the bound stays past the cap");
     manager.set_room_for_tests(export - 1, u64::MAX);
-    let refused = manager.zones().submit_update(command("u1", removal()), 200);
+    let refused = manager
+        .zones()
+        .submit_update(command("u1", removal()), UnixSeconds::new(200));
     assert!(
         matches!(refused, Err(UpdateFailed::Refused { .. })),
         "a shorter export past the file is refused: {refused:?}"
@@ -248,7 +254,9 @@ fn a_zone_past_the_cap_by_its_export_takes_a_shorter_text_only_where_it_fits() {
         .bytes;
     let others = record.manifest.iter().map(|entry| entry.bytes).sum::<u64>() - file;
     manager.set_room_for_tests(export, others + export - 1);
-    let refused = manager.zones().submit_update(command("u2", removal()), 205);
+    let refused = manager
+        .zones()
+        .submit_update(command("u2", removal()), UnixSeconds::new(205));
     assert!(
         matches!(refused, Err(UpdateFailed::Refused { .. })),
         "a shorter export past the set is refused: {refused:?}"
@@ -256,7 +264,7 @@ fn a_zone_past_the_cap_by_its_export_takes_a_shorter_text_only_where_it_fits() {
     manager.set_room_for_tests(export, others + export);
     manager
         .zones()
-        .submit_update(command("u3", removal()), 210)
+        .submit_update(command("u3", removal()), UnixSeconds::new(210))
         .unwrap();
 }
 
@@ -268,7 +276,7 @@ fn a_zone_listed_unmarked_counts_a_whole_file_in_the_room_of_the_set() {
     let (_dir, manager, live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     generation(&manager, "note", note(), 250);
     generation(
@@ -315,7 +323,9 @@ fn a_zone_listed_unmarked_counts_a_whole_file_in_the_room_of_the_set() {
         + (bound("example-test") - size("example-test"))
         + 300;
     manager.set_room_for_tests(4000, set);
-    let refused = manager.zones().submit_update(other_command("o1", 7), 400);
+    let refused = manager
+        .zones()
+        .submit_update(other_command("o1", 7), UnixSeconds::new(400));
     let Err(UpdateFailed::Refused { reason, .. }) = refused else {
         panic!("the unmarked zone takes a whole file: {refused:?}");
     };
@@ -329,7 +339,7 @@ fn the_kept_bound_names_the_history_of_its_journal() {
     let (_dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let Some(Head::At { history, .. }) = manager.head(&example_test()) else {
         panic!("a head at the append");
@@ -371,7 +381,7 @@ fn an_edit_that_raises_the_room_of_the_set_past_the_whole_is_refused() {
 
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     assert!(running_room(&manager, &live) > real_bytes(&manager, &live) + 500);
     let revision = manager.generations.current().unwrap();
@@ -539,7 +549,7 @@ fn a_dry_run_says_what_the_save_says() {
     let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
     manager
         .zones()
-        .submit_update(command("u1", delete), 250)
+        .submit_update(command("u1", delete), UnixSeconds::new(250))
         .unwrap();
     let forward = crate::command::tests::replace(
         "server.toml",
@@ -800,7 +810,7 @@ fn a_dry_run_says_where_the_try_of_the_save_can_change_it() {
     manager.set_room_for_tests(u64::MAX, set);
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let big = || crate::command::tests::command("big", sized_note("big", 1000));
     let small = || crate::command::tests::command("small", sized_note("small", 10));
@@ -871,7 +881,7 @@ fn a_dry_run_over_a_damaged_journal_says_no_zone_is_stopped() {
         let more = update_in(OTHER, &address, b"\x04more");
         manager
             .zones()
-            .submit_update(command_other(name, more), 200)
+            .submit_update(command_other(name, more), UnixSeconds::new(200))
             .unwrap();
     }
     damage_other(&dir);
@@ -901,7 +911,7 @@ fn a_dry_run_keeps_nothing() {
     manager.set_room_for_tests(u64::MAX, set);
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     manager.checkpoints.lock().unwrap().texts.clear();
     let before = (
@@ -958,7 +968,7 @@ fn an_edit_that_lowers_the_room_of_the_set_passes_past_the_whole() {
     generation(&manager, "note", sized_note("old", 2000), 150);
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let before = running_room(&manager, &live);
     manager.set_room_for_tests(u64::MAX, before - 3000);
@@ -1017,7 +1027,7 @@ fn a_zone_listed_unmarked_counts_a_whole_file_in_the_room_of_a_generation() {
     let (_dir, manager, live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     generation(&manager, "note", note(), 250);
     generation(
@@ -1062,7 +1072,7 @@ fn with_no_live_snapshot_an_edit_that_lowers_the_room_still_passes() {
         generation(&manager, "old", sized_note("old", 3000), 150);
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         let before = running_room(&manager, &live);
         manager.set_room_for_tests(u64::MAX, before - 4000);
@@ -1099,7 +1109,7 @@ fn with_no_live_snapshot_a_stopped_zone_counts_in_the_bound_of_the_running_room(
         generation(&manager, "old", sized_note("old", 3000), 150);
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         // The file is larger than the zone, so the stopped zone takes room past its file.
         manager.set_room_for_tests(60_000, u64::MAX);
@@ -1136,7 +1146,7 @@ fn a_rollback_past_the_room_of_the_set_warns_and_activates() {
     let with_big = manager.generations.current().unwrap().unwrap();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     manager
         .submit(
@@ -1158,7 +1168,9 @@ fn a_rollback_past_the_room_of_the_set_warns_and_activates() {
         Some(Revision::new(with_big.value() + 2)),
         "activated"
     );
-    let refused = manager.zones().submit_update(other_command("o1", 7), 310);
+    let refused = manager
+        .zones()
+        .submit_update(other_command("o1", 7), UnixSeconds::new(310));
     let Err(UpdateFailed::Refused { reason, .. }) = refused else {
         panic!("a growing update after the warning is refused: {refused:?}");
     };
@@ -1173,7 +1185,7 @@ fn a_sequence_of_edits_past_the_whole_cannot_climb_back() {
     generation(&manager, "old", sized_note("old", 3000), 150);
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let first = running_room(&manager, &live);
     manager.set_room_for_tests(u64::MAX, first - 4000);
@@ -1209,7 +1221,7 @@ fn a_rollback_that_lowers_the_room_past_the_whole_still_warns() {
     generation(&manager, "big", sized_note("big", 4000), 150);
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     manager.set_room_for_tests(4000, running_room(&manager, &live) - 6000);
     let warned = room_warnings();
@@ -1224,7 +1236,7 @@ fn an_adoption_past_the_room_of_the_set_warns_and_activates() {
     let (_dir, mut manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     // The restore runs with no live pointer, so the room of the running revision is unknown.
     manager.live = None;
@@ -1248,7 +1260,7 @@ fn a_generation_counts_no_bound_that_an_update_carried() {
     let (_dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let counts = || crate::command::zone_files::room::TEXT_COUNTS.with(std::cell::Cell::get);
     let start = counts();
@@ -1292,7 +1304,7 @@ fn a_zone_held_stopped_counts_a_whole_file_in_the_room_of_the_set() {
     });
     let refused = manager
         .zones()
-        .submit_update(command("u1", add("h1", 1)), 200);
+        .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(200));
     let Err(UpdateFailed::Refused { reason, .. }) = refused else {
         panic!("the stopped zone takes its room: {refused:?}");
     };
@@ -1300,7 +1312,7 @@ fn a_zone_held_stopped_counts_a_whole_file_in_the_room_of_the_set() {
     manager.locked_for_tests(|locked| locked.zone_book().unstop_for_tests(&other));
     manager
         .zones()
-        .submit_update(command("u2", add("h1", 1)), 210)
+        .submit_update(command("u2", add("h1", 1)), UnixSeconds::new(210))
         .unwrap();
 }
 
@@ -1313,11 +1325,11 @@ fn the_room_of_the_set_counts_every_zone_with_updates() {
     add_room_zone(&manager);
     manager
         .zones()
-        .submit_update(command("u1", add("h1", 1)), 200)
+        .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(200))
         .unwrap();
     manager
         .zones()
-        .submit_update(other_command("o1", 7), 210)
+        .submit_update(other_command("o1", 7), UnixSeconds::new(210))
         .unwrap();
 
     // The set as the room counts it now: every file, and each zone at its bound in place of
@@ -1352,7 +1364,7 @@ fn the_room_of_the_set_counts_every_zone_with_updates() {
     manager.set_room_for_tests(u64::MAX, now + 50);
     let refused = manager
         .zones()
-        .submit_update(command("u2", add("h2", 2)), 220);
+        .submit_update(command("u2", add("h2", 2)), UnixSeconds::new(220));
     let Err(UpdateFailed::Refused { reason, .. }) = refused else {
         panic!("an update past the room of the set is refused: {refused:?}");
     };
@@ -1365,7 +1377,7 @@ fn the_room_of_the_set_counts_every_zone_with_updates() {
     ));
     manager
         .zones()
-        .submit_update(command("u3", add("h2", 2)), 240)
+        .submit_update(command("u3", add("h2", 2)), UnixSeconds::new(240))
         .unwrap();
     assert!(serves(&live, "h2"));
 }
@@ -1380,7 +1392,7 @@ fn the_serve_with_the_server_stopped_counts_the_zones_that_the_start_serves_at_t
     add_room_zone(&manager);
     manager
         .zones()
-        .submit_update(other_command("o1", 1), 200)
+        .submit_update(other_command("o1", 1), UnixSeconds::new(200))
         .unwrap();
     made(
         manager
@@ -1389,7 +1401,7 @@ fn the_serve_with_the_server_stopped_counts_the_zones_that_the_start_serves_at_t
     );
     manager
         .zones()
-        .submit_update(command("u1", add("h1", 1)), 220)
+        .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(220))
         .unwrap();
     drop(manager);
     std::fs::remove_file(
@@ -1470,7 +1482,7 @@ fn bound_refuses_a_file_that_differs_from_its_chain() {
     replace(&dir, &stranger);
     let error = manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 300)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
         .expect_err("another journal");
     assert!(error.to_string().contains("is lost"), "{error}");
     drop(manager);
@@ -1486,7 +1498,7 @@ fn bound_refuses_a_file_that_differs_from_its_chain() {
     replace(&dir, &header);
     let error = manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 300)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
         .expect_err("another floor");
     assert!(error.to_string().contains("does not hold"), "{error}");
     drop(manager);
@@ -1495,7 +1507,7 @@ fn bound_refuses_a_file_that_differs_from_its_chain() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     generation(&manager, "note", note(), 250);
     let bytes = std::fs::read(journal(&dir)).unwrap();
@@ -1510,7 +1522,7 @@ fn bound_refuses_a_file_that_differs_from_its_chain() {
     drop(rewritten);
     let error = manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 300)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(300))
         .expect_err("a changed mark");
     assert!(error.to_string().contains("is lost"), "{error}");
 }
@@ -1534,7 +1546,7 @@ fn the_zone_left_out_keeps_the_reason_of_the_whole_set() {
     );
     manager
         .zones()
-        .submit_update(command_in("third", "t-mx", third_mx), 210)
+        .submit_update(command_in("third", "t-mx", third_mx), UnixSeconds::new(210))
         .unwrap();
     forward_under_deleted_cuts(&manager, &["third"]);
     drop(manager);

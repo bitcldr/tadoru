@@ -113,7 +113,7 @@ fn noted_journal(damaged: bool) -> (tempfile::TempDir, u64) {
     let noted = manager.generations.current().unwrap().unwrap();
     manager
         .zones()
-        .submit_update(command("u1", add("x", 9)), 200)
+        .submit_update(command("u1", add("x", 9)), UnixSeconds::new(200))
         .unwrap();
     generation(&manager, "note-1", note_at("one"), 210);
     drop(manager);
@@ -132,7 +132,7 @@ fn noted_journal(damaged: bool) -> (tempfile::TempDir, u64) {
     ] {
         manager
             .zones()
-            .submit_update(command(name, update), 230)
+            .submit_update(command(name, update), UnixSeconds::new(230))
             .unwrap();
     }
     generation(&manager, "note-2", note_at("two"), 250);
@@ -225,7 +225,7 @@ fn a_checkpoint_and_a_prune_keep_the_notes_of_the_head() {
     }
     manager
         .zones()
-        .submit_update(command("u6", add("f", 6)), 400)
+        .submit_update(command("u6", add("f", 6)), UnixSeconds::new(400))
         .unwrap();
     drop(manager);
     let (manager, live, _) = restarted(&dir);
@@ -310,7 +310,7 @@ fn a_checkpoint_that_would_lose_an_expiry_time_is_refused() {
     );
     manager
         .zones()
-        .submit_update(command("u1", add("x", 9)), 200)
+        .submit_update(command("u1", add("x", 9)), UnixSeconds::new(200))
         .unwrap();
     generation(&manager, "note-1", note_at("one"), 210);
     drop(manager);

@@ -2087,9 +2087,12 @@ async fn a_remove_of_a_key_whose_update_waits_answers_409_and_the_update_applies
             }
             true
         };
-        applier
-            .zones()
-            .submit_update_while(update_of_key("up.example."), 500, &wanted, &|| 500)
+        applier.zones().submit_update_while(
+            update_of_key("up.example."),
+            UnixSeconds::new(500),
+            &wanted,
+            &|| UnixSeconds::new(500),
+        )
     });
     tokio::task::spawn_blocking(move || waits.recv_timeout(Duration::from_secs(60)))
         .await

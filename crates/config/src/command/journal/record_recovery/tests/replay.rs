@@ -8,6 +8,7 @@ use super::pending::{crashed, row};
 #[cfg(debug_assertions)]
 use crate::command::journal::record_submit::tests::DamageLedger as _;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use super::{answer, id, stop_of, two_zones};
 use crate::command::ConfigManager;
@@ -427,7 +428,7 @@ fn a_record_that_fails_to_read_leaves_the_row_pending() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 100)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(100))
         .unwrap();
     let (version, body) = landed_live(&manager, "k1");
     drop(manager);
@@ -498,7 +499,7 @@ fn a_record_that_does_not_read_gives_an_answer_with_no_version() {
     let (dir, manager, live) = serving();
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 100)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(100))
         .unwrap();
     let revision = live.snapshot().revision;
     landed_live(&manager, "k1");
@@ -548,7 +549,7 @@ fn the_version_of_a_settled_change_is_the_version_of_its_landing() {
                     "u1",
                     crate::command::journal::updates::tests::add("a", 1),
                 ),
-                100,
+                UnixSeconds::new(100),
             )
             .unwrap();
         let sent = submission("example-test", "k1", None, "op");

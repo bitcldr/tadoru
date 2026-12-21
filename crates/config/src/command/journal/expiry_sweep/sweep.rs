@@ -3,6 +3,7 @@
 //! a sweep that writes nothing. The writes are in `write.rs`.
 
 use std::time::{Duration, SystemTime};
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use tadoru_core::{ChangeOrigin, CommandId};
@@ -71,7 +72,7 @@ impl ZonesHandle<'_> {
         self,
         id: &zone::ZoneId,
         clock: &SharedClock,
-        now: i64,
+        now: UnixSeconds,
     ) -> ExpiryOutcome {
         let applying = match self.manager.hold_applying() {
             Ok(applying) => applying,
@@ -121,7 +122,7 @@ impl ZonesHandle<'_> {
             Err(failure) => return failed(failure.to_string()),
         };
         let swept = clock.with_limit(|limit| match limit {
-            Ok(limit) => applying.locked().sweep_at(id, held, &limit, now),
+            Ok(limit) => applying.locked().sweep_at(id, held, &limit, now.value()),
             Err(Blocked::Gate(gate)) => ExpiryOutcome::Blocked(ClockBlock::Gate(gate)),
             Err(Blocked::Held(end)) => ExpiryOutcome::Blocked(ClockBlock::Held(end)),
             Err(Blocked::Unsampled) => ExpiryOutcome::Blocked(ClockBlock::Unsampled),

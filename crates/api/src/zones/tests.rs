@@ -1379,9 +1379,11 @@ async fn the_version_follows_the_journal() {
     let value = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
     let snapshot = manager.live().unwrap().snapshot();
     let record = config::command::acme::AcmeRecord::add(&snapshot, "static.test", value).unwrap();
-    let outcome = manager
-        .zones()
-        .submit_acme_record(record, tadoru_core::acme::acme_id(), 500);
+    let outcome = manager.zones().submit_acme_record(
+        record,
+        tadoru_core::acme::acme_id(),
+        UnixSeconds::new(500),
+    );
     assert_eq!(outcome, tadoru_core::acme::AcmeOutcome::Applied);
     let (status, tag, after) = call(&router, get("/api/zones/static-zone/records")).await;
     assert_eq!(status, StatusCode::OK, "{after}");

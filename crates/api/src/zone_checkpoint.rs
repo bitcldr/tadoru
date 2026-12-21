@@ -355,7 +355,7 @@ mod tests {
                         transport: tadoru_core::Transport::Tcp,
                     },
                 },
-                300,
+                UnixSeconds::new(300),
             )
             .unwrap();
     }

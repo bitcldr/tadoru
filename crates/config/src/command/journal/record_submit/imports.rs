@@ -22,8 +22,9 @@ use settings::live::Live;
 fn answer(manager: &ConfigManager, sent: &RecordSubmission, now: i64) -> RecordChangeAnswer {
     match manager
         .zones()
-        .submit_record_change(sent, &|| now, &|| true, &|| now)
-    {
+        .submit_record_change(sent, &|| UnixSeconds::new(now), &|| true, &|| {
+            UnixSeconds::new(now)
+        }) {
         RecordChangeOutcome::Answered(answer) => answer,
         RecordChangeOutcome::Abandoned => panic!("abandoned"),
     }
@@ -404,7 +405,7 @@ fn a_merge_stopped_after_its_append_lands_at_the_next_start() {
     add_room_zone(&manager);
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 100)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(100))
         .unwrap();
     let sent = read(
         "k1",
@@ -465,7 +466,7 @@ fn journaled() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     add_room_zone(&manager);
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 100)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(100))
         .unwrap();
     (dir, manager, live)
 }

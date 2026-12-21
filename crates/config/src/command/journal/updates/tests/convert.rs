@@ -292,7 +292,7 @@ fn a_trace_under_the_id_that_a_zone_leaves_needs_a_new_id() {
         let (dir, manager, live) = serving();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 150)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(150))
             .unwrap();
         let refused = submitted(
             &manager,
@@ -536,7 +536,7 @@ fn after_a_move_the_journal_stays_and_a_rollback_brings_the_zone_back() {
     let (dir, manager, live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 150)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(150))
         .unwrap();
     let frames_before = super::stub_patch::frames(&dir);
     let before = running(&manager);

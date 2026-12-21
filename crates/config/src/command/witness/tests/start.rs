@@ -133,7 +133,7 @@ fn a_start_with_nothing_changed_writes_no_row_no_frame_and_no_revision() {
     for (name, last) in [("u1", 1), ("u2", 2), ("u3", 3)] {
         manager
             .zones()
-            .submit_update(command(name, add(name, last)), 200)
+            .submit_update(command(name, add(name, last)), UnixSeconds::new(200))
             .unwrap();
     }
     add_zone(&manager, "lab", 5, 210);
@@ -215,7 +215,7 @@ fn a_dynamic_zone_2_pow_31_from_its_row_moves_at_its_start_in_two_steps() {
         let (dir, manager, _live) = serving();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         drop(manager);
         let (manager, live, _) = a_start(&dir, NOW);

@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::time::{Duration, SystemTime};
+use tadoru_core::UnixSeconds;
 
 use config::{
     ClockBlock, ConfigManager, Decided, ExpiryOutcome, PassedOver, Roots, Source, SweepCheck,
@@ -75,7 +76,7 @@ fn a_sweep_of_a_manager_with_nothing_published_passes_over_the_zone() {
     let outcome = manager.zones().submit_record_expiry(
         &zone::ZoneId::new("example-test").unwrap(),
         &clock,
-        100,
+        UnixSeconds::new(100),
     );
     assert_eq!(outcome, ExpiryOutcome::Passed(PassedOver::NotHeld));
     assert_eq!(reason(&outcome), None);

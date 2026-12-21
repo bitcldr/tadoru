@@ -7,10 +7,16 @@ use super::window::PAGE;
 use super::{Ran, SyncSeen};
 use crate::command::Payload;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 /// The rows of the syncs that `server` reads since `since`.
 fn since(server: &Server, since: i64) -> Vec<SyncSeen> {
-    server.manager().zones().catalog_syncs(since).unwrap().rows
+    server
+        .manager()
+        .zones()
+        .catalog_syncs(UnixSeconds::new(since))
+        .unwrap()
+        .rows
 }
 
 /// The row of `revision` among `rows`.
@@ -67,10 +73,16 @@ fn an_activated_sync_counts_by_its_finish_inside_the_window() {
     assert_eq!(seen.ran, Ran::Certainly);
     assert_eq!(seen.new_names, 2);
     let at = seen.at.expect("an activated row has a time");
-    assert!(row(&since(&server, at), first).is_some(), "at the finish");
-    assert!(row(&since(&server, at + 1), first).is_none(), "after it");
     assert!(
-        row(&since(&server, at - 4), first).is_some(),
+        row(&since(&server, at.value()), first).is_some(),
+        "at the finish"
+    );
+    assert!(
+        row(&since(&server, at.value() + 1), first).is_none(),
+        "after it"
+    );
+    assert!(
+        row(&since(&server, at.value() - 4), first).is_some(),
         "the finish, not the receipt, is the time"
     );
     let operator = server
@@ -140,12 +152,15 @@ fn a_staged_sync_counts_from_now_and_its_activation_by_the_start() {
     let stamped = server
         .manager()
         .zones()
-        .settle_catalog_syncs(stamp)
+        .settle_catalog_syncs(UnixSeconds::new(stamp))
         .unwrap();
     assert_eq!(stamped, 1);
     let seen = since(&server, stamp);
     let seen = row(&seen, staged).expect("a stamped row counts by its stamp");
-    assert_eq!((seen.ran, seen.at), (Ran::Certainly, Some(stamp)));
+    assert_eq!(
+        (seen.ran, seen.at),
+        (Ran::Certainly, Some(tadoru_core::UnixSeconds::new(stamp)))
+    );
     assert!(
         row(&since(&server, stamp + 1), staged).is_none(),
         "the day of the stamp ends"
@@ -153,7 +168,7 @@ fn a_staged_sync_counts_from_now_and_its_activation_by_the_start() {
     let again = server
         .manager()
         .zones()
-        .settle_catalog_syncs(stamp + 5)
+        .settle_catalog_syncs(UnixSeconds::new(stamp + 5))
         .unwrap();
     assert_eq!(again, 0, "a stamped row keeps its stamp");
 }
@@ -187,11 +202,14 @@ fn an_overtaken_sync_counts_from_the_start_that_wrote_it_off() {
     server
         .manager()
         .zones()
-        .settle_catalog_syncs(stamp)
+        .settle_catalog_syncs(UnixSeconds::new(stamp))
         .unwrap();
     let seen = since(&server, stamp);
     let seen = row(&seen, staged).expect("a stamped overtaken row counts");
-    assert_eq!((seen.ran, seen.at), (Ran::Possibly, Some(stamp)));
+    assert_eq!(
+        (seen.ran, seen.at),
+        (Ran::Possibly, Some(tadoru_core::UnixSeconds::new(stamp)))
+    );
 }
 
 /// The read goes through every page, in pages of one row here, and stops at no row by its time: a

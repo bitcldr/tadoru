@@ -309,7 +309,11 @@ fn submit(
         } => removal(&zone, &owner, &value, add),
     };
     match record {
-        Ok(record) => manager.zones().submit_acme_record(record, request.id, now),
+        Ok(record) => manager.zones().submit_acme_record(
+            record,
+            request.id,
+            tadoru_core::UnixSeconds::new(now),
+        ),
         Err(reason) => AcmeOutcome::RefusedFinal(reason),
     }
 }

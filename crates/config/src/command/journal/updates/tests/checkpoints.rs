@@ -15,7 +15,7 @@ fn a_checkpoint_moves_the_base_to_the_head() {
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
         manager
             .zones()
-            .submit_update(command(name, add(label, last)), 200)
+            .submit_update(command(name, add(label, last)), UnixSeconds::new(200))
             .unwrap();
     }
     let applied = made(manager.zones().checkpoint(
@@ -71,7 +71,7 @@ fn a_checkpoint_moves_the_base_to_the_head() {
     assert!(serves(&live, "a") && serves(&live, "b"));
     manager
         .zones()
-        .submit_update(command("u3", add("c", 3)), 400)
+        .submit_update(command("u3", add("c", 3)), UnixSeconds::new(400))
         .unwrap();
     assert_eq!(transactions(&dir).last(), Some(&(3, 3, 4)));
     assert!(serves(&live, "c"));
@@ -86,11 +86,11 @@ fn the_tick_checkpoints_a_zone_noted_for_room_below_its_limits() {
     add_room_zone(&manager);
     manager
         .zones()
-        .submit_update(command("u1", add("h1", 1)), 200)
+        .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(200))
         .unwrap();
     manager
         .zones()
-        .submit_update(other_command("o1", 7), 210)
+        .submit_update(other_command("o1", 7), UnixSeconds::new(210))
         .unwrap();
     let snapshot = live.load();
     let record = manager
@@ -119,7 +119,7 @@ fn the_tick_checkpoints_a_zone_noted_for_room_below_its_limits() {
     manager.set_room_for_tests(u64::MAX, now + 50);
     let refused = manager
         .zones()
-        .submit_update(command("u2", add("h2", 2)), 220);
+        .submit_update(command("u2", add("h2", 2)), UnixSeconds::new(220));
     assert!(
         matches!(refused, Err(UpdateFailed::Refused { .. })),
         "{refused:?}"
@@ -133,7 +133,7 @@ fn the_tick_checkpoints_a_zone_noted_for_room_below_its_limits() {
     );
     manager
         .zones()
-        .submit_update(command("u3", add("h2", 2)), 310)
+        .submit_update(command("u3", add("h2", 2)), UnixSeconds::new(310))
         .unwrap();
     assert!(serves(&live, "h2"));
 }
@@ -145,7 +145,7 @@ fn a_checkpoint_is_never_refused_by_the_room_of_the_set() {
     let (_dir, mut manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     manager.live = None;
     manager.set_room_for_tests(u64::MAX, 1);
@@ -180,7 +180,7 @@ fn a_checkpoint_keeps_its_layout_where_it_fits_and_writes_the_export_past_the_se
         assert!(text_bound(&live) < u64::try_from(records.len()).unwrap());
         manager
             .zones()
-            .submit_update(command("u1", add("h1", 1)), 200)
+            .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(200))
             .unwrap();
         if let Some(set) = set {
             manager.set_room_for_tests(u64::MAX, set);
@@ -225,7 +225,7 @@ fn a_checkpoint_of_a_zone_over_the_cap_writes_no_layout_past_it() {
     let removal = update(&[0, 1, 0, 0xfe, 0, 0, 0, 0, 0, 4, 192, 0, 2, 9], b"\x03old");
     manager
         .zones()
-        .submit_update(command("u1", removal), 200)
+        .submit_update(command("u1", removal), UnixSeconds::new(200))
         .unwrap();
     assert!(!serves(&live, "old"));
     let applied = made(manager.zones().checkpoint(
@@ -249,7 +249,7 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let applied = made(manager.zones().checkpoint(&example_test(), by_hand(), 300));
     let row = manager.control.get(&applied.id).unwrap().unwrap();
@@ -257,7 +257,7 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
 
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 310)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(310))
         .unwrap();
     crate::command::CRASH_BEFORE.with(|crash| crash.set(Some(crate::command::CrashBefore::Flip)));
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -314,7 +314,7 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
     let (_dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     manager.locked_for_tests(|locked| {
         locked
@@ -409,7 +409,7 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     manager.locked_for_tests(|locked| {
         locked
@@ -482,7 +482,7 @@ fn a_checkpoint_that_failed_after_its_row_is_tried_again() {
     }));
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let error = manager
         .zones()
@@ -509,7 +509,7 @@ fn a_checkpoint_after_a_rollback_binds_the_files_put_back() {
     let (dir, manager, live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let before = manager.generations.current().unwrap().unwrap();
     made(
@@ -538,7 +538,7 @@ fn a_checkpoint_after_a_rollback_binds_the_files_put_back() {
     );
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 400)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(400))
         .unwrap();
     assert!(serves(&live, "b"));
     assert_eq!(transactions(&dir).last().map(|t| t.0), Some(2));
@@ -554,7 +554,7 @@ fn a_checkpoint_finishes_a_journal_that_a_writer_left() {
         let (dir, manager, _live) = serving();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         let zones = dir.path().join("state").join(crate::ZONES_DIR);
         let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
@@ -653,7 +653,7 @@ fn a_checkpoint_binds_a_listed_zone() {
     assert_eq!(
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 400)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(400))
             .unwrap(),
         UpdateDone::Applied
     );
@@ -712,7 +712,7 @@ fn the_tick_refuses_an_owed_zone_before_it_reads_the_revision() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 100)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(100))
         .unwrap();
     crate::note_due_for_tests(&manager, &example_test());
     manager.owed.lock().unwrap().insert(
@@ -765,7 +765,7 @@ fn a_checkpoint_with_the_server_stopped_keeps_its_layout_once_the_revision_serve
         );
         manager
             .zones()
-            .submit_update(command("u1", add("h1", 1)), 200)
+            .submit_update(command("u1", add("h1", 1)), UnixSeconds::new(200))
             .unwrap();
         drop(manager);
         let (manager, live) = stopped_manager(&dir);
@@ -845,7 +845,7 @@ fn a_checkpoint_with_the_server_stopped_needs_a_live_pointer_that_serves_nothing
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     let before = manager.generations.current().unwrap();
     let error = stopped_checkpoint(&manager, 300).unwrap_err().to_string();
@@ -868,7 +868,7 @@ fn a_checkpoint_with_the_server_stopped_refuses_what_a_start_settles_first() {
         let (dir, manager, _live) = serving();
         manager
             .zones()
-            .submit_update(command("u1", add("a", 1)), 200)
+            .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
             .unwrap();
         drop(manager);
         prepare(&dir);
@@ -963,7 +963,7 @@ fn a_checkpoint_with_the_server_stopped_runs_the_preflight_before_its_row() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     drop(manager);
     let rows = ledger(&dir);
@@ -995,7 +995,7 @@ fn a_checkpoint_with_the_server_stopped_names_a_torn_append_of_its_zone() {
     let (dir, manager, _live) = serving();
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     drop(manager);
     let whole = std::fs::read(journal(&dir)).unwrap();
@@ -1075,7 +1075,7 @@ fn a_zone_past_its_limit_of_transactions_is_checkpointed_once() {
     assert!(replayed.stopped.is_empty() && serves(&live, "h0"));
     manager
         .zones()
-        .submit_update(command("again", add("z", 9)), 400)
+        .submit_update(command("again", add("z", 9)), UnixSeconds::new(400))
         .unwrap();
     assert!(serves(&live, "z"));
 }
@@ -1220,7 +1220,10 @@ fn a_pressing_zone_behind_one_that_gives_way_is_checkpointed() {
         change.origin = ChangeOrigin::DynamicUpdate {
             zone: "other-test".into(),
         };
-        manager.zones().submit_update(change, 200).unwrap();
+        manager
+            .zones()
+            .submit_update(change, UnixSeconds::new(200))
+            .unwrap();
     }
     let ran = manager
         .zones()
@@ -1294,7 +1297,10 @@ fn a_tick_runs_one_due_zone_and_gives_way_to_updates_for_a_bound() {
         change.origin = ChangeOrigin::DynamicUpdate {
             zone: "other-test".into(),
         };
-        manager.zones().submit_update(change, 200).unwrap();
+        manager
+            .zones()
+            .submit_update(change, UnixSeconds::new(200))
+            .unwrap();
     }
     std::thread::sleep(std::time::Duration::from_millis(5));
     update_n(&manager, 0, 210);
@@ -2524,7 +2530,10 @@ fn a_stale_entry_ahead_of_a_ripe_one_leaves_the_tick_to_it() {
     change.origin = ChangeOrigin::DynamicUpdate {
         zone: "other-test".into(),
     };
-    manager.zones().submit_update(change, 200).unwrap();
+    manager
+        .zones()
+        .submit_update(change, UnixSeconds::new(200))
+        .unwrap();
     update_n(&manager, 0, 200);
     without_policy(&manager, 1_200);
     let ripe = ready_of(&manager);
@@ -2614,11 +2623,11 @@ fn a_checkpoint_then_another_zones_generation_leaves_the_zone_taking_updates() {
     crate::set_checkpoint_limits_for_tests(&manager, 1, u64::MAX);
     manager
         .zones()
-        .submit_update(command("u1", add("a", 1)), 200)
+        .submit_update(command("u1", add("a", 1)), UnixSeconds::new(200))
         .unwrap();
     manager
         .zones()
-        .submit_update(command("u2", add("b", 2)), 201)
+        .submit_update(command("u2", add("b", 2)), UnixSeconds::new(201))
         .unwrap();
     let ran = manager
         .zones()
@@ -2637,7 +2646,7 @@ fn a_checkpoint_then_another_zones_generation_leaves_the_zone_taking_updates() {
     assert!(states.is_empty(), "{states:?}");
     manager
         .zones()
-        .submit_update(command("u3", add("c", 3)), 300)
+        .submit_update(command("u3", add("c", 3)), UnixSeconds::new(300))
         .unwrap();
     assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
     // Past the checkpoint, a generation of the files alone lacks u3, so it names the zone.

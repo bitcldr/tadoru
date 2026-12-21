@@ -30,8 +30,9 @@ fn id() -> zone::ZoneId {
 fn answer(manager: &ConfigManager, sent: &RecordSubmission, now: i64) -> RecordChangeAnswer {
     match manager
         .zones()
-        .submit_record_change(sent, &|| now, &|| true, &|| now)
-    {
+        .submit_record_change(sent, &|| UnixSeconds::new(now), &|| true, &|| {
+            UnixSeconds::new(now)
+        }) {
         RecordChangeOutcome::Answered(answer) => answer,
         RecordChangeOutcome::Abandoned => panic!("abandoned"),
     }
@@ -82,7 +83,7 @@ fn served() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     add_room_zone(&manager);
     manager
         .zones()
-        .submit_update(update("u1", add("a", 1)), 100)
+        .submit_update(update("u1", add("a", 1)), UnixSeconds::new(100))
         .unwrap();
     (dir, manager, live)
 }
@@ -139,12 +140,12 @@ fn applied_after_restart(dir: &tempfile::TempDir, sent: &RecordSubmission, seque
     );
     manager
         .zones()
-        .submit_update(update("u9", add("z", 9)), 310)
+        .submit_update(update("u9", add("z", 9)), UnixSeconds::new(310))
         .unwrap();
     assert_eq!(on_disk(dir).1.last().copied(), Some(sequence + 1));
     manager
         .zones()
-        .submit_update(other_command("o1", 7), 340)
+        .submit_update(other_command("o1", 7), UnixSeconds::new(340))
         .unwrap();
 }
 
@@ -221,7 +222,7 @@ fn a_crash_after_the_row_settles_it_failed_at_the_next_start() {
     assert!(health(&manager, &live).is_none());
     manager
         .zones()
-        .submit_update(update("u9", add("z", 9)), 310)
+        .submit_update(update("u9", add("z", 9)), UnixSeconds::new(310))
         .unwrap();
     assert_eq!(on_disk(&dir).1, [1, 2], "the next update takes the place");
 }
@@ -269,11 +270,11 @@ fn a_panic_after_the_pending_row_holds_its_zone_until_the_next_start() {
     assert_eq!(on_disk(&dir), before, "no frame");
     manager
         .zones()
-        .submit_update(update("u2", add("b", 2)), 220)
+        .submit_update(update("u2", add("b", 2)), UnixSeconds::new(220))
         .expect_err("the zone is held");
     manager
         .zones()
-        .submit_update(other_command("o1", 3), 230)
+        .submit_update(other_command("o1", 3), UnixSeconds::new(230))
         .unwrap();
     drop(manager);
     let (manager, _live, _replayed, _recovered) = restarted_recovered(&dir);
@@ -328,7 +329,7 @@ fn a_panic_after_the_append_holds_its_zone_until_the_start_settles_it() {
     assert!(row_of(&manager, &other).is_none(), "no row of another key");
     manager
         .zones()
-        .submit_update(update("u2", add("b", 2)), 220)
+        .submit_update(update("u2", add("b", 2)), UnixSeconds::new(220))
         .expect_err("the zone is held");
     assert_eq!(on_disk(&dir).1, frames, "no frame more");
     drop(manager);
@@ -458,7 +459,7 @@ fn a_torn_frame_is_cut_and_its_row_settled() {
                     if place == state::JournalPlace { journal, sequence: 1 }));
                 manager
                     .zones()
-                    .submit_update(update("u9", add("z", 9)), 310)
+                    .submit_update(update("u9", add("z", 9)), UnixSeconds::new(310))
                     .unwrap();
                 assert_eq!(on_disk(&dir).1, [1, 2]);
             }
@@ -561,7 +562,7 @@ fn an_applied_row_with_no_frame_stops_the_zone() {
     assert_eq!(command.state, CommandState::Activated);
     manager
         .zones()
-        .submit_update(other_command("o1", 7), 340)
+        .submit_update(other_command("o1", 7), UnixSeconds::new(340))
         .unwrap();
 }
 
@@ -599,11 +600,13 @@ fn every_zone_held_unread(manager: &ConfigManager, case: &str) {
             "example-test",
             manager
                 .zones()
-                .submit_update(update("u9", add("y", 8)), 310),
+                .submit_update(update("u9", add("y", 8)), UnixSeconds::new(310)),
         ),
         (
             "other-test",
-            manager.zones().submit_update(other_command("o1", 7), 300),
+            manager
+                .zones()
+                .submit_update(other_command("o1", 7), UnixSeconds::new(300)),
         ),
     ] {
         let refused = refused.expect_err("every zone is held");
@@ -629,11 +632,11 @@ fn a_row_that_turns_unreadable_under_the_lock_holds_every_zone() {
         add_room_zone(&manager);
         manager
             .zones()
-            .submit_update(update("u0", add("z", 9)), 100)
+            .submit_update(update("u0", add("z", 9)), UnixSeconds::new(100))
             .unwrap();
         manager
             .zones()
-            .submit_update(other_command("o0", 6), 101)
+            .submit_update(other_command("o0", 6), UnixSeconds::new(101))
             .unwrap();
         let path = dir
             .path()
@@ -709,11 +712,11 @@ fn the_zone_that_a_pending_row_holds_is_the_one_of_its_journal() {
         add_room_zone(&manager);
         manager
             .zones()
-            .submit_update(update("u0", add("z", 9)), 100)
+            .submit_update(update("u0", add("z", 9)), UnixSeconds::new(100))
             .unwrap();
         manager
             .zones()
-            .submit_update(other_command("o0", 6), 101)
+            .submit_update(other_command("o0", 6), UnixSeconds::new(101))
             .unwrap();
         let journal_of = |name: &str| {
             let path = dir
@@ -786,7 +789,7 @@ fn the_zone_that_a_pending_row_holds_is_the_one_of_its_journal() {
                 assert!(manager.owed_barrier(&other_id).is_none());
                 manager
                     .zones()
-                    .submit_update(other_command("o1", 7), 300)
+                    .submit_update(other_command("o1", 7), UnixSeconds::new(300))
                     .unwrap();
             }
             _ => {
@@ -795,7 +798,7 @@ fn the_zone_that_a_pending_row_holds_is_the_one_of_its_journal() {
                 assert!(
                     manager
                         .zones()
-                        .submit_update(other_command("o1", 7), 300)
+                        .submit_update(other_command("o1", 7), UnixSeconds::new(300))
                         .is_err(),
                     "{case}"
                 );
@@ -803,7 +806,7 @@ fn the_zone_that_a_pending_row_holds_is_the_one_of_its_journal() {
         }
         let refused = manager
             .zones()
-            .submit_update(update("u9", add("y", 8)), 310)
+            .submit_update(update("u9", add("y", 8)), UnixSeconds::new(310))
             .expect_err("the row's zone is held");
         assert!(
             refused.to_string().contains("owes the result"),
