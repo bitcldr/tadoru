@@ -34,6 +34,10 @@ mod secondary_start;
 /// bounded handle of `front`, which a build with debug assertions alone holds.
 #[cfg(debug_assertions)]
 mod transfer_identity;
+/// The door of the API and the make of a revision over the one handle of the client identity. The
+/// count of the opens of a handle is in a build with debug assertions alone.
+#[cfg(debug_assertions)]
+mod transfer_identity_door;
 /// The update check through the commit of a revision and the start.
 pub(crate) mod update_check;
 /// `recursion_parallel` through the binary. The routes of the walk need debug

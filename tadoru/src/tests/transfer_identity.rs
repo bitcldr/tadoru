@@ -287,9 +287,10 @@ fn a_first_new_need_over_a_held_store_waits_one_bound() {
 }
 
 /// A new need over a store that does not open, here `pki/transfer-client/` of mode 0755, is
-/// refused with the words of the store, and the port that the revision bound is free again after
-/// it. No identity of such a store serves. The control: with the mode right, the same revision
-/// makes the identity. Break: a store that did not open warns as an identity that does not read.
+/// refused with fixed words and no reason, and the port that the revision bound is free again
+/// after it. No identity of such a store serves. The control: with the mode right, the same
+/// revision makes the identity. Break: a store that did not open warns as an identity that does
+/// not read.
 #[test]
 fn a_new_need_over_a_store_that_does_not_open_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -300,12 +301,10 @@ fn a_new_need_over_a_store_that_does_not_open_is_refused() {
     let listen = listeners::testing::free_address();
     let with = snapshot(listen, encrypted("primary_client_certificate = true\n"));
     match reload.bind_for(&with) {
-        Err(config::MachineRefusal::Node(words)) => assert!(
-            words.starts_with(
-                "zones/corp/zone.toml: primary_client_certificate is true, and the store of the \
-                 client identity of transfers did not open: "
-            ),
-            "{words}"
+        Err(config::MachineRefusal::Node(words)) => assert_eq!(
+            words,
+            "zones/corp/zone.toml: primary_client_certificate is true, and the store of the \
+             client identity of transfers did not open"
         ),
         other => panic!("not a refusal of the node: {:?}", other.map(drop)),
     }

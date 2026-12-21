@@ -225,6 +225,9 @@ pub struct ApiState {
     /// secret task, the one writer of `secrets/node/`.
     /// `None` where nothing answers it, and the three routes of the secrets then answer 503.
     pub node_secrets: Option<node_secrets::SecretControl>,
+    /// The door of the client identity of transfers, over the one handle of the process. `None`
+    /// where nothing answers it, and its route then answers 503.
+    pub transfer_identity: Option<transfer_identity::IdentityControl>,
     /// The channel to the task of the binary that hands the changes of the TSIG keys to the secret
     /// task, the one writer of `secrets/tsig/`. `None` where nothing answers it, and the three
     /// routes of the keys then answer 503.
@@ -1410,6 +1413,7 @@ pub(crate) mod testing {
             tsig_keys: None,
             listener_devices: None,
             node_secrets: None,
+            transfer_identity: None,
             tsig_control: None,
             stubs_in_force: Published::default(),
             stub_refresh: None,
@@ -1761,6 +1765,7 @@ pub(crate) mod testing {
             tsig_keys: None,
             listener_devices: None,
             node_secrets: None,
+            transfer_identity: None,
             tsig_control: None,
             stubs_in_force: Published::default(),
             stub_refresh: None,

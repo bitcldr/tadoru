@@ -104,6 +104,7 @@ fn admin_state(dir: &Path, control: TsigControl) -> (api::ApiState, String) {
         tsig_keys: None,
         listener_devices: None,
         node_secrets: None,
+        transfer_identity: None,
         tsig_control: Some(control),
         stubs_in_force: api::Published::default(),
         stub_refresh: None,

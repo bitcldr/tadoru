@@ -278,7 +278,7 @@ crates/front/src/secrets/tsig/routes.rs	%caller	6
 crates/front/src/secrets/tsig/routes.rs	%error	2
 crates/front/src/secrets/tsig/routes.rs	%key	9
 crates/front/src/secrets/tsig/served.rs	%error	2
-crates/front/src/self_signed.rs	%error	17
+crates/front/src/self_signed.rs	%error	16
 crates/front/src/self_signed.rs	%generation	4
 crates/front/src/self_signed.rs	%lock	1
 crates/front/src/transfer_identity.rs	%certificate_sha256	3

@@ -143,6 +143,10 @@ pub fn router() -> Router<ApiState> {
         .route("/node/check", post(crate::dry_run::check_node))
         .route("/node/secrets", get(crate::node_secrets::read_node_secrets))
         .route(
+            "/node/transfer-identity",
+            get(crate::transfer_identity::read_transfer_identity),
+        )
+        .route(
             "/node/secrets/{name}",
             put(crate::node_secrets::write_node_secret)
                 .delete(crate::node_secrets::clear_node_secret),
@@ -273,6 +277,7 @@ const OTHER_PATHS: &[&str] = &[
     "/api/node/check",
     "/api/node/secrets",
     "/api/node/secrets/{name}",
+    "/api/node/transfer-identity",
     "/api/tsig-keys",
     "/api/tsig-keys/{name}",
     "/api/blocking",
@@ -1248,6 +1253,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::node_secrets::read_node_secrets,
         crate::node_secrets::write_node_secret,
         crate::node_secrets::clear_node_secret,
+        crate::transfer_identity::read_transfer_identity,
         crate::tsig_keys::read_tsig_keys,
         crate::tsig_keys::add_tsig_key,
         crate::tsig_keys::remove_tsig_key,
@@ -1259,6 +1265,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::node_secrets::SecretChanged,
         crate::node_secrets::SecretReload,
         crate::node_secrets::SecretReloadReason,
+        crate::transfer_identity::TransferIdentity,
         crate::tsig_keys::TsigKeyList,
         crate::tsig_keys::TsigKeyEntry,
         crate::tsig_keys::TsigKeyUse,

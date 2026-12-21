@@ -679,6 +679,10 @@ pub const ROUTES: &[Route] = &[
         true,
         SMALL_BODY,
     ),
+    // The client identity of transfers. The socket's word counts for this row: its two uids can
+    // write `pki/transfer-client/` on the disk already. It needs an operator, so the rows of an
+    // admin that take the socket stay the four above.
+    read(crate::transfer_identity::PATH, Needs::Operator, true),
     change(
         Method::POST,
         "/api/accounts",

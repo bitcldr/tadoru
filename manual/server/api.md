@@ -1447,6 +1447,41 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 }
 ```
 
+### GET /api/node/transfer-identity
+
+The client identity of transfers that this node shows to a primary that asks for a client
+certificate: its pin, its fingerprint, its certificate and its dates. No key: no route returns
+one. The first read after a start can open the store.
+
+Role: `operator` or `admin`. On the socket, the server's own uid or root needs no credential.
+
+This takes no parameters and no body.
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`TransferIdentity`](#schema-transferidentity) as `application/json` | The identity in force |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an operator or an admin. A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | `transfer-identity-absent`: the node made no client identity yet |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `transfer-identity-unreadable`: the identity in force does not read. `transfer-identity-unopened`: the store did not open. For both, an admin or the socket of the server's own user reads the reason in `detail`, and an operator reads fixed words in its place. `transfer-identity-busy`: a backup or another change held the store, a change before did not settle, or the open did not end within 5 seconds, with `Retry-After: 5`. `unavailable`: nothing answers the route. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/node/transfer-identity
+```
+
+```json
+{
+  "certificate": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
+  "certificate_sha256": "3F:9A:...:C1",
+  "not_after": 2111360000,
+  "not_before": 1796000000,
+  "public_key_sha256": "mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8="
+}
+```
+
 ### GET /api/server
 
 How this server resolves.
@@ -9246,6 +9281,20 @@ One rule of `allow`, a `[[zones.transfer.allow]]` block of `server.toml` or a
 | `encrypted` | boolean | no | `true`: the request must come over DNS over TLS on TLS 1.3, or over DNS over QUIC. `false` by default, which takes any channel, and a block that a route writes leaves it out at `false`. It is never a rule alone: a rule with it names `from`, `key` or `client_certificate` too. In this build, `[[member.transfer.allow]]` and `[[group.transfer.allow]]` of a secondary catalog zone refuse it. |
 | `from` | array of string | no | The networks a client comes from: 1 to 64 addresses or ranges, in the forms of `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. A rule names `from`, `key`, `client_certificate`, or more than one of them. |
 | `key` | array of string | no | The TSIG keys that sign the request: the names of 1 to 8 keys, each a domain name of at most 128 octets in wire format, with or without its last dot, in any case. A request signed by one of them matches, from any address unless `from` names the networks too. An unsigned request never matches a rule with `key`. A name that the server holds no key of allows nobody, and the revision warns. `[[member.transfer.allow]]` and `[[group.transfer.allow]]` of a secondary catalog zone take it too, for each member that takes the rule. |
+
+<a id="schema-transferidentity"></a>
+
+### TransferIdentity
+
+The client identity of transfers of this node, all of it public. No field holds a key.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `certificate` | string | yes | The leaf alone, one block of PEM. |
+| `certificate_sha256` | string | yes | SHA-256 over the DER of the leaf, as pairs of uppercase hexadecimal digits split by colons. |
+| `not_after` | integer | yes | `notAfter` of the leaf, in Unix seconds: ten years after `not_before`. |
+| `not_before` | integer | yes | `notBefore` of the leaf, in Unix seconds: the floor of the clock gate at the start of the process that made it, which can be days before the make. |
+| `public_key_sha256` | string | yes | SHA-256 over the `SubjectPublicKeyInfo` of the leaf, in padded standard base64: the pin, in the form that `client_certificate` of a transfer rule of a primary takes. |
 
 <a id="schema-transferrow"></a>
 

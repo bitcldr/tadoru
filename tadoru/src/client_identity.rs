@@ -82,6 +82,16 @@ impl ClientIdentity {
         }
     }
 
+    /// The door of the API over the one handle of this identity, which names the node by the
+    /// snapshot in force. So a read of the API, a make of a revision and a make beside one share
+    /// the turn and the flock of one store.
+    pub(crate) fn door(&self) -> Arc<dyn api::transfer_identity::IdentityDoor> {
+        Arc::new(front::transfer_identity::TransferIdentityDoor::new(
+            self.identity.clone(),
+            self.live.clone(),
+        ))
+    }
+
     /// `identity`, a handle that the caller made, under `state_root`, for a test.
     #[cfg(all(test, debug_assertions))]
     pub(crate) fn with_handle(
@@ -120,8 +130,8 @@ impl ClientIdentity {
         }
         match self.identity.ensure(name.as_deref()) {
             Ok(_) => Ok(()),
-            Err(MakeError::Unreadable(reason)) => {
-                unreadable(zone, &reason);
+            Err(MakeError::Unreadable(_)) => {
+                unreadable(zone);
                 Ok(())
             }
             // A store that a backup holds, that did not open or that cannot be written: no
@@ -129,7 +139,8 @@ impl ClientIdentity {
             Err(error) => {
                 give_back();
                 Err(config::MachineRefusal::Node(format!(
-                    "zones/{zone}/zone.toml: primary_client_certificate is true, and {error}"
+                    "zones/{zone}/zone.toml: primary_client_certificate is true, and {}",
+                    words(&error)
                 )))
             }
         }
@@ -144,7 +155,7 @@ impl ClientIdentity {
         if known {
             match self.identity.state() {
                 IdentityState::Ready(_) => return,
-                IdentityState::Unreadable(reason) => return unreadable(zone, &reason),
+                IdentityState::Unreadable(_) => return unreadable(zone),
                 state @ (IdentityState::Absent | IdentityState::Unopened(_)) => {
                     not_made(zone, &state)
                 }
@@ -166,7 +177,7 @@ impl ClientIdentity {
             if !known {
                 match &state {
                     IdentityState::Ready(_) => {}
-                    IdentityState::Unreadable(reason) if opened => unreadable(&zone, reason),
+                    IdentityState::Unreadable(_) if opened => unreadable(&zone),
                     state => not_made(&zone, state),
                 }
             }
@@ -179,6 +190,7 @@ impl ClientIdentity {
                 IdentityState::Absent | IdentityState::Unopened(_) => true,
             };
             if make && let Err(error) = identity.ensure(name.as_deref()) {
+                let error = words(&error);
                 tracing::warn!(%error, "the client identity of transfers was not made beside the revision, and the next revision that needs it tries again");
             }
             making.store(false, Ordering::SeqCst);
@@ -186,13 +198,28 @@ impl ClientIdentity {
     }
 }
 
-/// The warning of a zone that shows the client identity, which is not made yet.
+/// The warning of a zone that shows the client identity, which is not made yet: the word of the
+/// state, with no reason.
 fn not_made(zone: &zone::ZoneId, state: &IdentityState) {
-    let reason = state.reason().unwrap_or(state.word());
-    tracing::warn!(%zone, reason, "the client identity of transfers is not made yet, and the server makes it beside this revision");
+    let state = state.word();
+    tracing::warn!(%zone, state, "the client identity of transfers is not made yet, and the server makes it beside this revision");
 }
 
-/// The warning of a zone that shows the client identity, which does not read.
-fn unreadable(zone: &zone::ZoneId, reason: &str) {
-    tracing::warn!(%zone, reason, "zone {zone} shows the client identity of transfers, which does not read");
+/// The warning of a zone that shows the client identity, which does not read, with no reason.
+fn unreadable(zone: &zone::ZoneId) {
+    tracing::warn!(%zone, "zone {zone} shows the client identity of transfers, which does not read");
+}
+
+/// The words of `error` for the log and for the refusal of a revision. The reason of an identity
+/// that does not read, or of a store that did not open, names paths under the state root, and an
+/// operator reads the recent lines of the log and the last failure of the health, so they leave it
+/// out: the API shows it to an admin, or to the socket of the server's own user, alone.
+fn words(error: &MakeError) -> std::borrow::Cow<'static, str> {
+    match error {
+        MakeError::Unreadable(_) => "the client identity of transfers does not read".into(),
+        MakeError::Unopened(_) => {
+            "the store of the client identity of transfers did not open".into()
+        }
+        error => error.to_string().into(),
+    }
 }

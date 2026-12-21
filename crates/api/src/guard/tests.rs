@@ -142,6 +142,7 @@ fn guarded(state: crate::ApiState, door: Door) -> axum::Router {
             "/api/node/secrets/{name}",
             axum::routing::put(ran).delete(ran),
         )
+        .route("/api/node/transfer-identity", axum::routing::get(ran))
         .route("/api/tsig-keys", axum::routing::get(ran).post(ran))
         .route("/api/tsig-keys/{name}", axum::routing::delete(ran))
         .route_layer(axum::middleware::from_fn_with_state(state, role))
@@ -353,10 +354,12 @@ async fn the_socket_counts_for_a_row_that_takes_it() {
 }
 
 /// The guard alone, before any handler: on the socket, the kernel's word with no credential lets
-/// the three routes of a secret through, and nothing else of an admin. The
-/// same word on a TCP door, a bad token or a session cookie in a second `Cookie` header beside
-/// it, or the socket with no word, never reach the handler. Break: drop `Needs::Admin` from the
-/// match of `admit`, its check of the door, or its check of `presented`, one at a time.
+/// the routes of the secrets of the node, of the TSIG keys and the read of the client identity of
+/// transfers through, and nothing else of an admin. The same word on a TCP door, a bad token or a
+/// session cookie in a second `Cookie` header beside it, or the socket with no word, never reach
+/// the handler. A viewer token on the read of the client identity is 403. Break: drop
+/// `Needs::Admin` from the match of `admit`, its check of the door, or its check of `presented`,
+/// one at a time, or `socket: true` from the row of the client identity.
 #[tokio::test]
 async fn the_guard_admits_the_socket_for_the_secrets_alone() {
     let routes = [
@@ -366,6 +369,7 @@ async fn the_guard_admits_the_socket_for_the_secrets_alone() {
         ("GET", "/api/tsig-keys"),
         ("POST", "/api/tsig-keys"),
         ("DELETE", "/api/tsig-keys/xfr.example.com"),
+        ("GET", "/api/node/transfer-identity"),
     ];
     for (method, path) in routes {
         // A server of its own for each route, so the bad tokens of one never reach the limit of
@@ -404,6 +408,22 @@ async fn the_guard_admits_the_socket_for_the_secrets_alone() {
                 "{method} {path} at {door:?}"
             );
         }
+    }
+    // The read of the client identity needs an operator, so a viewer token is refused there.
+    let (_dir, state, _manager, viewer) = crate::testing::served_as(Role::Viewer);
+    for door in [Door::Socket, Door::Api] {
+        assert_eq!(
+            ask(
+                &guarded(state.clone(), door),
+                "GET",
+                "/api/node/transfer-identity",
+                Some(&viewer),
+                false
+            )
+            .await,
+            (StatusCode::FORBIDDEN, false),
+            "a viewer at {door:?}"
+        );
     }
     // An admin row with no socket keeps refusing the word.
     let (_dir, state, _manager, _) = crate::testing::served();

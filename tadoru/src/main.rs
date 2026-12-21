@@ -1840,6 +1840,9 @@ fn serve_and_stop(
                 discovery: reloading.listeners.discovery_report(),
                 secrets: secret_tasks.secret_health,
                 node_secrets: secret_tasks.secret_control,
+                transfer_identity: api::transfer_identity::IdentityControl::new(
+                    reloading.reload.client_identity.door(),
+                ),
                 tsig_control: secret_tasks.tsig_control,
                 listeners: &reloading.listeners,
                 zones: zone_handles(&path.service, reloading.aname_read, stub_refresh, &copies),
@@ -3554,6 +3557,8 @@ struct Parts<'a> {
     secrets: secret_tasks::SecretHealth,
     /// The channel to the task that hands the changes of a secret of the node to the secret task.
     node_secrets: api::node_secrets::SecretControl,
+    /// The door of the client identity of transfers, over the one handle of the process.
+    transfer_identity: api::transfer_identity::IdentityControl,
     /// The channel to the task that hands the changes of a TSIG key to the secret task.
     tsig_control: api::tsig_keys::TsigControl,
     /// The listener set, which serves the doors of the API once the API exists.
@@ -3601,6 +3606,7 @@ async fn run(
         discovery,
         secrets,
         node_secrets,
+        transfer_identity,
         tsig_control,
         listeners,
         zones: (stubs_in_force, anames, stub_refresh, copy_refresh),
@@ -3704,6 +3710,7 @@ async fn run(
         tsig_keys: Some(api::Published::new(secrets.tsig)),
         listener_devices: Some(api::Published::new(listeners.device_report())),
         node_secrets: Some(node_secrets),
+        transfer_identity: Some(transfer_identity),
         tsig_control: Some(tsig_control),
         stubs_in_force,
         anames,

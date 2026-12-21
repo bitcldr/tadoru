@@ -161,8 +161,8 @@ pub enum MakeError {
     /// A backup or another change held the store until the deadline.
     #[error("{0}")]
     Busy(String),
-    /// The store did not open for what is on the disk, such as a directory of a wrong mode or a
-    /// link, so no identity of it can serve. Apart from an identity that does not read in a store
+    /// The store did not open, for what is on the disk, such as a directory of a wrong mode or a
+    /// link, or for a failed call of the system, so no identity of it can serve. Apart from an identity that does not read in a store
     /// that opened, which is [`MakeError::Unreadable`].
     #[error("the store of the client identity of transfers did not open: {0}")]
     Unopened(String),
@@ -681,9 +681,9 @@ impl TransferIdentity {
         let store = self.opened(deadline).map_err(|error| match error {
             StoreError::Busy { owed: true, .. } => MakeError::Uncertain(error.to_string()),
             StoreError::Busy { .. } => MakeError::Busy(error.to_string()),
-            error if ask != Ask::Replace && !matches!(error, StoreError::Failed { .. }) => {
-                MakeError::Unopened(error.to_string())
-            }
+            // A failure of the open is `Unopened`, a failed call of the system too, as in
+            // `open_checked`: its reason stays out of the refusal of a revision and the log.
+            error if ask != Ask::Replace => MakeError::Unopened(error.to_string()),
             error => MakeError::Unwritten(error.to_string()),
         })?;
         #[cfg(test)]

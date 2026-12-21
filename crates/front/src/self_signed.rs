@@ -1503,7 +1503,9 @@ impl Shared {
         opened: &mut Opened,
     ) -> Result<(), StoreError> {
         self.sync(&walk.store, &walk.store_path, Step::SyncOpen)?;
-        tracing::warn!(target: TARGET, %error, "{} does not read, so the start keeps every directory of its store", self.kind.noun());
+        // No reason: an operator reads the recent lines of the log, and the API shows the reason
+        // of the state to an admin, or to the socket of the server's own user, alone.
+        tracing::warn!(target: TARGET, "{} does not read, so the start keeps every directory of its store", self.kind.noun());
         let temporary =
             rustix::fs::statat(&walk.store, TEMPORARY, AtFlags::SYMLINK_NOFOLLOW).is_ok();
         if temporary {

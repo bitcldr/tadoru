@@ -991,8 +991,12 @@ refused, with words such as:
 
 ```
 zones/corp/zone.toml: primary_client_certificate is true, and the client identity of transfers could not be written: ...
-zones/corp/zone.toml: primary_client_certificate is true, and the store of the client identity of transfers did not open: ...
+zones/corp/zone.toml: primary_client_certificate is true, and the store of the client identity of transfers did not open
 ```
+
+The refusal of a store that did not open gives no reason, because an operator reads it in the
+health and in the log. `GET /api/node/transfer-identity` shows the reason to an admin, or to the
+socket of the server's own user (see "A client identity that the API will not show" below).
 
 Wait for the backup to end, set the mode of `pki/transfer-client/` back to 0700, or free the disk of
 the state root, and send the revision again. The 30 seconds count from the start of the make, and
@@ -1011,6 +1015,27 @@ key opens it and makes the identity.
 Where the identity in force does not read, the log warns `zone <id> shows the client identity of
 transfers, which does not read`, and the revision goes on. The server never makes a new identity in
 its place by itself, because a new one has a new pin that no primary knows.
+
+### A client identity that the API will not show
+
+`GET /api/node/transfer-identity` shows the client identity of transfers: its pin, the fingerprint
+and the PEM of its certificate, and its dates. It needs an operator or an admin, or the socket of
+the server's own user with no credential. The first read after a start can open the store. The open
+removes `.current.tmp` and the generations that `current` does not name. Where the identity in
+force does not read, the open keeps every directory. The read refuses with these types:
+
+| Status | `type` | Means | What to do |
+| --- | --- | --- | --- |
+| 404 | `transfer-identity-absent` | The node made no client identity yet | A revision that names `primary_client_certificate = true` makes it |
+| 503 | `transfer-identity-unreadable` | The identity in force does not read. A key that does not match its certificate is one case. A chain of more than one certificate is another. So is a `current` that names no generation, or a directory or a link at `current` | Stop the server first: it reads the store only at its start, so each repair needs a restart. For a chain of two certificates, keep the first `CERTIFICATE` block of `chain.pem` alone, and then start the server, and the pin stays. For a backup, put back `current` and the generation that it names, both from one backup. Before you start the server, check that the restored key is the one that the primaries pin in `client_certificate` of their transfer rule: `openssl x509 -pubkey -noout -in chain.pem \| openssl pkey -pubin -outform der \| openssl dgst -sha256 -binary \| base64` prints the pin of the restored `chain.pem`. A backup from before a replace holds an older key, and the start then removes the generation that the primaries pin. After the start, `GET /api/node/transfer-identity` shows the pin as `public_key_sha256`. Remove a directory or a link at `current` by hand, and put `current` back. To remove `current` and put nothing back is a new key on purpose: the start removes every generation, and the next revision that names `primary_client_certificate = true` makes a new identity, with a new pin, which each primary must learn |
+| 503 | `transfer-identity-unopened` | The store did not open: `pki/transfer-client/` of a wrong mode or owner, a link there, or a failed call of the system | Set the mode of `pki/transfer-client/` back to 0700, owned by the user of the server, and read again |
+| 503 | `transfer-identity-busy` | A backup or another change held the store, a change before did not settle, or its open did not end within the 5 seconds of the read. The answer carries `Retry-After: 5` | Read again. An open that started goes on, and the next read sees its result |
+
+For `transfer-identity-unreadable` and `transfer-identity-unopened`, an admin, or the socket of the
+server's own user, reads the reason in `detail`, with the paths under the state root. An operator
+reads only that the identity does not read, or that the store did not open, and that an admin sees
+the reason. The warnings of the log name no reason either, because an operator reads the recent
+lines of the log.
 
 ## A zone of yours at `localhost`
 

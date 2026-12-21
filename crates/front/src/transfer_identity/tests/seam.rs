@@ -55,7 +55,8 @@ fn append(root: &Path, serial: &str, tail: &[u8]) {
 
 /// No fault of the PEM parser and no fault of the parse of a leaf puts a byte of the file into the
 /// reason of the state or into the warning of the start, as text or as the `Debug` of its octets.
-/// Each reason names the kind of the fault in fixed words. Control: one good certificate reads.
+/// Each reason names the kind of the fault in fixed words, and the warning names no fault, because
+/// an operator reads the recent lines of the log. Control: one good certificate reads.
 /// Breaks: the words of the error of the PEM parser in `issued`; the words of rustls for a leaf
 /// that does not parse.
 #[test]
@@ -114,8 +115,9 @@ fn no_parser_text_reaches_a_reason() {
             }
         }
         assert!(
-            logged.contains(words),
-            "{name}: the warning names the fault: {logged}"
+            logged.contains("the client identity of transfers does not read, so the start keeps")
+                && !logged.contains(words),
+            "{name}: the warning names no fault: {logged}"
         );
     }
 }
