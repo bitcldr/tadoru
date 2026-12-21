@@ -324,7 +324,7 @@ fn a_stub_walk_keeps_its_rule() {
 }
 
 /// The reply that a hedge reads for its race says the same as the walk reads: an alias into the
-/// name of a forward, with two aliases past it, is useful, because nothing past the cut is read.
+/// name of a forward, with a crowded name past it, is useful, because nothing past the cut is read.
 /// With no forward the same reply is unwalkable, so it wins no race. Break: read `unwalkable` with
 /// no suffixes in `useful`.
 #[tokio::test]
@@ -340,7 +340,7 @@ async fn a_hedge_takes_the_reply_with_an_alias_into_a_forward() {
         vec![
             cname("www.example", "x.fw.example"),
             cname("x.fw.example", "a.example"),
-            cname("x.fw.example", "b.example"),
+            a("x.fw.example", Ipv4Addr::new(192, 0, 2, 1)),
         ],
     );
     let sent = Outgoing {
