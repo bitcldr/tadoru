@@ -72,12 +72,15 @@ mkdir -p "$STATE_DIR"
 exec 9>"$STATE_DIR/lock"
 flock -n 9 || fail "another run holds $STATE_DIR/lock"
 
-[ -r "$TOKEN_FILE" ] || fail "$TOKEN_FILE is missing"
 work=$(mktemp -d /var/tmp/tadoru-update.XXXXXX)
 trap 'rm -rf "$work"' EXIT
-# The token goes to curl in a file of the private work directory, so it is never in the process
-# list, as an argument would be.
-printf 'Authorization: Bearer %s\n' "$(cat "$TOKEN_FILE")" >"$work/auth"
+# The releases are public, so no token is needed. Where the token file holds one, such as for a
+# private fork, it goes to curl in a file of the private work directory, so it is never in the
+# process list, as an argument would be. An empty file adds no header.
+: >"$work/auth"
+if [ -s "$TOKEN_FILE" ]; then
+	printf 'Authorization: Bearer %s\n' "$(cat "$TOKEN_FILE")" >"$work/auth"
+fi
 
 # One Accept header for each call. With two, GitHub answers a download with the JSON that describes
 # the asset, and not with the file.
@@ -145,7 +148,7 @@ if [ -z "$archive_url" ] || [ -z "$sums_url" ]; then
 	fail "release $tag has no $archive or no SHA256SUMS"
 fi
 
-# Step 2. The asset URL of the API, with the octet-stream type, works for a private repository too.
+# Step 2. The asset URL of the API, with the octet-stream type, works for a private fork too.
 log "downloading $archive"
 download -o "$work/$archive" "$archive_url"
 download -o "$work/SHA256SUMS" "$sums_url"

@@ -431,7 +431,8 @@ test("the help of the update check names the proxy settings and what the server 
   assert.ok(check.includes(`"${english("settingsFields.node.outbound_proxy_for.choices.updates")}"`))
   assert.ok(check.includes("never downloads or installs"))
   assert.ok(check.includes("api.github.com"))
-  assert.ok(check.includes("unavailable"))
+  // The releases are public, so the help promises no failure.
+  assert.ok(!check.includes("unavailable"))
   // The popup of the status icon shows what the check finds, and the help names the warning of
   // the log too.
   assert.ok(check.includes("The popup of the status icon on the Overview shows what the check finds"))

@@ -31,7 +31,6 @@ The recipe has five files:
 - The 64-bit Raspberry Pi OS, version 11 (bullseye) or later. The binary needs the GNU C library 2.31 or later. A
   32-bit system cannot run it, even on a 64-bit Pi.
 - `curl` and `jq`. The script also uses `sha256sum`, `tar`, `flock`, `runuser` and `systemctl`, which the system has.
-- A GitHub token that can read the repository. The repository is private for now, so each download needs one.
 - A fixed address for the Pi on your network, because clients send their DNS queries to it.
 
 Make sure that the system is 64-bit. This command must print `arm64`:
@@ -51,39 +50,20 @@ sudo apt update
 sudo apt install -y curl jq
 ```
 
-### 2. Make a GitHub token
-
-The script downloads the release through the GitHub API. The API needs a token for a private repository.
-
-1. On GitHub, open the page that makes a fine-grained token: https://github.com/settings/personal-access-tokens/new.
-2. Give the token access to the Tadoru repository alone.
-3. Give it one permission: Contents, read-only.
-4. Set an expiry date, and write that date down. When the token expires, the updates stop.
-
-Put the token on the Pi in a file that only root can read. Paste it into the editor, so that it does not go into the
-history of the shell:
-
-```bash
-sudo install -d -m 0755 /etc/tadoru-update
-sudo install -m 0600 -o root -g root /dev/null /etc/tadoru-update/github-token
-sudo nano /etc/tadoru-update/github-token
-```
-
-Do not send the token in a chat, an email or a ticket. If it leaks, delete it on GitHub and make a new one.
-
-### 3. Make the backup passphrase
+### 2. Make the backup passphrase
 
 Each backup seals the keys and the secrets of the server with a passphrase. Without the passphrase, nobody can restore
 them, you included. Keep a copy of it away from the Pi, such as in a password manager.
 
 ```bash
+sudo install -d -m 0755 /etc/tadoru-update
 sudo sh -c 'umask 077; openssl rand -base64 32 > /etc/tadoru-update/backup-passphrase'
 ```
 
-Step 5 sets the group of the file, because the `tadoru` account does not exist yet. The backup runs as that account
+Step 4 sets the group of the file, because the `tadoru` account does not exist yet. The backup runs as that account
 and must read the file.
 
-### 4. Install the update script
+### 3. Install the update script
 
 Copy the four files of this directory to the Pi, such as with `scp`. Then install them from the directory that holds
 them:
@@ -106,7 +86,7 @@ Read `/etc/tadoru-update/tadoru-update.conf`. It sets these values:
 | ------------------- | -------------------------------------- | ----------------------------------------------------- |
 | `REPOSITORY`        | `bitcldr/tadoru`                       | The repository that publishes the releases            |
 | `CHANNEL`           | `prerelease`                           | `prerelease` takes each release, `stable` the latest  |
-| `TOKEN_FILE`        | `/etc/tadoru-update/github-token`      | The GitHub token                                      |
+| `TOKEN_FILE`        | `/etc/tadoru-update/github-token`      | A GitHub token, for a private repository alone        |
 | `PASSPHRASE_FILE`   | `/etc/tadoru-update/backup-passphrase` | The passphrase that seals each backup                 |
 | `BACKUP_DIR`        | `/var/backups/tadoru`                  | Where the backups go                                  |
 | `KEEP_BACKUPS`      | `10`                                   | How many backups stay                                 |
@@ -116,7 +96,7 @@ Read `/etc/tadoru-update/tadoru-update.conf`. It sets these values:
 `prerelease` takes the newest release of any kind: alpha, beta, rc or stable. A pre-release, such as
 `0.1.0-alpha.1`, is for tests, and there is no stable release yet. When one exists, set `CHANNEL=stable`. The Pi then takes only stable releases.
 
-### 5. Install Tadoru for the first time
+### 4. Install Tadoru for the first time
 
 Ask the script which release it will install. This changes nothing:
 
@@ -141,7 +121,7 @@ sudo chgrp tadoru /etc/tadoru-update/backup-passphrase
 sudo chmod 0640 /etc/tadoru-update/backup-passphrase
 ```
 
-### 6. Set up the server
+### 5. Set up the server
 
 The first start writes the configuration files into `/etc/tadoru`, and a one-time setup token into the state root.
 The token lasts one day. Use it to make the first administrator, as [Accounts](../../manual/server/accounts.md) says:
@@ -167,14 +147,14 @@ Ask the server something from another machine. Use the address of the Pi in plac
 dig @192.168.1.2 example.com
 ```
 
-### 7. Turn on the nightly update
+### 6. Turn on the nightly update
 
 ```bash
 sudo systemctl enable --now tadoru-update.timer
 systemctl list-timers tadoru-update.timer
 ```
 
-### 8. Check more often (optional)
+### 7. Check more often (optional)
 
 The timer checks once each night. To check every 10 minutes, change the schedule with a drop-in file of systemd. A
 drop-in file changes the timer, and an update of the recipe does not overwrite it. Open the editor:
@@ -202,8 +182,8 @@ Make sure that the timer took the new schedule. The next run must be less than 1
 systemctl list-timers tadoru-update.timer
 ```
 
-A check that finds no new release costs one request to GitHub and changes nothing. The token allows 5000 requests
-each hour, so a check every 10 minutes uses a small part of it. If a run of the script is still busy, it holds a lock,
+A check that finds no new release costs one request to GitHub and changes nothing. GitHub allows 60 requests
+each hour from one address with no login, so a check every 10 minutes uses a small part of it. If a run of the script is still busy, it holds a lock,
 and the next check stops at once.
 
 To go back to the nightly check, delete the drop-in file:
@@ -214,7 +194,7 @@ sudo systemctl revert tadoru-update.timer
 
 ## Usage
 
-The timer runs the script each night between 04:30 and 05:00, or on the schedule of step 8. If the Pi was off at that
+The timer runs the script each night between 04:30 and 05:00, or on the schedule of step 7. If the Pi was off at that
 time, the timer runs it at the next boot. You can also run it by hand:
 
 ```bash
@@ -242,7 +222,7 @@ Ask these questions in this order. The first answer that looks wrong is the caus
    systemctl list-timers tadoru-update.timer
    ```
 
-   If it prints `0 timers listed`, the timer is not enabled. Do step 7 again:
+   If it prints `0 timers listed`, the timer is not enabled. Do step 6 again:
 
    ```bash
    sudo systemctl daemon-reload
@@ -258,7 +238,7 @@ Ask these questions in this order. The first answer that looks wrong is the caus
    systemctl cat tadoru-update.timer
    ```
 
-   A schedule of every 10 minutes also needs `RandomizedDelaySec=1min` (step 8). The nightly value delays each run by
+   A schedule of every 10 minutes also needs `RandomizedDelaySec=1min` (step 7). The nightly value delays each run by
    up to 30 minutes.
 
 3. What did the last run say?
@@ -267,13 +247,16 @@ Ask these questions in this order. The first answer that looks wrong is the caus
    journalctl -u tadoru-update -n 60 --no-pager
    ```
 
-   - `... is missing` names the configuration file, the token file or the passphrase file. A step of the setup is not
+   - `... is missing` names the configuration file or the passphrase file. A step of the setup is not
      finished.
    - `nothing to do` means that the Pi runs the newest release of its channel.
    - `is listed in /var/lib/tadoru-update/skip` means that you went back from that version. The script never installs
      it. Delete the line to allow it.
-   - A `curl` error means that the GitHub token expired or cannot read the repository. Put a new token in
-     `/etc/tadoru-update/github-token`.
+   - A `curl` error with `401` means that the file of `TOKEN_FILE` holds a token that expired. The releases are
+     public, so delete that file. A copy of the script from before 21 December 2026 needs the file, so install the
+     current script first, as step 3 says.
+   - A `curl` error with `403` or `429` can mean that your network sent GitHub more than 60 requests in an hour. Wait
+     an hour.
    - `no release found` with no `curl` error means that the repository has no release yet.
    - `the channel dev is gone` means that the configuration is from an older copy of this recipe. Set
      `CHANNEL=prerelease` in it.
@@ -296,7 +279,7 @@ Ask these questions in this order. The first answer that looks wrong is the caus
 
 5. Is the script current? A copy from before 20 November 2026 fails on a Raspberry Pi with `jq: parse error` or with
    `no properly formatted checksum lines found`. A copy that says `CHANNEL must be stable or dev` does not know the
-   channel `prerelease`. Install the current script again, as step 4 says.
+   channel `prerelease`. Install the current script again, as step 3 says.
 
 ### If the Pi runs a build of main from before the first release
 
@@ -424,9 +407,10 @@ The backup runs as the `tadoru` account, as [Backup and restore](../../manual/se
 backup directory, which has mode 0700. So the plain staging copies of the databases never land in a directory that
 others can read.
 
-The token goes to `curl` in a header file of a private work directory, so it never shows in the process list. The script
-downloads each file through its asset URL of the API, with the type `application/octet-stream`. That works for a
-private repository, and the download URL of the web page does not.
+The releases are public, so the script sends no login. If you run it for a private repository, such as a fork, put a
+GitHub token that can read it in the file of `TOKEN_FILE`, with mode 0600. The token goes to `curl` in a header file of
+a private work directory, so it never shows in the process list. The script downloads each file through its asset URL
+of the API, with the type `application/octet-stream`, because that also works for a private repository.
 
 The first start of a new build can migrate the databases, and on an SD card that can take minutes. The upgrade of a
 large query log can take longer. So the script waits up to 15 minutes for an answer, then up to 3 hours for the query
@@ -453,6 +437,3 @@ The query log does not go into the backup. `--include-telemetry` adds it, and th
 A backup that is killed can leave a directory `.tadoru-backup-...` in `/var/backups/tadoru`, with plain copies of the
 databases in it. The next backup deletes the directory where it can prove that no backup uses it. Else it says why the
 directory stays. If no backup runs, delete such a directory by hand.
-
-When the token expires, each run fails at the first step with an error of `curl`, and nothing changes. Put a new token
-into `/etc/tadoru-update/github-token`.
