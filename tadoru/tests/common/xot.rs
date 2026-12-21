@@ -22,6 +22,7 @@ use dns_proto::{
 };
 use rcgen::PublicKeyData as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+use rustls::sign::CertifiedKey;
 use sha2::Digest as _;
 
 use crate::witness::{a_zone_in, command, said, started_on, stop};
@@ -62,6 +63,16 @@ impl Identity {
             pin: KeyPin::new(digest),
         }
     }
+
+    /// The certificate and its key as a client of TLS shows them, signed through the provider that
+    /// the clients of this fixture use.
+    pub fn shown(&self) -> Arc<CertifiedKey> {
+        let key = rustls::crypto::ring::default_provider()
+            .key_provider
+            .load_private_key(PrivateKeyDer::Pkcs8(self.key.clone_key()))
+            .expect("the key of the client certificate loads");
+        Arc::new(CertifiedKey::new(vec![self.certificate.clone()], key))
+    }
 }
 
 /// A server of this test: the binary on the roots of `dir`, and where it listens.
@@ -70,13 +81,16 @@ pub struct Primary {
     server: Option<witness::Server>,
     pub listen: SocketAddr,
     pub tls: SocketAddr,
-    quic: SocketAddr,
+    pub quic: SocketAddr,
     metrics: String,
     /// The authority of the certificate of the server, and its file.
-    ca: CertificateDer<'static>,
+    pub ca: CertificateDer<'static>,
     pub ca_file: PathBuf,
+    /// The pin of the key of the certificate of the server: the SHA-256 digest of its
+    /// SubjectPublicKeyInfo, as a secondary names it in `primary_pins`.
+    pub leaf_pin: KeyPin,
     /// The runtime of the QUIC clients, and of the TCP connections from a chosen source.
-    runtime: tokio::runtime::Runtime,
+    pub runtime: tokio::runtime::Runtime,
 }
 
 impl Primary {
@@ -169,6 +183,7 @@ impl Primary {
             quic,
             metrics: metrics.to_string(),
             ca: authority.der().clone(),
+            leaf_pin: KeyPin::new(sha2::Sha256::digest(key.subject_public_key_info()).into()),
             ca_file,
             runtime: tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
