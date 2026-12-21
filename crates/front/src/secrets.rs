@@ -32,7 +32,7 @@ use files::Opened;
 // results (`cli/secret.rs`).
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use files::hooks::{INJECTED, When};
-pub use files::{Cause, Failed, Held, Outcome, Step};
+pub use files::{Cause, Failed, Held, Outcome, PlacedRead, Step, read_placed};
 #[cfg(test)]
 pub(crate) use tests::Hooks;
 

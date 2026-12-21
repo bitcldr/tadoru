@@ -168,7 +168,7 @@ finding	b	crates/dns-proto/src/compress.rs	-	a field under cfg(test): on: bool
 finding	b	crates/dns-proto/src/svcb.rs	value	a statement under cfg(test): tests::VALUES_BUILT.with
 finding	b	crates/front/src/certificates.rs	drop	a statement under cfg(test): tests::wiped
 finding	b	crates/front/src/certificates.rs	load_pkcs12	a statement under cfg(test): let _probe
-finding	b	crates/front/src/certificates.rs	open	a statement under cfg(test): tests::opened
+finding	b	crates/front/src/certificates.rs	opened	a statement under cfg(test): tests::opened
 finding	b	crates/front/src/listeners.rs	-	a field under cfg(test): after_read: Mutex<Option<Box<dyn FnOnce
 finding	b	crates/front/src/listeners.rs	-	a field under cfg(test): before_wait: Mutex<Option<Box<dyn FnOnce
 finding	b	crates/front/src/listeners.rs	-	a field under cfg(test): changes: usize

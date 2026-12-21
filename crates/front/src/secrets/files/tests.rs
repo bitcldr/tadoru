@@ -702,3 +702,92 @@ fn files_of_an_opened_root_follow_the_root_and_not_its_path() {
     assert_eq!(on_disk(&moved), None);
     assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
 }
+
+fn root_handle(root: &Path) -> OwnedFd {
+    rustix::fs::open(
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .unwrap()
+}
+
+fn placed_value(read: &PlacedRead) -> Option<&str> {
+    match read {
+        PlacedRead::Held(held) => value(held),
+        PlacedRead::Directory(_) => None,
+    }
+}
+
+fn placed_fault(read: &PlacedRead) -> Option<SecretFault> {
+    match read {
+        PlacedRead::Held(held) => fault(held),
+        PlacedRead::Directory(fault) => Some(*fault),
+    }
+}
+
+/// A staged file of mode 0644 reads as it will once placed at mode 0600. A link, an empty file and
+/// a value with a bad character are refused with their words, as a start refuses them. Break: judge
+/// the mode of the staged file now, and the first read is `WrongMode`.
+#[test]
+fn a_staged_password_reads_with_the_mode_of_its_placement() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("state");
+    made(&root);
+    let staged = dir.path().join("staged");
+    std::fs::write(&staged, "secret").unwrap();
+    set_mode(&staged, 0o644);
+    let handle = root_handle(&root);
+    let read = read_placed(&handle, &staged, 0o600, SECRET);
+    assert_eq!(placed_value(&read), Some("secret"), "{read:?}");
+
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&staged, &link).unwrap();
+    let empty = dir.path().join("empty");
+    std::fs::write(&empty, "").unwrap();
+    let bad = dir.path().join("bad");
+    std::fs::write(&bad, "a\nb").unwrap();
+    for (path, expected) in [
+        (&link, SecretFault::Link),
+        (&empty, SecretFault::Empty),
+        (&bad, SecretFault::BadCharacter),
+    ] {
+        let read = read_placed(&handle, path, 0o600, SECRET);
+        assert_eq!(placed_fault(&read), Some(expected), "{path:?}");
+    }
+}
+
+/// The directories of the secrets are judged as the placement leaves them. `secrets/node` at mode
+/// 0755 reads, since the restore sets it to 0700, and so does a state root with no `secrets/`. At
+/// mode 02700 the low bits match, so the restore leaves the bit, and the start refuses the mode.
+/// A link at `secrets`, and a directory of another user, refuse. Break: judge the directory by
+/// `found & 0o777`, and the case of 02700 reads.
+#[test]
+fn the_directories_of_a_staged_password_are_judged_as_the_placement_leaves_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let staged = dir.path().join("staged");
+    std::fs::write(&staged, "secret").unwrap();
+    let root = dir.path().join("state");
+    std::fs::create_dir_all(&root).unwrap();
+    let read = read_placed(&root_handle(&root), &staged, 0o600, SECRET);
+    assert_eq!(placed_value(&read), Some("secret"), "{read:?}");
+
+    made(&root);
+    set_mode(&node(&root), 0o755);
+    let read = read_placed(&root_handle(&root), &staged, 0o600, SECRET);
+    assert_eq!(placed_value(&read), Some("secret"), "{read:?}");
+    set_mode(&node(&root), 0o2700);
+    if mode(&node(&root)) == 0o2700 {
+        let read = read_placed(&root_handle(&root), &staged, 0o600, SECRET);
+        assert_eq!(placed_fault(&read), Some(SecretFault::DirectoryWrongMode));
+    }
+    set_mode(&node(&root), 0o700);
+    let read = read_placed_as(&root_handle(&root), &staged, (0o600, SECRET), service() + 1);
+    assert_eq!(placed_fault(&read), Some(SecretFault::DirectoryWrongOwner));
+
+    let linked = dir.path().join("linked");
+    std::fs::create_dir_all(&linked).unwrap();
+    std::os::unix::fs::symlink(root.join("secrets"), linked.join("secrets")).unwrap();
+    let read = read_placed(&root_handle(&linked), &staged, 0o600, SECRET);
+    assert_eq!(placed_fault(&read), Some(SecretFault::DirectoryLink));
+}

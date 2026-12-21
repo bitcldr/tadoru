@@ -50,7 +50,9 @@ pub use hooks::{
 };
 pub use marker::Marker;
 pub use recovery::{AtStart, Finished, at_start, clear_staged, finish, finishes};
-pub use restore::{PendingReport, RestoreFinished, finish_restore, pending_report};
+pub use restore::{
+    PendingReport, RestoreFinished, Seen, finish_restore, pending_report, restore_marker_seen,
+};
 
 /// The name of the new file of a start, for a first start or a loss, and of a salvage.
 pub const NEW_FILE: &str = "state.sqlite.new";

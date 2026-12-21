@@ -651,20 +651,12 @@ fn load_pkcs12(
             });
         }
     };
-    let named = Named::new(PKCS12_SETTING, path);
-    let service = rustix::process::geteuid().as_raw();
-    let too_large = || Refusal::Pkcs12TooLarge {
-        path: path.to_owned(),
-    };
-    let (file, size) = named.open(KEY_MODE, service, stamp)?;
     #[cfg(test)]
     let _probe = tests::reading(path);
-    if size > MAX_FILE as u64 {
-        return Err(too_large());
-    }
-    let mut buffer = FileBuffer::new();
-    buffer.fill(&file).map_err(|error| named.unopened(error))?;
-    let bytes = buffer.content().ok_or_else(too_large)?;
+    let buffer = pkcs12_read(path, None, stamp)?;
+    let bytes = buffer.content().ok_or_else(|| Refusal::Pkcs12TooLarge {
+        path: path.to_owned(),
+    })?;
     let password = cert_files::Password::new(password.expose());
     let opened =
         cert_files::pkcs12::open(bytes, &password).map_err(|unopened| Refusal::Pkcs12Unopened {
@@ -699,6 +691,31 @@ fn load_pkcs12(
         validity,
         notes: opened.left_out().to_vec(),
     })
+}
+
+/// Open the PKCS #12 file at `path`, judge its descriptor as a key file, and read it into a
+/// [`FileBuffer`], whose content is `None` where the file is too large. With `placed`, the owner
+/// and the mode judged are those that a restore gives the file, the user that runs it and that
+/// mode, not those that the file has now. `stamp` takes the metadata of the descriptor once the
+/// file opens.
+fn pkcs12_read(
+    path: &Path,
+    placed: Option<u32>,
+    stamp: &mut Option<Stamp>,
+) -> Result<FileBuffer, Refusal> {
+    let named = Named::new(PKCS12_SETTING, path);
+    let service = rustix::process::geteuid().as_raw();
+    let (file, metadata) = named.opened(stamp)?;
+    let (owner, mode) = placed.map_or((metadata.uid(), metadata.mode()), |mode| (service, mode));
+    named.permit(owner, mode, KEY_MODE, service)?;
+    if metadata.size() > MAX_FILE as u64 {
+        return Err(Refusal::Pkcs12TooLarge {
+            path: path.to_owned(),
+        });
+    }
+    let mut buffer = FileBuffer::new();
+    buffer.fill(&file).map_err(|error| named.unopened(error))?;
+    Ok(buffer)
 }
 
 /// The buffer that a PKCS #12 file is read into: `MAX_FILE` + 1 bytes, allocated and zeroed before
@@ -859,6 +876,14 @@ impl<'a> Named<'a> {
         service: u32,
         stamp: &mut Option<Stamp>,
     ) -> Result<(File, u64), Refusal> {
+        let (file, metadata) = self.opened(stamp)?;
+        self.permit(metadata.uid(), metadata.mode(), forbidden, service)?;
+        Ok((file, metadata.size()))
+    }
+
+    /// Open the file and check that it is a regular file, with its metadata from the descriptor.
+    /// `stamp` takes that metadata once the file opens, whatever the check then says.
+    fn opened(&self, stamp: &mut Option<Stamp>) -> Result<(File, std::fs::Metadata), Refusal> {
         let descriptor = rustix::fs::open(
             self.path,
             OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
@@ -876,8 +901,7 @@ impl<'a> Named<'a> {
                 path: self.path.to_owned(),
             });
         }
-        self.permit(metadata.uid(), metadata.mode(), forbidden, service)?;
-        Ok((file, metadata.size()))
+        Ok((file, metadata))
     }
 
     fn unopened(&self, error: std::io::Error) -> Refusal {
@@ -987,6 +1011,9 @@ pub(crate) fn fit(
         upgrades,
     })
 }
+
+mod tried;
+pub use tried::{FileFault, FileRead, Tried, pkcs12_tried};
 
 #[cfg(test)]
 pub(crate) mod tests;

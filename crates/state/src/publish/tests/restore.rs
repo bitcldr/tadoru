@@ -5,7 +5,8 @@
 use std::path::Path;
 
 use super::super::{
-    PendingReport, RESTORE_FILE, RestoreFinished, Restored, finish_restore, pending_report,
+    PendingReport, RESTORE_FILE, RestoreFinished, Restored, Seen, finish_restore, pending_report,
+    restore_marker_seen,
 };
 use super::{
     ACTS, Event, FILE, Finished, Kind, PublishError, hooks, lock, names, publish, salvage_root,
@@ -167,4 +168,92 @@ fn the_report_of_a_marker_changes_no_file_at_any_state() {
         }
     }
     assert!(reported > 10, "{reported} reports");
+}
+
+/// How a test makes a root and the hold of its accounts.
+type Root<'a> = dyn Fn() -> (tempfile::TempDir, AuthLock) + 'a;
+
+/// The class of each marker, read alone, is the one written here, and the finish over the same
+/// marker gives the same class, or the same error: no marker, a start, a salvage, this archive with
+/// the same selection and with another, another archive, and bytes that are no marker. The read
+/// alone changes no name and no byte. Break: take another selection as `Same` in the shared code of
+/// both functions, and the case of another selection gives `Same`.
+#[test]
+fn the_class_of_a_marker_read_alone_is_the_class_that_the_finish_finishes() {
+    let made = || {
+        let root = tempfile::tempdir().unwrap();
+        state_file(root.path(), super::NEW_FILE, "new");
+        let held = lock(root.path());
+        hooks::set(None, Some(Event::SyncedPlaced));
+        publish(root.path(), Kind::Made, &held).unwrap_err();
+        hooks::set(None, None);
+        (root, held)
+    };
+    let salvage = || {
+        let root = salvage_root();
+        let held = lock(root.path());
+        hooks::set(None, Some(Event::SyncedPlaced));
+        publish(root.path(), Kind::Salvage, &held).unwrap_err();
+        hooks::set(None, None);
+        (root, held)
+    };
+    let nothing = || {
+        let root = tempfile::tempdir().unwrap();
+        let held = lock(root.path());
+        (root, held)
+    };
+    let garbage = || {
+        let (root, held) = nothing();
+        std::fs::write(root.path().join(MARKER), b"no marker").unwrap();
+        (root, held)
+    };
+    let other = Restored {
+        fingerprint: String::from("9a2b"),
+        selection: first().selection,
+    };
+    let reselected = restored("6f1c", &["generations/7"]);
+    let cases: [(&Root<'_>, Restored, Option<Seen>); 7] = [
+        (&nothing, first(), Some(Seen::Nothing)),
+        (&made, first(), Some(Seen::Other)),
+        (&salvage, first(), Some(Seen::Other)),
+        (
+            &|| stopped_restore(Event::SyncedPlaced),
+            first(),
+            Some(Seen::Same),
+        ),
+        (
+            &|| stopped_restore(Event::SyncedPlaced),
+            reselected,
+            Some(Seen::Reselected {
+                marked: first().selection,
+            }),
+        ),
+        (&|| stopped_restore(Event::SyncedPlaced), other, None),
+        (&garbage, first(), None),
+    ];
+    for (at, run, expected) in cases {
+        let (root, held) = at();
+        let before = bytes_of(root.path());
+        let seen = restore_marker_seen(root.path(), &run);
+        assert_eq!(bytes_of(root.path()), before);
+        let finished = finish_restore(root.path(), &held, &run);
+        match (seen, finished, expected) {
+            (Ok(seen), Ok(finished), Some(expected)) => {
+                assert_eq!(seen, expected);
+                let class = match finished {
+                    RestoreFinished::Nothing => Seen::Nothing,
+                    RestoreFinished::Other(_) => Seen::Other,
+                    RestoreFinished::Same(_) => Seen::Same,
+                    RestoreFinished::Reselected { marked, .. } => Seen::Reselected { marked },
+                };
+                assert_eq!(class, expected);
+            }
+            (Err(seen), Err(finished), None) => {
+                assert_eq!(seen.to_string(), finished.to_string());
+            }
+            (seen, finished, expected) => {
+                panic!("{seen:?} and {finished:?}, where {expected:?} was written")
+            }
+        }
+    }
 }

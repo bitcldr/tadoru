@@ -1350,13 +1350,9 @@ pub fn put_in_place(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, 
     for entry in &staged.manifest.entries {
         // A secret nobody could open stays in the archive rather than being written
         // back as ciphertext, which would look like a key and not be one. A query log that the
-        // plan leaves out stays there too.
-        if staged.left_in_archive(&entry.path) {
-            continue;
-        }
-        // The copy of the serial witness is merged, and the parts of the state file go in through
-        // the copy of a part: neither is ever put in place.
-        if under_witness_copy(&entry.path) || under_parts(&entry.path) {
+        // plan leaves out stays there too. The copy of the serial witness is merged, and the parts
+        // of the state file go in through the copy of a part: neither is ever put in place.
+        if !left::placed(staged, &entry.path) {
             continue;
         }
         hooks::writing(&entry.path);
@@ -1438,7 +1434,7 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
     // link there is not followed: a planted `.restoring` link was a second way to write outside
     // the roots. Whatever holds the name is removed first, which removes a link itself and not
     // what it points at. Found by review.
-    let temporary = Path::new(name).with_extension("restoring");
+    let temporary = Path::new(name).with_extension(left::TEMPORARY);
     match rustix::fs::unlinkat(&directory, temporary.as_os_str(), AtFlags::empty()) {
         Ok(()) | Err(rustix::io::Errno::NOENT) => {}
         Err(error) => return Err(failed_at("clearing a leftover temporary", &shown, error)),
@@ -1462,11 +1458,7 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
     // world-readable while the same file written by the server is not. Found by review. Set on the
     // open file, before its rename, so no path is followed and the file has no other mode under its
     // name.
-    let mode = if in_secret_directory(&entry.path) || database || entry.path.starts_with(TREE) {
-        crate::open::DATABASE_MODE
-    } else {
-        RESTORED_FILE_MODE
-    };
+    let mode = left::placed_mode(&entry.path);
     rustix::fs::fchmod(&fresh, crate::open::rustix_mode(mode))
         .map_err(|error| failed_at("setting the mode of a restored file", &shown, error))?;
     fresh
@@ -1530,7 +1522,10 @@ fn restored_directory(root: &PinnedRoot, relative: &Path) -> Result<OwnedFd, Sto
                 true
             }
             Some((FileType::Symlink, _)) => return Err(in_the_way(&at, true)),
-            Some((FileType::Directory, found)) => crate::open::std_mode(found) & 0o777 != mode,
+            Some((FileType::Directory, found)) => {
+                let found = crate::open::std_mode(found);
+                left::directory_mode_left(found, mode) != found & 0o7777
+            }
             Some(_) => return Err(in_the_way(&at, false)),
         };
         if changed {
@@ -1632,11 +1627,7 @@ pub fn would_replace(staged: &Staged, state_root: &Path) -> Vec<PathBuf> {
         .manifest
         .entries
         .iter()
-        .filter(|entry| {
-            !staged.left_in_archive(&entry.path)
-                && !under_witness_copy(&entry.path)
-                && !under_parts(&entry.path)
-        })
+        .filter(|entry| left::placed(staged, &entry.path))
         .map(|entry| state_root.join(&entry.path))
         .filter(|path| path.exists())
         .collect()
@@ -1648,7 +1639,7 @@ pub fn would_replace(staged: &Staged, state_root: &Path) -> Vec<PathBuf> {
 /// the preview said nothing about those: an operator was told about the files that would
 /// be replaced and not about the ones that would go. Found by review.
 pub fn would_remove(staged: &Staged, state_root: &Path) -> Result<Vec<PathBuf>, StoreError> {
-    let carried = carried_paths(staged, state_root);
+    let sweep = Sweep::of(staged, state_root);
     let mut going = Vec::new();
     for owned in owned_directories(staged, state_root) {
         if !owned.exists() {
@@ -1660,7 +1651,7 @@ pub fn would_remove(staged: &Staged, state_root: &Path) -> Result<Vec<PathBuf>, 
         // listed. Found by review.
         for (_, path) in walk(&owned, &owned)? {
             let relative = path.strip_prefix(state_root).unwrap_or(&path);
-            if !carried.contains(&path) && !tree::stays(relative) {
+            if sweep.removes_file(relative) {
                 going.push(path);
             }
         }
@@ -2149,7 +2140,7 @@ impl Sweep {
                 kind = FileType::from_raw_mode(stat.st_mode);
             }
             match kind {
-                FileType::RegularFile if self.carried.contains(&path) || tree::stays(&path) => {}
+                FileType::RegularFile if !self.removes_file(&path) => {}
                 FileType::RegularFile => {
                     rustix::fs::unlinkat(directory, name.as_os_str(), AtFlags::empty()).map_err(
                         |error| {
@@ -2481,11 +2472,7 @@ pub fn database_side_blockers(
     use rustix::fs::{AtFlags, FileType};
     let mut found = Vec::new();
     for entry in &staged.manifest.entries {
-        if staged.left_in_archive(&entry.path)
-            || under_witness_copy(&entry.path)
-            || under_parts(&entry.path)
-            || !is_database(&entry.path)
-        {
+        if !left::placed(staged, &entry.path) || !is_database(&entry.path) {
             continue;
         }
         let Some(name) = entry.path.file_name() else {
@@ -3037,6 +3024,8 @@ pub use hooks::stops;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use hooks::{names as names_testing, older_archive};
 pub mod kept_list;
+mod left;
+pub use left::{Left, Why, directory_mode_left, left_at, passphrase_can_be_left_out};
 mod mac;
 pub use clock::{now, stamp};
 pub use mac::{

@@ -604,15 +604,93 @@ pub(crate) fn temporary_name(secret: NodeSecret) -> String {
 /// Read the file of `secret`. Each check runs on the descriptor that is read, and a file that fails
 /// one is unreadable with its word, never read.
 fn read(walk: &Walk, secret: NodeSecret) -> Held {
-    let descriptor = match rustix::fs::openat(
-        &walk.leaf,
-        secret.name(),
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
+    let opened = rustix::fs::openat(&walk.leaf, secret.name(), READ_FLAGS, Mode::empty());
+    read_opened(opened, || is_link(&walk.leaf, secret.name()), secret, None)
+}
+
+/// The flags of the open of the file of a secret: no link followed, and no wait for a writer.
+const READ_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::NOCTTY)
+    .union(OFlags::CLOEXEC);
+
+/// What [`read_placed`] reads.
+#[derive(Clone, Debug)]
+pub enum PlacedRead {
+    /// The staged file, as a start will read it once the restore places it.
+    Held(Held),
+    /// `secrets/` or `secrets/node/` of the state root fails the rule of a start, as the restore
+    /// leaves it.
+    Directory(SecretFault),
+}
+
+/// Read the staged file `staged` of `secret` as a start will read it once a restore places it in
+/// the state root `root`: owned by the user that runs the restore, with the mode `mode`, under
+/// `secrets/` and `secrets/node/` of `root`. Each of the two that is there now is judged by its
+/// owner, its kind and the mode that the placement leaves it ([`state::backup::directory_mode_left`]).
+/// One that is missing passes, since the restore makes it with mode 0700. Every other rule of a
+/// start holds for the staged file, which is read once and never changed.
+pub fn read_placed(
+    root: &OwnedFd,
+    staged: &std::path::Path,
+    mode: u32,
+    secret: NodeSecret,
+) -> PlacedRead {
+    read_placed_as(root, staged, (mode, secret), service())
+}
+
+/// [`read_placed`] for the user `service`, so a test can name an owner that no test process can
+/// make.
+pub(crate) fn read_placed_as(
+    root: &OwnedFd,
+    staged: &std::path::Path,
+    (mode, secret): (u32, NodeSecret),
+    service: u32,
+) -> PlacedRead {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let Ok(mut above) = rustix::fs::openat(root, ".", flags, Mode::empty()) else {
+        return PlacedRead::Directory(SecretFault::DirectoryUnread);
+    };
+    for name in ["secrets", Leaf::Node.name()] {
+        let opened = match rustix::fs::openat(&above, name, flags, Mode::empty()) {
+            Ok(opened) => opened,
+            Err(Errno::NOENT) => break,
+            Err(Errno::LOOP | Errno::NOTDIR) => {
+                return PlacedRead::Directory(not_a_directory(&above, name));
+            }
+            Err(_) => return PlacedRead::Directory(SecretFault::DirectoryUnread),
+        };
+        let Ok(found) = rustix::fs::fstat(&opened) else {
+            return PlacedRead::Directory(SecretFault::DirectoryUnread);
+        };
+        // The mode is a `u16` on macOS and a `u32` on Linux.
+        #[allow(clippy::useless_conversion)]
+        let found_mode = u32::from(found.st_mode) & 0o7777;
+        let left = state::backup::directory_mode_left(found_mode, DIRECTORY_MODE);
+        if let Err(fault) = judge_directory(found.st_uid, left, service) {
+            return PlacedRead::Directory(fault);
+        }
+        above = opened;
+    }
+    let opened = rustix::fs::open(staged, READ_FLAGS, Mode::empty());
+    let link =
+        || std::fs::symlink_metadata(staged).is_ok_and(|found| found.file_type().is_symlink());
+    PlacedRead::Held(read_opened(opened, link, secret, Some((service, mode))))
+}
+
+/// The read of the file of `secret` that `opened` opened, where `link` tells a link at its name.
+/// With `placed`, the owner and the mode judged are those that a restore gives the file.
+fn read_opened(
+    opened: rustix::io::Result<OwnedFd>,
+    link: impl FnOnce() -> bool,
+    secret: NodeSecret,
+    placed: Option<(u32, u32)>,
+) -> Held {
+    let descriptor = match opened {
         Ok(descriptor) => descriptor,
         Err(Errno::NOENT) => return Held::Unset,
-        Err(Errno::LOOP) if is_link(&walk.leaf, secret.name()) => {
+        Err(Errno::LOOP) if link() => {
             return Held::Unreadable(SecretFault::Link);
         }
         // A socket, or a device with nothing behind it: not a regular file.
@@ -623,12 +701,14 @@ fn read(walk: &Walk, secret: NodeSecret) -> Held {
     let Ok(metadata) = file.metadata() else {
         return Held::Unreadable(SecretFault::Unread);
     };
+    let (owner, mode) = placed.unwrap_or((metadata.uid(), metadata.mode()));
+    let service = placed.map_or_else(service, |(owner, _)| owner);
     if let Err(fault) = judge_file(
         metadata.file_type().is_file(),
-        metadata.uid(),
-        metadata.mode(),
+        owner,
+        mode,
         metadata.size(),
-        service(),
+        service,
     ) {
         return Held::Unreadable(fault);
     }
