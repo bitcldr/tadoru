@@ -13,9 +13,19 @@ use crate::self_signed::Step;
 use crate::self_signed::tests::{Fault, Faults};
 
 mod backup;
+mod door;
 mod opens;
+mod seam;
 mod swaps;
 mod umask;
+
+/// How far a read of [`TransferIdentity::seen`] came first: it found the slot held before it
+/// blocked on it, or it read the state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Probe {
+    Contended,
+    Sampled,
+}
 
 /// The floor of the clock gate of these tests.
 const FLOOR: i64 = 1_788_000_000;
@@ -234,11 +244,16 @@ const STEPS: [(Step, bool); 11] = [
     (Step::List, true),
 ];
 
-/// The answer of a make that stopped before `step`: a failure before the rename and its sync, and
-/// the new identity after them, because the removal of the old one is best effort.
+/// The answer of a make that stopped before `step`: a failure before the rename, an outcome that is
+/// not known at the rename and its sync, because no put-back of `current` runs in a stopped
+/// process, and the new identity after them, because the removal of the old one is best effort.
 fn answered(step: Step, answer: Result<(), MakeError>) {
     match step {
         Step::List => assert!(answer.is_ok(), "{step:?}: {answer:?}"),
+        Step::Rename | Step::SyncRename => assert!(
+            matches!(answer, Err(MakeError::Uncertain(_))),
+            "{step:?}: {answer:?}"
+        ),
         _ => assert!(
             matches!(answer, Err(MakeError::Unwritten(_))),
             "{step:?}: {answer:?}"
@@ -376,7 +391,8 @@ fn a_key_beside_the_certificate_of_another_reads_as_unreadable() {
     let made = identity.make(None, true).unwrap();
     assert_ne!(pin(&made.identity), pin(&first));
     assert_eq!(
-        made.replaced, None,
+        made.replaced,
+        Replaced::Unreadable,
         "a pin that did not read was never in force"
     );
     assert_eq!(generations(root.path()), vec![made.identity.serial.clone()]);
@@ -484,7 +500,12 @@ fn unsettled(faults: &Faults, case: &str) -> (bool, bool) {
 /// the next need makes nothing: the store never takes
 /// itself for one with no identity. Only where the rollback failed after a rename that took does
 /// the restart read the new identity, as after a power loss in the rename, and never a third one.
-/// Break: a rollback that removes `current`, which a restart reads as no identity.
+/// A case that leaves the store owing the put-back is `Uncertain`, and one that settled is
+/// `Unwritten`. An ensure while the store owes is `Uncertain` too, so no revision goes on with a
+/// warning beside a disk that may name another identity, and the store still owes after it.
+/// Breaks: a rollback that removes `current`, which a restart reads as no identity; `Unwritten`
+/// for an `Unresolved` commit; an ensure that answers the `Unreadable` of the state while the store
+/// owes, from the state or under the flock.
 #[test]
 fn a_replace_that_cannot_settle_over_an_unreadable_identity_leaves_it_unreadable() {
     for case in [
@@ -501,14 +522,18 @@ fn a_replace_that_cannot_settle_over_an_unreadable_identity_leaves_it_unreadable
         let (renamed, kept) = unsettled(identity.store().unwrap().faults(), case);
         let before = generations(root.path());
         let logged = crate::outbound_ways::tests::logged(|| {
-            assert!(
-                matches!(identity.make(None, true), Err(MakeError::Unwritten(_))),
-                "{case}"
-            );
-            assert!(
-                matches!(identity.ensure(None), Err(MakeError::Unreadable(_))),
-                "{case}"
-            );
+            let answer = identity.make(None, true);
+            match kept {
+                true => assert!(matches!(answer, Err(MakeError::Uncertain(_))), "{case}"),
+                false => assert!(matches!(answer, Err(MakeError::Unwritten(_))), "{case}"),
+            }
+            assert_eq!(identity.store().unwrap().owes(), kept, "{case}");
+            let ensured = identity.ensure(None);
+            match kept {
+                true => assert!(matches!(ensured, Err(MakeError::Uncertain(_))), "{case}"),
+                false => assert!(matches!(ensured, Err(MakeError::Unreadable(_))), "{case}"),
+            }
+            assert_eq!(identity.store().unwrap().owes(), kept, "{case}");
         });
         assert!(
             !logged.contains("made the client identity"),
@@ -562,7 +587,7 @@ fn a_replace_logs_both_pins_and_never_the_key() {
         crate::outbound_ways::tests::logged(|| made = Some(identity.make(None, true).unwrap()));
     let made = made.unwrap();
     let text = |octets: &[u8]| base64::engine::general_purpose::STANDARD.encode(octets);
-    assert_eq!(made.replaced, Some(pin(&first)));
+    assert_eq!(made.replaced, Replaced::Readable(pin(&first)));
     assert!(
         logged.contains("made the client identity of transfers"),
         "{logged}"
@@ -667,6 +692,7 @@ fn no_value_prints_the_key() {
 fn each_kind_keeps_its_words_under_the_target_of_the_store() {
     let inner = Box::new(StoreError::Busy {
         path: PathBuf::from("x"),
+        owed: false,
     });
     assert!(
         StoreError::Unresolved(Kind::SelfSigned, inner.clone())
@@ -695,6 +721,31 @@ fn each_kind_keeps_its_words_under_the_target_of_the_store() {
     });
     assert!(logged.contains("tadoru::self_signed: left an entry that the store of the client identity of transfers does not make"), "{logged}");
     assert!(logged.contains("tadoru::self_signed: left an entry that the store of the self-signed certificate does not make"), "{logged}");
+}
+
+/// A start names the store of an entry that it does not make, and leaves out the name of the
+/// entry, which is anybody's text and could hold a secret, a name of the shape of a serial too:
+/// no line holds such a name or the state root. Break: log the path of the entry with its name,
+/// as it is on the disk.
+#[test]
+fn a_start_logs_no_name_that_the_store_does_not_make() {
+    const NAME: &str = "tadoru-sentinel-name";
+    let root = tempfile::tempdir().unwrap();
+    open(root.path()).ensure(None).unwrap();
+    let store = store_of(root.path());
+    put(&store.join(NAME), b"");
+    std::fs::create_dir(store.join("0e01")).unwrap();
+    std::fs::set_permissions(store.join("0e01"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let logged = crate::outbound_ways::tests::logged(|| drop(open(root.path())));
+    assert!(
+        logged.contains("does not make, its name left out"),
+        "{logged}"
+    );
+    assert!(logged.contains("pki/transfer-client"), "{logged}");
+    assert!(!logged.contains(NAME), "{logged}");
+    assert!(!logged.contains("0e01"), "{logged}");
+    let shown = root.path().display().to_string();
+    assert!(!logged.contains(&shown), "{logged}");
 }
 
 /// The start of the store, which an open runs, is its own work and not the check of a revision: it
@@ -771,8 +822,9 @@ fn the_mark_is_a_word_of_the_client_identity_alone() {
 
 /// A directory at `current` makes every replace fail, and each failed replace removes the new
 /// generation that it wrote, with its key, because nothing can name it. The words of the state say
-/// what to remove. Once it is gone, a replace makes the identity. Break: leave the directory of a
-/// commit that changed nothing.
+/// what to remove, by its path from the state root, and never the state root itself. Once it is
+/// gone, a replace makes the identity. Breaks: leave the directory of a commit that changed
+/// nothing; words that start from the state root.
 #[test]
 fn a_replace_that_cannot_rename_leaves_no_new_key() {
     let root = tempfile::tempdir().unwrap();
@@ -783,12 +835,11 @@ fn a_replace_that_cannot_rename_leaves_no_new_key() {
     let identity = open(root.path());
     let reason = unreadable(&identity);
     assert!(
-        reason.contains(&format!(
-            "remove a directory at {} by hand first",
-            store.join("current").display()
-        )),
+        reason.contains("remove a directory at pki/transfer-client/current by hand first"),
         "{reason}"
     );
+    let shown = root.path().display().to_string();
+    assert!(!reason.contains(&shown), "{reason}");
     // The directory at `current` lists among the directories of the store.
     let mut before = vec![first.serial.clone(), String::from("current")];
     before.sort();

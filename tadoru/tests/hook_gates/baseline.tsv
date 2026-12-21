@@ -276,19 +276,26 @@ finding	b	crates/front/src/self_signed.rs	-	a field under cfg(test): faults: tes
 finding	b	crates/front/src/self_signed.rs	-	a field under cfg(test): faults: tests::Faults
 finding	b	crates/front/src/self_signed.rs	beneath	a statement under cfg(test): if let Some
 finding	b	crates/front/src/self_signed.rs	lock	a statement under cfg(test): self.faults.found_locked
+finding	b	crates/front/src/self_signed.rs	lock	a statement under cfg(test): self.faults.slept
+finding	b	crates/front/src/self_signed.rs	lock	a statement under cfg(test): self.faults.took_flock
+finding	b	crates/front/src/self_signed.rs	lock_until_with_debt	a statement under cfg(test): if locked.is_err
 finding	b	crates/front/src/self_signed.rs	locked	a statement under cfg(test): if let Wait::Until
 finding	b	crates/front/src/self_signed.rs	open_kind_until	a statement under cfg(test): tests::Faults::default
 finding	b	crates/front/src/self_signed.rs	open_with	a statement under cfg(test): faults
 finding	b	crates/front/src/self_signed.rs	start	a statement under cfg(test): self.faults.waited_until
 finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(any(test, all(debug_assertions, feature = "test-support"))): opens: std::sync::atomic::AtomicUsize
+finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): after_the_commit: Mutex<Option<Box<dyn FnOnce
+finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): after_the_install: Mutex<Option<Box<dyn FnOnce
 finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): before_the_lock: Mutex<Option<Box<dyn FnOnce
 finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): before_the_turn: Mutex<Option<Box<dyn FnOnce
+finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): between_the_writes: Mutex<Option<Box<dyn FnOnce
 finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): change_deadline: Mutex<Option<Instant>>
 finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): faults: Mutex<Option<crate::self_signed::tests::Faults>>
 finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): faults: Option<crate::self_signed::tests::Faults>
 finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): faults: Option<crate::self_signed::tests::Faults>
 finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): lock_budget: Mutex<Option<Duration>>
 finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): on_failed_open: Mutex<Option<Box<dyn FnOnce
+finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): probes: Mutex<Option<std::sync::mpsc::Sender<tests::Probe>>>
 finding	b	crates/front/src/transfer_identity.rs	build	a statement under cfg(test): faults
 finding	b	crates/front/src/transfer_identity.rs	change	a statement under cfg(test): -
 finding	b	crates/front/src/transfer_identity.rs	change	a statement under cfg(test): -
@@ -301,13 +308,22 @@ finding	b	crates/front/src/transfer_identity.rs	opened	a statement under cfg(tes
 finding	b	crates/front/src/transfer_identity.rs	opened	a statement under cfg(test): -
 finding	b	crates/front/src/transfer_identity.rs	opened	a statement under cfg(test): let faults
 finding	b	crates/front/src/transfer_identity.rs	opened	a statement under cfg(test): let opened
+finding	b	crates/front/src/transfer_identity.rs	opened	a statement under cfg(test): self.shared.run
+finding	b	crates/front/src/transfer_identity.rs	opened	a statement under cfg(test): self.shared.run
+finding	b	crates/front/src/transfer_identity.rs	sample	a statement under cfg(test): self.shared.probe
+finding	b	crates/front/src/transfer_identity.rs	sample	a statement under cfg(test): self.shared.probe_the_slot
 finding	b	crates/front/src/transfer_identity.rs	shell	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): opens: std::sync::atomic::AtomicUsize::new
+finding	b	crates/front/src/transfer_identity.rs	shell	a statement under cfg(test): after_the_commit: Mutex::new
+finding	b	crates/front/src/transfer_identity.rs	shell	a statement under cfg(test): after_the_install: Mutex::new
 finding	b	crates/front/src/transfer_identity.rs	shell	a statement under cfg(test): before_the_lock: Mutex::new
 finding	b	crates/front/src/transfer_identity.rs	shell	a statement under cfg(test): before_the_turn: Mutex::new
+finding	b	crates/front/src/transfer_identity.rs	shell	a statement under cfg(test): between_the_writes: Mutex::new
 finding	b	crates/front/src/transfer_identity.rs	shell	a statement under cfg(test): change_deadline: Mutex::new
 finding	b	crates/front/src/transfer_identity.rs	shell	a statement under cfg(test): faults: Mutex::new
 finding	b	crates/front/src/transfer_identity.rs	shell	a statement under cfg(test): lock_budget: Mutex::new
 finding	b	crates/front/src/transfer_identity.rs	shell	a statement under cfg(test): on_failed_open: Mutex::new
+finding	b	crates/front/src/transfer_identity.rs	shell	a statement under cfg(test): probes: Mutex::new
+finding	b	crates/front/src/transfer_identity.rs	under_the_flock	a statement under cfg(test): self.shared.run
 finding	b	crates/front/src/transfer_identity.rs	unopened	a statement under cfg(test): None
 finding	b	crates/front/src/transfer_identity.rs	unopened_bounded	a statement under cfg(test): None
 finding	b	crates/http3-quic/src/tracking.rs	-	a field under cfg(all(debug_assertions, feature = "test-support")): pub skip: std::sync::atomic::AtomicBool

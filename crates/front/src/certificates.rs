@@ -556,10 +556,14 @@ fn load_noting(files: &TlsFiles, observed: &mut Observed) -> Result<Loaded, Refu
 ///
 /// The `acme` store already checked that the leaf is for this key and for the names of the order.
 /// The judge of every source checks the pair here too, so a pair that cannot sign never serves.
+///
+/// The words of a refusal name the kind of the fault alone, in fixed words. The words of a parser
+/// can repeat bytes of the file, such as a whole line or a label, and these words reach the state,
+/// the log and the answers of the API.
 pub(crate) fn issued(chain_text: &[u8], key_der: &[u8]) -> Result<Loaded, String> {
     let chain = CertificateDer::pem_slice_iter(chain_text)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("the issued chain is not PEM: {error}"))?;
+        .map_err(|error| format!("the issued chain is not PEM: {}", pem_fault(&error)))?;
     if chain.is_empty() {
         return Err(String::from("the issued chain holds no certificate"));
     }
@@ -573,7 +577,7 @@ pub(crate) fn issued(chain_text: &[u8], key_der: &[u8]) -> Result<Loaded, String
             format!("the issued key is RSA of {bits} bits, and RSA must have at least 2048")
         }
         Judgment::Mismatch => String::from("the issued key is not the key of the leaf"),
-        Judgment::BadLeaf { reason } => format!("the issued leaf does not parse: {reason}"),
+        Judgment::BadLeaf { .. } => String::from(LEAF_UNPARSED),
     })?;
     // The same digest as the files, over the chain and the key, so two issuances compare as the
     // files do.
@@ -589,6 +593,23 @@ pub(crate) fn issued(chain_text: &[u8], key_der: &[u8]) -> Result<Loaded, String
         validity,
         notes: Vec::new(),
     })
+}
+
+/// The fixed words of a leaf whose DER does not parse as a certificate, with no word of the parser.
+pub(crate) const LEAF_UNPARSED: &str = "the leaf does not parse as a certificate";
+
+/// The kind of a fault of the PEM parser, in fixed words: no part of the error, whose words can
+/// hold a line or a label of the file.
+pub(crate) fn pem_fault(error: &rustls::pki_types::pem::Error) -> &'static str {
+    use rustls::pki_types::pem::Error;
+    match error {
+        Error::MissingSectionEnd { .. } => "a section has no END line",
+        Error::IllegalSectionStart { .. } => {
+            "a BEGIN line is not five dashes, a label and five dashes"
+        }
+        Error::Base64Decode(_) => "a section is not base64",
+        _ => "it does not read as PEM",
+    }
 }
 
 /// Read the PKCS #12 file at `path` with `password`, build the key that a handshake signs with,

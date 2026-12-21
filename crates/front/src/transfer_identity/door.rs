@@ -1,0 +1,102 @@
+//! The door of the API over the one handle of the client identity of the process: the plain types
+//! of `api` from the state and the answers of the store. No value that it gives holds the key.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use api::transfer_identity::{
+    IdentityDoor, TransferIdentityFacts, TransferIdentityLook, TransferIdentityMade,
+    TransferIdentityRefusal, TransferIdentityReplaced,
+};
+
+use super::{Identity, IdentityState, MakeError, Replaced, Seen, TransferIdentity};
+
+/// The door of the client identity, over a clone of the one handle of the process, and the
+/// snapshot in force for the name of the node in a new certificate.
+pub struct TransferIdentityDoor {
+    identity: TransferIdentity,
+    live: Option<Arc<settings::Live>>,
+}
+
+impl TransferIdentityDoor {
+    /// The door over `identity`, which names the node by the snapshot of `live` where there is
+    /// one.
+    pub fn new(identity: TransferIdentity, live: Option<Arc<settings::Live>>) -> Self {
+        Self { identity, live }
+    }
+
+    /// The name of the node in the snapshot in force, as the make of a revision reads it.
+    fn node_name(&self) -> Option<String> {
+        let live = self.live.as_ref()?;
+        live.snapshot().node.name().map(str::to_owned)
+    }
+}
+
+impl IdentityDoor for TransferIdentityDoor {
+    fn known(&self) -> TransferIdentityLook {
+        look_of(self.identity.seen())
+    }
+
+    fn opened(&self, deadline: Instant) -> Result<TransferIdentityLook, TransferIdentityRefusal> {
+        self.identity.open_checked(deadline).map_err(refusal_of)?;
+        Ok(look_of(self.identity.seen()))
+    }
+
+    fn make(
+        &self,
+        replace: bool,
+        deadline: Instant,
+    ) -> Result<TransferIdentityMade, TransferIdentityRefusal> {
+        // A store that does not open is `unopened` for every ask, a replace too, rather than the
+        // words of a make that could not write.
+        self.identity.open_checked(deadline).map_err(refusal_of)?;
+        let made = self
+            .identity
+            .make_until(self.node_name().as_deref(), replace, deadline)
+            .map_err(refusal_of)?;
+        Ok(TransferIdentityMade {
+            facts: facts_of(&made.identity),
+            replaced: match made.replaced {
+                Replaced::Nothing => TransferIdentityReplaced::Nothing,
+                Replaced::Readable(_) => TransferIdentityReplaced::Readable,
+                Replaced::Unreadable => TransferIdentityReplaced::Unreadable,
+            },
+        })
+    }
+}
+
+/// The look of one read. An identity that does not read with no store open is a store that did not
+/// open.
+fn look_of(seen: Seen) -> TransferIdentityLook {
+    match seen.state {
+        IdentityState::Absent => TransferIdentityLook::Absent,
+        IdentityState::Ready(identity) => TransferIdentityLook::Ready(facts_of(&identity)),
+        IdentityState::Unreadable(reason) if seen.store_opened => {
+            TransferIdentityLook::Unreadable(reason)
+        }
+        IdentityState::Unreadable(reason) | IdentityState::Unopened(reason) => {
+            TransferIdentityLook::Unopened(reason)
+        }
+    }
+}
+
+/// The public facts of `identity`. Its key is never read.
+fn facts_of(identity: &Identity) -> TransferIdentityFacts {
+    TransferIdentityFacts {
+        fingerprints: identity.fingerprints,
+        certificate: identity.certificate.clone(),
+        not_before: identity.not_before,
+        not_after: identity.not_after,
+    }
+}
+
+pub(super) fn refusal_of(error: MakeError) -> TransferIdentityRefusal {
+    match error {
+        MakeError::Exists => TransferIdentityRefusal::Exists,
+        MakeError::Unreadable(reason) => TransferIdentityRefusal::Unreadable(reason),
+        MakeError::Busy(reason) => TransferIdentityRefusal::Busy(reason),
+        MakeError::Unopened(reason) => TransferIdentityRefusal::Unopened(reason),
+        MakeError::Unwritten(reason) => TransferIdentityRefusal::Unwritten(reason),
+        MakeError::Uncertain(reason) => TransferIdentityRefusal::Uncertain(reason),
+    }
+}

@@ -50,6 +50,29 @@ pub(crate) struct Faults {
     beneath: Mutex<Option<(String, u32, Errno)>>,
     /// The deadline of the wait for the flock of each start and each lock, in order.
     deadlines: Mutex<Vec<std::time::Instant>>,
+    /// What the next change runs where it finds the flock of `lock` held, before it waits.
+    when_locked: Hook,
+    /// What the next failed lock runs once it let go of every flock that it took, before the
+    /// caller reads the failure.
+    after_a_failed_lock: Hook,
+    /// How far the clock of the deadlines runs ahead of the real one, and the jump that the next
+    /// sleep of a wait for the flock adds to it, once.
+    shift: Mutex<Duration>,
+    jump: Mutex<Option<Duration>>,
+    /// The flocks of `lock` that the store took, for each start and each lock.
+    flocks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// A step after whose work the store panics, once.
+    panics: Mutex<Option<Step>>,
+}
+
+/// A closure that a step runs once, with a `Debug` that names no closure.
+#[derive(Default)]
+struct Hook(Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+impl std::fmt::Debug for Hook {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Hook")
+    }
 }
 
 /// A held step: the step, who hears that it was reached, and the release that it waits for.
@@ -139,6 +162,16 @@ impl Faults {
     }
 
     pub(super) fn after(&self, step: Step) {
+        let planted = {
+            let mut panics = self.panics.lock().unwrap();
+            match *panics {
+                Some(at) if at == step => panics.take(),
+                _ => None,
+            }
+        };
+        if let Some(at) = planted {
+            panic!("a planted panic after {at:?}");
+        }
         let taken = {
             let mut paused = self.paused.lock().unwrap();
             match paused.as_ref() {
@@ -162,6 +195,61 @@ impl Faults {
         if let Some(locked) = self.locked.lock().unwrap().take() {
             let _ = locked.send(());
         }
+        // Taken out first, so that the mutex of the hook is not held while the hook runs.
+        let run = self.when_locked.0.lock().unwrap().take();
+        if let Some(run) = run {
+            run();
+        }
+    }
+
+    /// Run `run` once, where the next change finds the flock of `lock` held, before it waits.
+    pub(crate) fn run_when_locked(&self, run: Box<dyn FnOnce() + Send>) {
+        *self.when_locked.0.lock().unwrap() = Some(run);
+    }
+
+    pub(super) fn failed_lock(&self) {
+        let run = self.after_a_failed_lock.0.lock().unwrap().take();
+        if let Some(run) = run {
+            run();
+        }
+    }
+
+    /// Run `run` once, where the next lock fails, after it let go of every flock that it took and
+    /// before its caller reads the failure.
+    pub(crate) fn run_after_a_failed_lock(&self, run: Box<dyn FnOnce() + Send>) {
+        *self.after_a_failed_lock.0.lock().unwrap() = Some(run);
+    }
+
+    /// The time `now` as the store reads it against a deadline.
+    pub(super) fn shifted(&self, now: std::time::Instant) -> std::time::Instant {
+        now + *self.shift.lock().unwrap()
+    }
+
+    /// Move the clock of the deadlines ahead by `by` now.
+    pub(crate) fn shift(&self, by: Duration) {
+        *self.shift.lock().unwrap() += by;
+    }
+
+    /// Move the clock of the deadlines ahead by `by` right after the next sleep of a wait for the
+    /// flock, once: so a flock taken on the next try is taken past a deadline that the check
+    /// before the sleep did not reach.
+    pub(crate) fn jump_after_the_sleep(&self, by: Duration) {
+        *self.jump.lock().unwrap() = Some(by);
+    }
+
+    pub(super) fn slept(&self) {
+        if let Some(by) = self.jump.lock().unwrap().take() {
+            self.shift(by);
+        }
+    }
+
+    pub(super) fn took_flock(&self) {
+        self.flocks.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The count of the flocks that the store took, which stays readable after the store goes.
+    pub(crate) fn flocks(&self) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+        std::sync::Arc::clone(&self.flocks)
     }
 
     /// Told once, when the next change finds the flock of `lock` held.
@@ -169,6 +257,11 @@ impl Faults {
         let (locked, told) = mpsc::channel();
         *self.locked.lock().unwrap() = Some(locked);
         told
+    }
+
+    /// Panic in the next run of `step`, after it did its work, as a bug of the store would.
+    pub(crate) fn panic_after(&self, step: Step) {
+        *self.panics.lock().unwrap() = Some(step);
     }
 
     /// Hold the next run of `step` after it did its work: the first receiver tells when it is
@@ -1600,6 +1693,9 @@ mod fresh;
 
 /// The make of `lock` under a name of its own, and its mode under any umask.
 mod lock;
+
+/// The deadline of a caller, a deadline of admission: no work starts past it.
+mod admission;
 
 /// What another mount or directory at the name of a directory of the store does.
 pub(crate) mod mounts;

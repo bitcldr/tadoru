@@ -51,6 +51,7 @@ pub mod tcp;
 pub mod telemetry;
 pub mod telemetry_health;
 pub mod tls;
+pub mod transfer_identity;
 pub mod tsig_keys;
 mod unsigned;
 pub mod zone_catalog;

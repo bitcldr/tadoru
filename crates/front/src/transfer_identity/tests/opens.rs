@@ -7,7 +7,7 @@ use rustix::fs::FlockOperation;
 
 use super::*;
 
-/// A bound short enough for the tests that wait for it.
+/// A pause before the turn of an open, short beside [`SHORT`].
 const BRIEF: Duration = Duration::from_millis(200);
 
 /// How long a test lets a call run at most before it counts as hung.
@@ -20,7 +20,8 @@ fn store_mode(root: &Path, mode: u32) {
 
 /// An open that fails, Busy behind a backup or Unreadable on a store of a wrong mode, after another
 /// call opened the store in the meantime, keeps the store and the state of that call: the call
-/// answers the identity in force, and no later need makes a new pin. Break: write the state of the
+/// answers the identity in force, or `Busy` where its own wait used up its deadline, and no later
+/// need makes a new pin. Break: write the state of the
 /// failed open over the state of the store that another call put in the slot, or decide under the
 /// flock from that state rather than from the store, which takes a stale state for no identity.
 #[test]
@@ -34,7 +35,14 @@ fn an_open_that_fails_after_another_open_keeps_the_pin() {
             true => rustix::fs::flock(&backup, FlockOperation::LockShared).unwrap(),
             false => store_mode(root.path(), 0o755),
         }
-        let identity = TransferIdentity::open_for_tests(root.path(), FLOOR, BRIEF, None);
+        // A short bound only where the flock that a backup holds must run it out. The bound is
+        // long enough that the calls of the test with the store free still pass on a loaded
+        // machine.
+        let bound = match busy {
+            true => SHORT,
+            false => LOCK_BOUND,
+        };
+        let identity = TransferIdentity::open_for_tests(root.path(), FLOOR, bound, None);
         assert!(
             matches!(
                 (busy, identity.state()),
@@ -55,8 +63,13 @@ fn an_open_that_fails_after_another_open_keeps_the_pin() {
                 .unwrap();
             assert!(opened.is_ok(), "{opened:?}");
         }));
-        let answer = identity.ensure(None).unwrap();
-        assert_eq!(pin(&answer), pin(&first), "{busy}");
+        let answer = identity.ensure(None);
+        match busy {
+            // The open waited out the whole deadline of the call behind the backup, and the
+            // deadline admits no work after it, so the call does not take the flock.
+            true => assert!(matches!(answer, Err(MakeError::Busy(_))), "{answer:?}"),
+            false => assert_eq!(pin(&answer.unwrap()), pin(&first)),
+        }
         assert_eq!(pin(&ready(&identity)), pin(&first), "{busy}");
         assert_eq!(pin(&identity.ensure(None).unwrap()), pin(&first), "{busy}");
         assert_eq!(
@@ -134,10 +147,12 @@ fn a_need_waits_for_a_backup_until_one_deadline() {
 /// it in the slot, so no second start cleans the store while the first one owes a put-back of
 /// `current`. Call B pauses before its turn with the slot empty. Call A opens the store and
 /// replaces the identity, and the replace renames `current`, cannot sync it, and cannot stage the
-/// put-back, so the store owes it. B then goes on. The old generation is still there, for an
-/// identity in force and for one that does not read, and a restart reads one whole identity.
-/// Break: no second look at the slot once the call has the turn, so B starts the store again, and
-/// its clean-up removes the old generation that the store of A still names.
+/// put-back, so the store owes it. B then goes on, and its ensure is `Uncertain`, because the
+/// put-back still fails. The old generation is still there, for an identity in force and for one
+/// that does not read, and a restart reads one whole identity. The first open fails by the mode of
+/// the store, so no call of the test waits for a flock. Break: no second look at the slot once the
+/// call has the turn, so B starts the store again, and its clean-up removes the old generation
+/// that the store of A still names.
 #[test]
 fn a_second_open_never_cleans_the_store_that_the_first_one_opened() {
     use crate::self_signed::tests::{Fault, Faults};
@@ -148,11 +163,10 @@ fn a_second_open_never_cleans_the_store_that_the_first_one_opened() {
         if unreadable_before {
             put(&store_of(root.path()).join("current"), b"zz\n");
         }
-        let backup = std::fs::File::open(store_of(root.path()).join("lock")).unwrap();
-        rustix::fs::flock(&backup, FlockOperation::LockShared).unwrap();
-        let identity = TransferIdentity::open_for_tests(root.path(), FLOOR, BRIEF, None);
-        assert!(matches!(identity.state(), IdentityState::Unopened(_)));
-        drop(backup);
+        store_mode(root.path(), 0o755);
+        let identity = open(root.path());
+        assert!(!identity.store_opened());
+        store_mode(root.path(), 0o700);
         let (paused, at_the_turn) = mpsc::channel();
         let (resume, resumed) = mpsc::channel::<()>();
         identity.run_before_the_turn(Box::new(move || {
@@ -170,7 +184,7 @@ fn a_second_open_never_cleans_the_store_that_the_first_one_opened() {
         identity.fault_the_next_open(faults);
         assert!(matches!(
             identity.make(None, true),
-            Err(MakeError::Unwritten(_))
+            Err(MakeError::Uncertain(_))
         ));
         resume.send(()).unwrap();
         let answer = second.join().unwrap();
@@ -178,13 +192,10 @@ fn a_second_open_never_cleans_the_store_that_the_first_one_opened() {
             store_of(root.path()).join(&first.serial).exists(),
             "{unreadable_before}: the old generation is still there"
         );
-        match unreadable_before {
-            false => assert_eq!(pin(&answer.unwrap()), pin(&first)),
-            true => assert!(
-                matches!(answer, Err(MakeError::Unreadable(_))),
-                "{answer:?}"
-            ),
-        }
+        assert!(
+            matches!(answer, Err(MakeError::Uncertain(_))),
+            "{unreadable_before}: {answer:?}"
+        );
         drop(identity);
         let again = open(root.path());
         let read = ready(&again);
@@ -213,7 +224,12 @@ fn a_first_need_opens_the_store_under_the_deadline_of_its_call() {
             std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         put(&store.join("lock"), b"");
-        let identity = TransferIdentity::shell(root.path(), FLOOR, SHORT, None);
+        // A short bound only where the backup holds the flock.
+        let bound = match held {
+            true => SHORT,
+            false => LOCK_BOUND,
+        };
+        let identity = TransferIdentity::shell(root.path(), FLOOR, bound, None);
         assert!(!identity.store_opened());
         identity.run_before_the_turn(Box::new(|| std::thread::sleep(BRIEF)));
         let backup = held.then(|| {

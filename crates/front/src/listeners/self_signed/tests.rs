@@ -6,8 +6,9 @@
 //! another test forks holds every open file of this one until its exec, the lock of a store among
 //! them, so the try of a commit can find the flock held for that moment: a revision that a test
 //! expects to serve at its commit is followed by a run of the task where its generation waits.
-//! A test that checks that a commit does not wait sets the bound of a wait past
-//! [`AT_MOST`], so a commit that waited would miss its deadline.
+//! The bound of a wait for the flock is past [`AT_MOST`], so a commit that waited would miss its
+//! deadline, and a call with the store free never meets the deadline of admission on a loaded
+//! machine. A test where a held flock must run the bound out sets a short one.
 
 use std::net::SocketAddr;
 use std::sync::mpsc;
@@ -36,9 +37,14 @@ fn floor() -> SystemTime {
     })
 }
 
-/// Set the bound of a wait for the flock past [`AT_MOST`].
+/// Set the bound of a wait for the flock past [`AT_MOST`], the bound of a new node.
 fn long_bound(node: &Node) {
     *node.listeners.self_signed.bound.lock().unwrap() = 6 * AT_MOST;
+}
+
+/// Set a short bound of a wait for the flock, for a test where a held flock must run it out.
+fn short_bound(node: &Node) {
+    *node.listeners.self_signed.bound.lock().unwrap() = Duration::from_millis(300);
 }
 
 /// A gate of a long window that does not trust the clock, and one that a time client set.
@@ -70,12 +76,13 @@ fn node(root: &std::path::Path, gate: &Arc<tadoru_core::ClockGate>) -> Node {
         crate::secrets::SecretBook::unset(),
     );
     listeners.serve_self_signed(root, Arc::clone(gate));
-    *listeners.self_signed.bound.lock().unwrap() = Duration::from_millis(300);
-    Node {
+    let node = Node {
         listeners,
         service: DnsService::new(),
         _stopping: stopping,
-    }
+    };
+    long_bound(&node);
+    node
 }
 
 /// A revision with a plain address, these TLS addresses and the source on, and `more`.
@@ -539,7 +546,6 @@ async fn a_renewal_of_old_names_loses_to_a_revision_that_waited() {
         std::thread::spawn(move || node.renew(&live, end - Duration::from_secs(DAY)))
     };
     reached.recv_timeout(AT_MOST).expect("the renewal writes");
-    long_bound(&node);
     within({
         let node = Arc::clone(&node);
         let second = second.clone();
@@ -644,6 +650,7 @@ async fn a_backup_hold_holds_no_lock_of_the_listeners() {
     let live = settings::Live::new(first);
     let old = node.serving();
 
+    short_bound(&node);
     let hold = backup_hold(root.path());
     let locked = node.store().faults().tell_locked();
     let waiting = {
@@ -1033,6 +1040,7 @@ async fn a_busy_store_after_a_switch_to_files_leaves_the_report_of_the_files() {
     let files = crate::listeners::tests::serving_tls(2, plain, &[tls], &chain, &key);
     node.revision(&files).unwrap();
     let live = settings::Live::new(files);
+    short_bound(&node);
     let hold = backup_hold(root.path());
     node.renew(&live, SystemTime::now());
     drop(hold);
@@ -1121,6 +1129,7 @@ async fn a_busy_store_at_its_open_is_busy_and_not_damaged() {
     }
     let node = node(root.path(), &trusted());
     let (plain, tls) = (free_address(), free_address());
+    short_bound(&node);
     let hold = backup_hold(root.path());
     let refused = node.refusal_of(&signed(1, plain, &[tls], "")).unwrap_err();
     assert_eq!(refused.setting(), "tls_self_signed", "{refused}");

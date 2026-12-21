@@ -31,7 +31,9 @@
 //! change waits for a backup, and no archive holds `lock`.
 //!
 //! A change holds the flock as a [`Locked`], taken before any lock of its caller. [`Store::lock`]
-//! waits for it until one deadline, and gives `Busy` after it. [`Store::try_lock`] does not wait,
+//! waits for it until one deadline, and gives `Busy` after it. That deadline also admits work: a
+//! start or a lock that comes past it, or takes the flock past it, makes no directory and no lock
+//! file, cleans nothing and writes nothing. [`Store::try_lock`] does not wait,
 //! for a caller that holds the publishing mutex and the slots: the commit of a revision. The drop of
 //! a [`Pending`] does no work on the tree, so a drop under those locks waits for nothing either.
 //! No cycle forms: a wait for the flock happens only where its
@@ -53,6 +55,7 @@ use std::io::{Read as _, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -95,6 +98,11 @@ impl Kind {
 
     /// Whether `current` names one generation alone, with no line for the one before it.
     fn one_generation(self) -> bool {
+        self == Self::TransferClient
+    }
+
+    /// Whether a generation holds exactly one certificate, its leaf: a chain of more does not read.
+    fn one_certificate(self) -> bool {
         self == Self::TransferClient
     }
 
@@ -381,11 +389,14 @@ pub(crate) enum StoreError {
     /// The pair to write does not serve.
     #[error("the new certificate cannot serve: {0}")]
     Unfit(String),
-    /// The flock of `lock` stayed held, by a backup or another change, until the deadline of the
-    /// wait: the lock-wait budget of the call, one deadline from its start, which the work on the
-    /// disk before the wait uses too.
-    #[error("{} is busy: another process, such as a backup, held it until the lock-wait budget of this call ran out, at most {} seconds after the call started", path.display(), LOCK_BOUND.as_secs())]
-    Busy { path: PathBuf },
+    /// The deadline of the call passed before the store could take the flock of `lock` and start
+    /// its work: one deadline from the start of the call, which the work on the disk before the
+    /// wait uses too. A backup or another change that holds the flock is the usual cause, and a
+    /// slow disk is another. `owed` says whether the store owed a put-back of `current` at the
+    /// moment the deadline passed, read there, so no later put-back or commit changes what the
+    /// caller learns of the disk.
+    #[error("{} is busy: the lock-wait budget of this call, at most {} seconds after the call started, ran out before the store could take the lock and start its work, such as while a backup or another change held it", path.display(), LOCK_BOUND.as_secs())]
+    Busy { path: PathBuf, owed: bool },
     /// The tickets of the store ran out, which takes 2^64 generations.
     #[error("the store of {} has no ticket left", .0.noun())]
     Exhausted(Kind),
@@ -540,7 +551,18 @@ struct State {
 struct Shared {
     kind: Kind,
     state_root: PathBuf,
+    /// The root that the paths in the words of an error and of a log line start from: the state
+    /// root for the store of the listeners, and none for the client identity, whose words name
+    /// fixed paths from the state root, such as `pki/transfer-client/current`. Every call of the
+    /// system goes through a descriptor, so these paths are words alone.
+    shown_root: PathBuf,
     state: Mutex<State>,
+    /// The debt that a caller learns: whether the store owes a put-back of `current`, written under
+    /// the mutex and read without it, so a call that failed reads the debt with no wait for a
+    /// writer that holds the mutex. It follows `unresolved` of the state, except while a commit
+    /// runs: that one sets `unresolved` before `current` moves, and this only once its rename
+    /// fails or it stops before it settles, so a healthy commit owes no caller anything.
+    owing: AtomicBool,
     #[cfg(test)]
     faults: tests::Faults,
 }
@@ -567,6 +589,36 @@ pub(crate) struct Locked {
     _lock: OwnedFd,
 }
 
+/// A failure to take the flock, and whether the store owed a put-back of `current` then.
+#[derive(Debug)]
+pub(crate) struct LockFailure {
+    pub(crate) error: StoreError,
+    pub(crate) owed: bool,
+}
+
+/// A commit between the note of its put-back and its settling. Settled, it writes the debt that it
+/// left. Dropped unsettled, as by a panic, it says that the store owes the put-back, because
+/// `current` may have moved.
+struct Moving<'a> {
+    owing: &'a AtomicBool,
+    settled: bool,
+}
+
+impl Moving<'_> {
+    fn settle(mut self, owes: bool) {
+        self.owing.store(owes, Ordering::SeqCst);
+        self.settled = true;
+    }
+}
+
+impl Drop for Moving<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.owing.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
 /// How a change waits for the flock.
 #[derive(Debug, Clone, Copy)]
 enum Wait {
@@ -574,6 +626,16 @@ enum Wait {
     No,
     /// Until this deadline, then `Busy`.
     Until(Instant),
+}
+
+impl Wait {
+    /// The deadline of the wait, which is also a deadline of admission: see [`Shared::admitted`].
+    fn deadline(self) -> Option<Instant> {
+        match self {
+            Self::No => None,
+            Self::Until(deadline) => Some(deadline),
+        }
+    }
 }
 
 impl Store {
@@ -654,7 +716,12 @@ impl Store {
             shared: Arc::new(Shared {
                 kind,
                 state_root: state_root.to_path_buf(),
+                shown_root: match kind {
+                    Kind::SelfSigned => state_root.to_path_buf(),
+                    Kind::TransferClient => PathBuf::new(),
+                },
                 state: Mutex::default(),
+                owing: AtomicBool::new(false),
                 #[cfg(test)]
                 faults,
             }),
@@ -666,7 +733,7 @@ impl Store {
     /// The path of the store, for the words of a log line.
     pub(crate) fn path(&self) -> PathBuf {
         self.shared
-            .state_root
+            .shown_root
             .join("pki")
             .join(self.shared.kind.directory())
     }
@@ -700,7 +767,24 @@ impl Store {
         make: bool,
         deadline: Instant,
     ) -> Result<Option<Locked>, StoreError> {
-        self.locked(make, Wait::Until(deadline))
+        self.lock_until_with_debt(make, deadline)
+            .map_err(|failure| failure.error)
+    }
+
+    /// [`Store::lock_until`], where a failure carries the debt of the store as it stood when the
+    /// store gave up, read before it let go of any flock that it held: so no put-back or commit
+    /// that runs after changes what the caller learns of the disk.
+    pub(crate) fn lock_until_with_debt(
+        &self,
+        make: bool,
+        deadline: Instant,
+    ) -> Result<Option<Locked>, LockFailure> {
+        let locked = self.locked(make, Wait::Until(deadline));
+        #[cfg(test)]
+        if locked.is_err() {
+            self.shared.faults.failed_lock();
+        }
+        locked
     }
 
     /// Take the flock of the store with no wait, for a caller under the publishing mutex and the
@@ -708,19 +792,27 @@ impl Store {
     /// the store is missing.
     pub(crate) fn try_lock(&self) -> Result<Option<Locked>, StoreError> {
         self.locked(false, Wait::No)
+            .map_err(|failure| failure.error)
     }
 
-    fn locked(&self, make: bool, wait: Wait) -> Result<Option<Locked>, StoreError> {
+    fn locked(&self, make: bool, wait: Wait) -> Result<Option<Locked>, LockFailure> {
+        let shared = &self.shared;
         #[cfg(test)]
         if let Wait::Until(deadline) = wait {
-            self.shared.faults.waited_until(deadline);
+            shared.faults.waited_until(deadline);
         }
-        let Some(walk) = self.shared.walk(make)? else {
+        shared
+            .admitted(wait.deadline())
+            .map_err(|error| shared.failure(error))?;
+        let walk = shared
+            .walk(make, wait.deadline())
+            .map_err(|error| shared.failure(error))?;
+        let Some(walk) = walk else {
             if make {
-                return Err(StoreError::refused(
-                    &self.shared.state_root,
+                return Err(shared.failure(StoreError::refused(
+                    &shared.root_words(),
                     "has no store after the store made it",
-                ));
+                )));
             }
             return Ok(None);
         };
@@ -747,7 +839,7 @@ impl Store {
             .map_err(|error| self.owing(error))?;
         let locked = locked.ok_or_else(|| {
             StoreError::refused(
-                &self.shared.state_root,
+                &self.shared.root_words(),
                 "has no store after the store made it",
             )
         })?;
@@ -770,6 +862,13 @@ impl Store {
                 )
             })?;
         locked.commit(pending)
+    }
+
+    /// Whether the store owes a put-back of `current`: a commit could not put the old one back, so
+    /// the disk may name a generation that does not serve, and a restart may load it. It takes no
+    /// mutex, so it waits for no writer: it gives the debt as the last commit or put-back left it.
+    pub(crate) fn owes(&self) -> bool {
+        self.shared.owing.load(Ordering::SeqCst)
     }
 
     /// What the store holds in force, as its start or its last commit read it.
@@ -926,23 +1025,35 @@ impl Locked {
                 .map(|durable| durable.serving.clone())
                 .filter(|serving| *serving != pending.serial),
         };
+        // The put-back is noted before `current` moves, and settled only once the commit noted
+        // what it did: so a commit that stops between the two, such as by a panic, leaves the
+        // store owing the put-back of `durable`, which the next change makes first. Nothing that
+        // either pointer names goes meanwhile. `resolve` above left no debt, and a caller learns
+        // of one only where the rename fails or the commit stops before it settles.
+        let mut serials: BTreeSet<Serial> = pointer.serials().collect();
+        serials.extend(state.durable.iter().flat_map(Pointer::serials));
+        state.unresolved = Some(serials);
+        let moving = Moving {
+            owing: &shared.owing,
+            settled: false,
+        };
         match shared.put_pointer(walk, Some(&pointer)) {
             Ok(()) => {}
-            Err(Put::NotChanged(error)) => return Err(CommitError::Failed(error)),
+            Err(Put::NotChanged(error)) => {
+                state.unresolved = None;
+                moving.settle(false);
+                return Err(CommitError::Failed(error));
+            }
             Err(Put::Uncertain(error)) => {
                 // The rename took or may have, and a crash may keep it or not. The certificate
                 // that serves stays the durable one, so its pointer goes back, and nothing that
-                // either names goes until a sync settles which one the disk holds.
+                // either names goes until a sync settles which one the disk holds. The store owes
+                // until the put-back works.
+                moving.settle(true);
                 state.last = Some(Last {
                     mark,
                     synced: false,
                 });
-                let mut serials: BTreeSet<Serial> = pointer.serials().collect();
-                serials.extend(state.durable.iter().flat_map(Pointer::serials));
-                state
-                    .unresolved
-                    .get_or_insert_with(BTreeSet::new)
-                    .extend(serials);
                 return match shared.resolve(walk, &mut state) {
                     Ok(()) => Err(CommitError::Failed(error)),
                     Err(_) => Err(CommitError::Unresolved(error)),
@@ -953,6 +1064,8 @@ impl Locked {
         state.durable = Some(pointer);
         state.unread = false;
         state.serving = Some(Arc::clone(&generation));
+        state.unresolved = None;
+        moving.settle(false);
         shared.prune(walk, &state);
         Ok(generation)
     }
@@ -1015,6 +1128,7 @@ fn open_lock(
     walk: &Walk,
     path: &Path,
     shared: &Shared,
+    deadline: Option<Instant>,
 ) -> Result<(OwnedFd, rustix::fs::Stat), StoreError> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let mut tries = 0;
@@ -1023,6 +1137,7 @@ fn open_lock(
             Ok(file) => break file,
             Err(Errno::NOENT) if tries < LOCK_TRIES => {
                 tries += 1;
+                shared.admitted(deadline)?;
                 publish_lock(walk, path, shared)?;
             }
             Err(Errno::LOOP) => {
@@ -1201,17 +1316,23 @@ fn owed(state: &State, error: StoreError) -> CommitError {
 /// The serial of the leaf of `chain` and the digest of the pair, where `key` is its key in PKCS #8
 /// PEM and the pair serves.
 fn serial_of(key: &[u8], chain: &[u8]) -> Result<(Serial, [u8; 32]), StoreError> {
-    let key = PrivatePkcs8KeyDer::from_pem_slice(key)
-        .map_err(|error| StoreError::Unfit(format!("the key is not PKCS #8 PEM: {error}")))?;
+    let key = PrivatePkcs8KeyDer::from_pem_slice(key).map_err(|error| {
+        StoreError::Unfit(format!(
+            "the key is not PKCS #8 PEM: {}",
+            certificates::pem_fault(&error)
+        ))
+    })?;
     let loaded = certificates::issued(chain, key.secret_pkcs8_der()).map_err(StoreError::Unfit)?;
     let serial = leaf_serial(&loaded).map_err(StoreError::Unfit)?;
     Ok((serial, loaded.content))
 }
 
+/// The serial of the leaf of `loaded`. A leaf that does not parse gives fixed words, with none of
+/// the parser, whose words can repeat bytes of the file.
 fn leaf_serial(loaded: &certificates::Loaded) -> Result<Serial, String> {
     let leaf = loaded.leaf();
-    let (_, parsed) =
-        x509_parser::parse_x509_certificate(&leaf).map_err(|error| error.to_string())?;
+    let (_, parsed) = x509_parser::parse_x509_certificate(&leaf)
+        .map_err(|_| String::from(certificates::LEAF_UNPARSED))?;
     Serial::of_octets(parsed.tbs_certificate.raw_serial())
         .ok_or_else(|| String::from("its serial number is not 1 to 20 octets"))
 }
@@ -1240,17 +1361,21 @@ impl Shared {
     /// kept. Then the start removes the temporary file and every directory of a generation that
     /// nothing names.
     fn start(&self, deadline: Instant) -> Result<Opened, StoreError> {
+        // A start that comes past its deadline removes nothing.
+        self.admitted(Some(deadline))?;
         let mut state = self.state();
         let mut opened = Opened::default();
         self.remove_fresh_directories();
-        let Some(walk) = self.walk(false)? else {
+        let Some(walk) = self.walk(false, Some(deadline))? else {
             return Ok(opened);
         };
         #[cfg(test)]
         self.faults.waited_until(deadline);
-        let Some(_lock) = self.lock(&walk, Wait::Until(deadline))? else {
+        let locked = self.lock(&walk, Wait::Until(deadline));
+        let Some(_lock) = locked.map_err(|failure| failure.error)? else {
             return Err(StoreError::Busy {
                 path: walk.store_path.join(LOCK),
+                owed: false,
             });
         };
         let pointer_path = walk.store_path.join(POINTER);
@@ -1414,6 +1539,7 @@ impl Shared {
         match put {
             Ok(()) => {
                 state.unresolved = None;
+                self.owing.store(false, Ordering::SeqCst);
                 Ok(())
             }
             Err(Put::NotChanged(error) | Put::Uncertain(error)) => {
@@ -1425,33 +1551,36 @@ impl Shared {
     /// Open `pki/` and `pki/self-signed/`, each relative to the one above, with no link followed,
     /// and judge each. With `make`, a missing one is made with mode 0700, and the parent of each is
     /// synced at every call, so a call after one whose sync failed syncs it again. `None` where one
-    /// is missing and `make` is false.
-    fn walk(&self, make: bool) -> Result<Option<Walk>, StoreError> {
+    /// is missing and `make` is false. No new directory is published past `deadline`.
+    fn walk(&self, make: bool, deadline: Option<Instant>) -> Result<Option<Walk>, StoreError> {
         self.before(Step::OpenRoot)?;
         let root = rustix::fs::open(
             &self.state_root,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(|errno| StoreError::system(Step::OpenRoot, &self.state_root, errno))?;
-        let pki_path = self.state_root.join("pki");
-        let Some(pki) = self.directory(&root, "pki", &pki_path, make, Step::SyncRoot)? else {
+        .map_err(|errno| StoreError::system(Step::OpenRoot, &self.root_words(), errno))?;
+        let pki_path = self.shown_root.join("pki");
+        let made = (make, deadline);
+        let Some(pki) = self.directory(&root, "pki", &pki_path, made, Step::SyncRoot)? else {
             return Ok(None);
         };
         let directory = self.kind.directory();
         let store_path = pki_path.join(directory);
-        let Some(store) = self.directory(&pki, directory, &store_path, make, Step::SyncPki)? else {
+        let Some(store) = self.directory(&pki, directory, &store_path, made, Step::SyncPki)? else {
             return Ok(None);
         };
         Ok(Some(Walk { store, store_path }))
     }
 
+    /// The directory `name` of `above`, made where `made` asks: whether to make it, and the
+    /// deadline past which no try publishes one.
     fn directory(
         &self,
         above: &OwnedFd,
         name: &str,
         path: &Path,
-        make: bool,
+        (make, deadline): (bool, Option<Instant>),
         sync: Step,
     ) -> Result<Option<OwnedFd>, StoreError> {
         if make {
@@ -1465,6 +1594,8 @@ impl Shared {
             if !make {
                 return Ok(None);
             }
+            // A walk can be slow, a sync or a retry, so each try checks the deadline again.
+            self.admitted(deadline)?;
             match self.publish_directory(above, name, path)? {
                 Some(directory) => break directory,
                 None if tries < DIRECTORY_TRIES => tries += 1,
@@ -1575,11 +1706,11 @@ impl Shared {
         ) else {
             return;
         };
-        self.remove_fresh(&root, &self.state_root, "pki");
+        self.remove_fresh(&root, &self.root_words(), "pki");
         let Ok(pki) = self.beneath(&root, "pki") else {
             return;
         };
-        self.remove_fresh(&pki, &self.state_root.join("pki"), self.kind.directory());
+        self.remove_fresh(&pki, &self.shown_root.join("pki"), self.kind.directory());
     }
 
     /// Remove each new directory of `name` that a stopped make left in `above`. A make in this
@@ -1688,6 +1819,42 @@ impl Shared {
         }
     }
 
+    /// A deadline of admission: `Busy` where the time is at or past `deadline`, so no work starts
+    /// after it. Work that passed the check goes on past it. `None` admits every call.
+    fn admitted(&self, deadline: Option<Instant>) -> Result<(), StoreError> {
+        match deadline {
+            Some(deadline) if self.now() >= deadline => Err(StoreError::Busy {
+                path: self
+                    .shown_root
+                    .join("pki")
+                    .join(self.kind.directory())
+                    .join(LOCK),
+                owed: self.owing.load(Ordering::SeqCst),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// The state root, as the words of an error name it: its path for the store of the listeners,
+    /// and fixed words for the client identity.
+    fn root_words(&self) -> PathBuf {
+        match self.shown_root.as_os_str().is_empty() {
+            true => PathBuf::from("the state root"),
+            false => self.shown_root.clone(),
+        }
+    }
+
+    /// The time that a deadline is checked against, which a test can move.
+    #[cfg(test)]
+    fn now(&self) -> Instant {
+        self.faults.shifted(Instant::now())
+    }
+
+    #[cfg(not(test))]
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
     /// Hold the flock of `lock`, exclusive, until the descriptor drops. The file is made where it
     /// is missing. A `flock` holds an inode and not a name, so a hold checks that the name still
     /// names the inode that it locked, and opens the name again where it does not, up to
@@ -1695,47 +1862,88 @@ impl Shared {
     /// too. Every try of one hold shares one deadline, after which it gives
     /// `Busy`; with `Wait::No` a flock held elsewhere gives `None` at once. The first wait of a
     /// hold says so in the log, once.
-    fn lock(&self, walk: &Walk, wait: Wait) -> Result<Option<OwnedFd>, StoreError> {
+    fn lock(&self, walk: &Walk, wait: Wait) -> Result<Option<OwnedFd>, LockFailure> {
         let path = walk.store_path.join(LOCK);
-        self.before(Step::Lock)?;
+        self.before(Step::Lock)
+            .map_err(|error| self.failure(error))?;
         let mut told = false;
+        // The debt as the last flock of a try left it, read before it went.
+        let mut owed = self.owing.load(Ordering::SeqCst);
         for _ in 0..LOCK_TRIES {
-            let (file, locked) = open_lock(walk, &path, self)?;
+            let (file, locked) = open_lock(walk, &path, self, wait.deadline())
+                .map_err(|error| self.failure(error))?;
             loop {
                 match rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive) {
-                    Ok(()) => break,
+                    Ok(()) => {
+                        #[cfg(test)]
+                        self.faults.took_flock();
+                        break;
+                    }
                     Err(Errno::WOULDBLOCK) => {
                         #[cfg(test)]
                         self.faults.found_locked();
                         let Wait::Until(deadline) = wait else {
                             return Ok(None);
                         };
-                        let now = Instant::now();
+                        let now = self.now();
                         if now >= deadline {
-                            return Err(StoreError::Busy { path });
+                            return Err(self.failure(StoreError::Busy {
+                                path,
+                                owed: self.owing.load(Ordering::SeqCst),
+                            }));
                         }
                         if !told {
                             told = true;
                             tracing::warn!(target: TARGET, lock = %path.display(), "the store of {} is busy, and this change waits for it", self.kind.noun());
                         }
                         std::thread::sleep(LOCK_POLL.min(deadline - now));
+                        #[cfg(test)]
+                        self.faults.slept();
                     }
-                    Err(errno) => return Err(StoreError::system(Step::Lock, &path, errno)),
+                    Err(errno) => {
+                        return Err(self.failure(StoreError::system(Step::Lock, &path, errno)));
+                    }
                 }
             }
+            // From here the flock is held, so each failure reads the debt before `file` drops.
             match rustix::fs::statat(&walk.store, LOCK, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(named) if (named.st_dev, named.st_ino) == (locked.st_dev, locked.st_ino) => {
+                    // The flock can free in the last sleep before the deadline: a hold taken
+                    // past it drops, and the clean-up of a start or the write of a change that
+                    // waited for it does not run.
+                    self.after_fails(Step::Lock)
+                        .and_then(|()| self.admitted(wait.deadline()))
+                        .map_err(|error| self.failure(error))?;
                     return Ok(Some(file));
                 }
-                Ok(_) | Err(Errno::NOENT) => continue,
-                Err(errno) => return Err(StoreError::system(Step::Lock, &path, errno)),
+                Ok(_) | Err(Errno::NOENT) => {
+                    owed = self.owing.load(Ordering::SeqCst);
+                    continue;
+                }
+                Err(errno) => {
+                    return Err(self.failure(StoreError::system(Step::Lock, &path, errno)));
+                }
             }
         }
-        Err(StoreError::refused(
-            &path,
-            "took another file under its name each time a change waited for its lock, and only \
-             the server makes it",
-        ))
+        Err(LockFailure {
+            error: StoreError::refused(
+                &path,
+                "took another file under its name each time a change waited for its lock, and only \
+                 the server makes it",
+            ),
+            owed,
+        })
+    }
+
+    /// `error` with the debt of the store as it stands now. A caller with the flock held calls it
+    /// before the flock goes, so no writer that takes the flock after can change the debt that
+    /// the failure says. `Busy` keeps the debt that its deadline read.
+    fn failure(&self, error: StoreError) -> LockFailure {
+        let owed = match &error {
+            StoreError::Busy { owed, .. } => *owed,
+            _ => self.owing.load(Ordering::SeqCst),
+        };
+        LockFailure { error, owed }
     }
 
     /// The bytes of the file `name` of `directory`, at most `bound`, or `None` where it is missing.
@@ -1827,6 +2035,19 @@ impl Shared {
             return Err(StoreError::damaged(
                 &path,
                 format!("holds a certificate of the serial number {found}"),
+            ));
+        }
+        // After the checks of the pair and of the serial, so the first block is the leaf that
+        // the key matched, and the repair by hand keeps the pin.
+        let count = loaded.key.cert.len();
+        if self.kind.one_certificate() && count != 1 {
+            return Err(StoreError::damaged(
+                &path.join(CHAIN),
+                format!(
+                    "holds {count} certificates, and {} holds one. To keep the pin, keep the \
+                     first CERTIFICATE block of {CHAIN} alone and restart",
+                    self.kind.noun()
+                ),
             ));
         }
         Ok(Some(Generation {
@@ -1946,6 +2167,9 @@ impl Shared {
                 .map_err(|errno| StoreError::system(Step::Rename, &path, errno))
                 .and_then(|()| self.after_fails(Step::Rename))
         });
+        if renamed.is_ok() {
+            self.after(Step::Rename);
+        }
         if let Err(error) = renamed {
             match self.look(store) {
                 Some(Some(found)) if found == staged => {}
@@ -2224,7 +2448,9 @@ impl Shared {
                     }
                 }
                 Entry::Other(name, why) => {
-                    tracing::warn!(target: TARGET, entry = %walk.store_path.join(&name).display(), why, "left an entry that the store of {} does not make", self.kind.noun());
+                    // The name is anybody's text, so the line names the store alone.
+                    let store = format!("pki/{}", self.kind.directory());
+                    tracing::warn!(target: TARGET, store, why, "left an entry that the store of {} does not make, its name left out", self.kind.noun());
                     opened.left.push((name, why));
                 }
             }
