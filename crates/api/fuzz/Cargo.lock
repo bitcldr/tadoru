@@ -93,6 +93,7 @@ dependencies = [
  "libfuzzer-sys",
  "serde",
  "serde_json",
+ "settings",
  "toml_edit",
  "zone",
 ]

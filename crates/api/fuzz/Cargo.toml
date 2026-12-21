@@ -22,9 +22,13 @@ toml_edit = "0.25"
 [dependencies.api]
 path = ".."
 
-# The payload that the body becomes, and the lists of tables of each file.
+# The payload that the body becomes.
 [dependencies.config]
 path = "../../config"
+
+# The lists of tables of each file.
+[dependencies.settings]
+path = "../../settings"
 
 # The reader of a reply and the reader of a zone line, which the oracle of `dns_client_reply` runs
 # again.
