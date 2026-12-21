@@ -17,10 +17,10 @@ use super::fixture::{
     name,
 };
 use super::{BEFORE_SYNC_LOCK, PlanRead, SyncEnded, Synced, Unplanned};
-use crate::changes::{Change, Changes};
 use crate::command::copies::{CopyExpired, LoadRefused, STOP_WITNESS_BEHIND};
 use crate::command::tests::id;
 use crate::command::{CRASH_BEFORE, Command, CommandError, ConfigManager, CrashBefore, Payload};
+use settings::changes::{Change, Changes};
 
 thread_local! {
     /// The fresh member whose deletion of its copy fails in the next sync on this thread.

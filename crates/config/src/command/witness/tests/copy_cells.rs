@@ -13,7 +13,7 @@ use crate::command::copies::hooks::{self, Step};
 use crate::command::copies::{CheckDone, CopyExpired, LoadRefused};
 
 /// The cell of the zone `copy-test` that `snapshot` serves.
-fn cell_in(snapshot: &crate::live::Snapshot) -> Option<CopyDeadline> {
+fn cell_in(snapshot: &settings::live::Snapshot) -> Option<CopyDeadline> {
     snapshot
         .zones
         .iter()

@@ -1259,11 +1259,9 @@ holds `api.github.com`, such as `github.com`, sends the check direct.
 
 The panel of the status icon on the Overview shows what the check finds
 ([What the update check found](overview.md#what-the-update-check-found)). After a login, a toast
-names a newer release once. A line under the version in the sidebar names it on every page
+names a newer release once. A badge beside the version in the sidebar names it on every page
 ([A newer release](the-console.md#a-newer-release)). The log of the server
-names each failure, in the warning `the update check failed` with its reason. For now, the list
-of releases of Tadoru does not answer a request with no login, so each check fails with the reason
-`unavailable`.
+names each failure, in the warning `the update check failed` with its reason.
 The server manual lists each reason in
 [The update check fails](../server/troubleshooting.md#the-update-check-fails).
 

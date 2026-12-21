@@ -102,7 +102,7 @@ impl Snapshots {
         runtime: &tokio::runtime::Handle,
         service: pipeline::DnsService,
         cache: Arc<cache::Cache>,
-        live: Arc<config::Live>,
+        live: Arc<settings::Live>,
         clock: Arc<ClockGate>,
         state_root: &Path,
     ) -> Self {
@@ -184,7 +184,7 @@ fn held_after_stop() {}
 
 /// Whether the snapshot is on: an interval, and `store_names` on. A snapshot holds the names the
 /// house asked, so it follows the setting that says whether names may be kept.
-fn interval(live: &config::Live) -> Option<Duration> {
+fn interval(live: &settings::Live) -> Option<Duration> {
     let snapshot = live.snapshot();
     snapshot
         .node
@@ -211,7 +211,7 @@ fn writes(waiting: bool, clock: &ClockGate) -> bool {
 async fn run(
     service: pipeline::DnsService,
     cache: Arc<cache::Cache>,
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
     clock: Arc<ClockGate>,
     unflushed: tadoru_core::Seen,
     (directory, fence): (PathBuf, Fence),
@@ -614,7 +614,7 @@ pub fn delete_under(state_root: &Path) -> bool {
 
 /// After the runtime stopped, and with it every writer of the configuration: delete the file where
 /// the revision in force turned the snapshot off after the task ended.
-pub fn settle(live: &config::Live, state_root: &Path) {
+pub fn settle(live: &settings::Live, state_root: &Path) {
     if interval(live).is_none() {
         let _ = delete(&state_root.join(DIRECTORY));
     }
@@ -962,7 +962,7 @@ mod tests {
         tokio::spawn(run(
             service.clone(),
             Arc::clone(service.cache()),
-            Arc::new(config::Live::starting()),
+            Arc::new(settings::Live::starting()),
             Arc::clone(clock),
             service.flushes().seen(),
             (directory.to_path_buf(), Fence::default()),

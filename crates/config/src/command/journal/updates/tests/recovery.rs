@@ -293,7 +293,7 @@ fn the_replay_starts_past_the_base_of_the_marks() {
         base: at(0),
         head: at(1),
     };
-    let zones_dir = dir.path().join("state").join(crate::zones::DIR);
+    let zones_dir = dir.path().join("state").join(crate::ZONES_DIR);
     let running = manager.generations.current().unwrap().unwrap();
     let one = manager
         .replay_one(
@@ -1087,7 +1087,7 @@ fn an_unsettled_head_stays_unsettled_through_the_replay() {
         .unwrap();
     drop(manager);
     let (_, reading) = Journal::open(
-        &dir.path().join("state").join(crate::zones::DIR),
+        &dir.path().join("state").join(crate::ZONES_DIR),
         &example_test(),
     )
     .unwrap();
@@ -1209,7 +1209,7 @@ fn a_transaction_that_does_not_replay_leaves_the_journal_as_it_was() {
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
-    let zones_dir = dir.path().join("state").join(crate::zones::DIR);
+    let zones_dir = dir.path().join("state").join(crate::ZONES_DIR);
     let (mut open, reading) = Journal::open_reading(&zones_dir, &example_test()).unwrap();
     let first = &reading.transactions[0].0;
     let mut wrong = first.clone();
@@ -1389,7 +1389,7 @@ fn a_journal_against_its_marks_or_listed_is_not_replayed() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     let (_manager, live, replayed) = restarted(&dir);
     assert_eq!(replayed.stopped.len(), 1);
     assert!(
@@ -1408,7 +1408,7 @@ fn a_journal_against_its_marks_or_listed_is_not_replayed() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager
         .zones()
         .submit_update(command("u1", add("a", 1)), 200)
@@ -1596,7 +1596,7 @@ fn a_place_held_by_another_command_is_written_off() {
 fn the_scan_reads_whole_frames_and_reports_what_it_cannot_read() {
     let (dir, _manager) = crate::command::tests::manager();
     let place = journal_naming(&dir, "u1");
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let whole = std::fs::read(journal(&dir)).unwrap();
     let mut second = Vec::new();
     Transaction {
@@ -1718,7 +1718,7 @@ fn a_command_whose_journal_cannot_be_read_waits() {
             UnixSeconds::new(100),
         )
         .unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let _ = std::fs::remove_dir_all(&zones);
     std::fs::write(&zones, b"not a directory").unwrap();
     let recovered = manager.recover(200).unwrap();
@@ -1735,7 +1735,7 @@ fn a_command_whose_journal_cannot_be_read_waits() {
 fn the_scan_leaves_a_linked_zone_directory_unread() {
     let (dir, _manager) = crate::command::tests::manager();
     let place = journal_naming(&dir, "u1");
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let elsewhere = dir.path().join("elsewhere");
     let scan = || {
         journaled_commands(
@@ -1791,7 +1791,7 @@ fn a_command_that_names_no_zone_waits_for_every_zone() {
         .record(&id("c1"), &origin(), "a change", UnixSeconds::new(110))
         .unwrap();
     let first = journal_naming(&dir, "u1");
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let header = Header {
         zone: zone::ZoneId::new("other-zone").unwrap(),
         id: new_id(),
@@ -1899,7 +1899,7 @@ fn a_journal_behind_the_ledger_makes_the_command_wait() {
 #[test]
 fn a_link_to_nothing_and_a_sequence_too_high_make_the_command_wait() {
     let nowhere = |dir: &tempfile::TempDir| dir.path().join("nowhere");
-    let zones_of = |dir: &tempfile::TempDir| dir.path().join("state").join(crate::zones::DIR);
+    let zones_of = |dir: &tempfile::TempDir| dir.path().join("state").join(crate::ZONES_DIR);
     // What a case makes under the state root: the zones, then where a link points.
     type Make = fn(&tempfile::TempDir, std::path::PathBuf, std::path::PathBuf);
     let cases: [(&str, Make); 4] = [
@@ -1962,7 +1962,7 @@ fn a_command_of_another_zone_is_decided() {
         )
         .unwrap();
     let first = journal_naming(&dir, "u1");
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let header = Header {
         zone: zone::ZoneId::new("other-zone").unwrap(),
         id: new_id(),
@@ -2066,7 +2066,7 @@ fn a_waiting_update_of_a_lost_zone_waits() {
                 Revision::new(revision),
             )
             .unwrap();
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         drop(Journal::create(&zones, &header).unwrap());
         if in_place {
             manager.control.record_in_place(header.id.octets()).unwrap();
@@ -2192,7 +2192,7 @@ fn a_command_in_two_journals_gets_both_places() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let mut other = Journal::create(&zones, &header).unwrap();
     other
         .append(&Transaction {

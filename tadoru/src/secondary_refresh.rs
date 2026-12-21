@@ -15,7 +15,7 @@ use crate::zone_handles::{catalog_handles, copy_handles};
 /// that the service fills.
 pub(super) struct Refresh {
     /// The client for each revision, which sends from the addresses of `node.toml`.
-    client: Box<dyn Fn(&config::Snapshot) -> UpstreamClient + Send>,
+    client: Box<dyn Fn(&settings::Snapshot) -> UpstreamClient + Send>,
     /// The end of the asks that the task reads, and the report that it stores.
     asks: secondary::Asks,
     /// The wake of the slots of NOTIFY.
@@ -95,7 +95,7 @@ impl Refresh {
     /// in its slot for that turn.
     pub(super) fn start(
         self,
-        live: &Arc<config::Live>,
+        live: &Arc<settings::Live>,
         manager: &Arc<config::ConfigManager>,
         state_root: PathBuf,
     ) -> secondary::Watching {
@@ -125,12 +125,12 @@ pub(super) fn look_of(reload: &Reload) -> Option<crate::local_root::SlotLook> {
 /// `wake`, the wake of the slots of NOTIFY that the service of the queries fills, and asks the
 /// primaries through the client that `client_of` builds for each revision.
 pub(super) fn start_refresh(
-    live: &Arc<config::Live>,
+    live: &Arc<settings::Live>,
     manager: &Arc<config::ConfigManager>,
     state_root: PathBuf,
     asks: secondary::Asks,
     wake: pipeline::NotifyWake,
-    client_of: impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static,
+    client_of: impl Fn(&settings::Snapshot) -> UpstreamClient + Send + 'static,
 ) -> secondary::Watching {
     let asks = asks.with_notifies(wake);
     secondary::watch(live, manager, state_root, asks, client_of)

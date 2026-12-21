@@ -6,7 +6,7 @@
 
 use axum::http::StatusCode;
 use blocklist::SourceId;
-use config::blocking::{Blocking, Origin, Source};
+use settings::blocking::{Blocking, Origin, Source};
 
 use super::identity::place_of;
 use crate::problem::Problem;

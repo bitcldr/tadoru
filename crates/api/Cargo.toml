@@ -28,6 +28,8 @@ tadoru-core.workspace = true
 # crate, so this adds no IO.
 dns-proto.workspace = true
 config.workspace = true
+# What the configuration files say, their checks and the snapshot that the routes read.
+settings.workspace = true
 # The folder of the zones and the name of the file of a journal, which the routes of the zones name,
 # and the zone clock: the expiry routes read its snapshot, and `POST /api/zone-clock/resume`
 # resumes it, which writes `aging.clock`.

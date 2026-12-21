@@ -37,7 +37,7 @@ impl Names {
     /// The names that `node` asks for: its name, `localhost`, and the address of each entry of
     /// `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `console_listen` and
     /// `api_listen`.
-    pub(crate) fn of_node(node: &config::Node) -> Self {
+    pub(crate) fn of_node(node: &settings::Node) -> Self {
         let server = node.tls_server_name().map(|name| {
             let text = name.to_string();
             text.strip_suffix('.').unwrap_or(&text).to_owned()
@@ -132,9 +132,9 @@ impl Names {
 mod tests {
     use super::*;
 
-    fn node(text: &str) -> config::Node {
-        let raw: config::raw::Node = toml::from_str(text).unwrap();
-        config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
+    fn node(text: &str) -> settings::Node {
+        let raw: settings::raw::Node = toml::from_str(text).unwrap();
+        settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
     }
 
     /// The names of a node: its name in lowercase and first, `localhost` always, and the address

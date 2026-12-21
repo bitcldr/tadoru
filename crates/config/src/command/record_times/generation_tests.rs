@@ -13,7 +13,7 @@ use super::super::tests::{
 };
 use super::*;
 use crate::command::journal::updates::tests::{add, command, generation, note, restarted, serving};
-use crate::live::Live;
+use settings::live::Live;
 
 fn example() -> zone::ZoneId {
     zone::ZoneId::new("example-test").unwrap()

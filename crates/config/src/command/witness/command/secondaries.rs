@@ -20,9 +20,9 @@ use zone::{ContentDigest, ZoneId};
 use crate::command::ConfigManager;
 use crate::command::copies::start::{Verdict, verdict};
 use crate::command::copies::{expire_of, seconds_until, served_zone};
-use crate::live::Snapshot;
-use crate::zonemd_check::{Verification, judged};
-use crate::zones::{LocalRootZone, SecondaryZone, ZonemdPolicy};
+use settings::live::Snapshot;
+use settings::zonemd_check::{Verification, judged};
+use settings::zones::{LocalRootZone, SecondaryZone, ZonemdPolicy};
 
 /// A secondary zone of the running revision, with its copy on the disk as the next start reads it.
 #[derive(Debug)]
@@ -284,7 +284,7 @@ impl PrimaryRead {
     /// The read of a secondary with `encrypted`, its encrypted primaries in the revision, and
     /// `settings`, its settings where they read.
     pub(in crate::command) fn of(
-        encrypted: Option<&crate::zones::EncryptedPrimaries>,
+        encrypted: Option<&settings::zones::EncryptedPrimaries>,
         settings: Option<&SecondaryZone>,
     ) -> Self {
         if let Some(encrypted) = encrypted
@@ -371,7 +371,7 @@ pub(in crate::command) fn secondaries_in_generation(
     generation: &Path,
 ) -> Option<Vec<(ZoneId, Name<'static>)>> {
     let top = crate::walk::Directory::root(generation).ok()?;
-    let zones = match top.open(std::ffi::OsStr::new(crate::zones::DIR)) {
+    let zones = match top.open(std::ffi::OsStr::new(crate::ZONES_DIR)) {
         Ok(zones) => zones,
         Err(crate::walk::Refused::Missing(_)) => return Some(Vec::new()),
         Err(_) => return None,
@@ -384,15 +384,15 @@ pub(in crate::command) fn secondaries_in_generation(
         else {
             continue;
         };
-        let meta = Path::new(crate::zones::DIR)
+        let meta = Path::new(crate::ZONES_DIR)
             .join(id.as_str())
-            .join(crate::zones::META);
+            .join(settings::zones::META);
         let Some(bytes) = zones
             .open(std::ffi::OsStr::new(id.as_str()))
             .and_then(|zone| {
                 zone.read_file(
-                    std::ffi::OsStr::new(crate::zones::META),
-                    crate::max_bytes_of(&meta),
+                    std::ffi::OsStr::new(settings::zones::META),
+                    settings::max_bytes_of(&meta),
                 )
             })
             .ok()
@@ -416,7 +416,9 @@ fn secondary_apex(meta: &[u8]) -> Option<Name<'static>> {
         .ok()?;
     if !matches!(
         table.get("kind")?.as_str()?,
-        crate::zones::SECONDARY | crate::zones::SECONDARY_CATALOG | crate::zones::LOCAL_ROOT
+        settings::zones::SECONDARY
+            | settings::zones::SECONDARY_CATALOG
+            | settings::zones::LOCAL_ROOT
     ) {
         return None;
     }

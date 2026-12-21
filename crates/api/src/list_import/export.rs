@@ -5,7 +5,7 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse as _, Response};
-use config::list_import::{self, Which};
+use settings::list_import::{self, Which};
 
 use crate::problem::Problem;
 use crate::routes::now_seconds;

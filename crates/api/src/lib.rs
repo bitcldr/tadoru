@@ -75,7 +75,8 @@ mod socket_browser_tests;
 use std::sync::Arc;
 
 use axum::Router;
-use config::{ConfigManager, Live};
+use config::ConfigManager;
+use settings::Live;
 
 pub use guard::{Door, FromDoor};
 pub use problem::Problem;
@@ -1481,7 +1482,7 @@ pub(crate) mod testing {
 
     impl Hold {
         /// The refusal of the preflight where `refusing` is set, of both halves alike.
-        fn refusal(&self, snapshot: &config::Snapshot) -> Result<(), config::MachineRefusal> {
+        fn refusal(&self, snapshot: &settings::Snapshot) -> Result<(), config::MachineRefusal> {
             #[allow(clippy::panic)]
             if self.panicking.load(std::sync::atomic::Ordering::SeqCst)
                 && snapshot.server.max_retries() == 9
@@ -1569,7 +1570,7 @@ pub(crate) mod testing {
             ConfigManager::open(&roots)
                 .unwrap()
                 .with_live(Arc::clone(&live))
-                .with_preflight(Box::new(move |snapshot: &config::Snapshot| {
+                .with_preflight(Box::new(move |snapshot: &settings::Snapshot| {
                     hold.entered
                         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if hold
@@ -1592,7 +1593,7 @@ pub(crate) mod testing {
                     }
                     hold.refusal(snapshot)
                 }))
-                .with_check(Box::new(move |snapshot: &config::Snapshot| {
+                .with_check(Box::new(move |snapshot: &settings::Snapshot| {
                     checking.refusal(snapshot)
                 })),
         );

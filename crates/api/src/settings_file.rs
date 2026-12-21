@@ -18,10 +18,10 @@ impl SettingsFile {
     /// The path of the file in the configuration, such as `blocking.toml`.
     pub(crate) const fn path(self) -> &'static str {
         match self {
-            Self::Server => config::server::FILE,
-            Self::Node => config::node::FILE,
-            Self::Blocking => config::blocking::FILE,
-            Self::Clients => config::clients::FILE,
+            Self::Server => settings::server::FILE,
+            Self::Node => settings::node::FILE,
+            Self::Blocking => settings::blocking::FILE,
+            Self::Clients => settings::clients::FILE,
         }
     }
 

@@ -224,7 +224,7 @@ async fn a_save_with_no_fault_answers_an_empty_list() {
         );
     }
     let codes = &document["components"]["schemas"]["WarningCode"]["enum"];
-    let words: Vec<Value> = config::revision_warnings::WarningCode::ALL
+    let words: Vec<Value> = settings::revision_warnings::WarningCode::ALL
         .iter()
         .map(|code| serde_json::to_value(code).unwrap())
         .collect();
@@ -247,7 +247,7 @@ async fn a_save_of_seventy_faults_answers_sixty_four_and_more() {
     assert_eq!(status, StatusCode::OK, "{save}");
     let running = state.live.snapshot();
     assert_eq!(
-        config::revision_warnings::revision_warnings(None, &running, None).len(),
+        settings::revision_warnings::revision_warnings(None, &running, None).len(),
         70,
         "the premise: 70 warnings"
     );

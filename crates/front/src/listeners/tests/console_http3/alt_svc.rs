@@ -17,7 +17,7 @@ fn doors_with(
     extra: &str,
     (certificate, key): (&std::path::Path, &std::path::Path),
 ) -> Snapshot {
-    let raw: config::raw::Node = toml::from_str(&node_text(
+    let raw: settings::raw::Node = toml::from_str(&node_text(
         listen,
         (api, console),
         http3,
@@ -30,8 +30,8 @@ fn doors_with(
         revision,
         node,
         Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     )
@@ -418,7 +418,7 @@ async fn the_patch_of_console_http3_answers_with_no_alt_svc() {
         node_text(&[plain], (&[], &[door]), false, "", (&chain, &key)),
     )
     .unwrap();
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     let binding = Arc::clone(&listeners);
     let committing = Arc::clone(&listeners);
     let manager = Arc::new(

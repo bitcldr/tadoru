@@ -26,7 +26,7 @@ use crate::generation::{Digests, digest_of};
 use crate::projected::{Projection, Record};
 
 // The rule of the names that the walk skips, which the checks of a file read too.
-pub(crate) use crate::skipped::{Skipped, skipped};
+pub(crate) use settings::skipped::{Skipped, skipped};
 
 pub mod pending;
 
@@ -121,7 +121,7 @@ pub enum Unjudged {
     NoRecord,
     /// The record is there and cannot be read or parsed.
     ///
-    /// The problem as a sentence rather than the [`ConfigError`] it came from,
+    /// The problem as a sentence rather than the [`settings::ConfigError`] it came from,
     /// so that [`Reconciled`] can be compared in a test. The error is logged
     /// where it is read, with the file and the line it has.
     RecordUnusable(String),
@@ -183,8 +183,8 @@ impl Reconciler {
     fn first_seen<'d>(
         &self,
         revision: u64,
-        damaged: &'d [(PathBuf, crate::error::Logged)],
-    ) -> Vec<&'d (PathBuf, crate::error::Logged)> {
+        damaged: &'d [(PathBuf, settings::error::Logged)],
+    ) -> Vec<&'d (PathBuf, settings::error::Logged)> {
         let mut logged = self
             .logged
             .lock()
@@ -202,7 +202,7 @@ impl Reconciler {
     fn report_damaged(
         &self,
         revision: u64,
-        damaged: Vec<(PathBuf, crate::error::Logged)>,
+        damaged: Vec<(PathBuf, settings::error::Logged)>,
         reconciled: &mut Reconciled,
     ) {
         for (path, problem) in self.first_seen(revision, &damaged) {
@@ -570,11 +570,13 @@ fn decide(
             ));
         }
         OwedLists::Unreadable(problem) => {
-            return Err(CommandError::Invalid(crate::error::ConfigError::invalid(
-                &state.join(pending::FILE),
-                "pending",
-                problem,
-            )));
+            return Err(CommandError::Invalid(
+                settings::error::ConfigError::invalid(
+                    &state.join(pending::FILE),
+                    "pending",
+                    problem,
+                ),
+            ));
         }
     };
 
@@ -695,7 +697,7 @@ pub(crate) fn edit_waits(
         &lists,
         (&owed, &spent),
     )?;
-    let directory = Path::new(crate::zones::DIR).join(zone.as_str());
+    let directory = Path::new(crate::ZONES_DIR).join(zone.as_str());
     Ok(Some(
         waiting.zones.contains_key(zone)
             || changes
@@ -799,7 +801,10 @@ type Owed<'o> = (&'o pending::Pending, &'o dyn Fn(&Path, &[u8; 32]) -> bool);
 /// `still` owes, so a second stop keeps it. A list in the command of `blocking.toml` itself applies
 /// with it, so nothing can stop between the two.
 fn owed_by(commands: &[Command], still: &pending::Pending) -> pending::Pending {
-    let blocking = |path: &Path| path.as_os_str().eq_ignore_ascii_case(crate::blocking::FILE);
+    let blocking = |path: &Path| {
+        path.as_os_str()
+            .eq_ignore_ascii_case(settings::blocking::FILE)
+    };
     let first = commands.iter().position(|command| {
         let mut paths = Vec::new();
         crate::command::touched_paths_of(&command.payload, &mut paths);
@@ -821,8 +826,8 @@ fn owed_by(commands: &[Command], still: &pending::Pending) -> pending::Pending {
 /// The list files that the `path` sources of the `blocking.toml` of revision `revision` name, or none
 /// where it does not read.
 fn running_lists(manager: &ConfigManager, revision: u64) -> std::collections::BTreeSet<PathBuf> {
-    match manager.file_of(revision, Path::new(crate::blocking::FILE)) {
-        Ok(Some(bytes)) => crate::blocking::list_paths_in(&bytes),
+    match manager.file_of(revision, Path::new(settings::blocking::FILE)) {
+        Ok(Some(bytes)) => settings::blocking::list_paths_in(&bytes),
         _ => std::collections::BTreeSet::new(),
     }
 }
@@ -928,9 +933,9 @@ fn changes(
         false => {
             let mut named = running_lists();
             if let Some(Change::Edited(_, text) | Change::Added(_, text)) =
-                found.get(Path::new(crate::blocking::FILE))
+                found.get(Path::new(settings::blocking::FILE))
             {
-                named.extend(crate::blocking::list_paths_in(text.as_bytes()));
+                named.extend(settings::blocking::list_paths_in(text.as_bytes()));
             }
             // A source can name a file of a zone or a settings file, which takes no bytes: it
             // keeps the warning, and a refused change of it holds back no other change of the pass.
@@ -1181,8 +1186,8 @@ fn grouped(changes: Vec<Change>) -> Vec<Vec<Change>> {
 /// grouping it with the zones would make their edit fail with it.
 fn in_a_zone(path: &Path) -> bool {
     matches!(
-        crate::zones::placement_of(path),
-        Ok(crate::zones::Placement::Part(..))
+        settings::zones::placement_of(path),
+        Ok(settings::zones::Placement::Part(..))
     )
 }
 

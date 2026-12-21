@@ -88,7 +88,7 @@ pub(super) fn rooted_with(
     );
     assert_eq!(
         live.local_root().usage(),
-        crate::command::copies::root::RootUse::Usable
+        settings::local_root_state::RootUse::Usable
     );
     (dir, manager, live)
 }

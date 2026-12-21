@@ -64,7 +64,7 @@ async fn a_member_that_is_off_stays_listed() {
 #[cfg(debug_assertions)]
 fn publish(
     manager: &config::ConfigManager,
-    snapshot: config::Snapshot,
+    snapshot: settings::Snapshot,
     view: &config::command::view::ZoneView,
 ) {
     config::publish_view_for_tests(

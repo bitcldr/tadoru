@@ -8,8 +8,8 @@ use super::*;
 
 /// The rebinding settings of the `server.toml` text `text`.
 fn declared(text: &str) -> Rebinding {
-    let raw: config::raw::Server = toml::from_str(text).unwrap();
-    config::Server::validate(raw, std::path::Path::new("server.toml"))
+    let raw: settings::raw::Server = toml::from_str(text).unwrap();
+    settings::Server::validate(raw, std::path::Path::new("server.toml"))
         .unwrap()
         .rebinding()
         .clone()

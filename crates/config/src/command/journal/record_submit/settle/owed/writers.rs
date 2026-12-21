@@ -11,7 +11,7 @@ use tadoru_core::UnixSeconds;
 use super::{LEDGER_CALLS, LEDGER_FAILS, TRIED_UNDER_LOCK};
 use crate::ConfigManager;
 use crate::command::journal::updates::tests::{add, command as update};
-use crate::live::Live;
+use settings::live::Live;
 
 /// The writers of a journal, as [`write`] runs them.
 const WRITERS: [&str; 7] = [
@@ -61,7 +61,7 @@ fn owing(stops: bool) -> Owing {
             crate::command::tests::command(
                 "acme-node",
                 crate::Payload::ReplaceFile {
-                    path: std::path::PathBuf::from(crate::node::FILE),
+                    path: std::path::PathBuf::from(settings::node::FILE),
                     content: node.into(),
                 },
             ),

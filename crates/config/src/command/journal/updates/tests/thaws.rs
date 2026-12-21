@@ -135,7 +135,7 @@ fn read_for(
         .find(|zone| zone.id() == &example_test())
         .unwrap()
         .clone();
-    let zones = manager.roots.state.path.join(crate::zones::DIR);
+    let zones = manager.roots.state.path.join(crate::ZONES_DIR);
     manager.replay_one(
         &zones,
         &served,
@@ -1990,7 +1990,7 @@ fn the_start_finishes_a_staged_thaw() {
 /// last transaction, as a freeze of another process left it.
 fn append_freeze_by_hand(dir: &tempfile::TempDir) {
     let serial = last_serial(dir);
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (mut opened, reading) = Journal::open(&zones, &example_test()).unwrap();
     opened
         .append(&Transaction::freeze(
@@ -2078,7 +2078,7 @@ fn a_freeze_of_a_frozen_journal_not_made_while_served_names_the_thaw() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager
         .zones()
         .submit_update(command("u1", add("a", 1)), 200)

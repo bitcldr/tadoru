@@ -14,7 +14,7 @@ const OVER_A_JOURNAL: &str =
 /// it, so a reader of it fails rather than stops the zone for damage.
 fn unreadable_journal_under(dir: &tempfile::TempDir, id: &str) {
     use std::os::unix::fs::PermissionsExt;
-    let place = state_root(dir).join(crate::zones::DIR).join(id);
+    let place = state_root(dir).join(crate::ZONES_DIR).join(id);
     let file = place.join(zone_store::journal::FILE);
     std::fs::create_dir_all(&place).unwrap();
     std::fs::write(&file, b"a journal of a primary").unwrap();

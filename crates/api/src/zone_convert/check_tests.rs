@@ -233,11 +233,13 @@ async fn a_failed_read_of_the_revision_keeps_the_refusal() {
         how: crate::auth::How::Token,
     };
     let refused = || config::DryRun {
-        outcome: Err(config::CommandError::Invalid(config::ConfigError::invalid(
-            std::path::Path::new("zones/static-zone"),
-            "kind",
-            "a refusal of the dry run",
-        ))),
+        outcome: Err(config::CommandError::Invalid(
+            settings::ConfigError::invalid(
+                std::path::Path::new("zones/static-zone"),
+                "kind",
+                "a refusal of the dry run",
+            ),
+        )),
         results_owed: false,
     };
     for (judged, again) in [

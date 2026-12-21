@@ -12,8 +12,8 @@ use super::aging_chains::frames_of;
 #[cfg(debug_assertions)]
 use super::aging_chains::rewrite;
 use super::*;
-use crate::error::Rule;
 use dns_proto::RecordType;
+use settings::error::Rule;
 use zone::journal::Noted;
 
 /// The time of each mark of these tests, 2027-01-15T08:00:00Z, after each `now` of a check here.

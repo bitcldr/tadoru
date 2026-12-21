@@ -5,7 +5,7 @@ use crate::command::{
     Command, CommandError, Judged, NextSet, Payload, Run, UnverifiedParent, escapes, is_hand_edit,
     validate, zone_files,
 };
-use crate::error::ConfigError;
+use settings::error::ConfigError;
 
 impl crate::command::Locked<'_> {
     /// The second step of a save: whether the set `next`, made from revision `current`, is one
@@ -54,25 +54,20 @@ impl crate::command::Locked<'_> {
         // record of a restore, which reads it as the generation that runs. Every
         // other command, and the adoption of a first start, makes a new generation.
         let judged = match (&command.payload, current) {
-            (Payload::Adopt, Some(_)) => crate::cross_file::Judged::Running,
-            _ => crate::cross_file::Judged::New,
+            (Payload::Adopt, Some(_)) => settings::cross_file::Judged::Running,
+            _ => settings::cross_file::Judged::New,
         };
-        #[cfg_attr(not(test), allow(unused_mut))]
         let mut checked = validate(files, &self.roots, revision, judged, &self.rows())?;
         // The secondary zones of the set, with the bounds of their timers beside `[zones]`, and
         // the refusals of a secondary and of a catalog zone over a journal.
-        let secondaries = crate::zones::secondaries_in_set(
+        let secondaries = settings::zones::secondaries_in_set(
             &self.roots.config.path,
             files,
             checked.server.zone_defaults(),
         )?;
         self.refuse_secondaries_over_journals(&secondaries)?;
         self.refuse_catalogs(files)?;
-        #[cfg(test)]
-        if let Some(place) = self.places_for_tests.get()
-            && let Some((contents, _)) = files.get(std::path::Path::new(crate::node::FILE))
-            && let Some((storage, room)) = place(contents)
-        {
+        if let Some((storage, room)) = super::hooks::place_of_node(&self.hooks, files) {
             checked.node = checked.node.with_telemetry(storage, room);
         }
         // The refusals that read the clock. `Adopt`
@@ -91,12 +86,12 @@ impl crate::command::Locked<'_> {
                 .clock
                 .as_ref()
                 .map(|gate| gate.clock(wall, std::time::Instant::now()));
-            crate::server::check_written_anchors(
+            settings::server::check_written_anchors(
                 &self.running_anchors(current),
                 checked.server.negative_anchors(),
                 wall,
                 clock,
-                &self.roots.config.path.join(crate::server::FILE),
+                &self.roots.config.path.join(settings::server::FILE),
             )
             .map_err(CommandError::Invalid)?;
         }
@@ -108,7 +103,7 @@ impl crate::command::Locked<'_> {
         if !matches!(command.payload, Payload::Adopt)
             && let Some(running) = self.running_place(base_node, files)
         {
-            crate::cross_file::telemetry_memory_holds_log(
+            settings::cross_file::telemetry_memory_holds_log(
                 &self.roots.config.path,
                 running,
                 &checked.node,
@@ -153,7 +148,7 @@ impl crate::command::Locked<'_> {
         // The zones whose `record_expiry` the command turns on or off, judged at their heads once
         // the journals replay below.
         let expiry_turns = self.expiry_turns(&command.payload, &checked, parent.as_ref(), files)?;
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         // A rollback and a restore put back the files of another generation, so neither lets a
         // journal with history be marked, the parent's lists still hold, and a zone whose journal
         // is lost under the parent is listed too. A restore submits `Payload::Adopt`

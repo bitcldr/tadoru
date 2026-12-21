@@ -316,7 +316,7 @@ fn takes_tables(file: &str, name: &str) -> bool {
     let Some(keys) = key_path(name) else {
         return false;
     };
-    config::rules::arrays_of(std::path::Path::new(file))
+    settings::rules::arrays_of(std::path::Path::new(file))
         .iter()
         .any(|array| keys.iter().map(String::as_str).eq(array.setting.split('.')))
 }

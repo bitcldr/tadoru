@@ -87,7 +87,7 @@ pub(crate) struct Sender {
     pub(crate) zone: ZoneId,
     pub(crate) apex: Name<'static>,
     pub(crate) serial: Serial,
-    /// The publish at which the zone came to serve last (`config::Snapshot::serving`). A new
+    /// The publish at which the zone came to serve last (`settings::Snapshot::serving`). A new
     /// number says that the zone stopped and served again, also between two reads of the task.
     pub(crate) serving: u64,
     /// The REFRESH of the SOA of the zone, the longest a round of it waits.

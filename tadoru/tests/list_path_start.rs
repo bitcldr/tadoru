@@ -134,7 +134,7 @@ fn a_start_refuses_a_list_file_that_the_walk_skips_and_serves_it_after_the_way_t
                 content: source(".local-list"),
             },
         };
-        config::without_list_path_refusals(|| manager.submit(written, 200))
+        settings::without_list_path_refusals(|| manager.submit(written, 200))
             .expect("the build before")
             .revision
     };

@@ -318,8 +318,9 @@ impl config::UpdatesWaiting for QueueWaits {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use config::{Decided, Live, Roots, Source, UpdatesWaiting};
+    use config::{Decided, Roots, Source, UpdatesWaiting};
     use dns_proto::Update;
+    use settings::Live;
     use tokio::sync::oneshot;
 
     const APEX: &[u8] = b"\x04home\x04arpa\x00";
@@ -351,14 +352,14 @@ mod tests {
     /// records below it, with its live pointer, as a started server holds them. `hook` is the
     /// zones hook, where a test needs one.
     fn served(
-        hook: Option<Box<dyn config::command::ZonesCommitted>>,
+        hook: Option<Box<dyn settings::live::ZonesCommitted>>,
     ) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>) {
         served_with(hook, None)
     }
 
     /// [`served`], with a preflight for each generation, where a test needs one.
     fn served_with(
-        hook: Option<Box<dyn config::command::ZonesCommitted>>,
+        hook: Option<Box<dyn settings::live::ZonesCommitted>>,
         preflight: Option<Box<dyn config::command::Preflight>>,
     ) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>) {
         served_queued(hook, preflight, None)
@@ -367,7 +368,7 @@ mod tests {
     /// [`served_with`], with the queue of the query path that a freeze waits for, as the binary
     /// hands it in.
     fn served_queued(
-        hook: Option<Box<dyn config::command::ZonesCommitted>>,
+        hook: Option<Box<dyn settings::live::ZonesCommitted>>,
         preflight: Option<Box<dyn config::command::Preflight>>,
         queue: Option<UpdateQueue>,
     ) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>) {
@@ -793,7 +794,7 @@ mod tests {
     #[tokio::test]
     async fn an_unsettled_zone_answers_servfail() {
         let panicked = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let hook: Box<dyn config::command::ZonesCommitted> = {
+        let hook: Box<dyn settings::live::ZonesCommitted> = {
             let panicked = Arc::clone(&panicked);
             Box::new(move |_: &Arc<zone::Zones>| {
                 if !panicked.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -826,7 +827,7 @@ mod tests {
         let released = std::sync::Mutex::new(released);
         let waiting = Arc::clone(&armed);
         let preflight: Box<dyn config::command::Preflight> =
-            Box::new(move |_: &config::Snapshot| {
+            Box::new(move |_: &settings::Snapshot| {
                 if waiting.swap(false, std::sync::atomic::Ordering::SeqCst) {
                     let _ = released.lock().unwrap().recv();
                 }
@@ -1026,7 +1027,7 @@ mod tests {
         let (enter, entered) = std::sync::mpsc::channel::<()>();
         let released = std::sync::Mutex::new(released);
         let holding = Arc::clone(&held);
-        let hook: Box<dyn config::command::ZonesCommitted> =
+        let hook: Box<dyn settings::live::ZonesCommitted> =
             Box::new(move |_: &Arc<zone::Zones>| {
                 if holding.swap(false, std::sync::atomic::Ordering::SeqCst) {
                     let _ = enter.send(());

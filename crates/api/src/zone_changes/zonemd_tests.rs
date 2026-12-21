@@ -272,7 +272,7 @@ async fn zones_zonemd_reads_and_writes_in_the_server_routes() {
         .secondary(&snapshot, &crate::zone_secondary::tests::copy_id())
         .unwrap()
         .unwrap();
-    assert_eq!(in_force.zonemd(), config::zones::ZonemdPolicy::Require);
+    assert_eq!(in_force.zonemd(), settings::zones::ZonemdPolicy::Require);
     let (_, row) = json_of(&router, get("/api/zones/copy-test")).await;
     assert_eq!(row["secondary"]["zonemd"], Value::Null, "{row}");
     for word in ["strict", "Verify"] {

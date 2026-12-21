@@ -54,7 +54,7 @@ pub fn watch(
     service: DnsService,
     published: Arc<ArcSwap<NegativeAnchors>>,
     lifted: Arc<ArcSwap<HashSet<NegativeAnchor>>>,
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
     clock: Arc<ClockGate>,
 ) {
     report(Arc::clone(&published), SAMPLED);
@@ -309,7 +309,7 @@ fn publish(
             "a negative trust anchor ended, so the names under it are validated again"
         );
     }
-    let latest = SystemTime::now().checked_add(config::server::Server::LONGEST_NEGATIVE_ANCHOR);
+    let latest = SystemTime::now().checked_add(settings::server::Server::LONGEST_NEGATIVE_ANCHOR);
     for entry in &change.started {
         tracing::info!(
             target: TARGET,

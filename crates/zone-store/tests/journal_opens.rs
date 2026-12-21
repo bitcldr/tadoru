@@ -1,14 +1,14 @@
-//! No code of `config` or `zone-store` opens a journal file by its path, but the held open of
-//! `zone_store::journal::held`: a named pipe, a socket or a link at `zones/<id>/updates.jnl`, at
-//! `updates.jnl.new` or at the copy of a prune, `updates.jnl.prune`, would make such an open wait
-//! for ever, or read a file that is not the journal of this node.
+//! No code of `config`, `settings` or `zone-store` opens a journal file by its path, but the held
+//! open of `zone_store::journal::held`: a named pipe, a socket or a link at
+//! `zones/<id>/updates.jnl`, at `updates.jnl.new` or at the copy of a prune, `updates.jnl.prune`,
+//! would make such an open wait for ever, or read a file that is not the journal of this node.
 //!
-//! The test reads every Rust file of `crates/config/src` and `crates/zone-store/src` but
-//! `held.rs`, with its comments blanked, and leaves out the code that only a test builds: a file
-//! of a module that a test attribute declares, a file under a folder `tests` or named `tests.rs`,
-//! and each item or statement behind `#[cfg(test)]` or `#[cfg(all(test, ...))]`. A code of
-//! `cfg(any(test, ...))` builds outside a test too, so it is read. A function fails where its body
-//! both names a journal path and opens a file:
+//! The test reads every Rust file of `crates/config/src`, `crates/settings/src` and
+//! `crates/zone-store/src` but `held.rs`, with its comments blanked, and leaves out the code that
+//! only a test builds: a file of a module that a test attribute declares, a file under a folder
+//! `tests` or named `tests.rs`, and each item or statement behind `#[cfg(test)]` or
+//! `#[cfg(all(test, ...))]`. A code of `cfg(any(test, ...))` builds outside a test too, so it is
+//! read. A function fails where its body both names a journal path and opens a file:
 //!
 //! - it names a journal path where it names `journal::FILE`, the word `FILE` in a file whose `FILE`
 //!   is that of the journal (a module of `zone_store::journal`, or a file that imports it), the
@@ -30,7 +30,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The source trees that the scan reads, below the root of the repository.
-const TREES: [&str; 2] = ["crates/config/src", "crates/zone-store/src"];
+const TREES: [&str; 3] = [
+    "crates/config/src",
+    "crates/settings/src",
+    "crates/zone-store/src",
+];
 
 /// The one file that may open a journal: the held open.
 const HELD: &str = "crates/zone-store/src/journal/held.rs";
@@ -658,7 +662,7 @@ mod tests;
     );
     // A file whose `FILE` is not the journal's names no journal path by the word.
     let other = "pub const FILE: &str = \"blocking.toml\";\nfn read(root: &Path) { let _ = std::fs::read(root.join(FILE)); }\n";
-    assert!(suspects("crates/config/src/blocking.rs", other).is_empty());
+    assert!(suspects("crates/settings/src/blocking.rs", other).is_empty());
     assert_eq!(
         suspects("crates/zone-store/src/journal/rewrite.rs", other).len(),
         1

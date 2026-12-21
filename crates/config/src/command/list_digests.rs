@@ -39,7 +39,7 @@ fn revision(manager: &ConfigManager, name: &str, path: &str, list: Option<(&str,
 }
 
 /// The one source of the snapshot of `revision`.
-fn source_of(manager: &ConfigManager, revision: u64) -> crate::blocking::Source {
+fn source_of(manager: &ConfigManager, revision: u64) -> settings::blocking::Source {
     let snapshot = manager.snapshot_of(revision).unwrap();
     assert_eq!(snapshot.blocking.sources().len(), 1);
     snapshot.blocking.sources()[0].clone()
@@ -80,13 +80,13 @@ fn a_set_with_the_list_file_gives_its_digest_and_one_without_it_none() {
     let without = revision(&manager, "without", "blocklists/other.txt", None);
     assert_eq!(source_of(&manager, without).list_digest(), None);
 
-    let checked = crate::Blocking::from_text(
+    let checked = settings::Blocking::from_text(
         &reading("blocklists/home.txt"),
         Path::new("/config/blocking.toml"),
     )
     .unwrap();
     assert_eq!(checked.sources()[0].list_digest(), None, "a text alone");
-    let url = crate::Blocking::from_text(
+    let url = settings::Blocking::from_text(
         "[[source]]\nid = \"far\"\nurl = \"https://example.net/list.txt\"\n",
         Path::new("/config/blocking.toml"),
     )
@@ -114,7 +114,7 @@ fn a_leading_dot_step_names_the_same_list_file() {
     assert!(dotted.list_digest().is_some());
     assert_eq!(
         dotted.origin(),
-        &crate::blocking::Origin::Path(PathBuf::from("./blocklists/x.txt"))
+        &settings::blocking::Origin::Path(PathBuf::from("./blocklists/x.txt"))
     );
 }
 
@@ -168,7 +168,7 @@ fn a_path_that_the_watcher_skips_is_refused() {
         "blocklists/HOME.TMP",
         "BOOTSTRAP.toml",
     ] {
-        let said = crate::Blocking::from_text(&reading(path), file)
+        let said = settings::Blocking::from_text(&reading(path), file)
             .expect_err(path)
             .to_string();
         assert!(said.contains("setting source[0].path"), "{said}");
@@ -183,14 +183,14 @@ fn a_path_that_the_watcher_skips_is_refused() {
             "{said}"
         );
     }
-    assert!(crate::Blocking::from_text(&reading("./blocklists/x.txt"), file).is_ok());
+    assert!(settings::Blocking::from_text(&reading("./blocklists/x.txt"), file).is_ok());
     // A name in another case is refused only where a volume that ignores case takes it for a
     // skipped one, and says so.
-    let alias = crate::Blocking::from_text(&reading("blocklists/HOME.TMP"), file)
+    let alias = settings::Blocking::from_text(&reading("blocklists/HOME.TMP"), file)
         .unwrap_err()
         .to_string();
     assert!(alias.contains("a volume that ignores case"), "{alias}");
-    assert!(crate::Blocking::from_text(&reading("blocklists/HOME.txt"), file).is_ok());
+    assert!(settings::Blocking::from_text(&reading("blocklists/HOME.txt"), file).is_ok());
     // A path of `.` steps alone, and a path that the zones directory does not take.
     for (path, words) in [
         (".", "names no file"),
@@ -198,7 +198,7 @@ fn a_path_that_the_watcher_skips_is_refused() {
         ("zones/list.txt", "the zones directory does not take"),
         ("Zones/home/list.txt", "the zones directory does not take"),
     ] {
-        let said = crate::Blocking::from_text(&reading(path), file)
+        let said = settings::Blocking::from_text(&reading(path), file)
             .expect_err(path)
             .to_string();
         assert!(said.contains(words), "{path}: {said}");
@@ -236,7 +236,7 @@ fn one_file_read_twice_and_a_file_in_another_case() {
         .blocking
         .sources()
         .iter()
-        .map(crate::blocking::Source::list_digest)
+        .map(settings::blocking::Source::list_digest)
         .collect();
     assert!(digests[0].is_some());
     assert_eq!(digests[0], digests[1]);
@@ -265,10 +265,11 @@ fn one_file_read_twice_and_a_file_in_another_case() {
 /// `.local-list`. The check of that revision refuses it with the words of the manual. The way
 /// through then works: a change of `path` on top of it is taken, and the renamed file, written by
 /// hand, is the next revision, whose source has its digest.
+#[cfg(debug_assertions)]
 #[test]
 fn a_revision_of_the_build_before_is_refused_and_the_way_through_is_taken() {
     let (dir, manager) = manager();
-    let before = crate::without_list_path_refusals(|| {
+    let before = settings::without_list_path_refusals(|| {
         manager.submit(
             command("before", replace("blocking.toml", &reading(".local-list"))),
             100,
@@ -314,10 +315,11 @@ fn a_revision_of_the_build_before_is_refused_and_the_way_through_is_taken() {
 
 /// A rollback to a revision of the build before, whose source names `.local-list`, is refused with
 /// words that say to choose another revision, not to rename a file that no revision holds.
+#[cfg(debug_assertions)]
 #[test]
 fn a_rollback_to_a_skipped_path_says_to_choose_another_revision() {
     let (_dir, manager) = manager();
-    let before = crate::without_list_path_refusals(|| {
+    let before = settings::without_list_path_refusals(|| {
         manager.submit(
             command(
                 "before",
@@ -349,6 +351,7 @@ fn a_rollback_to_a_skipped_path_says_to_choose_another_revision() {
 /// A rollback to a revision whose source names its list file in another case, as a build before the
 /// refusal wrote it, says to choose another revision or to change `path` in a new one: the revision
 /// cannot change.
+#[cfg(debug_assertions)]
 #[test]
 fn a_rollback_to_a_path_in_another_case_says_to_choose_another_revision() {
     let (_dir, manager) = manager();
@@ -360,7 +363,7 @@ fn a_rollback_to_a_path_in_another_case_says_to_choose_another_revision() {
         },
     ]);
     let before =
-        crate::without_list_path_refusals(|| manager.submit(command("before", batch), 100))
+        settings::without_list_path_refusals(|| manager.submit(command("before", batch), 100))
             .unwrap()
             .revision;
     manager

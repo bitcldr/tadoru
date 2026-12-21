@@ -10,7 +10,7 @@ import { newerRelease } from "@/lib/update"
 
 // The toast stays longer than the 4 seconds of Sonner, so a user can reach its link. A pointer
 // that rests on the list of toasts, the keys Alt+T and a hidden page pause it. The popup of the
-// status icon and the line under the version are the lasting path to the link.
+// status icon and the badge beside the version are the lasting path to the link.
 export const RELEASE_TOAST_MS = 10_000
 
 // A toast that names a newer release of Tadoru once for each release in this tab, with the link to

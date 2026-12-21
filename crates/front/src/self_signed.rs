@@ -24,7 +24,7 @@
 //! regular one of mode 0600 within its bound. An entry that the store does not make is left as it
 //! is, with a warning, and never read or removed.
 //!
-//! The locks, in their order: the flock of `lock`, the publishing mutex of `config::Live`, the
+//! The locks, in their order: the flock of `lock`, the publishing mutex of `settings::Live`, the
 //! slots of the listeners, then the mutex of this store. The store calls nothing of the
 //! configuration or of the listeners while it holds its mutex. A backup takes the flock alone,
 //! shared, from the listing of the tree to its last read (`state::backup::self_signed`), so a

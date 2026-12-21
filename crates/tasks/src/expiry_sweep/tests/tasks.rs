@@ -34,7 +34,7 @@ pub(super) fn serving(
 ) -> (
     tempfile::TempDir,
     Arc<config::ConfigManager>,
-    Arc<config::Live>,
+    Arc<settings::Live>,
 ) {
     serving_zones(&[("example", records)])
 }
@@ -45,7 +45,7 @@ pub(super) fn serving_zones(
 ) -> (
     tempfile::TempDir,
     Arc<config::ConfigManager>,
-    Arc<config::Live>,
+    Arc<settings::Live>,
 ) {
     let dir = tempfile::tempdir().unwrap();
     let decided = |name: &str| config::Decided {
@@ -59,7 +59,7 @@ pub(super) fn serving_zones(
     };
     config::prepare(&roots).unwrap();
     state::testing::state_file(&roots.state.path).unwrap();
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     let manager = config::ConfigManager::open(&roots)
         .unwrap()
         .with_live(Arc::clone(&live));
@@ -100,12 +100,12 @@ pub(super) fn records_at(serial: u32, records: &str) -> config::Payload {
 }
 
 /// Whether `live` serves `label.example.test`, served or turned off.
-pub(super) fn holds(live: &config::Live, label: &str) -> bool {
+pub(super) fn holds(live: &settings::Live, label: &str) -> bool {
     holds_in(live, "example", label)
 }
 
 /// Whether `live` serves `label.zone.test` in the zone `zone-test`, served or turned off.
-fn holds_in(live: &config::Live, zone: &str, label: &str) -> bool {
+fn holds_in(live: &settings::Live, zone: &str, label: &str) -> bool {
     let name = dns_proto::Name::from_text(&format!("{label}.{zone}.test")).unwrap();
     let id = format!("{zone}-test");
     live.load()
@@ -568,7 +568,7 @@ pub(super) fn refused_cut() -> String {
 }
 
 /// The zone `example-test` that `live` serves.
-pub(super) fn served(live: &config::Live) -> zone::Zone {
+pub(super) fn served(live: &settings::Live) -> zone::Zone {
     live.load()
         .zones
         .iter()
@@ -583,7 +583,7 @@ pub(super) fn served(live: &config::Live) -> zone::Zone {
 /// fails the test and leaves no blocking task for the end of the runtime.
 pub(super) async fn noted(
     manager: &Arc<config::ConfigManager>,
-    live: &config::Live,
+    live: &settings::Live,
     key: &str,
     kind: dns_proto::RecordType,
     (comment, expires_at): (zone::NoteField<String>, zone::NoteField<u64>),

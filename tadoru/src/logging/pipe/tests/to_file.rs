@@ -682,11 +682,11 @@ fn lines_from_many_threads_meet_the_boundary_once() {
 }
 
 /// A node of `text`, read as the server reads `node.toml`.
-fn node_of(text: &str) -> config::Node {
+fn node_of(text: &str) -> settings::Node {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("node.toml");
     std::fs::write(&path, text).unwrap();
-    config::Node::read(&path).unwrap()
+    settings::Node::read(&path).unwrap()
 }
 
 /// The text of the file of the day under `root`, across midnight too.

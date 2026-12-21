@@ -17,13 +17,13 @@ pub(crate) const GATE_DEFAULTS: &str = "gate_defaults";
 #[derive(Serialize)]
 pub(crate) struct BlockingRead {
     #[serde(flatten)]
-    settings: config::raw::Blocking,
+    settings: settings::raw::Blocking,
     gate_defaults: GateDefaults,
 }
 
 impl BlockingRead {
     /// The read of `settings`, with the defaults of this build.
-    pub(crate) fn of(settings: config::raw::Blocking) -> Self {
+    pub(crate) fn of(settings: settings::raw::Blocking) -> Self {
         Self {
             settings,
             gate_defaults: GateDefaults::of_this_build(),
@@ -35,7 +35,7 @@ impl utoipa::PartialSchema for BlockingRead {
     fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
         use utoipa::openapi::schema::Schema;
         use utoipa::openapi::{Ref, RefOr};
-        let mut file = <config::raw::Blocking as utoipa::PartialSchema>::schema();
+        let mut file = <settings::raw::Blocking as utoipa::PartialSchema>::schema();
         if let RefOr::T(Schema::Object(object)) = &mut file {
             object.properties.insert(
                 String::from(GATE_DEFAULTS),
@@ -57,7 +57,7 @@ impl utoipa::ToSchema for BlockingRead {
             utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
         )>,
     ) {
-        <config::raw::Blocking as utoipa::ToSchema>::schemas(schemas);
+        <settings::raw::Blocking as utoipa::ToSchema>::schemas(schemas);
         schemas.push((
             String::from("GateDefaults"),
             <GateDefaults as utoipa::PartialSchema>::schema(),

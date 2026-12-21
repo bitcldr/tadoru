@@ -111,6 +111,7 @@
     "version": "Version {{version}}",
     "versionBuild": "Version {{version}} (build {{build}})",
     "newerVersion": "Version {{latest}} is out",
+    "newBadge": "New",
     "node": "Node {{node}}",
     "help": "Help",
     "newTab": "(opens in a new tab)",
@@ -1336,7 +1337,7 @@
       "update_check": {
         "label": "Check for updates",
         "short": "The server asks GitHub about once a day whether a newer release exists.",
-        "help": "The server asks the list of releases of Tadoru on GitHub, about once a day, whether a release newer than the one that runs is out. It never downloads or installs a release. The first check comes 1 to 10 minutes after you turn it on, and a failed check tries again after 1 hour, then after longer waits. GitHub learns the address of this node, or of its proxy, and the version of the server, and nothing else. Where \"Proxy address\" is set and \"Requests through the proxy\" holds \"The update check\", the check goes through the proxy. An entry of \"Hosts that go direct\" that holds api.github.com, such as github.com, sends it direct. Off by default. A change applies at once, with no restart. For now, the list of releases does not answer a request with no login, so each check fails with the reason unavailable. After a login, a toast names a newer release once. The popup of the status icon on the Overview shows what the check finds, and a newer release shows under the version in the sidebar. The log of the server names each failure, in the warning \"the update check failed\" with its reason."
+        "help": "The server asks the list of releases of Tadoru on GitHub, about once a day, whether a release newer than the one that runs is out. It never downloads or installs a release. The first check comes 1 to 10 minutes after you turn it on, and a failed check tries again after 1 hour, then after longer waits. GitHub learns the address of this node, or of its proxy, and the version of the server, and nothing else. Where \"Proxy address\" is set and \"Requests through the proxy\" holds \"The update check\", the check goes through the proxy. An entry of \"Hosts that go direct\" that holds api.github.com, such as github.com, sends it direct. Off by default. A change applies at once, with no restart. After a login, a toast names a newer release once. The popup of the status icon on the Overview shows what the check finds, and a newer release shows beside the version in the sidebar. The log of the server names each failure, in the warning \"the update check failed\" with its reason."
       },
       "update_prereleases": {
         "label": "Count pre-releases",

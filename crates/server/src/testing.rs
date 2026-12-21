@@ -585,7 +585,7 @@ pub(crate) fn logged() -> Logged {
     // `tracing` reads the interest of a callsite that it meets for the first time from the
     // default of the thread that meets it, so another test thread with no subscriber could
     // make a callsite of this test read as never wanted. With two, every dispatcher alive
-    // counts (`crates/config/src/zones.rs` does the same).
+    // counts (`crates/settings/src/zones.rs` does the same).
     static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
         tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
     });

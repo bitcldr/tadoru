@@ -19,8 +19,8 @@ use crate::command::witness::{ThawCause, ThawJudged};
 use crate::command::{
     Applied, Command, CommandError, CommandId, ConfigManager, Payload, UpdateFailed,
 };
-use crate::error::ConfigError;
 use crate::generation::ThawRecord;
+use settings::error::ConfigError;
 
 /// Whether a thaw moves the serial of the edited file ([`ZonesHandle::thaw`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,7 +172,7 @@ impl ConfigManager {
         };
         if let Some(live) = &self.live {
             let live = live.revision();
-            if live != crate::live::Live::NOTHING_PUBLISHED && live != revision {
+            if live != settings::live::Live::NOTHING_PUBLISHED && live != revision {
                 return Err(refused(
                     self,
                     zone,
@@ -185,7 +185,7 @@ impl ConfigManager {
         }
         let files = self.current_files(Some(revision))?;
         let root = &self.roots.config.path;
-        let parts = crate::zones::parts_in_set(root, &files, zone)?;
+        let parts = settings::zones::parts_in_set(root, &files, zone)?;
         if parts.meta.is_none() {
             return Err(refused(
                 self,
@@ -193,7 +193,7 @@ impl ConfigManager {
                 &format!("revision {revision} holds no such zone"),
             ));
         }
-        let at_freeze = crate::zones::one(root, zone, &parts)?;
+        let at_freeze = settings::zones::one(root, zone, &parts)?;
         self.finish_journal(zone, revision)
             .map_err(|failure| match failure {
                 UpdateFailed::Command(error) => error,
@@ -202,7 +202,7 @@ impl ConfigManager {
         let record = self
             .recorded_generation(revision)?
             .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let reading = self
             .replay_one(
                 &zones_dir,
@@ -302,9 +302,9 @@ impl ConfigManager {
         };
         let mut bumped_from = None;
         if let Some(bumped) = bump {
-            let path = Path::new(crate::zones::DIR)
+            let path = Path::new(crate::ZONES_DIR)
                 .join(zone.as_str())
-                .join(crate::zones::RECORDS);
+                .join(settings::zones::RECORDS);
             // The text that the bump replaces, bound to the generation of the thaw, so that its
             // projection writes over that text alone and keeps no copy of it.
             bumped_from = edited
@@ -426,15 +426,15 @@ impl ConfigManager {
             )
         };
         let zones =
-            crate::walk::directory_below(root, Path::new(crate::zones::DIR)).map_err(listed)?;
+            crate::walk::directory_below(root, Path::new(crate::ZONES_DIR)).map_err(listed)?;
         let mut moved: Vec<String> = Vec::new();
         for name in zones.names().map_err(listed)? {
             let Ok(id) = name.map_err(listed)?.into_string() else {
                 continue;
             };
-            let held = Path::new(crate::zones::DIR)
+            let held = Path::new(crate::ZONES_DIR)
                 .join(&id)
-                .join(crate::zones::META);
+                .join(settings::zones::META);
             if zone::ZoneId::new(&id).is_ok()
                 && !files.contains_key(&held)
                 && crate::walk::there_below(root, &held).unwrap_or(false)
@@ -480,12 +480,13 @@ impl ConfigManager {
         (revision, now): (u64, i64),
     ) -> Result<Option<String>, CommandError> {
         let root = &self.roots.config.path;
-        let parts = crate::zones::parts_in_set(root, edited, zone)?;
+        let parts = settings::zones::parts_in_set(root, edited, zone)?;
         if parts.meta.is_none() || parts.records.is_none() {
             return Ok(None);
         }
-        let (read, document) = crate::zones::document_of(root, zone, &parts)?;
-        if crate::zones::same_records(&read, at_freeze) || read.soa().serial.is_ahead_of(frozen) {
+        let (read, document) = settings::zones::document_of(root, zone, &parts)?;
+        if settings::zones::same_records(&read, at_freeze) || read.soa().serial.is_ahead_of(frozen)
+        {
             return Ok(None);
         }
         let scheme = self.thaw_scheme(&read, revision)?;
@@ -530,17 +531,17 @@ impl ConfigManager {
         (revision, now): (u64, i64),
     ) -> (ThawJudged, Option<zone::Zone>) {
         let root = &self.roots.config.path;
-        let candidate = crate::zones::parts_in_set(root, edited, zone)
+        let candidate = settings::zones::parts_in_set(root, edited, zone)
             .ok()
             .filter(|parts| parts.meta.is_some() && parts.records.is_some())
-            .and_then(|parts| crate::zones::one_quietly(root, zone, &parts).ok());
+            .and_then(|parts| settings::zones::one_quietly(root, zone, &parts).ok());
         let Some(read) = candidate else {
             return (ThawJudged::Unjudged, None);
         };
         let Ok(scheme) = self.thaw_scheme(&read, revision) else {
             return (ThawJudged::Unjudged, Some(read));
         };
-        let same = crate::zones::same_records(&read, at_freeze);
+        let same = settings::zones::same_records(&read, at_freeze);
         (
             self.judge_thaw(&read, same, frozen, scheme, now),
             Some(read),
@@ -557,11 +558,11 @@ impl ConfigManager {
         serial: Serial,
     ) -> Result<Option<String>, CommandError> {
         let root = &self.roots.config.path;
-        let parts = crate::zones::parts_in_set(root, edited, zone)?;
+        let parts = settings::zones::parts_in_set(root, edited, zone)?;
         if parts.meta.is_none() || parts.records.is_none() {
             return Ok(None);
         }
-        let (read, document) = crate::zones::document_of(root, zone, &parts)?;
+        let (read, document) = settings::zones::document_of(root, zone, &parts)?;
         self.serial_moved(zone, &read, &document, serial)
     }
 
@@ -580,7 +581,7 @@ impl ConfigManager {
             // place, and a thaw takes no new text that ends so, so the thaw names that first.
             let dangling = read.warnings().iter().find_map(|warning| match warning {
                 zone::ZoneWarning::DanglingEscape { file, line, .. }
-                    if file == crate::zones::RECORDS =>
+                    if file == settings::zones::RECORDS =>
                 {
                     Some(*line)
                 }
@@ -591,16 +592,16 @@ impl ConfigManager {
                     .roots
                     .config
                     .path
-                    .join(crate::zones::DIR)
+                    .join(crate::ZONES_DIR)
                     .join(zone.as_str())
-                    .join(crate::zones::RECORDS);
+                    .join(settings::zones::RECORDS);
                 let error = zone::ZoneError::Line {
                     id: zone.clone(),
-                    file: crate::zones::RECORDS.to_owned(),
+                    file: settings::zones::RECORDS.to_owned(),
                     line,
                     problem: zone::Problem::DanglingEscape,
                 };
-                return CommandError::Invalid(crate::zones::refused(&path, &error));
+                return CommandError::Invalid(settings::zones::refused(&path, &error));
             }
             refused(
                 self,
@@ -625,12 +626,12 @@ impl ConfigManager {
         replaced: [u8; 32],
     ) -> Result<(), CommandError> {
         let root = &self.roots.config.path;
-        let path = Path::new(crate::zones::DIR)
+        let path = Path::new(crate::ZONES_DIR)
             .join(zone.as_str())
-            .join(crate::zones::RECORDS);
+            .join(settings::zones::RECORDS);
         // Read as the projection reads it, through held directories, with no link at any step and
         // no file that is not regular, so a pipe cannot hold the applier.
-        let read = crate::walk::read_below(root, &path, crate::max_bytes_of(&path));
+        let read = crate::walk::read_below(root, &path, settings::max_bytes_of(&path));
         let Some(text) = read.ok().filter(|bytes| {
             <[u8; 32]>::from(<sha2::Sha256 as sha2::Digest>::digest(bytes)) == replaced
         }) else {
@@ -643,8 +644,8 @@ impl ConfigManager {
         let mut taken = files.clone();
         let scope = crate::command::scope_of(&path);
         taken.insert(path.clone(), (text, scope));
-        let parts = crate::zones::parts_in_set(root, &taken, zone)?;
-        let (read, document) = crate::zones::document_of(root, zone, &parts)?;
+        let parts = settings::zones::parts_in_set(root, &taken, zone)?;
+        let (read, document) = settings::zones::document_of(root, zone, &parts)?;
         let moved = self.serial_moved(zone, &read, &document, serial)?;
         let staged = files.get(&path).map(|(bytes, _)| bytes.as_slice());
         if moved.is_none() || staged != moved.as_deref().map(str::as_bytes) {
@@ -670,7 +671,7 @@ impl ConfigManager {
         frozen: Serial,
     ) -> Result<zone::Zone, CommandError> {
         let root = &self.roots.config.path;
-        let parts = crate::zones::parts_in_set(root, edited, zone)?;
+        let parts = settings::zones::parts_in_set(root, edited, zone)?;
         if parts.meta.is_none() || parts.records.is_none() {
             return Err(refused(
                 self,
@@ -679,7 +680,7 @@ impl ConfigManager {
                  makes no zone",
             ));
         }
-        let thawed = crate::zones::one(root, zone, &parts)?;
+        let thawed = settings::zones::one(root, zone, &parts)?;
         if !thawed.enabled() {
             return Err(refused(
                 self,
@@ -688,7 +689,7 @@ impl ConfigManager {
             ));
         }
         let serial = thawed.soa().serial;
-        if !crate::zones::same_records(&thawed, at_freeze) && !serial.is_ahead_of(frozen) {
+        if !settings::zones::same_records(&thawed, at_freeze) && !serial.is_ahead_of(frozen) {
             return Err(refused(
                 self,
                 zone,
@@ -755,8 +756,11 @@ impl crate::command::Locked<'_> {
         }
         let held = self.current_files(current)?;
         let root = &self.roots.config.path;
-        let at_freeze =
-            crate::zones::one(root, zone, &crate::zones::parts_in_set(root, &held, zone)?)?;
+        let at_freeze = settings::zones::one(
+            root,
+            zone,
+            &settings::zones::parts_in_set(root, &held, zone)?,
+        )?;
         let thawed = self.thawed_zone(zone, files, &at_freeze, thaw.serial_before)?;
         if thawed.soa().serial != thaw.serial_after {
             return Err(refused(
@@ -782,7 +786,7 @@ impl ConfigManager {
         files: &crate::generation::FileSet,
     ) -> Result<Vec<Payload>, CommandError> {
         let root = &self.roots.config.path;
-        let directory = Path::new(crate::zones::DIR).join(zone.as_str());
+        let directory = Path::new(crate::ZONES_DIR).join(zone.as_str());
         let mut on_disk: std::collections::BTreeMap<PathBuf, Vec<u8>> =
             std::collections::BTreeMap::new();
         crate::command::walk_set(root, |path, contents, _| {
@@ -954,7 +958,7 @@ impl ConfigManager {
                 "the generation marks no journal of the zone".to_string(),
             ));
         };
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let (mut journal, reading) = zone_store::journal::Journal::open(&zones_dir, zone)
             .map_err(|error| error.to_string())?;
         if holds_thaw(&reading, marks, thaw) {
@@ -1476,9 +1480,9 @@ fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> Comma
             .roots
             .config
             .path
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join(zone.as_str())
-            .join(crate::zones::META),
+            .join(settings::zones::META),
         "thaw",
         format!("zone {zone} takes no thaw: {problem}"),
     ))

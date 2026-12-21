@@ -548,7 +548,7 @@ impl Patterns {
     ///
     /// The caller owes one thing: `programs` holds the pattern of every rule this call takes. A
     /// pattern it does not hold is [`PatternProblem::Uncompiled`], which is a wiring mistake in
-    /// this server rather than something an operator wrote. `config::patterns` builds the program
+    /// this server rather than something an operator wrote. `settings::patterns` builds the program
     /// out of the same rules it passes here.
     ///
     /// A rule the filter drops is not read against the program, so this alone does not say that
@@ -855,7 +855,7 @@ mod tests {
         Arc::new(RegexRule::new(order, String::from(pattern), action))
     }
 
-    /// One group of one revision, as `config::patterns` builds it, with one action filled.
+    /// One group of one revision, as `settings::patterns` builds it, with one action filled.
     ///
     /// A whole [`GroupPatterns`] rather than a program beside a rule list. Every read here then
     /// goes through [`GroupPatterns::search`], which is what the query path calls. Review found

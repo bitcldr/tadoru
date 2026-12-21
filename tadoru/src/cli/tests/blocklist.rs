@@ -15,7 +15,7 @@ use config::{Decided, Source};
 #[test]
 fn an_import_adds_names_and_keeps_the_rest_of_the_file() {
     let (dir, roots) = adopted();
-    let file = roots.config.path.join(config::blocking::FILE);
+    let file = roots.config.path.join(settings::blocking::FILE);
     // Through the write path, so the config root and the configuration agree about it. An
     // import refuses where they differ.
     applied(
@@ -40,7 +40,7 @@ fn an_import_adds_names_and_keeps_the_rest_of_the_file() {
     assert!(after.contains("id = \"ours\""), "{after}");
     assert!(after.contains("note = \"the shop\""), "{after}");
 
-    let blocking = config::blocking::Blocking::read(&file).unwrap();
+    let blocking = settings::blocking::Blocking::read(&file).unwrap();
     assert_eq!(blocking.sources().len(), 1, "the source is still there");
     let names: Vec<String> = blocking
         .allows()
@@ -73,14 +73,14 @@ fn an_import_adds_names_and_keeps_the_rest_of_the_file() {
 #[test]
 fn an_import_keeps_a_list_that_was_written_inline() {
     let (dir, roots) = adopted();
-    let file = roots.config.path.join(config::blocking::FILE);
+    let file = roots.config.path.join(settings::blocking::FILE);
     applied(&roots, "allow = [{ name = \"kept.example.com\" }]\n");
 
     let list = dir.path().join("names.txt");
     std::fs::write(&list, "added.example.net\nKEPT.Example.com.\n").unwrap();
     import(&roots, Place::Allow, list.to_str().unwrap()).unwrap();
 
-    let blocking = config::blocking::Blocking::read(&file).unwrap();
+    let blocking = settings::blocking::Blocking::read(&file).unwrap();
     let mut names: Vec<String> = blocking
         .allows()
         .iter()
@@ -103,7 +103,7 @@ fn an_import_keeps_a_list_that_was_written_inline() {
 /// A broken `blocking.toml` in a checkout that no revision runs yet is a refusal that names
 /// the file, and the import changes nothing: the checkout keeps its bytes, and no revision and
 /// no row are made. The text, `==\n.=`, panicked `toml_edit` 0.23.10 before the strict read of
-/// `config::toml_text`. The control: the same import over a file that reads adds the name.
+/// `settings::toml_text`. The control: the same import over a file that reads adds the name.
 #[test]
 fn an_import_over_a_broken_checkout_is_a_refusal_and_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -121,7 +121,7 @@ fn an_import_over_a_broken_checkout_is_a_refusal_and_changes_nothing() {
     // read the file.
     drop(crate::cli::tests::owned(&roots.state.path));
     state::testing::state_file(&roots.state.path).unwrap();
-    let file = roots.config.path.join(config::blocking::FILE);
+    let file = roots.config.path.join(settings::blocking::FILE);
     std::fs::write(&file, "==\n.=").unwrap();
     let list = dir.path().join("names.txt");
     std::fs::write(&list, "tracker.example.net\n").unwrap();
@@ -151,7 +151,7 @@ fn an_import_over_a_broken_checkout_is_a_refusal_and_changes_nothing() {
 #[test]
 fn a_hosts_line_of_several_names_imports_every_one() {
     let (dir, roots) = adopted();
-    let file = roots.config.path.join(config::blocking::FILE);
+    let file = roots.config.path.join(settings::blocking::FILE);
     let list = dir.path().join("names.txt");
     std::fs::write(
         &list,
@@ -161,7 +161,7 @@ fn a_hosts_line_of_several_names_imports_every_one() {
     .unwrap();
     import(&roots, Place::Block, list.to_str().unwrap()).unwrap();
 
-    let blocking = config::blocking::Blocking::read(&file).unwrap();
+    let blocking = settings::blocking::Blocking::read(&file).unwrap();
     assert_eq!(
         blocking.blocks().len(),
         4,
@@ -194,7 +194,7 @@ fn a_line_that_is_not_text_names_its_line() {
 #[test]
 fn an_import_refuses_a_config_root_that_disagrees_with_the_configuration() {
     let (dir, roots) = adopted();
-    let file = roots.config.path.join(config::blocking::FILE);
+    let file = roots.config.path.join(settings::blocking::FILE);
     applied(&roots, "[[block]]\nname = \"ads.example.net\"\n");
 
     // An edit by hand, which is not a revision while the server is stopped.
@@ -212,7 +212,7 @@ fn an_import_refuses_a_config_root_that_disagrees_with_the_configuration() {
     applied(&roots, &before);
     import(&roots, Place::Block, list.to_str().unwrap()).unwrap();
     assert_eq!(
-        config::blocking::Blocking::read(&file)
+        settings::blocking::Blocking::read(&file)
             .unwrap()
             .blocks()
             .len(),
@@ -226,12 +226,15 @@ fn an_import_of_too_much_is_refused() {
     let (dir, roots) = adopted();
     let list = dir.path().join("names.txt");
     let one = "n.example.com\n";
-    let over = one.repeat((config::MAX_FILE_BYTES as usize / one.len()) + 2);
-    assert!(over.len() as u64 > config::MAX_FILE_BYTES);
+    let over = one.repeat((settings::MAX_FILE_BYTES as usize / one.len()) + 2);
+    assert!(over.len() as u64 > settings::MAX_FILE_BYTES);
     std::fs::write(&list, &over).unwrap();
 
     let said = import(&roots, Place::Block, list.to_str().unwrap()).expect_err("too much");
-    assert!(said.contains(&config::MAX_FILE_BYTES.to_string()), "{said}");
+    assert!(
+        said.contains(&settings::MAX_FILE_BYTES.to_string()),
+        "{said}"
+    );
     assert!(said.contains("Nothing was imported"), "{said}");
 }
 
@@ -242,7 +245,7 @@ fn an_import_of_too_much_is_refused() {
 #[test]
 fn an_import_of_a_file_with_one_bad_line_writes_nothing() {
     let (dir, roots) = adopted();
-    let file = roots.config.path.join(config::blocking::FILE);
+    let file = roots.config.path.join(settings::blocking::FILE);
     applied(&roots, "[[block]]\nname = \"ads.example.net\"\n");
     let before = std::fs::read_to_string(&file).unwrap();
 
@@ -284,31 +287,31 @@ fn an_import_of_a_file_with_one_bad_line_writes_nothing() {
 #[test]
 fn an_import_past_the_entry_bound_writes_nothing() {
     let (dir, roots) = adopted();
-    let file = roots.config.path.join(config::blocking::FILE);
+    let file = roots.config.path.join(settings::blocking::FILE);
     let list = dir.path().join("names.txt");
 
-    let names: String = (0..config::blocking::MAX_ENTRIES)
+    let names: String = (0..settings::blocking::MAX_ENTRIES)
         .map(|at| format!("n{at}.example.com\n"))
         .collect();
     std::fs::write(&list, &names).unwrap();
     import(&roots, Place::Block, list.to_str().unwrap()).unwrap();
     assert_eq!(
-        config::blocking::Blocking::read(&file)
+        settings::blocking::Blocking::read(&file)
             .unwrap()
             .blocks()
             .len(),
-        config::blocking::MAX_ENTRIES
+        settings::blocking::MAX_ENTRIES
     );
 
     let before = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&list, "one.more.example.com\n").unwrap();
     let said = import(&roots, Place::Block, list.to_str().unwrap()).expect_err("one too many");
     assert!(
-        said.contains(&(config::blocking::MAX_ENTRIES + 1).to_string()),
+        said.contains(&(settings::blocking::MAX_ENTRIES + 1).to_string()),
         "{said}"
     );
     assert!(
-        said.contains(&config::blocking::MAX_ENTRIES.to_string()),
+        said.contains(&settings::blocking::MAX_ENTRIES.to_string()),
         "{said}"
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
@@ -322,7 +325,7 @@ fn an_import_past_the_entry_bound_writes_nothing() {
 #[test]
 fn an_import_creates_the_file_where_there_is_none() {
     let (dir, roots) = adopted();
-    let file = roots.config.path.join(config::blocking::FILE);
+    let file = roots.config.path.join(settings::blocking::FILE);
 
     // A configuration with no `blocking.toml` at all, which is what deleting it means
     // and what an installation from before the file existed looks like. Through the
@@ -331,7 +334,7 @@ fn an_import_creates_the_file_where_there_is_none() {
     submit_payload(
         &manager,
         Payload::DeleteFile {
-            path: PathBuf::from(config::blocking::FILE),
+            path: PathBuf::from(settings::blocking::FILE),
         },
         None,
     )
@@ -343,7 +346,7 @@ fn an_import_creates_the_file_where_there_is_none() {
     std::fs::write(&list, "first.example.com\nsecond.example.com\n").unwrap();
     import(&roots, Place::Block, list.to_str().unwrap()).unwrap();
 
-    let blocking = config::blocking::Blocking::read(&file).unwrap();
+    let blocking = settings::blocking::Blocking::read(&file).unwrap();
     assert_eq!(blocking.blocks().len(), 2);
 }
 
@@ -354,7 +357,7 @@ fn an_import_creates_the_file_where_there_is_none() {
 #[test]
 fn a_blocker_regex_list_imports() {
     let (dir, roots) = adopted();
-    let file = roots.config.path.join(config::blocking::FILE);
+    let file = roots.config.path.join(settings::blocking::FILE);
     applied(
         &roots,
         "# the answer this house gives\nmode = \"address\"\nblock_v4 = \
@@ -389,7 +392,7 @@ fn a_blocker_regex_list_imports() {
     // The rest of the file survives, the same as a name import.
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("# the answer this house gives"), "{text}");
-    let blocking = config::blocking::Blocking::read(&file).unwrap();
+    let blocking = settings::blocking::Blocking::read(&file).unwrap();
     assert_eq!(blocking.allows().len(), 1, "the entry is still there");
 
     let rules = blocking.patterns();
@@ -427,7 +430,7 @@ fn a_blocker_regex_list_imports() {
     // Twice is once, which is what `already` counts. A rule is the same rule when every
     // field a rule acts on is the same, whatever the file wrote in what order.
     import(&roots, Place::Regex, list.to_str().unwrap()).unwrap();
-    let blocking = config::blocking::Blocking::read(&file).unwrap();
+    let blocking = settings::blocking::Blocking::read(&file).unwrap();
     assert_eq!(blocking.patterns().len(), 6, "a second run added nothing");
 }
 
@@ -447,8 +450,8 @@ fn a_negated_query_type_is_refused() {
     assert!(said.contains("except A"), "{said}");
     assert!(said.contains("nothing was imported"), "{said}");
 
-    let file = roots.config.path.join(config::blocking::FILE);
-    let blocking = config::blocking::Blocking::read(&file).unwrap();
+    let file = roots.config.path.join(settings::blocking::FILE);
+    let blocking = settings::blocking::Blocking::read(&file).unwrap();
     assert!(blocking.patterns().is_empty(), "the first line landed");
 }
 
@@ -513,7 +516,7 @@ fn a_query_type_this_build_does_not_name_says_the_number_form() {
 #[test]
 fn a_rule_for_one_group_is_not_the_imported_rule() {
     let (dir, roots) = adopted();
-    let file = roots.config.path.join(config::blocking::FILE);
+    let file = roots.config.path.join(settings::blocking::FILE);
     applied(
         &roots,
         "[[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"default\"]\n",
@@ -523,7 +526,7 @@ fn a_rule_for_one_group_is_not_the_imported_rule() {
     std::fs::write(&list, "^ads\\.\n").unwrap();
     import(&roots, Place::Regex, list.to_str().unwrap()).unwrap();
 
-    let blocking = config::blocking::Blocking::read(&file).unwrap();
+    let blocking = settings::blocking::Blocking::read(&file).unwrap();
     assert_eq!(
         blocking.patterns().len(),
         2,
@@ -535,7 +538,7 @@ fn a_rule_for_one_group_is_not_the_imported_rule() {
 #[test]
 fn an_address_written_another_way_is_not_a_second_rule() {
     let (dir, roots) = adopted();
-    let file = roots.config.path.join(config::blocking::FILE);
+    let file = roots.config.path.join(settings::blocking::FILE);
     applied(
         &roots,
         "mode = \"address\"\nblock_v6 = \"0:0:0:0:0:0:0:1\"\n\n[[regex]]\npattern = \
@@ -546,7 +549,7 @@ fn an_address_written_another_way_is_not_a_second_rule() {
     std::fs::write(&list, "^ads\\.;reply=IP\n").unwrap();
     import(&roots, Place::Regex, list.to_str().unwrap()).unwrap();
 
-    let blocking = config::blocking::Blocking::read(&file).unwrap();
+    let blocking = settings::blocking::Blocking::read(&file).unwrap();
     assert_eq!(blocking.patterns().len(), 1, "one address, one rule");
 }
 
@@ -573,7 +576,7 @@ fn a_regex_key_that_is_not_a_list_is_refused() {
 #[test]
 fn a_repeated_line_is_one_rule() {
     let (dir, roots) = adopted();
-    let file = roots.config.path.join(config::blocking::FILE);
+    let file = roots.config.path.join(settings::blocking::FILE);
 
     let mut body = String::new();
     for at in 0..blocklist::pattern::MAX_PATTERNS {
@@ -584,7 +587,7 @@ fn a_repeated_line_is_one_rule() {
     std::fs::write(&list, &body).unwrap();
 
     import(&roots, Place::Regex, list.to_str().unwrap()).unwrap();
-    let blocking = config::blocking::Blocking::read(&file).unwrap();
+    let blocking = settings::blocking::Blocking::read(&file).unwrap();
     assert_eq!(
         blocking.patterns().len(),
         blocklist::pattern::MAX_PATTERNS,
@@ -596,7 +599,7 @@ fn a_repeated_line_is_one_rule() {
 #[test]
 fn a_regex_list_keeps_rules_that_were_written_inline() {
     let (dir, roots) = adopted();
-    let file = roots.config.path.join(config::blocking::FILE);
+    let file = roots.config.path.join(settings::blocking::FILE);
     applied(
         &roots,
         "regex = [{ pattern = \"^ads\\\\.\", qtype = [\"aaaa\"] }]\n",
@@ -613,7 +616,7 @@ fn a_regex_list_keeps_rules_that_were_written_inline() {
         text.contains("regex = ["),
         "the inline shape survived: {text}"
     );
-    let blocking = config::blocking::Blocking::read(&file).unwrap();
+    let blocking = settings::blocking::Blocking::read(&file).unwrap();
     let patterns: Vec<&str> = blocking
         .patterns()
         .iter()
@@ -626,7 +629,7 @@ fn a_regex_list_keeps_rules_that_were_written_inline() {
 #[test]
 fn a_regex_import_past_the_pattern_bound_writes_nothing() {
     let (dir, roots) = adopted();
-    let file = roots.config.path.join(config::blocking::FILE);
+    let file = roots.config.path.join(settings::blocking::FILE);
 
     let mut body = String::new();
     for at in 0..blocklist::pattern::MAX_PATTERNS + 1 {
@@ -640,7 +643,7 @@ fn a_regex_import_past_the_pattern_bound_writes_nothing() {
         said.contains(&(blocklist::pattern::MAX_PATTERNS + 1).to_string()),
         "{said}"
     );
-    let blocking = config::blocking::Blocking::read(&file).unwrap();
+    let blocking = settings::blocking::Blocking::read(&file).unwrap();
     assert!(blocking.patterns().is_empty());
 }
 
@@ -648,7 +651,7 @@ fn a_regex_import_past_the_pattern_bound_writes_nothing() {
 #[test]
 fn an_export_reads_back_in() {
     let (dir, roots) = adopted();
-    let file = roots.config.path.join(config::blocking::FILE);
+    let file = roots.config.path.join(settings::blocking::FILE);
     applied(
         &roots,
         "[[allow]]\nname = \"b.example.com\"\nnote = \"a reason\"\n\n[[allow]]\nname = \
@@ -670,10 +673,11 @@ fn an_export_reads_back_in() {
     std::fs::write(&list, &exported).unwrap();
     import(&empty, Place::Allow, list.to_str().unwrap()).unwrap();
 
-    let there = config::blocking::Blocking::read(&file).unwrap();
+    let there = settings::blocking::Blocking::read(&file).unwrap();
     let back =
-        config::blocking::Blocking::read(&empty.config.path.join(config::blocking::FILE)).unwrap();
-    let names = |blocking: &config::blocking::Blocking| -> Vec<String> {
+        settings::blocking::Blocking::read(&empty.config.path.join(settings::blocking::FILE))
+            .unwrap();
+    let names = |blocking: &settings::blocking::Blocking| -> Vec<String> {
         let mut names: Vec<String> = blocking
             .allows()
             .iter()

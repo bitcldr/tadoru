@@ -78,7 +78,7 @@ impl ConfigManager {
         if let (Payload::Adopt, Some(_)) = (&command.payload, current) {
             return Ok(Catalogs::default());
         }
-        let catalogs = crate::zones::secondary_catalogs_in_set(&self.roots.config.path, files)
+        let catalogs = settings::zones::secondary_catalogs_in_set(&self.roots.config.path, files)
             .map_err(CommandError::Invalid)?;
         let mut members: Vec<CatalogMembers> = parent
             .map(|parent| parent.catalogs.members.clone())

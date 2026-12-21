@@ -65,7 +65,7 @@ const IN_FLIGHT: usize = 16;
 /// publishes where each owner stands into `published`.
 pub fn watch(
     service: DnsService,
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
     published: Arc<arc_swap::ArcSwap<tadoru_core::AnameReport>>,
 ) {
     let mut revisions = live.changed();

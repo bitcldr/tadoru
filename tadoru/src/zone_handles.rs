@@ -128,7 +128,7 @@ mod tests {
         let primary = silent.local_addr().unwrap();
         let (refresh, asks) = refresh_handles();
         let dir = tempfile::tempdir().unwrap();
-        let live = Arc::new(config::Live::starting());
+        let live = Arc::new(settings::Live::starting());
         let wanted = [("corp", "corp.example", &[primary][..], true)];
         live.publish(learned::testing::revision(1, &wanted));
         let start = learned::Start::new(dir.path().to_path_buf(), Arc::default());

@@ -515,7 +515,7 @@ impl ConfigManager {
         last: u8,
     ) -> Result<[u8; 16], JournalCommandError> {
         let zone = &cut.zone;
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         // The file must be the octets that the decision read, so the cut copies only frames that
         // the decision checked.
         let changed = || {

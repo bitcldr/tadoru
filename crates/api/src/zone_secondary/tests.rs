@@ -108,7 +108,7 @@ pub(crate) fn served_with(role: Role, secondaries: &[(&str, &str)]) -> Served {
         )
         .unwrap();
     drop(writer);
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     let manager = config::ConfigManager::open(&roots)
         .unwrap()
         .with_live(Arc::clone(&live));

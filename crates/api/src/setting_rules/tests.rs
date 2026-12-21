@@ -68,7 +68,7 @@ fn the_schema_says_what_the_rule_says() {
     // through the rule of each in `Node::RULES` and in the schema of both components.
     for list in tadoru_core::ListenList::ALL {
         let setting = list.setting();
-        let rule = config::Node::RULES
+        let rule = settings::Node::RULES
             .iter()
             .find(|rule| rule.setting == setting)
             .unwrap();
@@ -565,36 +565,40 @@ fn the_schema_of_blocking_says_what_its_checks_say() {
 
 /// The components that take rules, with their tables, and whether they are reads.
 fn components() -> [(&'static str, Vec<Rule>, bool); 17] {
-    let zones = config::zone_defaults::RULES;
-    let patch = [config::Server::RULES, &super::patch_zone_rules()].concat();
+    let zones = settings::zone_defaults::RULES;
+    let patch = [settings::Server::RULES, &super::patch_zone_rules()].concat();
     [
-        ("Server", config::Server::RULES.to_vec(), true),
+        ("Server", settings::Server::RULES.to_vec(), true),
         ("ZoneDefaults", zones.to_vec(), true),
-        ("Forward", config::raw::Forward::RULES.to_vec(), true),
+        ("Forward", settings::raw::Forward::RULES.to_vec(), true),
         (
             "NegativeTrustAnchor",
-            config::raw::NegativeTrustAnchor::RULES.to_vec(),
+            settings::raw::NegativeTrustAnchor::RULES.to_vec(),
             true,
         ),
-        ("Node", config::Node::RULES.to_vec(), true),
+        ("Node", settings::Node::RULES.to_vec(), true),
         ("ServerPatch", patch, false),
         ("NodePatch", super::patch_node_rules(), false),
-        ("Blocking", config::Blocking::RULES.to_vec(), true),
-        ("BlockingSource", config::raw::Source::RULES.to_vec(), true),
-        ("BlockingEntry", config::raw::Entry::RULES.to_vec(), true),
-        ("BlockingRegex", config::raw::Regex::RULES.to_vec(), true),
-        ("Clients", config::clients::RULES.to_vec(), true),
-        ("ClientsClient", config::raw::Client::RULES.to_vec(), true),
-        ("ClientsGroup", config::raw::Group::RULES.to_vec(), true),
-        ("ClientsPatch", config::clients::RULES.to_vec(), false),
+        ("Blocking", settings::Blocking::RULES.to_vec(), true),
+        (
+            "BlockingSource",
+            settings::raw::Source::RULES.to_vec(),
+            true,
+        ),
+        ("BlockingEntry", settings::raw::Entry::RULES.to_vec(), true),
+        ("BlockingRegex", settings::raw::Regex::RULES.to_vec(), true),
+        ("Clients", settings::clients::RULES.to_vec(), true),
+        ("ClientsClient", settings::raw::Client::RULES.to_vec(), true),
+        ("ClientsGroup", settings::raw::Group::RULES.to_vec(), true),
+        ("ClientsPatch", settings::clients::RULES.to_vec(), false),
         (
             "ZoneTransfer",
-            config::raw::ZoneTransfer::RULES.to_vec(),
+            settings::raw::ZoneTransfer::RULES.to_vec(),
             true,
         ),
         (
             "TransferAllow",
-            config::raw::TransferAllow::RULES.to_vec(),
+            settings::raw::TransferAllow::RULES.to_vec(),
             true,
         ),
     ]
@@ -866,23 +870,23 @@ fn keys_of(schema: &Value) -> Vec<String> {
 fn derived(component: &str) -> Value {
     use utoipa::PartialSchema;
     let schema = match component {
-        "Server" => config::raw::Server::schema(),
-        "ZoneDefaults" => config::raw::ZoneDefaults::schema(),
-        "Forward" => config::raw::Forward::schema(),
-        "NegativeTrustAnchor" => config::raw::NegativeTrustAnchor::schema(),
-        "Node" => config::raw::Node::schema(),
+        "Server" => settings::raw::Server::schema(),
+        "ZoneDefaults" => settings::raw::ZoneDefaults::schema(),
+        "Forward" => settings::raw::Forward::schema(),
+        "NegativeTrustAnchor" => settings::raw::NegativeTrustAnchor::schema(),
+        "Node" => settings::raw::Node::schema(),
         "ServerPatch" => crate::routes::ServerPatch::schema(),
         "NodePatch" => NodePatch::schema(),
-        "Blocking" => config::raw::Blocking::schema(),
-        "BlockingSource" => config::raw::Source::schema(),
-        "BlockingEntry" => config::raw::Entry::schema(),
-        "BlockingRegex" => config::raw::Regex::schema(),
-        "Clients" => config::raw::Clients::schema(),
-        "ClientsClient" => config::raw::Client::schema(),
-        "ClientsGroup" => config::raw::Group::schema(),
+        "Blocking" => settings::raw::Blocking::schema(),
+        "BlockingSource" => settings::raw::Source::schema(),
+        "BlockingEntry" => settings::raw::Entry::schema(),
+        "BlockingRegex" => settings::raw::Regex::schema(),
+        "Clients" => settings::raw::Clients::schema(),
+        "ClientsClient" => settings::raw::Client::schema(),
+        "ClientsGroup" => settings::raw::Group::schema(),
         "ClientsPatch" => ClientsPatch::schema(),
-        "ZoneTransfer" => config::raw::ZoneTransfer::schema(),
-        "TransferAllow" => config::raw::TransferAllow::schema(),
+        "ZoneTransfer" => settings::raw::ZoneTransfer::schema(),
+        "TransferAllow" => settings::raw::TransferAllow::schema(),
         _ => panic!("no type for {component}"),
     };
     serde_json::to_value(schema).unwrap()
@@ -945,7 +949,7 @@ fn a_component_requires_what_its_rules_mark() {
 fn the_check_refuses_a_client_or_a_group_without_a_required_key() {
     let document = document();
     let check = |text: &str| {
-        config::clients::from_text(text, std::path::Path::new("/etc/tadoru/clients.toml"))
+        settings::clients::from_text(text, std::path::Path::new("/etc/tadoru/clients.toml"))
     };
     let selector = "addresses = [\"192.0.2.10\"]";
     let tables: [(&str, &str, Vec<&str>); 2] = [
@@ -995,7 +999,7 @@ fn the_check_refuses_a_client_or_a_group_without_a_required_key() {
 fn the_check_refuses_an_entry_without_a_required_key_alone() {
     let document = document();
     let check = |text: &str| {
-        config::Blocking::from_text(text, std::path::Path::new("/etc/tadoru/blocking.toml"))
+        settings::Blocking::from_text(text, std::path::Path::new("/etc/tadoru/blocking.toml"))
     };
     let url = "url = \"https://lists.example.net/ours.txt\"";
     let tables: [(&str, &str, Vec<&str>); 4] = [

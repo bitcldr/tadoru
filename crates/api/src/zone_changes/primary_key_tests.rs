@@ -123,7 +123,7 @@ fn key_in_force(served: &Served) -> Option<String> {
         .find(|zone| zone.id().as_str() == "catalog")
         .and_then(|zone| zone.overrides().notifiers())
         .and_then(zone::Notifiers::key)
-        .map(config::transfer::shown_key)
+        .map(settings::transfer::shown_key)
 }
 
 /// A secondary catalog zone takes `primary_key` through `PATCH`: an add, a rotate to another key,

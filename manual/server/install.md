@@ -66,21 +66,20 @@ says.
 A tag of the image is always one version. There is no `latest` tag, and a tag never moves to
 another image.
 
-The repository is private for now. So a download and a pull need the login of an account that can
-read it, and the update check of the server reports `unavailable`.
+The repository is public, so a download and a pull need no login.
 
 To install version 0.2.0 on 64-bit x86 with the systemd unit:
 
 ```bash
-gh auth login
-gh release download v0.2.0 -R bitcldr/tadoru -p 'tadoru-0.2.0-linux-amd64.tar.gz' -p SHA256SUMS
+curl --proto '=https' -fLO https://github.com/bitcldr/tadoru/releases/download/v0.2.0/tadoru-0.2.0-linux-amd64.tar.gz
+curl --proto '=https' -fLO https://github.com/bitcldr/tadoru/releases/download/v0.2.0/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 mkdir tadoru-0.2.0
 tar -xzf tadoru-0.2.0-linux-amd64.tar.gz -C tadoru-0.2.0
 cd tadoru-0.2.0 && sudo ./install.sh
 ```
 
-For a pre-release, name its tag in `gh release download`, such as `v0.2.0-alpha.1`, and its
+For a pre-release, name its tag in both addresses, such as `v0.2.0-alpha.1`, and its
 version in the file names, such as `tadoru-0.2.0-alpha.1-linux-amd64.tar.gz`.
 
 `sha256sum` must print `OK` for the archive. If it prints anything else, delete the files and do
@@ -88,12 +87,10 @@ not install them. The release page also shows the SHA-256 of each file. The arch
 directory, so it goes into a directory of its own. `install.sh` installs the `tadoru` next to it.
 [The systemd unit](#the-systemd-unit) says what the script does, and how to start the service.
 
-For a container, log in to the registry once. The token of `gh` needs the scope `read:packages`,
-and `gh auth refresh -s read:packages` adds it. Then use the image of the release in place of
-`tadoru:local` in [A container](#a-container):
+For a container, use the image of the release in place of `tadoru:local` in
+[A container](#a-container):
 
 ```bash
-gh auth token | docker login ghcr.io -u <your GitHub user> --password-stdin
 docker pull ghcr.io/bitcldr/tadoru:0.2.0
 ```
 
@@ -182,9 +179,6 @@ also need `mise`, and Node and pnpm at the versions of `mise.toml`. You also nee
 network, because the build downloads the packages of the console.
 [Build and test from source](building.md) says how to get the tools. A server built without the console refuses a [revision](glossary.md#revision)
 that sets `console_listen`.
-
-The repository is private for now, so the clone needs a login, such as `gh auth login` or a token
-of GitHub:
 
 ```bash
 git clone https://github.com/bitcldr/tadoru.git

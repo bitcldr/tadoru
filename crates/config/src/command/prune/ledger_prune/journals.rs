@@ -113,10 +113,10 @@ pub(super) const OWNER: &str = "_acme-challenge.example.test.";
 pub(super) fn acme_serving() -> (
     tempfile::TempDir,
     ConfigManager,
-    std::sync::Arc<crate::live::Live>,
+    std::sync::Arc<settings::live::Live>,
 ) {
     let (dir, manager) = manager();
-    let live = std::sync::Arc::new(crate::live::Live::starting());
+    let live = std::sync::Arc::new(settings::live::Live::starting());
     let manager = manager.with_live(std::sync::Arc::clone(&live));
     let file = |path: &str, content: &str| Payload::CreateFile {
         path: std::path::PathBuf::from(path),
@@ -147,7 +147,7 @@ pub(super) fn acme_serving() -> (
     change(
         "acme-node",
         Payload::ReplaceFile {
-            path: std::path::PathBuf::from(crate::node::FILE),
+            path: std::path::PathBuf::from(settings::node::FILE),
             content: "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
                       acme_challenge = \"dns-01\"\nacme_names = [\"example.test\"]\n"
                 .into(),
@@ -158,7 +158,7 @@ pub(super) fn acme_serving() -> (
 
 pub(super) fn try_add(
     manager: &ConfigManager,
-    live: &crate::live::Live,
+    live: &settings::live::Live,
     add: &CommandId,
     now: i64,
 ) -> AcmeOutcome {

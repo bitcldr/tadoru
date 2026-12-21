@@ -59,7 +59,7 @@ pub(crate) struct Asking {
     /// The snapshot that runs: the prefixes of `rebind_nat64`, the outbound rules and `store_names`
     /// of the one that accepts a query, and `store_names` again as each line is written. A line
     /// names the question only where both say so.
-    pub(crate) live: Arc<config::Live>,
+    pub(crate) live: Arc<settings::Live>,
     /// The DNS listeners that serve now, which the reconciler publishes.
     pub(crate) listeners: watch::Receiver<Arc<[DnsListener]>>,
     /// The socket budget of the run and the TLS clients, built once. Each query adds the outbound
@@ -734,7 +734,7 @@ struct Ended<'a> {
 /// The refused addresses of a host name come with their rules, from the typed refusals and never
 /// from the text of a problem.
 fn log_ended(
-    live: &config::Live,
+    live: &settings::Live,
     names_at_start: bool,
     request: &DnsClientRequest,
     actor: &DnsClientActor,
@@ -807,7 +807,7 @@ fn log_ended(
 /// The line of a target that the rule refused, at `warn`, with each address and its rule. The name
 /// of the question comes only where [`names_now`] says so.
 fn log_refused(
-    live: &config::Live,
+    live: &settings::Live,
     names_at_start: bool,
     request: &DnsClientRequest,
     actor: &DnsClientActor,
@@ -844,7 +844,7 @@ fn log_refused(
 /// started and is on in the snapshot that runs now. A reload that turns names off during a query
 /// keeps them out of its line, and one that turns them on names no question that was asked while
 /// they were off. This is the rule of `pipeline::DnsService` for a line of the rebinding check.
-fn names_now(live: &config::Live, names_at_start: bool) -> bool {
+fn names_now(live: &settings::Live, names_at_start: bool) -> bool {
     names_at_start && live.snapshot().server.store_names()
 }
 

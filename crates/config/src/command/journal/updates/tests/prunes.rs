@@ -14,7 +14,7 @@ fn a_prune_where_every_zone_owes_reads_nothing() {
         .lock()
         .unwrap()
         .insert(None, crate::command::Owed::Undecided { command: id("u9") });
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let mode = |mode| {
         std::fs::set_permissions(&zones, std::fs::Permissions::from_mode(mode)).unwrap();
     };
@@ -68,7 +68,7 @@ fn the_recovery_reads_a_file_that_a_prune_raised() {
             UnixSeconds::new(400),
         )
         .unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (mut file, _) = Journal::open(&zones, &example_test()).unwrap();
     file.append(&Transaction {
         kind: Kind::Change,

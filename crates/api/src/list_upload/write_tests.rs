@@ -216,7 +216,7 @@ async fn the_files_of_a_revision_that_runs_and_one_that_does_not() {
 #[tokio::test]
 async fn the_batch_is_built_by_the_deadline() {
     let root = tempfile::tempdir().unwrap();
-    let blocking = config::Blocking::from_text("", &root.path().join("blocking.toml")).unwrap();
+    let blocking = settings::Blocking::from_text("", &root.path().join("blocking.toml")).unwrap();
     let request = asked("a");
     let owner = super::super::owner::owner_of(&blocking, &request.source).unwrap();
     let planned =

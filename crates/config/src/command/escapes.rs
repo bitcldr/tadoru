@@ -20,7 +20,7 @@ use std::path::Path;
 
 use super::{CommandError, ConfigManager, Payload};
 use crate::generation::ConfigGeneration;
-use crate::zones::{Part, Placement};
+use settings::zones::{Part, Placement};
 
 #[cfg(test)]
 thread_local! {
@@ -54,8 +54,8 @@ thread_local! {
 fn written_zone_files<'a>(payload: &'a Payload, out: &mut Vec<(zone::ZoneId, String, &'a str)>) {
     match payload {
         Payload::ReplaceFile { path, content } | Payload::CreateFile { path, content } => {
-            let file = match crate::zones::placement_of(path) {
-                Ok(Placement::Part(id, Part::Records)) => (id, crate::zones::RECORDS.to_owned()),
+            let file = match settings::zones::placement_of(path) {
+                Ok(Placement::Part(id, Part::Records)) => (id, settings::zones::RECORDS.to_owned()),
                 Ok(Placement::Part(id, Part::Included(name))) => (id, name),
                 _ => return,
             };
@@ -74,7 +74,7 @@ fn written_zone_files<'a>(payload: &'a Payload, out: &mut Vec<(zone::ZoneId, Str
         Payload::ConvertZone(convert) => {
             if let Some(records) = &convert.records {
                 let zone = convert.arrives_at().clone();
-                out.push((zone, crate::zones::RECORDS.to_owned(), records));
+                out.push((zone, settings::zones::RECORDS.to_owned(), records));
             }
         }
         // None of these writes the text of a file of a zone that it brings. A rollback and an
@@ -112,8 +112,8 @@ pub(super) fn refuse_escapes(payload: &Payload, root: &Path) -> Result<(), Comma
     written_zone_files(payload, &mut written);
     for (id, file, text) in written {
         zone::Zone::check_new_text(&id, &file, text).map_err(|error| {
-            let path = root.join(crate::zones::DIR).join(id.as_str()).join(&file);
-            CommandError::Invalid(crate::zones::refused(&path, &error))
+            let path = root.join(crate::ZONES_DIR).join(id.as_str()).join(&file);
+            CommandError::Invalid(settings::zones::refused(&path, &error))
         })?;
     }
     Ok(())
@@ -143,7 +143,7 @@ impl ConfigManager {
     pub(super) fn check_newly_read(
         &self,
         payload: &Payload,
-        checked: &crate::Unserved,
+        checked: &settings::Unserved,
         parent: Option<&ConfigGeneration>,
     ) -> Result<(), CommandError> {
         #[cfg(test)]
@@ -188,8 +188,10 @@ impl ConfigManager {
                     line: *line,
                     problem,
                 };
-                let path = root.join(crate::zones::DIR).join(id.as_str()).join(file);
-                return Err(CommandError::Invalid(crate::zones::refused(&path, &error)));
+                let path = root.join(crate::ZONES_DIR).join(id.as_str()).join(file);
+                return Err(CommandError::Invalid(settings::zones::refused(
+                    &path, &error,
+                )));
             }
         }
         Ok(())
@@ -210,10 +212,10 @@ impl ConfigManager {
         let Some(files) = parent.and_then(|parent| self.zone_files_in(parent, id).ok()) else {
             return BTreeSet::new();
         };
-        let Ok(parts) = crate::zones::parts_in_set(root, &files, id) else {
+        let Ok(parts) = settings::zones::parts_in_set(root, &files, id) else {
             return BTreeSet::new();
         };
-        let Ok(before) = crate::zones::one_quietly(root, id, &parts) else {
+        let Ok(before) = settings::zones::one_quietly(root, id, &parts) else {
             return BTreeSet::new();
         };
         before

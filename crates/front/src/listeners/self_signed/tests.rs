@@ -78,7 +78,7 @@ fn node(root: &std::path::Path, gate: &Arc<tadoru_core::ClockGate>) -> Node {
 }
 
 /// A revision with a plain address, these TLS addresses and the source on, and `more`.
-fn signed(revision: u64, plain: SocketAddr, tls: &[SocketAddr], more: &str) -> config::Snapshot {
+fn signed(revision: u64, plain: SocketAddr, tls: &[SocketAddr], more: &str) -> settings::Snapshot {
     let tls = tls
         .iter()
         .map(|address| format!("\"{address}\""))
@@ -90,16 +90,16 @@ fn signed(revision: u64, plain: SocketAddr, tls: &[SocketAddr], more: &str) -> c
     )
 }
 
-fn snapshot(revision: u64, text: &str) -> config::Snapshot {
-    let raw: config::raw::Node =
+fn snapshot(revision: u64, text: &str) -> settings::Snapshot {
+    let raw: settings::raw::Node =
         toml::from_str(&format!("udp_workers = 1\nmetrics_listen = \"\"\n{text}")).unwrap();
-    let node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
-    config::Snapshot::new(
+    let node = settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+    settings::Snapshot::new(
         revision,
         node,
-        config::Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Server::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         Arc::default(),
     )
@@ -107,7 +107,7 @@ fn snapshot(revision: u64, text: &str) -> config::Snapshot {
 
 impl Node {
     /// The two halves of the preflight, with the words of a refusal.
-    fn prepare(&self, snapshot: &config::Snapshot) -> Result<(), String> {
+    fn prepare(&self, snapshot: &settings::Snapshot) -> Result<(), String> {
         self.refusal_of(snapshot)
             .map_err(|refused| refused.words().to_owned())
     }
@@ -115,7 +115,7 @@ impl Node {
     /// The two halves of the preflight, with the refusal and its setting.
     fn refusal_of(
         &self,
-        snapshot: &config::Snapshot,
+        snapshot: &settings::Snapshot,
     ) -> Result<(), config::command::SettingRefusal> {
         let built = self.listeners.certificate_for(snapshot)?;
         self.listeners.bind_checked(snapshot, built)
@@ -123,11 +123,11 @@ impl Node {
 
     /// The preflight and the commit of `snapshot`, and a run of the task where the try of the
     /// commit met the flock held by a forked process of another test.
-    fn revision(&self, snapshot: &config::Snapshot) -> Result<(), String> {
+    fn revision(&self, snapshot: &settings::Snapshot) -> Result<(), String> {
         self.prepare(snapshot)?;
         self.listeners.commit(snapshot, &self.service);
         if self.listeners.slots().deferred.is_some() {
-            let live = config::Live::new(snapshot.clone());
+            let live = settings::Live::new(snapshot.clone());
             self.renew(&live, SystemTime::now());
         }
         Ok(())
@@ -147,7 +147,7 @@ impl Node {
         report[0].clone()
     }
 
-    fn renew(&self, live: &config::Live, wall: SystemTime) {
+    fn renew(&self, live: &settings::Live, wall: SystemTime) {
         self.listeners.renew_self_signed(live, wall, Instant::now());
     }
 }
@@ -283,7 +283,7 @@ async fn a_first_start_serves_the_floor_and_then_the_clock() {
     let (plain, tls) = (free_address(), free_address());
     let first = signed(1, plain, &[tls], "");
     node.revision(&first).unwrap();
-    let live = config::Live::new(first);
+    let live = settings::Live::new(first);
     let floor_generation = node.serving();
     let (not_before, _, key, marked) = parsed(&floor_generation);
     assert_eq!(not_before, seconds_of(floor()));
@@ -403,7 +403,7 @@ async fn a_renewal_30_days_before_the_end_keeps_the_key() {
     let (plain, tls) = (free_address(), free_address());
     let first = signed(1, plain, &[tls], "");
     node.revision(&first).unwrap();
-    let live = config::Live::new(first);
+    let live = settings::Live::new(first);
     let old = node.serving();
     let (_, not_after, key, _) = parsed(&old);
     let end = UNIX_EPOCH + Duration::from_secs(u64::try_from(not_after).unwrap());
@@ -426,7 +426,7 @@ async fn a_renewal_that_cannot_end_later_waits_for_the_clock() {
     let (plain, tls) = (free_address(), free_address());
     let first = signed(1, plain, &[tls], "");
     node.revision(&first).unwrap();
-    let live = config::Live::new(first);
+    let live = settings::Live::new(first);
     let serial = node.serving().serial.clone();
     let late = floor() + Duration::from_secs(380 * DAY);
     for _ in 0..3 {
@@ -527,7 +527,7 @@ async fn a_renewal_of_old_names_loses_to_a_revision_that_waited() {
     let (plain, tls) = (free_address(), free_address());
     let first = signed(1, plain, &[tls], "");
     node.revision(&first).unwrap();
-    let live = Arc::new(config::Live::new(first));
+    let live = Arc::new(settings::Live::new(first));
     let old = node.serving();
     let second = signed(2, plain, &[tls], "tls_server_name = \"dns.example.net\"\n");
     node.prepare(&second).unwrap();
@@ -581,7 +581,7 @@ async fn a_source_that_goes_and_returns_refuses_an_old_renewal() {
     let (plain, tls) = (free_address(), free_address());
     let first = signed(1, plain, &[tls], "");
     node.revision(&first).unwrap();
-    let live = Arc::new(config::Live::new(first));
+    let live = Arc::new(settings::Live::new(first));
     let old = node.serving();
     let (reached, release) = pause_after_write(&node);
     let end = UNIX_EPOCH + Duration::from_secs(u64::try_from(parsed(&old).1).unwrap());
@@ -614,7 +614,7 @@ async fn a_kept_certificate_never_rolls_back_a_renewal() {
     let (plain, tls) = (free_address(), free_address());
     let first = signed(1, plain, &[tls], "");
     node.revision(&first).unwrap();
-    let live = config::Live::new(first);
+    let live = settings::Live::new(first);
     let old = node.serving();
     let second = signed(2, plain, &[tls], "");
     node.prepare(&second).unwrap();
@@ -640,7 +640,7 @@ async fn a_backup_hold_holds_no_lock_of_the_listeners() {
     let (plain, tls) = (free_address(), free_address());
     let first = signed(1, plain, &[tls], "");
     node.revision(&first).unwrap();
-    let live = config::Live::new(first);
+    let live = settings::Live::new(first);
     let old = node.serving();
 
     let hold = backup_hold(root.path());
@@ -734,7 +734,7 @@ async fn a_newer_revision_or_another_source_drops_what_waits() {
     let (plain, tls) = (free_address(), free_address());
     let first = signed(1, plain, &[tls], "");
     node.revision(&first).unwrap();
-    let live = config::Live::new(first);
+    let live = settings::Live::new(first);
     let waits = |revision: u64, name: &str| {
         let snapshot = signed(
             revision,
@@ -795,7 +795,7 @@ async fn a_failed_rename_keeps_the_old_certificate_serving() {
             .unwrap()
             .contains("did not become current")
     );
-    let live = config::Live::new(second);
+    let live = settings::Live::new(second);
     node.renew(&live, SystemTime::now());
     let new = node.serving();
     assert_ne!(new.serial, old.serial);
@@ -873,7 +873,7 @@ async fn a_run_before_the_swap_commits_what_waits() {
     let (plain, tls) = (free_address(), free_address());
     let first = signed(1, plain, &[tls], "");
     node.revision(&first).unwrap();
-    let live = config::Live::new(first);
+    let live = settings::Live::new(first);
     let old = node.serving();
     let second = signed(2, plain, &[tls], "tls_server_name = \"dns.example.net\"\n");
     node.prepare(&second).unwrap();
@@ -915,7 +915,7 @@ async fn a_stalled_commit_of_the_task_delays_a_revision_until_its_write_ends() {
     let (plain, tls) = (free_address(), free_address());
     let first = signed(1, plain, &[tls], "");
     node.revision(&first).unwrap();
-    let live = Arc::new(config::Live::new(first));
+    let live = Arc::new(settings::Live::new(first));
     let name = "tls_server_name = \"dns.example.net\"\n";
     let second = signed(2, plain, &[tls], name);
     node.prepare(&second).unwrap();
@@ -1031,7 +1031,7 @@ async fn a_busy_store_after_a_switch_to_files_leaves_the_report_of_the_files() {
     let (chain, key) = crate::listeners::testing::placed_pair(dir.path(), 0);
     let files = crate::listeners::tests::serving_tls(2, plain, &[tls], &chain, &key);
     node.revision(&files).unwrap();
-    let live = config::Live::new(files);
+    let live = settings::Live::new(files);
     let hold = backup_hold(root.path());
     node.renew(&live, SystemTime::now());
     drop(hold);
@@ -1101,7 +1101,7 @@ async fn a_revision_back_to_the_names_that_serve_drops_what_waits() {
     assert!(node.listeners.slots().deferred.is_none());
     assert_eq!(node.report().problem, None);
     assert_eq!(node.serving().serial, old.serial);
-    let live = config::Live::new(third);
+    let live = settings::Live::new(third);
     node.renew(&live, SystemTime::now());
     assert_eq!(node.serving().serial, old.serial);
     assert!(serves(tls, &old).await);
@@ -1158,7 +1158,7 @@ async fn the_offer_turns_and_holds_on_the_certificate_that_the_server_makes() {
     );
     assert_eq!(served_offer(&node.listeners), Some((ClientOffer::On, 0, 1)));
 
-    let live = config::Live::new(second);
+    let live = settings::Live::new(second);
     let end = UNIX_EPOCH + Duration::from_secs(u64::try_from(parsed(&old).1).unwrap());
     node.renew(&live, end - Duration::from_secs(DAY));
     let new = node.serving();
@@ -1191,7 +1191,7 @@ async fn a_renewal_built_before_a_turn_serves_the_offer_of_its_store() {
     let (plain, tls) = (free_address(), free_address());
     let first = signed(1, plain, &[tls], "");
     node.revision(&first).unwrap();
-    let live = Arc::new(config::Live::new(first));
+    let live = Arc::new(settings::Live::new(first));
     let old = node.serving();
     let second = pinned(signed(2, plain, &[tls], ""));
     node.prepare(&second).unwrap();
@@ -1245,7 +1245,7 @@ async fn a_renewal_whose_template_fails_moves_no_current() {
     let (plain, tls) = (free_address(), free_address());
     let first = signed(1, plain, &[tls], "");
     node.revision(&first).unwrap();
-    let live = config::Live::new(first);
+    let live = settings::Live::new(first);
     let old = node.serving();
     let end = UNIX_EPOCH + Duration::from_secs(u64::try_from(parsed(&old).1).unwrap());
     crate::listeners::offer::tests::fail_next_on();
@@ -1285,7 +1285,7 @@ async fn a_deferred_first_generation_logs_the_offer_when_it_serves() {
     assert_eq!(served_offer(&node.listeners), None);
     assert_eq!(lines_of(&logged), [PENDING]);
     drop(held);
-    node.renew(&config::Live::new(first), SystemTime::now());
+    node.renew(&settings::Live::new(first), SystemTime::now());
     assert!(node.listeners.slots().deferred.is_none());
     assert_eq!(served_offer(&node.listeners), Some((ClientOffer::On, 0, 0)));
     assert_eq!(lines_of(&logged), [PENDING, NOW]);

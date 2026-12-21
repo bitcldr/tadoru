@@ -425,22 +425,23 @@ fn kind_of(
         .as_ref()
         .filter(|zone| zone.id() == id)
     {
-        return match config::RootUse::of(local, &view.snapshot.server) {
+        return match settings::local_root_state::RootUse::of(local, &view.snapshot.server) {
             // The ask names the local root that the view holds by its token, so a task that
             // follows another zone at the id when the ask reaches it starts nothing. A state of
             // the local root of another revision than the view is not the one that it holds.
-            config::RootUse::Usable => {
+            settings::local_root_state::RootUse::Usable => {
                 let held = state.live.local_root();
                 match held.revision() == view.snapshot.revision {
                     true => Ok((Refreshed::LocalRoot, Some(held.since()))),
                     false => Err(pending(Refreshed::LocalRoot, id)),
                 }
             }
-            config::RootUse::Off => Err(off(format!(
+            settings::local_root_state::RootUse::Off => Err(off(format!(
                 "zone.toml turns the local root {id} off, so the refresh task does not follow it. \
                  Turn it on to refresh it"
             ))),
-            config::RootUse::Forwarding | config::RootUse::NotValidating => Err(Problem::new(
+            settings::local_root_state::RootUse::Forwarding
+            | settings::local_root_state::RootUse::NotValidating => Err(Problem::new(
                 StatusCode::CONFLICT,
                 "zone-idle",
                 "The local root is idle",

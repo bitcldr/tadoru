@@ -189,7 +189,7 @@ pub struct LocalRootRow {
     /// the server holds. Absent with no copy.
     #[serde(
         skip_serializing_if = "Option::is_none",
-        with = "config::serial_number::option"
+        with = "settings::serial_number::option"
     )]
     #[schema(nullable = false, value_type = Option<u32>)]
     pub serial: Option<Serial>,
@@ -281,7 +281,7 @@ pub struct LocalRootHealth {
 pub struct SerialOld {
     /// The serial of the copy.
     #[schema(value_type = u32)]
-    #[serde(with = "config::serial_number")]
+    #[serde(with = "settings::serial_number")]
     pub serial: Serial,
     /// Its age in days, as `serial_age_days` counts it.
     pub days: u32,
@@ -319,7 +319,7 @@ pub(crate) struct Judged {
     /// revision of the answer. `None` where it is of another revision, as after a revision that
     /// deleted the local root and made it again at the same id while the read waited: then
     /// nothing of its book, its slot or its tries shows.
-    pub(crate) local: Option<Arc<config::LocalRootState>>,
+    pub(crate) local: Option<Arc<settings::local_root_state::LocalRootState>>,
     /// The state of `secondary`, absent for a zone that is off.
     pub(crate) state: Option<SecondaryState>,
     /// The time out of use of the look, for the health report.
@@ -343,8 +343,8 @@ pub(crate) struct Judged {
 /// step 3.
 pub(crate) fn judge(
     state: &ApiState,
-    snapshot: &config::Snapshot,
-    zone: &config::zones::LocalRootZone,
+    snapshot: &settings::Snapshot,
+    zone: &settings::zones::LocalRootZone,
     now: SystemTime,
 ) -> Judged {
     let local = state.live.local_root();
@@ -360,15 +360,15 @@ pub(crate) fn judge(
         state: secondary,
         out_of_use: None,
     };
-    match config::RootUse::of(zone, &snapshot.server) {
-        config::RootUse::Off => return revised(LocalRootReason::Off, None),
-        config::RootUse::Forwarding => {
+    match settings::local_root_state::RootUse::of(zone, &snapshot.server) {
+        settings::local_root_state::RootUse::Off => return revised(LocalRootReason::Off, None),
+        settings::local_root_state::RootUse::Forwarding => {
             return revised(LocalRootReason::Forwarding, Some(SecondaryState::Idle));
         }
-        config::RootUse::NotValidating => {
+        settings::local_root_state::RootUse::NotValidating => {
             return revised(LocalRootReason::NotValidating, Some(SecondaryState::Idle));
         }
-        config::RootUse::Usable => {}
+        settings::local_root_state::RootUse::Usable => {}
     }
     let pending = revised(LocalRootReason::Pending, Some(SecondaryState::Pending));
     if !current {
@@ -427,7 +427,11 @@ pub(crate) fn judge(
 
 /// Whether `report` follows the local root `id` that `local` names, with the token of `local`, and
 /// holds its row.
-fn follows(report: &CopyTries, local: &config::LocalRootState, id: &zone::ZoneId) -> bool {
+fn follows(
+    report: &CopyTries,
+    local: &settings::local_root_state::LocalRootState,
+    id: &zone::ZoneId,
+) -> bool {
     let named = local.zone().is_some_and(|zone| zone.id() == id);
     let root = RootFollowed {
         id: id.clone(),
@@ -438,9 +442,9 @@ fn follows(report: &CopyTries, local: &config::LocalRootState, id: &zone::ZoneId
 
 /// The copy of the book of `local`, where the read holds it, and where it is the local root `id`.
 fn book_of<'l>(
-    local: Option<&'l Arc<config::LocalRootState>>,
+    local: Option<&'l Arc<settings::local_root_state::LocalRootState>>,
     id: &zone::ZoneId,
-) -> Option<&'l config::HeldRoot> {
+) -> Option<&'l settings::local_root_state::HeldRoot> {
     let local = local?;
     local
         .zone()
@@ -451,18 +455,18 @@ fn book_of<'l>(
 /// The row of the local root `zone` of `snapshot` in the list, judged at `now`.
 pub(crate) fn row_of(
     state: &ApiState,
-    snapshot: &config::Snapshot,
-    zone: &config::zones::LocalRootZone,
+    snapshot: &settings::Snapshot,
+    zone: &settings::zones::LocalRootZone,
     now: SystemTime,
 ) -> crate::zones::ZoneRow {
     row_with(zone, &judge(state, snapshot, zone, now))
 }
 
 /// The row of the list of the local root `zone`, as `judged`.
-fn row_with(zone: &config::zones::LocalRootZone, judged: &Judged) -> crate::zones::ZoneRow {
+fn row_with(zone: &settings::zones::LocalRootZone, judged: &Judged) -> crate::zones::ZoneRow {
     let book = book_of(judged.local.as_ref(), zone.id());
     let mut row = crate::zones::ZoneRow::local_root(zone);
-    row.serial = book.map(config::HeldRoot::serial);
+    row.serial = book.map(settings::local_root_state::HeldRoot::serial);
     row.records = book.map(|held| held.records().received_len());
     row.records_off = book.map(|_| 0);
     row.local_root = Some(LocalRootField::Brief(LocalRootBrief {
@@ -476,8 +480,8 @@ fn row_with(zone: &config::zones::LocalRootZone, judged: &Judged) -> crate::zone
 /// list, with the objects `secondary` and `local_root`, and the rows of the serial witness of `.`.
 pub(crate) fn one_of(
     state: &ApiState,
-    snapshot: &config::Snapshot,
-    zone: &config::zones::LocalRootZone,
+    snapshot: &settings::Snapshot,
+    zone: &settings::zones::LocalRootZone,
     (now, instant): (SystemTime, Instant),
 ) -> crate::zones::ZoneRow {
     let judged = judge(state, snapshot, zone, now);
@@ -489,8 +493,8 @@ pub(crate) fn one_of(
         in_use: judged.in_use,
         reason: judged.reason,
         sources: match zone.sources() {
-            config::zones::RootSources::BuiltIn => LocalRootSources::BuiltIn,
-            config::zones::RootSources::Listed(_) => LocalRootSources::Listed,
+            settings::zones::RootSources::BuiltIn => LocalRootSources::BuiltIn,
+            settings::zones::RootSources::Listed(_) => LocalRootSources::Listed,
         },
         serial,
         withdrawn: slot
@@ -517,8 +521,8 @@ pub(crate) fn one_of(
 /// The object `secondary` of the local root `zone`, with `book`, its copy of the book, and the
 /// fields of the tries where `judged` lets them show.
 fn secondary_row(
-    zone: &config::zones::LocalRootZone,
-    book: Option<&config::HeldRoot>,
+    zone: &settings::zones::LocalRootZone,
+    book: Option<&settings::local_root_state::HeldRoot>,
     judged: &Judged,
     now: SystemTime,
 ) -> SecondaryRow {
@@ -570,11 +574,13 @@ fn secondary_row(
 /// or where it is off or idle.
 pub(crate) fn health_of(
     state: &ApiState,
-    snapshot: &config::Snapshot,
+    snapshot: &settings::Snapshot,
     (now, instant): (SystemTime, Instant),
 ) -> Option<LocalRootHealth> {
     let zone = snapshot.local_root.as_ref()?;
-    if config::RootUse::of(zone, &snapshot.server) != config::RootUse::Usable {
+    if settings::local_root_state::RootUse::of(zone, &snapshot.server)
+        != settings::local_root_state::RootUse::Usable
+    {
         return None;
     }
     let judged = judge(state, snapshot, zone, now);
@@ -605,12 +611,15 @@ pub(crate) fn health_of(
 
 /// The serial that the read of `zone` shows, as `judged`: the serial of the look of the slot where
 /// the read proved it of this local root, else the serial of the copy of the book.
-fn shown_serial(judged: &Judged, zone: &config::zones::LocalRootZone) -> Option<Serial> {
+fn shown_serial(judged: &Judged, zone: &settings::zones::LocalRootZone) -> Option<Serial> {
     judged
         .slot
         .as_ref()
         .and_then(|seen| seen.serial)
-        .or_else(|| book_of(judged.local.as_ref(), zone.id()).map(config::HeldRoot::serial))
+        .or_else(|| {
+            book_of(judged.local.as_ref(), zone.id())
+                .map(settings::local_root_state::HeldRoot::serial)
+        })
 }
 
 /// The age of `serial` in days at `(now, instant)`, where the clock gate of `state` trusts the
@@ -627,7 +636,7 @@ fn age_of(state: &ApiState, serial: Serial, (now, instant): (SystemTime, Instant
 }
 
 /// Whether `snapshot` holds `id` as its local root.
-pub(crate) fn is_local_root(snapshot: &config::Snapshot, id: &zone::ZoneId) -> bool {
+pub(crate) fn is_local_root(snapshot: &settings::Snapshot, id: &zone::ZoneId) -> bool {
     snapshot
         .local_root
         .as_ref()

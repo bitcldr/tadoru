@@ -11,7 +11,7 @@
 //! audit log worth reading: "who changed the forwarders and when" has one answer
 //! because there is one way for it to have happened.
 
-use crate::read::read_open;
+use settings::read::read_open;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -23,12 +23,12 @@ use sha2::Digest;
 use state::{ControlStore, Recorded, StoreError};
 use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState};
 
-use crate::edit::Edit;
 use crate::generation::{ConfigGeneration, FileSet, Generations, KEEP, Ownership, Scope};
-use crate::live::{Live, Snapshot};
 use crate::projected::{Projection, Record};
 use crate::roots::Roots;
-use crate::{error::ConfigError, kind_of_file, max_bytes_of};
+use settings::edit::Edit;
+use settings::live::{Live, Snapshot};
+use settings::{error::ConfigError, kind_of_file, max_bytes_of};
 
 /// One change, as it was asked for.
 #[derive(Debug, Clone)]
@@ -127,6 +127,10 @@ pub fn holds_record(row: &Recorded) -> bool {
 pub struct Against {
     pub tags: Vec<RecordTag>,
     pub said: String,
+    /// Whether the submitter named a strong entity tag, also one that names no record of this
+    /// server and so is not in `tags`. A change that weakens how a secondary asks its primaries
+    /// needs one: a weak tag alone confirms nothing ([`CommandError::Downgrade`]).
+    pub named_strong: bool,
 }
 
 impl Against {
@@ -153,7 +157,7 @@ pub enum CommandOutcome {
     /// went wrong: the file has not changed since it was applied.
     Unchanged(CommandId),
     /// Refused now, with the text of the refusal and the summary that a log line shows.
-    Refused(CommandId, String, crate::error::Logged),
+    Refused(CommandId, String, settings::error::Logged),
     /// Refused before, and the ledger answers with that refusal again rather than judge it: the
     /// newest attempt of the id was refused, and the caller asked for no new attempt or its bound
     /// is reached.
@@ -177,27 +181,27 @@ pub enum CheckedChange {
     /// that a later save made. `None` where either does not read.
     Unchanged {
         revision: u64,
-        settings: Option<Box<(crate::Node, crate::Server)>>,
+        settings: Option<Box<(settings::Node, settings::Server)>>,
         /// The warnings of the revision that runs, read under the same lock
         /// ([`Live::warnings`]).
-        warnings: Vec<crate::revision_warnings::RevisionWarning>,
+        warnings: Vec<settings::revision_warnings::RevisionWarning>,
     },
     /// The change passed every check of a save that binds nothing, against the running revision
     /// `revision`, which is `None` where none runs. `node` and `server` are the `node.toml` and
     /// the `server.toml` that it would run, as the same check judged them.
     Passed {
         revision: Option<u64>,
-        node: Box<crate::Node>,
-        server: Box<crate::Server>,
+        node: Box<settings::Node>,
+        server: Box<settings::Server>,
         /// What the change gives that only an admin may give, judged against `revision` under the
-        /// same lock ([`crate::grants`]). The caller refuses a role that does not give it.
-        grants: crate::grants::Grants,
+        /// same lock ([`settings::grants`]). The caller refuses a role that does not give it.
+        grants: settings::grants::Grants,
         /// The keys of the old `zone.toml` that a convert carries and drops, for a convert.
         convert: Option<convert::ConvertLists>,
         /// The warnings of the configuration that the change makes, as an answer lists them:
         /// judged against `revision` as the revision before, with the key set of the end of the
         /// check, built after the lock of the check drops.
-        warnings: Vec<crate::revision_warnings::RevisionWarning>,
+        warnings: Vec<settings::revision_warnings::RevisionWarning>,
     },
 }
 
@@ -210,7 +214,7 @@ pub enum CheckedChange {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Granting {
     pub revision: Option<u64>,
-    pub grants: crate::grants::Grants,
+    pub grants: settings::grants::Grants,
 }
 
 /// What [`ConfigManager::check`] answers: the outcome, and whether the save could answer otherwise.
@@ -279,6 +283,16 @@ pub enum CommandError {
     )]
     Stale { submitted: String, current: String },
 
+    /// A change of the API that weakens how a secondary asks its primaries, from TLS or QUIC to
+    /// plain DNS, or from pins to the chain of a certificate, with no strong entity tag of the
+    /// running revision ([`ConfigManager::downgrade_gate`]). Nothing was recorded, so the same
+    /// change with the same key and a current tag is judged again. `what` names the first zone.
+    #[error(
+        "{what}. Such a change needs a strong entity tag of the running revision: send it again \
+         with If-Match of a read of the configuration"
+    )]
+    Downgrade { what: String },
+
     /// Recorded, applied, and already answered.
     ///
     /// Not an error in the usual sense. It is here because the caller has to
@@ -333,25 +347,29 @@ impl CommandError {
     /// This error as a log line shows it: the summary of a refusal of a file, and the code's own
     /// words for the rest, never a value that a file or a request held.
     #[must_use]
-    pub fn logged(&self) -> crate::error::Logged {
+    pub fn logged(&self) -> settings::error::Logged {
         match self {
             Self::Invalid(error)
             | Self::Frozen(error)
             | Self::ZoneState(error)
             | Self::Exists(error)
             | Self::Missing(error) => error.logged(),
-            Self::Stale { .. } => crate::error::Logged::new(
+            Self::Stale { .. } => settings::error::Logged::new(
                 "the change was made against a revision that is no longer the current one",
             ),
+            Self::Downgrade { .. } => settings::error::Logged::new(
+                "the change weakens how a secondary asks its primaries, and its request named no \
+                 strong entity tag",
+            ),
             Self::AlreadyFailed { id, .. } => {
-                crate::error::Logged::new(format!("command {id} was already refused"))
+                settings::error::Logged::new(format!("command {id} was already refused"))
             }
             Self::Moved { .. }
             | Self::AlreadyApplied(_)
             | Self::Unfinished { .. }
             | Self::NotARevision { .. }
             | Self::Storage(_)
-            | Self::Stopping => crate::error::Logged::new(self.to_string()),
+            | Self::Stopping => settings::error::Logged::new(self.to_string()),
         }
     }
 }
@@ -383,6 +401,7 @@ pub mod catalog_sync;
 mod check_hook_tests;
 pub mod convert;
 pub mod copies;
+mod downgrade;
 mod escapes;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -404,7 +423,8 @@ mod held_rescue;
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod held_walk;
-mod hooks;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub(crate) mod hooks;
 mod ids;
 mod journal;
 mod judge;
@@ -445,12 +465,19 @@ pub use crate::command::journal::updates::{
 pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
 pub(in crate::command) use applying::Locked;
 pub use handles::{StoppedHandle, WitnessHandle, ZonesHandle};
+// The hooks that the tests of this crate name at the path of the applier.
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use hooks::older_build_for_tests;
+#[cfg(test)]
+pub(crate) use hooks::{
+    AFTER_COMMAND, BEFORE_COMMAND, CRASH_BEFORE, CrashBefore, FAIL_NEXT_PROJECTION,
+    FAIL_RECORD_COMMANDS,
+};
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{
-    hold_applier_for_tests, hold_witness_for_tests, limit_files_for_tests, note_due_for_tests,
-    publish_view_for_tests, set_checkpoint_limits_for_tests, uncheck_hand_edits_for_tests,
+    admit_any_count_for_tests, crash_next_stage_for_tests, hold_applier_for_tests,
+    hold_witness_for_tests, limit_files_for_tests, note_due_for_tests, publish_view_for_tests,
+    set_checkpoint_limits_for_tests, uncheck_hand_edits_for_tests,
 };
 use ids::adopt_id;
 pub(crate) use ids::summarize;
@@ -463,10 +490,9 @@ pub use prune::prune_rounds::{
     RoundsEnd,
 };
 pub use prune::record_prune::WINDOW_BATCH;
-pub use seams::{
-    Check, Committed, MachineRefusal, Preflight, SettingRefusal, UpdatesWaiting, ZonesCommitted,
-};
+pub use seams::{Check, Committed, MachineRefusal, Preflight, SettingRefusal, UpdatesWaiting};
 pub use set_names::check_set_names;
+use settings::live::ZonesCommitted;
 pub use stopped::cut::{Cut, CutDecision};
 pub use stopped::export;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -534,15 +560,9 @@ pub struct ConfigManager {
     /// preflight that binds nothing. The save never runs
     /// it, because the preflight runs each of those refusals itself.
     check: Option<Box<dyn Check>>,
-    /// Write a file under a name the walk skips, or a new name outside ASCII, as a build before
-    /// those refusals did, so a test can make the revision such a build left behind
-    /// ([`crate::older_build_for_tests`]).
-    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-    older_build: std::sync::atomic::AtomicBool,
-    /// The place of the telemetry store that a `node.toml` asks for, in the tests of the write
-    /// path, where a test sets how it is read ([`ConfigManager::places_for_tests`]).
-    #[cfg(test)]
-    places_for_tests: std::sync::OnceLock<PlaceOfText>,
+    /// What the hooks of a test hold: whether it writes as an older build did, and how a test
+    /// reads the place of the telemetry store. Empty in a build without the hooks.
+    hooks: hooks::Held,
     /// What makes the new generation the one being served.
     ///
     /// Called with the lock still held, **before** the publish. That is what makes
@@ -727,10 +747,7 @@ impl ConfigManager {
     fn opened(roots: &Roots, ownership: Ownership) -> Result<Self, CommandError> {
         let generations = Generations::new(&roots.state.path);
         generations.prepare(ownership)?;
-        #[cfg(all(test, debug_assertions))]
-        state::state_file::testing::state_file_where_none(&roots.state.path)?;
-        #[cfg(all(test, not(debug_assertions)))]
-        state::state_file::testing::state_file_made(&roots.state.path)?;
+        hooks::state_file_of_a_test(&roots.state.path)?;
         let control = ControlStore::open(&roots.state.path)?;
         let manager = Self::of_store(roots, generations, control);
         if ownership == Ownership::Owner {
@@ -749,10 +766,7 @@ impl ConfigManager {
             live: None,
             preflight: None,
             check: None,
-            #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-            older_build: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(test)]
-            places_for_tests: std::sync::OnceLock::new(),
+            hooks: hooks::held(),
             commit: None,
             zones_commit: None,
             updates_waiting: None,
@@ -802,18 +816,6 @@ impl ConfigManager {
         self
     }
 
-    /// Read the place of the telemetry store that a `node.toml` asks for through `place`, in the
-    /// running revision and in the revision that a command makes, as the keys of `node.toml` are.
-    /// `None` from it is a file whose place does not read. Only in the tests of this crate, so no
-    /// build of the server holds it.
-    #[cfg(test)]
-    pub(crate) fn places_for_tests(&self, place: PlaceOfText) {
-        assert!(
-            self.places_for_tests.set(place).is_ok(),
-            "one reader of the place for each manager"
-        );
-    }
-
     /// Run this after a generation is published, to start serving it.
     #[must_use]
     pub fn with_commit(mut self, commit: Box<dyn Committed>) -> Self {
@@ -847,12 +849,12 @@ impl ConfigManager {
     /// config root instead would run the server on a copy that a half-finished
     /// projection or an unimported edit can differ from.
     ///
-    /// The zones are at their files and unchecked ([`crate::Unserved`]): neither the rules of
+    /// The zones are at their files and unchecked ([`settings::Unserved`]): neither the rules of
     /// their records nor the checks of the zones across the files have run on them. The start
     /// runs those on the zones it serves ([`ZonesHandle::replay_and_publish`]).
-    pub fn snapshot_of(&self, revision: u64) -> Result<crate::Unserved, CommandError> {
+    pub fn snapshot_of(&self, revision: u64) -> Result<settings::Unserved, CommandError> {
         let files = self.files_of(revision)?;
-        let running = crate::cross_file::Judged::Running;
+        let running = settings::cross_file::Judged::Running;
         validate(&files, &self.roots, revision, running, &self.rows())
     }
 
@@ -994,22 +996,22 @@ impl ConfigManager {
 
     /// The `node.toml` and the `server.toml` of `revision`, each read alone as its manifest records
     /// it, for what of them waits for a restart. `None` where either does not read or validate.
-    fn settings_of(&self, revision: u64) -> Option<(crate::Node, crate::Server)> {
+    fn settings_of(&self, revision: u64) -> Option<(settings::Node, settings::Server)> {
         let text = |file: &str| {
             let bytes = self.file_of(revision, Path::new(file)).ok().flatten()?;
             String::from_utf8(bytes).ok()
         };
-        let node_file = self.roots.config.path.join(crate::node::FILE);
-        let server_file = self.roots.config.path.join(crate::server::FILE);
-        let node: crate::raw::Node = toml::from_str(&text(crate::node::FILE)?).ok()?;
-        let node = crate::Node::validate(node, &node_file).ok()?;
-        let server: crate::raw::Server = toml::from_str(&text(crate::server::FILE)?).ok()?;
+        let node_file = self.roots.config.path.join(settings::node::FILE);
+        let server_file = self.roots.config.path.join(settings::server::FILE);
+        let node: settings::raw::Node = toml::from_str(&text(settings::node::FILE)?).ok()?;
+        let node = settings::Node::validate(node, &node_file).ok()?;
+        let server: settings::raw::Server = toml::from_str(&text(settings::server::FILE)?).ok()?;
         // A reader of a value of a generation, as the anchors of the one that runs: it serves
         // nothing, so it warns of nothing.
-        let server = crate::Server::validate_deferred(
+        let server = settings::Server::validate_deferred(
             server,
             &server_file,
-            crate::cross_file::Judged::History,
+            settings::cross_file::Judged::History,
         )
         .ok()?;
         Some((node, server))
@@ -1082,7 +1084,7 @@ impl ConfigManager {
     /// walk skips left out.
     ///
     /// The files are the ones in `zones/<id>/`, which is where a zone's `zone.toml`, its
-    /// `records.zone` and every file it includes sit (`crate::zones::placement_of`). Each is read
+    /// `records.zone` and every file it includes sit (`settings::zones::placement_of`). Each is read
     /// as the manifest records it ([`read_recorded`]), and a file in that directory that the
     /// manifest does not name is refused, as [`ConfigManager::file_of`] refuses one. An empty set
     /// is a zone the revision does not hold. For a caller that needs one zone of a generation
@@ -1093,13 +1095,13 @@ impl ConfigManager {
         id: &zone::ZoneId,
     ) -> Result<FileSet, CommandError> {
         let directory = self.generations.directory(record.revision);
-        let inside = Path::new(crate::zones::DIR).join(id.as_str());
+        let inside = Path::new(crate::ZONES_DIR).join(id.as_str());
         // The directory of the zone, each step opened relative to the one before it with no link
         // followed. A link in place of `zones` or of the zone's own directory would be followed by
         // reads by the path, and the walk of the whole set refuses one. Review found the reader
         // following it, and the plan pass the window between a look at each step and the reads by
         // path.
-        let zones_name = std::ffi::OsStr::new(crate::zones::DIR);
+        let zones_name = std::ffi::OsStr::new(crate::ZONES_DIR);
         let zone_name = std::ffi::OsStr::new(id.as_str());
         let opened = crate::walk::Directory::root(&directory).and_then(|top| {
             let zones = top.open(zones_name)?;
@@ -1158,13 +1160,6 @@ impl ConfigManager {
         held.still_named(zones, zone_name).map_err(unlisted)?;
         zones.still_named(top, zones_name).map_err(unlisted)?;
         Ok(files)
-    }
-
-    /// What a directory holds, as a file set, with the same bounds and the same
-    /// refusals the rest of this crate applies.
-    #[cfg(test)]
-    pub(crate) fn files_in(&self, directory: &std::path::Path) -> Result<FileSet, CommandError> {
-        read_set(directory).map_err(CommandError::Invalid)
     }
 
     /// The answer that a repeat of command `id` gets, where the ledger holds it, as
@@ -1363,29 +1358,6 @@ impl ConfigManager {
         self.control.last_failure().map_err(CommandError::from)
     }
 
-    /// Apply a list of changes, deciding and applying under one lock.
-    ///
-    /// `decide` is given the revision that is running and returns the commands
-    /// to apply, together with whatever else it worked out. It runs inside the
-    /// lock, so what it read is still true when the commands go in.
-    ///
-    /// The second half of that pair is why this is generic. The caller needs
-    /// what its own decision found, and a closure cannot return it any other
-    /// way: passing values out through a `Mutex` per finding is what this
-    /// replaced, and a third finding was one mutex too many.
-    #[cfg(test)]
-    pub(crate) fn apply_all<F, T>(
-        &self,
-        decide: F,
-        now: i64,
-    ) -> Result<(Vec<CommandOutcome>, T), CommandError>
-    where
-        F: FnOnce(u64) -> Result<(Vec<Command>, T), CommandError>,
-        T: Default,
-    {
-        self.apply_all_with(decide, Again::Never, now)
-    }
-
     /// `apply_all`, which only the tests build, where `again` says what a command whose newest
     /// attempt was refused gets: the reconcile at a start judges such an edit again. A refusal that
     /// the ledger answers again is [`CommandOutcome::RefusedBefore`].
@@ -1418,8 +1390,7 @@ impl ConfigManager {
         let mut owed = self.owed_lists_of(&commands);
         let mut outcomes = Vec::new();
         for (at, command) in commands.into_iter().enumerate() {
-            #[cfg(test)]
-            before_command(at);
+            hooks::before_command(at);
             let carried = Carried {
                 files: Some(&files),
                 at,
@@ -1457,8 +1428,7 @@ impl ConfigManager {
                     ),
                 },
             );
-            #[cfg(test)]
-            after_command(at);
+            hooks::after_command(at);
             if let (Some(owed), Some(lists)) = (owed.as_mut(), lists) {
                 self.settle_owed_lists(owed, lists);
             }
@@ -1817,8 +1787,14 @@ impl ConfigManager {
             return Err(repeat_answer(recorded));
         }
         *results_owed = self.owes_a_try();
+        // The gate of a weaker channel, before the check of a stale tag, as in a save. Its build,
+        // a refusal included, is the one this judges.
+        let built = self.downgrade_gate(&applying.locked(), command, again, now)?;
+        hooks::after_the_gate(&built);
         let current = self.generations.current().map_err(CommandError::Invalid)?;
-        let mut next = applying.locked().next_set(command, current, now)?;
+        let mut next = applying
+            .locked()
+            .next_set_from(command, current, now, built)?;
         // The number that the save of this change gets, which a refusal before it moved past the
         // number after the running revision.
         let revision = self.control.next_revision()?;
@@ -1841,7 +1817,7 @@ impl ConfigManager {
             .filter(|running| Some(running.revision) == current);
         drop(applying);
         let keys = self.live.as_ref().and_then(|live| live.tsig_keys());
-        let warnings = crate::revision_warnings::answer_of(
+        let warnings = settings::revision_warnings::answer_of(
             before.as_deref(),
             &judged.snapshot,
             keys.as_deref(),
@@ -1858,14 +1834,14 @@ impl ConfigManager {
 
     /// The warnings of the revision that runs, as an answer lists them ([`Live::warnings`]). None
     /// where nothing runs here.
-    fn running_warnings(&self) -> Vec<crate::revision_warnings::RevisionWarning> {
+    fn running_warnings(&self) -> Vec<settings::revision_warnings::RevisionWarning> {
         self.live
             .as_ref()
             .map(|live| live.warnings())
             .unwrap_or_default()
     }
 
-    /// What `command` gives that only an admin may give ([`crate::grants`]), judged under the lock
+    /// What `command` gives that only an admin may give ([`settings::grants`]), judged under the lock
     /// of the applier against the revision that runs, and that revision, so the save of the change
     /// is pinned to it.
     ///
@@ -1893,7 +1869,7 @@ impl ConfigManager {
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         let nothing = Granting {
             revision: current,
-            grants: crate::grants::Grants::default(),
+            grants: settings::grants::Grants::default(),
         };
         if self.control.answer_of(&command.id, again)?.is_some() {
             return Ok(nothing);
@@ -1955,11 +1931,11 @@ impl ConfigManager {
     fn grants_between(
         &self,
         current: Option<u64>,
-        blocking: &crate::Blocking,
-        node: &crate::Node,
-    ) -> crate::grants::Grants {
+        blocking: &settings::Blocking,
+        node: &settings::Node,
+    ) -> settings::grants::Grants {
         let running = self.running_snapshot(current);
-        crate::grants::needed(
+        settings::grants::needed(
             running.as_ref().map(|sides| (&sides.blocking, &sides.node)),
             (blocking, node),
         )
@@ -2100,8 +2076,11 @@ impl ConfigManager {
         // process made the thaw (`command/zone_files/thaw.rs`). The revision of a restore passes one whose
         // zone has no journal here.
         self.no_waiting_thaw_for(&command.payload)?;
-        #[cfg(test)]
-        crash_point(CrashBefore::Record);
+        // The gate of a weaker channel, before the record, so its refusal records nothing. Its
+        // build, a refusal included, is the one the stage takes.
+        let built = self.downgrade_gate(&tried.locked(), &command, again, now)?;
+        hooks::after_the_gate(&built);
+        hooks::crash_before_in_tests(hooks::CrashBefore::Record);
         // 1. Record it and allocate its revision, in one transaction. A
         //    repeated identifier stops here with the answer it got before, unless `again` asks
         //    for a new attempt of a refused one, which goes on under the name of that attempt.
@@ -2134,7 +2113,7 @@ impl ConfigManager {
         // already holds. Found by review.
         match tried
             .locked()
-            .stage_and_flip(&command, revision.value(), now)
+            .stage_and_flip(&command, revision.value(), now, built)
         {
             Err(error) => {
                 let written = self.control.set_state(
@@ -2291,11 +2270,7 @@ impl ConfigManager {
                     );
                 }
 
-                #[cfg(not(test))]
-                let finished_at = self.finished_at(now);
-                #[cfg(test)]
-                let finished_at =
-                    self.finished_at(now) + record_times::FINISHED_LATER.with(std::cell::Cell::get);
+                let finished_at = self.finished_at(now) + hooks::finished_later();
                 self.control.set_state(
                     &command.id,
                     CommandState::Activated,
@@ -2318,8 +2293,7 @@ impl ConfigManager {
                 // the two out of step and does not fail the command: the
                 // generation is what the server runs, and the copy a person
                 // reads is caught up by the next reconcile.
-                #[cfg(test)]
-                crash_point(CrashBefore::Projection);
+                hooks::crash_before_in_tests(hooks::CrashBefore::Projection);
                 match self.project_carrying(&generation, Overwrite::Edits, carried) {
                     Ok(projected) if !projected.is_empty() => tracing::debug!(
                         written = projected.written.len(),
@@ -2362,6 +2336,7 @@ impl crate::command::Locked<'_> {
         command: &Command,
         revision: u64,
         now: i64,
+        built: downgrade::Built,
     ) -> Result<Flipped, CommandError> {
         // A sync of a catalog zone is the batch of the files of its members from here on, so each
         // check of a revision reads those files. Its row keeps the summary of the sync.
@@ -2372,15 +2347,16 @@ impl crate::command::Locked<'_> {
         let syncing = lowered.is_some();
         let command = lowered.as_ref().unwrap_or(command);
         let current = self.generations.current().map_err(CommandError::Invalid)?;
-        let mut next = self.next_set(command, current, now)?;
+        // The build of the gate of a weaker channel, where it built one: the set that this stages,
+        // or the refusal that it got. A sync lowered here never meets the gate.
+        let built = built.filter(|_| !syncing);
+        let mut next = self.next_set_from(command, current, now, built)?;
         // What the set changes goes into the row of the command once, after the checks: the set as
         // the serve gate left it, with each serial that it moved, or the set as the command asked
         // for it where a check refuses it, so a refusal keeps it. A dry run never comes here.
-        #[cfg(test)]
-        crash_point(CrashBefore::Changes);
+        hooks::crash_before_in_tests(hooks::CrashBefore::Changes);
         let requested = self.changes_for(command, current, &next.files, &[]);
-        #[cfg(test)]
-        crash_point(CrashBefore::Judge);
+        hooks::crash_before_in_tests(hooks::CrashBefore::Judge);
         let judged = self.judge(command, revision, current, &mut next, now, Run::Save);
         let Judged {
             snapshot,
@@ -2404,9 +2380,9 @@ impl crate::command::Locked<'_> {
                     .moves
                     .iter()
                     .map(|moved| {
-                        Path::new(crate::zones::DIR)
+                        Path::new(crate::ZONES_DIR)
                             .join(&moved.zone)
-                            .join(crate::zones::RECORDS)
+                            .join(settings::zones::RECORDS)
                     })
                     .collect();
                 self.changes_for(command, current, &next.files, &moved)
@@ -2438,8 +2414,7 @@ impl crate::command::Locked<'_> {
             .generations
             .stage_with_marks(revision, current, &files, deletions, marks)?;
         let generation = staged.generation().clone();
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-        crash_point(CrashBefore::Mark);
+        hooks::crash_before(hooks::CrashBefore::Mark);
         // The copies at the ids of the fresh members of a sync go before the mark: a start
         // activates a staged row, so no start can serve such a copy for the new member.
         if syncing {
@@ -2448,14 +2423,12 @@ impl crate::command::Locked<'_> {
 
         // 3. Mark it staged, with what was staged, so a restart can finish it.
         self.control.stage(&command.id, &generation.to_bytes()?)?;
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-        crash_point(CrashBefore::Rows);
+        hooks::crash_before(hooks::CrashBefore::Rows);
         // The rows of the serial witness, after the stage and before the flip: the row moves
         // before the source, and a crash after the stage leaves a command that the start finishes.
         // A failed write refuses the generation.
         self.write_generation_rows(&gate)?;
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-        crash_point(CrashBefore::Flip);
+        hooks::crash_before(hooks::CrashBefore::Flip);
 
         // 4. Flip the pointer. This is the point of no return. A crash between
         //    here and step 5 leaves a generation active and a command reading
@@ -2475,8 +2448,7 @@ impl crate::command::Locked<'_> {
         if syncing {
             self.fresh_copies_dropped(revision);
         }
-        #[cfg(test)]
-        crash_point(CrashBefore::UnmovedWarning);
+        hooks::crash_before_in_tests(hooks::CrashBefore::UnmovedWarning);
         for (zone, before, after) in unmoved {
             tracing::warn!(
                 zone = %zone,
@@ -2489,7 +2461,7 @@ impl crate::command::Locked<'_> {
         for zone in &expiring {
             zone.log();
         }
-        salted.iter().for_each(crate::zones::SaltedMember::log);
+        salted.iter().for_each(settings::zones::SaltedMember::log);
         Ok(Flipped {
             generation,
             snapshot,
@@ -2532,7 +2504,7 @@ impl ConfigManager {
                     Err(_) => None,
                 };
                 match file {
-                    Some(file) => crate::error::ConfigError {
+                    Some(file) => settings::error::ConfigError {
                         file,
                         setting: invalid.setting.clone(),
                         line: invalid.line,
@@ -2561,7 +2533,7 @@ impl ConfigManager {
     /// and `configuration`.
     fn hook_refusal(&self, problem: &MachineRefusal) -> CommandError {
         let (file, setting) = match problem.setting() {
-            Some(setting) => (self.roots.config.path.join(crate::node::FILE), setting),
+            Some(setting) => (self.roots.config.path.join(settings::node::FILE), setting),
             None => (self.roots.config.path.clone(), "configuration"),
         };
         CommandError::Invalid(ConfigError::invalid(&file, setting, problem.to_string()))
@@ -2579,8 +2551,35 @@ impl crate::command::Locked<'_> {
         current: Option<u64>,
         now: i64,
     ) -> Result<NextSet, CommandError> {
-        self.check_not_stale(command, current)?;
+        self.next_set_from(command, current, now, None)
+    }
 
+    /// [`Locked::next_set`], where `built` is what [`Locked::build_set`] gave for the same
+    /// command under the same lock, as the gate of a weaker channel builds it: its set, or its
+    /// refusal. Either is taken as it is, with no second build. The check of a stale tag comes
+    /// first either way.
+    fn next_set_from(
+        &self,
+        command: &Command,
+        current: Option<u64>,
+        now: i64,
+        built: downgrade::Built,
+    ) -> Result<NextSet, CommandError> {
+        self.check_not_stale(command, current)?;
+        match built {
+            Some(built) => built,
+            None => self.build_set(command, current, now),
+        }
+    }
+
+    /// The file set that `command` makes from revision `current`, with what it deletes, with no
+    /// check of its tag. It writes nothing.
+    fn build_set(
+        &self,
+        command: &Command,
+        current: Option<u64>,
+        now: i64,
+    ) -> Result<NextSet, CommandError> {
         // 2. Build the new file set, check that it is a configuration this
         //    server can run on, and stage it.
         //
@@ -2680,7 +2679,7 @@ impl ConfigManager {
     ) -> Result<(), CommandError> {
         let count = files.len();
         let limit = hooks::max_files();
-        if count <= limit || as_an_older_build() {
+        if count <= limit || hooks::as_an_older_build() {
             return Ok(());
         }
         let running = match current {
@@ -2722,7 +2721,7 @@ impl ConfigManager {
     /// files of each zone that can warn are read from the parent.
     fn unmoved_serials(
         &self,
-        checked: &crate::Unserved,
+        checked: &settings::Unserved,
         parent: Option<&ConfigGeneration>,
         unchanged: &dyn Fn(&zone::ZoneId) -> bool,
     ) -> Vec<(zone::ZoneId, Serial, Serial)> {
@@ -2741,16 +2740,16 @@ impl ConfigManager {
             let Ok(files) = self.zone_files_in(parent, id) else {
                 continue;
             };
-            let Some(before) = crate::zones::parts_in_set(root, &files, id)
+            let Some(before) = settings::zones::parts_in_set(root, &files, id)
                 .ok()
                 .filter(|parts| parts.meta.is_some())
-                .and_then(|parts| crate::zones::one(root, id, &parts).ok())
+                .and_then(|parts| settings::zones::one(root, id, &parts).ok())
                 .filter(|before| before.held_soa().is_some())
             else {
                 continue;
             };
             let (old, new) = (before.soa().serial, zone.soa().serial);
-            if !new.is_ahead_of(old) && !crate::zones::same_records(zone, &before) {
+            if !new.is_ahead_of(old) && !settings::zones::same_records(zone, &before) {
                 unmoved.push((id.clone(), old, new));
             }
         }
@@ -2781,8 +2780,8 @@ impl ConfigManager {
         let Some(parent) = parent else {
             return Ok(false);
         };
-        let directory = Path::new(crate::zones::DIR).join(zone.as_str());
-        let meta = directory.join(crate::zones::META);
+        let directory = Path::new(crate::ZONES_DIR).join(zone.as_str());
+        let meta = directory.join(settings::zones::META);
         let in_records = |path: &Path| path.starts_with(&directory) && path != meta;
         // Maps, so the compare does not lean on the order of the manifest.
         let before: std::collections::BTreeMap<&Path, [u8; 32]> = parent
@@ -2812,7 +2811,7 @@ impl ConfigManager {
         }
         let apex_of = |bytes: &[u8]| {
             let text = std::str::from_utf8(bytes).ok()?;
-            let raw: crate::raw::Zone = toml::from_str(text).ok()?;
+            let raw: settings::raw::Zone = toml::from_str(text).ok()?;
             dns_proto::Name::from_text(raw.name.as_deref()?)
         };
         // The parent's apex comes from its generation, because the config root can already hold
@@ -2941,7 +2940,7 @@ impl ConfigManager {
             verify_against(&generation, &files, &self.generations.directory(to))?;
             // A source whose `path` the walk skips, which a build before this one took. Its file is
             // in no revision, so the words say to choose another revision rather than to rename.
-            if let Some(refused) = crate::blocking::rollback_refusal(&files, to) {
+            if let Some(refused) = settings::blocking::rollback_refusal(&files, to) {
                 return Err(CommandError::Invalid(refused));
             }
             // The serial of each zone goes forward from the serials that it served, so a secondary
@@ -2953,10 +2952,7 @@ impl ConfigManager {
         // A name that the walk of the config root skips, before the base is read: the stage would
         // write it and the manifest record it, and the next command, which reads the set by the
         // walk, would drop it.
-        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-        let older_build = self.older_build.load(std::sync::atomic::Ordering::SeqCst);
-        #[cfg(not(all(debug_assertions, any(test, feature = "test-support"))))]
-        let older_build = false;
+        let older_build = hooks::older_build(&self.hooks);
         if !older_build {
             refuse_skipped_names(&command.payload, &self.roots)?;
         }
@@ -2984,7 +2980,7 @@ impl ConfigManager {
         let base_node = match current {
             Some(_) => BaseNode::Running(
                 files
-                    .get(Path::new(crate::node::FILE))
+                    .get(Path::new(settings::node::FILE))
                     .map(|(contents, _)| contents.clone()),
             ),
             None => BaseNode::NoRevision,
@@ -3013,15 +3009,15 @@ impl ConfigManager {
         &self,
         base: &BaseNode,
         files: &FileSet,
-    ) -> Option<crate::cross_file::RunningPlace> {
-        use crate::cross_file::RunningPlace;
+    ) -> Option<settings::cross_file::RunningPlace> {
+        use settings::cross_file::RunningPlace;
         let ran = match base {
             BaseNode::NotBuilt => return None,
             BaseNode::NoRevision => return Some(RunningPlace::NoRevision),
             BaseNode::Running(ran) => ran.as_deref(),
         };
         let next = files
-            .get(Path::new(crate::node::FILE))
+            .get(Path::new(settings::node::FILE))
             .map(|(contents, _)| contents.as_slice());
         if ran == next {
             return None;
@@ -3037,13 +3033,12 @@ impl ConfigManager {
     /// Another value of the file that does not validate leaves the place known, and one of the two
     /// that does not makes it not known.
     fn place_asked_by(&self, text: &[u8]) -> Option<(Storage, Room)> {
-        #[cfg(test)]
-        if let Some(place) = self.places_for_tests.get() {
-            return place(text);
+        if let Some(place) = hooks::place_read(&self.hooks, text) {
+            return place;
         }
         let text = std::str::from_utf8(text).ok()?;
-        let raw: crate::raw::Node = toml::from_str(text).ok()?;
-        crate::node::requested_place(&raw, Path::new(crate::node::FILE)).ok()
+        let raw: settings::raw::Node = toml::from_str(text).ok()?;
+        settings::node::requested_place(&raw, Path::new(settings::node::FILE)).ok()
     }
 
     /// Refuse a generation that is not what was recorded for it.
@@ -3092,17 +3087,17 @@ impl ConfigManager {
             return tadoru_core::NegativeAnchors::default();
         };
         let generation = self.generations.directory(revision);
-        let path = generation.join(crate::server::FILE);
-        let file = std::path::Path::new(crate::server::FILE);
+        let path = generation.join(settings::server::FILE);
+        let file = std::path::Path::new(settings::server::FILE);
         crate::walk::read_below(&generation, file, max_bytes_of(file))
             .ok()
             .and_then(|bytes| String::from_utf8(bytes).ok())
-            .and_then(|text| toml::from_str::<crate::raw::Server>(&text).ok())
+            .and_then(|text| toml::from_str::<settings::raw::Server>(&text).ok())
             .and_then(|raw| {
-                crate::server::Server::validate_deferred(
+                settings::server::Server::validate_deferred(
                     raw,
                     &path,
-                    crate::cross_file::Judged::History,
+                    settings::cross_file::Judged::History,
                 )
                 .ok()
             })
@@ -3240,11 +3235,11 @@ pub fn snapshot_in(
     directory: &std::path::Path,
     roots: &Roots,
     revision: u64,
-    rows: crate::zones::Rows<'_>,
-) -> Result<crate::Unserved, CommandError> {
+    rows: settings::zones::Rows<'_>,
+) -> Result<settings::Unserved, CommandError> {
     let files = read_set(directory).map_err(CommandError::Invalid)?;
     // As the generation that runs, which the start after the restore reads it as.
-    let running = crate::cross_file::Judged::Running;
+    let running = settings::cross_file::Judged::Running;
     validate(&files, roots, revision, running, rows)
 }
 
@@ -3306,7 +3301,7 @@ pub fn admit_restored(
                     Some(std::path::Component::Normal(top)),
                     Some(std::path::Component::Normal(zone)),
                     Some(_),
-                ) if top == crate::zones::DIR => zone.to_str().map(str::to_string),
+                ) if top == crate::ZONES_DIR => zone.to_str().map(str::to_string),
                 _ => None,
             }
         })
@@ -3484,7 +3479,7 @@ fn collect_into(
                 // file, so the rule over a file set never saw it. Without this an empty
                 // `zones/home-arpa/junk/` committed and the next start refused to read the config
                 // root. Found by review.
-                crate::zones::directory_allowed(&relative)?;
+                settings::zones::directory_allowed(&relative)?;
                 let below = directory.open(&name).map_err(refused)?;
                 collect_into(
                     root,
@@ -3585,7 +3580,7 @@ fn collect_into(
 /// file that the manifest of the generation records.
 ///
 /// Opened without following a link and without blocking, judged by the descriptor, and read to at
-/// most the bound of its kind and one byte more ([`crate::read::read_regular`]), then held to its
+/// most the bound of its kind and one byte more ([`settings::read::read_regular`]), then held to its
 /// recorded digest. The caller writes these bytes and reads the file no second time. Every refusal
 /// means the file is damaged: a link, a pipe or anything else that is no regular file, a file past
 /// its bound, a read that fails, or other bytes than were recorded. The caller then writes nothing.
@@ -3759,7 +3754,7 @@ fn scope_of(relative: &std::path::Path) -> Scope {
 fn reads_empty_when_absent(relative: &std::path::Path) -> bool {
     matches!(
         relative.to_str(),
-        Some(crate::blocking::FILE | crate::clients::FILE)
+        Some(settings::blocking::FILE | settings::clients::FILE)
     )
 }
 
@@ -3816,10 +3811,6 @@ enum BaseNode {
     NotBuilt,
 }
 
-/// What reads the place of the telemetry store from the bytes of a `node.toml`, in a test.
-#[cfg(test)]
-pub(crate) type PlaceOfText = fn(&[u8]) -> Option<(Storage, Room)>;
-
 /// The file set of a command, what a rollback logs of the serials, each zone that it stops, and
 /// the `node.toml` that the set was built on ([`NextSet`]).
 type NextFiles = (
@@ -3854,7 +3845,7 @@ struct Judged {
     /// What the serve gate of the generation judged.
     gate: witness::GenerationGate,
     /// Each member that the build of a catalog zone gave a salt, logged once the generation is active.
-    salted: Vec<crate::zones::SaltedMember>,
+    salted: Vec<settings::zones::SaltedMember>,
 }
 
 /// Check that a file set is a configuration this server can run on, and return
@@ -3872,20 +3863,20 @@ struct Judged {
 /// generation that validated can be published" true by construction rather than
 /// by a second parse that could disagree with this one.
 ///
-/// `judged` is [`crate::cross_file::Judged::Running`] for the generation that runs, read again
+/// `judged` is [`settings::cross_file::Judged::Running`] for the generation that runs, read again
 /// from its directory, and for the one that a restore makes active, and `New` for every generation
 /// that a change or a rollback makes.
 fn validate(
     files: &FileSet,
     roots: &Roots,
     revision: u64,
-    judged: crate::cross_file::Judged,
-    rows: crate::zones::Rows<'_>,
-) -> Result<crate::Unserved, CommandError> {
+    judged: settings::cross_file::Judged,
+    rows: settings::zones::Rows<'_>,
+) -> Result<settings::Unserved, CommandError> {
     // The files the server cannot start without. Deleting one passed every
     // other check and left a configuration the next start refused to load,
     // because validation looked only at what was there. Found by review.
-    for required in [crate::node::FILE, crate::server::FILE] {
+    for required in [settings::node::FILE, settings::server::FILE] {
         if !files.contains_key(&PathBuf::from(required)) {
             return Err(CommandError::Invalid(ConfigError::invalid(
                 &roots.config.path.join(required),
@@ -3915,10 +3906,10 @@ fn validate(
     let mut server = None;
     // Absent is not an error. A generation written before this build has no `blocking.toml`,
     // and it has to start: no sources and no entries block nothing.
-    let mut blocking = crate::Blocking::default();
+    let mut blocking = settings::Blocking::default();
     // The same for `clients.toml`, and also for a generation that never had one: naming no
     // client means every query is the default client.
-    let mut clients = crate::clients::Checked::default();
+    let mut clients = settings::clients::Checked::default();
     // The files of each zone, gathered as the loop meets them and built after it. A zone is
     // the pair, so neither half can be checked where it is found.
     let mut zone_parts = std::collections::BTreeMap::new();
@@ -3929,18 +3920,18 @@ fn validate(
         // is in it, and a zone file that is not text is refused below with the files that must
         // parse. This came before the line under it because a path that is not text used to skip
         // the whole rule, which review found.
-        let placed = crate::zones::placement_of(path)?;
-        let is_zone_file = matches!(placed, crate::zones::Placement::Part(..));
+        let placed = settings::zones::placement_of(path)?;
+        let is_zone_file = matches!(placed, settings::zones::Placement::Part(..));
         let Some(name) = path.to_str() else { continue };
         let text = match std::str::from_utf8(contents) {
             Ok(text) => text,
             // Not text, so not a file anybody reads. Only the files that must be read are
             // refused for it; anything else is not this crate's to judge.
             Err(_)
-                if name == crate::node::FILE
-                    || name == crate::server::FILE
-                    || name == crate::blocking::FILE
-                    || name == crate::clients::FILE
+                if name == settings::node::FILE
+                    || name == settings::server::FILE
+                    || name == settings::blocking::FILE
+                    || name == settings::clients::FILE
                     || is_zone_file =>
             {
                 return Err(CommandError::Invalid(ConfigError::invalid(
@@ -3953,24 +3944,24 @@ fn validate(
         };
 
         let full = roots.config.path.join(path);
-        if name == crate::node::FILE {
-            let raw: crate::raw::Node = toml::from_str(text)
+        if name == settings::node::FILE {
+            let raw: settings::raw::Node = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            node = Some(crate::node::Node::validate(raw, &full)?);
-        } else if name == crate::server::FILE {
-            let raw: crate::raw::Server = toml::from_str(text)
+            node = Some(settings::node::Node::validate(raw, &full)?);
+        } else if name == settings::server::FILE {
+            let raw: settings::raw::Server = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            server = Some(crate::server::Server::validate_unrouted(raw, &full)?);
-        } else if name == crate::blocking::FILE {
-            let raw: crate::raw::Blocking = toml::from_str(text)
+            server = Some(settings::server::Server::validate_unrouted(raw, &full)?);
+        } else if name == settings::blocking::FILE {
+            let raw: settings::raw::Blocking = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            blocking = crate::Blocking::validate(raw, &full)?;
-        } else if name == crate::clients::FILE {
-            let raw: crate::raw::Clients = toml::from_str(text)
+            blocking = settings::Blocking::validate(raw, &full)?;
+        } else if name == settings::clients::FILE {
+            let raw: settings::raw::Clients = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            clients = crate::clients::validate(raw, &full)?;
+            clients = settings::clients::validate(raw, &full)?;
         } else {
-            crate::zones::put(&placed, text, &mut zone_parts);
+            settings::zones::put(&placed, text, &mut zone_parts);
         }
     }
 
@@ -3985,11 +3976,11 @@ fn validate(
             "was in the file set and did not reach the reader",
         ))
     };
-    let node = node.ok_or_else(|| missing_file(crate::node::FILE))?;
+    let node = node.ok_or_else(|| missing_file(settings::node::FILE))?;
     // The forwarders of `server.toml` on the routes of `node.toml`, the first check across the
     // files, because the `Server` holds the routes of its forwarders.
-    let server = crate::cross_file::routed(
-        server.ok_or_else(|| missing_file(crate::server::FILE))?,
+    let server = settings::cross_file::routed(
+        server.ok_or_else(|| missing_file(settings::server::FILE))?,
         node.routes(),
         judged,
     )?;
@@ -4000,32 +3991,36 @@ fn validate(
     // read first. The four special names are in it whatever that setting says. The rules of the
     // names run here, and those of the records on the set that the caller serves.
     let (stubs, stub_rules) =
-        crate::zones::stubs_in(&roots.config.path, &zone_parts, Some(server.forwards()))?;
-    let secondaries = std::sync::Arc::new(crate::zones::secondary_ids(&zone_parts));
-    let encrypted_secondaries = std::sync::Arc::new(crate::zones::encrypted_secondaries_in(
+        settings::zones::stubs_in(&roots.config.path, &zone_parts, Some(server.forwards()))?;
+    let secondaries = std::sync::Arc::new(settings::zones::secondary_ids(&zone_parts));
+    let encrypted_secondaries = std::sync::Arc::new(settings::zones::encrypted_secondaries_in(
         &roots.config.path,
         &zone_parts,
     )?);
-    let secondary_catalogs = crate::zones::secondary_catalogs_in(&roots.config.path, &zone_parts)?;
+    let secondary_catalogs =
+        settings::zones::secondary_catalogs_in(&roots.config.path, &zone_parts)?;
     let local_root = copies::root::root_part(&zone_parts);
-    let catalogs =
-        std::sync::Arc::new(crate::zones::catalog_ids(&zone_parts).into_iter().collect());
-    let built = crate::zones::Catalogs::of(server.zone_defaults()).with_rows(rows);
+    let catalogs = std::sync::Arc::new(
+        settings::zones::catalog_ids(&zone_parts)
+            .into_iter()
+            .collect(),
+    );
+    let built = settings::zones::Catalogs::of(server.zone_defaults()).with_rows(rows);
     let root = &roots.config.path;
     let (zones, salted) =
-        crate::zones::assemble_salted(root, zone_parts, server.local_zones(), &built)?;
+        settings::zones::assemble_salted(root, zone_parts, server.local_zones(), &built)?;
     let local_root = copies::root::root_of(root, local_root.as_ref(), server.zone_defaults())?;
     // The stub zones against each other and against `server.toml` here, and against the zones
     // where the zones are checked, as they are served, with the journals replayed, as the
     // checks of a `[[forward]]` against them are. An update can add the cut that a stub needs, so
     // the zones at their files refuse a checkpoint of the state that serves.
     let stubs = zone::Stubs::without_zones(stubs)
-        .map_err(|error| crate::zones::stub_set_refused(&roots.config.path, &error))?;
-    crate::cross_file::check_stubs(&roots.config.path, &server, &stubs)?;
+        .map_err(|error| settings::zones::stub_set_refused(&roots.config.path, &error))?;
+    settings::cross_file::check_stubs(&roots.config.path, &server, &stubs)?;
     // The digest of each list file, from the set itself, so a change of the file alone is a change
     // of the snapshot.
-    blocking.record_list_digests(files, &roots.config.path.join(crate::blocking::FILE))?;
-    let mut config = crate::Unserved {
+    blocking.record_list_digests(files, &roots.config.path.join(settings::blocking::FILE))?;
+    let mut config = settings::Unserved {
         revision,
         node,
         server,
@@ -4051,7 +4046,7 @@ fn validate(
     // The groups alone. The checks of the zones run on the zones as they are served, with the
     // journals replayed. That is in the check of a generation, in the recovery and at the start.
     // The files alone refuse a `[[forward]]` at a cut that an update added.
-    crate::cross_file::check_groups(&roots.config.path, &config.blocking, &config.clients)?;
+    settings::cross_file::check_groups(&roots.config.path, &config.blocking, &config.clients)?;
 
     // The pattern rules, compiled, after the names in them are known to be real. This is the
     // last step of `validate` that can refuse a revision, and it is the only one that builds
@@ -4060,7 +4055,7 @@ fn validate(
     // The rules of the records of the zones run after it, in the caller, on the set it serves. So
     // a revision that breaks both is refused for its patterns.
     config.patterns =
-        crate::patterns::compile(&roots.config.path, &config.blocking, &config.clients)?;
+        settings::patterns::compile(&roots.config.path, &config.blocking, &config.clients)?;
     Ok(config)
 }
 
@@ -4070,14 +4065,14 @@ fn validate(
 /// command line and the API, send batches of files alone. A batch that holds a payload of the
 /// server, such as a rollback or an update of a zone, warns of no serial: the warning is about
 /// what a person wrote, and the server moves the serials of its own changes.
-/// The settings of a revision that [`crate::grants`] reads.
+/// The settings of a revision that [`settings::grants`] reads.
 struct RunningSides {
-    blocking: crate::Blocking,
-    node: crate::Node,
+    blocking: settings::Blocking,
+    node: settings::Node,
 }
 
 /// Whether `payload` can give what only an admin may give: a rollback, or a change that names
-/// `blocking.toml` or `node.toml` ([`crate::grants`]).
+/// `blocking.toml` or `node.toml` ([`settings::grants`]).
 fn may_grant(payload: &Payload) -> bool {
     if matches!(payload, Payload::Rollback { .. }) {
         return true;
@@ -4085,7 +4080,7 @@ fn may_grant(payload: &Payload) -> bool {
     let mut paths = Vec::new();
     touched_paths(payload, &mut paths);
     paths.iter().any(|path| {
-        path == Path::new(crate::blocking::FILE) || path == Path::new(crate::node::FILE)
+        path == Path::new(settings::blocking::FILE) || path == Path::new(settings::node::FILE)
     })
 }
 
@@ -4249,12 +4244,12 @@ pub(crate) fn skipped_name_refusal(
 /// of the config root, a file of a zone, or a path that the zones directory does not permit. Such a
 /// file takes no bytes that need not be text, whether a source names it or not.
 pub(crate) fn read_as_text(path: &Path) -> bool {
-    crate::ConfigFile::ALL
+    settings::ConfigFile::ALL
         .iter()
         .any(|file| Path::new(file.name()) == path)
         || matches!(
-            crate::zones::placement_of(path),
-            Ok(crate::zones::Placement::Part(..)) | Err(_)
+            settings::zones::placement_of(path),
+            Ok(settings::zones::Placement::Part(..)) | Err(_)
         )
 }
 
@@ -4503,7 +4498,7 @@ fn apply_payload(
             files: members,
             ..
         } => {
-            let directory = Path::new(crate::zones::DIR).join(zone.as_str());
+            let directory = Path::new(crate::ZONES_DIR).join(zone.as_str());
             for member in members {
                 let path = match member {
                     Payload::ReplaceFile { path, .. }
@@ -4591,7 +4586,7 @@ pub fn edit_text(file: &Path, text: &str, payload: &Payload) -> Result<String, C
             )));
         }
     };
-    crate::edit::edit_text(file, text, &edit).map_err(CommandError::Invalid)
+    settings::edit::edit_text(file, text, &edit).map_err(CommandError::Invalid)
 }
 
 /// What a repeat of the command of `recorded` answers.
@@ -4783,14 +4778,6 @@ pub(in crate::command) enum Owed {
     Unread { row: String },
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Whether the next read of the commands that rows of changes of records name fails in
-    /// `recover`, for a test.
-    pub(in crate::command) static FAIL_RECORD_COMMANDS: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-}
-
 /// What decides a pending row of a change of records that a start leaves owed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::command) enum Until {
@@ -4947,7 +4934,7 @@ impl ConfigManager {
                 .roots
                 .config
                 .path
-                .join(crate::zones::DIR)
+                .join(crate::ZONES_DIR)
                 .join(id.as_str()),
             "zone",
             reason,
@@ -5040,7 +5027,7 @@ impl ConfigManager {
                 zone: Some(zone), ..
             }) => zone == id.as_str(),
             _ => {
-                let zones = self.roots.state.path.join(crate::zones::DIR);
+                let zones = self.roots.state.path.join(crate::ZONES_DIR);
                 prune::journal_prune::read_header(&zones, id).is_some_and(|header| {
                     header.zone == *id && header.id == zone::journal::JournalId::new(journal)
                 })
@@ -5103,13 +5090,7 @@ impl ConfigManager {
             .map(|command| command.id.clone())
             .collect();
         let read = self.control.record_change_commands(&without);
-        #[cfg(test)]
-        let read = match FAIL_RECORD_COMMANDS.with(|fail| fail.replace(false)) {
-            true => Err(StoreError::Refused {
-                problem: String::from("the commands of the rows do not read, for a test"),
-            }),
-            false => read,
-        };
+        let read = hooks::record_commands_fail().map_or(read, Err);
         let (records, undecided) = match read {
             Ok(records) => (records, std::collections::HashSet::new()),
             Err(error) => {
@@ -5857,7 +5838,7 @@ impl crate::command::Locked<'_> {
         // defines, and activating it moves the pointer to a revision the next start
         // refuses. Found by review.
         let files = self.generations.files(generation.revision)?;
-        let new = crate::cross_file::Judged::New;
+        let new = settings::cross_file::Judged::New;
         let checked = validate(&files, &self.roots, generation.revision, new, &self.rows())?;
         // The checks of the zones, with the journals replayed to the marks that the generation
         // records, as its own check ran them. The start publishes and sets the heads, so the heads
@@ -5935,8 +5916,7 @@ impl crate::command::Locked<'_> {
         }
 
         self.generations.activate(staged)?;
-        #[cfg(test)]
-        crash_point(CrashBefore::Finished);
+        hooks::crash_before_in_tests(hooks::CrashBefore::Finished);
         Ok(Finished::Activated)
     }
 }
@@ -5989,9 +5969,9 @@ pub(crate) fn bound_by_writes(
     thaws
         .chain(moves)
         .filter_map(|(zone, replaced)| {
-            let path = Path::new(crate::zones::DIR)
+            let path = Path::new(crate::ZONES_DIR)
                 .join(zone)
-                .join(crate::zones::RECORDS);
+                .join(settings::zones::RECORDS);
             let written = generation
                 .manifest
                 .iter()
@@ -6042,9 +6022,9 @@ impl ConfigManager {
             .iter()
             .filter(|ancestor| {
                 let again = moved.iter().any(|move_| move_.zone == ancestor.zone);
-                let path = Path::new(crate::zones::DIR)
+                let path = Path::new(crate::ZONES_DIR)
                     .join(&ancestor.zone)
-                    .join(crate::zones::RECORDS);
+                    .join(settings::zones::RECORDS);
                 let Some(staged) = parent
                     .manifest
                     .iter()
@@ -6129,145 +6109,110 @@ impl ConfigManager {
     }
 }
 
-/// Where a test stops the applier as a crash stops it: before the record of the command, before
-/// the flip of its generation, or after the flip and before the projection into the config root.
-/// A test of the binary reaches two of them, through [`crash_next_stage_for_tests`].
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-#[cfg_attr(not(test), allow(dead_code))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CrashBefore {
-    Record,
-    /// Past the set of files, before what it changes is read.
-    Changes,
-    /// Past that read, before the checks of the set and the write of what it changes.
-    Judge,
-    /// Past the stage of the directory, before the row says `staged`.
-    Mark,
-    /// Past the stage, before the rows of the serial witness.
-    Rows,
-    /// Past the rows of the serial witness, before the flip.
-    Flip,
-    /// Past the flip, before the warnings of a hand edit whose serial did not move.
-    UnmovedWarning,
-    Projection,
-    /// Past the flip of a staged revision that a start finishes, before its row says `activated`.
-    Finished,
-}
+/// A build without the hooks of the applier has their fallbacks, which give what the applier does
+/// alone: no crash, no step between the commands of a pass, no fault of a projection or of a read
+/// of the ledger, the place of the telemetry store that `node.toml` asks for, the state file that
+/// a start made, the time and the batch of the seed as they are, and the limit of [`MAX_FILES`].
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    use std::path::Path;
 
-/// A step of a test, given the place of the command that comes next ([`BEFORE_COMMAND`]).
-#[cfg(test)]
-pub(crate) type Step = Box<dyn FnMut(usize)>;
+    use settings::error::ConfigError;
+    use state::StoreError;
+    use tadoru_core::query_log_settings::{Room, Storage};
 
-#[cfg(test)]
-thread_local! {
-    /// A step of a test before the command at each place of an `apply_all` on this thread, after
-    /// every command before it, with its projection and its prune: a save of a person in the middle
-    /// of a pass of the watcher, or a panic, which is what a crash there leaves.
-    pub(crate) static BEFORE_COMMAND: std::cell::RefCell<Option<Step>> =
-        const { std::cell::RefCell::new(None) };
-}
+    use super::CommandError;
+    use crate::generation::FileSet;
 
-/// Run the step of [`BEFORE_COMMAND`] before the command at place `at`, where a test set one.
-#[cfg(test)]
-fn before_command(at: usize) {
-    let step = BEFORE_COMMAND.with(|step| step.borrow_mut().take());
-    if let Some(mut step) = step {
-        step(at);
-        BEFORE_COMMAND.with(|kept| *kept.borrow_mut() = Some(step));
+    /// A manager holds nothing for the hooks.
+    pub(super) struct Held;
+
+    #[inline(always)]
+    pub(super) fn held() -> Held {
+        Held
+    }
+
+    #[inline(always)]
+    pub(super) fn older_build(_: &Held) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn place_of_node(_: &Held, _: &FileSet) -> Option<(Storage, Room)> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn place_read(_: &Held, _: &[u8]) -> Option<Option<(Storage, Room)>> {
+        None
+    }
+
+    /// The points of a crash of the real module, each a point that does nothing here.
+    pub(super) enum CrashBefore {
+        Record,
+        Changes,
+        Judge,
+        Mark,
+        Rows,
+        Flip,
+        UnmovedWarning,
+        Projection,
+        Finished,
+    }
+
+    #[inline(always)]
+    pub(super) fn crash_before(_: CrashBefore) {}
+
+    #[inline(always)]
+    pub(super) fn crash_before_in_tests(_: CrashBefore) {}
+
+    #[inline(always)]
+    pub(super) fn gate_read(_: &Path) {}
+
+    #[inline(always)]
+    pub(super) fn after_the_gate(_: &super::downgrade::Built) {}
+
+    #[inline(always)]
+    pub(super) fn before_command(_: usize) {}
+
+    #[inline(always)]
+    pub(super) fn after_command(_: usize) {}
+
+    #[inline(always)]
+    pub(super) fn projection_fails(_: &Path) -> Option<ConfigError> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn record_commands_fail() -> Option<StoreError> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn finished_later() -> i64 {
+        0
+    }
+
+    #[inline(always)]
+    pub(super) fn state_file_of_a_test(_: &Path) -> Result<(), CommandError> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn seed_batch(batch: usize) -> usize {
+        batch
+    }
+
+    #[inline(always)]
+    pub(super) fn as_an_older_build() -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn max_files() -> usize {
+        super::MAX_FILES
     }
 }
-
-#[cfg(test)]
-thread_local! {
-    /// A step of a test after the outcome of the command at each place of an `apply_all` on this
-    /// thread, before its lists leave the record of what the pass owes.
-    pub(crate) static AFTER_COMMAND: std::cell::RefCell<Option<Step>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Run the step of [`AFTER_COMMAND`] after the outcome of the command at place `at`.
-#[cfg(test)]
-fn after_command(at: usize) {
-    let step = AFTER_COMMAND.with(|step| step.borrow_mut().take());
-    if let Some(mut step) = step {
-        step(at);
-        AFTER_COMMAND.with(|kept| *kept.borrow_mut() = Some(step));
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Whether the next projection on this thread fails before it writes anything, as a full
-    /// disk or a directory that cannot be written fails it.
-    pub(crate) static FAIL_NEXT_PROJECTION: std::cell::Cell<bool> = const {
-        std::cell::Cell::new(false)
-    };
-}
-
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-thread_local! {
-    /// Whether the judgment of a command on this thread admits a set of any count, as a build
-    /// before the file limit did, so a test can make the larger set that such a build left behind.
-    static AS_AN_OLDER_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Make the judgment of each command on this thread admit a set of any count, as a build before
-/// [`MAX_FILES`] did, while `on` holds. For a test of a server, a recovery or an archive that such a
-/// build left with more files.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub fn admit_any_count_for_tests(on: bool) {
-    AS_AN_OLDER_BUILD.with(|older| older.set(on));
-}
-
-/// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-fn admit_any_count_for_tests() {}
-
-/// Whether a test asked for the count of an older build on this thread.
-fn as_an_older_build() -> bool {
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    return AS_AN_OLDER_BUILD.with(std::cell::Cell::get);
-    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-    false
-}
-
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-thread_local! {
-    /// The point of the next crash that a test asked for on this thread.
-    pub(crate) static CRASH_BEFORE: std::cell::Cell<Option<CrashBefore>> = const {
-        std::cell::Cell::new(None)
-    };
-}
-
-/// A panic at `at`, where a test asked for one there, so nothing after it is written: what a crash
-/// leaves. The test catches it and opens the roots again, as a start does.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-fn crash_point(at: CrashBefore) {
-    if CRASH_BEFORE.with(|crash| crash.get()) == Some(at) {
-        CRASH_BEFORE.with(|crash| crash.set(None));
-        panic!("a crash before the {at:?}, for a test");
-    }
-}
-
-/// Make the next save of this thread panic past the stage of its generation: before the row says
-/// `staged` where `marked` is false, and before the flip where it is true. For a test of a start
-/// after a first adoption that stopped there.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub fn crash_next_stage_for_tests(marked: bool) {
-    let at = match marked {
-        true => CrashBefore::Flip,
-        false => CrashBefore::Mark,
-    };
-    CRASH_BEFORE.with(|crash| crash.set(Some(at)));
-}
-
-/// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-fn crash_next_stage_for_tests() {}
 
 #[cfg(test)]
 mod tests;
@@ -6302,7 +6247,7 @@ pub struct Projected {
     pub rescued: Vec<(PathBuf, PathBuf)>,
     /// Files of the generation that are not what its manifest records, with the summary of why,
     /// which nothing was written for ([`read_recorded`]). The summary is what a log line shows.
-    pub damaged: Vec<(PathBuf, crate::error::Logged)>,
+    pub damaged: Vec<(PathBuf, settings::error::Logged)>,
     /// Files of a frozen zone that differ from the generation, which wait for its thaw, whoever
     /// wrote them. Nothing was written, removed or kept for them, and the record of each is as it
     /// was.
@@ -6442,7 +6387,7 @@ impl ConfigManager {
         if waiting.has_new() {
             waiting
                 .look_at_directories()
-                .map_err(|error| ConfigError::unreadable(&root.join(crate::zones::DIR), &error))?;
+                .map_err(|error| ConfigError::unreadable(&root.join(crate::ZONES_DIR), &error))?;
         }
         for (path, (contents, _)) in on_disk {
             if wanted.contains(&path) {
@@ -6491,13 +6436,8 @@ impl ConfigManager {
         overwrite: Overwrite,
         carried: Carried<'_>,
     ) -> Result<Projected, ConfigError> {
-        #[cfg(test)]
-        if FAIL_NEXT_PROJECTION.with(|fail| fail.replace(false)) {
-            return Err(ConfigError::invalid(
-                &self.roots.config.path,
-                "projection",
-                "a projection that fails, for a test",
-            ));
+        if let Some(error) = hooks::projection_fails(&self.roots.config.path) {
+            return Err(error);
         }
         let root = &self.roots.config.path;
         let state = &self.roots.state.path;
@@ -6673,7 +6613,7 @@ impl ConfigManager {
         if waiting.has_new() {
             waiting
                 .look_at_directories()
-                .map_err(|error| ConfigError::unreadable(&root.join(crate::zones::DIR), &error))?;
+                .map_err(|error| ConfigError::unreadable(&root.join(crate::ZONES_DIR), &error))?;
         }
         for (path, (contents, _)) in on_disk {
             if wanted.contains(&path) {

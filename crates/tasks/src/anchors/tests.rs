@@ -664,14 +664,14 @@ async fn root_service(
 }
 
 /// A published revision of `server.toml` as `text` gives it.
-fn revision(revision: u64, text: &str) -> config::Snapshot {
-    let raw: config::raw::Server = toml::from_str(text).unwrap();
-    config::Snapshot::new(
+fn revision(revision: u64, text: &str) -> settings::Snapshot {
+    let raw: settings::raw::Server = toml::from_str(text).unwrap();
+    settings::Snapshot::new(
         revision,
-        config::Node::default(),
-        config::Server::validate(raw, Path::new("server.toml")).unwrap(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Node::default(),
+        settings::Server::validate(raw, Path::new("server.toml")).unwrap(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         Arc::default(),
     )
@@ -702,7 +702,7 @@ async fn a_refresh_with_no_set_waits_one_retry() {
     assert_eq!(service.root_keys().await, RootKeys::Failed);
     let start = Instant::now();
     let task = task(dir.path().join(FILE), trusting(&root));
-    let task = refresh(task, &service, &config::Live::new(revision(1, ""))).await;
+    let task = refresh(task, &service, &settings::Live::new(revision(1, ""))).await;
     let retry = task.tracker.retry_after(SystemTime::now());
     assert!(task.due >= start + retry && task.due <= Instant::now() + retry);
     assert_eq!(task.validated, None);
@@ -734,7 +734,7 @@ async fn a_refresh_with_a_validated_set_waits_one_refresh() {
     let service = root_service(&root, long_key_set(&root)).await;
     let start = Instant::now();
     let task = task(dir.path().join(FILE), trusting(&root));
-    let task = refresh(task, &service, &config::Live::new(revision(1, ""))).await;
+    let task = refresh(task, &service, &settings::Live::new(revision(1, ""))).await;
     let now = SystemTime::now();
     let refresh = task.tracker.refresh_after(now);
     assert_ne!(
@@ -787,7 +787,7 @@ fn watching(
     dir: &Path,
     root: &resolver::testing::Signed,
     service: DnsService,
-    live: &Arc<config::Live>,
+    live: &Arc<settings::Live>,
     clock: &Arc<ClockGate>,
 ) -> Arc<ArcSwap<AnchorReport>> {
     let opened = Opened {
@@ -841,7 +841,7 @@ async fn the_task_asks_once_validation_is_on() {
     let path = dir.path().join(FILE);
     let root = resolver::testing::Signed::around_now(".");
     let service = root_service(&root, long_key_set(&root)).await;
-    let live = Arc::new(config::Live::new(revision(
+    let live = Arc::new(settings::Live::new(revision(
         1,
         "dnssec_validation = false\n",
     )));
@@ -876,7 +876,10 @@ async fn the_task_asks_once_the_clock_is_trusted() {
     let path = dir.path().join(FILE);
     let root = resolver::testing::Signed::around_now(".");
     let service = root_service(&root, long_key_set(&root)).await;
-    let live = Arc::new(config::Live::new(revision(1, "dnssec_validation = true\n")));
+    let live = Arc::new(settings::Live::new(revision(
+        1,
+        "dnssec_validation = true\n",
+    )));
     let clock = Arc::new(ClockGate::new(
         UNIX_EPOCH,
         Instant::now(),
@@ -1030,7 +1033,7 @@ async fn a_skipped_fetch_is_not_an_attempt() {
     let tracker = Tracker::seeded(today());
     let task = task(dir.path().join(FILE), tracker.clone());
     let start = Instant::now();
-    let live = config::Live::new(revision(1, ""));
+    let live = settings::Live::new(revision(1, ""));
     let task = refresh(task, &DnsService::new(), &live).await;
     assert_eq!(task.tracker, tracker);
     assert_eq!(task.attempts, Attempts::default());
@@ -1104,7 +1107,7 @@ fn each_refresh_counts_its_outcome() {
             );
             assert_eq!(task.report.load().problem, problem);
         }
-        let live = config::Live::new(revision(1, ""));
+        let live = settings::Live::new(revision(1, ""));
         let task = runtime.block_on(refresh(task, &service, &live));
         assert_eq!(task.report.load().problem, Some(AnchorProblem::Skipped));
     });

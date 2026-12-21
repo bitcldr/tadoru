@@ -15,7 +15,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use blocklist::SourceId;
-use config::blocking::Origin;
+use settings::blocking::Origin;
 
 use crate::ApiState;
 use crate::guard::Charge;

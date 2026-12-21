@@ -17,8 +17,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use blocklist::SourceId;
 use config::Payload;
-use config::blocking::Blocking;
 use config::generation::Digests;
+use settings::blocking::Blocking;
 
 use super::identity::place_of;
 use super::landing::{self, Act, Landed, Refusal};
@@ -71,8 +71,8 @@ pub fn deletion(
 
 /// The `source` array of `blocking` without source `id`.
 fn without(blocking: &Blocking, id: &SourceId) -> Result<Payload, Problem> {
-    let path = PathBuf::from(config::blocking::FILE);
-    let mut sources = config::raw::Blocking::from(blocking)
+    let path = PathBuf::from(settings::blocking::FILE);
+    let mut sources = settings::raw::Blocking::from(blocking)
         .source
         .unwrap_or_default();
     sources.retain(|source| source.id.as_deref() != Some(id.as_str()));

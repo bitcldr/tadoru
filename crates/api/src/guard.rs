@@ -140,7 +140,7 @@ fn no_peer() -> Problem {
 /// snapshot, so one request at the moment of a commit can meet two generations. The next request
 /// reads the new one. The plan had the binary store a copy of the list at each commit, a second
 /// copy that could disagree with this layer for longer. Found by review.
-pub fn trusts(node: &config::Node, peer: std::net::IpAddr) -> bool {
+pub fn trusts(node: &settings::Node, peer: std::net::IpAddr) -> bool {
     node.api_trust().allows(peer)
 }
 
@@ -264,7 +264,7 @@ const SETTINGS_BODY: usize = 1024 * 1024;
 /// `server.toml` and `node.toml` keep [`SETTINGS_BODY`]. The cast is exact: the bound is 4 MiB,
 /// and a `usize` holds it on every target that the server builds for.
 #[allow(clippy::cast_possible_truncation)]
-const LISTS_BODY: usize = config::MAX_FILE_BYTES as usize;
+const LISTS_BODY: usize = settings::MAX_FILE_BYTES as usize;
 
 /// The most body of a small change, such as a login or a refresh.
 pub(crate) const SMALL_BODY: usize = 16 * 1024;

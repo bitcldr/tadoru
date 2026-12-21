@@ -1216,7 +1216,7 @@ pub(crate) mod tests {
     /// test on its own thread then loses the line. Under the load of the whole suite, that lost the
     /// warning of a damaged list file. With a second
     /// subscriber that never goes, every live subscriber, the capture included, decides each line
-    /// met after the first capture registers. `capture` in the tests of `crates/config/src/zones.rs`
+    /// met after the first capture registers. `capture` in the tests of `crates/settings/src/zones.rs`
     /// does the same.
     fn registered_beside() {
         static BESIDE: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();

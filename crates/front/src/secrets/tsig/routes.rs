@@ -57,7 +57,7 @@ pub fn spawn(
     runtime: &tokio::runtime::Handle,
     secrets: Secrets,
     served: TsigServed,
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
     asks: mpsc::Receiver<TsigAsk>,
 ) -> Forwarder {
     let (stop, stopped) = oneshot::channel();
@@ -68,7 +68,7 @@ pub fn spawn(
 async fn run(
     secrets: Secrets,
     served: TsigServed,
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
     mut asks: mpsc::Receiver<TsigAsk>,
     mut stopped: oneshot::Receiver<()>,
 ) {
@@ -160,7 +160,7 @@ fn shown(name: &Name<'_>) -> String {
 }
 
 /// One change, to its end: the secret task, the log line, the permit and the charge, the answer.
-async fn change(secrets: Secrets, live: Arc<config::Live>, ask: KeyAsk) {
+async fn change(secrets: Secrets, live: Arc<settings::Live>, ask: KeyAsk) {
     let KeyAsk {
         change,
         actor,
@@ -244,7 +244,7 @@ fn may_be_gone(answer: &KeyAnswer) -> bool {
 /// primaries say what stops. A rule of `[[update.forward]]` with `from` gives no warning here:
 /// without the key in the set, it forwards the updates of the name as those of a key that the
 /// server does not hold. A rule of `key` alone then forwards nobody, so it warns as any rule does.
-fn named_after_remove(live: &config::Live, name: &Name<'static>) {
+fn named_after_remove(live: &settings::Live, name: &Name<'static>) {
     use config::tsig_uses::KeyRole;
     let snapshot = live.snapshot();
     let uses = config::tsig_uses::KeyUses::of(&snapshot);
@@ -274,16 +274,16 @@ fn named_after_remove(live: &config::Live, name: &Name<'static>) {
     }
     for (zone, role) in files {
         let words = match (role, zone) {
-            (KeyRole::Notify, _) => config::transfer::unheld_notify(zone, name),
-            (KeyRole::Primaries, Some(id)) => config::transfer::unheld_primary(id, name),
+            (KeyRole::Notify, _) => settings::transfer::unheld_notify(zone, name),
+            (KeyRole::Primaries, Some(id)) => settings::transfer::unheld_primary(id, name),
             (KeyRole::Rule | KeyRole::Forward { .. } | KeyRole::Primaries, _) => {
-                config::transfer::unheld(zone, name)
+                settings::transfer::unheld(zone, name)
             }
         };
         tracing::warn!(target: TARGET, key = %shown(name), "{words}");
     }
     for (catalog, setting) in profiles {
-        let words = config::transfer::unheld_member(catalog, &setting, name);
+        let words = settings::transfer::unheld_member(catalog, &setting, name);
         tracing::warn!(target: TARGET, key = %shown(name), "{words}");
     }
 }

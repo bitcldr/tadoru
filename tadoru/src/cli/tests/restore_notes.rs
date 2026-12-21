@@ -25,11 +25,11 @@ const RECORDS: &str = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ 
                        api IN A 192.0.2.81\n";
 
 /// A start as the binary runs it, which gives its manager and what it published.
-fn started(roots: &Roots) -> (ConfigManager, Arc<config::Live>) {
+fn started(roots: &Roots) -> (ConfigManager, Arc<settings::Live>) {
     config::make_roots(roots).unwrap();
     let _claim = crate::cli::tests::owned(&roots.state.path);
     let now = state::backup::now();
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     let manager = ConfigManager::open(roots)
         .unwrap()
         .with_live(Arc::clone(&live));
@@ -427,7 +427,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
         ),
         "{swept:?}"
     );
-    let holds = |live: &config::Live| {
+    let holds = |live: &settings::Live| {
         live.load()
             .zones
             .iter()

@@ -126,7 +126,7 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager
         .zones()
         .submit_update(command("u1", add("a", 1)), 200)
@@ -344,7 +344,7 @@ fn a_lost_remake_keeps_the_anchor_not_the_floor() {
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
     let first = reading.header.id;
     let remake = Header {
@@ -409,7 +409,7 @@ fn a_remake_of_a_listed_zone_is_marked_from_its_floor() {
         with_records(&manager, "host IN A 192.0.2.80\n");
         assert_eq!(running_record(&manager).1, ["example-test"]);
         let revision = manager.generations.current().unwrap().unwrap();
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
         let first = reading.header.id;
         let remake = Header {
@@ -540,7 +540,7 @@ fn a_remake_comes_only_after_its_check() {
                 Revision::new(revision),
             )
             .unwrap();
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         drop(Journal::create(&zones, &header).unwrap());
         manager.control.record_in_place(header.id.octets()).unwrap();
         drop(manager);
@@ -594,7 +594,7 @@ fn a_remake_comes_only_after_its_check() {
                 std::os::unix::fs::symlink(dir.path().join("nowhere"), &directory).unwrap();
             }
             "zones a link to nothing" => {
-                let zones = dir.path().join("state").join(crate::zones::DIR);
+                let zones = dir.path().join("state").join(crate::ZONES_DIR);
                 std::fs::remove_dir_all(&zones).unwrap();
                 #[cfg(unix)]
                 std::os::unix::fs::symlink(dir.path().join("nowhere"), &zones).unwrap();
@@ -716,7 +716,7 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
                 Revision::new(revision),
             )
             .unwrap();
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         drop(Journal::create(&zones, &header).unwrap());
         manager.control.record_in_place(header.id.octets()).unwrap();
         drop(manager);
@@ -866,7 +866,7 @@ fn a_zone_with_an_anchor_is_remade_only_where_its_journal_stops_it() {
                         Revision::new(revision),
                     )
                     .unwrap();
-                let zones = dir.path().join("state").join(crate::zones::DIR);
+                let zones = dir.path().join("state").join(crate::ZONES_DIR);
                 drop(Journal::create(&zones, &header).unwrap());
                 manager.control.record_in_place(header.id.octets()).unwrap();
                 (dir, header.id.octets())
@@ -898,7 +898,7 @@ fn a_zone_with_an_anchor_is_remade_only_where_its_journal_stops_it() {
                     base_checksum: [0; 32],
                     replacement: None,
                 };
-                let zones = dir.path().join("state").join(crate::zones::DIR);
+                let zones = dir.path().join("state").join(crate::ZONES_DIR);
                 let made = Journal::create(&zones, &other).unwrap();
                 drop(made);
                 let other_file = zones.join("other-test").join(FILE);
@@ -923,7 +923,7 @@ fn a_zone_with_an_anchor_is_remade_only_where_its_journal_stops_it() {
                     zone: zone::ZoneId::new("other-test").unwrap(),
                     ..own
                 };
-                let zones = dir.path().join("state").join(crate::zones::DIR);
+                let zones = dir.path().join("state").join(crate::ZONES_DIR);
                 drop(Journal::create(&zones, &other).unwrap());
                 std::fs::rename(zones.join("other-test").join(FILE), journal(&dir)).unwrap();
             }
@@ -965,7 +965,7 @@ fn a_zone_with_an_anchor_is_remade_only_where_its_journal_stops_it() {
                         base_checksum: [0; 32],
                         replacement: None,
                     };
-                    let zones = dir.path().join("state").join(crate::zones::DIR);
+                    let zones = dir.path().join("state").join(crate::ZONES_DIR);
                     drop(Journal::create(&zones, &other).unwrap());
                     std::fs::rename(zones.join("other-test").join(FILE), journal(&dir)).unwrap();
                 }
@@ -1111,7 +1111,7 @@ fn a_ledger_that_fails_inside_the_reading_of_the_start_decides_no_remake() {
                         Revision::new(revision),
                     )
                     .unwrap();
-                let zones = dir.path().join("state").join(crate::zones::DIR);
+                let zones = dir.path().join("state").join(crate::ZONES_DIR);
                 drop(Journal::create(&zones, &header).unwrap());
                 manager.control.record_in_place(header.id.octets()).unwrap();
                 manager
@@ -1172,7 +1172,7 @@ fn a_stop_after_a_failed_read_of_the_ledger_is_a_failure() {
         .submit_update(command("u2", add("b", 2)), 260)
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
     let cut = Header {
         zone: example_test(),
@@ -1233,7 +1233,7 @@ fn a_stop_after_a_failed_read_of_the_ledger_is_a_failure() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager
         .zones()
         .submit_update(command("u1", add("a", 1)), 200)
@@ -1321,7 +1321,7 @@ fn a_stop_after_a_failed_read_of_the_ledger_is_a_failure() {
             Revision::new(revision),
         )
         .unwrap();
-    drop(Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap());
+    drop(Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap());
     manager.control.record_in_place(header.id.octets()).unwrap();
     manager
         .control
@@ -1464,7 +1464,7 @@ fn a_zone_with_no_anchor_replaces_its_last_journal() {
                     Revision::new(made_under),
                 )
                 .unwrap();
-            let zones = dir.path().join("state").join(crate::zones::DIR);
+            let zones = dir.path().join("state").join(crate::ZONES_DIR);
             drop(Journal::create(&zones, &header).unwrap());
             manager.control.record_in_place(journal_id).unwrap();
             manager
@@ -1496,7 +1496,7 @@ fn a_zone_with_no_anchor_replaces_its_last_journal() {
                 zone: zone::ZoneId::new("other-test").unwrap(),
                 ..header.clone()
             };
-            let zones = dir.path().join("state").join(crate::zones::DIR);
+            let zones = dir.path().join("state").join(crate::ZONES_DIR);
             drop(Journal::create(&zones, &other).unwrap());
             std::fs::rename(zones.join("other-test").join(FILE), journal(&dir)).unwrap();
         }
@@ -1598,7 +1598,7 @@ fn a_zone_with_no_anchor_replaces_the_journal_in_its_file_first() {
             base_checksum: [0; 32],
             replacement: None,
         };
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         if case == "zero id" {
             // Written by hand, because the writer refuses a header it cannot read back.
             let mut bytes = Vec::new();
@@ -1985,7 +1985,7 @@ fn what_is_left_and_no_finished_remake_goes_on_to_the_decision() {
                     replacement: None,
                 };
                 let revision = manager.generations.current().unwrap().unwrap();
-                let zones = dir.path().join("state").join(crate::zones::DIR);
+                let zones = dir.path().join("state").join(crate::ZONES_DIR);
                 if case != "no anchor" {
                     manager
                         .control
@@ -2064,7 +2064,7 @@ fn a_remake_left_in_its_new_file_is_finished_by_the_next_update() {
             Revision::new(revision),
         )
         .unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     drop(Journal::create(&zones, &header).unwrap());
     manager.control.record_in_place(header.id.octets()).unwrap();
     generation(&manager, "note", note(), 250);
@@ -2232,7 +2232,7 @@ fn a_remake_beside_a_journal_that_cannot_be_read_is_unreadable() {
     let directory = dir
         .path()
         .join("state")
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("other-test");
     let mode = |mode| std::fs::Permissions::from_mode(mode);
     std::fs::set_permissions(&directory, mode(0o311)).unwrap();

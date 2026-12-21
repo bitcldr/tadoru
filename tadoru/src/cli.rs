@@ -6,9 +6,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use config::list_import::{self, Pattern};
 use config::{ConfigManager, Owner, Payload, Roots};
 use dns_proto::Serial;
+use settings::list_import::{self, Pattern};
 
 use crate::socket::{Answer, Running};
 
@@ -230,8 +230,8 @@ fn stored_proxy_password(held: &Held) -> Result<Option<outbound::Credential>, St
 /// The config root only where no revision runs. Every revision holds a `node.toml`, so a running
 /// one without it is damaged, and the checkout is not what runs. Review found the checkout read
 /// in its place.
-fn running_node(manager: &ConfigManager, roots: &Roots) -> Result<config::Node, String> {
-    let running = running_bytes(manager, config::node::FILE)?;
+fn running_node(manager: &ConfigManager, roots: &Roots) -> Result<settings::Node, String> {
+    let running = running_bytes(manager, settings::node::FILE)?;
     let current = manager
         .generations()
         .current()
@@ -239,7 +239,7 @@ fn running_node(manager: &ConfigManager, roots: &Roots) -> Result<config::Node, 
     node_of(
         running,
         current,
-        &roots.config.path.join(config::node::FILE),
+        &roots.config.path.join(settings::node::FILE),
     )
 }
 
@@ -250,21 +250,21 @@ fn node_of(
     running: Option<Vec<u8>>,
     current: Option<u64>,
     file: &Path,
-) -> Result<config::Node, String> {
+) -> Result<settings::Node, String> {
     match (running, current) {
         (Some(bytes), _) => {
             let text = String::from_utf8(bytes)
                 .map_err(|_| String::from("the configuration that is running is not text"))?;
-            let raw: config::raw::Node =
+            let raw: settings::raw::Node =
                 toml::from_str(&text).map_err(|error| format!("{}: {error}", file.display()))?;
-            config::Node::validate(raw, file).map_err(|error| error.to_string())
+            settings::Node::validate(raw, file).map_err(|error| error.to_string())
         }
         (None, Some(revision)) => Err(format!(
             "revision {revision} holds no {}, which every configuration holds. Roll back to a \
              revision that verifies, or restore from a backup",
-            config::node::FILE
+            settings::node::FILE
         )),
-        (None, None) => config::Node::read(file).map_err(|error| error.to_string()),
+        (None, None) => settings::Node::read(file).map_err(|error| error.to_string()),
     }
 }
 
@@ -625,12 +625,12 @@ struct StoppedChecks {
 }
 
 impl config::command::Preflight for StoppedChecks {
-    fn preflight(&self, snapshot: &config::Snapshot) -> Result<(), config::MachineRefusal> {
+    fn preflight(&self, snapshot: &settings::Snapshot) -> Result<(), config::MachineRefusal> {
         crate::node_refusals(
             &self.root,
             &snapshot.server,
             &snapshot.node,
-            config::cross_file::Dns01Zones::of(snapshot),
+            settings::cross_file::Dns01Zones::of(snapshot),
         )
         .map_err(config::MachineRefusal::Node)?;
         self.trust

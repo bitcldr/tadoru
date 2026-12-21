@@ -530,7 +530,7 @@ async fn a_file_up_to_the_bound_of_one_file_is_taken() {
     let (_dir, state, manager, _) = crate::testing::served();
     replaced(&manager, FILE);
     let socket = crate::testing::router(state, crate::Door::Socket);
-    let bound = usize::try_from(config::MAX_FILE_BYTES).unwrap();
+    let bound = usize::try_from(settings::MAX_FILE_BYTES).unwrap();
     let tail = "\nmode = \"nodata\"\n";
     let full = format!("#{}{tail}", "x".repeat(bound - 1 - tail.len()));
     assert_eq!(full.len(), bound);

@@ -247,7 +247,7 @@ fn validate_refuses_half_a_zone_and_names_the_directory() {
     );
 
     // Either file alone is refused, with the directory to pass instead.
-    for name in [config::zones::META, config::zones::RECORDS] {
+    for name in [settings::zones::META, settings::zones::RECORDS] {
         let problem = validate(&zone.join(name), &roots, false, false)
             .problem()
             .unwrap_or_default();

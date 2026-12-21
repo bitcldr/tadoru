@@ -17,12 +17,12 @@
 
 use std::net::SocketAddr;
 
-use config::catalog::FORWARDERS;
 use dns_proto::{Class, Name, RecordType};
 use resolver::dns_client::{
     AfterTruncation, AttemptOutcome, ClientQuery, ClientServer, Gate, Lingering, Transports, ask,
 };
 use resolver::{Recursion, SocketBudget, TlsClients};
+use settings::catalog::FORWARDERS;
 use tadoru_core::{AttemptTime, ClientQuestion, ClientTarget};
 use tokio::time::{Duration, Instant};
 

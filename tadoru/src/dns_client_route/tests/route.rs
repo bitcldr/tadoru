@@ -28,7 +28,7 @@ fn operator_state(dir: &Path, control: DnsClientControl) -> api::ApiState {
     };
     config::prepare(&roots).unwrap();
     state::testing::state_file(&roots.state.path).unwrap();
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     let manager = Arc::new(
         config::ConfigManager::open(&roots)
             .unwrap()
@@ -299,7 +299,7 @@ async fn a_refused_host_name_answers_200_and_counts() {
     let held: Held = Arc::default();
     let go = Arc::new(tokio::sync::Semaphore::new(0));
     let asking = Asking {
-        live: Arc::new(config::Live::starting()),
+        live: Arc::new(settings::Live::starting()),
         listeners,
         transports: Transports::new(resolver::SocketBudget::new(8)),
     };

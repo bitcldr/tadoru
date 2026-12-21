@@ -137,13 +137,13 @@ fn started(
     Held,
     Arc<tokio::sync::Semaphore>,
 ) {
-    started_with(listeners, Arc::new(config::Live::starting()))
+    started_with(listeners, Arc::new(settings::Live::starting()))
 }
 
 /// The same, on `live`.
 fn started_with(
     listeners: Vec<DnsListener>,
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
 ) -> (
     DnsClientControl,
     watch::Sender<Arc<[DnsListener]>>,
@@ -673,7 +673,7 @@ async fn the_real_ask_answers_over_udp() {
         transport: Transport::Udp,
     }]));
     let asking = Asking {
-        live: Arc::new(config::Live::starting()),
+        live: Arc::new(settings::Live::starting()),
         listeners: reader,
         transports: Transports::new(resolver::SocketBudget::new(8)),
     };
@@ -707,7 +707,7 @@ async fn the_real_ask_over_quic_never_runs_out_of_its_one_socket() {
     }]));
     let clients = resolver::TlsClients::new(peer.roots.clone()).unwrap();
     let asking = Asking {
-        live: Arc::new(config::Live::starting()),
+        live: Arc::new(settings::Live::starting()),
         listeners: reader,
         transports: Transports::new(resolver::SocketBudget::new(1)).with_tls(&clients),
     };
@@ -750,7 +750,7 @@ async fn the_real_ask_over_http3_answers_with_its_status() {
     }]));
     let clients = resolver::TlsClients::new(peer.roots.clone()).unwrap();
     let asking = Asking {
-        live: Arc::new(config::Live::starting()),
+        live: Arc::new(settings::Live::starting()),
         listeners: reader,
         transports: Transports::new(resolver::SocketBudget::new(1)).with_tls(&clients),
     };
@@ -823,17 +823,17 @@ fn retried(query: &ClientQuery) -> ClientReply {
 }
 
 /// A live configuration with `store_names` as given.
-fn live_with(store_names: bool) -> config::Snapshot {
-    let raw: config::raw::Server =
+fn live_with(store_names: bool) -> settings::Snapshot {
+    let raw: settings::raw::Server =
         toml::from_str(&format!("store_names = {store_names}\n")).unwrap();
-    let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-    let starting = config::Live::starting().snapshot();
-    config::Snapshot::new(
+    let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    let starting = settings::Live::starting().snapshot();
+    settings::Snapshot::new(
         starting.revision + 1,
         starting.node.clone(),
         server,
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         Arc::default(),
     )
@@ -844,7 +844,7 @@ fn live_with(store_names: bool) -> config::Snapshot {
 #[tokio::test]
 async fn no_text_from_outside_reaches_a_line() {
     for store_names in [true, false] {
-        let live = Arc::new(config::Live::new(live_with(store_names)));
+        let live = Arc::new(settings::Live::new(live_with(store_names)));
         let (control, _publish, _held, _go) = started_with(Vec::new(), live);
         let (_guard, read) = capture();
         let answered = converted(
@@ -949,7 +949,7 @@ fn each_problem_is_logged_as_its_row_says() {
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn the_line_follows_store_names_as_it_is_written() {
-    let live = Arc::new(config::Live::new(live_with(true)));
+    let live = Arc::new(settings::Live::new(live_with(true)));
     let (control, _publish, held, go) = started_with(Vec::new(), Arc::clone(&live));
     let (_guard, read) = capture();
     let entry =
@@ -1009,7 +1009,7 @@ async fn the_line_follows_store_names_as_it_is_written() {
 #[tokio::test]
 async fn a_refused_target_writes_its_warning() {
     for store_names in [true, false] {
-        let live = Arc::new(config::Live::new(live_with(store_names)));
+        let live = Arc::new(settings::Live::new(live_with(store_names)));
         let (control, _publish, _held, _go) = started_with(Vec::new(), live);
         let (_guard, read) = capture();
         let asked = control
@@ -1030,7 +1030,7 @@ async fn a_refused_target_writes_its_warning() {
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_line_names_nothing_that_was_asked_while_names_were_off() {
-    let live = Arc::new(config::Live::new(live_with(false)));
+    let live = Arc::new(settings::Live::new(live_with(false)));
     let (control, _publish, held, go) = started_with(Vec::new(), Arc::clone(&live));
     let (_guard, read) = capture();
     let handler = {
@@ -1083,7 +1083,7 @@ fn each_line_names_its_question_for_both_ons_alone() {
         resolved: Vec::new(),
     };
     for (start, now) in [(false, false), (false, true), (true, false), (true, true)] {
-        let live = config::Live::new(live_with(now));
+        let live = settings::Live::new(live_with(now));
         let (_guard, read) = capture();
         log_refused(
             &live,

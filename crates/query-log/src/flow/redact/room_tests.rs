@@ -14,7 +14,9 @@ use super::rewrite_tests::stalled;
 use super::{JOB_FILE, RedactError, Ticket, job_bytes};
 use crate::Column;
 use crate::durable::Tree;
-use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, STATS_DAYS, free, lists_month, send, taken};
+use crate::flow::testing::{
+    HOUR, NOW, PATIENCE, Run, STATS_DAYS, free, lists_month, send, step_shown, taken,
+};
 use crate::frame::{Boundary, JobDue, JobRoom};
 use crate::rollup::{MonthRoom, admission_need, month_path, months};
 
@@ -59,7 +61,7 @@ fn sealed_in(half: Option<u64>) -> Run {
     send(&run, 0, 10, NOW);
     taken(&run);
     super::fault_tests::synced(&run);
-    run.step(Duration::from_secs(3_600));
+    step_shown(&run, Duration::from_secs(3_600));
     run.step_until("a month file", Duration::from_secs(120), |_| {
         months(&tree_of(&run)).is_ok_and(|months| !months.is_empty())
     });
@@ -686,7 +688,7 @@ fn a_seal_that_waits_at_the_admission_lands_and_the_job_ends() {
     }
     send(&run, 10, 10, wall);
     taken(&run);
-    run.step(Duration::from_secs(3_600));
+    step_shown(&run, Duration::from_secs(3_600));
     run.step_until("a seal that waits", Duration::from_secs(60), |flow| {
         flow.health().rollups_waits.is_some()
     });

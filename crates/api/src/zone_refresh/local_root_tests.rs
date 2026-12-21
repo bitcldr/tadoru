@@ -109,7 +109,7 @@ async fn a_full_refresh_of_the_local_root_reaches_the_task() {
 async fn a_view_ahead_of_the_state_of_the_local_root_asks_nothing() {
     let mut rooted = rooted(Role::Operator, ROOT_META, RECURSE);
     let view = rooted.manager.zones().zone_view().unwrap();
-    let snapshot = config::Snapshot {
+    let snapshot = settings::Snapshot {
         revision: view.snapshot.revision + 1,
         ..(*view.snapshot).clone()
     };

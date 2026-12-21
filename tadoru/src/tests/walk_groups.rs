@@ -279,20 +279,21 @@ impl World {
     /// The settings of the revision of `text`, with the stub `lab.example` where `stub` names
     /// its servers, and the walk routed to this world.
     fn settings(&self, text: &str, stub: Option<&str>) -> pipeline::Settings {
-        let raw: config::raw::Server = toml::from_str(&format!(
+        let raw: settings::raw::Server = toml::from_str(&format!(
             "root_hints = [\"{ROOT}\"]\nqname_minimization = \"off\"\nipv6 = \"disabled\"\n\
              upstream_timeout_ms = 10000\nresolution_deadline_ms = 10000\n\
              dnssec_validation = false\n{text}"
         ))
         .unwrap();
-        let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-        let node: config::raw::Node = toml::from_str("allow_recursion = [\"0.0.0.0/0\"]").unwrap();
-        let node = config::Node::validate(node, std::path::Path::new("node.toml")).unwrap();
-        let mut snapshot = config::Snapshot::new(
+        let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        let node: settings::raw::Node =
+            toml::from_str("allow_recursion = [\"0.0.0.0/0\"]").unwrap();
+        let node = settings::Node::validate(node, std::path::Path::new("node.toml")).unwrap();
+        let mut snapshot = settings::Snapshot::new(
             1,
             node,
             server,
-            config::Blocking::default(),
+            settings::Blocking::default(),
             Default::default(),
             std::collections::BTreeMap::new(),
             Arc::default(),
@@ -378,9 +379,9 @@ fn the_setting_reaches_the_walk() {
         ("recursion_parallel = 2\n", resolver::Parallel::Two),
         ("recursion_parallel = 3\n", resolver::Parallel::Three),
     ] {
-        let raw: config::raw::Server = toml::from_str(text).unwrap();
-        let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-        let walk = walk_of(&server, &config::Node::default(), &Walking::default());
+        let raw: settings::raw::Server = toml::from_str(text).unwrap();
+        let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        let walk = walk_of(&server, &settings::Node::default(), &Walking::default());
         assert_eq!(walk.parallel(), parallel, "{text:?}");
     }
 }

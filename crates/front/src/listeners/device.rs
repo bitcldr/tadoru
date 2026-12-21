@@ -625,7 +625,7 @@ impl Listeners {
     /// as an edit of a zone, is not refused for a device that went down since.
     pub fn probe_devices(
         &self,
-        node: &config::Node,
+        node: &settings::Node,
     ) -> Result<(), config::command::SettingRefusal> {
         let served = self.devices();
         let asked = match self.asked.lock() {
@@ -668,7 +668,7 @@ impl Listeners {
 
     /// Keep what `node`, the revision that this commit puts in force, asks for each entry of the
     /// six lists, for [`Listeners::probe_devices`].
-    pub(super) fn note_asked(&self, node: &config::Node) {
+    pub(super) fn note_asked(&self, node: &settings::Node) {
         let now = ListenList::ALL
             .into_iter()
             .flat_map(|list| {

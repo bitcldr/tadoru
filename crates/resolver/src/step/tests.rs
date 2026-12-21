@@ -497,17 +497,80 @@ fn nxdomain_for_a_target_outside_the_zone_restarts() {
     );
 }
 
+/// Two aliases of one name with two targets. Some name servers send them, and public resolvers
+/// follow one. The walk follows the target first in the canonical order, whatever the order of the
+/// section, and keeps that alias alone, so the answer it builds holds one chain.
 #[test]
-fn two_aliases_of_one_name_are_refused() {
+fn two_aliases_of_one_name_lead_to_the_first_target() {
     let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
     message
         .answers
-        .push(cname("www.example.com", "one.example.com"));
+        .push(cname("www.example.com", "two.example.com"));
     message
         .answers
-        .push(cname("www.example.com", "two.example.com"));
+        .push(cname("www.example.com", "one.example.com"));
+    message.answers.push(a("one.example.com", [192, 0, 2, 1]));
+    message.answers.push(a("two.example.com", [192, 0, 2, 2]));
+
+    for _ in 0..2 {
+        let step = read(&message, "www.example.com", RecordType::A, "example.com");
+        let Step::Answered { records, .. } = step else {
+            panic!("{step:?}");
+        };
+        assert_eq!(
+            records,
+            vec![
+                cname("www.example.com", "one.example.com"),
+                a("one.example.com", [192, 0, 2, 1]),
+            ]
+        );
+        message.answers.swap(0, 1);
+    }
+}
+
+/// The same, where the first target is outside the zone: the walk asks again for it alone.
+#[test]
+fn two_aliases_of_one_name_restart_at_the_first_target() {
+    let mut message = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+    message
+        .answers
+        .push(cname("www.example.com", "z.example.com"));
+    message
+        .answers
+        .push(cname("www.example.com", "edge.cdn.ca"));
 
     let step = read(&message, "www.example.com", RecordType::A, "example.com");
+
+    let Step::Restart {
+        effective, records, ..
+    } = step
+    else {
+        panic!("{step:?}");
+    };
+    assert_eq!(effective, name("edge.cdn.ca"));
+    assert_eq!(records, vec![cname("www.example.com", "edge.cdn.ca")]);
+}
+
+/// Below a DNAME, a name owns the one alias the DNAME implies, so a second one is still refused.
+#[test]
+fn two_aliases_below_a_dname_are_refused() {
+    let mut message = reply("www.old.example.com", RecordType::A, Rcode::NOERROR, true);
+    message
+        .answers
+        .push(dname("old.example.com", "new.example.com"));
+    message
+        .answers
+        .push(cname("www.old.example.com", "www.new.example.com"));
+    message
+        .answers
+        .push(cname("www.old.example.com", "a.new.example.com"));
+
+    let step = read(
+        &message,
+        "www.old.example.com",
+        RecordType::A,
+        "example.com",
+    );
 
     assert_eq!(step, Step::Useless(Useless::BrokenChain));
 }

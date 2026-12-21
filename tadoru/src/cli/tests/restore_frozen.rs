@@ -668,11 +668,11 @@ fn an_orphan_or_a_waiting_thaw_says_what_the_restored_revision_does() {
 /// A start as [`super::witness_commands::a_start`] runs it, which gives its manager and what it
 /// published.
 #[cfg(debug_assertions)]
-fn started(roots: &Roots) -> (ConfigManager, std::sync::Arc<config::Live>) {
+fn started(roots: &Roots) -> (ConfigManager, std::sync::Arc<settings::Live>) {
     config::make_roots(roots).unwrap();
     let _claim = crate::cli::tests::owned(&roots.state.path);
     let now = state::backup::now();
-    let live = std::sync::Arc::new(config::Live::starting());
+    let live = std::sync::Arc::new(settings::Live::starting());
     let manager = ConfigManager::open(roots)
         .unwrap()
         .with_live(std::sync::Arc::clone(&live));

@@ -33,7 +33,7 @@
 //!   the rule above. Through the proxy the host is held to what this server can see of it: an
 //!   address to the classifier, and a name to its form (a single label, a special name of the
 //!   house, a name that ends in a number). The control for every other name is that an admin alone
-//!   adds a URL outside the catalog through the proxy (`config::grants`). A request
+//!   adds a URL outside the catalog through the proxy (`settings::grants`). A request
 //!   that the proxy cannot carry fails, and never goes direct.
 //! - A failure carries a kind beside its text ([`blocklist::record::Unreached`]): a role below
 //!   admin, and the log, read the kind alone.
@@ -82,7 +82,7 @@ const PIECE: usize = 1024;
 /// What to ask an origin for.
 #[derive(Debug, Clone)]
 pub struct Asking {
-    /// The URL, which `config::blocking` has already checked is `https` with a host.
+    /// The URL, which `settings::blocking` has already checked is `https` with a host.
     pub url: String,
     /// The entity tag of the body this server already has, for a conditional request.
     pub etag: Option<String>,

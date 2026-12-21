@@ -41,7 +41,7 @@ pub struct Frozen {
     pub zone: String,
     /// The serial of the zone at the freeze, which the edited file must pass where its records
     /// change.
-    #[serde(with = "config::serial_number")]
+    #[serde(with = "settings::serial_number")]
     #[schema(value_type = u32)]
     pub serial: Serial,
     /// When the freeze was made, in seconds since 1970.
@@ -459,7 +459,7 @@ const ATTEMPTS: usize = 3;
 /// settle are never frozen in the view, though their journal can end in a freeze, so the manager
 /// decides those and says what stops them.
 fn refused_by_view(
-    snapshot: &config::Snapshot,
+    snapshot: &settings::Snapshot,
     statuses: &std::collections::BTreeMap<zone::ZoneId, config::command::view::ZoneStatus>,
     verb: Verb,
     id: &zone::ZoneId,

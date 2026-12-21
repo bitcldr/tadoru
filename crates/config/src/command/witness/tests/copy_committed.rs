@@ -66,7 +66,7 @@ fn check_asked(
         from: primary(),
         at: at(now),
         ask: ask_of(manager, live, None),
-        zonemd: crate::zones::ZonemdPolicy::Verify,
+        zonemd: settings::zones::ZonemdPolicy::Verify,
     };
     manager
         .zones()

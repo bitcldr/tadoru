@@ -11,9 +11,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use config::{ConfigManager, Live, Payload, RootLoaded};
+use config::{ConfigManager, Payload, RootLoaded};
 use dns_proto::RecordType;
 use metrics_exporter_prometheus::PrometheusBuilder;
+use settings::Live;
 use tadoru_core::ClockGate;
 use zone::copy::{CopyOutcome, CopyTransferKind, VerificationOutcome};
 
@@ -132,7 +133,10 @@ fn rooted(sources: &[&Source]) -> Rooted {
             Ok::<(), config::CommandError>(())
         })
         .unwrap();
-    assert_eq!(live.local_root().usage(), config::RootUse::Usable);
+    assert_eq!(
+        live.local_root().usage(),
+        settings::local_root_state::RootUse::Usable
+    );
     let manager = Arc::new(manager);
     let shared = Shared {
         manager: Arc::downgrade(&manager),

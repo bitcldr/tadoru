@@ -13,6 +13,8 @@ blocklist.workspace = true
 # The sources and their settings come from a checked configuration, which is what makes this crate's
 # values already right.
 config.workspace = true
+# What the configuration files say, their checks and the snapshot that this crate reads.
+settings.workspace = true
 # `TaskEnded`, which names a task that ended by its id and never by the message of a panic, and
 # how a URL shows in an error or a log line.
 tadoru-core.workspace = true

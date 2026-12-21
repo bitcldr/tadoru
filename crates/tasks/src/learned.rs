@@ -253,7 +253,7 @@ fn settle(
     learned: zone::LearnedStub,
     held: &pipeline::LearnedStubs,
     service: &pipeline::DnsService,
-    live: &config::Live,
+    live: &settings::Live,
 ) -> Result<bool, String> {
     live.while_current(|snapshot| {
         let current = learning_in(&snapshot.stubs);
@@ -270,7 +270,7 @@ fn settle(
 
 /// Put what the stubs learned in force on `service`, with the revision held still, as the publish
 /// of zones is.
-pub(crate) fn publish(service: &pipeline::DnsService, live: &config::Live) {
+pub(crate) fn publish(service: &pipeline::DnsService, live: &settings::Live) {
     live.while_current(|_| service.reload_learned_stubs());
 }
 
@@ -433,7 +433,7 @@ impl Task {
     /// Follow the revision of `snapshot`: each stub that left it, or whose apex or primaries
     /// changed, is to be forgotten, a stub that is off pauses, and a stub that is new, or on
     /// again, is due at once.
-    fn follow(&mut self, snapshot: &config::Snapshot) {
+    fn follow(&mut self, snapshot: &settings::Snapshot) {
         let configured = learning_in(&snapshot.stubs);
         for (id, (identity, _)) in &self.known {
             if configured.get(id).is_none_or(|(now, _)| now != identity) {
@@ -679,10 +679,10 @@ impl Task {
 /// run. The asks still queued then drop with their replies, so each asker sees no answer.
 pub fn watch(
     service: pipeline::DnsService,
-    live: &Arc<config::Live>,
+    live: &Arc<settings::Live>,
     start: &Start,
     asks: Asks,
-    client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
+    client_of: impl Fn(&settings::Snapshot) -> resolver::UpstreamClient + Send + 'static,
 ) -> Arc<AtomicUsize> {
     let ended = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&ended);
@@ -883,7 +883,7 @@ pub mod testing {
     pub(crate) type Wanted<'a> = (&'a str, &'a str, &'a [SocketAddr], bool);
 
     /// The revision `revision` with the stubs of `stubs`.
-    pub fn revision(revision: u64, stubs: &[Wanted<'_>]) -> config::Snapshot {
+    pub fn revision(revision: u64, stubs: &[Wanted<'_>]) -> settings::Snapshot {
         let stubs = stubs
             .iter()
             .map(|(id, apex, primaries, on)| {
@@ -898,11 +898,11 @@ pub mod testing {
                 .unwrap()
             })
             .collect();
-        config::Snapshot::new(
+        settings::Snapshot::new(
             revision,
-            config::Node::default(),
-            config::Server::default(),
-            config::Blocking::default(),
+            settings::Node::default(),
+            settings::Server::default(),
+            settings::Blocking::default(),
             Default::default(),
             std::collections::BTreeMap::new(),
             Arc::default(),
@@ -1052,8 +1052,8 @@ mod tests {
     /// `client_of`.
     fn started(
         dir: &Path,
-        live: &Arc<config::Live>,
-        client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
+        live: &Arc<settings::Live>,
+        client_of: impl Fn(&settings::Snapshot) -> resolver::UpstreamClient + Send + 'static,
     ) -> (Arc<pipeline::LearnedStubs>, Arc<AtomicUsize>) {
         started_on(pipeline::DnsService::new(), dir, live, client_of)
     }
@@ -1062,8 +1062,8 @@ mod tests {
     fn started_on(
         service: pipeline::DnsService,
         dir: &Path,
-        live: &Arc<config::Live>,
-        client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
+        live: &Arc<settings::Live>,
+        client_of: impl Fn(&settings::Snapshot) -> resolver::UpstreamClient + Send + 'static,
     ) -> (Arc<pipeline::LearnedStubs>, Arc<AtomicUsize>) {
         let (held, ended, _, _) = asking(service, dir, live, client_of);
         (held, ended)
@@ -1077,8 +1077,8 @@ mod tests {
     pub(super) fn asking(
         service: pipeline::DnsService,
         dir: &Path,
-        live: &Arc<config::Live>,
-        client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
+        live: &Arc<settings::Live>,
+        client_of: impl Fn(&settings::Snapshot) -> resolver::UpstreamClient + Send + 'static,
     ) -> (
         Arc<pipeline::LearnedStubs>,
         Arc<AtomicUsize>,
@@ -1090,7 +1090,7 @@ mod tests {
         let held = Arc::new(pipeline::LearnedStubs::default());
         let start = Start::new(dir.to_path_buf(), Arc::clone(&held));
         let service = service.with_learned_stubs(Arc::clone(&held));
-        let snapshot = config::Snapshot::clone(&live.snapshot());
+        let snapshot = settings::Snapshot::clone(&live.snapshot());
         live.publish_after(snapshot, |snapshot| {
             start.commit(&snapshot.stubs);
             service.reload_learned_stubs();
@@ -1304,7 +1304,7 @@ mod tests {
         let ours: SocketAddr = "192.0.2.53:53".parse().unwrap();
         let theirs: SocketAddr = "192.0.2.99:53".parse().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let live = Arc::new(config::Live::starting());
+        let live = Arc::new(settings::Live::starting());
         live.publish(revision(1, &[("corp", "corp.example", &[ours], true)]));
         let held = pipeline::LearnedStubs::default();
         let service = pipeline::DnsService::new();
@@ -1366,7 +1366,7 @@ mod tests {
         let primaries = [answering.socket];
         let fresh = learned_at(SystemTime::now(), &primaries);
         zone_store::learned_stubs::write(dir.path(), &corp(), &fresh).unwrap();
-        let live = Arc::new(config::Live::starting());
+        let live = Arc::new(settings::Live::starting());
         live.publish(revision(1, &[("corp", "corp.example", &primaries, true)]));
         let built = Arc::new(Mutex::new(Vec::new()));
         let record = Arc::clone(&built);
@@ -1430,7 +1430,7 @@ mod tests {
         let fragile = primary_through(false, 0, [10, 0, 0, 53], 1232).await;
         let dir = tempfile::tempdir().unwrap();
         let primaries = [fragile.socket];
-        let live = Arc::new(config::Live::starting());
+        let live = Arc::new(settings::Live::starting());
         live.publish(revision(1, &[("corp", "corp.example", &primaries, true)]));
         // The table follows the size of the forwarding client, and the binary builds it and the
         // client of the refresh from one setting.
@@ -1474,7 +1474,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let file = learned_at(refreshed, &primaries);
             zone_store::learned_stubs::write(dir.path(), &corp(), &file).unwrap();
-            let live = Arc::new(config::Live::starting());
+            let live = Arc::new(settings::Live::starting());
             live.publish(revision(1, &[("corp", "corp.example", &primaries, true)]));
             let (held, ended) = started(dir.path(), &live, |_| client());
             let loaded = held.get(&corp()).expect("the start loaded the file");
@@ -1608,7 +1608,7 @@ mod tests {
         let held = Arc::new(pipeline::LearnedStubs::default());
         let start = Start::new(dir.path().to_path_buf(), Arc::clone(&held));
         let service = pipeline::DnsService::new().with_learned_stubs(Arc::clone(&held));
-        let live = Arc::new(config::Live::starting());
+        let live = Arc::new(settings::Live::starting());
         live.publish_after(
             revision(1, &[("corp", "corp.example", &[ours], true)]),
             |s| {
@@ -1639,7 +1639,7 @@ mod tests {
     #[tokio::test]
     async fn the_task_ends_when_the_last_live_goes() {
         let dir = tempfile::tempdir().unwrap();
-        let live = Arc::new(config::Live::starting());
+        let live = Arc::new(settings::Live::starting());
         let (_held, ended) = started(dir.path(), &live, |_| client());
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(
@@ -1681,7 +1681,7 @@ mod tests {
         ];
         for next in nexts {
             let dir = tempfile::tempdir().unwrap();
-            let live = Arc::new(config::Live::starting());
+            let live = Arc::new(settings::Live::starting());
             live.publish(revision(1, &[("corp", "corp.example", &ours, true)]));
             let (held, _) = started(dir.path(), &live, |_| client());
             until_done(|| held.get(&corp()).is_some()).await;
@@ -1705,7 +1705,7 @@ mod tests {
         let answering = primary(false).await;
         let ours = [answering.socket];
         let dir = tempfile::tempdir().unwrap();
-        let live = Arc::new(config::Live::starting());
+        let live = Arc::new(settings::Live::starting());
         live.publish(revision(1, &[("corp", "corp.example", &ours, true)]));
         let (held, ended) = started(dir.path(), &live, |_| client());
         until_done(|| held.get(&corp()).is_some()).await;
@@ -1732,7 +1732,7 @@ mod tests {
         let answering = primary(false).await;
         let ours = [answering.socket];
         let dir = tempfile::tempdir().unwrap();
-        let live = Arc::new(config::Live::starting());
+        let live = Arc::new(settings::Live::starting());
         live.publish(revision(1, &[("corp", "corp.example", &ours, true)]));
         let (held, _) = started(dir.path(), &live, |_| client());
         until_done(|| held.get(&corp()).is_some()).await;
@@ -1764,7 +1764,7 @@ mod tests {
         let answering = primary(false).await;
         let (stalled, ours) = ([silent.socket], [answering.socket]);
         let dir = tempfile::tempdir().unwrap();
-        let live = Arc::new(config::Live::starting());
+        let live = Arc::new(settings::Live::starting());
         let both: [Wanted<'_>; 2] = [
             ("a", "a.example", &stalled, true),
             ("b", "b.example", &stalled, true),

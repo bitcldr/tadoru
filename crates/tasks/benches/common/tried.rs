@@ -15,14 +15,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use config::{
-    AskHolds, ConfigManager, CopyTransfer, HeldRoot, Live, Payload, RootLoad, RootLoaded,
-};
+use config::{AskHolds, ConfigManager, CopyTransfer, Payload, RootLoad, RootLoaded};
 use dns_proto::transfer::{Pack, TRANSFER_MESSAGE, Transferred};
 use dns_proto::{Class, Edns, Message, Name, Question, RData, Record, RecordType};
 use resolver::local_root::Origin;
 use resolver::zonemd::{ZonemdTrust, authenticate_apex};
 use resolver::{CopyExpiry, CopyGeneration, CryptoBudget, CryptoLimits, LocalRoot, RootIndex};
+use settings::{Live, local_root_state::HeldRoot};
 use tadoru_core::ClockGate;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zone::ZoneId;

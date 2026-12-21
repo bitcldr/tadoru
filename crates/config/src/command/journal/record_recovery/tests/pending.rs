@@ -699,7 +699,7 @@ fn a_change_of_records_with_no_row_and_a_frame_stops_its_zone() {
 pub(super) fn pending_at(
     manager: &ConfigManager,
     dir: &tempfile::TempDir,
-    live: &crate::live::Live,
+    live: &settings::live::Live,
     key: &str,
     sequence: u64,
 ) -> (state::RecordKey, CommandId) {
@@ -713,7 +713,7 @@ pub(super) fn pending_at(
 /// A pending row of zone `zone` under `key` at `place`, under the revision that `live` serves.
 pub(super) fn pending_in(
     manager: &ConfigManager,
-    live: &crate::live::Live,
+    live: &settings::live::Live,
     zone: &str,
     key: &str,
     place: state::JournalPlace,

@@ -455,7 +455,7 @@ async fn the_difference_pages_by_path() {
 #[tokio::test]
 async fn the_difference_keeps_to_its_budget() {
     let (_dir, _state, router, manager) = served();
-    let size = usize::try_from(config::MAX_FILE_BYTES).unwrap() - 200;
+    let size = usize::try_from(settings::MAX_FILE_BYTES).unwrap() - 200;
     let big = |id: &str, fill: char| {
         let head = meta(id, "# ");
         let mut text = head.clone();
@@ -630,7 +630,7 @@ fn a_prune_between_the_listing_and_the_read_is_not_damage() {
     let failed = |revision| Unread {
         revision,
         path: PathBuf::from("server.toml"),
-        error: CommandError::Invalid(config::ConfigError::invalid(
+        error: CommandError::Invalid(settings::ConfigError::invalid(
             Path::new("server.toml"),
             "generation",
             "does not match what was recorded for it",

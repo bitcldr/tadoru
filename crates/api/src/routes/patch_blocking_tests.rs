@@ -678,7 +678,7 @@ name = \"CDN.example\"\n";
 #[tokio::test]
 async fn a_read_sent_back_to_the_shipped_file_uncomments_its_defaults() {
     let (_dir, state, manager, _) = crate::testing::served();
-    let shipped = config::defaults::ConfigFile::ALL
+    let shipped = settings::defaults::ConfigFile::ALL
         .iter()
         .find(|file| file.name() == "blocking.toml")
         .unwrap()
@@ -744,7 +744,7 @@ async fn enabled_of(socket: &axum::Router) -> (serde_json::Value, serde_json::Va
 #[tokio::test]
 async fn the_setting_enabled_reads_as_a_bool_and_a_patch_writes_what_it_sends() {
     let (_dir, state, manager, _) = crate::testing::served();
-    let shipped = config::defaults::ConfigFile::ALL
+    let shipped = settings::defaults::ConfigFile::ALL
         .iter()
         .find(|file| file.name() == "blocking.toml")
         .unwrap()

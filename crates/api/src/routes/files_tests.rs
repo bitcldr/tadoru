@@ -305,7 +305,7 @@ async fn a_null_puts_the_default_back_with_its_commented_line() {
 /// A `null` beside comments that do not read as TOML once the `#` is off takes the setting
 /// out and keeps both comments, and the read gives the default. The comments of a valid file
 /// that a `PUT` took, `# max_retries = =` and `# max_retries.a = 1`, panicked the edit of this
-/// `PATCH` in `toml_edit` 0.23.10, and the answer was a 500 (`config::toml_text`).
+/// `PATCH` in `toml_edit` 0.23.10, and the answer was a 500 (`settings::toml_text`).
 #[tokio::test]
 async fn a_null_beside_comments_that_do_not_read_puts_the_default_back() {
     let (_dir, router, manager) = served();

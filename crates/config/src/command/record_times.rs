@@ -335,7 +335,7 @@ impl crate::command::Locked<'_> {
     /// records there, so its diff would name every record: it is unrepaired.
     pub(super) fn times_queue_generation(
         &self,
-        (before, after): (Option<&crate::live::Snapshot>, &crate::live::Snapshot),
+        (before, after): (Option<&settings::live::Snapshot>, &settings::live::Snapshot),
         (v0, v1): (
             Option<&super::view::ZoneView>,
             Option<&super::view::ZoneView>,
@@ -346,7 +346,7 @@ impl crate::command::Locked<'_> {
             return;
         }
         let at = u64::try_from(at).unwrap_or(0);
-        fn operator(snapshot: &crate::live::Snapshot) -> BTreeMap<zone::ZoneId, &zone::Zone> {
+        fn operator(snapshot: &settings::live::Snapshot) -> BTreeMap<zone::ZoneId, &zone::Zone> {
             snapshot
                 .zones
                 .iter()

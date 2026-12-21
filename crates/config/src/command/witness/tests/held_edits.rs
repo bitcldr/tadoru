@@ -54,7 +54,7 @@ fn edit_waits(dir: &tempfile::TempDir) -> bool {
 /// The journal of `lab.test` in `dir`.
 fn lab_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
     state_root(dir)
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("lab-test")
         .join(zone_store::journal::FILE)
 }
@@ -276,7 +276,7 @@ fn the_start_holds_each_edit_of_a_zone_with_a_journal_until_its_replay() {
             !edit_running(&manager),
             "{journal:?}: the pass of the start holds it"
         );
-        let (dispatch, logs) = crate::zones::tests::capture();
+        let (dispatch, logs) = crate::testing::capture();
         tracing::dispatcher::with_default(&dispatch, || {
             crate::watcher::Reconciler::new(Arc::clone(&manager))
                 .reconcile(NOW + 120)
@@ -406,7 +406,7 @@ fn the_line_of_a_doubt_logs_once_after_the_wait_for_the_replay() {
     frozen_lab(&dir);
     edit_lab(&dir);
     remade_lab(&dir);
-    let (dispatch, logs) = crate::zones::tests::capture();
+    let (dispatch, logs) = crate::testing::capture();
     let (manager, _live, _) =
         tracing::dispatcher::with_default(&dispatch, || a_start(&dir, NOW + 100));
     assert!(
@@ -414,7 +414,7 @@ fn the_line_of_a_doubt_logs_once_after_the_wait_for_the_replay() {
         "{}",
         logs()
     );
-    let (dispatch, logs) = crate::zones::tests::capture();
+    let (dispatch, logs) = crate::testing::capture();
     tracing::dispatcher::with_default(&dispatch, || {
         for now in [NOW + 120, NOW + 130] {
             crate::watcher::Reconciler::new(Arc::clone(&manager))
@@ -558,7 +558,7 @@ fn a_moved_zone_in_doubt_names_the_statement_and_no_thaw() {
              @ IN NS ns.moved.test.\nns IN A 192.0.2.7\n",
         )
         .unwrap();
-        let (dispatch, logs) = crate::zones::tests::capture();
+        let (dispatch, logs) = crate::testing::capture();
         tracing::dispatcher::with_default(&dispatch, || {
             crate::watcher::Reconciler::new(Arc::clone(&manager))
                 .reconcile(NOW + 120)

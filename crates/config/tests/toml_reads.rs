@@ -1,4 +1,4 @@
-//! Every `toml_edit` document of the write path is read through `config::toml_text`.
+//! Every `toml_edit` document of the write path is read through `settings::toml_text`.
 //!
 //! `toml_edit` 0.23.10 panics on some text that does not read, and `toml_text` reads it with the
 //! `toml` crate first. Clippy refuses `Document::parse` (see `clippy.toml`), but it cannot name
@@ -360,6 +360,8 @@ fn no_toml_edit_document_is_parsed_outside_toml_text() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
+    // The rules of the files, which hold the strict read of `toml_text`.
+    rust_files(&root.join("../settings/src"), &mut files);
     // The command line of the binary, whose commands each have a file of their own below `cli/`.
     files.push(root.join("../../tadoru/src/cli.rs"));
     rust_files(&root.join("../../tadoru/src/cli"), &mut files);
@@ -393,7 +395,7 @@ fn no_toml_edit_document_is_parsed_outside_toml_text() {
     }
     assert!(
         bad.is_empty(),
-        "read a toml_edit document through config::toml_text:\n{}",
+        "read a toml_edit document through settings::toml_text:\n{}",
         bad.join("\n")
     );
 }
@@ -403,7 +405,7 @@ fn the_scan_sees_a_direct_parse() {
     assert!(!raw_parses("let d: toml_edit::DocumentMut = text.parse()?;").is_empty());
     assert!(!raw_parses("text.parse::<toml_edit::DocumentMut>()").is_empty());
     assert!(!raw_parses("toml_edit::Document::parse(text)").is_empty());
-    assert!(raw_parses("config::toml_text::editable(text)").is_empty());
+    assert!(raw_parses("settings::toml_text::editable(text)").is_empty());
 }
 
 #[test]
@@ -430,7 +432,7 @@ fn the_code_goes_on_past_a_test_module_of_its_own_file() {
 #[test]
 fn the_scan_reaches_the_code_after_the_test_modules_of_their_own_files() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let edit = fs::read_to_string(root.join("src/edit.rs")).expect("edit.rs");
+    let edit = fs::read_to_string(root.join("../settings/src/edit.rs")).expect("edit.rs");
     assert!(
         code_of(&edit).contains("fn check_known("),
         "the scan ends before the toml_edit code of edit.rs"

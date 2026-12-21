@@ -30,11 +30,12 @@ use std::net::IpAddr;
 use std::sync::{Arc, PoisonError};
 use std::time::SystemTime;
 
-use config::zones::{LocalRootZone, ZonemdPolicy};
-use config::{HeldRoot, LocalRootState, RootGeneration, RootLoaded, RootUse};
+use config::RootLoaded;
 use dns_proto::{Name, Serial};
 use resolver::local_root::{Origin, Revised, Stale, Unused};
 use resolver::{Anchors, CopyExpiry, CopyGeneration, LocalRoot, RootIndex, RootShapeError};
+use settings::local_root_state::{HeldRoot, LocalRootState, RootGeneration, RootUse};
+use settings::zones::{LocalRootZone, ZonemdPolicy};
 use tadoru_core::ClockGate;
 use zone::copy::CopyDeadline;
 use zone::{ContentDigest, ZoneId};
@@ -111,7 +112,7 @@ impl RootFollow {
 
     /// Take what a try reads of the revision of `snapshot`: the algorithms of the validator and
     /// the outbound addresses.
-    pub(in crate::secondary) fn revision(&mut self, snapshot: &config::Snapshot) {
+    pub(in crate::secondary) fn revision(&mut self, snapshot: &settings::Snapshot) {
         self.support = Some(crate::anchors::support(&snapshot.server));
         self.outbound = snapshot.node.outbound_addresses().to_vec();
     }

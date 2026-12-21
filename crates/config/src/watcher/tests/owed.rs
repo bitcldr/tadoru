@@ -812,13 +812,13 @@ fn a_list_near_the_bound_of_the_set_survives_a_stop() {
             Ok(())
         })
         .unwrap();
-        let fill = vec![b'#'; usize::try_from(crate::MAX_FILE_BYTES).unwrap()];
+        let fill = vec![b'#'; usize::try_from(settings::MAX_FILE_BYTES).unwrap()];
         let mut left = crate::command::MAX_TOTAL_BYTES - 10 - total;
         for at in 0.. {
             if left == 0 {
                 break;
             }
-            let size = left.min(crate::MAX_FILE_BYTES);
+            let size = left.min(settings::MAX_FILE_BYTES);
             write(
                 &dir,
                 &format!("notes/fill-{at}.md"),

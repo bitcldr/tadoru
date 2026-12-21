@@ -92,12 +92,12 @@ fn an_archive_whose_generation_files_disagree_is_refused() {
         .join("generations")
         .join("1");
     std::fs::write(
-        generation.join(config::blocking::FILE),
+        generation.join(settings::blocking::FILE),
         "[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n",
     )
     .unwrap();
     std::fs::write(
-        generation.join(config::clients::FILE),
+        generation.join(settings::clients::FILE),
         "[[group]]\nname = \"kids\"\nsources = [\"add\"]\n",
     )
     .unwrap();
@@ -278,7 +278,7 @@ fn an_archive_whose_generation_breaks_a_set_rule_is_refused() {
     std::fs::write(generation.join("picture.png"), [0x89, 0x50, 0x4e, 0x47]).unwrap();
     let refused = usable_staged(&staged).expect_err("a generation of one picture");
     assert!(
-        refused.contains(config::ConfigFile::Node.name()),
+        refused.contains(settings::ConfigFile::Node.name()),
         "{refused}"
     );
     assert!(refused.contains("nothing was replaced"), "{refused}");
@@ -291,7 +291,7 @@ fn an_archive_whose_generation_breaks_a_set_rule_is_refused() {
 #[test]
 fn a_restore_takes_a_list_file_at_its_bound_and_not_past_it() {
     let (dir, roots) = adopted();
-    let list = "#".repeat(usize::try_from(config::MAX_LIST_FILE_BYTES).unwrap());
+    let list = "#".repeat(usize::try_from(settings::MAX_LIST_FILE_BYTES).unwrap());
     let revision = {
         let manager = open(&roots).unwrap();
         let created = config::Command {
@@ -329,7 +329,7 @@ fn a_restore_takes_a_list_file_at_its_bound_and_not_past_it() {
         grown.write_all(b"#").unwrap();
     }
     let refused = usable_staged(&staged).expect_err("a list file one byte past its bound");
-    let limit = config::MAX_LIST_FILE_BYTES;
+    let limit = settings::MAX_LIST_FILE_BYTES;
     assert!(
         refused.contains(&format!("one list file holds {limit}")),
         "{refused}"
@@ -339,7 +339,7 @@ fn a_restore_takes_a_list_file_at_its_bound_and_not_past_it() {
 
 /// A file called `zone.toml` outside `zones/` is a note, on the restore path as well.
 ///
-/// `config::check_file` reads the name, so it parsed any `zone.toml` as a zone's metadata,
+/// `settings::check_file` reads the name, so it parsed any `zone.toml` as a zone's metadata,
 /// while the write path reads a top-level `zone.toml` as an ordinary file and carries it. So
 /// a backup the server itself wrote could not be restored. Review found it.
 #[test]

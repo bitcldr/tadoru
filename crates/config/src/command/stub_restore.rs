@@ -7,8 +7,8 @@ use std::path::Path;
 
 use super::CommandError;
 use crate::command::StoppedHandle;
-use crate::error::ConfigError;
 use crate::generation::FileSet;
+use settings::error::ConfigError;
 
 /// What a restore does to a stub zone of the running revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,7 +95,7 @@ impl StubAtRestore {
                 Some(Running::Unread(why)) => Some(why),
             };
             possible = true;
-            let place = Path::new(crate::zones::DIR)
+            let place = Path::new(crate::ZONES_DIR)
                 .join(id.as_str())
                 .join(zone_store::journal::FILE);
             let journal = match crate::walk::there_below(state_root, &place) {
@@ -160,7 +160,7 @@ impl StoppedHandle<'_> {
             Some(record) => record
                 .manifest
                 .iter()
-                .filter(|entry| entry.path.ends_with(crate::zones::META))
+                .filter(|entry| entry.path.ends_with(settings::zones::META))
                 .filter_map(|entry| super::hand_edit::zone_of(&entry.path))
                 .collect(),
             None => zones_in(&directory).map_err(CommandError::Invalid)?,
@@ -189,9 +189,9 @@ impl StoppedHandle<'_> {
                 .and_then(|record| self.manager.zone_files_in(record, &id).ok())
                 .map(|files| of_zone(&files, &id));
             let there = of_zone(after, &id);
-            let meta = Path::new(crate::zones::DIR)
+            let meta = Path::new(crate::ZONES_DIR)
                 .join(id.as_str())
-                .join(crate::zones::META);
+                .join(settings::zones::META);
             let at = if !there.contains_key(&meta) {
                 StubAtRestore::Dropped
             } else if running.as_ref() == Some(&there) {
@@ -223,7 +223,7 @@ impl StoppedHandle<'_> {
 fn zones_in(directory: &Path) -> Result<std::collections::BTreeSet<zone::ZoneId>, ConfigError> {
     let listed = |refused: crate::walk::Refused| refused.into_config("zones");
     let top = crate::walk::Directory::root(directory).map_err(listed)?;
-    let zones = match top.open(std::ffi::OsStr::new(crate::zones::DIR)) {
+    let zones = match top.open(std::ffi::OsStr::new(crate::ZONES_DIR)) {
         Ok(zones) => zones,
         Err(crate::walk::Refused::Missing(_)) => return Ok(Default::default()),
         Err(refused) => return Err(listed(refused)),

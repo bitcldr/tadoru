@@ -443,21 +443,21 @@ fn each_setting_that_used_by_writes_reads() {
         .unwrap(),
     );
     let zone = zone.with_policy(zone::UpdatePolicy::new(updates));
-    let raw: config::raw::Server = toml::from_str(&format!(
+    let raw: settings::raw::Server = toml::from_str(&format!(
         "{}[[zones.transfer.allow]]\nkey = [\"xfr.example.com\"]\n",
         "[[zones.transfer.allow]]\nfrom = [\"192.0.2.1\"]\n".repeat(most - 1)
     ))
     .unwrap();
-    let mut snapshot = config::Snapshot::new(
+    let mut snapshot = settings::Snapshot::new(
         2,
-        config::Node::default(),
-        config::Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Node::default(),
+        settings::Server::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).unwrap()),
     );
-    snapshot.server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    snapshot.server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
     let uses = config::tsig_uses::KeyUses::of(&snapshot);
     let places = uses.of_key(&name());
     assert_eq!(places.len(), 3);
@@ -490,8 +490,8 @@ fn the_bound_of_the_uses_counts_the_rules_of_updates() {
     let forwards = zone::MAX_ZONES * zone::UpdateForward::MAX_RULES * zone::TransferRule::MAX_KEYS;
     let notify_keys = zone::MAX_ZONES + 1;
     let primary_keys = zone::MAX_ZONES;
-    let tables =
-        zone::MAX_ZONES * (config::zones::MAX_PROFILE_KEYS + 2 * (1 + config::zones::MAX_PROFILES));
+    let tables = zone::MAX_ZONES
+        * (settings::zones::MAX_PROFILE_KEYS + 2 * (1 + settings::zones::MAX_PROFILES));
     assert_eq!(
         MOST_USES,
         transfers + updates + forwards + notify_keys + primary_keys + tables

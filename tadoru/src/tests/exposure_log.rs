@@ -22,17 +22,17 @@ fn a_revision_that_keeps_the_lists_warns_again() {
     let dir = tempfile::tempdir().unwrap();
     let kept = aname::testing::Kept::default();
     let revision = |revision: u64, node: &str| {
-        config::Snapshot::new(
+        settings::Snapshot::new(
             revision,
             zone_reach::tests::node(&format!("listen = [\"1.2.3.4:53\"]\n{node}")),
-            config::Server::default(),
-            config::Blocking::default(),
+            settings::Server::default(),
+            settings::Blocking::default(),
             Default::default(),
             std::collections::BTreeMap::new(),
             Arc::default(),
         )
     };
-    let lines = |reload: &Reload, snapshot: &config::Snapshot| {
+    let lines = |reload: &Reload, snapshot: &settings::Snapshot| {
         let before = kept.text().len();
         tracing::subscriber::with_default(kept.subscriber(tracing::Level::INFO), || {
             reload.commit(snapshot);
@@ -115,16 +115,16 @@ async fn each_revision_carries_the_setting_of_a_private_source_to_the_query_path
         "forwarders = [\"{}\"]\ndnssec_validation = false\n",
         forwarder.socket
     );
-    let server: config::raw::Server = toml::from_str(&server).unwrap();
-    let server = config::Server::validate(server, std::path::Path::new("server.toml")).unwrap();
+    let server: settings::raw::Server = toml::from_str(&server).unwrap();
+    let server = settings::Server::validate(server, std::path::Path::new("server.toml")).unwrap();
     let snapshot = |revision: u64, on: bool| {
-        config::Snapshot::new(
+        settings::Snapshot::new(
             revision,
             zone_reach::tests::node(&format!(
                 "listen = [\"1.2.3.4:53\"]\nrecursion_private_on_global = {on}\n"
             )),
             server.clone(),
-            config::Blocking::default(),
+            settings::Blocking::default(),
             Default::default(),
             std::collections::BTreeMap::new(),
             Arc::default(),

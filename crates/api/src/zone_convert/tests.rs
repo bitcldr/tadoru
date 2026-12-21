@@ -750,7 +750,7 @@ pub(crate) fn view_at_running(
     manager: &config::ConfigManager,
     view: &config::command::view::ZoneView,
 ) {
-    let snapshot = config::Snapshot {
+    let snapshot = settings::Snapshot {
         revision: running(manager),
         ..(*view.snapshot).clone()
     };

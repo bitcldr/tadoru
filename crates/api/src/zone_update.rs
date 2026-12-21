@@ -69,7 +69,7 @@ pub struct UpdateAgingRow {
 impl UpdateRow {
     /// The row of the `[update]` table of a file. A file with no such table gives a row with both
     /// parts `null`, so a client tells a zone that takes no update from a file that did not read.
-    pub fn of(table: Option<config::raw::ZoneUpdate>) -> Self {
+    pub fn of(table: Option<settings::raw::ZoneUpdate>) -> Self {
         let table = table.unwrap_or_default();
         Self {
             allow: table.allow.map(|rules| {
@@ -142,14 +142,14 @@ fn read_in(
     config: &config::ConfigManager,
     revision: u64,
     path: &std::path::Path,
-) -> Result<Option<config::raw::ZoneUpdate>, String> {
+) -> Result<Option<settings::raw::ZoneUpdate>, String> {
     let bytes = match config.file_of(revision, path) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return Err(String::from("the revision has no such file")),
         Err(error) => return Err(error.logged().to_string()),
     };
     let text = std::str::from_utf8(&bytes).map_err(|_| String::from("the file is not UTF-8"))?;
-    toml::from_str::<config::raw::Zone>(text)
+    toml::from_str::<settings::raw::Zone>(text)
         .map(|file| file.update)
         .map_err(|error| file_io::toml_line::unread_at(text, &error))
 }

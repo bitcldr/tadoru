@@ -324,12 +324,12 @@ fn offline_rows(roots: &Roots) -> Result<(Vec<Reported>, Vec<String>), String> {
         Some(revision) => {
             if files
                 .as_mut()
-                .is_some_and(|files| files.edit_waits(Path::new(config::blocking::FILE)))
+                .is_some_and(|files| files.edit_waits(Path::new(settings::blocking::FILE)))
             {
                 said.push(format!(
                     "tadoru blocklist: a hand edit of {} is waiting, and the next start judges it. \
                      The lists below are what revision {revision} serves",
-                    config::blocking::FILE
+                    settings::blocking::FILE
                 ));
             }
         }
@@ -348,8 +348,8 @@ fn offline_rows(roots: &Roots) -> Result<(Vec<Reported>, Vec<String>), String> {
             ));
         }
         let origin = match source.origin() {
-            config::blocking::Origin::Url(url) => url.clone(),
-            config::blocking::Origin::Path(path) => path.display().to_string(),
+            settings::blocking::Origin::Url(url) => url.clone(),
+            settings::blocking::Origin::Path(path) => path.display().to_string(),
         };
         // The record of this source as it is configured now. The fingerprint covers the settings the
         // compiled bytes depend on and the address covers where it reads from, and a record from
@@ -469,18 +469,18 @@ fn say_unreadable(roots: &Roots) {
 pub(super) fn configured_in(
     manager: &ConfigManager,
     roots: &Roots,
-) -> Result<config::blocking::Blocking, String> {
-    let file = roots.config.path.join(config::blocking::FILE);
+) -> Result<settings::blocking::Blocking, String> {
+    let file = roots.config.path.join(settings::blocking::FILE);
     let Some(revision) = manager
         .generations()
         .current()
         .map_err(|error| error.to_string())?
     else {
         // No generation: a server that has never started, whose configuration is the checkout.
-        return config::blocking::Blocking::read(&file).map_err(|error| error.to_string());
+        return settings::blocking::Blocking::read(&file).map_err(|error| error.to_string());
     };
     match manager
-        .file_of(revision, Path::new(config::blocking::FILE))
+        .file_of(revision, Path::new(settings::blocking::FILE))
         .map_err(|error| error.to_string())?
     {
         // Checked against the generation it came from, not the checkout. The check of a `path`
@@ -493,12 +493,12 @@ pub(super) fn configured_in(
             let held = manager
                 .generations()
                 .directory(revision)
-                .join(config::blocking::FILE);
-            config::blocking::Blocking::from_text(&text, &held).map_err(|error| error.to_string())
+                .join(settings::blocking::FILE);
+            settings::blocking::Blocking::from_text(&text, &held).map_err(|error| error.to_string())
         }
         // A generation without this file, which is a configuration that names no list.
         // `Blocking::read` answers the same for a file that is not there.
-        None => Ok(config::blocking::Blocking::default()),
+        None => Ok(settings::blocking::Blocking::default()),
     }
 }
 
@@ -619,19 +619,23 @@ fn pass_over_held(
     // configuration is the defaults, because a pass reads nothing else from it. The snapshot is the
     // running revision, whose list files the pass reads. Before the first start, the `node.toml` of
     // the config root, which that start takes, and the defaults where it holds none.
-    let file = roots.config.path.join(config::node::FILE);
+    let file = roots.config.path.join(settings::node::FILE);
     let node = match (running, file.exists()) {
-        (None, false) => config::Node::default(),
-        _ => node_of(running_bytes(&manager, config::node::FILE)?, running, &file)?,
+        (None, false) => settings::Node::default(),
+        _ => node_of(
+            running_bytes(&manager, settings::node::FILE)?,
+            running,
+            &file,
+        )?,
     };
     #[cfg(test)]
     after_the_routes();
-    let live = std::sync::Arc::new(config::Live::new(config::Snapshot::new(
+    let live = std::sync::Arc::new(settings::Live::new(settings::Snapshot::new(
         running.unwrap_or_default(),
         node,
-        config::Server::default(),
+        settings::Server::default(),
         blocking,
-        config::clients::Checked::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     )));
@@ -704,15 +708,15 @@ fn pass_over_held(
 fn edits_waiting(
     manager: &std::sync::Arc<ConfigManager>,
     revision: tadoru_core::Revision,
-    source: &config::blocking::Source,
+    source: &settings::blocking::Source,
 ) -> Vec<String> {
     let mut files = blocklist_sources::RevisionFiles::new(std::sync::Arc::clone(manager), revision);
     let mut said = Vec::new();
-    if files.edit_waits(Path::new(config::blocking::FILE)) {
+    if files.edit_waits(Path::new(settings::blocking::FILE)) {
         said.push(format!(
             "tadoru blocklist: a hand edit of {} is waiting, and the next start judges it. This \
              pass reads what revision {revision} holds",
-            config::blocking::FILE
+            settings::blocking::FILE
         ));
     }
     if let Some(path) = source.list_path()

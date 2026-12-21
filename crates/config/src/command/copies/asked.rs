@@ -21,7 +21,7 @@ use super::{
 };
 use crate::command::journal::book::ChannelTurn;
 use crate::command::{Locked, ZonesHandle};
-use crate::live::Snapshot;
+use settings::live::Snapshot;
 
 /// What the task answers when the lock asks whether its try still holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +76,7 @@ impl CopyAsk {
     /// crossed.
     pub(super) fn key_refusal(
         &self,
-        secondary: &crate::zones::SecondaryZone,
+        secondary: &settings::zones::SecondaryZone,
         turn: u64,
     ) -> Result<(), LoadRefused> {
         match secondary.primary_key() == self.key.as_ref() && turn == self.key_turn {
@@ -156,7 +156,7 @@ pub struct CheckAsk {
     pub from: SocketAddr,
     pub at: SystemTime,
     pub ask: CopyAsk,
-    pub zonemd: crate::zones::ZonemdPolicy,
+    pub zonemd: settings::zones::ZonemdPolicy,
 }
 
 impl ZonesHandle<'_> {

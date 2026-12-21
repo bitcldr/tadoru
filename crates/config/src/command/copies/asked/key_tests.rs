@@ -8,16 +8,16 @@ use std::path::Path;
 use super::*;
 
 /// The secondary `copy.test` of a set whose `zone.toml` writes `more` after its primaries.
-fn secondary(more: &str) -> crate::zones::SecondaryZone {
+fn secondary(more: &str) -> settings::zones::SecondaryZone {
     let text =
         format!("name = \"copy.test\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.1\"]\n{more}");
     let mut parts = BTreeMap::new();
-    crate::zones::collect(Path::new("zones/copy-test/zone.toml"), &text, &mut parts)
+    settings::zones::collect(Path::new("zones/copy-test/zone.toml"), &text, &mut parts)
         .expect("a file of a zone");
-    crate::zones::secondaries_in(
+    settings::zones::secondaries_in(
         Path::new(""),
         &parts,
-        &crate::zone_defaults::ZoneDefaults::default(),
+        &settings::zone_defaults::ZoneDefaults::default(),
     )
     .expect("the secondaries")
     .remove(0)

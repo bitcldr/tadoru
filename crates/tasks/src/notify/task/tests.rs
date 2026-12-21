@@ -129,12 +129,12 @@ fn zones(zones: Vec<Zone>) -> Arc<Zones> {
 }
 
 /// The revision `revision` of `server` with `zones`.
-fn snapshot(revision: u64, server: config::Server, zones_of: Vec<Zone>) -> config::Snapshot {
-    config::Snapshot::new(
+fn snapshot(revision: u64, server: settings::Server, zones_of: Vec<Zone>) -> settings::Snapshot {
+    settings::Snapshot::new(
         revision,
-        config::Node::default(),
+        settings::Node::default(),
         server,
-        config::Blocking::default(),
+        settings::Blocking::default(),
         Default::default(),
         BTreeMap::new(),
         zones(zones_of),
@@ -147,18 +147,18 @@ fn snapshot(revision: u64, server: config::Server, zones_of: Vec<Zone>) -> confi
 /// runtime waits, also where the wait is for a socket that is ready at once, such as the first
 /// send of a new socket. With no beat, such a wait jumps to the next timer of the test, and a
 /// round sends 30 seconds late. The beat holds each such jump to 10 milliseconds.
-fn started(live: &Arc<config::Live>) -> tokio::task::JoinHandle<()> {
+fn started(live: &Arc<settings::Live>) -> tokio::task::JoinHandle<()> {
     started_with(live, UpstreamClient::new())
 }
 
 /// The task over `live`, with `client` for every revision, and the beat.
-fn started_with(live: &Arc<config::Live>, client: UpstreamClient) -> tokio::task::JoinHandle<()> {
+fn started_with(live: &Arc<settings::Live>, client: UpstreamClient) -> tokio::task::JoinHandle<()> {
     started_on(live, pipeline::DnsService::new(), client)
 }
 
 /// [`started_with`], where `service` gives the places of the transfers.
 fn started_on(
-    live: &Arc<config::Live>,
+    live: &Arc<settings::Live>,
     service: pipeline::DnsService,
     client: UpstreamClient,
 ) -> tokio::task::JoinHandle<()> {
@@ -185,10 +185,10 @@ fn rounds(got: &[Got]) -> Vec<(Option<u32>, usize)> {
 }
 
 /// A `[zones]` that notifies `target`.
-fn notifying_server(target: SocketAddr) -> config::Server {
-    let raw: config::raw::Server =
+fn notifying_server(target: SocketAddr) -> settings::Server {
+    let raw: settings::raw::Server =
         toml::from_str(&format!("[zones]\nnotify = [\"{target}\"]\n")).unwrap();
-    config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
+    settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
 }
 
 async fn pass(seconds: u64) {
@@ -209,9 +209,9 @@ fn lines(kept: &Kept, level: &str, message: &str) -> usize {
 async fn a_moved_serial_sends_one_notify_of_the_new_serial() {
     let mut secondary = Secondary::new(true).await;
     let to = [secondary.address];
-    let live = Arc::new(config::Live::new(snapshot(
+    let live = Arc::new(settings::Live::new(snapshot(
         1,
-        config::Server::default(),
+        settings::Server::default(),
         vec![notifying(read("example", 1, ""), &to, None)],
     )));
     let _task = started(&live);
@@ -236,9 +236,9 @@ async fn a_moved_serial_sends_one_notify_of_the_new_serial() {
 async fn a_publish_at_the_same_serial_sends_none() {
     let mut secondary = Secondary::new(true).await;
     let to = [secondary.address];
-    let live = Arc::new(config::Live::new(snapshot(
+    let live = Arc::new(settings::Live::new(snapshot(
         1,
-        config::Server::default(),
+        settings::Server::default(),
         vec![notifying(read("example", 1, ""), &to, None)],
     )));
     let _task = started(&live);
@@ -268,9 +268,9 @@ async fn a_zone_that_serves_again_between_two_reads_sends_a_start_round() {
     let mut secondary = Secondary::new(true).await;
     let to = [secondary.address];
     let serving = zones(vec![notifying(read("example", 10, ""), &to, None)]);
-    let live = Arc::new(config::Live::new(snapshot(
+    let live = Arc::new(settings::Live::new(snapshot(
         1,
-        config::Server::default(),
+        settings::Server::default(),
         vec![notifying(read("example", 10, ""), &to, None)],
     )));
     let _task = started(&live);
@@ -326,7 +326,7 @@ async fn a_stopped_zone_an_aname_zone_and_a_stub_send_none() {
         Arc::new(zone::Stubs::without_zones(vec![stub]).unwrap()),
         Vec::new(),
     );
-    let live = Arc::new(config::Live::new(first));
+    let live = Arc::new(settings::Live::new(first));
     let _task = started(&live);
     pass(5).await;
     assert!(stopped.got().is_empty(), "a stopped zone");
@@ -366,9 +366,9 @@ async fn a_stopped_zone_an_aname_zone_and_a_stub_send_none() {
 async fn a_target_outside_query_from_gets_no_soa() {
     let mut secondary = Secondary::new(true).await;
     let to = [secondary.address];
-    let live = Arc::new(config::Live::new(snapshot(
+    let live = Arc::new(settings::Live::new(snapshot(
         1,
-        config::Server::default(),
+        settings::Server::default(),
         vec![
             notifying(read("inside", 7, ""), &to, Some("127.0.0.0/8")),
             notifying(read("outside", 7, ""), &to, Some("10.0.0.0/8")),
@@ -406,9 +406,9 @@ async fn a_revision_that_takes_the_target_out_cancels_its_round() {
     let mut secondary = Secondary::new(false).await;
     let mut other = Secondary::new(false).await;
     let to = [secondary.address];
-    let live = Arc::new(config::Live::new(snapshot(
+    let live = Arc::new(settings::Live::new(snapshot(
         1,
-        config::Server::default(),
+        settings::Server::default(),
         vec![
             notifying(read("gone", 1, ""), &to, None),
             notifying(read("kept", 1, ""), &to, None),
@@ -418,7 +418,7 @@ async fn a_revision_that_takes_the_target_out_cancels_its_round() {
     pass(5).await;
     live.publish(snapshot(
         2,
-        config::Server::default(),
+        settings::Server::default(),
         vec![
             notifying(read("gone", 1, ""), &[other.address], None),
             notifying(read("kept", 1, ""), &to, None),
@@ -465,9 +465,9 @@ async fn changing(answers: bool) -> Changing {
     let _metrics = metrics::set_default_local_recorder(&recorder);
     let mut secondary = Secondary::new(answers).await;
     let to = [secondary.address];
-    let live = Arc::new(config::Live::new(snapshot(
+    let live = Arc::new(settings::Live::new(snapshot(
         1,
-        config::Server::default(),
+        settings::Server::default(),
         vec![notifying(read("example", 1, ""), &to, None)],
     )));
     let _task = started(&live);
@@ -596,9 +596,9 @@ async fn a_round_that_starts_at_its_deadline_sends_at_once() {
 async fn the_task_ends_when_its_live_goes() {
     for drops in [true, false] {
         let mut secondary = Secondary::new(false).await;
-        let live = Arc::new(config::Live::new(snapshot(
+        let live = Arc::new(settings::Live::new(snapshot(
             1,
-            config::Server::default(),
+            settings::Server::default(),
             vec![notifying(
                 read("example", 1, ""),
                 &[secondary.address],
@@ -642,11 +642,11 @@ async fn a_zone_turned_off_and_a_built_in_zone_send_none() {
             .any(|zone| zone.origin() == zone::Origin::BuiltIn),
         "the set holds built-in zones"
     );
-    let live = Arc::new(config::Live::new(config::Snapshot::new(
+    let live = Arc::new(settings::Live::new(settings::Snapshot::new(
         1,
-        config::Node::default(),
+        settings::Node::default(),
         notifying_server(secondary.address),
-        config::Blocking::default(),
+        settings::Blocking::default(),
         Default::default(),
         BTreeMap::new(),
         first,
@@ -675,9 +675,9 @@ async fn notimp_is_named_once_for_a_target() {
     let mut secondary =
         Secondary::answering(vec![Answer::Notimp, Answer::Silent, Answer::Notimp]).await;
     let to = [secondary.address];
-    let live = Arc::new(config::Live::new(snapshot(
+    let live = Arc::new(settings::Live::new(snapshot(
         1,
-        config::Server::default(),
+        settings::Server::default(),
         vec![notifying(read("example", 1, ""), &to, None)],
     )));
     let _task = started(&live);
@@ -723,9 +723,9 @@ async fn a_failed_round_names_its_error_and_an_unanswered_one_none() {
         let kept = Kept::default();
         let _log = tracing::subscriber::set_default(kept.subscriber(tracing::Level::DEBUG));
         let mut secondary = Secondary::new(false).await;
-        let live = Arc::new(config::Live::new(snapshot(
+        let live = Arc::new(settings::Live::new(snapshot(
             1,
-            config::Server::default(),
+            settings::Server::default(),
             vec![notifying(
                 read("example", 1, ""),
                 &[secondary.address],
@@ -771,7 +771,7 @@ async fn a_round_that_ended_before_its_cancel_reports_its_own_end() {
     let with = |targets: &[SocketAddr]| {
         snapshot(
             1,
-            config::Server::default(),
+            settings::Server::default(),
             vec![notifying(read("example", 1, ""), targets, None)],
         )
     };
@@ -834,9 +834,9 @@ async fn a_stop_returns_once_every_round_has_ended() {
     let client = UpstreamClient::new().with_budget(resolver::SocketBudget::new(1));
     let mut secondary = Secondary::new(false).await;
     let answering = Secondary::new(true).await;
-    let live = Arc::new(config::Live::new(snapshot(
+    let live = Arc::new(settings::Live::new(snapshot(
         1,
-        config::Server::default(),
+        settings::Server::default(),
         vec![notifying(
             read("example", 1, ""),
             &[secondary.address],
@@ -928,16 +928,16 @@ async fn a_stop_that_comes_with_a_change_runs_no_turn() {
         for _ in 0..tries {
             let mut secondary = Secondary::new(true).await;
             let quiet = vec![read("quiet", 1, "")];
-            let live = Arc::new(config::Live::new(snapshot(
+            let live = Arc::new(settings::Live::new(snapshot(
                 1,
-                config::Server::default(),
+                settings::Server::default(),
                 quiet.clone(),
             )));
             let held = Arc::new(std::sync::Barrier::new(2));
             let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
             let client_of = {
                 let (held, seen) = (Arc::clone(&held), Arc::clone(&seen));
-                move |snapshot: &config::Snapshot| {
+                move |snapshot: &settings::Snapshot| {
                     seen.lock().unwrap().push(snapshot.revision);
                     if snapshot.revision == 2 {
                         held.wait();
@@ -947,7 +947,7 @@ async fn a_stop_that_comes_with_a_change_runs_no_turn() {
                 }
             };
             let notifier = start(pipeline::DnsService::new(), &live, client_of);
-            live.publish(snapshot(2, config::Server::default(), quiet.clone()));
+            live.publish(snapshot(2, settings::Server::default(), quiet.clone()));
             tokio::task::spawn_blocking({
                 let held = Arc::clone(&held);
                 move || held.wait()
@@ -956,7 +956,7 @@ async fn a_stop_that_comes_with_a_change_runs_no_turn() {
             .unwrap();
             let mut more = quiet.clone();
             more.push(notifying(read_at_once("loud"), &[secondary.address], None));
-            live.publish(snapshot(3, config::Server::default(), more));
+            live.publish(snapshot(3, settings::Server::default(), more));
             let (stop, ended) = (notifier.stop, notifier.ended);
             // The control keeps the stop until the end, and its drop then ends the task.
             let kept = match stops {
@@ -1002,9 +1002,9 @@ impl Drop for Slow {
 /// other thread.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_waits_for_the_drop_of_each_round() {
-    let live = Arc::new(config::Live::new(snapshot(
+    let live = Arc::new(settings::Live::new(snapshot(
         1,
-        config::Server::default(),
+        settings::Server::default(),
         Vec::new(),
     )));
     let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1019,7 +1019,7 @@ async fn a_stop_waits_for_the_drop_of_each_round() {
         std::future::pending::<(RoundId, Ran)>().await
     });
     let (stop, stopped) = oneshot::channel();
-    let client_of = |_: &config::Snapshot| UpstreamClient::new();
+    let client_of = |_: &settings::Snapshot| UpstreamClient::new();
     let task = spawned(
         task,
         pipeline::DnsService::new(),
@@ -1044,7 +1044,7 @@ fn the_default_of_query_from_sends_a_public_target_no_soa() {
     let public: SocketAddr = "192.0.2.53:53".parse().unwrap();
     let local: SocketAddr = "127.0.0.1:5353".parse().unwrap();
     let zone = notifying(read("home", 1, ""), &[public, local], None);
-    let snapshot = snapshot(1, config::Server::default(), vec![zone]);
+    let snapshot = snapshot(1, settings::Server::default(), vec![zone]);
     let sending = senders(&snapshot);
     assert_eq!(sending.len(), 1);
     assert_eq!(sending[0].targets, vec![public, local]);
@@ -1073,7 +1073,7 @@ fn a_zone_with_no_copy_sends_no_notify() {
         notifying(unloaded, &[target], None),
         notifying(read("home", 1, ""), &[target], None),
     ];
-    let snapshot = snapshot(1, config::Server::default(), zones);
+    let snapshot = snapshot(1, settings::Server::default(), zones);
     let sending: Vec<String> = senders(&snapshot)
         .iter()
         .map(|sender| sender.zone.to_string())

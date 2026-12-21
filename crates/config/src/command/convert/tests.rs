@@ -665,8 +665,8 @@ fn a_secondary_that_forwards_updates_drops_its_rules_as_a_primary() {
     .unwrap();
     assert!(lists.dropped.contains(&String::from("update")), "{lists:?}");
     assert!(!written.contains("update"), "{written}");
-    let raw: crate::raw::Zone = toml::from_str(&written).unwrap();
-    crate::zones::validate_meta(&raw, Path::new("zone.toml")).expect("a primary that reads");
+    let raw: settings::raw::Zone = toml::from_str(&written).unwrap();
+    settings::zones::validate_meta(&raw, Path::new("zone.toml")).expect("a primary that reads");
 }
 
 /// The removal of a table alone, in each form, gives the text with the lines of the item and the
@@ -718,10 +718,10 @@ fn the_lists_read_back_beside_the_changes() {
         carried: vec!["enabled".into()],
         dropped: vec!["update".into(), "notify".into()],
     };
-    let changes = crate::changes::Changes {
-        files: vec![crate::changes::FileChange {
+    let changes = settings::changes::Changes {
+        files: vec![settings::changes::FileChange {
             file: "zones/a-test/zone.toml".into(),
-            change: crate::changes::Change::Replaced,
+            change: settings::changes::Change::Replaced,
             settings: Some(vec!["kind".into()]),
             more_settings: 0,
         }],
@@ -732,7 +732,10 @@ fn the_lists_read_back_beside_the_changes() {
         changes.to_text().unwrap(),
         lists_text(&lists).unwrap()
     );
-    assert_eq!(crate::changes::Changes::from_text(&text).unwrap(), changes);
+    assert_eq!(
+        settings::changes::Changes::from_text(&text).unwrap(),
+        changes
+    );
     let row = state::Recorded {
         id: crate::command::tests::id("convert-1"),
         revision: Some(Revision::new(2)),

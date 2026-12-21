@@ -37,7 +37,7 @@ pub struct SyncRecord {
     /// The id of the catalog zone, as its directory is named.
     pub zone: String,
     /// The serial of the copy of the catalog that the sync read.
-    #[serde(with = "crate::serial_number")]
+    #[serde(with = "settings::serial_number")]
     pub serial: Serial,
     /// The count of the names that the sync added and that had no row of the witness.
     pub new_names: u32,

@@ -12,9 +12,10 @@ use zone_store::secondary_copies::{Checked, Staged};
 #[cfg(test)]
 use super::super::hooks;
 use super::super::{AskHolds, CheckRefused, Committed, CopyTransfer, Ended, LoadRefused};
-use super::{HeldRoot, Took, late, refusal};
+use super::{Took, late, refusal};
 use crate::command::witness::copies::{CopyAt, CopyJudged};
 use crate::command::{ConfigManager, Locked, ZonesHandle};
+use settings::local_root_state::HeldRoot;
 
 /// A copy of the root that the try of a local root loads ([`ZonesHandle::load_root`]).
 pub struct RootLoad {
@@ -148,15 +149,15 @@ impl ZonesHandle<'_> {
             .root()
             .copy
             .clone()
-            .filter(|held| held.records.id() == id && held.serial() == check.serial)
+            .filter(|held| held.records().id() == id && held.serial() == check.serial)
         else {
             return Err(not_held());
         };
-        let timers = CopyTimers::of(held.records.soa(), zone.bounds());
-        let expires = timers.after_check(check.at, check.expire, held.deadline.at());
+        let timers = CopyTimers::of(held.records().soa(), zone.bounds());
+        let expires = timers.after_check(check.at, check.expire, held.deadline().at());
         let expire = expire_seconds(&timers).max(super::super::seconds_until(check.at, expires));
         let judged = locked
-            .judge_copy_at(root_at(id, check.serial), held.digest, expire, now)
+            .judge_copy_at(root_at(id, check.serial), held.digest(), expire, now)
             .map_err(CheckRefused::Refused)?;
         let row = match judged {
             CopyJudged::Unjudged | CopyJudged::Same { expire: None } => None,
@@ -168,8 +169,8 @@ impl ZonesHandle<'_> {
         let checked = Checked::new(check.serial, check.at, expires, check.from);
         zone_store::secondary_copies::write_checked(&manager.roots.state.path, id, &checked)
             .map_err(CheckRefused::Write)?;
-        held.deadline.set(expires);
-        held.stamp.set_checked(check.at);
+        held.deadline().set(expires);
+        held.stamp().set_checked(check.at);
         Ok(held)
     }
 }
@@ -211,8 +212,8 @@ impl ConfigManager {
             .root()
             .copy
             .as_ref()
-            .filter(|held| held.records.id() == &id && held.serial() == serial)
-            .map(|held| held.digest);
+            .filter(|held| held.records().id() == &id && held.serial() == serial)
+            .map(|held| held.digest());
         let took = Took {
             from: load.from,
             transferred: load.transferred,
@@ -277,14 +278,13 @@ impl ConfigManager {
             return Err(Ended::Crashed);
         }
         // Step 7: the book, with no publish of the zones.
-        let held = HeldRoot {
-            records: Arc::new(load.records),
-            digest: load.digest,
-            deadline: CopyDeadline::new(expires),
-            stamp: CopyStamp::new(took.from, took.transferred, took.transferred),
-            start: None,
-            generation: super::RootGeneration::default(),
-        };
+        let held = HeldRoot::new(
+            Arc::new(load.records),
+            load.digest,
+            CopyDeadline::new(expires),
+            CopyStamp::new(took.from, took.transferred, took.transferred),
+            None,
+        );
         let held = locked.keep_root(held, &published);
         tracing::info!(
             zone = %id,
@@ -328,15 +328,12 @@ impl ConfigManager {
         let Some(held) = locked.zone_book().root().copy.clone() else {
             return Err(LoadRefused::Gone(super::CopyGone::LocalRoot(id.clone())).into());
         };
-        held.deadline.set(took.expires);
-        held.stamp.raise_floor(took.transferred);
-        held.stamp.set_checked(took.transferred);
+        held.deadline().set(took.expires);
+        held.stamp().raise_floor(took.transferred);
+        held.stamp().set_checked(took.transferred);
         // The copy is now one that a load took, so the move aside of a copy that the start took no
         // longer matches it.
-        let held = HeldRoot {
-            start: None,
-            ..held
-        };
+        let held = held.without_start();
         let held = locked.keep_root(held, &live.snapshot());
         Ok(Committed::new(RootLoaded::Current { serial }, held))
     }
@@ -346,18 +343,15 @@ impl Locked<'_> {
     /// Put `held` in the book with the next generation, set the cell of the records that each
     /// set leaves free, publish the state of the book for `published`, and give the copy that the
     /// book holds.
-    fn keep_root(&self, held: HeldRoot, published: &crate::live::Snapshot) -> HeldRoot {
+    fn keep_root(&self, held: HeldRoot, published: &settings::live::Snapshot) -> HeldRoot {
         let (held, state) = {
             let mut book = self.zone_book().root();
             book.generation = book.generation.next();
-            let held = HeldRoot {
-                generation: book.generation,
-                ..held
-            };
+            let held = held.with_generation(book.generation);
             book.copy = Some(held.clone());
             (held, book.state(published))
         };
-        self.reserve_root(Some(&held.records));
+        self.reserve_root(Some(held.records()));
         self.publish_root_state(state);
         held
     }
@@ -373,7 +367,7 @@ impl Locked<'_> {
     fn root_room(
         &self,
         applying: &crate::command::applying::Applying<'_>,
-        published: &crate::live::Snapshot,
+        published: &settings::live::Snapshot,
         records: usize,
     ) -> Result<(), LoadRefused> {
         published

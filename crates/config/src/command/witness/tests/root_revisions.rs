@@ -8,8 +8,9 @@ use std::sync::{Mutex, OnceLock};
 use super::copies::*;
 use super::root_loads::*;
 use super::*;
-use crate::command::copies::root::{RootCheck, RootUse};
+use crate::command::copies::root::RootCheck;
 use crate::command::copies::{AskHolds, CheckRefused, CopyFiles, CopyGone, LoadRefused, hooks};
+use settings::local_root_state::RootUse;
 
 /// The generation of the local root that `live` publishes.
 fn generation_of(live: &Live) -> u64 {
@@ -408,7 +409,7 @@ struct Seen {
 struct Watching(Arc<Seen>);
 
 impl crate::command::Committed for Watching {
-    fn commit(&self, snapshot: &crate::live::Snapshot) {
+    fn commit(&self, snapshot: &settings::live::Snapshot) {
         if let Some(live) = self.0.live.get() {
             let seen = (
                 snapshot.revision,

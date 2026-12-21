@@ -12,7 +12,7 @@ use dns_proto::Serial;
 #[cfg(debug_assertions)]
 use super::aging_chains::rewrite;
 use super::*;
-use crate::error::Rule;
+use settings::error::Rule;
 use zone::journal::Noted;
 
 /// 2027-01-15T08:00:00Z, the time of the checks of these tests.
@@ -192,7 +192,7 @@ fn the_key_turned_on_over_a_mark_that_has_passed_is_refused() {
         "the refusal changes nothing"
     );
 
-    let logged = crate::zones::tests::logged(|| {
+    let logged = crate::testing::logged(|| {
         manager
             .submit(turn("on-a-second-before", "true"), NOW - 1)
             .unwrap();

@@ -399,7 +399,7 @@ fn an_edit_that_raises_the_room_of_the_set_past_the_whole_is_refused() {
 #[test]
 fn a_dry_run_says_what_the_save_says() {
     crate::command::hand_edit::uncheck_hand_edits();
-    let refuses = |snapshot: &crate::live::Snapshot| match snapshot.server.max_retries() {
+    let refuses = |snapshot: &settings::live::Snapshot| match snapshot.server.max_retries() {
         7 => Err(crate::MachineRefusal::Certificate(
             crate::command::SettingRefusal::new(
                 "tls_certificate_file",
@@ -414,7 +414,7 @@ fn a_dry_run_says_what_the_save_says() {
     let (_dir, manager, _live) = serving_with(|manager| {
         manager
             .with_preflight(Box::new(refuses))
-            .with_check(Box::new(move |snapshot: &crate::Snapshot| {
+            .with_check(Box::new(move |snapshot: &settings::Snapshot| {
                 seen.lock().unwrap().push(snapshot.revision);
                 refuses(snapshot)
             }))
@@ -471,7 +471,7 @@ fn a_dry_run_says_what_the_save_says() {
     let Ok(crate::CheckedChange::Passed { node, .. }) = checked else {
         panic!("the change of node.toml did not pass: {checked:?}");
     };
-    let three = std::num::NonZeroUsize::new(3).map(crate::node::Workers::Fixed);
+    let three = std::num::NonZeroUsize::new(3).map(settings::node::Workers::Fixed);
     assert_eq!(Some(node.udp_workers()), three, "the node of the change");
     let applied = manager.submit_if_changed(set("good", "4"), 220).unwrap();
     // The three refused saves above spent numbers, so the save is not the revision after the
@@ -1294,7 +1294,7 @@ fn the_serve_with_the_server_stopped_counts_the_zones_that_the_start_serves_at_t
     std::fs::remove_file(
         dir.path()
             .join("state")
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join("other-test")
             .join(FILE),
     )
@@ -1351,7 +1351,7 @@ fn the_serve_with_the_server_stopped_counts_the_zones_that_the_start_serves_at_t
 fn bound_refuses_a_file_that_differs_from_its_chain() {
     let replace = |dir: &tempfile::TempDir, header: &Header| {
         std::fs::remove_file(journal(dir)).unwrap();
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         drop(Journal::create(&zones, header).unwrap());
     };
     // Another journal of the zone in place of the remake.
@@ -1403,7 +1403,7 @@ fn bound_refuses_a_file_that_differs_from_its_chain() {
     let (mut changed, _) = reading.transactions.remove(0);
     changed.time += 1;
     replace(&dir, &header);
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (mut rewritten, _) = Journal::open(&zones, &example_test()).unwrap();
     rewritten.append(&changed).unwrap();
     drop(rewritten);

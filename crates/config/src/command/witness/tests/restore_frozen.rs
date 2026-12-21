@@ -30,13 +30,13 @@ fn frozen_node() -> tempfile::TempDir {
 /// The journal of `lab.test` in `dir`.
 fn lab_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
     state_root(dir)
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("lab-test")
         .join(zone_store::journal::FILE)
 }
 
 /// The running revision of `dir`, as the revision that a restore puts back.
-fn revision_of(dir: &tempfile::TempDir) -> crate::Unserved {
+fn revision_of(dir: &tempfile::TempDir) -> settings::Unserved {
     let manager = ConfigManager::open(&roots_of(dir)).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     manager.snapshot_of(running).unwrap()

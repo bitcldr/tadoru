@@ -96,7 +96,7 @@ impl Default for Groups {
 
 /// What one group blocks, as a request reads it.
 ///
-/// The `config` half of this is `config::clients::GroupConfig`, which holds the sources as
+/// The `config` half of this is `settings::clients::GroupConfig`, which holds the sources as
 /// the file named them. Here they are keys into the refresh task's map, resolved where the
 /// snapshot becomes settings: `sources = "all"` is every source of the revision, and a
 /// source added tomorrow is a new revision that builds this again.
@@ -1016,7 +1016,7 @@ pub(crate) fn report_record<'a>(
 
 /// How long a blocked answer lives where nothing says otherwise.
 ///
-/// The same number `config::blocking::ANSWER_TTL_SECONDS` is, for a caller that builds an answer
+/// The same number `settings::blocking::ANSWER_TTL_SECONDS` is, for a caller that builds an answer
 /// without a configuration: the tests here, and `Settings::default`.
 pub const BLOCKED_TTL: Ttl = match Ttl::new(2) {
     Some(ttl) => ttl,

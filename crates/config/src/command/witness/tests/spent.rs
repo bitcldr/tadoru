@@ -98,7 +98,7 @@ fn a_spent_history_stops_its_apex_across_a_restart() {
         }
         drop((manager, live));
         assert_eq!(mark_in(&dir), spent.then_some(NOW + 20));
-        let (dispatch, logs) = crate::zones::tests::capture();
+        let (dispatch, logs) = crate::testing::capture();
         let (manager, live, _witness, replayed) =
             tracing::dispatcher::with_default(&dispatch, || started(&dir, NOW + 100, |_| {}));
         replayed.unwrap();
@@ -174,7 +174,7 @@ fn a_failed_write_of_the_mark_stops_the_zone_and_reads_the_rows_back() {
     for committed in [false, true] {
         let (dir, manager, live) = at_last();
         fail_next(&manager, committed);
-        let (dispatch, logs) = crate::zones::tests::capture();
+        let (dispatch, logs) = crate::testing::capture();
         tracing::dispatcher::with_default(&dispatch, || spend(&manager));
         assert!(
             logs().contains("a write of the serial witness failed"),
@@ -213,7 +213,7 @@ fn a_mark_on_a_row_with_room_stops_its_zone_with_a_warning() {
                 })
                 .unwrap();
         }
-        let (dispatch, logs) = crate::zones::tests::capture();
+        let (dispatch, logs) = crate::testing::capture();
         let (_manager, live, _witness, replayed) =
             tracing::dispatcher::with_default(&dispatch, || started(&dir, NOW + 100, |_| {}));
         replayed.unwrap();

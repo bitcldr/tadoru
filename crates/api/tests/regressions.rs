@@ -407,7 +407,7 @@ fn a_patch_of_deny_entries_keeps_every_sign() {
                 .expect("the list is written");
         }
         for (setting, sent) in settings {
-            let read = config::setting_value_of("node.toml", &written, setting)
+            let read = settings::setting_value_of("node.toml", &written, setting)
                 .expect("the written node.toml reads")
                 .expect("a value");
             let read: Vec<&str> = read
@@ -421,7 +421,7 @@ fn a_patch_of_deny_entries_keeps_every_sign() {
         let dir = tempfile::tempdir().expect("a directory");
         let path = dir.path().join("node.toml");
         std::fs::write(&path, &written).expect("node.toml written");
-        let node = config::Node::read(&path).expect("the server reads it");
+        let node = settings::Node::read(&path).expect("the server reads it");
         // Each list of proxies, with a peer that the deny entry holds and one that the narrower
         // allow entry gives back.
         let proxies = match name {

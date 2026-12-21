@@ -240,7 +240,7 @@ fn a_frozen_journal_takes_no_remake_and_no_cut() {
         replacement: None,
     };
     let mut made =
-        Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     let mut change = Transaction::freeze(1, Serial::new(1), 1, [5; 16]);
     change.kind = Kind::Change;
     change.serial_after = Serial::new(2);
@@ -320,7 +320,7 @@ fn a_cut_below_the_head_mark_moves_the_marks() {
     let parent = running_marks(&manager);
     assert_eq!(parent.head.sequence, 3);
     let revision = manager.generations.current().unwrap().unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
     let first = reading.header.id;
     let cut = Header {
@@ -405,7 +405,7 @@ fn a_cut_short_of_its_point_keeps_the_marks() {
         .submit_update(command("u2", add("b", 2)), 260)
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
     let first = reading.header.id;
     let cut = Header {
@@ -457,7 +457,7 @@ fn a_cut_of_an_unmarked_journal_is_marked_from_its_floor() {
             .unwrap();
     }
     let revision = manager.generations.current().unwrap().unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
     let first = reading.header.id;
     let cut = Header {
@@ -569,7 +569,7 @@ fn the_count_of_a_remake_reads_the_cut_point_and_no_pair_behind_a_remake() {
         .submit_update(command("u3", add("c", 3)), 261)
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
     let first = reading.header.id;
     let cut = Header {
@@ -654,7 +654,7 @@ fn the_count_of_a_remake_reads_the_cut_point_and_no_pair_behind_a_remake() {
 fn a_cut_keeps_no_frame_that_does_not_replay_or_differs_from_its_mark() {
     for (case, bad) in [("does not replay", 4), ("differs from a mark", 3)] {
         let (dir, first) = three("whole");
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
         let frames: Vec<Transaction> = reading
             .transactions
@@ -711,7 +711,7 @@ fn a_cut_keeps_no_frame_that_does_not_replay_or_differs_from_its_mark() {
 #[test]
 fn a_cut_names_the_first_bad_frame_in_the_order_of_the_journal() {
     let (dir, first) = three("whole");
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
     let mut frames: Vec<Transaction> = reading
         .transactions
@@ -1082,7 +1082,7 @@ fn a_cut_is_refused_where_its_journal_or_its_point_cannot_take_it() {
                             Revision::new(revision),
                         )
                         .unwrap();
-                    let zones = dir.path().join("state").join(crate::zones::DIR);
+                    let zones = dir.path().join("state").join(crate::ZONES_DIR);
                     drop(Journal::create(&zones, &made).unwrap());
                     manager.control.record_in_place(journal_id).unwrap();
                     if row.0 == 2 {
@@ -1198,7 +1198,7 @@ fn a_cut_left_by_an_earlier_run_is_finished_by_the_next() {
     for left in ["new", "placed"] {
         let (dir, first) = marked();
         let manager = stopped(&dir);
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
         let at = match left {
             "new" => 0,
@@ -1439,7 +1439,7 @@ fn a_cut_of_a_file_that_changed_makes_nothing() {
             "another base" => (header.base, header.base_checksum) = (1, [7; 32]),
             _ => {}
         }
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         if case == "a directory" {
             std::fs::create_dir(journal(&dir)).unwrap();
         } else if case != "missing" {
@@ -2295,7 +2295,7 @@ fn a_pair_through_a_cut_keeps_an_update_of_a_zone_with_no_anchor() {
                 from: zone::journal::JournalId::new(first),
             }),
         };
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         let mut journal = Journal::create(&zones, &header).unwrap();
         for sequence in 1..=3 {
             journal

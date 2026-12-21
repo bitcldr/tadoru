@@ -2,8 +2,8 @@
 
 use crate::command::journal::updates::ReadFor;
 use crate::command::{CommandError, ConfigManager};
-use crate::error::ConfigError;
 use crate::generation::Generations;
+use settings::error::ConfigError;
 
 /// Zone `id` of the active revision at its head, as `tadoru zone export` reads it with no server
 /// ([`zone_at_head`]).
@@ -89,7 +89,7 @@ pub fn zone_at_head(
     let unserved = manager.snapshot_of(revision)?;
     let (snapshot, replayed) = manager.replay_journals_as(unserved, ReadFor::Generation)?;
     let path = state_root
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join(id.as_str())
         .join(zone_store::journal::FILE);
     if let Some((_, reason)) = replayed.stopped.iter().find(|(stopped, _)| stopped == id) {
@@ -497,7 +497,7 @@ mod tests {
             base_checksum: [0; 32],
             replacement: None,
         };
-        zone_store::journal::Journal::create(&state_of(&dir).join(crate::zones::DIR), &header)
+        zone_store::journal::Journal::create(&state_of(&dir).join(crate::ZONES_DIR), &header)
             .unwrap();
         // The lost table makes the zone fall back to its files, and the schema stays as the
         // part holds it, so the export after it passes the check of the ledger.

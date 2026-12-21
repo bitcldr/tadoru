@@ -10,6 +10,7 @@ use pipeline::telemetry as pipeline;
 use query_log::telemetry as querylog;
 use resolver::telemetry as resolver;
 use server::telemetry as server;
+use settings::telemetry as settings;
 use state::auth::names as auth;
 use state::witness::names as witness;
 
@@ -29,8 +30,8 @@ pub(crate) fn with_buckets(builder: PrometheusBuilder) -> Result<PrometheusBuild
             witness::WITNESS_SYNC_BUCKETS,
         )?
         .set_buckets_for_metric(
-            Matcher::Full(config::ZONEMD_SECONDS.to_owned()),
-            config::ZONEMD_SECONDS_BUCKETS,
+            Matcher::Full(settings::ZONEMD_SECONDS.to_owned()),
+            settings::ZONEMD_SECONDS_BUCKETS,
         )?
         .set_buckets_for_metric(
             Matcher::Full(querylog::SYNC_SECONDS.to_owned()),
@@ -183,8 +184,8 @@ pub(crate) fn register() {
         api::QUIC_RETRIES => "QUIC attempts on the UDP doors of the console that got a Retry first, at the handshake threshold or the cap of a client.",
         api::QUIC_REFUSED => "QUIC attempts and requests that the UDP doors of the console refused, by reason: budget, client, requests, or untracked.",
         config::RECORDS_EXPIRED => "Records that expiry sweeps removed, by zone identifier, since the process started.",
-        config::ZONEMD_VERIFICATIONS => "ZONEMD verifications of a copy of a secondary zone, by outcome: verified, absent, unsupported, or refused.",
-        config::ZONEMD_REFUSALS => "Copies of a secondary zone that their ZONEMD verification refused, by reason.",
+        settings::ZONEMD_VERIFICATIONS => "ZONEMD verifications of a copy of a secondary zone, by outcome: verified, absent, unsupported, or refused.",
+        settings::ZONEMD_REFUSALS => "Copies of a secondary zone that their ZONEMD verification refused, by reason.",
         resolver::LOCAL_ROOT_ANSWERS => "Replies that the walk took from the local copy of the root in place of a root server.",
         resolver::LOCAL_ROOT_FALLBACKS => "Questions of the root zone that went to the root servers while the local root is on and not idle, by reason: unloaded, expired, withdrawn, no-anchor, clock, or useless.",
         resolver::LOCAL_ROOT_WITHDRAWALS => "Copies of the root that the walk withdrew, because a set that the root signs failed from the copy.",
@@ -210,6 +211,7 @@ pub(crate) fn register() {
         resolver::INFLIGHT => "Distinct questions in flight now.",
         resolver::LOCAL_ROOT_IN_USE => "1 while the walk reads the local copy of the root, and 0 otherwise.",
         resolver::LOCAL_ROOT_SERIAL => "Serial of the copy of the root in force, and 0 where no copy is in force.",
+        crate::process_memory::RESIDENT_BYTES => "Resident memory of the process, in bytes, on Linux. It includes what the allocator keeps after a free, which no accounted size shows.",
         cache::ENTRIES => "Names held in the cache now.",
         cache::BYTES => "Bytes accounted for by cache entries and shard tables, excluding allocator overhead.",
         cache::SPAN_BYTES => "Bytes accounted for by cached proofs of denial, excluding allocator overhead and dns_cache_accounted_bytes.",
@@ -243,7 +245,7 @@ pub(crate) fn register() {
         pipeline::QUERY_DURATION => "Time from a DNS query arriving to its answer being written, in seconds, by transport.",
         resolver::UPSTREAM_DURATION => "Time an upstream takes to answer, in seconds, by upstream address and protocol. The quantile label identifies each summary quantile.",
         witness::WITNESS_SYNC => "Time of each write of the serial witness that reaches its commit, including its sync, in seconds.",
-        config::ZONEMD_SECONDS => "Time of each ZONEMD verification that hashed a copy of a zone, in seconds.",
+        settings::ZONEMD_SECONDS => "Time of each ZONEMD verification that hashed a copy of a zone, in seconds.",
         querylog::SYNC_SECONDS => "Time of each sync of the frames that the writer of the query log appended to its open segment, its repair included, in seconds. The sync of a new head and the syncs of a seal are not timed.",
     );
 }

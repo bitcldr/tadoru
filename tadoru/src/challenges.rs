@@ -51,7 +51,7 @@ impl Candidate {
 pub(crate) fn reconcile(
     state_root: &Path,
     control: &state::ControlStore,
-    snapshot: &config::Unserved,
+    snapshot: &settings::Unserved,
 ) -> Result<Reconciled, String> {
     let store = Store::new(state_root);
     let lines = store
@@ -150,7 +150,7 @@ pub(crate) fn reconcile(
 
 /// Each TXT record at the owner of a name of `acme_names`, whatever the challenge: the place of
 /// the record of a dns-01 challenge, as the preflight places it.
-fn standing(snapshot: &config::Unserved) -> Result<Vec<Candidate>, String> {
+fn standing(snapshot: &settings::Unserved) -> Result<Vec<Candidate>, String> {
     let Some(acme) = snapshot.node.acme() else {
         return Ok(Vec::new());
     };
@@ -162,11 +162,11 @@ fn standing(snapshot: &config::Unserved) -> Result<Vec<Candidate>, String> {
     let mut found = Vec::new();
     for name in acme.names() {
         // A name that does not place is the business of the preflight of the next start.
-        let Ok((zone, owner)) = config::cross_file::dns01_place(
+        let Ok((zone, owner)) = settings::cross_file::dns01_place(
             &snapshot.server,
             &zones,
             name,
-            config::cross_file::Routes::NotAsked,
+            settings::cross_file::Routes::NotAsked,
         ) else {
             continue;
         };
@@ -267,7 +267,7 @@ mod tests {
     /// A state root and a configuration root under `dir`, with a zone of `example.test` that holds
     /// `lines`, and `node.toml` asking for dns-01 for `example.test`. It gives the configuration
     /// that runs, read back.
-    fn configured(dir: &tempfile::TempDir, lines: &str) -> (Roots, config::Unserved) {
+    fn configured(dir: &tempfile::TempDir, lines: &str) -> (Roots, settings::Unserved) {
         configured_with(dir, lines, "", DNS01)
     }
 
@@ -278,7 +278,7 @@ mod tests {
         lines: &str,
         target: &str,
         node: &str,
-    ) -> (Roots, config::Unserved) {
+    ) -> (Roots, settings::Unserved) {
         let decided = |name: &str| Decided {
             path: dir.path().join(name),
             source: Source::Flag,

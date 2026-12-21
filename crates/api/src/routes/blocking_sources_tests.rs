@@ -21,19 +21,19 @@ async fn the_sources_route_reports_what_each_source_is_doing() {
     let (_dir, mut state, _manager, _token) = crate::testing::served();
 
     // Two sources in the running configuration.
-    let blocking_file = config::blocking::Blocking::from_text(
+    let blocking_file = settings::blocking::Blocking::from_text(
         "[[source]]\nid = \"serving\"\nurl = \"https://lists.example.com/a\"\n\
              [[source]]\nid = \"refused\"\nurl = \"https://lists.example.com/b\"\n",
         std::path::Path::new("/etc/tadoru/blocking.toml"),
     )
     .expect("a checked file");
     let sources = blocking_file.sources().to_vec();
-    state.live.publish(config::Snapshot::new(
+    state.live.publish(settings::Snapshot::new(
         7,
-        config::Node::default(),
-        config::Server::default(),
+        settings::Node::default(),
+        settings::Server::default(),
         blocking_file,
-        config::clients::Checked::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     ));
@@ -148,18 +148,18 @@ async fn a_record_from_another_address_is_not_reported() {
     use blocklist::record::{Attempt, Records, State};
 
     let (_dir, mut state, _manager, _token) = crate::testing::served();
-    let blocking_file = config::blocking::Blocking::from_text(
+    let blocking_file = settings::blocking::Blocking::from_text(
         "[[source]]\nid = \"moved\"\nurl = \"https://lists.example.com/new\"\n",
         std::path::Path::new("/etc/tadoru/blocking.toml"),
     )
     .expect("a checked file");
     let source = blocking_file.sources()[0].clone();
-    state.live.publish(config::Snapshot::new(
+    state.live.publish(settings::Snapshot::new(
         2,
-        config::Node::default(),
-        config::Server::default(),
+        settings::Node::default(),
+        settings::Server::default(),
         blocking_file,
-        config::clients::Checked::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     ));

@@ -1,7 +1,7 @@
 //! `GET /api/forwarders/catalog`: the public forwarders that the console offers in "Add a public
 //! forwarder".
 //!
-//! The table is built into the server, in [`config::catalog::FORWARDERS`], so the route fetches
+//! The table is built into the server, in [`settings::catalog::FORWARDERS`], so the route fetches
 //! nothing and reads no file. The one thing it reads at the request is the running snapshot, to say
 //! which transports of each profile the running revision uses already (`in_use`), and which ones its
 //! routes take (`usable`).
@@ -12,8 +12,8 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::IntoResponse as _;
-use config::catalog::{FORWARDERS, Filter, ForwarderProfile, Stated};
 use serde::Serialize;
+use settings::catalog::{FORWARDERS, Filter, ForwarderProfile, Stated};
 use tadoru_core::{Encryption, Forwarder, Transport};
 
 use crate::{ApiState, auth};
@@ -174,7 +174,7 @@ impl Destination {
 
 /// The lists of entries that the running revision holds: `forwarders`, and the `to` of each
 /// `[[forward]]`, each as a set of destinations.
-fn lists_of(server: &config::Server) -> Vec<Vec<Destination>> {
+fn lists_of(server: &settings::Server) -> Vec<Vec<Destination>> {
     let mut lists = vec![server.forwarders().iter().map(Destination::of).collect()];
     lists.extend(
         server
@@ -202,18 +202,18 @@ fn held(lists: &[Vec<Destination>], entries: &[&str]) -> bool {
 
 /// Whether a save takes every one of `entries`, the entries of one transport, on the routes of
 /// `node`. A transport with no entry is not usable.
-fn usable_transport(entries: &[&str], node: &config::node::Node) -> bool {
+fn usable_transport(entries: &[&str], node: &settings::node::Node) -> bool {
     !entries.is_empty()
         && entries
             .iter()
-            .all(|entry| config::entry_usable(node, entry))
+            .all(|entry| settings::entry_usable(node, entry))
 }
 
 /// The entry of one profile, with the transports of it that `lists` hold.
 fn entry_of(
     profile: &ForwarderProfile,
     lists: &[Vec<Destination>],
-    node: &config::node::Node,
+    node: &settings::node::Node,
 ) -> ForwarderCatalogEntry {
     ForwarderCatalogEntry {
         id: profile.id().to_owned(),
@@ -546,7 +546,7 @@ mod tests {
         let lists = [everything];
         let answer: Vec<ForwarderCatalogEntry> = FORWARDERS
             .iter()
-            .map(|profile| entry_of(profile, &lists, &config::Node::default()))
+            .map(|profile| entry_of(profile, &lists, &settings::Node::default()))
             .collect();
         for (shown, profile) in answer.iter().zip(FORWARDERS) {
             let all: Vec<ForwarderTransport> = profile
@@ -596,7 +596,8 @@ mod tests {
         example["in_use"] = serde_json::json!([]);
         assert_eq!(
             example,
-            serde_json::to_value(entry_of(&FORWARDERS[0], &[], &config::Node::default())).unwrap()
+            serde_json::to_value(entry_of(&FORWARDERS[0], &[], &settings::Node::default()))
+                .unwrap()
         );
     }
 
@@ -638,12 +639,12 @@ mod tests {
     /// Break: `any` in place of `all`, or drop the `is_empty` guard.
     #[test]
     fn a_transport_is_usable_only_where_every_entry_is_taken_and_there_is_one() {
-        let raw: config::raw::Node = toml::from_str(HTTP_PROXY).unwrap();
-        let node = config::node::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+        let raw: settings::raw::Node = toml::from_str(HTTP_PROXY).unwrap();
+        let node = settings::node::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
         let taken = "tls://dns.example (192.0.2.1)";
         let refused = "tls://dns.other";
-        assert!(config::entry_usable(&node, taken));
-        assert!(!config::entry_usable(&node, refused));
+        assert!(settings::entry_usable(&node, taken));
+        assert!(!settings::entry_usable(&node, refused));
         assert!(usable_transport(&[taken], &node));
         assert!(!usable_transport(&[taken, refused], &node));
         assert!(!usable_transport(&[refused, taken], &node));

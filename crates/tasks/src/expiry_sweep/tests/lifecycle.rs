@@ -413,7 +413,7 @@ async fn each_outcome_shows_before_the_next_zone_of_the_round() {
 }
 
 /// Whether `live` still serves `old.b.test`.
-fn holds_b(live: &config::Live) -> bool {
+fn holds_b(live: &settings::Live) -> bool {
     let name = dns_proto::Name::from_text("old.b.test").unwrap();
     live.load()
         .zones

@@ -1,0 +1,73 @@
+[package]
+name = "settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "What the configuration files say: the raw types of each file and their parse, the checks of one file and of a set of files in memory, the defaults, the edit of one setting in its text, and the snapshot that the server runs. It writes no file and walks no directory."
+
+# Rule: never depends on `config`, `state`, `zone-store` or a store of SQLite. It reads one whole
+# file at a time, and the readers of the config root stay in `config`.
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+# A stored answer of a change of records reads only where it is one JSON object. The test that
+# holds `manual/server/configuration.md` to the settings these types carry serializes a default
+# with it, which is the way to enumerate the fields without a macro of our own.
+serde_json.workspace = true
+# For `ToSchema` on the raw file types, which the management API answers with. The schema document
+# is generated from the types the handlers use, so the alternative is a second copy of every
+# setting in the `api` crate (`crates/settings/src/raw.rs`).
+utoipa.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
+tracing.workspace = true
+# The counts of the ZONEMD verifications of a copy, and the warnings of a revision. The binary
+# installs the recorder.
+metrics.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+# The fingerprint of a source's settings, which is the hash the artifact uses as well.
+blake3.workspace = true
+tadoru-core.workspace = true
+# The line where a TOML file stopped reading, a TOML date as a moment, and the error of a file of
+# the server.
+file-io.workspace = true
+# `blocking.toml` becomes the checked types of `blocklist` while a generation is checked, so a bad
+# source id is a refused revision rather than a value the refresh task defends against.
+blocklist.workspace = true
+# A zone is two files in the config root, so the pair becomes a checked `zone::Zone` while a
+# generation is checked. A master file that does not read is a refused revision rather than a zone
+# the query path has to defend against.
+zone.workspace = true
+# For the apex name of a zone, which `zone.toml` carries as text.
+dns-proto.workspace = true
+# The published snapshot: one pointer the query path reads without a lock, and a `watch` channel
+# that says a new revision exists.
+arc-swap.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+# The open `std` does not offer: `O_NOFOLLOW`, so reading a configuration file cannot follow a link
+# that arrived between the directory entry and the open. A safe wrapper, so `unsafe_code = deny`
+# stands.
+rustix.workspace = true
+
+[features]
+# The hooks that let a test of `config` or of the binary skip the refusal of a source path, take a
+# listed `onion` forwarder as an older build did, skip the check of the whole family of a proxy,
+# and step into a publish of `Live`. Every one of them needs debug assertions too, so that no
+# release build holds one. The feature `test-support` of `config` turns this on.
+test-support = []
+
+[dev-dependencies]
+# The tests of a cut that keeps a frame past the bound of the writer.
+zone = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+# The memory tests hold each child to one CPU, and size their tolerance by the page.
+rustix = { workspace = true, features = ["param", "thread"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
+# The test that holds a zone warning to the log captures the log.
+tracing-subscriber.workspace = true
+# The tests of the metrics read what a check records, as `/metrics` serves it.
+metrics-exporter-prometheus.workspace = true
+
+[lints]
+workspace = true

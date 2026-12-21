@@ -20,7 +20,7 @@ pub(super) fn a_start(roots: &Roots) {
     let _claim = crate::cli::tests::owned(&roots.state.path);
     state::testing::state_file(&roots.state.path).unwrap();
     let now = state::backup::now();
-    let live = std::sync::Arc::new(config::Live::starting());
+    let live = std::sync::Arc::new(settings::Live::starting());
     let manager = ConfigManager::open(roots)
         .unwrap()
         .with_live(std::sync::Arc::clone(&live));

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::super::Payload;
 use super::ConfigManager;
 use crate::command::journal::updates::tests::{generation, serving};
-use crate::live::Live;
+use settings::live::Live;
 
 /// `example.test` and a second zone, `other.test`, with the store open and judged, and a row of
 /// the other zone, so that both have a point.
