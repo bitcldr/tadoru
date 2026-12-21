@@ -41,7 +41,7 @@ The web console lives in the `console/` directory of this repository. [Tadoru Co
 - Zone transfers of those zones to a secondary server (RFC 5936), over plain TCP, DNS over TLS or DNS over QUIC, to the clients that a rule names.
 - NOTIFY of those zones to the secondary servers of a list (RFC 1996), at each change of the serial.
 - TSIG keys (RFC 8945) that sign and check zone transfers and NOTIFY, and check updates, with rules by key.
-- A query log in SQLite, with hourly aggregates and redaction decided at write time.
+- A query log in files of its own, with hourly aggregates and redaction decided at write time.
 - Configuration that changes while the server runs, with no restart.
 - Accounts with three roles, API tokens and session cookies.
 - Backup and restore, with a checksum for every file and the secrets encrypted under a passphrase.
@@ -90,7 +90,7 @@ The console has its own build in `console/`.
 | [The query log][query-log]                   | Reading the query log, privacy and retention                    |
 | [Logs and metrics][observability]            | Read the log, choose what it holds, and every metric            |
 | [Backup and restore][backup]                 | Backup, restore, and what a restore replaces                    |
-| [The databases][databases]                   | What each SQLite file holds, its tables, and what a backup does |
+| [The databases][databases]                   | What each file of the state holds, and what a backup does       |
 | [Measure how fast it answers][benchmarks]    | Measure how fast your own hardware answers                      |
 | [Troubleshooting][troubleshooting]           | Find a problem by its symptom, and what to do about it          |
 | [Supported RFCs][rfcs]                       | Every RFC that the server follows, and how much of it           |
