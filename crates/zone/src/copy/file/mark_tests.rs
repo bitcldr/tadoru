@@ -101,6 +101,8 @@ fn each_mark_writes_and_reads_back() {
 fn a_copy_of_form_1_reads_with_no_mark() {
     let (header, read) = Copy::read(id(), apex(), &older()).unwrap();
     assert_eq!(header.mark(), None);
+    // A build before the line of the transport wrote form 1, over plain TCP.
+    assert_eq!(header.over(), StoredOver::Known(CopyOver::Tcp));
     assert_eq!(read, copy());
     let (two, _) = Copy::read(id(), apex(), &marked("absent")).unwrap();
     assert_eq!(

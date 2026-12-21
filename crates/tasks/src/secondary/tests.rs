@@ -51,6 +51,7 @@ mod xot_fallback;
 mod xot_held;
 mod xot_link;
 mod xot_metrics;
+mod xot_over;
 mod xot_try;
 mod zonemd;
 

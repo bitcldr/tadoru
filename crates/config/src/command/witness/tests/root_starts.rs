@@ -159,6 +159,11 @@ fn a_start_with_a_copy_takes_it_with_its_signer_records() {
     assert!(data.iter().any(|data| matches!(data, RData::Rrsig(_))));
     assert!(data.iter().any(|data| matches!(data, RData::Nsec(_))));
     assert_eq!(held.deadline().at(), later);
+    // The copy of the local root holds no line of the transport, so it reads as over TCP.
+    assert_eq!(
+        held.stamp().over(),
+        zone::copy::StoredOver::Known(zone::copy::CopyOver::Tcp)
+    );
     assert!(held.start().is_some());
     assert_eq!(held.generation(), state.generation());
     assert_eq!(state.generation().value(), 1);

@@ -1,4 +1,4 @@
-//! The text of `secondary.zone`, the copy of a secondary on the disk: six or seven header lines,
+//! The text of `secondary.zone`, the copy of a secondary on the disk: six to eight header lines,
 //! then one line for each record of the copy.
 //!
 //! ```text
@@ -24,6 +24,17 @@
 //! form 2 whose seventh line is a line of the key is refused, because no build wrote one. Any other
 //! first line is refused.
 //!
+//! A copy that came over TLS or QUIC holds one more line after the last line of its form 2 or form
+//! 3, the line of its transport ([`CopyOver`]): `;over=tls` or `;over=quic`. A copy over plain TCP
+//! holds no such line, so its text is the text of a build before the line, byte for byte, and a
+//! header with no line reads as `tcp`. The value is a word of at most 16 octets: lower-case ASCII
+//! letters, digits and `-`, the first a letter. A word that this build does not know, `tcp` among
+//! them, reads as [`StoredOver::Unknown`], and the copy reads and serves. A value that is not a
+//! word refuses the text. Form 1 holds no such line. The rule for a later field of the header: a
+//! new form where an older reader must not serve the copy, and an optional line where it can,
+//! after the line of the transport. An older build reads the line of the transport as a comment,
+//! as every header line is, and serves the copy.
+//!
 //! Each record is a record as the primary sent it ([`Copy::received`]), on one line: the owner in
 //! full, its own lifetime, the class, the type and the data. So the text needs no `$ORIGIN` and no
 //! `$TTL`, and a set keeps the lifetimes that its primary sent.
@@ -47,6 +58,7 @@ use std::time::SystemTime;
 
 use dns_proto::{Name, Record, Serial};
 
+use super::over::{self, CopyOver, StoredOver};
 use super::timers::{moment, whole_seconds};
 use super::{Copy, CopyError, RootRecords};
 use crate::civil::{moment_of, moment_text};
@@ -68,6 +80,10 @@ mod mark_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod key_tests;
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod over_tests;
+
 /// The name of the file, which a refusal of one of its lines names.
 pub const COPY_FILE: &str = "secondary.zone";
 
@@ -82,9 +98,10 @@ const FORM_2: &str = ";tadoru secondary copy, form 2";
 /// the six lines of form 2 and a seventh with the name of the key.
 const FORM_3: &str = ";tadoru secondary copy, form 3";
 
-/// The most octets of the header lines: six lines, of which the longest holds an IPv6 address
-/// with its zone and its port, and the line of a key whose name of 255 octets writes each octet
-/// as `\DDD`.
+/// The most octets of the header lines: up to eight lines, of which the longest holds an IPv6
+/// address with its zone and its port, and the line of a key whose name of 255 octets writes each
+/// octet as `\DDD`. The lines other than the line of the key fit in 512 octets, the line of the
+/// transport with its longest word among them.
 const HEADER: usize = 512 + KEY_LINE;
 
 /// The most octets of the line of the key: `;tsig=`, the name in text and the line feed.
@@ -200,6 +217,8 @@ pub struct CopyHeader {
     mark: Option<CopyMark>,
     /// The TSIG key that signed the transfer of the copy, from a text of form 3, or `None`.
     key: Option<Name<'static>>,
+    /// The transport of the transfer of the copy: `tcp` where the header holds no line of it.
+    over: StoredOver,
 }
 
 /// A field of the header of `secondary.zone`, in the order of its lines.
@@ -213,6 +232,9 @@ pub enum CopyField {
     Zonemd,
     /// The TSIG key, on line 7 of a text of form 3 alone.
     Tsig,
+    /// The transport, on the line after the last line of a text of form 2 or form 3, where it
+    /// stands.
+    Over,
 }
 
 impl CopyField {
@@ -228,6 +250,7 @@ impl CopyField {
             Self::Expires => "expires",
             Self::Zonemd => "zonemd",
             Self::Tsig => "tsig",
+            Self::Over => "over",
         }
     }
 }
@@ -271,9 +294,11 @@ impl CopyHeader {
     /// The header lines at the start of `text`, the lines of the module documentation, each
     /// ended by a line feed, with no space and no other key: seven lines for form 3, six for form
     /// 2, whose seventh line must not be a line of the key, and five with no mark for form 1, whose
-    /// sixth line must not be a line of the mark. A serial is decimal digits alone, a time is
-    /// `YYYY-MM-DDTHH:MM:SSZ`, a mark is a text that [`CopyMark::parse`] reads, and a key is a name
-    /// in lower case as [`Name`] writes it, with its last dot.
+    /// sixth line must not be a line of the mark or of the transport. Form 2 and form 3 can hold
+    /// one line of the transport more. A serial is decimal digits alone, a time is
+    /// `YYYY-MM-DDTHH:MM:SSZ`, a mark is a text that [`CopyMark::parse`] reads, a key is a name in
+    /// lower case as [`Name`] writes it, with its last dot, and a transport is a word of the module
+    /// documentation.
     pub fn read(text: &str) -> Result<Self, CopyHeaderError> {
         let mut lines = text.split_inclusive('\n');
         let (marked, keyed) = match lines.next().and_then(|line| line.strip_suffix('\n')) {
@@ -306,25 +331,41 @@ impl CopyHeader {
             true => Some(value(key_line, CopyField::Tsig)?),
             false => None,
         };
+        // The line after the last line of the form.
+        let next = lines.next();
         // No build wrote a line of the mark into form 1. Such a line says that the first line was
         // changed from form 2, so the copy is damaged, and it must not read as a copy with no mark.
-        if !marked
-            && lines
-                .next()
-                .is_some_and(|line| line.starts_with(";zonemd="))
-        {
-            return Err(CopyHeaderError::Field {
-                line: mark_line,
-                field: CopyField::Zonemd,
-            });
+        // No build wrote a line of the transport into form 1 either.
+        if !marked {
+            let field = match next {
+                Some(line) if line.starts_with(";zonemd=") => Some(CopyField::Zonemd),
+                Some(line) if line.starts_with(";over=") => Some(CopyField::Over),
+                _ => None,
+            };
+            if let Some(field) = field {
+                return Err(CopyHeaderError::Field {
+                    line: mark_line,
+                    field,
+                });
+            }
         }
         // No build wrote a line of the key into form 2 either.
-        if marked && !keyed && lines.next().is_some_and(|line| line.starts_with(";tsig=")) {
+        if marked && !keyed && next.is_some_and(|line| line.starts_with(";tsig=")) {
             return Err(CopyHeaderError::Field {
                 line: key_line,
                 field: CopyField::Tsig,
             });
         }
+        // The line of the transport, where form 2 or form 3 holds it. A header with none is a copy
+        // over plain TCP, as every copy that a build before the line wrote is.
+        let over_line = if keyed { key_line + 1 } else { key_line };
+        let over = match next.and_then(|line| line.strip_prefix(";over=")) {
+            Some(value) if marked => over::read_word(value).ok_or(CopyHeaderError::Field {
+                line: over_line,
+                field: CopyField::Over,
+            })?,
+            _ => StoredOver::Known(CopyOver::Tcp),
+        };
         let refused = |at: usize| CopyHeaderError::Field {
             line: at + 2,
             field: CopyField::DATED[at],
@@ -364,6 +405,7 @@ impl CopyHeader {
             expires: moment(expires),
             mark,
             key,
+            over,
         })
     }
 
@@ -398,6 +440,12 @@ impl CopyHeader {
     pub fn key(&self) -> Option<&Name<'static>> {
         self.key.as_ref()
     }
+
+    /// The transport of the transfer of the copy: `tcp` where the header holds no line of it, and
+    /// [`StoredOver::Unknown`] for a word that this build does not know.
+    pub fn over(&self) -> StoredOver {
+        self.over
+    }
 }
 
 impl Copy {
@@ -413,11 +461,13 @@ impl Copy {
         expires: SystemTime,
         mark: CopyMark,
     ) -> String {
-        self.to_text_keyed(from, transferred, expires, mark, None)
+        self.to_text_keyed(from, transferred, expires, mark, None, CopyOver::Tcp)
     }
 
-    /// [`Copy::to_text`] for a copy whose transfer the TSIG key `key` signed: the header lines of
-    /// form 3, with the line of the key. With no key, the text of [`Copy::to_text`].
+    /// [`Copy::to_text`] for a copy whose transfer the TSIG key `key` signed, over the transport
+    /// `over`: the header lines of form 3, with the line of the key, where `key` is some, then the
+    /// line of the transport where `over` is not [`CopyOver::Tcp`]. With no key and over TCP, the
+    /// text of [`Copy::to_text`].
     pub fn to_text_keyed(
         &self,
         from: SocketAddr,
@@ -425,6 +475,7 @@ impl Copy {
         expires: SystemTime,
         mark: CopyMark,
         key: Option<&Name<'static>>,
+        over: CopyOver,
     ) -> String {
         let dated = Dated {
             serial: self.zone.soa.serial,
@@ -432,7 +483,7 @@ impl Copy {
             transferred,
             expires,
         };
-        text_of(header_text(dated, mark, key), self.received())
+        text_of(header_text(dated, mark, key, over), self.received())
     }
 
     /// The copy of the zone `id` at `apex` that `text`, the text of a `secondary.zone`, holds, with
@@ -471,7 +522,11 @@ impl RootRecords {
             transferred,
             expires,
         };
-        text_of(header_text(dated, mark, None), self.received())
+        // The walk of the local root asks the root servers over plain TCP alone.
+        text_of(
+            header_text(dated, mark, None, CopyOver::Tcp),
+            self.received(),
+        )
     }
 
     /// The copy of the root of the zone `id` that `text`, the text of a `secondary.zone`, holds,
@@ -497,8 +552,15 @@ struct Dated {
 
 /// The header lines of a copy, each ended by a line feed, each time in whole seconds: the six lines
 /// of form 2 where `key` is `None`, and else the seven lines of form 3, whose last names the key.
-/// The writer writes no other form, so every copy that it writes holds its mark.
-fn header_text(dated: Dated, mark: CopyMark, key: Option<&Name<'static>>) -> String {
+/// Then the line of the transport `over`, where it is not [`CopyOver::Tcp`], so the text of a copy
+/// over TCP is the text of a build before the line. The writer writes no other form, so every copy
+/// that it writes holds its mark.
+fn header_text(
+    dated: Dated,
+    mark: CopyMark,
+    key: Option<&Name<'static>>,
+    over: CopyOver,
+) -> String {
     let time = |at: SystemTime| moment_text(whole_seconds(at));
     let Dated {
         serial,
@@ -518,6 +580,9 @@ fn header_text(dated: Dated, mark: CopyMark, key: Option<&Name<'static>>) -> Str
     );
     if let Some(key) = key {
         text.push_str(&format!(";tsig={key}\n"));
+    }
+    if over != CopyOver::Tcp {
+        text.push_str(&format!(";over={}\n", over.word()));
     }
     text
 }

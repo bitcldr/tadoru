@@ -25,6 +25,7 @@ use resolver::{CheckFailed, Checked, TransferFailed};
 use tadoru_core::{EncryptedPrimary, PrimaryProtocol};
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::Instant;
+use zone::copy::CopyOver;
 
 use super::{Channel, Ended, Stop, Turn, Why, With, failure_class, link_class};
 use crate::secondary::{Definition, Shared, notified};
@@ -95,11 +96,25 @@ impl Over<'_> {
         matches!(self, Self::Linked { .. })
     }
 
-    /// The transport, in the word of the log.
+    /// The transport, in the word of the log, which the header of the copy holds too.
     pub(super) fn transport(&self) -> &'static str {
+        self.copy_over().word()
+    }
+
+    /// The transport of the entry that the try chose, which the header of a copy that it loads
+    /// names. A release keeps the protocol, so the load reads it after the link went back. It is
+    /// never found by the address: two entries of two protocols can share an address and a port.
+    pub(super) fn copy_over(&self) -> CopyOver {
         match self {
-            Self::Plain => "tcp",
-            Self::Linked { protocol, .. } => protocol.scheme(),
+            Self::Plain => CopyOver::Tcp,
+            Self::Linked {
+                protocol: PrimaryProtocol::Tls,
+                ..
+            } => CopyOver::Tls,
+            Self::Linked {
+                protocol: PrimaryProtocol::Quic,
+                ..
+            } => CopyOver::Quic,
         }
     }
 }

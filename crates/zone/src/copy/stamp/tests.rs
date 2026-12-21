@@ -1,12 +1,16 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::CopyStamp;
-use crate::copy::Copy;
+use crate::copy::{Copy, CopyOver, StoredOver};
 use crate::{Zone, ZoneId, master};
 use dns_proto::Name;
 
 fn at(seconds: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(seconds)
+}
+
+fn tcp() -> StoredOver {
+    StoredOver::Known(CopyOver::Tcp)
 }
 
 fn primary() -> std::net::SocketAddr {
@@ -34,21 +38,29 @@ fn copy() -> Copy {
 /// equal. A stamp of the same values with a cell of its own is another stamp.
 #[test]
 fn a_clone_shares_the_last_check() {
-    let stamp = CopyStamp::new(primary(), at(1_000), at(1_000));
+    let stamp = CopyStamp::new(primary(), tcp(), at(1_000), at(1_000));
     let clone = stamp.clone();
     stamp.set_checked(at(1_500));
     assert_eq!(clone.checked(), at(1_500));
     assert_eq!(clone.from(), primary());
     assert_eq!(clone.transferred(), at(1_000));
     assert_eq!(stamp, clone);
-    assert_ne!(stamp, CopyStamp::new(primary(), at(1_000), at(1_500)));
+    assert_ne!(
+        stamp,
+        CopyStamp::new(primary(), tcp(), at(1_000), at(1_500))
+    );
 }
 
 /// The stamp keeps whole seconds, and a check before the transfer, which a clock that stepped back
 /// gives, counts as the transfer, at the build and at a move.
 #[test]
 fn a_check_before_the_transfer_counts_as_the_transfer() {
-    let stamp = CopyStamp::new(primary(), at(1_000) + Duration::from_millis(700), at(900));
+    let stamp = CopyStamp::new(
+        primary(),
+        tcp(),
+        at(1_000) + Duration::from_millis(700),
+        at(900),
+    );
     assert_eq!(stamp.transferred(), at(1_000));
     assert_eq!(stamp.checked(), at(1_000));
     stamp.set_checked(at(1_200) + Duration::from_millis(300));
@@ -61,7 +73,7 @@ fn a_check_before_the_transfer_counts_as_the_transfer() {
 /// still names its primary and its times. A zone of a file carries none.
 #[test]
 fn a_stop_keeps_the_stamp() {
-    let stamp = CopyStamp::new(primary(), at(1_000), at(1_000));
+    let stamp = CopyStamp::new(primary(), tcp(), at(1_000), at(1_000));
     let copy = copy().with_stamp(&stamp);
     assert_eq!(copy.zone().copy_stamp(), Some(&stamp));
     let same = copy.clone().with_stamp(&stamp);
@@ -84,7 +96,7 @@ fn a_stop_keeps_the_stamp() {
 /// stays, and a lower floor raises nothing. Break: the clamp to the end of the transfer.
 #[test]
 fn a_raised_floor_clamps_the_last_check() {
-    let stamp = CopyStamp::new(primary(), at(1_000), at(1_000));
+    let stamp = CopyStamp::new(primary(), tcp(), at(1_000), at(1_000));
     let clone = stamp.clone();
     stamp.raise_floor(at(1_040));
     stamp.raise_floor(at(1_010));
@@ -93,4 +105,31 @@ fn a_raised_floor_clamps_the_last_check() {
     assert_eq!(stamp.transferred(), at(1_000));
     clone.set_checked(at(1_100));
     assert_eq!(stamp.checked(), at(1_100));
+}
+
+/// The stamp holds the transport of its load: two stamps that share one cell and differ in the
+/// transport alone are not equal, and a check and a raised floor keep the transport. Break: the
+/// transport left out of the equality.
+#[test]
+fn a_stamp_keeps_the_transport_of_its_load() {
+    let tls = StoredOver::Known(CopyOver::Tls);
+    let stamp = CopyStamp::new(primary(), tls, at(1_000), at(1_000));
+    assert_eq!(stamp.over(), tls);
+    let other = CopyStamp {
+        over: StoredOver::Unknown,
+        ..stamp.clone()
+    };
+    assert_ne!(stamp, other);
+    assert_eq!(
+        stamp,
+        CopyStamp {
+            over: tls,
+            ..stamp.clone()
+        }
+    );
+    stamp.set_checked(at(1_500));
+    stamp.raise_floor(at(1_600));
+    assert_eq!(stamp.over(), tls);
+    assert_eq!(stamp.clone().over(), tls);
+    assert!(format!("{stamp:?}").contains("over: Known(Tls)"));
 }

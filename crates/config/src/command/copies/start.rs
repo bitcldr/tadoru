@@ -437,8 +437,10 @@ impl Locked<'_> {
         let (from, transferred, expires) = (header.from(), header.transferred(), header.expires());
         let deadline = stored.deadline();
         let key = header.key().cloned().map(Box::new);
-        // The last check where `secondary.checked` gave the deadline, and else the transfer.
-        let stamp = CopyStamp::new(from, transferred, stored.checked().unwrap_or(transferred));
+        // The last check where `secondary.checked` gave the deadline, and else the transfer. The
+        // transport that the header names, `tcp` where it names none.
+        let checked = stored.checked().unwrap_or(transferred);
+        let stamp = CopyStamp::new(from, header.over(), transferred, checked);
         let mut copy = stored.into_copy();
         let served = served_zone(snapshot, id);
         if let Some(served) = served {

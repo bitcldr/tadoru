@@ -87,3 +87,25 @@ fn a_link_or_a_directory_at_the_copy_is_refused() {
         "{directory:?}"
     );
 }
+
+/// A header of form 3 reads to its eighth line, the line of the transport, as the reader of the
+/// whole copy reads it: a word gives the serial, and a value that is not a word gives none. Break:
+/// the cut after the seventh line feed, which reads the bad line as no line.
+#[test]
+fn a_header_of_form_3_reads_its_line_of_the_transport() {
+    let dir = tempfile::tempdir().unwrap();
+    let form_3 = |over: &str| {
+        format!(
+            ";tadoru secondary copy, form 3\n;serial=11\n;from=192.0.32.132:853\n\
+             ;transferred=2026-11-30T10:00:00Z\n;expires=2026-12-07T10:00:00Z\n;zonemd=absent\n\
+             ;tsig=xfr.example.\n;over={over}\n. 86400 IN NS a.root-servers.net.\n"
+        )
+    };
+    standing(dir.path(), form_3("quic").as_bytes());
+    assert_eq!(
+        stored_serial(dir.path(), &id()).unwrap(),
+        Some(Serial::new(11))
+    );
+    standing(dir.path(), form_3("QUIC").as_bytes());
+    assert_eq!(stored_serial(dir.path(), &id()).unwrap(), None);
+}

@@ -131,7 +131,8 @@ impl Locked<'_> {
         if deadline <= at {
             tracing::warn!(zone = %id, serial = serial.value(), deadline = %file_io::moment::to_datetime(deadline), "the copy of the local root expired, so the walk does not use it until a check that works");
         }
-        let stamp = CopyStamp::new(from, transferred, stored.checked().unwrap_or(transferred));
+        let checked = stored.checked().unwrap_or(transferred);
+        let stamp = CopyStamp::new(from, stored.header().over(), transferred, checked);
         let start = StartCheck::new(
             ZonemdPolicy::Require,
             Some(judged.reported.clone()),

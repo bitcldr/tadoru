@@ -6,7 +6,7 @@ use std::time::{Instant, SystemTime};
 use tadoru_core::UnixSeconds;
 
 use dns_proto::{Name, Serial};
-use zone::copy::{CopyDeadline, CopyStamp, CopyTimers, RootRecords};
+use zone::copy::{CopyDeadline, CopyOver, CopyStamp, CopyTimers, RootRecords, StoredOver};
 use zone::{ContentDigest, ZoneId};
 use zone_store::secondary_copies::{Checked, Staged};
 
@@ -278,7 +278,13 @@ impl ConfigManager {
             Arc::new(load.records),
             load.digest,
             CopyDeadline::new(expires),
-            CopyStamp::new(took.from, took.transferred, took.transferred),
+            // The walk asks the root servers over plain TCP alone.
+            CopyStamp::new(
+                took.from,
+                StoredOver::Known(CopyOver::Tcp),
+                took.transferred,
+                took.transferred,
+            ),
             None,
         );
         let held = locked.keep_root(held, &published);

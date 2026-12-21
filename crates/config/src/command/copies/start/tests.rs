@@ -34,7 +34,8 @@ fn read(id: &str, apex: &str) -> Read {
     let digest = copy.zone().digest();
     let cell = CopyDeadline::new(std::time::SystemTime::UNIX_EPOCH);
     let epoch = std::time::SystemTime::UNIX_EPOCH;
-    let stamp = zone::copy::CopyStamp::new("192.0.2.53:53".parse().unwrap(), epoch, epoch);
+    let tcp = zone::copy::StoredOver::Known(zone::copy::CopyOver::Tcp);
+    let stamp = zone::copy::CopyStamp::new("192.0.2.53:53".parse().unwrap(), tcp, epoch, epoch);
     Read {
         id,
         held: HeldCopy {

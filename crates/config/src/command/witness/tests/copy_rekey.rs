@@ -66,6 +66,7 @@ fn load_keyed(
         load.expires,
         zone::copy::CopyMark::Off,
         key.map(name).as_ref(),
+        zone::copy::CopyOver::Tcp,
     )
     .unwrap();
     let ask = ask(manager, live, key);

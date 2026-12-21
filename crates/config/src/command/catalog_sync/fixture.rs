@@ -374,6 +374,7 @@ impl Server {
             at(now + WEEK),
             zone::copy::CopyMark::Off,
             Some(&name(key)),
+            zone::copy::CopyOver::Tcp,
         )
         .unwrap();
         let snapshot = self.live.snapshot();

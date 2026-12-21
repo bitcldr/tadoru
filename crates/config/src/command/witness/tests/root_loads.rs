@@ -246,6 +246,11 @@ fn a_load_writes_the_two_files_and_the_row_and_the_zones_stay() {
     let held = state.copy().expect("the book holds the copy");
     assert_eq!(held.serial(), Serial::new(5));
     assert_eq!(held.digest(), digest);
+    // The walk asks the root servers over plain TCP alone.
+    assert_eq!(
+        held.stamp().over(),
+        zone::copy::StoredOver::Known(zone::copy::CopyOver::Tcp)
+    );
     assert_eq!(held.generation().value(), generation + 1);
     assert_eq!(state.generation().value(), generation + 1);
     assert_eq!(live.record_reserve().get(), 6);

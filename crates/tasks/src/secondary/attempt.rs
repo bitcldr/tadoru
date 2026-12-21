@@ -1400,6 +1400,8 @@ impl With<'_> {
         self.release().await;
         let (id, primary, bounds) = (self.id.clone(), self.primary, self.definition.bounds);
         let zonemd = self.definition.zonemd;
+        // After the release, which keeps the protocol of the entry.
+        let over = self.over.copy_over();
 
         let deadline = self.until.into_std();
         let ask = self.copy_ask(expire);
@@ -1414,7 +1416,8 @@ impl With<'_> {
             let refused: Option<PlaceError> = None;
             let staged = match refused {
                 Some(place) => Err(place),
-                // The header names the key of the try, so a start reads which key proved the copy.
+                // The header names the key of the try, so a start reads which key proved the copy,
+                // and the transport of the entry that the try chose.
                 None => zone_store::secondary_copies::stage_keyed(
                     &shared.state_root,
                     &id,
@@ -1424,6 +1427,7 @@ impl With<'_> {
                     expires,
                     mark,
                     ask.key.as_ref(),
+                    over,
                 ),
             }
             .map_err(|error| {

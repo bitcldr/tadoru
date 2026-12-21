@@ -1,0 +1,9 @@
+;tadoru secondary copy, form 2
+;serial=2026112901
+;from=10.0.0.53:853
+;transferred=2026-11-29T10:00:00Z
+;expires=2026-12-06T10:00:00Z
+;zonemd=verified 1 1
+home.arpa. 300 IN NS ns.home.arpa.
+home.arpa. 300 IN SOA ns.home.arpa. admin.home.arpa. 2026112901 3600 600 604800 300
+ns.home.arpa. 300 IN A 192.0.2.1

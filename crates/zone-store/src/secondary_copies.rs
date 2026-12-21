@@ -35,7 +35,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use dns_proto::{Name, Serial};
 use file_io::file_error::FileError;
 use zone::ZoneId;
-use zone::copy::{Copy, CopyHeader, CopyMark, CopyReadError, RootRecords};
+use zone::copy::{Copy, CopyHeader, CopyMark, CopyOver, CopyReadError, RootRecords};
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 mod hooks;
@@ -50,6 +50,10 @@ mod tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod mark_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod over_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -393,6 +397,8 @@ pub struct Staged {
     temporary: Option<String>,
     /// Where the stamp of the deadline of the header starts in the text, and its width.
     stamp: (u64, usize),
+    /// The transport that the header of the text names.
+    over: CopyOver,
 }
 
 /// Write the copy `copy` of the zone `id`, which the primary `from` gave in a transfer that ended
@@ -401,7 +407,8 @@ pub struct Staged {
 /// the same file as the copy, so the rename of [`Staged::install`] puts both in place at once.
 /// The directories up to the zone are made where they are missing, each with a sync of the
 /// directory above it. Nothing is in place until [`Staged::install`], so a crash before it leaves
-/// the copy that stood, and a stray temporary file that [`remove_strays`] deletes.
+/// the copy that stood, and a stray temporary file that [`remove_strays`] deletes. The copy came
+/// over plain TCP, so its header holds no line of the transport.
 pub fn stage<C: CopyText>(
     state_root: &Path,
     id: &ZoneId,
@@ -411,12 +418,14 @@ pub fn stage<C: CopyText>(
     expires: SystemTime,
     mark: CopyMark,
 ) -> Result<Staged, PlaceError> {
-    stage_text(state_root, id, copy.text(from, transferred, expires, mark))
+    let text = copy.text(from, transferred, expires, mark);
+    stage_text(state_root, id, text, CopyOver::Tcp)
 }
 
-/// [`stage`] for the copy of a secondary whose transfer the TSIG key `key` signed: its text names
-/// the key in its header (form 3), so a start reads which key proved the copy. With no key, the
-/// text of [`stage`].
+/// [`stage`] for the copy of a secondary whose transfer the TSIG key `key` signed, over the
+/// transport `over`: its text names the key in its header (form 3), so a start reads which key
+/// proved the copy, and the transport where it is not TCP, so a start reads it too. With no key
+/// and over TCP, the text of [`stage`].
 #[allow(clippy::too_many_arguments)]
 pub fn stage_keyed(
     state_root: &Path,
@@ -427,16 +436,20 @@ pub fn stage_keyed(
     expires: SystemTime,
     mark: CopyMark,
     key: Option<&Name<'static>>,
+    over: CopyOver,
 ) -> Result<Staged, PlaceError> {
-    stage_text(
-        state_root,
-        id,
-        copy.to_text_keyed(from, transferred, expires, mark, key),
-    )
+    let text = copy.to_text_keyed(from, transferred, expires, mark, key, over);
+    stage_text(state_root, id, text, over)
 }
 
-/// The write of `text`, the text of a copy of zone `id`, to a temporary file, for [`stage`].
-fn stage_text(state_root: &Path, id: &ZoneId, text: String) -> Result<Staged, PlaceError> {
+/// The write of `text`, the text of a copy of zone `id` whose header names the transport `over`,
+/// to a temporary file, for [`stage`].
+fn stage_text(
+    state_root: &Path,
+    id: &ZoneId,
+    text: String,
+    over: CopyOver,
+) -> Result<Staged, PlaceError> {
     // With no `openat2`, only a first copy, where no file of the store stands.
     let directory = place::zone_to_write(state_root, id, Some(restore_deletes_name))?;
     let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
@@ -456,6 +469,7 @@ fn stage_text(state_root: &Path, id: &ZoneId, text: String) -> Result<Staged, Pl
         directory,
         temporary: Some(temporary),
         stamp,
+        over,
     })
 }
 
@@ -505,6 +519,12 @@ impl Staged {
         }
         self.directory
             .overwrite(temporary, offset, stamp.as_bytes())
+    }
+
+    /// The transport that the header of the staged copy names, so the stamp of its load and its
+    /// file on the disk name one transport.
+    pub fn over(&self) -> CopyOver {
+        self.over
     }
 
     /// The path of the temporary file.
@@ -725,12 +745,13 @@ pub fn stored_serial(state_root: &Path, id: &ZoneId) -> Result<Option<Serial>, P
     let Some(bytes) = directory.read_prefix(COPY, most)? else {
         return Ok(None);
     };
-    // The header is six lines at most, and its reader looks at the line after it.
+    // The header is eight lines at most, the line of the transport of form 3 the last, so the
+    // header reads as the reader of the whole copy reads it.
     let end = bytes
         .iter()
         .enumerate()
         .filter(|(_, byte)| **byte == b'\n')
-        .nth(6)
+        .nth(7)
         .map_or(bytes.len(), |(at, _)| at + 1);
     let header = std::str::from_utf8(&bytes[..end])
         .ok()

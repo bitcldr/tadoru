@@ -63,6 +63,7 @@ use crate::{
 };
 
 mod file;
+mod over;
 mod root;
 mod set;
 mod stamp;
@@ -70,6 +71,7 @@ mod timers;
 mod tries;
 
 pub use file::{COPY_FILE, CopyField, CopyHeader, CopyHeaderError, CopyMark, CopyReadError};
+pub use over::{CopyOver, StoredOver};
 pub use root::RootRecords;
 pub use stamp::CopyStamp;
 pub use timers::{CopyBounds, CopyBoundsError, CopyDeadline, CopyTimers};

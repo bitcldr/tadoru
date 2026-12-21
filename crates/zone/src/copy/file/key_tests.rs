@@ -33,6 +33,7 @@ fn text(key: Option<&Name<'static>>) -> String {
         at + Duration::from_secs(604_800),
         CopyMark::Absent,
         key,
+        CopyOver::Tcp,
     )
 }
 

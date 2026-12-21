@@ -1,9 +1,10 @@
-//! The stamp of a copy: the primary that sent it, the end of its transfer, and the last check that
-//! found it current. The API reads it from the zone of a set ([`Zone::copy_stamp`]), so the read
-//! takes no lock of the task that loads and checks the copy.
+//! The stamp of a copy: the primary that sent it, the transport of its transfer, the end of its
+//! transfer, and the last check that found it current. The API reads it from the zone of a set
+//! ([`Zone::copy_stamp`]), so the read takes no lock of the task that loads and checks the copy.
 //!
-//! The primary and the end of the transfer are fixed for a copy. The last check moves at each check
-//! that works, in a cell of its own that every clone of the stamp shares, as the deadline does
+//! The primary, the transport and the end of the transfer are fixed for a copy, so a check keeps
+//! the transport of the load. The last check moves at each check that works, in a cell of its own
+//! that every clone of the stamp shares, as the deadline does
 //! ([`CopyDeadline`](super::CopyDeadline)). So a check moves it with no publish, and a reader takes
 //! no lock. The cell holds whole seconds. A check moves the deadline first and the last check next,
 //! which it stores with release order, and a reader takes the last check with acquire order before
@@ -22,6 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use super::Copy;
+use super::over::StoredOver;
 use super::timers::{moment, whole_seconds};
 use crate::Zone;
 
@@ -30,10 +32,11 @@ use crate::Zone;
 mod tests;
 
 /// The stamp of a copy (the module documentation). Two stamps are equal where they name the same
-/// primary and the same transfer, and share one cell of the last check.
+/// primary, the same transport and the same transfer, and share one cell of the last check.
 #[derive(Clone)]
 pub struct CopyStamp {
     from: SocketAddr,
+    over: StoredOver,
     transferred: u64,
     cells: Arc<Cells>,
 }
@@ -49,6 +52,7 @@ struct Cells {
 impl PartialEq for CopyStamp {
     fn eq(&self, other: &Self) -> bool {
         self.from == other.from
+            && self.over == other.over
             && self.transferred == other.transferred
             && Arc::ptr_eq(&self.cells, &other.cells)
     }
@@ -57,13 +61,19 @@ impl PartialEq for CopyStamp {
 impl Eq for CopyStamp {}
 
 impl CopyStamp {
-    /// The stamp of a copy that `from` sent in a transfer that ended at `transferred`, last found
-    /// current at `checked`, in whole seconds. A check before the transfer counts as the transfer
-    /// ([`CopyStamp::set_checked`]).
-    pub fn new(from: SocketAddr, transferred: SystemTime, checked: SystemTime) -> Self {
+    /// The stamp of a copy that `from` sent over `over` in a transfer that ended at `transferred`,
+    /// last found current at `checked`, in whole seconds. A check before the transfer counts as the
+    /// transfer ([`CopyStamp::set_checked`]).
+    pub fn new(
+        from: SocketAddr,
+        over: StoredOver,
+        transferred: SystemTime,
+        checked: SystemTime,
+    ) -> Self {
         let transferred = whole_seconds(transferred);
         Self {
             from,
+            over,
             transferred,
             cells: Arc::new(Cells {
                 checked: AtomicU64::new(whole_seconds(checked).max(transferred)),
@@ -75,6 +85,11 @@ impl CopyStamp {
     /// The primary that sent the copy.
     pub fn from(&self) -> SocketAddr {
         self.from
+    }
+
+    /// The transport of the transfer of the copy, which no check moves.
+    pub fn over(&self) -> StoredOver {
+        self.over
     }
 
     /// The end of the transfer of the copy, in whole seconds.
@@ -103,7 +118,7 @@ impl CopyStamp {
     /// Raise the floor of the last check to `at`, in whole seconds, where `at` is later: a whole
     /// transfer at the same serial that keeps the copy puts its own end in the header on the disk,
     /// and a later check before that end counts for nothing there. The primary and the end of the
-    /// transfer that the stamp names stay.
+    /// transfer that the stamp names stay, and so does its transport.
     pub fn raise_floor(&self, at: SystemTime) {
         self.cells
             .floor
@@ -115,6 +130,7 @@ impl core::fmt::Debug for CopyStamp {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("CopyStamp")
             .field("from", &self.from)
+            .field("over", &self.over)
             .field("transferred", &self.transferred)
             .field("checked", &self.cells.checked.load(Ordering::Relaxed))
             .field("floor", &self.cells.floor.load(Ordering::Relaxed))

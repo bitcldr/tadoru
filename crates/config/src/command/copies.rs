@@ -41,7 +41,7 @@ use tadoru_core::UnixSeconds;
 
 use dns_proto::transfer::Difference;
 use dns_proto::{Name, Serial};
-use zone::copy::{Copy, CopyDeadline, CopyStamp, CopyTimers};
+use zone::copy::{Copy, CopyDeadline, CopyStamp, CopyTimers, StoredOver};
 use zone::{ContentDigest, Origin, ZoneId, ZoneWarning};
 use zone_store::secondary_copies::{Checked, PlaceError, Staged};
 
@@ -587,7 +587,10 @@ impl ConfigManager {
         // and a stamp of its own. The copy of a transfer holds its zone alone, so the zone takes
         // them in place. The cells of the copy before stay as they are, so a query that still
         // holds that zone reads its own deadline, and a load that fails below moves nothing.
-        let stamp = CopyStamp::new(load.from, load.transferred, load.transferred);
+        // The transport that the header of the staged copy names, so the stamp and the file on
+        // the disk name one transport.
+        let over = StoredOver::Known(load.staged.over());
+        let stamp = CopyStamp::new(load.from, over, load.transferred, load.transferred);
         let ended = Kept::of(&load, ask);
         let copy = Arc::new(
             with_served_values(&published, id, load.copy)
@@ -970,10 +973,11 @@ fn cell_of(copy: &Copy, expires: SystemTime) -> CopyDeadline {
     }
 }
 
-/// What a load gives the copy that the book keeps: the primary of the transfer, its end, and the
-/// deadline that the load set. The parts of a load that it does not move out.
+/// What a load gives the copy that the book keeps: the primary of the transfer, its transport, its
+/// end, and the deadline that the load set. The parts of a load that it does not move out.
 struct Kept {
     from: SocketAddr,
+    over: StoredOver,
     transferred: SystemTime,
     expires: SystemTime,
     /// The key that signed the try of the load, which the header of the staged copy names.
@@ -984,6 +988,7 @@ impl Kept {
     fn of(load: &CopyLoad, ask: Option<&CopyAsk>) -> Self {
         Self {
             from: load.from,
+            over: StoredOver::Known(load.staged.over()),
             transferred: load.transferred,
             expires: load.expires,
             key: ask.and_then(|ask| ask.key.clone()),
@@ -1016,7 +1021,7 @@ fn stamp_of(copy: &Copy, load: &Kept) -> CopyStamp {
             stamp.set_checked(load.transferred);
             stamp.clone()
         }
-        None => CopyStamp::new(load.from, load.transferred, load.transferred),
+        None => CopyStamp::new(load.from, load.over, load.transferred, load.transferred),
     }
 }
 

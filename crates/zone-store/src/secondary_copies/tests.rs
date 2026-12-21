@@ -968,6 +968,7 @@ fn a_keyed_stage_names_its_key_and_its_deadline_moves() {
         at(600),
         MARK,
         Some(&key),
+        CopyOver::Tcp,
     )
     .unwrap();
     staged.set_expires(at(900)).unwrap();

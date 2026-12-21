@@ -1084,6 +1084,7 @@ mod copy_journals;
 #[cfg(debug_assertions)]
 mod copy_lists;
 mod copy_notifiers;
+mod copy_over;
 mod copy_rekey;
 mod copy_reserve;
 mod copy_stamps;
