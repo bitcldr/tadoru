@@ -3044,6 +3044,9 @@ pub use node_witness::{
 mod parts;
 use parts::{PARTS_DIRECTORY, accounts_entry_is, under_parts, witness_entry};
 pub use parts::{accounts_entry, ledger_entry, query_log_entry};
+mod mount_walk;
+#[cfg(target_os = "linux")]
+mod mounts;
 mod query_log;
 mod safe_path;
 pub mod self_signed;
