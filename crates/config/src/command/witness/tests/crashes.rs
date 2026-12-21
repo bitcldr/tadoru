@@ -27,7 +27,9 @@ fn after_a_start_at(
         }
     });
     replayed.unwrap();
-    manager.witness().run_serial_moves(now + 10);
+    manager
+        .witness()
+        .run_serial_moves(UnixSeconds::new(now + 10));
     assert_eq!(stop_in(&live, "lab-test"), Some(None), "the zone serves");
     let serial = served(&live, "lab-test").0;
     let mut moves: Vec<_> = manager
@@ -169,7 +171,9 @@ fn a_crash_at_each_point_of_a_move_ends_in_a_zone_that_serves() {
         for crash in crashes {
             let (dir, manager, _live) = setup();
             CRASH.with(|cell| cell.set(crash));
-            manager.witness().run_serial_moves(NOW + 150);
+            manager
+                .witness()
+                .run_serial_moves(UnixSeconds::new(NOW + 150));
             CRASH.with(|cell| cell.set(None));
             drop(manager);
             let (serial, _, _) = after_a_start_at(&dir, NOW + 200, clock);
@@ -203,7 +207,9 @@ fn a_cut_at_each_octet_of_a_group_ends_in_a_zone_that_serves() {
     ] {
         let (dir, manager, _live) = setup();
         CRASH.with(|cell| cell.set(Some(MoveCrash::Append)));
-        manager.witness().run_serial_moves(NOW + 150);
+        manager
+            .witness()
+            .run_serial_moves(UnixSeconds::new(NOW + 150));
         drop(manager);
         let bytes = std::fs::read(lab_journal(dir.path())).unwrap();
         let outline = zone::journal::outline(&bytes).unwrap();
@@ -280,7 +286,9 @@ fn a_stop_of_every_zone_holds_the_move() {
         replayed.unwrap();
         let id = zone::ZoneId::new("lab-test").unwrap();
         assert_eq!(manager.witness_wait_of(&id).is_none(), every);
-        let moved = manager.witness().run_serial_moves(NOW + 150);
+        let moved = manager
+            .witness()
+            .run_serial_moves(UnixSeconds::new(NOW + 150));
         assert_eq!(moved.is_empty(), every);
         assert!(stop_in(&live, "lab-test").unwrap().is_some() || !every);
         drop(manager);
@@ -302,7 +310,9 @@ fn a_stop_of_every_zone_holds_the_move() {
 fn a_cut_and_a_remake_before_the_start_each_stop_the_zone_freeze_uncertain() {
     for remake in [false, true] {
         let (dir, manager, _live) = waiting();
-        manager.witness().run_serial_moves(NOW + 150);
+        manager
+            .witness()
+            .run_serial_moves(UnixSeconds::new(NOW + 150));
         drop(manager);
         assert_eq!(after_a_start(&dir, NOW + 200).0, 2, "remake {remake}");
         let path = state_root(&dir)
@@ -351,7 +361,12 @@ fn a_cut_and_a_remake_before_the_start_each_stop_the_zone_freeze_uncertain() {
         for now in [NOW + 300, NOW + 400] {
             let (manager, live, _witness, replayed) = started(&dir, now, |_| {});
             replayed.unwrap();
-            assert_eq!(manager.witness().run_serial_moves(now + 10), Vec::new());
+            assert_eq!(
+                manager
+                    .witness()
+                    .run_serial_moves(UnixSeconds::new(now + 10)),
+                Vec::new()
+            );
             let stop = stop_in(&live, "lab-test").unwrap().unwrap();
             let by = if remake { "a remake" } else { "a cut" };
             assert!(
@@ -377,7 +392,9 @@ fn a_cut_and_a_remake_before_the_start_each_stop_the_zone_freeze_uncertain() {
 fn a_cut_and_a_remake_each_followed_by_a_statement_lead_to_one_move() {
     for remake in [false, true] {
         let (dir, manager, _live) = waiting();
-        manager.witness().run_serial_moves(NOW + 150);
+        manager
+            .witness()
+            .run_serial_moves(UnixSeconds::new(NOW + 150));
         drop(manager);
         assert_eq!(after_a_start(&dir, NOW + 200).0, 2, "remake {remake}");
         let path = state_root(&dir)
@@ -422,7 +439,11 @@ fn a_cut_and_a_remake_each_followed_by_a_statement_lead_to_one_move() {
         }
         let crate::command::StatementDecision::Statement(statement) = manager
             .stopped()
-            .decide_statement(&lab, crate::command::Stated::NotFrozen, NOW + 260)
+            .decide_statement(
+                &lab,
+                crate::command::Stated::NotFrozen,
+                UnixSeconds::new(NOW + 260),
+            )
             .unwrap()
         else {
             panic!("a statement");
@@ -433,7 +454,7 @@ fn a_cut_and_a_remake_each_followed_by_a_statement_lead_to_one_move() {
                 statement,
                 &crate::command::tests::id("stated"),
                 "uid:1000",
-                NOW + 260,
+                UnixSeconds::new(NOW + 260),
             )
             .unwrap();
         drop(manager);
@@ -478,7 +499,9 @@ fn an_owed_result_holds_the_move_until_it_settles() {
         if owes {
             manager.owe_refused_change_for_tests(&id, "k-owed");
             crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
-            let held = manager.witness().run_serial_moves(NOW + 150);
+            let held = manager
+                .witness()
+                .run_serial_moves(UnixSeconds::new(NOW + 150));
             crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
             assert!(
                 matches!(&held[0].1, MoveOutcome::Waits(reason) if reason.contains("change of records")),
@@ -486,7 +509,9 @@ fn an_owed_result_holds_the_move_until_it_settles() {
             );
             assert!(stopped(&live));
             assert_eq!(
-                manager.witness().run_serial_moves(NOW + 160),
+                manager
+                    .witness()
+                    .run_serial_moves(UnixSeconds::new(NOW + 160)),
                 [],
                 "the owed move is not queued"
             );
@@ -508,7 +533,9 @@ fn an_owed_result_holds_the_move_until_it_settles() {
         // The wake queues the move, which judges the zone again. Where a generation came between,
         // the zone takes its head back from the replay of that generation, so the move lands in
         // this process too.
-        let moved = manager.witness().run_serial_moves(NOW + 170);
+        let moved = manager
+            .witness()
+            .run_serial_moves(UnixSeconds::new(NOW + 170));
         assert!(
             matches!(moved[0].1, MoveOutcome::Moved { steps: 1, .. }),
             "{moved:?}"
@@ -578,7 +605,9 @@ fn the_wake_of_an_owed_move_publishes_its_reason() {
     let (_dir, manager, live, _) = owing_example();
     let id = super::waits::example();
     crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
-    manager.witness().run_serial_moves(NOW + 150);
+    manager
+        .witness()
+        .run_serial_moves(UnixSeconds::new(NOW + 150));
     crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
     let before = stop_in(&live, "example-test").flatten().unwrap();
     assert!(before.contains("change of records"), "{before}");
@@ -604,7 +633,9 @@ fn a_generation_before_the_first_move_keeps_the_evidence_of_its_replay() {
     add_zone(&manager, "other", 4, NOW + 155);
     crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
     assert!(stop_in(&live, "example-test").unwrap().is_some());
-    let moved = manager.witness().run_serial_moves(NOW + 170);
+    let moved = manager
+        .witness()
+        .run_serial_moves(UnixSeconds::new(NOW + 170));
     assert!(
         matches!(moved[0].1, MoveOutcome::Moved { steps: 1, .. }),
         "{moved:?}"
@@ -640,7 +671,9 @@ fn a_head_comes_back_only_where_the_history_agrees() {
             );
         }
     }
-    let moved = manager.witness().run_serial_moves(NOW + 170);
+    let moved = manager
+        .witness()
+        .run_serial_moves(UnixSeconds::new(NOW + 170));
     assert!(
         matches!(&moved[0].1, MoveOutcome::Stopped(reason) if reason.contains("did not settle")),
         "{moved:?}"
@@ -656,7 +689,9 @@ fn a_head_comes_back_only_where_the_history_agrees() {
 fn a_stop_for_the_journal_outlives_the_owed_wake() {
     let (dir, manager, live, _) = owing_example();
     crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
-    manager.witness().run_serial_moves(NOW + 150);
+    manager
+        .witness()
+        .run_serial_moves(UnixSeconds::new(NOW + 150));
     crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
     let waiting = stop_in(&live, "example-test").flatten().unwrap();
     assert!(waiting.contains("change of records"), "{waiting}");
@@ -688,7 +723,9 @@ fn a_stop_for_the_journal_outlives_the_owed_wake() {
 fn the_replays_of_a_woken_move_read_its_stop_as_their_own() {
     let (_dir, manager, live, moved_to) = owing_example();
     crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
-    manager.witness().run_serial_moves(NOW + 150);
+    manager
+        .witness()
+        .run_serial_moves(UnixSeconds::new(NOW + 150));
     crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
     // The generation tries the owed result too, so the ledger fails for it, and the result stays
     // owed until the try below.
@@ -728,7 +765,9 @@ fn the_replays_of_a_woken_move_read_its_stop_as_their_own() {
         held.locked().try_every_owed();
     }
     assert_eq!(held(&manager), (1, 0), "the published stop is the wait's");
-    let moved = manager.witness().run_serial_moves(NOW + 170);
+    let moved = manager
+        .witness()
+        .run_serial_moves(UnixSeconds::new(NOW + 170));
     assert!(matches!(moved[0].1, MoveOutcome::Moved { .. }), "{moved:?}");
     assert_eq!(served(&live, "example-test").0, moved_to);
 }
@@ -757,7 +796,9 @@ fn a_woken_move_makes_its_missing_journal_again() {
     for other in [false, true] {
         let (dir, manager, live, moved_to) = owing_example_cut(true);
         crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
-        manager.witness().run_serial_moves(NOW + 150);
+        manager
+            .witness()
+            .run_serial_moves(UnixSeconds::new(NOW + 150));
         crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
         {
             let held = manager.hold_applying().unwrap();
@@ -770,7 +811,9 @@ fn a_woken_move_makes_its_missing_journal_again() {
         }
         let path = example_journal(&dir);
         std::fs::remove_file(&path).unwrap();
-        let moved = manager.witness().run_serial_moves(NOW + 170);
+        let moved = manager
+            .witness()
+            .run_serial_moves(UnixSeconds::new(NOW + 170));
         assert_eq!(path.exists(), !other, "other stop {other}: {moved:?}");
         match other {
             false => {

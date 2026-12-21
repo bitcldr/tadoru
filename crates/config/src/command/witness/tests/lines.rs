@@ -240,7 +240,7 @@ fn a_raise_prints_its_row_and_list_gives_it_after() {
             Some(3600),
             None,
             "uid:1000",
-            NOW + 10,
+            UnixSeconds::new(NOW + 10),
         )
         .unwrap();
     let lines = done.lines();
@@ -324,7 +324,7 @@ fn a_reset_prints_what_a_secondary_needs_with_a_zone_and_without() {
     };
     let kept = stopped(&dir)
         .witness()
-        .reset_witness("example.test", "uid:1000", NOW + 10)
+        .reset_witness("example.test", "uid:1000", UnixSeconds::new(NOW + 10))
         .unwrap()
         .lines();
     assert_eq!(
@@ -334,7 +334,7 @@ fn a_reset_prints_what_a_secondary_needs_with_a_zone_and_without() {
     assert!(kept.contains(&secondary("example.test.")), "{kept:?}");
     let gone = stopped(&dir)
         .witness()
-        .reset_witness("gone.test", "uid:1000", NOW + 10)
+        .reset_witness("gone.test", "uid:1000", UnixSeconds::new(NOW + 10))
         .unwrap()
         .lines();
     assert_eq!(
@@ -366,7 +366,7 @@ fn a_command_over_a_lost_witness_refuses_and_names_the_start() {
             None,
             None,
             "uid:1000",
-            NOW + 10,
+            UnixSeconds::new(NOW + 10),
         );
         match lost {
             true => {
@@ -417,7 +417,7 @@ fn accept_exits_1_where_it_left_a_zone_out_and_0_otherwise() {
     }
     let accepted = stopped(&dir)
         .witness()
-        .accept_witness(None, "uid:1000", NOW + 20)
+        .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 20))
         .unwrap();
     assert_eq!(accepted.exit(), 1);
     let lines = accepted.lines();
@@ -436,13 +436,13 @@ fn accept_exits_1_where_it_left_a_zone_out_and_0_otherwise() {
             None,
             None,
             "uid:1000",
-            NOW + 30,
+            UnixSeconds::new(NOW + 30),
         )
         .unwrap();
     let before = audit_rows(&dir);
     let none = stopped(&dir)
         .witness()
-        .accept_witness(None, "uid:1000", NOW + 40)
+        .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 40))
         .unwrap();
     assert_eq!(none.exit(), 0);
     assert_eq!(
@@ -458,7 +458,7 @@ fn accept_exits_1_where_it_left_a_zone_out_and_0_otherwise() {
     let dir = lost_pair();
     let all = stopped(&dir)
         .witness()
-        .accept_witness(None, "uid:1000", NOW + 20)
+        .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 20))
         .unwrap();
     assert_eq!(all.exit(), 0);
     let lines = all.lines();
@@ -536,14 +536,14 @@ fn no_line_holds_only_while_transfers_are_open() {
             None,
             None,
             "uid:1000",
-            NOW + 10,
+            UnixSeconds::new(NOW + 10),
         )
         .unwrap()
         .lines();
     lines.extend(
         stopped(&dir)
             .witness()
-            .reset_witness("example.test", "uid:1000", NOW + 20)
+            .reset_witness("example.test", "uid:1000", UnixSeconds::new(NOW + 20))
             .unwrap()
             .lines(),
     );

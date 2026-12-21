@@ -134,7 +134,7 @@ fn a_thaw_with_a_spent_history_lands_after_a_reset() {
     drop(manager);
     stopped(&dir)
         .witness()
-        .reset_witness("lab.test", "uid:1000", NOW + 30)
+        .reset_witness("lab.test", "uid:1000", UnixSeconds::new(NOW + 30))
         .unwrap();
     let (manager, live, _witness, replayed) = started(&dir, NOW + 40, |_| {});
     replayed.unwrap();
@@ -172,7 +172,7 @@ fn a_thaw_with_a_spent_history_out_of_reach_needs_the_reset_and_the_stopped_thaw
         drop(manager);
         stopped(&dir)
             .witness()
-            .reset_witness("new.test", "uid:1000", NOW + 30)
+            .reset_witness("new.test", "uid:1000", UnixSeconds::new(NOW + 30))
             .unwrap();
         match whole {
             true => thawed_stopped_then_started(&dir, "new-test", witness, NOW + 40),
@@ -262,7 +262,7 @@ fn a_thaw_behind_a_row_far_from_its_first_serial_takes_two_rounds() {
         );
         stopped(&dir)
             .witness()
-            .reset_witness("new.test", "uid:1000", NOW + 40)
+            .reset_witness("new.test", "uid:1000", UnixSeconds::new(NOW + 40))
             .unwrap();
         let (_manager, live, _witness, replayed) = started(&dir, NOW + 50, |_| {});
         replayed.unwrap();
@@ -323,7 +323,7 @@ fn a_frozen_zone_behind_a_fenced_row_gets_a_way_out_that_lands() {
         row_by_hand(&dir, "lab.test", (0, witness), true);
         let accepted = stopped(&dir)
             .witness()
-            .accept_witness(None, "uid:1000", NOW + 10)
+            .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 10))
             .unwrap();
         let (_, why) = &accepted.left_out[0];
         let raised = refused_with(stopped(&dir).witness().raise_witness(
@@ -335,7 +335,7 @@ fn a_frozen_zone_behind_a_fenced_row_gets_a_way_out_that_lands() {
             None,
             None,
             "uid:1000",
-            NOW + 10,
+            UnixSeconds::new(NOW + 10),
         ));
         match spent {
             true => {
@@ -348,7 +348,7 @@ fn a_frozen_zone_behind_a_fenced_row_gets_a_way_out_that_lands() {
                 }
                 stopped(&dir)
                     .witness()
-                    .reset_witness("lab.test", "uid:1000", NOW + 20)
+                    .reset_witness("lab.test", "uid:1000", UnixSeconds::new(NOW + 20))
                     .unwrap();
                 thawed_stopped_then_started(&dir, "lab-test", witness, NOW + 30);
             }
@@ -368,7 +368,7 @@ fn a_frozen_zone_behind_a_fenced_row_gets_a_way_out_that_lands() {
                         None,
                         None,
                         "uid:1000",
-                        NOW + 20,
+                        UnixSeconds::new(NOW + 20),
                     )
                     .unwrap();
                 let (manager, live, _witness, replayed) = started(&dir, NOW + 30, |_| {});
@@ -401,7 +401,7 @@ fn a_raise_with_no_room_names_the_reset() {
             None,
             None,
             "uid:1000",
-            NOW,
+            UnixSeconds::new(NOW),
         );
         if room {
             done.unwrap();
@@ -414,7 +414,7 @@ fn a_raise_with_no_room_names_the_reset() {
         );
         stopped(&dir)
             .witness()
-            .reset_witness("lab.test", "uid:1000", NOW + 10)
+            .reset_witness("lab.test", "uid:1000", UnixSeconds::new(NOW + 10))
             .unwrap();
         stopped(&dir)
             .witness()
@@ -424,7 +424,7 @@ fn a_raise_with_no_room_names_the_reset() {
                 None,
                 None,
                 "uid:1000",
-                NOW + 20,
+                UnixSeconds::new(NOW + 20),
             )
             .unwrap();
     }
@@ -511,7 +511,14 @@ fn a_raise_past_a_row_behind_the_head_across_the_wrap_lands() {
         row_by_hand(&dir, "lab.test", (witness, witness), false);
         stopped(&dir)
             .witness()
-            .raise_witness("lab.test", Serial::new(4), None, None, "uid:1000", NOW + 10)
+            .raise_witness(
+                "lab.test",
+                Serial::new(4),
+                None,
+                None,
+                "uid:1000",
+                UnixSeconds::new(NOW + 10),
+            )
             .unwrap();
         let (manager, live, _witness, replayed) = started(&dir, NOW + 20, |_| {});
         replayed.unwrap();
@@ -560,7 +567,7 @@ fn a_zone_made_over_a_frozen_journal_with_no_room_lands_by_its_way_out() {
         if first == H {
             stopped(&dir)
                 .witness()
-                .reset_witness("new.test", "uid:1000", NOW + 30)
+                .reset_witness("new.test", "uid:1000", UnixSeconds::new(NOW + 30))
                 .unwrap();
         }
         thawed_stopped_then_started(&dir, "new-test", witness, NOW + 40);

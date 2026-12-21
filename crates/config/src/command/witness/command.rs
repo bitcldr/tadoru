@@ -758,11 +758,11 @@ impl WitnessHandle<'_> {
         self,
         apex: &str,
         actor: &str,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<WitnessCommandDone, WitnessCommandError> {
         let (wire, name) = apex_of_text(apex)?;
         self.manager.next_start_decides()?;
-        let opened = self.manager.open_for_command("reset", now)?;
+        let opened = self.manager.open_for_command("reset", now.value())?;
         let rows = opened.store.read_all()?;
         let lost = opened.store.file()?.history_lost.is_some();
         let secondary = self.manager.secondary_holding(&wire)?;
@@ -816,9 +816,13 @@ impl WitnessHandle<'_> {
             (Some(_), _) | (None, false) => WitnessWrite::Forget { apex: wire },
             (None, true) => WitnessWrite::Reset { apex: wire },
         };
-        let done = self
-            .manager
-            .audited(opened, WitnessCommandKind::Reset, &[write], actor, now);
+        let done = self.manager.audited(
+            opened,
+            WitnessCommandKind::Reset,
+            &[write],
+            actor,
+            now.value(),
+        );
         let Some((zone, primary)) = secondary else {
             return done;
         };
@@ -1012,12 +1016,12 @@ impl WitnessHandle<'_> {
         max_expire: Option<u32>,
         old_serials: Option<state::OldSerials>,
         actor: &str,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<WitnessCommandDone, WitnessCommandError> {
         let (wire, name) = apex_of_text(apex)?;
         self.manager.next_start_decides()?;
-        let opened = self.manager.open_for_command("raise", now)?;
-        let (heads, uncopied) = self.manager.heads_and_copies(Some(&wire), now)?;
+        let opened = self.manager.open_for_command("raise", now.value())?;
+        let (heads, uncopied) = self.manager.heads_and_copies(Some(&wire), now.value())?;
         let at_apex = heads
             .iter()
             .find(|held| held.zone.witnessed() && held.zone.wire() == wire);
@@ -1135,7 +1139,7 @@ impl WitnessHandle<'_> {
                 digest_version: zone::ContentDigest::VERSION,
                 state: state::WitnessState::Served,
                 zone_id: id,
-                served_at: UnixSeconds::new(now),
+                served_at: now,
                 max_expire: None,
                 spent_at: None,
             },
@@ -1143,8 +1147,13 @@ impl WitnessHandle<'_> {
             stated_expire: Some(stated),
             stated_old: old_serials,
         };
-        self.manager
-            .audited(opened, WitnessCommandKind::Raise, &[write], actor, now)
+        self.manager.audited(
+            opened,
+            WitnessCommandKind::Raise,
+            &[write],
+            actor,
+            now.value(),
+        )
     }
 }
 
@@ -1272,11 +1281,11 @@ impl WitnessHandle<'_> {
         self,
         max_expire: Option<u32>,
         actor: &str,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<WitnessAccepted, WitnessCommandError> {
         self.manager.next_start_decides()?;
-        let opened = self.manager.open_for_command("accept", now)?;
-        let (heads, uncopied) = self.manager.heads_and_copies(None, now)?;
+        let opened = self.manager.open_for_command("accept", now.value())?;
+        let (heads, uncopied) = self.manager.heads_and_copies(None, now.value())?;
         let rows = opened.store.read_all()?;
         let lost = opened.store.file()?.history_lost.is_some();
         let stopped_by_witness = |apex: &[u8]| match rows.rows.iter().find(|row| row.apex == apex) {
@@ -1292,7 +1301,8 @@ impl WitnessHandle<'_> {
             if !stopped_by_witness(&apex) {
                 continue;
             }
-            let write = match accepted_write(held, row, writes.as_slice(), max_expire, now) {
+            let write = match accepted_write(held, row, writes.as_slice(), max_expire, now.value())
+            {
                 Ok(write) => write,
                 Err(why) => {
                     left_out.push((zone.id().clone(), why));
@@ -1304,7 +1314,7 @@ impl WitnessHandle<'_> {
             if let Err(error) = opened.store.intent_of(
                 WitnessCommandKind::Accept,
                 std::slice::from_ref(&write),
-                UnixSeconds::new(now),
+                now,
             ) {
                 left_out.push((zone.id().clone(), error.to_string()));
                 continue;
@@ -1334,7 +1344,7 @@ impl WitnessHandle<'_> {
                 WitnessCommandKind::Accept,
                 &writes,
                 actor,
-                now,
+                now.value(),
             )?),
         };
         Ok(WitnessAccepted {

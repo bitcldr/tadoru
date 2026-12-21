@@ -33,7 +33,7 @@ fn started(roots: &Roots) -> (ConfigManager, Arc<settings::Live>) {
     let manager = ConfigManager::open(roots)
         .unwrap()
         .with_live(Arc::clone(&live));
-    manager.witness().open_witness(now.value()).unwrap();
+    manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();

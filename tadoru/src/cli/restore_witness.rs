@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use config::{ConfigManager, Roots};
 
@@ -354,7 +355,13 @@ pub(super) fn preview(
         return Ok(preview);
     }
     let preflight = match copies.and_then(|copies| {
-        config::WitnessRestore::dry_run(copies, (here, unknown), copy, now, &scratch)
+        config::WitnessRestore::dry_run(
+            copies,
+            (here, unknown),
+            copy,
+            UnixSeconds::new(now),
+            &scratch,
+        )
     }) {
         Ok(preflight) => {
             preview.ledger = DryLedger::Settled(scratch.join("here"));
@@ -423,7 +430,7 @@ pub(super) fn preview(
     }
     let restored = restored?;
     preview.lines.extend(
-        config::restore_judgments(&restored, &preflight, now)
+        config::restore_judgments(&restored, &preflight, UnixSeconds::new(now))
             .iter()
             .map(config::RestoreJudgment::line),
     );
@@ -505,7 +512,8 @@ pub(super) fn preflight(
         ),
         false => None,
     };
-    let decide = |here: &state::WitnessHere| config::decided_here(here, false, now);
+    let decide =
+        |here: &state::WitnessHere| config::decided_here(here, false, UnixSeconds::new(now));
     let here = state::state_file::restore_preview(
         pinned,
         staged.accounts().is_some(),
@@ -536,7 +544,7 @@ pub(super) fn preflight(
         state_root,
         ledger: &node.store,
         copy,
-        now,
+        now: UnixSeconds::new(now),
     };
     let ledger = put_back.as_ref().unwrap_or(&node.store);
     let preflight = restore
@@ -548,7 +556,7 @@ pub(super) fn preflight(
         )
         .map_err(refused_with_lines)?;
     judged(roots, staged, (&node_at, rerun), &preflight)?;
-    let witness = kept_or_lost(preflight.decision(now), unknown, now);
+    let witness = kept_or_lost(preflight.decision(UnixSeconds::new(now)), unknown, now);
     let accounts = staged.accounts();
     let query_log_part = staged.query_log_part();
     let sources = state::state_file::BuildSources {
@@ -573,7 +581,7 @@ pub(super) fn preflight(
         state_root: build.folder(),
         ledger,
         copy,
-        now,
+        now: UnixSeconds::new(now),
     };
     let mut restored = merging
         .merge_built(&node.store)

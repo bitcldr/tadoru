@@ -72,7 +72,7 @@ fn restores_with_its_warning(witnessed: bool) {
             let _claim = crate::cli::tests::owned(&roots.state.path);
             manager
                 .witness()
-                .open_witness(state::backup::now().value())
+                .open_witness(state::backup::now())
                 .unwrap();
         }
         settings::take_onion_as_an_older_build_for_tests(true);

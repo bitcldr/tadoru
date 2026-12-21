@@ -1,3 +1,4 @@
+use tadoru_core::Revision;
 use zone::journal::Kind;
 
 use super::super::fixture::{ZONE, at, chain, command, file, frame, frames_with, row};
@@ -34,8 +35,14 @@ fn the_replay_serves_a_candidate_through_cuts_alone() {
         checksum: [3; 32],
     };
     let rows = [row(1, None, false)];
-    let marked =
-        zone_store::journal::chain::chain(ZONE, 1, &Standing::Marked(mark), &rows, None).unwrap();
+    let marked = zone_store::journal::chain::chain(
+        ZONE,
+        Revision::new(1),
+        &Standing::Marked(mark),
+        &rows,
+        None,
+    )
+    .unwrap();
     let with = |journal: u8, last: Option<(u64, super::super::reading::Frame)>| {
         file(journal, 0, &frames_with(last), End::Whole)
     };

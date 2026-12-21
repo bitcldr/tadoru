@@ -98,7 +98,7 @@ fn the_preflight_refuses_a_union_past_the_limit_with_its_way_out_and_changes_not
             state_root: here.path(),
             ledger: &ledger_here,
             copy: Some(&copy),
-            now: NOW,
+            now: UnixSeconds::new(NOW),
         };
         let preflight = restore.preflight(&staged, false, scratch.path());
         let local = state::testing::witness(here.path()).unwrap();
@@ -206,7 +206,7 @@ fn the_preflight_settles_the_audit_rows_of_this_node_first() {
             state_root: &state_root(&dir),
             ledger: &control,
             copy: None,
-            now: NOW + 2,
+            now: UnixSeconds::new(NOW + 2),
         };
         let preflight = restore.preflight(&staged, rerun, scratch.path()).unwrap();
         let settled: Vec<_> = preflight
@@ -246,7 +246,7 @@ fn a_copy_with_a_lost_history_stops_each_apex_with_no_row_until_accept() {
             state_root: &state_root(&dir),
             ledger: &control,
             copy: Some(&copy),
-            now: NOW + 1,
+            now: UnixSeconds::new(NOW + 1),
         }
         .merge()
         .unwrap();
@@ -267,7 +267,7 @@ fn a_copy_with_a_lost_history_stops_each_apex_with_no_row_until_accept() {
                 ConfigManager::open(&roots_of(&dir))
                     .unwrap()
                     .witness()
-                    .accept_witness(None, "uid:1000", NOW + 20)
+                    .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 20))
                     .unwrap();
                 let (manager, live, _witness, replayed) = started(&dir, NOW + 30, |_| {});
                 replayed.unwrap();
@@ -305,7 +305,7 @@ fn a_node_with_no_witness_of_its_own_stops_each_restored_zone_until_accept() {
             state_root: &state_root(&dir),
             ledger: &control,
             copy: Some(&copy),
-            now: NOW + 1,
+            now: UnixSeconds::new(NOW + 1),
         }
         .merge()
         .unwrap();
@@ -330,7 +330,7 @@ fn a_node_with_no_witness_of_its_own_stops_each_restored_zone_until_accept() {
         ConfigManager::open(&roots_of(&dir))
             .unwrap()
             .witness()
-            .accept_witness(None, "uid:1000", NOW + 20)
+            .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 20))
             .unwrap();
         let (manager, live, _witness, replayed) = started(&dir, NOW + 30, |_| {});
         replayed.unwrap();
@@ -434,7 +434,7 @@ pub(super) fn built(
             state_root: build.folder(),
             ledger: &ledger,
             copy,
-            now,
+            now: UnixSeconds::new(now),
         }
         .merge_built(&node)
         .unwrap();
@@ -500,7 +500,7 @@ fn a_lost_witness_stays_lost_over_an_archive_with_no_mark() {
                 state_root: &state_root(&dir),
                 ledger: &control,
                 copy: None,
-                now: NOW + 1,
+                now: UnixSeconds::new(NOW + 1),
             }
             .preflight(&staged, false, scratch.path())
             .unwrap()
@@ -513,7 +513,7 @@ fn a_lost_witness_stays_lost_over_an_archive_with_no_mark() {
             staged_dir.path(),
             None,
             NOW + 2,
-            preflight.decision(NOW + 1),
+            preflight.decision(UnixSeconds::new(NOW + 1)),
         );
         let (manager, _live, witness, replayed) = started(&dir, NOW + 10, |_| {});
         replayed.unwrap();
@@ -564,7 +564,7 @@ fn the_settles_before_a_refusal_come_with_it() {
             state_root: &state_root(&dir),
             ledger: &control,
             copy: Some(&copy),
-            now: NOW + 2,
+            now: UnixSeconds::new(NOW + 2),
         };
         let settled = match restore.preflight(&staged, false, scratch.path()) {
             Ok(preflight) => preflight.settled,

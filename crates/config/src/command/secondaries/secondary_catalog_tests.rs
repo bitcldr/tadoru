@@ -174,7 +174,10 @@ fn the_witness_commands_list_the_copy_of_a_secondary_catalog() {
     let manager = ConfigManager::open(&roots_of(&dir))
         .unwrap()
         .with_live(Arc::clone(&live));
-    manager.witness().open_witness(NOW + 10).unwrap();
+    manager
+        .witness()
+        .open_witness(UnixSeconds::new(NOW + 10))
+        .unwrap();
     manager.recover(UnixSeconds::new(NOW + 10)).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();

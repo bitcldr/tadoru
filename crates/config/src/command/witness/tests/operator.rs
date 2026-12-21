@@ -315,7 +315,11 @@ fn a_move_whose_row_fails_after_its_commit_reads_the_rows_back() {
         .store
         .fail_next_write_after_commit();
     let mut moved = Vec::new();
-    let (logs, _) = seen(|| moved = manager.witness().run_serial_moves(NOW + 150));
+    let (logs, _) = seen(|| {
+        moved = manager
+            .witness()
+            .run_serial_moves(UnixSeconds::new(NOW + 150))
+    });
     assert!(
         matches!(&moved[0].1, MoveOutcome::Stopped(reason) if reason.contains("after the append")),
         "{moved:?}"
@@ -335,7 +339,13 @@ fn a_move_whose_row_fails_after_its_commit_reads_the_rows_back() {
         stop_in(&live, "lab-test").unwrap().is_some(),
         "the stop stays"
     );
-    assert_eq!(manager.witness().run_serial_moves(NOW + 160), [], "no loop");
+    assert_eq!(
+        manager
+            .witness()
+            .run_serial_moves(UnixSeconds::new(NOW + 160)),
+        [],
+        "no loop"
+    );
     drop(manager);
     assert_eq!(
         row(&rows_of(&dir), "lab.test").map(|row| (row.first, row.serial)),
@@ -376,7 +386,10 @@ fn the_gauges_reach_a_recorder_that_comes_after_the_witness_is_read() {
     let manager = ConfigManager::open(&roots_of(&dir))
         .unwrap()
         .with_live(Arc::clone(&live));
-    manager.witness().open_witness(NOW + 10).unwrap();
+    manager
+        .witness()
+        .open_witness(UnixSeconds::new(NOW + 10))
+        .unwrap();
     manager.recover(UnixSeconds::new(NOW + 10)).unwrap();
     let (_, metrics) = seen(|| {
         replay(&manager, &live, true).unwrap();

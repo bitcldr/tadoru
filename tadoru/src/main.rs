@@ -1394,7 +1394,9 @@ fn open_serial_witness(
     // step of the state file made, checked or made again with the mark of a lost history. Each
     // command of `tadoru zone witness` that the last run did not finish is settled. A read that
     // fails for another cause than damage refuses the start, and the error names the stage.
-    let witness = manager.witness().open_started(state_opened, unix_time())?;
+    let witness = manager
+        .witness()
+        .open_started(state_opened, UnixSeconds::new(unix_time()))?;
     tracing::info!(
         found = ?witness.found,
         rows = witness.rows,
@@ -1677,7 +1679,9 @@ fn settle_zones(manager: &config::ConfigManager, times: state_open::Times) {
     // stopped, and serves once its move lands. The adoption of the edits that wait came first, so a
     // hand edit moves in its own text and gets no journal frame. Each move logs its own line.
     // Nothing waits where the start holds no serial witness.
-    let moved = manager.witness().run_serial_moves(unix_time());
+    let moved = manager
+        .witness()
+        .run_serial_moves(UnixSeconds::new(unix_time()));
     if !moved.is_empty() {
         let served = moved
             .iter()

@@ -241,7 +241,7 @@ pub struct WitnessRestore<'a> {
     pub state_root: &'a Path,
     pub ledger: &'a ControlStore,
     pub copy: Option<&'a SerialWitness>,
-    pub now: i64,
+    pub now: UnixSeconds,
 }
 
 impl WitnessRestore<'_> {
@@ -339,7 +339,7 @@ impl WitnessRestore<'_> {
         let mut settled = Vec::new();
         let built = |settled: &mut Vec<SettledCommand>| {
             let store_error = WitnessRestoreError::Store;
-            let now = UnixSeconds::new(self.now);
+            let now = self.now;
             if let Some(store) =
                 SerialWitness::open_at_restore(self.state_root).map_err(store_error)?
             {
@@ -378,7 +378,7 @@ impl WitnessRestore<'_> {
         let store_error = WitnessRestoreError::Store;
         if rerun {
             settled.extend(
-                state::settle_restored_witness_commands(self.ledger, UnixSeconds::new(self.now))
+                state::settle_restored_witness_commands(self.ledger, self.now)
                     .map_err(WitnessRestoreError::Settle)?,
             );
         }
@@ -403,21 +403,12 @@ impl WitnessRestore<'_> {
         let target = match &here {
             WitnessHere::Store { store, rows } => {
                 fault(Step::Settle).map_err(WitnessRestoreError::Settle)?;
-                state::settle_witness_commands_into(
-                    self.ledger,
-                    store,
-                    UnixSeconds::new(self.now),
-                    settled,
-                )
-                .map_err(WitnessRestoreError::Settle)?;
+                state::settle_witness_commands_into(self.ledger, store, self.now, settled)
+                    .map_err(WitnessRestoreError::Settle)?;
                 fault(Step::PruneApplied).map_err(store_error)?;
-                store
-                    .prune_applied(UnixSeconds::new(self.now))
-                    .map_err(store_error)?;
+                store.prune_applied(self.now).map_err(store_error)?;
                 fault(Step::PruneQuarantine).map_err(store_error)?;
-                store
-                    .prune_quarantine(UnixSeconds::new(self.now))
-                    .map_err(store_error)?;
+                store.prune_quarantine(self.now).map_err(store_error)?;
                 let lost = store.file().map_err(store_error)?.history_lost.is_some();
                 preflight.here = WitnessHereKind::Own { lost };
                 preflight.lost = lost;
@@ -441,9 +432,7 @@ impl WitnessRestore<'_> {
                 // The ledger that the restore puts in place must say that a witness existed, or the
                 // merge reads no mark and no store as a first start, and the lost history of this
                 // node is forgotten.
-                staged
-                    .mark_witness_since(UnixSeconds::new(self.now))
-                    .map_err(store_error)?;
+                staged.mark_witness_since(self.now).map_err(store_error)?;
                 preflight.here = WitnessHereKind::Lost;
                 preflight.lost_cause = Some(problem.clone());
                 None
@@ -463,13 +452,13 @@ impl WitnessRestore<'_> {
         let target = match target {
             Some(store) => store,
             None => {
-                scratch_store = SerialWitness::lost_scratch(scratch, UnixSeconds::new(self.now))
-                    .map_err(store_error)?;
+                scratch_store =
+                    SerialWitness::lost_scratch(scratch, self.now).map_err(store_error)?;
                 &scratch_store
             }
         };
         let merge = target
-            .preview_merge(copy, staged, UnixSeconds::new(self.now))
+            .preview_merge(copy, staged, self.now)
             .map_err(WitnessRestoreError::Merge)?;
         preflight.lost |= merge.marked_lost;
         for row in &merge.rows {
@@ -570,7 +559,7 @@ impl WitnessRestore<'_> {
         copies: DryCopies,
         (here, unknown): (WitnessHere, bool),
         copy: Option<&SerialWitness>,
-        now: i64,
+        now: UnixSeconds,
         scratch: &Path,
     ) -> Result<WitnessPreflight, WitnessRestoreRefused> {
         let shown = DryCopies::shown(&copies.places);
@@ -650,7 +639,7 @@ impl WitnessRestore<'_> {
     ) -> Result<WitnessRestored, WitnessRestoreError> {
         let store_error = WitnessRestoreError::Store;
         settled.extend(
-            state::settle_restored_witness_commands(self.ledger, UnixSeconds::new(self.now))
+            state::settle_restored_witness_commands(self.ledger, self.now)
                 .map_err(WitnessRestoreError::Settle)?,
         );
         let Some(store) = SerialWitness::open_at_restore(self.state_root).map_err(store_error)?
@@ -675,7 +664,7 @@ impl WitnessRestore<'_> {
         let merge = match self.copy {
             Some(copy) => {
                 let merge = store
-                    .merge(copy, self.ledger, UnixSeconds::new(self.now))
+                    .merge(copy, self.ledger, self.now)
                     .map_err(WitnessRestoreError::Merge)?;
                 settled.extend(merge.settled.iter().cloned());
                 Some(merge)
@@ -683,7 +672,7 @@ impl WitnessRestore<'_> {
             None => None,
         };
         self.ledger
-            .mark_witness_since(UnixSeconds::new(self.now))
+            .mark_witness_since(self.now)
             .map_err(store_error)?;
         Ok(WitnessRestored {
             found: Some(found),
@@ -698,7 +687,7 @@ impl WitnessPreflight {
     /// The decision of the restore for the witness, from what the preflight read at `now`: the
     /// part of the node stays where it reads, it comes back with the mark of a lost history where
     /// a witness existed or a copy comes to a node with none, and none is made where neither.
-    pub fn decision(&self, now: i64) -> state::state_file::RestoreWitness {
+    pub fn decision(&self, now: UnixSeconds) -> state::state_file::RestoreWitness {
         decided(self.here, self.witnessed, now)
     }
 }
@@ -708,17 +697,13 @@ impl WitnessPreflight {
 pub fn decided(
     here: WitnessHereKind,
     witnessed: bool,
-    now: i64,
+    now: UnixSeconds,
 ) -> state::state_file::RestoreWitness {
     use state::state_file::RestoreWitness;
     match here {
         WitnessHereKind::Own { .. } => RestoreWitness::Kept,
-        WitnessHereKind::Lost => RestoreWitness::Lost {
-            at: UnixSeconds::new(now),
-        },
-        WitnessHereKind::Absent if witnessed => RestoreWitness::Lost {
-            at: UnixSeconds::new(now),
-        },
+        WitnessHereKind::Lost => RestoreWitness::Lost { at: now },
+        WitnessHereKind::Absent if witnessed => RestoreWitness::Lost { at: now },
         WitnessHereKind::Absent => RestoreWitness::Unmade,
     }
 }
@@ -791,7 +776,7 @@ impl DryCopies {
 pub fn decided_here(
     here: &WitnessHere,
     witnessed: bool,
-    now: i64,
+    now: UnixSeconds,
 ) -> state::state_file::RestoreWitness {
     let kind = match here {
         WitnessHere::Store { .. } => WitnessHereKind::Own { lost: false },
@@ -1273,7 +1258,7 @@ impl RestoreJudgment {
 pub fn restore_judgments(
     restored: &settings::Unserved,
     preflight: &WitnessPreflight,
-    now: i64,
+    now: UnixSeconds,
 ) -> Vec<RestoreJudgment> {
     if !preflight.witnessed {
         return Vec::new();
@@ -1300,7 +1285,7 @@ pub fn restore_judgments(
             digest_version: row.content.digest_version,
             state: row.content.state,
             zone_id: None,
-            served_at: UnixSeconds::new(now),
+            served_at: now,
             max_expire: None,
             spent_at: row.spent_at,
         });
@@ -1317,7 +1302,7 @@ pub fn restore_judgments(
             preflight.lost,
             (serial, zone.digest()),
             scheme,
-            super::system_time(now),
+            super::system_time(now.value()),
         ) {
             // A catalog zone moves in its build: one ahead of a row it has is its move.
             zone::Judgment::Ahead

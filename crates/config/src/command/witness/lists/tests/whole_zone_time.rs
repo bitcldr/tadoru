@@ -43,7 +43,10 @@ fn start(dir: &tempfile::TempDir, now: i64) -> (Arc<ConfigManager>, Arc<Live>, S
             .with_difference_lists(DifferenceLists::Kept),
     );
     manager.set_wall_clock_for_tests(wall);
-    manager.witness().open_witness(now).unwrap();
+    manager
+        .witness()
+        .open_witness(UnixSeconds::new(now))
+        .unwrap();
     manager.recover(UnixSeconds::new(now)).unwrap();
     manager.adopt(UnixSeconds::new(now)).unwrap();
     crate::watcher::Reconciler::new(Arc::clone(&manager))
@@ -102,7 +105,7 @@ fn served_once(lab: bool) -> tempfile::TempDir {
 fn reset(dir: &tempfile::TempDir, now: i64) {
     stopped(dir)
         .witness()
-        .reset_witness("example.test", "test", now)
+        .reset_witness("example.test", "test", UnixSeconds::new(now))
         .unwrap();
 }
 
@@ -206,7 +209,11 @@ fn moved(dir: &tempfile::TempDir) -> (String, Arc<Live>) {
     assert_eq!(serials(&live, "example-test"), None, "a zone that waits");
     wall_at(NOW + 150);
     let mut moves = Vec::new();
-    let logs = logged_debug(|| moves = manager.witness().run_serial_moves(NOW + 150));
+    let logs = logged_debug(|| {
+        moves = manager
+            .witness()
+            .run_serial_moves(UnixSeconds::new(NOW + 150))
+    });
     assert!(
         matches!(moves[0].1, MoveOutcome::Moved { from, .. } if from == 3),
         "{moves:?}"
@@ -322,7 +329,7 @@ fn deleted_and_made_again(reset: bool) -> (tempfile::TempDir, Arc<ConfigManager>
         assert_eq!(rows.rows.len(), 1, "the row before the reset");
         stopped(&dir)
             .witness()
-            .reset_witness("example.test", "test", NOW + 10)
+            .reset_witness("example.test", "test", UnixSeconds::new(NOW + 10))
             .unwrap();
         let store = state::testing::witness(&dir.path().join("state")).unwrap();
         let rows = store.read_all().unwrap();
@@ -374,11 +381,11 @@ fn accepted(max_expire: Option<u32>) -> (tempfile::TempDir, Arc<ConfigManager>, 
     ConfigManager::open(&roots_of(&dir))
         .unwrap()
         .witness()
-        .open_witness(NOW + 5)
+        .open_witness(UnixSeconds::new(NOW + 5))
         .unwrap();
     let accepted = stopped(&dir)
         .witness()
-        .accept_witness(max_expire, "test", NOW + 10)
+        .accept_witness(max_expire, "test", UnixSeconds::new(NOW + 10))
         .unwrap();
     assert!(accepted.left_out.is_empty(), "{:?}", accepted.left_out);
     assert!(accepted.written.is_some());
@@ -445,7 +452,7 @@ fn the_seeds_of_a_first_start_are_uncovered() {
     for apex in ["example.test", "lab.test"] {
         stopped(&dir)
             .witness()
-            .reset_witness(apex, "test", NOW + 10)
+            .reset_witness(apex, "test", UnixSeconds::new(NOW + 10))
             .unwrap();
     }
     let arc = |name: &str| {
@@ -562,11 +569,11 @@ fn after_accept_no_difference_starts_at_a_serial_that_no_statement_names() {
         ConfigManager::open(&roots_of(&dir))
             .unwrap()
             .witness()
-            .open_witness(NOW + 5)
+            .open_witness(UnixSeconds::new(NOW + 5))
             .unwrap();
         stopped(&dir)
             .witness()
-            .accept_witness(None, "test", NOW + 10)
+            .accept_witness(None, "test", UnixSeconds::new(NOW + 10))
             .unwrap();
         if stated {
             example_old_at(

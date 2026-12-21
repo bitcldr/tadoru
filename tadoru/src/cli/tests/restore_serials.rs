@@ -487,7 +487,8 @@ fn a_waiting_publication_whose_new_file_has_a_damaged_shared_page_plans_one_act(
 
         let pinned = state::backup::PinnedRoot::open(root).unwrap();
         let staging = tempfile::tempdir().unwrap();
-        let decide = |here: &state::WitnessHere| config::decided_here(here, false, at);
+        let decide =
+            |here: &state::WitnessHere| config::decided_here(here, false, UnixSeconds::new(at));
         let early =
             state::state_file::restore_preview(&pinned, accounts, staging.path(), true, &decide);
         let held = state::auth_lock::AuthLock::take_waiting(root, || {}).unwrap();

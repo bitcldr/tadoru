@@ -512,7 +512,10 @@ pub(super) fn start(
         .with_commit(Box::new(commit));
     WALL.with(|clock| clock.set(now));
     manager.set_wall_clock_for_tests(wall);
-    manager.witness().open_witness(now).unwrap();
+    manager
+        .witness()
+        .open_witness(UnixSeconds::new(now))
+        .unwrap();
     manager.recover(UnixSeconds::new(now)).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();

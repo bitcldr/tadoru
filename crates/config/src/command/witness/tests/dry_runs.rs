@@ -124,7 +124,7 @@ pub(super) fn dry_run_at(
     let staging = tempfile::tempdir().unwrap();
     let witnessed = copy.is_some() || staged_marked;
     let decide = |here: &state::WitnessHere| {
-        crate::command::witness::decided_here(here, witnessed, NOW + 10)
+        crate::command::witness::decided_here(here, witnessed, UnixSeconds::new(NOW + 10))
     };
     let (_, here) =
         state::state_file::restore_preview(&pinned, false, staging.path(), here_marked, &decide)
@@ -141,7 +141,13 @@ pub(super) fn dry_run_at(
                 copied: false,
             })?;
     let unknown = mark == state::NodeMark::Unknown;
-    WitnessRestore::dry_run(copies, (here, unknown), copy, NOW + 10, scratch)
+    WitnessRestore::dry_run(
+        copies,
+        (here, unknown),
+        copy,
+        UnixSeconds::new(NOW + 10),
+        scratch,
+    )
 }
 
 /// The dry run over `dir` with the copy of another node that served, and a staged ledger of its
@@ -197,7 +203,7 @@ fn the_dry_run_gives_the_rows_of_the_run() {
             state_root: &state_root(&dir),
             ledger: &control,
             copy: Some(&copy),
-            now: NOW + 10,
+            now: UnixSeconds::new(NOW + 10),
         }
         .preflight(&staged, false, scratch.path())
         .unwrap();
@@ -264,7 +270,7 @@ fn the_lines_of_a_preflight_say_what_it_would_do() {
         state_root: &state_root(&dir),
         ledger: &control,
         copy: Some(&copy),
-        now: NOW + 10,
+        now: UnixSeconds::new(NOW + 10),
     }
     .preflight(&staged, false, scratch.path())
     .unwrap()
@@ -317,7 +323,7 @@ fn the_restore_holds_the_witness_only_where_a_store_stands() {
             state_root: &state_root(&dir),
             ledger: &control,
             copy: with_copy.then_some(&copy),
-            now: NOW + 10,
+            now: UnixSeconds::new(NOW + 10),
         }
         .merge()
         .unwrap();
@@ -526,7 +532,7 @@ fn merged_past(
         state_root: &state_root(dir),
         ledger: &control,
         copy: Some(&copy),
-        now: NOW + 10,
+        now: UnixSeconds::new(NOW + 10),
     }
     .merge()
     .unwrap()
@@ -543,14 +549,17 @@ fn start_serves(dir: &tempfile::TempDir, now: i64, wall: fn() -> i64) -> u32 {
             .with_live(Arc::clone(&live)),
     );
     manager.set_wall_clock_for_tests(wall);
-    manager.witness().open_witness(now).unwrap();
+    manager
+        .witness()
+        .open_witness(UnixSeconds::new(now))
+        .unwrap();
     manager.recover(UnixSeconds::new(now)).unwrap();
     manager.adopt(UnixSeconds::new(now)).unwrap();
     crate::watcher::Reconciler::new(Arc::clone(&manager))
         .reconcile_at_start(UnixSeconds::new(now))
         .unwrap();
     replay(&manager, &live, true).unwrap();
-    manager.witness().run_serial_moves(now);
+    manager.witness().run_serial_moves(UnixSeconds::new(now));
     assert_eq!(stop_in(&live, "example-test"), Some(None), "{now}");
     let (serial, _) = served(&live, "example-test");
     serial
@@ -616,7 +625,7 @@ fn the_way_out_of_a_copy_past_the_bound_serves_the_zone_for_each_scheme() {
             );
             stopped(&dir)
                 .witness()
-                .reset_witness("example.test.", "uid:1000", NOW + 20)
+                .reset_witness("example.test.", "uid:1000", UnixSeconds::new(NOW + 20))
                 .unwrap();
             let mut serial = None;
             if two {
@@ -628,7 +637,7 @@ fn the_way_out_of_a_copy_past_the_bound_serves_the_zone_for_each_scheme() {
                         None,
                         None,
                         "uid:1000",
-                        NOW + 21,
+                        UnixSeconds::new(NOW + 21),
                     )
                     .unwrap();
                 let first = start_serves(&dir, first_start, || NOW + 30);
@@ -643,7 +652,7 @@ fn the_way_out_of_a_copy_past_the_bound_serves_the_zone_for_each_scheme() {
                 } else {
                     stopped(&dir)
                         .witness()
-                        .reset_witness("example.test.", "uid:1000", NOW + 40)
+                        .reset_witness("example.test.", "uid:1000", UnixSeconds::new(NOW + 40))
                         .unwrap();
                 }
             }
@@ -658,7 +667,7 @@ fn the_way_out_of_a_copy_past_the_bound_serves_the_zone_for_each_scheme() {
                             None,
                             None,
                             "uid:1000",
-                            NOW + 41,
+                            UnixSeconds::new(NOW + 41),
                         )
                         .unwrap();
                     start_serves(&dir, last_start, || NOW + 100)
@@ -753,7 +762,7 @@ fn a_refused_dry_run_says_what_it_would_settle() {
         state_root: &state_root(&dir),
         ledger: &control,
         copy: Some(&copy),
-        now: NOW + 10,
+        now: UnixSeconds::new(NOW + 10),
     }
     .preflight(&staged, false, scratch.path())
     .unwrap_err()
@@ -832,7 +841,7 @@ fn an_archive_with_no_ledger_takes_one_copy_of_the_ledger() {
             state_root: &root,
             ledger: &control,
             copy: Some(&copy),
-            now: NOW + 10,
+            now: UnixSeconds::new(NOW + 10),
         }
         .preflight(&control, false, tempfile::tempdir().unwrap().path())
         .unwrap();
@@ -981,7 +990,7 @@ fn a_write_on_the_copies_with_no_room_is_scratch() {
         state_root: &root,
         ledger: &control,
         copy: Some(&copy),
-        now: NOW + 10,
+        now: UnixSeconds::new(NOW + 10),
     }
     .preflight(&control, false, tempfile::tempdir().unwrap().path())
     .unwrap_err();

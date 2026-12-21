@@ -563,7 +563,7 @@ impl WitnessHandle<'_> {
     pub fn open_started(
         self,
         opened: &mut state::state_file::OpenedState,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<WitnessStarted, WitnessStartError> {
         let path = self.manager.roots.state.path.join(state::STATE_FILE);
         let start =
@@ -573,7 +573,7 @@ impl WitnessHandle<'_> {
                     path: path.clone(),
                     error,
                 })?;
-        self.started(start, path, now)
+        self.started(start, path, now.value())
     }
 
     /// [`WitnessHandle::open_started`] for a test, whose process has not run the step of the state
@@ -587,7 +587,7 @@ impl WitnessHandle<'_> {
     ///
     /// As [`WitnessHandle::open_started`], and the refusal of the step.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn open_witness(self, now: i64) -> Result<WitnessStarted, WitnessStartError> {
+    pub fn open_witness(self, now: UnixSeconds) -> Result<WitnessStarted, WitnessStartError> {
         let path = self.manager.roots.state.path.join(state::STATE_FILE);
         let root = &self.manager.roots.state.path;
         let mut opened = self
@@ -621,7 +621,7 @@ impl WitnessHandle<'_> {
     ///
     /// As [`WitnessHandle::open_started`], and [`WitnessStartError::Open`] where the state file
     /// holds no part, which the merge never leaves where a store stands.
-    pub fn open_restored(self, now: i64) -> Result<WitnessStarted, WitnessStartError> {
+    pub fn open_restored(self, now: UnixSeconds) -> Result<WitnessStarted, WitnessStartError> {
         let path = self.manager.roots.state.path.join(state::STATE_FILE);
         let opened = state::state_file::witness_at_restore(
             &self.manager.roots.state.path,
@@ -636,7 +636,7 @@ impl WitnessHandle<'_> {
             path: path.clone(),
             error,
         })?;
-        self.started(start, path, now)
+        self.started(start, path, now.value())
     }
 
     fn started(

@@ -13,6 +13,7 @@ use super::{
     print_lines, restore_witness, skipped_names, skipped_names_at_restore,
 };
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 /// Put an archive back.
 ///
@@ -800,8 +801,9 @@ pub(super) fn times_planned(
     // plan reads: the run decides again after its preflight.
     let (here_marked, put_back_marked) = witnessed.marks;
     let leaves_witness = witnessed.copy || put_back_marked;
-    let decide =
-        |here: &state::WitnessHere| config::decided_here(here, leaves_witness, witnessed.now);
+    let decide = |here: &state::WitnessHere| {
+        config::decided_here(here, leaves_witness, UnixSeconds::new(witnessed.now))
+    };
     let (file_plan, here) = match blockers.is_empty() {
         false => (None, None),
         true => match state::state_file::restore_preview(
@@ -1012,7 +1014,7 @@ fn dry_run(
     }
     let witness = here.as_ref().map(|here| {
         restore_witness::kept_or_lost(
-            config::decided_here(here, copy.is_some(), at),
+            config::decided_here(here, copy.is_some(), UnixSeconds::new(at)),
             dry.unknown(),
             at,
         )
@@ -1287,7 +1289,7 @@ fn manager_opened(roots: &Roots, holds: bool, at: i64) -> Result<ConfigManager, 
     // lost history stops. Only where a store stands after the merge: where the node has no witness
     // and the archive no copy, the next start is a first start.
     if holds {
-        manager.witness().open_restored(at).map_err(|error| {
+        manager.witness().open_restored(UnixSeconds::new(at)).map_err(|error| {
             format!(
                 "the files are restored and the serial witness could not be opened: {error}. Run \
                  the same archive again"

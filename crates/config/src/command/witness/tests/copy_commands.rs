@@ -72,7 +72,7 @@ fn reset(
 ) -> Result<crate::command::witness::WitnessCommandDone, WitnessCommandError> {
     stopped(dir)
         .witness()
-        .reset_witness("copy.test", "uid:1000", now)
+        .reset_witness("copy.test", "uid:1000", UnixSeconds::new(now))
 }
 
 /// After a lost witness, `accept` lifts a secondary whose copy the start would serve: it writes the
@@ -88,7 +88,7 @@ fn accept_after_a_lost_witness_lifts_a_secondary_with_a_copy() {
     drop(manager);
     let accepted = stopped(&dir)
         .witness()
-        .accept_witness(None, "uid:1000", NOW + 400)
+        .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 400))
         .unwrap();
     assert_eq!(left_out_of(&accepted), None, "{:?}", accepted.left_out);
     let row = copy_row(&dir).expect("the row of the copy");
@@ -114,7 +114,7 @@ fn accept_after_a_lost_witness_leaves_a_secondary_with_no_copy_out() {
     drop(manager);
     let accepted = stopped(&dir)
         .witness()
-        .accept_witness(None, "uid:1000", NOW + 400)
+        .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 400))
         .unwrap();
     let why = left_out_of(&accepted).expect("copy-test is left out");
     assert!(
@@ -153,7 +153,7 @@ fn accept_leaves_out_a_copy_that_its_verification_shows_damaged() {
         copy_left_marked(&state_root(&dir), &copy_id(), &copy, NOW + 350, mark);
         let accepted = stopped(&dir)
             .witness()
-            .accept_witness(None, "uid:1000", NOW + 400)
+            .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 400))
             .unwrap();
         match marked {
             true => {
@@ -194,7 +194,7 @@ fn accept_of_a_fenced_row_reads_the_copy_in_the_words_of_a_secondary() {
         }
         let accepted = stopped(&dir)
             .witness()
-            .accept_witness(None, "uid:1000", NOW + 400)
+            .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 400))
             .unwrap();
         let state = copy_row(&dir).unwrap().state;
         match fenced_at {
@@ -252,12 +252,14 @@ fn accept_and_raise_state_the_expire_of_the_copy() {
                             None,
                             None,
                             "uid:1000",
-                            NOW + 400,
+                            UnixSeconds::new(NOW + 400),
                         )
                         .unwrap();
                 }
                 false => {
-                    witness.accept_witness(None, "uid:1000", NOW + 400).unwrap();
+                    witness
+                        .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 400))
+                        .unwrap();
                 }
             }
             assert!(copy_row(&dir).is_some(), "{soa} {deadline} {raise}");
@@ -287,7 +289,7 @@ fn raise_at_the_serial_of_the_primary_lets_its_copy_load() {
             None,
             None,
             "uid:1000",
-            NOW + 400,
+            UnixSeconds::new(NOW + 400),
         )
         .unwrap();
     let raised = copy_row(&dir).unwrap();
@@ -530,7 +532,7 @@ fn a_reset_after_a_lost_witness_deletes_the_copy_and_prints_a_raise_that_loads()
             Some(WEEK),
             None,
             "uid:1000",
-            NOW + 500,
+            UnixSeconds::new(NOW + 500),
         )
         .unwrap();
     let (manager, live) = start(&dir, NOW + 600);
@@ -699,7 +701,7 @@ fn the_judgment_of_a_restore_names_no_serial_of_a_secondary() {
             past_bound: std::collections::BTreeMap::new(),
             dry_run: false,
         };
-        let judged = crate::restore_judgments(&restored, &preflight, NOW + 200);
+        let judged = crate::restore_judgments(&restored, &preflight, UnixSeconds::new(NOW + 200));
         assert!(
             judged.iter().all(|judged| judged.zone != copy_id()),
             "{with_row}: {judged:?}"
@@ -832,7 +834,7 @@ mod mounts {
                 assert_eq!(plain_serial(&state_root(&dir)), Some(9));
                 let accepted = stopped(&dir)
                     .witness()
-                    .accept_witness(None, "uid:1000", NOW + 400)
+                    .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 400))
                     .unwrap();
                 let why = left_out_of(&accepted).expect("copy-test is left out");
                 assert!(

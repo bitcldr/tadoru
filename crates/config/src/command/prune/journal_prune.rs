@@ -559,7 +559,7 @@ impl crate::command::Locked<'_> {
             .find(|record| matches!(record, Record::Unread { .. }))
         {
             return Err(Unread {
-                revision: *revision,
+                revision: Revision::new(*revision),
             }
             .to_string());
         }
@@ -586,7 +586,7 @@ impl crate::command::Locked<'_> {
                         revision,
                         generation,
                     } => Some(Kept::Read {
-                        revision: *revision,
+                        revision: Revision::new(*revision),
                         standing: standing_in(generation, &id),
                     }),
                     Record::Unread { .. } => None,
@@ -672,7 +672,7 @@ impl ConfigManager {
         };
         let zone = Zone {
             name: id.as_str(),
-            running: running.value(),
+            running,
             kept,
             ledger: &ledger,
             file: &header,

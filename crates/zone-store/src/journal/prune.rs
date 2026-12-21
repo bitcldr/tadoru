@@ -8,6 +8,7 @@
 
 use std::time::{Duration, Instant};
 
+use tadoru_core::Revision;
 use zone::journal::Header;
 
 use super::chain::{Recorded, Standing, chain};
@@ -34,9 +35,12 @@ pub const YIELD: Duration = Duration::from_secs(CHECKPOINT_WAIT_SECONDS);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kept {
     /// The record reads, and gives the standing of the zone in the revision.
-    Read { revision: u64, standing: Standing },
+    Read {
+        revision: Revision,
+        standing: Standing,
+    },
     /// The record of the revision does not read, a read error included.
-    Unread { revision: u64 },
+    Unread { revision: Revision },
 }
 
 /// The record of a kept revision did not read, so the tick prunes nothing: every way of not
@@ -46,7 +50,7 @@ pub enum Kept {
     "the record of kept revision {revision} does not read, so no journal is pruned at this tick"
 )]
 pub struct Unread {
-    pub revision: u64,
+    pub revision: Revision,
 }
 
 /// What the server holds of a zone at the tick, for the gates of the plan.
@@ -113,7 +117,7 @@ pub enum Plan {
 pub struct Zone<'a> {
     pub name: &'a str,
     /// The revision that runs. It is one of `kept`.
-    pub running: u64,
+    pub running: Revision,
     /// Every kept revision: each revision directory on the disk, but for those of revisions that
     /// never ran.
     pub kept: &'a [Kept],
@@ -167,7 +171,7 @@ pub fn plan(zone: &Zone<'_>, octets: impl Fn(u64) -> u64) -> Result<Plan, Unread
         })
     };
     // The running revision is kept. A list without it is a record nobody read.
-    let Some(running) = standing(zone.running) else {
+    let Some(running) = standing(zone.running.value()) else {
         return Err(Unread {
             revision: zone.running,
         });
@@ -293,7 +297,7 @@ mod tests {
             base,
             base_checksum: [u8::try_from(base % 256).unwrap(); 32],
             remake,
-            first_revision: Some(revision),
+            first_revision: Some(Revision::new(revision)),
             replaces: replaces.map(|(from, at)| ([from; 16], at)),
         }
     }
@@ -326,7 +330,10 @@ mod tests {
     }
 
     fn read(revision: u64, standing: Standing) -> Kept {
-        Kept::Read { revision, standing }
+        Kept::Read {
+            revision: Revision::new(revision),
+            standing,
+        }
     }
 
     /// Each frame is 100 octets.
@@ -337,7 +344,7 @@ mod tests {
     fn plan_with(kept: &[Kept], running: u64, ledger: &[Recorded<'_>], file: &Header) -> Plan {
         let zone = Zone {
             name: ZONE,
-            running,
+            running: Revision::new(running),
             kept,
             ledger,
             file,
@@ -355,7 +362,7 @@ mod tests {
         let file = header(ledger.last().unwrap());
         let zone = Zone {
             name: ZONE,
-            running,
+            running: Revision::new(running),
             kept,
             ledger,
             file: &file,
@@ -517,14 +524,26 @@ mod tests {
             plan_of(&listed, 2, &ledger, OPEN),
             Ok(Plan::Left(Left::NoAnchor))
         );
-        let unread = [read(2, marked(1, 5_000)), Kept::Unread { revision: 1 }];
+        let unread = [
+            read(2, marked(1, 5_000)),
+            Kept::Unread {
+                revision: Revision::new(1),
+            },
+        ];
         let closed = Now { held: true, ..OPEN };
         let stopped = plan_of(&unread, 2, &ledger, closed).unwrap_err();
-        assert_eq!(stopped, Unread { revision: 1 });
+        assert_eq!(
+            stopped,
+            Unread {
+                revision: Revision::new(1)
+            }
+        );
         assert!(stopped.to_string().contains("revision 1"), "{stopped}");
         assert_eq!(
             plan_of(&kept, 3, &ledger, OPEN),
-            Err(Unread { revision: 3 })
+            Err(Unread {
+                revision: Revision::new(3)
+            })
         );
     }
 
@@ -550,7 +569,7 @@ mod tests {
             let kept = [read(2, marked(1, frames))];
             let zone = Zone {
                 name: ZONE,
-                running: 2,
+                running: Revision::new(2),
                 kept: &kept,
                 ledger: &ledger,
                 file: &file,
@@ -802,7 +821,9 @@ mod tests {
             let needs: Vec<u64> = kept
                 .iter()
                 .filter_map(|kept| match kept {
-                    Kept::Read { revision, standing } => need(&history, *revision, standing),
+                    Kept::Read { revision, standing } => {
+                        need(&history, (*revision).value(), standing)
+                    }
                     Kept::Unread { .. } => None,
                 })
                 .collect();

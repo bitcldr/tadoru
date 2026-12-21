@@ -171,7 +171,11 @@ fn each_journal_command_refuses_a_place_that_is_not_read() {
         ("settle-freeze", |manager| {
             manager
                 .stopped()
-                .decide_statement(&example_test(), crate::command::Stated::NotFrozen, 500)
+                .decide_statement(
+                    &example_test(),
+                    crate::command::Stated::NotFrozen,
+                    UnixSeconds::new(500),
+                )
                 .err()
         }),
     ];

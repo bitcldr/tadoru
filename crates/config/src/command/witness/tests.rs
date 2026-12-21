@@ -75,7 +75,10 @@ fn started(dir: &tempfile::TempDir, now: i64, before: impl FnOnce(&ConfigManager
     let manager = ConfigManager::open(&roots_of(dir))
         .unwrap()
         .with_live(Arc::clone(&live));
-    let witness = manager.witness().open_witness(now).unwrap();
+    let witness = manager
+        .witness()
+        .open_witness(UnixSeconds::new(now))
+        .unwrap();
     manager.recover(UnixSeconds::new(now)).unwrap();
     before(&manager);
     let replayed = replay(&manager, &live, true);
@@ -402,7 +405,10 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
         let manager = ConfigManager::open(&roots_of(&dir))
             .unwrap()
             .with_live(Arc::clone(&live));
-        manager.witness().open_witness(NOW).unwrap();
+        manager
+            .witness()
+            .open_witness(UnixSeconds::new(NOW))
+            .unwrap();
         manager.recover(UnixSeconds::new(NOW)).unwrap();
         match fault {
             Fault::AfterTheOpen => {}
@@ -473,7 +479,9 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
         // row is seeded, and serves at 0.
         assert_eq!(stop_in(&live, "lab-test"), Some(None), "{fault:?}");
         assert_eq!(
-            manager.witness().run_serial_moves(NOW + 100),
+            manager
+                .witness()
+                .run_serial_moves(UnixSeconds::new(NOW + 100)),
             [],
             "{fault:?}"
         );
@@ -989,7 +997,10 @@ fn a_settle_that_fails_halfway_names_the_settles_that_stand() {
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
     // The audit row settles, and the settle of its entry fails.
     state::witness::fail_next_settle_for_tests();
-    let error = manager.witness().open_witness(NOW + 100).unwrap_err();
+    let error = manager
+        .witness()
+        .open_witness(UnixSeconds::new(NOW + 100))
+        .unwrap_err();
     let WitnessStartError::Settle { settled, .. } = &error else {
         panic!("{error}");
     };

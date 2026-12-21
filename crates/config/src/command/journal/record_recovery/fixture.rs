@@ -1,6 +1,7 @@
 //! What the tests of the recovery of the changes of records build: commands, chains and files.
 
 use std::collections::BTreeMap;
+use tadoru_core::Revision;
 
 use state::JournalPlace;
 use tadoru_core::CommandId;
@@ -28,14 +29,15 @@ pub(super) fn row(id: u8, replaces: Option<(u8, u64)>, remake: bool) -> Recorded
         base: 0,
         base_checksum: [0; 32],
         remake,
-        first_revision: Some(1),
+        first_revision: Some(Revision::new(1)),
         replaces: replaces.map(|(from, at)| ([from; 16], at)),
     }
 }
 
 /// The chain of `ZONE` of the journals `rows`, anchored at the first.
 pub(super) fn chain(rows: &[Recorded<'_>]) -> Chain {
-    zone_store::journal::chain::chain(ZONE, 1, &Standing::Neither, rows, None).unwrap()
+    zone_store::journal::chain::chain(ZONE, Revision::new(1), &Standing::Neither, rows, None)
+        .unwrap()
 }
 
 /// A whole frame of the command with `digest`, of `kind`, with the checksum of its sequence.

@@ -29,7 +29,7 @@ fn a_statement_whose_place_turns_after_its_decision_is_refused_at_its_make() {
                 statement,
                 &crate::command::tests::id("stated"),
                 "uid:1000",
-                NOW + 90,
+                UnixSeconds::new(NOW + 90),
             )
     };
     for place in ["pipe", "link", "socket"] {

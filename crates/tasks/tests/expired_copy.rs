@@ -83,7 +83,10 @@ fn started(dir: &tempfile::TempDir, live: &Arc<Live>, now: i64) -> ConfigManager
     let manager = ConfigManager::open(&roots)
         .unwrap()
         .with_live(Arc::clone(live));
-    manager.witness().open_witness(now).unwrap();
+    manager
+        .witness()
+        .open_witness(UnixSeconds::new(now))
+        .unwrap();
     manager.recover(UnixSeconds::new(now)).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();

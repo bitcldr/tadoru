@@ -148,7 +148,10 @@ pub(super) fn opened_with(
     );
     START_WALL.with(|wall| wall.set(now));
     manager.set_wall_clock_for_tests(start_wall);
-    manager.witness().open_witness(now).unwrap();
+    manager
+        .witness()
+        .open_witness(UnixSeconds::new(now))
+        .unwrap();
     manager.recover(UnixSeconds::new(now)).unwrap();
     (manager, live)
 }

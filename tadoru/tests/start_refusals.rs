@@ -13,7 +13,6 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use tadoru_core::Revision;
-use tadoru_core::UnixSeconds;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
@@ -207,7 +206,7 @@ fn a_first_adoption_stopped_past_its_stage_starts_again() {
         let manager = config::ConfigManager::open(&roots).expect("the manager opens");
         config::crash_next_stage_for_tests(marked);
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            manager.adopt(UnixSeconds::new(100))
+            manager.adopt(tadoru_core::UnixSeconds::new(100))
         }));
         assert!(stopped.is_err(), "the adoption did not stop");
         drop(manager);

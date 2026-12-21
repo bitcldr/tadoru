@@ -251,7 +251,10 @@ impl Rig {
         let manager = config::ConfigManager::open(&roots)
             .unwrap()
             .with_live(Arc::clone(&live));
-        manager.witness().open_witness(unix_now()).unwrap();
+        manager
+            .witness()
+            .open_witness(UnixSeconds::new(unix_now()))
+            .unwrap();
         manager.recover(UnixSeconds::new(unix_now())).unwrap();
         let running = manager.verified_current().unwrap().unwrap();
         let snapshot = manager.snapshot_of(running).unwrap();

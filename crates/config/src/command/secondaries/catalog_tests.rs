@@ -226,7 +226,10 @@ fn a_catalog_takes_the_serial_of_the_row_of_its_apex() {
     let manager = ConfigManager::open(&roots_of(&dir))
         .unwrap()
         .with_live(Arc::clone(&live));
-    manager.witness().open_witness(NOW + 10).unwrap();
+    manager
+        .witness()
+        .open_witness(tadoru_core::UnixSeconds::new(NOW + 10))
+        .unwrap();
     manager
         .recover(tadoru_core::UnixSeconds::new(NOW + 10))
         .unwrap();

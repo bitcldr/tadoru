@@ -655,7 +655,7 @@ mod tests {
             (None, true) => chain::Standing::Listed,
             (None, false) => chain::Standing::Neither,
         };
-        let chain = chain::chain(zone.as_str(), 1, &standing, &[], header);
+        let chain = chain::chain(zone.as_str(), Revision::new(1), &standing, &[], header);
         Ok(chain.map(|chain| ChainReading {
             chain,
             pairs: Vec::new(),

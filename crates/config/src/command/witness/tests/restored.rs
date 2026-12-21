@@ -98,7 +98,7 @@ fn restored(
             state_root: &state_root(dir),
             ledger: &control,
             copy: copy.as_ref(),
-            now,
+            now: UnixSeconds::new(now),
         }
         .preflight(&staged, false, scratch.path())
         .unwrap()
@@ -116,16 +116,23 @@ fn restored(
         staged_dir.path(),
         copy.as_ref(),
         now,
-        preflight.decision(now),
+        preflight.decision(UnixSeconds::new(now)),
     );
     let manager = ConfigManager::open(&roots_of(dir)).unwrap();
     let put_back = manager.generations.current().unwrap().unwrap();
-    let judged = restore_judgments(&manager.snapshot_of(put_back).unwrap(), &preflight, now);
+    let judged = restore_judgments(
+        &manager.snapshot_of(put_back).unwrap(),
+        &preflight,
+        UnixSeconds::new(now),
+    );
     if matches!(
         SerialWitness::look(&state_root(dir)),
         Ok(state::WitnessLook::Store { .. })
     ) {
-        manager.witness().open_witness(now).unwrap();
+        manager
+            .witness()
+            .open_witness(UnixSeconds::new(now))
+            .unwrap();
     }
     let command = Command {
         id: CommandId::new(format!("restore:{now}")).unwrap(),
@@ -334,7 +341,7 @@ fn a_newer_archive_before_accept_leaves_each_zone_stopped() {
     ConfigManager::open(&roots_of(&dir))
         .unwrap()
         .witness()
-        .accept_witness(None, "uid:1000", NOW + 30)
+        .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 30))
         .unwrap();
     let (serial, stop) = lab_after_a_start(&dir, NOW + 31);
     assert_eq!((serial, stop), (101, None));
@@ -365,7 +372,7 @@ fn a_lost_witness_fences_a_served_row_of_an_archive() {
                 ConfigManager::open(&roots_of(&dir))
                     .unwrap()
                     .witness()
-                    .accept_witness(None, "uid:1000", NOW + 40)
+                    .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 40))
                     .unwrap();
                 assert_eq!(lab_after_a_start(&dir, NOW + 41).1, None);
             }
@@ -448,7 +455,7 @@ fn the_rows_of_a_restore_never_lower_a_row_of_this_node() {
             state_root: here.path(),
             ledger: &ledger,
             copy: Some(&copy),
-            now: NOW,
+            now: UnixSeconds::new(NOW),
         }
         .preflight(&ledger, false, scratch.path())
         .unwrap();
@@ -523,7 +530,7 @@ fn a_zone_made_again_at_a_fenced_apex_stays_stopped_until_accept() {
         ConfigManager::open(&roots_of(&dir))
             .unwrap()
             .witness()
-            .accept_witness(None, "uid:1000", NOW + 30)
+            .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 30))
             .unwrap();
         let (manager, live, _witness, replayed) = started(&dir, NOW + 40, |_| {});
         replayed.unwrap();
@@ -549,7 +556,7 @@ fn a_restore_keeps_the_later_whole_zone_time_of_each_apex() {
     ConfigManager::open(&roots_of(&dir))
         .unwrap()
         .witness()
-        .reset_witness("lab.test", "uid:1000", NOW + 10)
+        .reset_witness("lab.test", "uid:1000", UnixSeconds::new(NOW + 10))
         .unwrap();
     let archived = until(&dir).unwrap();
     let archive = backed_up(&dir);
@@ -557,7 +564,7 @@ fn a_restore_keeps_the_later_whole_zone_time_of_each_apex() {
     ConfigManager::open(&roots_of(&dir))
         .unwrap()
         .witness()
-        .reset_witness("lab.test", "uid:1000", NOW + 500)
+        .reset_witness("lab.test", "uid:1000", UnixSeconds::new(NOW + 500))
         .unwrap();
     let later = until(&dir).unwrap();
     assert!(later > archived, "{later} {archived}");

@@ -121,7 +121,7 @@ impl StoppedHandle<'_> {
         self,
         id: &zone::ZoneId,
         stated: Stated,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<StatementDecision, JournalCommandError> {
         let refused = |problem: String| Err(JournalCommandError::Refused(problem));
         let read = match self.manager.prepare_journal_command(id, Work::Statement)? {
@@ -148,7 +148,7 @@ impl StoppedHandle<'_> {
             .map_err(|unread| JournalCommandError::of_place(id, &unread))?;
         let finished = self
             .manager
-            .settle_earlier_statements(id, bytes.as_deref(), now)?;
+            .settle_earlier_statements(id, bytes.as_deref(), now.value())?;
         let doubt = self.manager.doubt_of_reading(
             id,
             one.journal_gone(),
@@ -659,7 +659,7 @@ impl StoppedHandle<'_> {
         statement: Statement,
         command: &CommandId,
         actor: &str,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<StatementMade, JournalCommandError> {
         let id = statement.zone.clone();
         let stating = state::FreezeStating {
@@ -670,7 +670,7 @@ impl StoppedHandle<'_> {
             on: statement.on,
             stated: statement.stated,
             actor,
-            now: UnixSeconds::new(now),
+            now,
         };
         let not_recorded = |error: state::StoreError| {
             JournalCommandError::Refused(format!(
@@ -702,7 +702,9 @@ impl StoppedHandle<'_> {
                     return Err(stopped(StatementStop::AfterActivate));
                 }
             }
-            Write::Append => self.manager.append_statement(&statement, &stating, now)?,
+            Write::Append => self
+                .manager
+                .append_statement(&statement, &stating, now.value())?,
         }
         Ok(StatementMade {
             zone: id.clone(),
@@ -713,7 +715,7 @@ impl StoppedHandle<'_> {
             serial: statement.serial,
             next: self
                 .manager
-                .next_start(&id, statement.revision, statement.stated, now),
+                .next_start(&id, statement.revision, statement.stated, now.value()),
             edit_waits: statement.stated == Stated::NotFrozen
                 && matches!(
                     crate::watcher::edit_waits(self.manager, &id, statement.revision),

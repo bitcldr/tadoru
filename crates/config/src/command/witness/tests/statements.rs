@@ -19,7 +19,7 @@ pub(super) fn decide(
     ConfigManager::open(&roots_of(dir))
         .unwrap()
         .stopped()
-        .decide_statement(&super::waits::example(), stated, AT)
+        .decide_statement(&super::waits::example(), stated, UnixSeconds::new(AT))
 }
 
 /// The refusal of a decision, as its text.

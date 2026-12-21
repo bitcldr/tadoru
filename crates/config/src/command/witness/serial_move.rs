@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use state::{WitnessRow, WitnessWrite};
@@ -62,7 +63,7 @@ impl WitnessHandle<'_> {
     /// the applier, at `now`. The start runs it right after its replay, and the binary at each tick
     /// of the checkpoints, never from inside the lock. It gives the outcome of each. A wait of
     /// another kind than `Move` takes no work here.
-    pub fn run_serial_moves(self, now: i64) -> Vec<(zone::ZoneId, MoveOutcome)> {
+    pub fn run_serial_moves(self, now: UnixSeconds) -> Vec<(zone::ZoneId, MoveOutcome)> {
         let queued: Vec<zone::ZoneId> = self
             .manager
             .witness_lock()
@@ -78,7 +79,7 @@ impl WitnessHandle<'_> {
         queued
             .into_iter()
             .map(|id| {
-                let outcome = self.manager.submit_serial_move(&id, now);
+                let outcome = self.manager.submit_serial_move(&id, now.value());
                 (id, outcome)
             })
             .collect()

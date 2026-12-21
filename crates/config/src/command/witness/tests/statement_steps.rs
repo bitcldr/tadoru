@@ -28,7 +28,12 @@ pub(super) fn make(
     ConfigManager::open(&roots_of(dir))
         .unwrap()
         .stopped()
-        .make_statement(statement, &crate::command::tests::id(name), "uid:1000", AT)
+        .make_statement(
+            statement,
+            &crate::command::tests::id(name),
+            "uid:1000",
+            UnixSeconds::new(AT),
+        )
 }
 
 /// The statements of `example-test` in the ledger of `dir`.

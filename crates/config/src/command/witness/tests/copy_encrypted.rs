@@ -58,7 +58,7 @@ fn accept_names_the_read_over_tls() {
     drop(manager);
     let accepted = stopped(&dir)
         .witness()
-        .accept_witness(None, "uid:1000", NOW + 400)
+        .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 400))
         .unwrap();
     let why = accepted
         .left_out
@@ -92,7 +92,7 @@ fn reset_names_the_read_over_tls() {
     drop(manager);
     let done = stopped(&dir)
         .witness()
-        .reset_witness("copy.test", "uid:1000", NOW + 400)
+        .reset_witness("copy.test", "uid:1000", UnixSeconds::new(NOW + 400))
         .unwrap();
     read_over_tls(&done.lines().join("\n"));
 }
@@ -118,10 +118,11 @@ fn a_reset_with_no_record_of_the_revision_names_the_read_over_tls() {
         )
         .unwrap();
     assert_eq!(cleared, 1);
-    match stopped(&dir)
-        .witness()
-        .reset_witness("copy.test", "uid:1000", NOW + 400)
-    {
+    match stopped(&dir).witness().reset_witness(
+        "copy.test",
+        "uid:1000",
+        UnixSeconds::new(NOW + 400),
+    ) {
         Err(WitnessCommandError::Refused(words)) => read_over_tls(&words),
         other => panic!(
             "not a refusal with the raise: {:?}",

@@ -136,7 +136,10 @@ fn start_with(dir: &tempfile::TempDir, now: i64, lands: bool, lists: Lists) -> S
         .unwrap()
         .with_live(Arc::clone(&live))
         .with_difference_lists(lists);
-    manager.witness().open_witness(now).unwrap();
+    manager
+        .witness()
+        .open_witness(UnixSeconds::new(now))
+        .unwrap();
     manager.recover(UnixSeconds::new(now)).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
@@ -316,7 +319,7 @@ fn a_lost_history_stops_the_catalog_until_accept() {
     let stopped = ConfigManager::open(&roots_of(&dir)).unwrap();
     let accepted = stopped
         .witness()
-        .accept_witness(None, "uid:1000", NOW + 30)
+        .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 30))
         .unwrap();
     assert!(accepted.left_out.is_empty(), "{:?}", accepted.left_out);
     drop(stopped);
@@ -350,7 +353,7 @@ fn accept_takes_a_fenced_catalog_at_the_serial_of_its_build() {
         let stopped = ConfigManager::open(&roots_of(&dir)).unwrap();
         let accepted = stopped
             .witness()
-            .accept_witness(None, "uid:1000", NOW + 20)
+            .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 20))
             .unwrap();
         assert!(accepted.left_out.is_empty(), "{:?}", accepted.left_out);
         drop(stopped);
@@ -392,7 +395,7 @@ fn raise_reset_and_list_take_a_catalog() {
             None,
             None,
             "uid:1000",
-            NOW + 20,
+            UnixSeconds::new(NOW + 20),
         )
         .unwrap();
     drop(stopped);
@@ -410,7 +413,7 @@ fn raise_reset_and_list_take_a_catalog() {
     let stopped = ConfigManager::open(&roots_of(&dir)).unwrap();
     stopped
         .witness()
-        .reset_witness("catalog.invalid", "uid:1000", NOW + 40)
+        .reset_witness("catalog.invalid", "uid:1000", UnixSeconds::new(NOW + 40))
         .unwrap();
     drop(stopped);
     let reset = row_of(&dir).unwrap();
@@ -602,10 +605,11 @@ fn a_restore_judges_a_catalog_from_the_whole_row() {
         };
         let rows = |apex: &Name<'_>| preflight.witnessed(apex);
         let restored = crate::command::snapshot_in(&directory, &roots, revision, &rows).unwrap();
-        let lines: Vec<String> = crate::command::restore_judgments(&restored, &preflight, NOW)
-            .iter()
-            .map(crate::command::RestoreJudgment::line)
-            .collect();
+        let lines: Vec<String> =
+            crate::command::restore_judgments(&restored, &preflight, UnixSeconds::new(NOW))
+                .iter()
+                .map(crate::command::RestoreJudgment::line)
+                .collect();
         match words.is_empty() {
             true => assert_eq!(lines, Vec::<String>::new()),
             false => assert!(

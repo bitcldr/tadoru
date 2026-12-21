@@ -51,7 +51,7 @@ fn root_left_out(accepted: &crate::command::witness::WitnessAccepted) -> Option<
 fn accept(dir: &tempfile::TempDir, now: i64) -> crate::command::witness::WitnessAccepted {
     stopped(dir)
         .witness()
-        .accept_witness(None, "uid:1000", now)
+        .accept_witness(None, "uid:1000", UnixSeconds::new(now))
         .unwrap()
 }
 
@@ -99,13 +99,13 @@ fn raise_of_the_root_and_reset_of_the_root() {
         None,
         None,
         "uid:1000",
-        NOW + 200,
+        UnixSeconds::new(NOW + 200),
     );
     assert!(raised.is_ok(), "{raised:?}");
     assert_eq!(root_row_of(&dir).unwrap().serial, Serial::new(9));
     let reset = stopped(&dir)
         .witness()
-        .reset_witness(".", "uid:1000", NOW + 300);
+        .reset_witness(".", "uid:1000", UnixSeconds::new(NOW + 300));
     assert!(reset.is_ok(), "{reset:?}");
     assert!(root_row_of(&dir).is_none());
     let state_root = state_root(&dir);

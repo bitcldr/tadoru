@@ -14,6 +14,7 @@
 //! reads the zones with it.
 
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use config::{ConfigManager, UpdateDone, UpdateFailed};
 use dns_proto::Rcode;
@@ -130,7 +131,9 @@ async fn checkpoints_every(
             // that the settle of an owed result woke. Each holds the lock of the applier for one
             // zone alone, and a waiting update does not hold it back, because the zone answers
             // SERVFAIL until it moves.
-            checkpointing.witness().run_serial_moves(crate::unix_time());
+            checkpointing
+                .witness()
+                .run_serial_moves(UnixSeconds::new(crate::unix_time()));
         })
         .await;
         if let Err(error) = ran {
@@ -920,7 +923,10 @@ mod tests {
         let manager = ConfigManager::open(&roots)
             .unwrap()
             .with_live(Arc::clone(&live));
-        manager.witness().open_witness(now).unwrap();
+        manager
+            .witness()
+            .open_witness(UnixSeconds::new(now))
+            .unwrap();
         manager.recover(UnixSeconds::new(now)).unwrap();
         let running = manager.verified_current().unwrap().unwrap();
         let snapshot = manager.snapshot_of(running).unwrap();

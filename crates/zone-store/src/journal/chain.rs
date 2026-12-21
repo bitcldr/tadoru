@@ -32,7 +32,7 @@ pub struct Recorded<'a> {
     pub base_checksum: [u8; 32],
     pub remake: bool,
     /// The revision served when the journal was made, where the ledger holds it.
-    pub first_revision: Option<u64>,
+    pub first_revision: Option<Revision>,
     /// The journal that this one replaces, and the point of the cut, which is 0 for a remake.
     pub replaces: Option<([u8; 16], u64)>,
 }
@@ -65,7 +65,7 @@ pub fn recorded(journals: &[state::ZoneJournal]) -> Vec<Recorded<'_>> {
             base: journal.row.base,
             base_checksum: journal.row.base_checksum,
             remake: journal.row.remake,
-            first_revision: journal.first_revision.map(Revision::value),
+            first_revision: journal.first_revision,
             replaces: journal.replaces,
         })
         .collect()
@@ -126,7 +126,7 @@ pub struct Chain {
 /// A file of another zone is no part of the zone.
 pub fn chain(
     zone: &str,
-    revision: u64,
+    revision: Revision,
     standing: &Standing,
     ledger: &[Recorded<'_>],
     file: Option<&Header>,
@@ -397,7 +397,7 @@ mod tests {
             base: 0,
             base_checksum: [0; 32],
             remake,
-            first_revision: Some(revision),
+            first_revision: Some(Revision::new(revision)),
             replaces: replaces.map(|(from, at)| ([from; 16], at)),
         }
     }
@@ -440,7 +440,7 @@ mod tests {
     }
 
     fn chain_of(ledger: &[Recorded<'_>], standing: &Standing, file: Option<&Header>) -> Chain {
-        super::chain(ZONE, 1, standing, ledger, file).unwrap()
+        super::chain(ZONE, Revision::new(1), standing, ledger, file).unwrap()
     }
 
     /// A cut keeps the numbering of the journal it cuts: a pair of that journal counts up to the
@@ -536,20 +536,20 @@ mod tests {
     fn the_anchor_follows_the_standing_of_the_zone() {
         let ledger = [row(1, 1, None, false), row(2, 3, Some((1, 5)), false)];
         let marked = Standing::Marked(mark(1, 4));
-        let chain = super::chain(ZONE, 9, &marked, &ledger, None).unwrap();
+        let chain = super::chain(ZONE, Revision::new(9), &marked, &ledger, None).unwrap();
         assert_eq!((ids(&chain), chain.anchor()), (vec![1, 2], mark(1, 4)));
         assert_eq!(chain.floor(), mark(1, 4));
         let unknown = Standing::Marked(mark(8, 1));
         assert_eq!(ids(&chain_of(&ledger, &unknown, None)), [8]);
 
-        assert!(super::chain(ZONE, 9, &Standing::Neither, &ledger, None).is_none());
-        assert!(super::chain(ZONE, 3, &Standing::Listed, &ledger, None).is_none());
+        assert!(super::chain(ZONE, Revision::new(9), &Standing::Neither, &ledger, None).is_none());
+        assert!(super::chain(ZONE, Revision::new(3), &Standing::Listed, &ledger, None).is_none());
         let listed = [
             ledger[0].clone(),
             row(4, 3, Some((2, 0)), true),
             row(5, 3, None, true),
         ];
-        let chain = super::chain(ZONE, 3, &Standing::Listed, &listed, None).unwrap();
+        let chain = super::chain(ZONE, Revision::new(3), &Standing::Listed, &listed, None).unwrap();
         assert_eq!(ids(&chain), [5]);
     }
 
@@ -557,7 +557,8 @@ mod tests {
     #[test]
     fn a_link_from_an_older_revision_leaves_a_root() {
         let ledger = [row(1, 1, None, false), row(2, 2, Some((1, 5)), false)];
-        let chain = super::chain(ZONE, 2, &Standing::Neither, &ledger, None).unwrap();
+        let chain =
+            super::chain(ZONE, Revision::new(2), &Standing::Neither, &ledger, None).unwrap();
         assert_eq!(ids(&chain), [2]);
         assert!(
             chain.counts([1; 16], 5),
@@ -680,7 +681,7 @@ mod tests {
         let mut old = row(1, 1, None, false);
         old.zone = None;
         let alone = [old];
-        assert!(super::chain(ZONE, 1, &Standing::Neither, &alone, None).is_none());
+        assert!(super::chain(ZONE, Revision::new(1), &Standing::Neither, &alone, None).is_none());
         let file = header(1, None);
         assert_eq!(ids(&chain_of(&alone, &Standing::Neither, Some(&file))), [1]);
     }
@@ -942,7 +943,7 @@ mod property {
             base: made.base,
             base_checksum: checksum(made.base),
             remake: made.step == Some(Step::Remake),
-            first_revision: Some(1),
+            first_revision: Some(Revision::new(1)),
             replaces,
         }
     }
@@ -1058,14 +1059,21 @@ mod property {
                             && ledger.iter().any(|row| row.id == made.id)
                     });
                     let Some(start) = remade else {
-                        let none = super::chain(ZONE, 1, &Standing::Listed, &ledger, file.as_ref());
+                        let none = super::chain(
+                            ZONE,
+                            Revision::new(1),
+                            &Standing::Listed,
+                            &ledger,
+                            file.as_ref(),
+                        );
                         assert_eq!(none, None, "round {round}: {line:?}");
                         continue;
                     };
                     (Standing::Listed, start, base_of(&line[start]))
                 }
             };
-            let chain = super::chain(ZONE, 1, &standing, &ledger, file.as_ref()).unwrap();
+            let chain =
+                super::chain(ZONE, Revision::new(1), &standing, &ledger, file.as_ref()).unwrap();
             assert_eq!(chain.anchor(), anchor, "round {round}: {line:?}");
 
             let expected: Vec<[u8; 16]> = line[start..].iter().map(|made| made.id).collect();

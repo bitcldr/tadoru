@@ -898,7 +898,7 @@ impl ConfigManager {
                     .collect();
                 let chain = chain(
                     name,
-                    revision.value(),
+                    revision,
                     &Standing::Marked(own),
                     &ledger,
                     Some(header),
@@ -2963,7 +2963,7 @@ impl ConfigManager {
         };
         let journals = self.control.journals_of(id.as_str(), &named_by(header))?;
         let ledger = recorded(&journals);
-        let chain = chain(id.as_str(), revision.value(), &standing, &ledger, header);
+        let chain = chain(id.as_str(), revision, &standing, &ledger, header);
         Ok(chain.map(|chain| (chain, journals)))
     }
 

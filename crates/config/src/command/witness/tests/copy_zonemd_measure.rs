@@ -109,7 +109,10 @@ fn started_over(at: &Path) -> (ConfigManager, Arc<Live>) {
         .with_live(Arc::clone(&live))
         .with_difference_lists(crate::command::witness::lists::DifferenceLists::Kept);
     manager.set_wall_clock_for_tests(wall);
-    manager.witness().open_witness(wall()).unwrap();
+    manager
+        .witness()
+        .open_witness(UnixSeconds::new(wall()))
+        .unwrap();
     manager.recover(UnixSeconds::new(wall())).unwrap();
     replay(&manager, &live, true).unwrap();
     (manager, live)

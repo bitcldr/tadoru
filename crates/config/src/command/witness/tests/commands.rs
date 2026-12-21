@@ -503,7 +503,7 @@ fn a_reset_lifts_witness_bound() {
         if reset {
             let done = stopped(&dir)
                 .witness()
-                .reset_witness("example.test", "uid:1000", NOW + 10)
+                .reset_witness("example.test", "uid:1000", UnixSeconds::new(NOW + 10))
                 .unwrap();
             assert_eq!(done.rows.len(), 1);
             let after = done.rows[0].new.unwrap();
@@ -519,7 +519,9 @@ fn a_reset_lifts_witness_bound() {
         let (manager, live, _witness, replayed) = started(&dir, NOW + 20, |_| {});
         replayed.unwrap();
         // The zone serves 1, exactly 2^31 from the row, so it moves past the row first.
-        manager.witness().run_serial_moves(NOW + 20);
+        manager
+            .witness()
+            .run_serial_moves(UnixSeconds::new(NOW + 20));
         let stop = stop_in(&live, "example-test").unwrap();
         match reset {
             true => assert_eq!(stop, None),
@@ -587,12 +589,12 @@ fn a_reset_forgets_an_apex_with_no_zone_and_keeps_one_turned_off() {
     let manager = stopped(&dir);
     let gone = manager
         .witness()
-        .reset_witness("gone.test", "uid:1000", NOW + 10)
+        .reset_witness("gone.test", "uid:1000", UnixSeconds::new(NOW + 10))
         .unwrap();
     assert_eq!(gone.rows[0].new, None);
     let kept = manager
         .witness()
-        .reset_witness("off.test.", "uid:1000", NOW + 10)
+        .reset_witness("off.test.", "uid:1000", UnixSeconds::new(NOW + 10))
         .unwrap();
     assert_eq!(
         kept.rows[0].new.map(|row| (row.first, row.serial)),
@@ -641,9 +643,11 @@ fn a_failed_step_2_leaves_the_rows_and_the_quarantine_together() {
         if let Some(stop) = stop {
             stop_next_witness_command_for_tests(stop);
         }
-        let done = stopped(&dir)
-            .witness()
-            .reset_witness("example.test", "uid:1000", NOW + 10);
+        let done = stopped(&dir).witness().reset_witness(
+            "example.test",
+            "uid:1000",
+            UnixSeconds::new(NOW + 10),
+        );
         let rows = rows_of(&dir);
         let reset = rows.past_bound.is_empty();
         let quarantined = !rows.quarantine.is_empty();
@@ -689,10 +693,11 @@ fn a_crash_before_step_1_after_a_remake_leaves_the_mark_of_a_lost_history() {
         };
         if lost {
             state::testing::witness_dropped(&state_root(&dir)).unwrap();
-            let refused =
-                stopped(&dir)
-                    .witness()
-                    .reset_witness("example.test", "uid:1000", NOW + 10);
+            let refused = stopped(&dir).witness().reset_witness(
+                "example.test",
+                "uid:1000",
+                UnixSeconds::new(NOW + 10),
+            );
             assert!(
                 matches!(refused, Err(WitnessCommandError::Lost(_))),
                 "{refused:?}"
@@ -700,10 +705,11 @@ fn a_crash_before_step_1_after_a_remake_leaves_the_mark_of_a_lost_history() {
             assert!(!store_stands(&dir), "no command makes it");
         } else {
             stop_next_witness_command_for_tests(WitnessCommandStop::BeforeStepOne);
-            let stopped_here =
-                stopped(&dir)
-                    .witness()
-                    .reset_witness("example.test", "uid:1000", NOW + 10);
+            let stopped_here = stopped(&dir).witness().reset_witness(
+                "example.test",
+                "uid:1000",
+                UnixSeconds::new(NOW + 10),
+            );
             assert!(stopped_here.is_err());
         }
         let control = ControlStore::open(&state_root(&dir)).unwrap();
@@ -748,9 +754,11 @@ fn a_reset_waits_for_a_command_that_the_next_start_decides() {
                 super::generation::zone_files("gone-test", "gone.test", 1, 9),
             );
         }
-        let reset = stopped(&dir)
-            .witness()
-            .reset_witness("gone.test", "uid:1000", NOW + 20);
+        let reset = stopped(&dir).witness().reset_witness(
+            "gone.test",
+            "uid:1000",
+            UnixSeconds::new(NOW + 20),
+        );
         match pending {
             false => {
                 assert_eq!(reset.unwrap().rows[0].new, None);
@@ -790,7 +798,7 @@ fn a_read_that_fails_after_step_3_leaves_the_command_done() {
         }
         let done = stopped(&dir)
             .witness()
-            .reset_witness("example.test", "uid:1000", NOW + 10)
+            .reset_witness("example.test", "uid:1000", UnixSeconds::new(NOW + 10))
             .unwrap();
         assert_eq!(done.unread.is_some(), fails);
         assert_eq!(done.quarantine.is_empty(), fails);
@@ -836,7 +844,7 @@ fn a_raise_keeps_room_for_one_more_serial() {
         None,
         None,
         "uid:1000",
-        NOW + 10,
+        UnixSeconds::new(NOW + 10),
     ));
     assert!(words.contains("is 2147483646"), "{words}");
     stopped(&dir)
@@ -847,7 +855,7 @@ fn a_raise_keeps_room_for_one_more_serial() {
             None,
             None,
             "uid:1000",
-            NOW + 10,
+            UnixSeconds::new(NOW + 10),
         )
         .unwrap();
     let raised = row(&rows_of(&dir), "other.test").unwrap().clone();
@@ -857,7 +865,9 @@ fn a_raise_keeps_room_for_one_more_serial() {
     );
     let (manager, live, _witness, replayed) = started(&dir, NOW + 20, |_| {});
     replayed.unwrap();
-    manager.witness().run_serial_moves(NOW + 20);
+    manager
+        .witness()
+        .run_serial_moves(UnixSeconds::new(NOW + 20));
     assert_eq!(stop_in(&live, "other-test"), Some(None));
     assert_eq!(served(&live, "other-test").0, (1 << 31) - 1);
 }
@@ -879,7 +889,7 @@ fn a_raise_of_an_apex_with_no_zone_needs_its_expire() {
         None,
         None,
         "uid:1000",
-        NOW,
+        UnixSeconds::new(NOW),
     ));
     assert!(words.contains("--max-expire"), "{words}");
     let done = stopped(&dir)
@@ -890,7 +900,7 @@ fn a_raise_of_an_apex_with_no_zone_needs_its_expire() {
             Some(100),
             None,
             "uid:1000",
-            NOW,
+            UnixSeconds::new(NOW),
         )
         .unwrap();
     assert_eq!(done.rows[0].stated, Some(100));
@@ -908,7 +918,14 @@ fn a_raise_of_an_apex_with_no_zone_needs_its_expire() {
     );
     let done = stopped(&dir)
         .witness()
-        .raise_witness("example.test", Serial::new(9), None, None, "uid:1000", NOW)
+        .raise_witness(
+            "example.test",
+            Serial::new(9),
+            None,
+            None,
+            "uid:1000",
+            UnixSeconds::new(NOW),
+        )
         .unwrap();
     assert_eq!(done.rows[0].stated, Some(604_800));
 }
@@ -940,12 +957,14 @@ fn a_raise_after_a_lost_witness_lifts_its_apex_alone() {
             None,
             None,
             "uid:1000",
-            NOW + 20,
+            UnixSeconds::new(NOW + 20),
         )
         .unwrap();
     let (manager, live, _witness, replayed) = started(&dir, NOW + 30, |_| {});
     replayed.unwrap();
-    manager.witness().run_serial_moves(NOW + 30);
+    manager
+        .witness()
+        .run_serial_moves(UnixSeconds::new(NOW + 30));
     assert_eq!(stop_in(&live, "example-test"), Some(None));
     assert!(Serial::new(served(&live, "example-test").0).is_ahead_of(Serial::new(5)));
     let stop = stop_in(&live, "lab-test").unwrap().unwrap();
@@ -976,7 +995,7 @@ fn a_raise_of_a_frozen_zone_keeps_one_step_from_its_head() {
                 None,
                 None,
                 "uid:1000",
-                NOW + 10,
+                UnixSeconds::new(NOW + 10),
             ));
             assert!(!words.contains("reset"), "{words}");
             assert_eq!(
@@ -994,7 +1013,7 @@ fn a_raise_of_a_frozen_zone_keeps_one_step_from_its_head() {
                     None,
                     None,
                     "uid:1000",
-                    NOW + 10,
+                    UnixSeconds::new(NOW + 10),
                 )
                 .unwrap();
         }
@@ -1017,7 +1036,7 @@ fn a_raise_of_a_zone_whose_head_does_not_read_is_refused() {
             None,
             None,
             "uid:1000",
-            NOW + 10,
+            UnixSeconds::new(NOW + 10),
         );
         match damaged {
             true => {
@@ -1071,7 +1090,7 @@ fn the_start_after_accept_moves_nothing() {
         let dir = lost_pair();
         let accepted = stopped(&dir)
             .witness()
-            .accept_witness(None, "uid:1000", NOW + 20)
+            .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 20))
             .unwrap();
         assert_eq!(accepted.left_out, []);
         assert_eq!(accepted.written.unwrap().rows.len(), 2);
@@ -1127,7 +1146,7 @@ fn an_accept_of_other_records_at_the_serial_of_the_row_is_left_out() {
         }
         let accepted = stopped(&dir)
             .witness()
-            .accept_witness(None, "uid:1000", NOW + 20)
+            .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 20))
             .unwrap();
         let state = row(&rows_of(&dir), "example.test").unwrap().state;
         match same {
@@ -1152,12 +1171,12 @@ fn an_accept_of_other_records_at_the_serial_of_the_row_is_left_out() {
                         None,
                         None,
                         "uid:1000",
-                        NOW + 30,
+                        UnixSeconds::new(NOW + 30),
                     )
                     .unwrap();
                 let again = stopped(&dir)
                     .witness()
-                    .accept_witness(None, "uid:1000", NOW + 40)
+                    .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 40))
                     .unwrap();
                 assert!(again.written.is_none() && again.left_out.is_empty());
             }
@@ -1187,7 +1206,7 @@ fn an_accept_covers_only_the_zones_that_the_witness_stops() {
     }
     let written = stopped(&dir)
         .witness()
-        .accept_witness(None, "uid:1000", NOW + 20)
+        .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 20))
         .unwrap()
         .written
         .unwrap();
@@ -1222,7 +1241,7 @@ fn an_accept_counts_the_stated_expire() {
         let dir = lost_pair();
         let written = stopped(&dir)
             .witness()
-            .accept_witness(stated, "uid:1000", NOW + 20)
+            .accept_witness(stated, "uid:1000", UnixSeconds::new(NOW + 20))
             .unwrap()
             .written
             .unwrap();
@@ -1301,7 +1320,7 @@ fn an_accept_of_a_frozen_zone_writes_its_head() {
         }
         let accepted = stopped(&dir)
             .witness()
-            .accept_witness(None, "uid:1000", NOW + 20)
+            .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 20))
             .unwrap();
         let rows = rows_of(&dir);
         assert!(row(&rows, "lab.test").is_some());
@@ -1353,7 +1372,7 @@ fn every_command_with_no_mark_leaves_a_damaged_store_as_it_is() {
         if marked {
             let refused = stopped(&dir)
                 .witness()
-                .reset_witness("example.test", "uid:1000", NOW + 10)
+                .reset_witness("example.test", "uid:1000", UnixSeconds::new(NOW + 10))
                 .unwrap_err();
             assert!(matches!(refused, WitnessCommandError::Lost(_)), "{refused}");
             assert_eq!(store_files(&dir), before);
@@ -1363,7 +1382,7 @@ fn every_command_with_no_mark_leaves_a_damaged_store_as_it_is() {
         let refused = [
             stopped(&dir)
                 .witness()
-                .accept_witness(None, "uid:1000", NOW + 10)
+                .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 10))
                 .map(|_| ()),
             stopped(&dir)
                 .witness()
@@ -1373,12 +1392,12 @@ fn every_command_with_no_mark_leaves_a_damaged_store_as_it_is() {
                     None,
                     None,
                     "uid:1000",
-                    NOW + 10,
+                    UnixSeconds::new(NOW + 10),
                 )
                 .map(|_| ()),
             stopped(&dir)
                 .witness()
-                .reset_witness("example.test", "uid:1000", NOW + 10)
+                .reset_witness("example.test", "uid:1000", UnixSeconds::new(NOW + 10))
                 .map(|_| ()),
         ];
         for refused in refused {

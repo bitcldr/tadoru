@@ -152,7 +152,7 @@ fn a_statement_ends_the_hold_of_the_edit() {
             let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
             let StatementDecision::Statement(statement) = manager
                 .stopped()
-                .decide_statement(&lab(), Stated::NotFrozen, NOW + 150)
+                .decide_statement(&lab(), Stated::NotFrozen, UnixSeconds::new(NOW + 150))
                 .unwrap()
             else {
                 panic!("a statement to make");
@@ -163,7 +163,7 @@ fn a_statement_ends_the_hold_of_the_edit() {
                     statement,
                     &crate::command::tests::id("settle-lab"),
                     "uid:1000",
-                    NOW + 150,
+                    UnixSeconds::new(NOW + 150),
                 )
                 .unwrap();
         }
@@ -342,7 +342,7 @@ fn a_command_is_refused_for_a_zone_whose_freeze_state_is_in_doubt() {
             let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
             let StatementDecision::Statement(statement) = manager
                 .stopped()
-                .decide_statement(&lab(), Stated::NotFrozen, NOW + 60)
+                .decide_statement(&lab(), Stated::NotFrozen, UnixSeconds::new(NOW + 60))
                 .unwrap()
             else {
                 panic!("a statement to make");
@@ -353,7 +353,7 @@ fn a_command_is_refused_for_a_zone_whose_freeze_state_is_in_doubt() {
                     statement,
                     &crate::command::tests::id("settle-lab"),
                     "uid:1000",
-                    NOW + 60,
+                    UnixSeconds::new(NOW + 60),
                 )
                 .unwrap();
         }

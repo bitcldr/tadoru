@@ -8,6 +8,7 @@
 use super::zone_command::{ZONE_JOURNAL_WAY_OUT, ZoneWitnessCommand, restore_finished, zone_id};
 use super::{Roots, open};
 use dns_proto::Serial;
+use tadoru_core::UnixSeconds;
 
 /// The actor of an audited command of the command line: the real uid of the process, as the
 /// kernel gives it, and no name that the environment of the shell can set.
@@ -44,7 +45,7 @@ pub(super) fn run(roots: &Roots, command: ZoneWitnessCommand) -> Result<(), Stri
         ZoneWitnessCommand::Accept { max_expire } => {
             let accepted = manager
                 .witness()
-                .accept_witness(max_expire, &actor, at)
+                .accept_witness(max_expire, &actor, UnixSeconds::new(at))
                 .map_err(said)?;
             super::print_lines(&accepted.lines());
             return match accepted.exit() {
@@ -69,14 +70,14 @@ pub(super) fn run(roots: &Roots, command: ZoneWitnessCommand) -> Result<(), Stri
                 max_expire,
                 old_serials,
                 &actor,
-                at,
+                UnixSeconds::new(at),
             )
             .map_err(said)?
             .lines(),
         ZoneWitnessCommand::Reset { apex } => {
             let done = manager
                 .witness()
-                .reset_witness(&apex, &actor, at)
+                .reset_witness(&apex, &actor, UnixSeconds::new(at))
                 .map_err(said)?;
             super::print_lines(&done.lines());
             return match done.exit() {
@@ -144,7 +145,7 @@ pub(super) fn settle_freeze(
     let at = now();
     let statement = match manager
         .stopped()
-        .decide_statement(&id, stated, at)
+        .decide_statement(&id, stated, UnixSeconds::new(at))
         .map_err(|error| error.to_string())?
     {
         config::StatementDecision::Finished { command, stated } => {
@@ -160,7 +161,7 @@ pub(super) fn settle_freeze(
             .ok_or_else(|| String::from("could not name the command that records the statement"))?;
     let made = manager
         .stopped()
-        .make_statement(statement, &command, &actor(), at)
+        .make_statement(statement, &command, &actor(), UnixSeconds::new(at))
         .map_err(|error| error.to_string())?;
     Ok(made.lines())
 }

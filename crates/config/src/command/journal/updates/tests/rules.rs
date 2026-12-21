@@ -537,13 +537,13 @@ fn each_rule_of_the_reading_of_a_file_refuses_alone() {
         base: 0,
         base_checksum: [0; 32],
         remake: false,
-        first_revision: Some(1),
+        first_revision: Some(Revision::new(1)),
         replaces: None,
     }];
     let chain_of = |file: &Header| {
         chain(
             "example-test",
-            2,
+            Revision::new(2),
             &Standing::Marked(mark(3, 3)),
             &ledger,
             Some(file),

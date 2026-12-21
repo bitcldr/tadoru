@@ -133,6 +133,7 @@ mod tests {
     use super::super::JournalMark;
     use super::*;
     use crate::journal::chain::{Recorded, Standing, chain};
+    use tadoru_core::Revision;
     use zone::ZoneId;
     use zone::journal::{JournalId, Replacement};
 
@@ -145,7 +146,7 @@ mod tests {
             base: 0,
             base_checksum: [0; 32],
             remake,
-            first_revision: Some(1),
+            first_revision: Some(Revision::new(1)),
             replaces: replaces.map(|(from, at)| ([from; 16], at)),
         }
     }
@@ -161,7 +162,7 @@ mod tests {
     }
 
     fn chain_of(ledger: &[Recorded<'_>]) -> Chain {
-        chain(ZONE, 1, &Standing::Neither, ledger, None).unwrap()
+        chain(ZONE, Revision::new(1), &Standing::Neither, ledger, None).unwrap()
     }
 
     const QUIET: Known = Known {
@@ -311,7 +312,7 @@ mod tests {
         };
         let chain = chain(
             ZONE,
-            1,
+            Revision::new(1),
             &Standing::Marked(base),
             &[row(1, None, false)],
             None,
@@ -362,8 +363,15 @@ mod tests {
         // neither marked nor listed under revision 2, so the chain is the cut journal alone.
         let older = row(1, None, false);
         let mut cut = row(2, Some((1, 5)), false);
-        cut.first_revision = Some(2);
-        let behind = chain(ZONE, 2, &Standing::Neither, &[older, cut], None).unwrap();
+        cut.first_revision = Some(Revision::new(2));
+        let behind = chain(
+            ZONE,
+            Revision::new(2),
+            &Standing::Neither,
+            &[older, cut],
+            None,
+        )
+        .unwrap();
         assert_eq!(behind.journals(), [[2; 16]]);
         assert_eq!(
             lost(&behind, FileReading::Missing, [], QUIET),
@@ -413,6 +421,7 @@ mod property {
     use super::super::JournalMark;
     use super::*;
     use crate::journal::chain::{Recorded, Standing, chain};
+    use tadoru_core::Revision;
     use zone::ZoneId;
     use zone::journal::JournalId;
 
@@ -478,7 +487,7 @@ mod property {
                 base: made.base,
                 base_checksum: [u8::try_from(made.base).unwrap(); 32],
                 remake: made.cut == Some(None),
-                first_revision: Some(1),
+                first_revision: Some(Revision::new(1)),
                 replaces: made.cut.map(|cut| (line[at - 1].id, cut.unwrap_or(0))),
             })
             .collect()
@@ -597,7 +606,7 @@ mod property {
                     .or(past)
                     .or(waited.then_some(Lost::MissingAndWaitedFor))
             };
-            let chain = chain(ZONE, 1, &standing, &ledger, None).unwrap();
+            let chain = chain(ZONE, Revision::new(1), &standing, &ledger, None).unwrap();
             assert_eq!(chain.journals().last(), Some(&last.id), "round {round}");
             assert_eq!(
                 lost(&chain, file, pairs.clone(), known),

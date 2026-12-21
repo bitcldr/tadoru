@@ -14,7 +14,6 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tadoru_core::UnixSeconds;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
@@ -197,7 +196,7 @@ fn staged(dir: &Path, text: &str) {
     )
     .expect("a time");
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.submit(command, UnixSeconds::new(now))
+        manager.submit(command, tadoru_core::UnixSeconds::new(now))
     }));
     assert!(stopped.is_err(), "the save did not stop");
 }

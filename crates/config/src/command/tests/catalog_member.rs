@@ -189,7 +189,10 @@ pub(super) fn started(dir: &Path, now: i64) -> (Arc<settings::Live>, Arc<crate::
     let manager = crate::ConfigManager::open(&roots_in(dir))
         .unwrap()
         .with_live(Arc::clone(&live));
-    manager.witness().open_witness(now).unwrap();
+    manager
+        .witness()
+        .open_witness(UnixSeconds::new(now))
+        .unwrap();
     manager.recover(UnixSeconds::new(now)).unwrap();
     (live, Arc::new(manager))
 }

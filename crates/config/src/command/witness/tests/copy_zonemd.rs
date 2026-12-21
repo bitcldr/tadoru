@@ -539,7 +539,10 @@ fn a_read_that_panics_stops_the_start_before_its_publish() {
     let manager = ConfigManager::open(&roots_of(&dir))
         .unwrap()
         .with_live(Arc::clone(&live));
-    manager.witness().open_witness(NOW + 300).unwrap();
+    manager
+        .witness()
+        .open_witness(UnixSeconds::new(NOW + 300))
+        .unwrap();
     manager.recover(UnixSeconds::new(NOW + 300)).unwrap();
     crate::command::copies::start::hooks_of_the_start::panic_next_read(&state_root(&dir));
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

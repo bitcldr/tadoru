@@ -272,7 +272,10 @@ impl Server {
         let manager = ConfigManager::open(&roots)
             .expect("the manager")
             .with_live(Arc::clone(&live));
-        manager.witness().open_witness(now).expect("the witness");
+        manager
+            .witness()
+            .open_witness(UnixSeconds::new(now))
+            .expect("the witness");
         manager
             .recover(UnixSeconds::new(now))
             .expect("the recovery");

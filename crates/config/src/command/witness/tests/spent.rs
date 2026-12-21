@@ -150,7 +150,7 @@ fn a_reset_with_the_server_stopped_lifts_the_spent_history() {
     ConfigManager::open(&roots_of(&dir))
         .unwrap()
         .witness()
-        .reset_witness("example.test", "uid:1000", NOW + 50)
+        .reset_witness("example.test", "uid:1000", UnixSeconds::new(NOW + 50))
         .unwrap();
     assert_eq!(mark_in(&dir), None);
     let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});

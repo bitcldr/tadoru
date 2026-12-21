@@ -26,14 +26,17 @@ pub(super) fn a_start(
             .unwrap()
             .with_live(Arc::clone(&live)),
     );
-    manager.witness().open_witness(now).unwrap();
+    manager
+        .witness()
+        .open_witness(UnixSeconds::new(now))
+        .unwrap();
     manager.recover(UnixSeconds::new(now)).unwrap();
     manager.adopt(UnixSeconds::new(now)).unwrap();
     crate::watcher::Reconciler::new(Arc::clone(&manager))
         .reconcile_at_start(UnixSeconds::new(now))
         .unwrap();
     replay(&manager, &live, true).unwrap();
-    let moved = manager.witness().run_serial_moves(now);
+    let moved = manager.witness().run_serial_moves(UnixSeconds::new(now));
     (manager, live, moved)
 }
 
@@ -111,7 +114,10 @@ fn the_open_of_the_witness_publishes_no_view_of_the_zones() {
         .unwrap()
         .with_live(Arc::clone(&live));
     assert!(manager.zones().zone_view().is_none());
-    manager.witness().open_witness(NOW).unwrap();
+    manager
+        .witness()
+        .open_witness(UnixSeconds::new(NOW))
+        .unwrap();
     assert!(
         manager.zones().zone_view().is_none(),
         "the open of the witness published a view"
