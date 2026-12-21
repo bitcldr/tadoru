@@ -12,6 +12,22 @@ use std::sync::Arc;
 use config::{ChangeOrigin, Command, CommandId, ConfigManager, Decided, Payload, Roots, Source};
 use tadoru_core::{CommandState, UnixSeconds};
 
+/// Each file under `dir`, at any depth, or none where it is not there.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries {
+        let path = entry.unwrap().path();
+        match path.is_dir() {
+            true => found.extend(files_under(&path)),
+            false => found.push(path),
+        }
+    }
+    found
+}
+
 /// The three roots of a server in `dir`.
 fn roots_in(dir: &Path) -> Roots {
     let decided = |name: &str| Decided {
@@ -93,4 +109,90 @@ fn a_save_a_pass_and_a_start_go_through_every_fallback_of_the_applier() {
     assert!(recovered.is_empty(), "nothing was left to recover");
     assert_eq!(manager.verified_current().unwrap(), Some(passed));
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), "# Notes\n");
+}
+
+/// A save over a hand edit that no pass read yet, a save of a file in a new directory, a listing of
+/// the generations and a pass of the watcher cross the hooks of the store, of the walk and of the
+/// record of the lists that a pass owes (`generation::hooks`, `walk::hooks`,
+/// `watcher::pending::hooks`): the step before the pointer, a listing whose entries read, each point
+/// of a step of the walk, the sync of the directory of the copy that the projection keeps of the
+/// edit, and the write, the flush and the read of the record. With each fallback, the edit has its
+/// copy, the file is in the config root, every revision lists, and the pass applies the edit.
+/// Break: a fallback of `listing_fails` that gives an error fails the listing. A fallback of
+/// `sync_fails` of the walk that says yes fails the copy of the edit, so the save leaves the config
+/// root behind. A fallback of `flush_fails` of the record that gives an error fails the pass, and
+/// a fallback of `before_pointer` that panics fails the save.
+#[test]
+fn the_store_the_walk_and_a_pass_go_through_every_fallback_of_the_crate() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
+    let manager = Arc::new(ConfigManager::open(&roots).unwrap());
+    let first = manager
+        .adopt(100)
+        .unwrap()
+        .expect("the first start adopts the root");
+
+    // A hand edit of `node.toml` that no pass read, and a save of the file over it: the projection
+    // keeps a copy of the edit before it writes the saved text.
+    let node = roots.config.path.join(settings::node::FILE);
+    let running = std::fs::read_to_string(&node).unwrap();
+    std::fs::write(&node, format!("{running}# An edit by hand.\n")).unwrap();
+    let saved = format!("{running}# A note of the operator.\n");
+    let over = manager
+        .submit(
+            Command {
+                id: CommandId::new("save-over-an-edit").unwrap(),
+                origin: ChangeOrigin::Api {
+                    user: String::from("admin"),
+                },
+                revision: None,
+                payload: Payload::ReplaceFile {
+                    path: PathBuf::from(settings::node::FILE),
+                    content: saved.clone(),
+                },
+            },
+            150,
+        )
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&node).unwrap(), saved);
+    let copies = files_under(&roots.state.path.join(state::backup::COPIES));
+    assert_eq!(copies.len(), 1, "one copy of the edit: {copies:?}");
+    assert!(
+        std::fs::read_to_string(&copies[0])
+            .unwrap()
+            .ends_with("# An edit by hand.\n")
+    );
+
+    let applied = manager
+        .submit(
+            Command {
+                id: CommandId::new("save-notes").unwrap(),
+                origin: ChangeOrigin::Api {
+                    user: String::from("admin"),
+                },
+                revision: None,
+                payload: Payload::CreateFile {
+                    path: PathBuf::from("notes/today.md"),
+                    content: String::from("# Today\n"),
+                },
+            },
+            200,
+        )
+        .unwrap();
+    let written = roots.config.path.join("notes/today.md");
+    assert_eq!(std::fs::read_to_string(&written).unwrap(), "# Today\n");
+
+    std::fs::write(&written, "# Today, by hand\n").unwrap();
+    let reconciled = config::watcher::Reconciler::new(Arc::clone(&manager))
+        .reconcile(300)
+        .unwrap();
+    assert_eq!(reconciled.applied.len(), 1, "{:?}", reconciled.refused);
+    let (_, passed) = reconciled.applied[0].clone();
+    assert_eq!(
+        manager.kept().unwrap(),
+        vec![first, over.revision, applied.revision, passed]
+    );
+    assert_eq!(manager.verified_current().unwrap(), Some(passed));
 }

@@ -10,7 +10,15 @@
 //! misses instead of the cache being walked for entries to throw away.
 
 pub mod catalogs;
+// The hooks of the tests of the store: the faults of a listing and of a discard, and the step before
+// the rename of the pointer.
+#[cfg(test)]
+mod hooks;
 pub mod marks;
+#[cfg(test)]
+pub(crate) use hooks::{BEFORE_POINTER, FAIL_LISTING, ListingHook, VANISH_LISTING, VANISH_STORE};
+#[cfg(all(test, debug_assertions))]
+pub(crate) use hooks::{FAIL_DISCARD, FAIL_DISCARD_REMOVAL};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -295,64 +303,6 @@ impl ConfigGeneration {
                 format!("could not be read back: {error}"),
             )
         })
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Set by a test so that the metadata of each revision at or below it does not read in a
-    /// strict listing of the revisions of this thread, as an entry that the disk cannot read.
-    pub(crate) static FAIL_LISTING: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
-    /// Set by a test so that a listing of this thread deletes the directory of this revision after
-    /// it read its name and before it reads its metadata, as a prune that runs beside it does.
-    pub(crate) static VANISH_LISTING: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
-    /// Set by a test so that a listing of this thread deletes the whole store when it reaches the
-    /// name of this revision, after the store was opened.
-    pub(crate) static VANISH_STORE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
-}
-
-/// A hook that a test runs with the revision that a pointer is about to name.
-#[cfg(test)]
-pub(crate) type PointerHook = Box<dyn FnMut(u64)>;
-
-#[cfg(test)]
-thread_local! {
-    /// Run by an activate of this thread right before the rename of the pointer, with the revision
-    /// that it points at, so a test reads what is on the disk before the flip.
-    pub(crate) static BEFORE_POINTER: std::cell::RefCell<Option<PointerHook>> =
-        std::cell::RefCell::new(None);
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Set, the next [`Generations::discard`] of this thread fails before it renames anything.
-    pub(crate) static FAIL_DISCARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Set, the next [`Generations::discard`] of this thread fails at the deletion, after the
-    /// rename and the flush.
-    pub(crate) static FAIL_DISCARD_REMOVAL: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-}
-
-/// A listing hook of this thread, set while this lives and cleared when it drops, a panic included,
-/// so a test that fails cannot leave the hook to the next test of the thread.
-#[cfg(test)]
-pub(crate) struct ListingHook(&'static std::thread::LocalKey<std::cell::Cell<Option<u64>>>);
-
-#[cfg(test)]
-impl ListingHook {
-    pub(crate) fn set(
-        hook: &'static std::thread::LocalKey<std::cell::Cell<Option<u64>>>,
-        revision: u64,
-    ) -> Self {
-        hook.with(|cell| cell.set(Some(revision)));
-        Self(hook)
-    }
-}
-
-#[cfg(test)]
-impl Drop for ListingHook {
-    fn drop(&mut self) {
-        self.0.with(|cell| cell.set(None));
     }
 }
 
@@ -748,12 +698,7 @@ impl Generations {
         self.check(&staged.generation)?;
 
         let revision = staged.generation.revision;
-        #[cfg(test)]
-        BEFORE_POINTER.with(|hook| {
-            if let Some(hook) = hook.borrow_mut().as_mut() {
-                hook(revision);
-            }
-        });
+        hooks::before_pointer(revision);
         atomic::write(
             &self.root.join(POINTER),
             &format!("{revision}\n"),
@@ -789,12 +734,8 @@ impl Generations {
             .join(format!("{STAGING_PREFIX}discard.{revision}"));
         // One that an earlier run left, so the rename finds the name free.
         let _ = std::fs::remove_dir_all(&aside);
-        #[cfg(test)]
-        if FAIL_DISCARD.with(|fail| fail.replace(false)) {
-            return Err(ConfigError::unwritable(
-                &path,
-                &std::io::Error::other("the rename fails, for a test"),
-            ));
+        if let Some(error) = hooks::discard_fails(&path) {
+            return Err(error);
         }
         match std::fs::rename(&path, &aside) {
             Ok(()) => {}
@@ -810,14 +751,7 @@ impl Generations {
                 ),
             )
         })?;
-        #[cfg(test)]
-        let removed = if FAIL_DISCARD_REMOVAL.with(|fail| fail.replace(false)) {
-            Err(std::io::Error::other("the deletion fails, for a test"))
-        } else {
-            std::fs::remove_dir_all(&aside)
-        };
-        #[cfg(not(test))]
-        let removed = std::fs::remove_dir_all(&aside);
+        let removed = hooks::removal_fails().map_or_else(|| std::fs::remove_dir_all(&aside), Err);
         if let Err(error) = removed {
             tracing::warn!(
                 directory = %aside.display(),
@@ -969,27 +903,9 @@ impl Generations {
             else {
                 continue;
             };
-            #[cfg(test)]
-            let fails = FAIL_LISTING
-                .with(std::cell::Cell::get)
-                .is_some_and(|at| revision <= at);
-            #[cfg(not(test))]
-            let fails = false;
-            #[cfg(test)]
-            if VANISH_LISTING.with(std::cell::Cell::get) == Some(revision) {
-                let _ = std::fs::remove_dir_all(entry.path());
-            }
-            #[cfg(test)]
-            if VANISH_STORE.with(std::cell::Cell::get) == Some(revision) {
-                let _ = std::fs::remove_dir_all(&self.root);
-            }
-            let meta = if fails {
-                Err(std::io::Error::other(
-                    "an entry that does not read, for a test",
-                ))
-            } else {
-                std::fs::symlink_metadata(entry.path())
-            };
+            hooks::vanish(revision, &entry, &self.root);
+            let meta = hooks::listing_fails(revision)
+                .map_or_else(|| std::fs::symlink_metadata(entry.path()), Err);
             let meta = match meta {
                 Err(error)
                     if vanished == Vanished::Absent
@@ -1637,6 +1553,37 @@ fn sync_directory(parent: &Path) {
             %error,
             "could not flush the generations directory"
         );
+    }
+}
+
+/// A build that is no test of this crate has the fallbacks of the hooks of the store, which give
+/// what the store does alone: no step before the pointer, no fault of a discard or of a listing,
+/// and no entry that goes in the middle of a listing.
+#[cfg(not(test))]
+mod hooks {
+    use std::path::Path;
+
+    use settings::error::ConfigError;
+
+    #[inline(always)]
+    pub(super) fn before_pointer(_: u64) {}
+
+    #[inline(always)]
+    pub(super) fn discard_fails(_: &Path) -> Option<ConfigError> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn removal_fails() -> Option<std::io::Error> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn vanish(_: u64, _: &std::fs::DirEntry, _: &Path) {}
+
+    #[inline(always)]
+    pub(super) fn listing_fails(_: u64) -> Option<std::io::Error> {
+        None
     }
 }
 

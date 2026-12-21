@@ -520,24 +520,6 @@ finding	b	crates/config/src/command/zone_files/room.rs	counted	a statement under
 finding	b	crates/config/src/command/zone_files/thaw.rs	append_waiting_thaw	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if FAIL_THAW_APPEND.with
 finding	b	crates/config/src/command/zone_files/thaw.rs	append_waiting_thaw	a statement under cfg(test): if REPLACE_BEFORE_THAW_APPEND.with
 finding	b	crates/config/src/command/zone_files/thaw.rs	finish_running_thaws	a statement under cfg(test): if FAIL_RUNNING_THAWS.with
-finding	b	crates/config/src/generation.rs	activate	a statement under cfg(test): BEFORE_POINTER.with
-finding	b	crates/config/src/generation.rs	discard	a statement under cfg(not(test)): let removed
-finding	b	crates/config/src/generation.rs	discard	a statement under cfg(test): if FAIL_DISCARD.with
-finding	b	crates/config/src/generation.rs	discard	a statement under cfg(test): let removed
-finding	b	crates/config/src/generation.rs	revisions_in	a statement under cfg(not(test)): let fails
-finding	b	crates/config/src/generation.rs	revisions_in	a statement under cfg(test): if VANISH_LISTING.with
-finding	b	crates/config/src/generation.rs	revisions_in	a statement under cfg(test): if VANISH_STORE.with
-finding	b	crates/config/src/generation.rs	revisions_in	a statement under cfg(test): let fails
-finding	b	crates/config/src/walk.rs	reached	a statement under cfg(not(test)): let _
-finding	b	crates/config/src/walk.rs	reached	a statement under cfg(test): -
-finding	b	crates/config/src/walk.rs	sync_fails	a statement under cfg(not(test)): false
-finding	b	crates/config/src/walk.rs	sync_fails	a statement under cfg(test): return FAIL_SYNC.with
-finding	b	crates/config/src/watcher/pending.rs	flush_fails	a statement under cfg(not(test)): -
-finding	b	crates/config/src/watcher/pending.rs	flush_fails	a statement under cfg(test): -
-finding	b	crates/config/src/watcher/pending.rs	flushed	a statement under cfg(test): FLUSHES.with
-finding	b	crates/config/src/watcher/pending.rs	publish	a statement under cfg(test): if FAIL_NEXT_PUBLISH.with
-finding	b	crates/config/src/watcher/pending.rs	read_fails	a statement under cfg(not(test)): -
-finding	b	crates/config/src/watcher/pending.rs	read_fails	a statement under cfg(test): -
 finding	b	crates/dns-proto/src/compress.rs	-	a field under cfg(test): labels: std::cell::Cell<u64>
 finding	b	crates/dns-proto/src/compress.rs	-	a field under cfg(test): octets: std::cell::Cell<u64>
 finding	b	crates/dns-proto/src/compress.rs	-	a field under cfg(test): on: bool
@@ -1482,12 +1464,6 @@ finding	c	crates/config/src/command/zone_files/thaw.rs	-	thread_local!
 finding	c	crates/config/src/command/zone_files/thaw.rs	-	thread_local!
 finding	c	crates/config/src/command/zone_files/thaw.rs	-	thread_local!
 finding	c	crates/config/src/gate.rs	-	thread_local!
-finding	c	crates/config/src/generation.rs	-	thread_local!
-finding	c	crates/config/src/generation.rs	-	thread_local!
-finding	c	crates/config/src/generation.rs	-	thread_local!
-finding	c	crates/config/src/walk.rs	-	thread_local!
-finding	c	crates/config/src/walk.rs	-	thread_local!
-finding	c	crates/config/src/watcher/pending.rs	-	thread_local!
 finding	c	crates/pipeline/src/rate.rs	tripwire	thread_local!
 finding	c	crates/pipeline/src/transfer.rs	-	thread_local!
 finding	c	crates/pipeline/src/tsig.rs	-	thread_local!
@@ -1550,7 +1526,6 @@ finding	f	crates/query-log/src/flow/writer/redact.rs	resume	hooks::resumed(.. se
 finding	f	crates/query-log/src/part.rs	redactions_of	hooks::decoded(.. decoded.get() ..)
 finding	f	crates/query-log/src/reads/walk.rs	decode	hooks::decoded(.. self.reads.tree.path() ..)
 finding	f	crates/query-log/src/rollup/gone.rs	question_hours	hooks::fail_read(.. &tree.path().join(path) ..)
-finding	g	crates/config/src/atomic.rs	-	fn write_bytes under any(test, not(unix)) outside a module hooks
 finding	g	crates/config/src/command.rs	-	use stopped under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/command.rs	-	use witness under all(debug_assertions, any(test, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/command.rs	-	use zone_files under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
@@ -1650,32 +1625,13 @@ finding	g	crates/config/src/command/zone_files/room.rs	-	fn set_text_bound_for_t
 finding	g	crates/config/src/command/zone_files/thaw.rs	-	fn fail_next_thaw_append_for_tests under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
 finding	g	crates/config/src/command/zone_files/thaw.rs	-	fn fail_next_thaw_append_for_tests under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/command/zone_files/thaw.rs	-	fn replace_journal_for_a_test under test outside a module hooks
-finding	g	crates/config/src/gate.rs	-	fn held_for_tests under test outside a module hooks
 finding	g	crates/config/src/gate.rs	-	fn held_on_this_thread under debug_assertions outside a module hooks
 finding	g	crates/config/src/gate.rs	-	fn held_on_this_thread under not(debug_assertions) outside a module hooks
-finding	g	crates/config/src/generation.rs	-	impl Drop under test outside a module hooks
-finding	g	crates/config/src/generation.rs	-	impl ListingHook under test outside a module hooks
-finding	g	crates/config/src/generation.rs	-	struct ListingHook under test outside a module hooks
-finding	g	crates/config/src/generation.rs	-	type PointerHook under test outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, any(test, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, feature = "test-support") outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, feature = "test-support") outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, feature = "test-support") outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/config/src/roots.rs	-	fn file_with_an_acl under any(target_os = "macos", all(test, unix)) outside a module hooks
-finding	g	crates/config/src/roots.rs	-	fn moved_file under any(target_os = "macos", all(test, unix)) outside a module hooks
-finding	g	crates/config/src/roots.rs	-	fn refuse_an_acl_with under any(target_os = "macos", all(test, unix)) outside a module hooks
-finding	g	crates/config/src/roots.rs	-	impl Identity under any(target_os = "macos", all(test, unix)) outside a module hooks
-finding	g	crates/config/src/roots.rs	-	struct Identity under any(target_os = "macos", all(test, unix)) outside a module hooks
-finding	g	crates/config/src/tsig_uses.rs	-	fn forward_rules_for_tests under test outside a module hooks
-finding	g	crates/config/src/tsig_uses.rs	-	fn rules_for_tests under test outside a module hooks
-finding	g	crates/config/src/tsig_uses.rs	-	fn update_keys_for_tests under test outside a module hooks
-finding	g	crates/config/src/walk.rs	-	fn fail_next_sync under test outside a module hooks
-finding	g	crates/config/src/walk.rs	-	fn fail_sync_after under test outside a module hooks
-finding	g	crates/config/src/walk.rs	-	fn hook under test outside a module hooks
-finding	g	crates/config/src/walk.rs	-	impl Drop under test outside a module hooks
-finding	g	crates/config/src/walk.rs	-	struct Hooked under test outside a module hooks
-finding	g	crates/config/src/walk.rs	-	type Hook under test outside a module hooks
 finding	g	crates/settings/src/blocking.rs	-	fn skipped_paths_taken under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 finding	g	crates/settings/src/blocking.rs	-	fn skipped_paths_taken under not(any(test, all(debug_assertions, feature = "test-support"))) outside a module hooks
 finding	g	crates/settings/src/blocking.rs	-	fn without_list_path_refusals under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
@@ -1747,6 +1703,38 @@ call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copi
 call	crates/config/src/command/downgrade.rs	running_strengths	command::hooks::gate_read	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/judge.rs	judge	command::hooks::place_of_node	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/witness.rs	seed_witness	command::hooks::seed_batch	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/generation.rs	activate	generation::hooks::before_pointer	not(test)
+call	crates/config/src/generation.rs	discard	generation::hooks::discard_fails	not(test)
+call	crates/config/src/generation.rs	discard	generation::hooks::removal_fails	not(test)
+call	crates/config/src/generation.rs	revisions_in	generation::hooks::listing_fails	not(test)
+call	crates/config/src/generation.rs	revisions_in	generation::hooks::vanish	not(test)
+call	crates/config/src/walk.rs	fallback::create_file	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	fallback::directory	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	fallback::link_to	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	fallback::open_file	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	fallback::remove	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	fallback::replace_file	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	fallback::still_listed	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	fallback::still_named	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	os::link_to	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	os::open	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	os::open_file	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	os::publish	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	os::publish	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	os::remove	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	os::replace_file	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	os::replace_file	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	os::root	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	os::still_listed	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	os::still_named	walk::hooks::reached	not(test)
+call	crates/config/src/walk.rs	os::sync	walk::hooks::sync_fails	not(test)
+call	crates/config/src/watcher/pending.rs	os::confirm	watcher::pending::hooks::flush_fails	not(test)
+call	crates/config/src/watcher/pending.rs	os::confirm	watcher::pending::hooks::flushed	not(test)
+call	crates/config/src/watcher/pending.rs	os::flush	watcher::pending::hooks::flush_fails	not(test)
+call	crates/config/src/watcher/pending.rs	os::flush	watcher::pending::hooks::flushed	not(test)
+call	crates/config/src/watcher/pending.rs	os::read	watcher::pending::hooks::read_fails	not(test)
+call	crates/config/src/watcher/pending.rs	os::read	watcher::pending::hooks::read_fails	not(test)
+call	crates/config/src/watcher/pending.rs	publish	watcher::pending::hooks::publish_fails	not(test)
 call	crates/state/src/auth.rs	checkpoint	auth::hooks::cut_fails	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/state/src/auth.rs	cut	auth::hooks::stop_before_cut	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/state/src/auth.rs	open_waiting	state_file::hooks::count_a_writer_open	not(test)
@@ -2033,13 +2021,8 @@ gated	crates/config/src/command/zone_files/room.rs	command::zone_files::room::se
 gated	crates/config/src/command/zone_files/thaw.rs	command::zone_files::thaw::fail_next_thaw_append_for_tests	fn	all(not(test), not(debug_assertions), feature = "test-support")
 gated	crates/config/src/command/zone_files/thaw.rs	command::zone_files::thaw::fail_next_thaw_append_for_tests	fn	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/config/src/command/zone_files/thaw.rs	command::zone_files::thaw::replace_journal_for_a_test	fn	test
-gated	crates/config/src/gate.rs	gate::held_for_tests	fn	test
 gated	crates/config/src/gate.rs	gate::held_on_this_thread	fn	debug_assertions
 gated	crates/config/src/gate.rs	gate::held_on_this_thread	fn	not(debug_assertions)
-gated	crates/config/src/generation.rs	generation::Drop	impl	test
-gated	crates/config/src/generation.rs	generation::ListingHook	impl	test
-gated	crates/config/src/generation.rs	generation::ListingHook	struct	test
-gated	crates/config/src/generation.rs	generation::PointerHook	type	test
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, any(test, feature = "test-support"))
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, feature = "test-support")
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, feature = "test-support")
@@ -2050,15 +2033,6 @@ gated	crates/config/src/roots.rs	roots::Identity	struct	any(target_os = "macos",
 gated	crates/config/src/roots.rs	roots::file_with_an_acl	fn	any(target_os = "macos", all(test, unix))
 gated	crates/config/src/roots.rs	roots::moved_file	fn	any(target_os = "macos", all(test, unix))
 gated	crates/config/src/roots.rs	roots::refuse_an_acl_with	fn	any(target_os = "macos", all(test, unix))
-gated	crates/config/src/tsig_uses.rs	tsig_uses::forward_rules_for_tests	fn	test
-gated	crates/config/src/tsig_uses.rs	tsig_uses::rules_for_tests	fn	test
-gated	crates/config/src/tsig_uses.rs	tsig_uses::update_keys_for_tests	fn	test
-gated	crates/config/src/walk.rs	walk::Drop	impl	test
-gated	crates/config/src/walk.rs	walk::Hook	type	test
-gated	crates/config/src/walk.rs	walk::Hooked	struct	test
-gated	crates/config/src/walk.rs	walk::fail_next_sync	fn	test
-gated	crates/config/src/walk.rs	walk::fail_sync_after	fn	test
-gated	crates/config/src/walk.rs	walk::hook	fn	test
 gated	crates/settings/src/blocking.rs	blocking::skipped_paths_taken	fn	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/settings/src/blocking.rs	blocking::skipped_paths_taken	fn	not(any(test, all(debug_assertions, feature = "test-support")))
 gated	crates/settings/src/blocking.rs	blocking::without_list_path_refusals	fn	any(test, all(debug_assertions, feature = "test-support"))
@@ -2226,6 +2200,21 @@ item	crates/config/src/command/hooks.rs	command::hooks::super	use	all(any(test, 
 item	crates/config/src/command/hooks.rs	command::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::tadoru_core	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::uncheck_hand_edits_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/generation.rs	generation::hooks::before_pointer	fn	not(test)
+item	crates/config/src/generation.rs	generation::hooks::discard_fails	fn	not(test)
+item	crates/config/src/generation.rs	generation::hooks::listing_fails	fn	not(test)
+item	crates/config/src/generation.rs	generation::hooks::removal_fails	fn	not(test)
+item	crates/config/src/generation.rs	generation::hooks::settings	use	not(test)
+item	crates/config/src/generation.rs	generation::hooks::std	use	not(test)
+item	crates/config/src/generation.rs	generation::hooks::vanish	fn	not(test)
+item	crates/config/src/walk.rs	walk::hooks::reached	fn	not(test)
+item	crates/config/src/walk.rs	walk::hooks::std	use	not(test)
+item	crates/config/src/walk.rs	walk::hooks::super	use	not(test)
+item	crates/config/src/walk.rs	walk::hooks::sync_fails	fn	not(test)
+item	crates/config/src/watcher/pending.rs	watcher::pending::hooks::flush_fails	fn	not(test)
+item	crates/config/src/watcher/pending.rs	watcher::pending::hooks::flushed	fn	not(test)
+item	crates/config/src/watcher/pending.rs	watcher::pending::hooks::publish_fails	fn	not(test)
+item	crates/config/src/watcher/pending.rs	watcher::pending::hooks::read_fails	fn	not(test)
 item	crates/state/src/auth.rs	auth::hooks::after_publish_read	fn	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/state/src/auth.rs	auth::hooks::cut_fails	fn	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/state/src/auth.rs	auth::hooks::rusqlite	use	not(any(test, all(debug_assertions, feature = "test-support")))

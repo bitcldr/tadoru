@@ -70,6 +70,32 @@ pub const ALLOWED: &[(&str, &str, &str)] = &[
         "the code of macOS, which a test builds on Linux too",
     ),
     (
+        "crates/config/src/roots.rs",
+        "Identity",
+        "the check of the access lists of macOS, which a test builds on Linux too",
+    ),
+    (
+        "crates/config/src/roots.rs",
+        "file_with_an_acl",
+        "the check of the access lists of macOS, which a test builds on Linux too",
+    ),
+    (
+        "crates/config/src/roots.rs",
+        "moved_file",
+        "the check of the access lists of macOS, which a test builds on Linux too",
+    ),
+    (
+        "crates/config/src/roots.rs",
+        "refuse_an_acl_with",
+        "the check of the access lists of macOS, which a test builds on Linux too",
+    ),
+    (
+        "crates/config/src/atomic.rs",
+        "write_bytes",
+        "the write of the walk of a platform with no open of a directory of Unix, which a test \
+         builds on Unix too",
+    ),
+    (
         "crates/state/src/owner.rs",
         "testing",
         "a fixture of `ADDITIVE`: the take of the state root for a test",

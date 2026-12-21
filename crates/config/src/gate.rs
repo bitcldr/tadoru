@@ -148,16 +148,6 @@ impl<W> Gate<W> {
             state: &self.state,
         }
     }
-
-    /// Whether a holder has the gate now, as a test of the applier asks. A mutex that a panic left
-    /// poisoned with no holder is not held.
-    #[cfg(test)]
-    pub(crate) fn held_for_tests(&self) -> bool {
-        matches!(
-            self.open.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        )
-    }
 }
 
 /// The gate, held. Only a guard gives a [`Turn`], and it lets the gate go when it drops.
@@ -214,3 +204,18 @@ impl<W> Clone for Turn<'_, W> {
 }
 
 impl<W> Copy for Turn<'_, W> {}
+
+// What a test of the applier reads of a gate.
+#[cfg(test)]
+mod reads {
+    impl<W> super::Gate<W> {
+        /// Whether a holder has the gate now, as a test of the applier asks. A mutex that a panic
+        /// left poisoned with no holder is not held.
+        pub(crate) fn held_for_tests(&self) -> bool {
+            matches!(
+                self.open.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            )
+        }
+    }
+}

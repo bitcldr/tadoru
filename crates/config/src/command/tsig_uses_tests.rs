@@ -103,7 +103,7 @@ fn a_generation_whose_rules_do_not_read_is_an_error() {
     // wrong, refuse.
     assert!(KeyUses::of_generation(&manager, applied.revision).is_ok());
     let table: toml::Table = toml::from_str("[transfer]\nallow = [{ key = [] }]\n").unwrap();
-    let read = super::super::tsig_uses::rules_for_tests(table.get("transfer"));
+    let read = super::super::tsig_uses::testing::rules_for_tests(table.get("transfer"));
     assert!(read.is_err(), "{read:?}");
 }
 
@@ -181,7 +181,7 @@ fn the_rules_of_a_forward_name_their_keys_in_both_reads() {
     );
     // A generation whose rules do not read is an error, never no use.
     let table: toml::Table = toml::from_str("[update]\nforward = [{ key = [] }]\n").unwrap();
-    let read = super::super::tsig_uses::forward_rules_for_tests(table.get("update"));
+    let read = super::super::tsig_uses::testing::forward_rules_for_tests(table.get("update"));
     assert!(read.is_err(), "{read:?}");
 }
 
@@ -195,13 +195,14 @@ fn a_generation_whose_rules_of_updates_do_not_read_is_an_error() {
         "[update]\nallow = [{ keys = [\"a.test\"] }]\n",
     ] {
         let table: toml::Table = toml::from_str(text).unwrap();
-        let read = super::super::tsig_uses::update_keys_for_tests(table.get("update"));
+        let read = super::super::tsig_uses::testing::update_keys_for_tests(table.get("update"));
         assert!(read.is_err(), "{text}: {read:?}");
     }
     let table: toml::Table =
         toml::from_str("[update]\nallow = [{ key = [\"a.test\"] }, { from = [\"192.0.2.1\"] }]\n")
             .unwrap();
-    let read = super::super::tsig_uses::update_keys_for_tests(table.get("update")).unwrap();
+    let read =
+        super::super::tsig_uses::testing::update_keys_for_tests(table.get("update")).unwrap();
     assert_eq!(read, [vec![named("a.test")], Vec::new()]);
 }
 

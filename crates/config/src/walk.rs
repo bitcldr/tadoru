@@ -122,87 +122,29 @@ pub(crate) enum Point {
     Linked,
 }
 
+// The hooks of the tests of the walk: a change at each point of a step, and a sync of a directory
+// that fails. Only a test of this crate builds it.
 #[cfg(test)]
-type Hook = Box<dyn FnMut(&Path, Point)>;
+mod hooks;
+#[cfg(test)]
+pub(crate) use hooks::{Hooked, fail_next_sync, fail_sync_after, hook};
 
-#[cfg(test)]
-thread_local! {
-    /// The hook of a test on this thread ([`hook`]).
-    static HOOK: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
-}
+/// A build that is no test of this crate has the fallbacks of the hooks of the walk, which give
+/// what the walk does alone: no change at a point of a step, and no sync that fails.
+#[cfg(not(test))]
+mod hooks {
+    use std::path::Path;
 
-/// Clears the hook of this thread when it drops, so a test that fails leaves no hook behind.
-#[cfg(test)]
-pub(crate) struct Hooked;
+    use super::Point;
 
-#[cfg(test)]
-impl Drop for Hooked {
-    fn drop(&mut self) {
-        HOOK.with(|hook| hook.borrow_mut().take());
+    #[inline(always)]
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(super) fn sync_fails() -> bool {
+        false
     }
-}
 
-/// Call `change` with the path of each step at each [`Point`], on this thread, until the guard
-/// drops.
-#[cfg(test)]
-pub(crate) fn hook(change: impl FnMut(&Path, Point) + 'static) -> Hooked {
-    HOOK.with(|hook| *hook.borrow_mut() = Some(Box::new(change)));
-    Hooked
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Whether the next sync of a directory through [`Directory::sync`] fails, for a test
-    /// ([`fail_next_sync`]).
-    static FAIL_SYNC: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
-}
-
-/// Make the next sync of a directory through [`Directory::sync`] on this thread fail, for a test
-/// of a copy that is published but not yet durable.
-#[cfg(test)]
-pub(crate) fn fail_next_sync() {
-    fail_sync_after(0);
-}
-
-/// Make the sync after the next `passed` ones through [`Directory::sync`] on this thread fail.
-#[cfg(test)]
-pub(crate) fn fail_sync_after(passed: u32) {
-    FAIL_SYNC.with(|fail| fail.set(Some(passed)));
-}
-
-/// Whether a test asked the next sync of a directory to fail.
-#[cfg_attr(not(unix), allow(dead_code))]
-fn sync_fails() -> bool {
-    #[cfg(test)]
-    return FAIL_SYNC.with(|fail| match fail.get() {
-        Some(0) => {
-            fail.set(None);
-            true
-        }
-        Some(passed) => {
-            fail.set(Some(passed - 1));
-            false
-        }
-        None => false,
-    });
-    #[cfg(not(test))]
-    false
-}
-
-/// A step of a walk reached `point`, at `path`.
-pub(crate) fn reached(path: &Path, point: Point) {
-    #[cfg(test)]
-    {
-        let taken = HOOK.with(|hook| hook.borrow_mut().take());
-        if let Some(mut change) = taken {
-            change(path, point);
-            HOOK.with(|hook| {
-                hook.borrow_mut().get_or_insert(change);
-            });
-        }
-    }
-    #[cfg(not(test))]
-    let _ = (path, point);
+    #[inline(always)]
+    pub(super) fn reached(_: &Path, _: Point) {}
 }
 
 /// The steps of `relative`, each a plain name. `.` is skipped. Anything else, or no step at all,
@@ -368,7 +310,7 @@ mod os {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags};
     use rustix::io::Errno;
 
-    use super::{Kind, Point, Refused, reached, sync_fails};
+    use super::{Kind, Point, Refused, hooks};
 
     const DIRECTORY: OFlags = OFlags::RDONLY
         .union(OFlags::DIRECTORY)
@@ -485,7 +427,7 @@ mod os {
         /// kernel follow a link there.
         pub(crate) fn root(path: &Path) -> Result<Self, Refused> {
             let normal: PathBuf = path.components().collect();
-            reached(&normal, Point::Directory);
+            hooks::reached(&normal, Point::Directory);
             let held = rustix::fs::open(&normal, DIRECTORY, Mode::empty()).map_err(|errno| {
                 not_a_directory(rustix::fs::CWD, normal.as_os_str(), &normal, errno)
             })?;
@@ -510,7 +452,7 @@ mod os {
         /// The directory `name` in this one. A link there is refused.
         pub(crate) fn open(&self, name: &OsStr) -> Result<Self, Refused> {
             let shown = self.shown.join(name);
-            reached(&shown, Point::Directory);
+            hooks::reached(&shown, Point::Directory);
             let held = rustix::fs::openat(&self.held, name, DIRECTORY, Mode::empty())
                 .map_err(|errno| not_a_directory(self.held.as_fd(), name, &shown, errno))?;
             Self::from_held(held, shown)
@@ -567,7 +509,7 @@ mod os {
         /// waiting on a pipe, and judged by its descriptor.
         pub(crate) fn open_file(&self, name: &OsStr) -> Result<std::fs::File, Refused> {
             let shown = self.shown.join(name);
-            reached(&shown, Point::File);
+            hooks::reached(&shown, Point::File);
             let held = rustix::fs::openat(&self.held, name, FILE, Mode::empty())
                 .map_err(|errno| not_a_file(self.held.as_fd(), name, &shown, errno))?;
             let stat = rustix::fs::fstat(&held).map_err(|errno| io(&shown, errno))?;
@@ -587,7 +529,7 @@ mod os {
         /// listed, whether its times are still those of the moment its listing began. A lookup
         /// that fails for another reason than absence is that failure, not a change.
         pub(crate) fn still_named(&self, above: &Self, name: &OsStr) -> Result<(), Refused> {
-            reached(&self.shown, Point::Listed);
+            hooks::reached(&self.shown, Point::Listed);
             let stat = match rustix::fs::statat(&above.held, name, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(stat) => stat,
                 Err(Errno::NOENT) => return Err(Refused::Changed(self.shown.clone())),
@@ -608,7 +550,7 @@ mod os {
         /// Whether a directory that was listed still has the times it had when its listing began.
         /// For the root of a walk, which has no parent to look it up in.
         pub(crate) fn still_listed(&self) -> Result<(), Refused> {
-            reached(&self.shown, Point::Listed);
+            hooks::reached(&self.shown, Point::Listed);
             let stat = rustix::fs::fstat(&self.held).map_err(|errno| io(&self.shown, errno))?;
             match self.listed.get() {
                 Some(listed) if listed != stamp(&stat) => Err(Refused::Changed(self.shown.clone())),
@@ -646,7 +588,7 @@ mod os {
                 std::process::id(),
                 rand::random::<u64>()
             );
-            reached(&shown, Point::File);
+            hooks::reached(&shown, Point::File);
             let fresh = rustix::fs::openat(
                 &self.held,
                 temporary.as_str(),
@@ -660,7 +602,7 @@ mod os {
                 .and_then(|()| fresh.sync_all())
                 .map_err(|error| Refused::Io(shown.clone(), error))
                 .and_then(|()| {
-                    reached(&shown, Point::Renaming);
+                    hooks::reached(&shown, Point::Renaming);
                     rustix::fs::renameat(&self.held, temporary.as_str(), &self.held, name)
                         .map_err(|errno| io(&shown, errno))
                 });
@@ -728,7 +670,7 @@ mod os {
         /// Flush the entries of this directory, and refuse where that fails: for a caller that
         /// destroys something once the entry is durable, where [`flush`] only warns.
         pub(crate) fn sync(&self) -> Result<(), Refused> {
-            let synced = match sync_fails() {
+            let synced = match hooks::sync_fails() {
                 true => Err(Errno::IO),
                 false => rustix::fs::fsync(&self.held),
             };
@@ -744,14 +686,14 @@ mod os {
         ) -> Result<Option<OsString>, Refused> {
             for name in names {
                 let shown = self.shown.join(&name);
-                reached(&shown, Point::File);
+                hooks::reached(&shown, Point::File);
                 match rustix::fs::linkat(&self.held, temporary, &self.held, &name, AtFlags::empty())
                 {
                     Ok(()) => {}
                     Err(Errno::EXIST) => continue,
                     Err(errno) => return Err(io(&shown, errno)),
                 }
-                reached(&shown, Point::Linked);
+                hooks::reached(&shown, Point::Linked);
                 let linked = rustix::fs::statat(&self.held, &name, AtFlags::SYMLINK_NOFOLLOW);
                 let wrote = rustix::fs::fstat(file);
                 return match (linked, wrote) {
@@ -765,7 +707,7 @@ mod os {
         /// Remove `name` from this directory. A link there is removed, not what it points at.
         pub(crate) fn remove(&self, name: &OsStr) -> Result<(), Refused> {
             let shown = self.shown.join(name);
-            reached(&shown, Point::File);
+            hooks::reached(&shown, Point::File);
             rustix::fs::unlinkat(&self.held, name, AtFlags::empty())
                 .map_err(|errno| io(&shown, errno))
         }
@@ -780,7 +722,7 @@ mod os {
             target: &Path,
         ) -> Result<(), Refused> {
             let shown = self.shown.join(name);
-            reached(&shown, Point::File);
+            hooks::reached(&shown, Point::File);
             rustix::fs::linkat(&self.held, name, rustix::fs::CWD, target, AtFlags::empty())
                 .map_err(|errno| io(&shown, errno))?;
             let linked = rustix::fs::statat(rustix::fs::CWD, target, AtFlags::SYMLINK_NOFOLLOW);
@@ -826,7 +768,7 @@ mod fallback {
     use std::ffi::{OsStr, OsString};
     use std::path::{Path, PathBuf};
 
-    use super::{Kind, Point, Refused, reached};
+    use super::{Kind, Point, Refused, hooks};
 
     fn io(path: &Path, error: std::io::Error) -> Refused {
         match error.kind() {
@@ -836,7 +778,7 @@ mod fallback {
     }
 
     fn directory(path: PathBuf) -> Result<Directory, Refused> {
-        reached(&path, Point::Directory);
+        hooks::reached(&path, Point::Directory);
         match std::fs::symlink_metadata(&path) {
             Ok(found) if found.file_type().is_symlink() => Err(Refused::Link(path)),
             Ok(found) if found.is_dir() => Ok(Directory { shown: path }),
@@ -901,7 +843,7 @@ mod fallback {
 
         pub(crate) fn open_file(&self, name: &OsStr) -> Result<std::fs::File, Refused> {
             let path = self.shown.join(name);
-            reached(&path, Point::File);
+            hooks::reached(&path, Point::File);
             if self.kind(name)? == Kind::Link {
                 return Err(Refused::Link(path));
             }
@@ -920,7 +862,7 @@ mod fallback {
 
         /// Without a descriptor there is no identity to compare, so this checks the kind alone.
         pub(crate) fn still_named(&self, above: &Self, name: &OsStr) -> Result<(), Refused> {
-            reached(&self.shown, Point::Listed);
+            hooks::reached(&self.shown, Point::Listed);
             match above.kind(name) {
                 Ok(Kind::Directory) => Ok(()),
                 Ok(Kind::Link) => Err(Refused::Link(self.shown.clone())),
@@ -931,7 +873,7 @@ mod fallback {
 
         /// Without a descriptor there are no times to compare.
         pub(crate) fn still_listed(&self) -> Result<(), Refused> {
-            reached(&self.shown, Point::Listed);
+            hooks::reached(&self.shown, Point::Listed);
             Ok(())
         }
 
@@ -942,14 +884,14 @@ mod fallback {
             mode: u32,
         ) -> Result<(), Refused> {
             let path = self.shown.join(name);
-            reached(&path, Point::File);
+            hooks::reached(&path, Point::File);
             crate::atomic::write_bytes(&path, contents, mode)
                 .map_err(|error| Refused::Io(path, std::io::Error::other(error.problem)))
         }
 
         pub(crate) fn remove(&self, name: &OsStr) -> Result<(), Refused> {
             let path = self.shown.join(name);
-            reached(&path, Point::File);
+            hooks::reached(&path, Point::File);
             std::fs::remove_file(&path).map_err(|error| io(&path, error))
         }
 
@@ -977,7 +919,7 @@ mod fallback {
             let mut found = Ok(None);
             for name in names {
                 let path = self.shown.join(&name);
-                reached(&path, Point::File);
+                hooks::reached(&path, Point::File);
                 match std::fs::hard_link(&temporary, &path) {
                     Ok(()) => {
                         found = Ok(Some(name));
@@ -1002,7 +944,7 @@ mod fallback {
             target: &Path,
         ) -> Result<(), Refused> {
             let path = self.shown.join(name);
-            reached(&path, Point::File);
+            hooks::reached(&path, Point::File);
             std::fs::hard_link(&path, target).map_err(|error| io(&path, error))
         }
     }

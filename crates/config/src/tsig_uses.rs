@@ -451,26 +451,35 @@ fn forward_rules_in(
     settings::zones::update_forward::rules_of(path, Some(&table))
 }
 
-/// [`forward_rules_in`] of a `zone.toml`, for a test of a table that does not read.
+/// The readers of the tables of a `zone.toml` for the tests of a table that does not read.
 #[cfg(test)]
-pub(crate) fn forward_rules_for_tests(
-    update: Option<&toml::Value>,
-) -> Result<Option<zone::UpdateForward>, ConfigError> {
-    forward_rules_in(Path::new("zones/home/zone.toml"), update)
-}
+pub(crate) mod testing {
+    use std::path::Path;
 
-/// [`update_keys_in`] of a `zone.toml`, for a test of a table that does not read.
-#[cfg(test)]
-pub(crate) fn update_keys_for_tests(
-    update: Option<&toml::Value>,
-) -> Result<Vec<Vec<Name<'static>>>, ConfigError> {
-    update_keys_in(Path::new("zones/home/zone.toml"), update)
-}
+    use dns_proto::Name;
+    use settings::error::ConfigError;
+    use zone::TransferRules;
 
-/// [`rules_in`] of a `zone.toml`, for a test of a file whose rules do not read.
-#[cfg(test)]
-pub(crate) fn rules_for_tests(
-    transfer: Option<&toml::Value>,
-) -> Result<Option<TransferRules>, ConfigError> {
-    rules_in(Path::new("zones/home/zone.toml"), ZONE_RULES, transfer)
+    use super::{ZONE_RULES, forward_rules_in, rules_in, update_keys_in};
+
+    /// [`super::forward_rules_in`] of a `zone.toml`, for a test of a table that does not read.
+    pub(crate) fn forward_rules_for_tests(
+        update: Option<&toml::Value>,
+    ) -> Result<Option<zone::UpdateForward>, ConfigError> {
+        forward_rules_in(Path::new("zones/home/zone.toml"), update)
+    }
+
+    /// [`super::update_keys_in`] of a `zone.toml`, for a test of a table that does not read.
+    pub(crate) fn update_keys_for_tests(
+        update: Option<&toml::Value>,
+    ) -> Result<Vec<Vec<Name<'static>>>, ConfigError> {
+        update_keys_in(Path::new("zones/home/zone.toml"), update)
+    }
+
+    /// [`super::rules_in`] of a `zone.toml`, for a test of a file whose rules do not read.
+    pub(crate) fn rules_for_tests(
+        transfer: Option<&toml::Value>,
+    ) -> Result<Option<TransferRules>, ConfigError> {
+        rules_in(Path::new("zones/home/zone.toml"), ZONE_RULES, transfer)
+    }
 }
