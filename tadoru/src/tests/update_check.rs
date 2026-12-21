@@ -61,7 +61,7 @@ const HOUR: Duration = Duration::from_secs(3600);
 struct Rig {
     /// The commit of a revision, under the publishing lock of `live`, as the write path runs it.
     reload: Reload,
-    live: config::Live,
+    live: settings::Live,
     probe: Arc<Probe>,
     /// The revision of the next commit.
     next: AtomicU64,
@@ -98,7 +98,7 @@ impl Rig {
     fn around(reload: Reload, probe: Arc<Probe>, dir: tempfile::TempDir) -> Self {
         Self {
             reload,
-            live: config::Live::new(revision(0, "")),
+            live: settings::Live::new(revision(0, "")),
             probe,
             next: AtomicU64::new(1),
             _dir: dir,
@@ -130,14 +130,15 @@ impl Rig {
 
 /// Revision `revision`, whose `node.toml` is `node` with the loopback allowed to ask, and whose
 /// other files are empty.
-fn revision(revision: u64, node: &str) -> config::Snapshot {
-    let server: config::raw::Server = toml::from_str("").unwrap();
-    let server = config::Server::validate(server, std::path::Path::new("server.toml")).unwrap();
-    let blocking = config::Blocking::from_text("", std::path::Path::new("blocking.toml")).unwrap();
+fn revision(revision: u64, node: &str) -> settings::Snapshot {
+    let server: settings::raw::Server = toml::from_str("").unwrap();
+    let server = settings::Server::validate(server, std::path::Path::new("server.toml")).unwrap();
+    let blocking =
+        settings::Blocking::from_text("", std::path::Path::new("blocking.toml")).unwrap();
     let text = format!("allow_recursion = [\"127.0.0.0/8\"]\n{node}");
-    let node: config::raw::Node = toml::from_str(&text).unwrap();
-    let node = config::Node::validate(node, std::path::Path::new("node.toml")).unwrap();
-    config::Snapshot::new(
+    let node: settings::raw::Node = toml::from_str(&text).unwrap();
+    let node = settings::Node::validate(node, std::path::Path::new("node.toml")).unwrap();
+    settings::Snapshot::new(
         revision,
         node,
         server,

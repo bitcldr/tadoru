@@ -770,8 +770,7 @@ update_prereleases = false
   [The update check fails](troubleshooting.md#the-update-check-fails) gives each reason.
 - A pre-release counts only with `update_prereleases = true`, or where the server runs a
   pre-release itself, such as `0.2.0-alpha.1`.
-- An empty list of releases is a good check that found nothing. Today the check ends with
-  `unavailable`: the list of releases of the project is not open to a request with no login yet.
+- An empty list of releases is a good check that found nothing.
 - The check reads the 150 newest releases. An older one is not seen.
 - Turning the check off stops it at once, and the field goes. A lookup of `api.github.com` that has
   already started on this machine can still finish then, and nothing reads its answer. The same

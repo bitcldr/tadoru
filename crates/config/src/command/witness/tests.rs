@@ -10,7 +10,7 @@ use super::*;
 use crate::command::journal::updates::tests::{add, command, generation, journal, serving};
 use crate::command::tests::{ZONE_RECORDS, roots_of};
 use crate::command::{Payload, Replayed};
-use crate::live::Live;
+use settings::live::Live;
 
 const NOW: i64 = 1_791_374_400;
 
@@ -593,7 +593,7 @@ fn a_lost_witness_stops_every_zone() {
             _ => {}
         }
         let mut outcome = None;
-        let logged = crate::zones::tests::logged(|| {
+        let logged = crate::testing::logged(|| {
             outcome = Some(started(&dir, NOW + 100, |manager| {
                 add_zone(manager, "third", 3, NOW + 100);
             }));
@@ -768,7 +768,7 @@ fn a_crash_after_step_1_of_an_accept_then_a_lost_witness_settles_unknown() {
             state::testing::witness_dropped(&state_root(&dir)).unwrap();
         }
         let mut outcome = None;
-        let logged = crate::zones::tests::logged(|| {
+        let logged = crate::testing::logged(|| {
             outcome = Some(started(&dir, NOW + 100, |_| {}));
         });
         let (manager, _live, witness, replayed) = outcome.unwrap();
@@ -943,7 +943,7 @@ fn an_open_entry_with_no_audit_row_settles_unknown_with_its_own_line() {
         raised(&dir, &control, [0x55; 16], 5, NOW + 1, false);
         drop(control);
         let mut outcome = None;
-        let logged = crate::zones::tests::logged(|| {
+        let logged = crate::testing::logged(|| {
             outcome = Some(started(&dir, NOW + 100, |_| {}));
         });
         let (manager, _live, witness, replayed) = outcome.unwrap();

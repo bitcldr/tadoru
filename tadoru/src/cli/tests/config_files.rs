@@ -78,9 +78,9 @@ fn each_file_goes_to_its_route() {
             "{refused}"
         );
     }
-    for file in config::checked_files()
+    for file in settings::checked_files()
         .into_iter()
-        .filter(|file| *file != config::zones::META)
+        .filter(|file| *file != settings::zones::META)
     {
         assert!(SERVED_FILES.contains(file), "{file}");
     }

@@ -143,7 +143,7 @@ pub enum Verdict {
 /// `503 unavailable` where the server stops, and `500 internal` for a defect of this build. The
 /// blocking thread holds `charge` and the text until it ends, whatever the caller does.
 pub async fn check(
-    source: &config::blocking::Source,
+    source: &settings::blocking::Source,
     limits: Limits,
     continuity: Continuity,
     text: Arc<String>,

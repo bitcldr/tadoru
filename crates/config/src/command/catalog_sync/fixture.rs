@@ -22,7 +22,7 @@ use crate::command::copies::{CopyAsk, CopyLoad, CopyLoaded, CopyTransfer, LoadRe
 use crate::command::seams::MachineRefusal;
 use crate::command::tests::{id, manager, roots_of};
 use crate::command::{Command, CommandError, ConfigManager, Payload};
-use crate::live::Live;
+use settings::live::Live;
 
 /// The moment of the first start of each test.
 pub(super) const NOW: i64 = 1_791_374_400;
@@ -418,7 +418,7 @@ impl Server {
             expires: at(now + WEEK),
             transfer: CopyTransfer::Whole,
             deadline: Instant::now() + Duration::from_secs(600),
-            zonemd: crate::zones::ZonemdPolicy::Verify,
+            zonemd: settings::zones::ZonemdPolicy::Verify,
         }
     }
 
@@ -485,14 +485,14 @@ pub(super) fn start(
 ) -> (ConfigManager, Arc<Live>) {
     let live = Arc::new(Live::starting());
     let refusing = Arc::clone(refuse);
-    let preflight = move |_: &crate::live::Snapshot| match refusing.load(Ordering::SeqCst) {
+    let preflight = move |_: &settings::live::Snapshot| match refusing.load(Ordering::SeqCst) {
         true => Err(MachineRefusal::Node(String::from(
             "the preflight of a test refuses",
         ))),
         false => Ok(()),
     };
     let panics = Arc::clone(panic_commit);
-    let commit = move |_: &crate::live::Snapshot| {
+    let commit = move |_: &settings::live::Snapshot| {
         assert!(
             !panics.load(Ordering::SeqCst),
             "the commit hook of a test panics"

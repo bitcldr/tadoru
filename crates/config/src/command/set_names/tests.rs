@@ -8,7 +8,7 @@ use super::super::*;
 const OUTSIDE: &str = "has a name outside ASCII that the running revision does not hold";
 
 /// [`check_set_names`] over the config root `/c`, with `held` and `set` as text.
-fn checked(held: &[&str], set: &[&str]) -> Result<(), crate::ConfigError> {
+fn checked(held: &[&str], set: &[&str]) -> Result<(), settings::ConfigError> {
     let mut set: Vec<&Path> = set.iter().map(Path::new).collect();
     set.sort();
     check_set_names(Path::new("/c"), held.iter().map(Path::new), set)
@@ -173,7 +173,7 @@ fn lands(manager: &ConfigManager, name: &str, payload: Payload) -> u64 {
 
 /// The refusal of `payload` under the name `name`, which leaves a failed row, the pointer where it
 /// was and no new generation, and spends its revision.
-fn refusal(manager: &ConfigManager, name: &str, payload: Payload) -> crate::ConfigError {
+fn refusal(manager: &ConfigManager, name: &str, payload: Payload) -> settings::ConfigError {
     let (pointer, before) = (
         manager.generations.current().unwrap(),
         generation_dirs(manager),

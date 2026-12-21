@@ -552,7 +552,7 @@ fn a_rollback_past_the_bound_lands_with_its_zone_stopped() {
             NOW + 10,
         );
         assert_eq!(served(&live, "lab-test").0, last);
-        let (dispatch, logs) = crate::zones::tests::capture();
+        let (dispatch, logs) = crate::testing::capture();
         tracing::dispatcher::with_default(&dispatch, || {
             generation(&manager, "back", Payload::Rollback { to: before }, NOW + 20);
         });
@@ -586,13 +586,14 @@ fn a_rollback_past_the_bound_lands_with_its_zone_stopped() {
 }
 
 /// What the row of command `name` says that it changed, by file.
-fn changed_files(manager: &ConfigManager, name: &str) -> Vec<(String, crate::changes::Change)> {
+fn changed_files(manager: &ConfigManager, name: &str) -> Vec<(String, settings::changes::Change)> {
     let recorded = manager
         .control
         .get(&crate::command::tests::id(name))
         .unwrap()
         .unwrap();
-    let changes = crate::changes::Changes::from_text(recorded.changes.as_deref().unwrap()).unwrap();
+    let changes =
+        settings::changes::Changes::from_text(recorded.changes.as_deref().unwrap()).unwrap();
     changes
         .files
         .into_iter()
@@ -670,7 +671,7 @@ fn the_row_of_a_command_names_the_text_that_its_move_rewrote() {
     }
     generation(&manager, "on", meta(true), NOW + 20);
     assert_eq!(served(&live, "lab-test").0, 6);
-    let replaced_file = crate::changes::Change::Replaced;
+    let replaced_file = settings::changes::Change::Replaced;
     assert_eq!(
         changed_files(&manager, "off"),
         [(String::from("zones/lab-test/zone.toml"), replaced_file)]
@@ -694,7 +695,7 @@ fn the_row_of_a_command_names_the_text_that_its_move_rewrote() {
 fn the_warning_of_a_serial_that_stays_gives_way_to_the_move() {
     let (dir, manager, _live) = running(1);
     drop(manager);
-    let unwitnessed = crate::zones::tests::logged(|| {
+    let unwitnessed = crate::testing::logged(|| {
         offline(&dir, NOW + 10, |manager| {
             generation(
                 manager,
@@ -709,7 +710,7 @@ fn the_warning_of_a_serial_that_stays_gives_way_to_the_move() {
         "{unwitnessed}"
     );
     let (_dir, manager, _live) = running(1);
-    let witnessed = crate::zones::tests::logged(|| {
+    let witnessed = crate::testing::logged(|| {
         generation(
             &manager,
             "edit-2",
@@ -735,12 +736,12 @@ fn a_text_moved_to_a_serial_reads_as_the_text_written_at_it() {
     let meta = "name = \"lab.test\"\nkind = \"primary\"\n";
     let read = |serial: u32| {
         let text = records_at("lab.test", serial, 9);
-        let parts = crate::zones::Parts {
+        let parts = settings::zones::Parts {
             meta: Some(meta.into()),
             records: Some(text.into()),
             included: Default::default(),
         };
-        crate::zones::document_quietly(root, &id, &parts).unwrap()
+        settings::zones::document_quietly(root, &id, &parts).unwrap()
     };
     let mut state: u64 = 0x2545_f491_4f6c_dd1d;
     let mut next = move || {
@@ -765,12 +766,12 @@ fn a_text_moved_to_a_serial_reads_as_the_text_written_at_it() {
             crate::command::zone_files::thaw::serial_moved(&zone, &document, Serial::new(to))
                 .unwrap()
                 .unwrap();
-        let parts = crate::zones::Parts {
+        let parts = settings::zones::Parts {
             meta: Some(meta.into()),
             records: Some(text.as_str().into()),
             included: Default::default(),
         };
-        let moved = crate::zones::one_quietly(root, &id, &parts).unwrap();
+        let moved = settings::zones::one_quietly(root, &id, &parts).unwrap();
         let (written, _) = read(to);
         assert_eq!(moved.soa().serial, to, "{c} -> {to}");
         assert_eq!(moved.digest(), written.digest(), "{c} -> {to}");
@@ -845,7 +846,7 @@ fn a_waiting_zone_gets_no_warning_to_raise_its_serial() {
             .unwrap();
         wait.kind = super::super::gate::WaitKind::Failed;
     }
-    let logged = crate::zones::tests::logged(|| {
+    let logged = crate::testing::logged(|| {
         super::waits::edit_lab(&manager, 1, 11, NOW + 120);
     });
     assert!(manager.witness_wait_of(&super::waits::lab()).is_some());
@@ -950,7 +951,7 @@ fn an_adoption_writes_a_text_whole_where_it_cannot_take_its_serial() {
             held.rows.insert(ahead.apex.clone(), ahead);
             held.seed_owed = false;
         }
-        let logged = crate::zones::tests::logged(|| {
+        let logged = crate::testing::logged(|| {
             assert_eq!(manager.adopt(NOW).unwrap(), Some(1), "split {split}");
         });
         let staged = String::from_utf8(
@@ -1447,7 +1448,7 @@ fn a_zone_moved_again_keeps_the_binding_of_its_first_edit() {
 /// Write a journal of zone `id` under the state root of `dir` that ends in a freeze at `serial`,
 /// as a zone deleted while frozen leaves it, with its row of the ledger in place.
 pub(super) fn kept_frozen_journal(dir: &tempfile::TempDir, id: &str, serial: u32) {
-    let zones = state_root(dir).join(crate::zones::DIR).join(id);
+    let zones = state_root(dir).join(crate::ZONES_DIR).join(id);
     std::fs::create_dir_all(&zones).unwrap();
     let mut bytes = Vec::new();
     zone::journal::Header {

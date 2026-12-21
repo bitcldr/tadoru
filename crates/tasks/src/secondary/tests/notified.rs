@@ -396,7 +396,7 @@ fn definition_of(apex: &str, primaries: &[SocketAddr]) -> Definition {
         apex: primary::name(apex),
         primaries: primaries.to_vec(),
         bounds: zone::copy::CopyBounds::DEFAULT,
-        zonemd: config::zones::ZonemdPolicy::Off,
+        zonemd: settings::zones::ZonemdPolicy::Off,
         catalog: false,
         key: None,
         encrypted: false,
@@ -773,7 +773,7 @@ fn the_held_slots_merge_and_keep_their_bound() {
     let many: Vec<SocketAddr> = (10..30).map(host).collect();
     held.keep(at("a.test", 4, &many));
     let kept = held.entry(&id).unwrap().2;
-    assert_eq!(kept.len(), config::Server::MAX_DESTINATIONS);
+    assert_eq!(kept.len(), settings::Server::MAX_DESTINATIONS);
     assert_eq!(kept[..2], [a, b]);
     held.keep(Noted {
         apex: primary::name("other.test"),

@@ -192,7 +192,7 @@ async fn a_url_outside_the_catalog_through_the_proxy_needs_an_admin() {
         format!("{kept}\n[[source]]\nid = \"new\"\nurl = \"https://elsewhere.example/l.txt\"\n");
     let answer = call(&router, put(&added, Some(&token), false)).await;
     refused(&answer, "outside the catalog");
-    let catalog = config::catalog::BLOCKLISTS[0].url();
+    let catalog = settings::catalog::BLOCKLISTS[0].url();
     let listed = format!("{kept}\n[[source]]\nid = \"known\"\nurl = \"{catalog}\"\n");
     let answer = call(&router, put(&listed, Some(&token), false)).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
@@ -229,7 +229,7 @@ async fn a_url_outside_the_catalog_through_the_proxy_needs_an_admin() {
 /// answer.
 #[tokio::test]
 async fn moving_the_proxy_under_a_catalog_source_needs_an_admin() {
-    let catalog = config::catalog::BLOCKLISTS[0].url();
+    let catalog = settings::catalog::BLOCKLISTS[0].url();
     let listed = format!("[[source]]\nid = \"known\"\nurl = \"{catalog}\"\n");
     let inside = "outbound_proxy = \"socks5://10.0.0.7:22\"\n";
     for role in [Role::Operator, Role::Admin] {
@@ -457,7 +457,7 @@ async fn a_rollback_is_judged_by_what_it_puts_back() {
 /// settings alone.
 #[tokio::test]
 async fn sending_the_lists_back_through_a_moved_proxy_needs_an_admin() {
-    let catalog = config::catalog::BLOCKLISTS[0].url();
+    let catalog = settings::catalog::BLOCKLISTS[0].url();
     let listed = format!("[[source]]\nid = \"known\"\nurl = \"{catalog}\"\n");
     let steps_put = [
         "outbound_proxy = \"socks5://192.0.2.1:9050\"\noutbound_proxy_for = [\"acme\"]\n",
@@ -534,7 +534,7 @@ async fn sending_the_lists_back_through_a_moved_proxy_needs_an_admin() {
 /// Break: judge the proxy settings without the use of the lists.
 #[tokio::test]
 async fn a_rollback_that_turns_the_proxy_on_needs_an_admin() {
-    let catalog = config::catalog::BLOCKLISTS[0].url();
+    let catalog = settings::catalog::BLOCKLISTS[0].url();
     let listed = format!("[[source]]\nid = \"known\"\nurl = \"{catalog}\"\n");
     let (_dir, state, manager, token) = crate::testing::served_as(Role::Operator);
     let router = crate::testing::router(state, crate::Door::Api);

@@ -16,7 +16,7 @@ use super::{Found, JOB_FILE, RedactError, job_of};
 use crate::durable::{Step, Tree};
 use crate::flow::clock::{Clock, Manual};
 use crate::flow::shared::Shared;
-use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, send, shown, taken, until};
+use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, send, shown, step_shown, taken, until};
 use crate::frame::{self, Before, Body, DELETED_BYTES, Job};
 use crate::retention::{MAX_SEGMENTS, Policy};
 use crate::segment::{Shape, survey};
@@ -607,7 +607,7 @@ fn step_1_deletes_the_segments_that_no_build_clears() {
     run.step(Duration::from_secs(2 * 3_600));
     send(&run, 10, 3, NOW + 2 * HOUR + 1_000);
     taken(&run);
-    run.step(Duration::from_secs(3_600));
+    step_shown(&run, Duration::from_secs(3_600));
     run.step_until("a seal of the hour", Duration::from_secs(600), |_| {
         seal_of(&run.telemetry(), hour_of(NOW) + 2 * HOUR)
     });

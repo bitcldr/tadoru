@@ -411,7 +411,7 @@ fn allowed_ranges(entries: &[AccessEntry]) -> Vec<IpNet> {
 /// Whether `net` writes IPv4 addresses in the IPv6 form: it starts at a mapped or a compatible
 /// address, or it is `::/96` or a range inside it that holds more than `::` and `::1`.
 ///
-/// The rule of `not_a_mapped_range` in `config/src/check.rs`. `::/127`, `::` and `::1` mean
+/// The rule of `not_a_mapped_range` in `settings/src/check.rs`. `::/127`, `::` and `::1` mean
 /// themselves, and `::1` is a default of `allow_recursion`.
 fn in_mapped_space(net: IpNet) -> bool {
     match net.address() {

@@ -18,7 +18,7 @@ use super::rewrite_tests::{cleared, sealed};
 use super::step_one_tests::redact;
 use crate::Column;
 use crate::durable::{Step, Tree};
-use crate::flow::testing::{NOW, PATIENCE, Run, free, send, taken};
+use crate::flow::testing::{NOW, PATIENCE, Run, free, send, step_shown, taken};
 use crate::frame::{self, Before, Gone};
 
 /// The folder of the segments of the day of [`NOW`], below the root of the tree.
@@ -505,7 +505,7 @@ fn the_owed_start_darkens_the_hours_of_a_deleted_segment() {
     run.step(Duration::from_secs(3_600));
     send(&run, 10, 3, NOW + HOUR + 1_000);
     taken(&run);
-    run.step(Duration::from_secs(3_600));
+    step_shown(&run, Duration::from_secs(3_600));
     run.step_until("a seal of the hour", Duration::from_secs(600), |_| {
         seal_of(&run.telemetry(), hour_of(NOW) + HOUR)
     });

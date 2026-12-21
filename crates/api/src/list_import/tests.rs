@@ -331,7 +331,7 @@ async fn the_bound_of_the_patterns_is_two_hundred() {
 #[tokio::test]
 async fn the_bound_of_the_body_is_four_mebibytes() {
     let server = server(Role::Operator, HOUSE);
-    let bound = config::MAX_FILE_BYTES as usize;
+    let bound = settings::MAX_FILE_BYTES as usize;
     let mut body = vec![b'#'; bound - 1];
     body.push(b'\n');
     let answer = call(&server.api, import("block", &[], body.clone())).await;
@@ -898,13 +898,13 @@ fn the_row_of_the_guard_takes_the_socket_and_four_mebibytes() {
     let row = crate::guard::row(&axum::http::Method::POST, super::PATH).unwrap();
     assert_eq!(row.needs, crate::guard::Needs::Operator);
     assert!(row.socket);
-    assert_eq!(row.body as u64, config::MAX_FILE_BYTES);
+    assert_eq!(row.body as u64, settings::MAX_FILE_BYTES);
 }
 
 /// The title of `invalid-import` is one, for the zone import, the merge of records and this import.
 #[test]
 fn invalid_import_has_one_title() {
-    let refused = super::unimportable(&config::list_import::Refused {
+    let refused = super::unimportable(&settings::list_import::Refused {
         line: Some(1),
         reason: String::from("is not a name"),
     });
@@ -917,7 +917,7 @@ fn invalid_import_has_one_title() {
 #[tokio::test]
 async fn a_body_of_distinct_names_past_the_bound_is_too_many() {
     let server = server(Role::Operator, HOUSE);
-    let bound = config::MAX_FILE_BYTES as usize;
+    let bound = settings::MAX_FILE_BYTES as usize;
     let mut body = String::new();
     let mut at = 0;
     while body.len() < bound - 64 {
@@ -943,7 +943,7 @@ async fn a_body_of_distinct_names_past_the_bound_is_too_many() {
 #[tokio::test]
 async fn imports_that_hold_their_bodies_fill_the_budget() {
     let server = server(Role::Operator, HOUSE);
-    let bound = config::MAX_FILE_BYTES as usize;
+    let bound = settings::MAX_FILE_BYTES as usize;
     let body_of = |at: usize| {
         let mut body = format!("# import {at}\n").into_bytes();
         body.resize(bound - 1, b'#');

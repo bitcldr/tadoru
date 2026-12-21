@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use blocklist::{Action, Exceptions, SourceId};
 use config::Payload;
-use config::blocking::Blocking;
 use config::generation::Digests;
+use settings::blocking::Blocking;
 
 use super::*;
 use crate::list_upload::owner::owner_of;
@@ -301,7 +301,7 @@ impl Cases {
 fn entries_of(value: &str) -> Vec<serde_json::Value> {
     #[derive(serde::Deserialize)]
     struct Sources {
-        source: Vec<config::raw::Source>,
+        source: Vec<settings::raw::Source>,
     }
     let read: Sources = toml::from_str(&format!("source = {value}")).unwrap();
     read.source
@@ -371,7 +371,7 @@ fn a_change_of_action_keeps_every_other_source() {
             panic!("{case}: no Set in {members:?}");
         };
         let after = entries_of(value);
-        let before: Vec<serde_json::Value> = config::raw::Blocking::from(&blocking)
+        let before: Vec<serde_json::Value> = settings::raw::Blocking::from(&blocking)
             .source
             .unwrap()
             .iter()

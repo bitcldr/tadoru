@@ -274,7 +274,7 @@ fn plant(dir: &tempfile::TempDir, revision: u64, entry: Entry) -> impl FnOnce() 
     let zones = dir
         .path()
         .join(format!("state/generations/{revision}"))
-        .join(crate::zones::DIR);
+        .join(crate::ZONES_DIR);
     let made_zones = std::fs::symlink_metadata(&zones).is_err();
     let place = zones.join("example-test");
     match entry {

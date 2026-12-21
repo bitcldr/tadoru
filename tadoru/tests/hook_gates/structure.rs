@@ -267,6 +267,8 @@ pub enum Frame {
 pub struct Open {
     pub frame: Frame,
     pub gates: Vec<Predicate>,
+    /// The line of its `{`, which tells two functions of one name in a module apart.
+    pub line: usize,
 }
 
 /// An item of a source: a function, a type, a module, a use, a constant and so on.
@@ -321,6 +323,10 @@ pub struct Site {
 pub struct Call {
     pub line: usize,
     pub name: String,
+    /// The path that the call writes, its name last: `crate::state_file::testing::hooks::reached`,
+    /// `super::hooks::stops::reached`, `stops::reached` after `use hooks::stops;`, or `room` after
+    /// `use hooks::free_of as room;`.
+    pub path: Vec<String>,
     pub arguments: Vec<String>,
     pub around: Vec<Open>,
     /// Whether the hook is taken as a value, `spawn(hooks::max_files)`, and not called here.
@@ -472,12 +478,17 @@ fn scan_with(source: &str, bindings: &Bindings) -> Source {
                 );
             }
             let opened = match body.take() {
-                Some((frame, gates, depth)) if depth == parens => Open { frame, gates },
+                Some((frame, gates, depth)) if depth == parens => Open {
+                    frame,
+                    gates,
+                    line: line_of[at],
+                },
                 other => {
                     body = other;
                     Open {
                         frame: Frame::Block,
                         gates: Vec::new(),
+                        line: line_of[at],
                     }
                 }
             };
@@ -572,10 +583,22 @@ fn scan_with(source: &str, bindings: &Bindings) -> Source {
                 true => (end + 2, word_end(bytes, end + 2)),
                 false => (at, end),
             };
+            // The path as the call writes it, with the segments before `hooks` too:
+            // `crate::state_file::testing::hooks::..`, `super::super::hooks::..`.
+            let mut path = match module {
+                true => {
+                    let mut path = written_before(&flat, bytes, at);
+                    path.push(word.to_owned());
+                    path
+                }
+                false => Vec::new(),
+            };
             while flat[name_end..].starts_with("::") && !flat[name_end..].starts_with("::<") {
+                path.push(flat[name_start..name_end].to_owned());
                 name_start = name_end + 2;
                 name_end = word_end(bytes, name_start);
             }
+            path.push(flat[name_start..name_end].to_owned());
             // The arguments of a type of a turbofish: `free_of::<P>(..)`.
             let mut open = skip_space(bytes, name_end);
             if flat[open..].starts_with("::<") {
@@ -587,6 +610,7 @@ fn scan_with(source: &str, bindings: &Bindings) -> Source {
                 out.calls.push(Call {
                     line: line_of[at],
                     name: name.to_owned(),
+                    path,
                     arguments: split_arguments(&flat[open + 1..close]),
                     around: stack.clone(),
                     taken: false,
@@ -600,6 +624,7 @@ fn scan_with(source: &str, bindings: &Bindings) -> Source {
                 out.calls.push(Call {
                     line: line_of[at],
                     name: name.to_owned(),
+                    path,
                     arguments: Vec::new(),
                     around: stack.clone(),
                     taken: true,
@@ -805,6 +830,37 @@ fn previous_word<'a>(flat: &'a str, bytes: &[u8], at: usize) -> &'a str {
         start -= 1;
     }
     &flat[start..end]
+}
+
+/// The segments of the path that ends with `::` right before `at`, outermost first: `crate`,
+/// `state_file` and `testing` before the `hooks` of `crate::state_file::testing::hooks::reached`.
+fn written_before(flat: &str, bytes: &[u8], at: usize) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut end = at;
+    while end >= 2 && bytes[end - 2..end] == *b"::" {
+        let mut start = end - 2;
+        while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+            start -= 1;
+        }
+        if start == end - 2 {
+            break;
+        }
+        segments.push(flat[start..end - 2].to_owned());
+        end = start;
+    }
+    segments.reverse();
+    segments
+}
+
+/// The names of the inline modules of `stack`, outermost first.
+pub fn modules_of(stack: &[Open]) -> Vec<String> {
+    stack
+        .iter()
+        .filter_map(|open| match &open.frame {
+            Frame::Module(name) => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The head of a statement or a field at `at`: its text up to the first bracket, `;`, `=`, `,` or

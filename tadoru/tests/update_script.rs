@@ -245,26 +245,24 @@ fn the_waits_read_no_clock() {
 }
 
 /// After `ready`, the wait names the file that the server set aside since the restart, and no older
-/// kept file, no side file and no recovered copy. The file is made before the marker and renamed
-/// after it, as the server renames it, so only its time of change is newer. Break: find by the time
-/// of the last write, and the file is not named.
+/// kept file and no file whose name ends in more than a number. The file is made before the marker
+/// and renamed after it, as the server renames it, so only its time of change is newer. Break: find
+/// by the time of the last write, and the file is not named.
 #[test]
 fn the_kept_file_of_this_restart_is_named() {
     let case = Case::new(&[(0, READY)]);
-    let older = case
-        .state()
-        .join("telemetry.sqlite.damaged-20200101T000000Z");
+    let aside = case.state().join("telemetry/set-aside");
+    std::fs::create_dir_all(&aside).expect("the folder of the set asides");
+    let older = aside.join("log-2020-01-01-001.seg.damaged-20200101T000000Z");
     std::fs::write(&older, b"older").expect("an older kept file");
-    let source = case.state().join("telemetry.sqlite");
-    std::fs::write(&source, b"damaged").expect("a store");
+    let source = case.state().join("telemetry/001.seg");
+    std::fs::write(&source, b"damaged").expect("a segment");
     let ran = case.run("", "mark_restart");
     assert_eq!(ran.code, Some(0), "{}", ran.err);
     std::thread::sleep(std::time::Duration::from_millis(50));
-    let kept = case
-        .state()
-        .join("telemetry.sqlite.damaged-20261124T101530Z");
+    let kept = aside.join("log-2026-11-24-001.seg.damaged-20261124T101530Z");
     std::fs::rename(&source, &kept).expect("the move aside");
-    for side in ["-wal", ".recovered"] {
+    for side in [".copy", ".1copy"] {
         let mut name = kept.as_os_str().to_owned();
         name.push(side);
         std::fs::write(PathBuf::from(name), b"beside").expect("a file beside");

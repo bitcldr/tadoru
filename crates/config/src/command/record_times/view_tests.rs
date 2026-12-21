@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::super::tests::replace;
 use super::*;
 use crate::command::journal::updates::tests::{add, command, generation, note};
-use crate::live::Live;
+use settings::live::Live;
 
 fn example() -> zone::ZoneId {
     zone::ZoneId::new("example-test").unwrap()

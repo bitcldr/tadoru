@@ -390,7 +390,7 @@ impl crate::command::Locked<'_> {
     fn held_otherwise(
         &self,
         id: &zone::ZoneId,
-        published: &crate::live::Snapshot,
+        published: &settings::live::Snapshot,
     ) -> Option<MoveOutcome> {
         let stopped = self.zone_book().stop_reason(id);
         let started = self
@@ -488,7 +488,7 @@ impl crate::command::Locked<'_> {
     fn lift(
         &self,
         id: &zone::ZoneId,
-        live: &crate::live::Live,
+        live: &settings::live::Live,
         candidate: zone::Zone,
         written: Option<WitnessRow>,
     ) -> MoveOutcome {

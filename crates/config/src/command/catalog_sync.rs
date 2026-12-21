@@ -45,9 +45,9 @@ use super::ids::{SyncParts, catalog_sync_id};
 use super::{
     Applied, Command, CommandError, ConfigManager, Locked, Payload, RecordTag, ZonesHandle,
 };
-use crate::error::ConfigError;
 use crate::generation::Catalogs;
-use crate::live::Snapshot;
+use settings::error::ConfigError;
+use settings::live::Snapshot;
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 mod hooks;
@@ -549,7 +549,7 @@ impl Locked<'_> {
         snapshot: &Snapshot,
     ) -> Result<(), CommandError> {
         let standing = |files: &crate::generation::FileSet| {
-            crate::zones::catalog_standing_in_set(
+            settings::zones::catalog_standing_in_set(
                 &self.roots.config.path,
                 files,
                 snapshot.server.forwards(),
@@ -613,7 +613,7 @@ impl Locked<'_> {
             )));
         }
         let files = self.current_files(current)?;
-        let standing = crate::zones::catalog_standing_in_set(
+        let standing = settings::zones::catalog_standing_in_set(
             &self.roots.config.path,
             &files,
             published.server.forwards(),
@@ -770,7 +770,7 @@ impl Locked<'_> {
             ))
         })?;
         let recorded = |id: &ZoneId| -> Vec<PathBuf> {
-            let directory = Path::new(crate::zones::DIR).join(id.as_str());
+            let directory = Path::new(crate::ZONES_DIR).join(id.as_str());
             parent
                 .manifest
                 .iter()
@@ -873,7 +873,7 @@ fn fresh_refusal(manager: &ConfigManager, id: &ZoneId, why: &str) -> CommandErro
             .roots
             .config
             .path
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join(id.as_str()),
         "zone",
         format!(
@@ -886,9 +886,9 @@ fn fresh_refusal(manager: &ConfigManager, id: &ZoneId, why: &str) -> CommandErro
 
 /// The path of the `zone.toml` of zone `id`.
 fn meta_of(id: &ZoneId) -> PathBuf {
-    Path::new(crate::zones::DIR)
+    Path::new(crate::ZONES_DIR)
         .join(id.as_str())
-        .join(crate::zones::META)
+        .join(settings::zones::META)
 }
 
 /// `text` as one TOML string, with every escape that TOML needs.
@@ -918,7 +918,7 @@ fn member_text(catalog: &ZoneId, add: &NewMember) -> String {
         "{}\nname = {}\nkind = {}\nmember_of = {}\nmember_label = {}\n",
         written_line(catalog.as_str()),
         toml_string(&name_text(add.name())),
-        toml_string(crate::zones::SECONDARY),
+        toml_string(settings::zones::SECONDARY),
         toml_string(catalog.as_str()),
         toml_string(&add.label().to_string()),
     );
@@ -938,7 +938,7 @@ fn written_line(catalog: &str) -> String {
 /// `member_of` names now. A line that the operator wrote stays, and so does the first line of a
 /// text that does not read.
 fn moved_line(text: &str, catalog: &ZoneId) -> String {
-    let document = crate::toml_text::editable(text).ok();
+    let document = settings::toml_text::editable(text).ok();
     let old = document
         .as_ref()
         .and_then(|document| document.get("member_of"))
@@ -957,10 +957,11 @@ fn changed_text(file: &Path, text: &str, change: &MemberChange) -> Result<String
     let mut text = text.to_owned();
     if let Some(catalog) = change.catalog() {
         text = moved_line(&text, catalog);
-        text = crate::edit::set_in_text(file, &text, "member_of", &toml_string(catalog.as_str()))?;
+        text =
+            settings::edit::set_in_text(file, &text, "member_of", &toml_string(catalog.as_str()))?;
     }
     if let Some(label) = change.label() {
-        text = crate::edit::set_in_text(
+        text = settings::edit::set_in_text(
             file,
             &text,
             "member_label",
@@ -968,7 +969,7 @@ fn changed_text(file: &Path, text: &str, change: &MemberChange) -> Result<String
         )?;
     }
     match change.groups() {
-        [] => crate::edit::unset_in_text(file, &text, "member_groups", None),
-        groups => crate::edit::set_in_text(file, &text, "member_groups", &toml_groups(groups)),
+        [] => settings::edit::unset_in_text(file, &text, "member_groups", None),
+        groups => settings::edit::set_in_text(file, &text, "member_groups", &toml_groups(groups)),
     }
 }

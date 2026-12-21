@@ -484,7 +484,7 @@ fn a_listed_zone_keeps_the_rule_of_the_base() {
             UnixSeconds::new(400),
         )
         .unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (mut file, _) = Journal::open(&zones, &example_test()).unwrap();
     file.append(&Transaction {
         kind: Kind::Change,

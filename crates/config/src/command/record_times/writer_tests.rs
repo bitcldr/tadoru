@@ -13,7 +13,7 @@ use super::*;
 use crate::command::journal::updates::tests::{
     add, command, generation, journal, restarted, update,
 };
-use crate::live::Live;
+use settings::live::Live;
 
 /// The served record of `example.test` at `label` of type A, by the digest of its identity.
 fn digest_of(live: &Live, label: &str) -> [u8; 32] {

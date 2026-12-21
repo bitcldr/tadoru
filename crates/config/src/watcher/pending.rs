@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::ConfigError;
+use settings::error::ConfigError;
 
 /// The file name in the state root.
 pub const FILE: &str = state::backup::PENDING_LISTS;
@@ -177,11 +177,8 @@ pub(crate) fn publish(
 ) -> Result<(), Unpublished> {
     let path = state_root.join(FILE);
     let invalid = |why: String| ConfigError::invalid(&path, "pending", why);
-    #[cfg(test)]
-    if FAIL_NEXT_PUBLISH.with(|fail| fail.replace(false)) {
-        return Err(Unpublished::NotWritten(invalid(String::from(
-            "the write failed before it changed anything (a failure of a test)",
-        ))));
+    if let Some(why) = hooks::publish_fails() {
+        return Err(Unpublished::NotWritten(invalid(why)));
     }
     if pending.is_empty() {
         return os::remove(state_root).map_err(|failed| failed.into(invalid));
@@ -288,48 +285,33 @@ fn unhex(text: &str) -> Option<[u8; 32]> {
     Some(digest)
 }
 
+// The faults of the tests of the record: a write, a flush or a read that fails, and the count of
+// the flushes. Only a test of this crate builds it.
 #[cfg(test)]
-thread_local! {
-    /// Whether the next write or delete of the record on this thread fails before it changes
-    /// anything, as a state root that cannot be written fails it.
-    pub(crate) static FAIL_NEXT_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Whether the next flush of the state root on this thread, after a write or a delete of the
-    /// record or alone, fails, as a flush that the disk refuses fails.
-    pub(crate) static FAIL_NEXT_FLUSH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Whether the next read of the record on this thread fails, as a state root fails to open
-    /// with too many files open.
-    pub(crate) static FAIL_NEXT_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// How many flushes of the state root for the record succeeded on this thread.
-    pub(crate) static FLUSHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
+mod hooks;
+#[cfg(test)]
+pub(crate) use hooks::{FAIL_NEXT_FLUSH, FAIL_NEXT_PUBLISH, FAIL_NEXT_READ, FLUSHES};
 
-/// Whether a test asked for the next flush to fail, and the count of the ones that do not.
-fn flush_fails() -> bool {
-    #[cfg(test)]
-    {
-        FAIL_NEXT_FLUSH.with(|fail| fail.replace(false))
+/// A build that is no test of this crate has the fallbacks of the faults of the record, which
+/// give what the record does alone: no write, flush or read fails of its own, and no count.
+#[cfg(not(test))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn publish_fails() -> Option<String> {
+        None
     }
-    #[cfg(not(test))]
-    {
-        false
-    }
-}
 
-/// Count a flush that succeeded, for a test.
-fn flushed() {
-    #[cfg(test)]
-    FLUSHES.with(|count| count.set(count.get() + 1));
-}
-
-/// Whether a test asked for the next read to fail.
-fn read_fails() -> bool {
-    #[cfg(test)]
-    {
-        FAIL_NEXT_READ.with(|fail| fail.replace(false))
+    #[inline(always)]
+    pub(super) fn flush_fails() -> Option<String> {
+        None
     }
-    #[cfg(not(test))]
-    {
-        false
+
+    #[inline(always)]
+    pub(super) fn flushed() {}
+
+    #[inline(always)]
+    pub(super) fn read_fails() -> Option<String> {
+        None
     }
 }
 
@@ -365,7 +347,7 @@ mod os {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags};
     use rustix::io::Errno;
 
-    use super::{FILE, Failed, Failure, MAX_BYTES, NEW, flush_fails, flushed, read_fails};
+    use super::{FILE, Failed, Failure, MAX_BYTES, NEW, hooks};
 
     /// What a move aside did.
     pub(super) enum Moved {
@@ -387,18 +369,15 @@ mod os {
     }
 
     fn flush(root: &OwnedFd) -> Result<(), String> {
-        if flush_fails() {
-            return Err(String::from(
-                "the state root was not flushed (a failure of a test), so whether the change \
-                 lasts is not known",
-            ));
+        if let Some(why) = hooks::flush_fails() {
+            return Err(why);
         }
         rustix::fs::fsync(root).map_err(|error| {
             format!(
                 "the state root was not flushed ({error}), so whether the change lasts is not known"
             )
         })?;
-        flushed();
+        hooks::flushed();
         Ok(())
     }
 
@@ -407,10 +386,8 @@ mod os {
     }
 
     pub(super) fn read(state_root: &Path) -> Result<Option<Vec<u8>>, Failed> {
-        if read_fails() {
-            return Err(Failed::Unreadable(String::from(
-                "the state root does not open (a failure of a test)",
-            )));
+        if let Some(why) = hooks::read_fails() {
+            return Err(Failed::Unreadable(why));
         }
         let root = root(state_root).map_err(Failed::Unreadable)?;
         let file = match rustix::fs::openat(
@@ -504,7 +481,7 @@ mod os {
 mod os {
     use std::path::Path;
 
-    use super::{FILE, Failed, Failure, MAX_BYTES, NEW, flush_fails, flushed, read_fails};
+    use super::{FILE, Failed, Failure, MAX_BYTES, NEW, hooks};
 
     pub(super) enum Moved {
         Done,
@@ -514,17 +491,17 @@ mod os {
     }
 
     pub(super) fn confirm(_: &Path) -> Result<(), String> {
-        match flush_fails() {
-            true => Err(String::from("the state root was not flushed")),
-            false => {
-                flushed();
+        match hooks::flush_fails() {
+            Some(_) => Err(String::from("the state root was not flushed")),
+            None => {
+                hooks::flushed();
                 Ok(())
             }
         }
     }
 
     pub(super) fn read(state_root: &Path) -> Result<Option<Vec<u8>>, Failed> {
-        if read_fails() {
+        if hooks::read_fails().is_some() {
             return Err(Failed::Unreadable(String::from(
                 "the state root does not open",
             )));

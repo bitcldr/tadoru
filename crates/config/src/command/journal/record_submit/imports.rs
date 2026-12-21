@@ -17,7 +17,7 @@ use crate::command::journal::record_change::{
 use crate::command::journal::updates::tests::{
     add, add_room_zone, command as update, restarted_recovered, serving,
 };
-use crate::live::Live;
+use settings::live::Live;
 
 fn answer(manager: &ConfigManager, sent: &RecordSubmission, now: i64) -> RecordChangeAnswer {
     match manager

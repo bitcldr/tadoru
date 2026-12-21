@@ -262,8 +262,8 @@ impl Alternative {
     /// the two, so only one pointer for both says which trust it saw.
     pub(crate) fn header(
         &self,
-        began: &Arc<config::Snapshot>,
-        ended: &Arc<config::Snapshot>,
+        began: &Arc<settings::Snapshot>,
+        ended: &Arc<settings::Snapshot>,
         peer: IpAddr,
     ) -> Option<HeaderValue> {
         if !Arc::ptr_eq(began, ended) || crate::guard::trusts(&ended.node, peer) {

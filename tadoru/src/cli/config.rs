@@ -187,7 +187,7 @@ pub(super) fn applied_online(
     as_file: Option<&str>,
 ) -> Result<String, String> {
     let (name, text) = read_submission(from, as_file)?;
-    config::check_file(Path::new(&name), &text).map_err(|error| error.to_string())?;
+    settings::check_file(Path::new(&name), &text).map_err(|error| error.to_string())?;
     let route = route_of(&name)?;
 
     // The revision before this change, which is what tells the two outcomes apart
@@ -270,7 +270,7 @@ pub(super) fn edit_online_with(
             println!("{name} is unchanged");
             return Ok(());
         }
-        match config::check_file(Path::new(name), &text) {
+        match settings::check_file(Path::new(name), &text) {
             Ok(()) => break text,
             Err(problem) if attempt < 2 => eprintln!("{problem}"),
             Err(problem) => return Err(kept_at(&problem.to_string(), &scratch, name, roots)),
@@ -524,10 +524,10 @@ fn said_line(name: &str, before: Option<&str>, answer: &Answer) -> Result<String
 /// Which route carries a file of this name.
 pub(super) fn route_of(name: &str) -> Result<&'static str, String> {
     match name {
-        config::server::FILE => Ok("/api/server"),
-        config::node::FILE => Ok("/api/node"),
-        config::blocking::FILE => Ok("/api/blocking"),
-        config::clients::FILE => Ok("/api/clients"),
+        settings::server::FILE => Ok("/api/server"),
+        settings::node::FILE => Ok("/api/node"),
+        settings::blocking::FILE => Ok("/api/blocking"),
+        settings::clients::FILE => Ok("/api/clients"),
         other => Err(format!(
             "a running server takes {} over its socket, and not {other}. Stop the server to \
              change a file it does not serve",
@@ -541,7 +541,7 @@ pub(super) const SERVED_FILES: &str = "node.toml, server.toml, blocking.toml and
 
 /// Whether a generation can lack the file of this name, which then means every default.
 fn may_be_absent(name: &str) -> bool {
-    name == config::blocking::FILE || name == config::clients::FILE
+    name == settings::blocking::FILE || name == settings::clients::FILE
 }
 
 /// The name a submission carries, from `--as-file` or the name of the path, without reading it.
@@ -642,14 +642,14 @@ pub(super) fn show(roots: &Roots, setting: Option<&str>, json: bool) -> Result<(
         // As JSON whatever the value is: a table such as `server.zones` is an object, where the
         // TOML text of it was no JSON at all. Review found it.
         let value =
-            config::setting_value_of(&name, &text, key).map_err(|error| error.to_string())?;
+            settings::setting_value_of(&name, &text, key).map_err(|error| error.to_string())?;
         let value = serde_json::to_string(&value).map_err(|error| error.to_string())?;
         println!(
             "{{\"revision\":{revision},{},\"value\":{value}}}",
             json_field("setting", setting)
         );
     } else {
-        let value = config::setting_of(&name, &text, key).map_err(|error| error.to_string())?;
+        let value = settings::setting_of(&name, &text, key).map_err(|error| error.to_string())?;
         println!("{value}");
     }
     Ok(())
@@ -719,13 +719,13 @@ pub(super) fn rolled_back_offline(roots: &Roots, revision: u64) -> Result<String
         Err(error) => return Err(error.to_string()),
     };
     let mut said = format!("revision {applied} holds what revision {revision} held\n");
-    let blocking = match running_bytes(&manager, config::blocking::FILE)? {
-        Some(bytes) => config::Blocking::from_text(
+    let blocking = match running_bytes(&manager, settings::blocking::FILE)? {
+        Some(bytes) => settings::Blocking::from_text(
             &String::from_utf8_lossy(&bytes),
-            Path::new(config::blocking::FILE),
+            Path::new(settings::blocking::FILE),
         )
         .map_err(|error| error.to_string())?,
-        None => config::Blocking::default(),
+        None => settings::Blocking::default(),
     };
     drop(claim);
     if let Some(line) = setting_off_line(&blocking) {
@@ -738,7 +738,7 @@ pub(super) fn rolled_back_offline(roots: &Roots, revision: u64) -> Result<String
 /// The line of an offline command that records a revision with the setting `enabled = false` of
 /// `blocking.toml`. No commit of a server runs for such a revision, so its warning comes at the
 /// next start, and the command says so now.
-pub(super) fn setting_off_line(blocking: &config::Blocking) -> Option<&'static str> {
+pub(super) fn setting_off_line(blocking: &settings::Blocking) -> Option<&'static str> {
     (!blocking.enabled()).then_some(
         "warning: this revision turns blocking off for every client with the setting enabled = \
          false of blocking.toml, and the server warns of it again at its next start",
@@ -931,9 +931,11 @@ fn read_against(manager: &ConfigManager, revision: u64) -> Result<config::Agains
         .map(|identity| config::RecordTag::of(revision, &identity))
         .into_iter()
         .collect();
+    // The command line reads the record of the revision itself, as a strong tag names it.
     Ok(config::Against {
         tags,
         said: format!("revision {revision}"),
+        named_strong: true,
     })
 }
 

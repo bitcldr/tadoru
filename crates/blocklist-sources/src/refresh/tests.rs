@@ -57,7 +57,7 @@ fn running(roots: &Roots) -> (Arc<Live>, Arc<config::ConfigManager>) {
 fn submitted(
     manager: &config::ConfigManager,
     payload: config::Payload,
-) -> (u64, config::blocking::Blocking) {
+) -> (u64, settings::blocking::Blocking) {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let at = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let command = config::Command {
@@ -79,7 +79,7 @@ fn submitted(
 fn revised(
     manager: &config::ConfigManager,
     files: &[(&str, &str)],
-) -> (u64, config::blocking::Blocking) {
+) -> (u64, settings::blocking::Blocking) {
     let current = manager
         .generations()
         .current()
@@ -186,8 +186,8 @@ async fn a_publisher_that_cannot_be_followed_is_logged_with_no_text_of_it() {
             state: decided(dir.path().join("state")),
             runtime: decided(dir.path().join("run")),
         };
-        let blocking =
-            config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
+        let blocking = settings::blocking::Blocking::read(&root.join("blocking.toml"))
+            .expect("a checked file");
         let source = blocking.sources().first().expect("the source").clone();
         let manager = adopted(&roots);
         let fetcher = origin.fetcher();
@@ -244,7 +244,7 @@ async fn a_body_short_of_what_its_header_declares_is_refused() {
         runtime: decided(dir.path().join("run")),
     };
     let blocking =
-        config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
+        settings::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
     let source = blocking.sources().first().expect("the source").clone();
 
     // A good body first, so this proves the refusal keeps what was there rather than starting
@@ -339,7 +339,7 @@ async fn what_the_header_declares_lands_in_the_record() {
         runtime: decided(dir.path().join("run")),
     };
     let blocking =
-        config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
+        settings::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
     let source = blocking.sources().first().expect("the source").clone();
 
     let manager = adopted(&roots);
@@ -430,7 +430,7 @@ async fn a_published_list_read_from_disk_passes_the_whole_pass() {
         runtime: decided(dir.path().join("run")),
     };
     let blocking =
-        config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
+        settings::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
     let source = blocking.sources().first().expect("the source");
 
     let manager = adopted(&roots);
@@ -490,7 +490,7 @@ async fn a_pass_writes_the_pair_and_a_start_serves_it() {
         runtime: decided(dir.path().join("run")),
     };
     let blocking =
-        config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
+        settings::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
     let source = blocking.sources().first().expect("the source").clone();
 
     // The revision that runs holds the file, as the config root of a first boot does.
@@ -819,7 +819,7 @@ fn against(
 async fn served(
     manager: &Arc<config::ConfigManager>,
     revision: u64,
-    blocking: &config::blocking::Blocking,
+    blocking: &settings::blocking::Blocking,
 ) -> Vec<String> {
     let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
     let loaded = load(manager, Revision::new(revision), blocking, &sources).await;
@@ -845,7 +845,7 @@ async fn served(
 /// runs.
 async fn passed(
     manager: &Arc<config::ConfigManager>,
-    blocking: &config::blocking::Blocking,
+    blocking: &settings::blocking::Blocking,
 ) -> Outcome {
     let source = blocking.sources()[0].clone();
     let limits = blocking.limits_for(&source);
@@ -856,7 +856,7 @@ async fn passed(
 /// `blocking` from `body`, a hand edit of the checkout that no revision took.
 async fn stored_from_checkout(
     manager: &Arc<config::ConfigManager>,
-    blocking: &config::blocking::Blocking,
+    blocking: &settings::blocking::Blocking,
     body: &str,
 ) -> Outcome {
     let source = &blocking.sources()[0];
@@ -1095,7 +1095,7 @@ async fn sources_that_share_a_list_file_are_judged_each_against_it() {
     .unwrap();
     let manager = adopted(&roots);
     let first = manager.snapshot_of(1).expect("the first revision").blocking;
-    let pass_of = |blocking: &config::blocking::Blocking, id: &str| {
+    let pass_of = |blocking: &settings::blocking::Blocking, id: &str| {
         let source = blocking
             .sources()
             .iter()
@@ -1232,7 +1232,7 @@ async fn a_304_keeps_the_scope_and_the_floor_of_a_block_source() {
             ),
         )
         .unwrap();
-        config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file")
+        settings::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file")
     };
 
     let loose = file(2);
@@ -1366,25 +1366,25 @@ fn a_hard_link_into_the_root_is_read() {
 #[test]
 fn the_interval_follows_the_source_then_the_file_then_the_publisher() {
     let file = |hours: u32, floor: u32| {
-        let raw = config::raw::Blocking {
+        let raw = settings::raw::Blocking {
             refresh_hours: Some(hours),
             min_refresh_minutes: Some(floor),
-            ..config::raw::Blocking::default()
+            ..settings::raw::Blocking::default()
         };
-        config::blocking::Blocking::validate(raw, std::path::Path::new("blocking.toml"))
+        settings::blocking::Blocking::validate(raw, std::path::Path::new("blocking.toml"))
             .expect("a checked file")
     };
     let source = |refresh: Option<u32>| {
-        let raw = config::raw::Blocking {
-            source: Some(vec![config::raw::Source {
+        let raw = settings::raw::Blocking {
+            source: Some(vec![settings::raw::Source {
                 id: Some(String::from("ours")),
                 url: Some(String::from("https://lists.example.com/l.txt")),
                 refresh_hours: refresh,
-                ..config::raw::Source::default()
+                ..settings::raw::Source::default()
             }]),
-            ..config::raw::Blocking::default()
+            ..settings::raw::Blocking::default()
         };
-        config::blocking::Blocking::validate(raw, std::path::Path::new("blocking.toml"))
+        settings::blocking::Blocking::validate(raw, std::path::Path::new("blocking.toml"))
             .expect("a checked file")
             .sources()
             .first()
@@ -1535,16 +1535,16 @@ fn a_deletion_that_did_not_work_is_not_reported() {
 #[test]
 fn a_deadline_is_only_good_for_the_source_it_was_set_for() {
     let of = |url: &str, subtree: bool| {
-        let raw = config::raw::Blocking {
-            source: Some(vec![config::raw::Source {
+        let raw = settings::raw::Blocking {
+            source: Some(vec![settings::raw::Source {
                 id: Some(String::from("ours")),
                 url: Some(String::from(url)),
                 subtree: Some(subtree),
-                ..config::raw::Source::default()
+                ..settings::raw::Source::default()
             }]),
-            ..config::raw::Blocking::default()
+            ..settings::raw::Blocking::default()
         };
-        config::blocking::Blocking::validate(raw, std::path::Path::new("blocking.toml"))
+        settings::blocking::Blocking::validate(raw, std::path::Path::new("blocking.toml"))
             .expect("a checked file")
             .sources()
             .first()
@@ -1573,15 +1573,15 @@ fn a_deadline_is_only_good_for_the_source_it_was_set_for() {
         "a compile setting that changed empties the source until it is read again"
     );
     // So does a change of the action, which the fingerprint holds for an allow source.
-    let allow = config::blocking::Blocking::validate(
-        config::raw::Blocking {
-            source: Some(vec![config::raw::Source {
+    let allow = settings::blocking::Blocking::validate(
+        settings::raw::Blocking {
+            source: Some(vec![settings::raw::Source {
                 id: Some(String::from("ours")),
                 url: Some(String::from("https://lists.example.com/one.txt")),
                 action: Some(String::from("allow")),
-                ..config::raw::Source::default()
+                ..settings::raw::Source::default()
             }]),
-            ..config::raw::Blocking::default()
+            ..settings::raw::Blocking::default()
         },
         std::path::Path::new("blocking.toml"),
     )
@@ -2554,14 +2554,14 @@ async fn a_restart_after_a_new_file_serves_the_new_file_and_not_the_stored_set()
 /// clock in `NextReads::next_at`, or take the wall time from anything but the clock now.
 #[test]
 fn a_next_read_that_is_due_gives_no_time() {
-    let blocking = config::blocking::Blocking::validate(
-        config::raw::Blocking {
-            source: Some(vec![config::raw::Source {
+    let blocking = settings::blocking::Blocking::validate(
+        settings::raw::Blocking {
+            source: Some(vec![settings::raw::Source {
                 id: Some(String::from("ours")),
                 url: Some(String::from("https://lists.example.com/one.txt")),
-                ..config::raw::Source::default()
+                ..settings::raw::Source::default()
             }]),
-            ..config::raw::Blocking::default()
+            ..settings::raw::Blocking::default()
         },
         std::path::Path::new("blocking.toml"),
     )
@@ -4021,7 +4021,11 @@ async fn a_list_file_that_the_system_does_not_open_is_tried_again_in_half_a_minu
 fn only_a_fact_of_the_generation_is_lasting() {
     let file = std::path::Path::new("blocklists/x.txt");
     let invalid = |problem: &str| {
-        config::CommandError::Invalid(config::ConfigError::invalid(file, "configuration", problem))
+        config::CommandError::Invalid(settings::ConfigError::invalid(
+            file,
+            "configuration",
+            problem,
+        ))
     };
     assert!(lasting(&invalid("does not match what was recorded for it")));
     assert!(lasting(&invalid("is larger than 16777216 bytes")));
@@ -4030,7 +4034,7 @@ fn only_a_fact_of_the_generation_is_lasting() {
     )));
     let system = std::io::Error::from_raw_os_error(24);
     assert!(!lasting(&config::CommandError::Invalid(
-        config::ConfigError::unreadable(file, &system)
+        settings::ConfigError::unreadable(file, &system)
     )));
 }
 

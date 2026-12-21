@@ -6,7 +6,7 @@
 //! rather than per page.
 //!
 //! The pages held to a list the code owns have their own tests beside that code:
-//! `manual/server/configuration.md` in `crates/config/src/raw.rs`, `manual/server/cli.md` in
+//! `manual/server/configuration.md` in `crates/settings/src/raw.rs`, `manual/server/cli.md` in
 //! `tadoru/src/main.rs`, and the generated `manual/server/api.md` in
 //! `crates/api/src/reference.rs`. `manual/server/observability.md` names every metric, and the
 //! names live in six crates, so its test is here and reads their `telemetry.rs` files.

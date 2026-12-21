@@ -24,12 +24,12 @@ async fn health_of(
     (status, read)
 }
 
-fn node(text: &str) -> config::Node {
-    let raw: config::raw::Node = toml::from_str(text).unwrap();
-    config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
+fn node(text: &str) -> settings::Node {
+    let raw: settings::raw::Node = toml::from_str(text).unwrap();
+    settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
 }
 
-fn field(node: &config::Node, reports: Reports) -> serde_json::Value {
+fn field(node: &settings::Node, reports: Reports) -> serde_json::Value {
     serde_json::to_value(TelemetryHealth::of(node, &reports, None)).unwrap()
 }
 

@@ -5,8 +5,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::walk_set;
-use crate::error::ConfigError;
 use crate::walk::{Point, hook};
+use settings::error::ConfigError;
 
 /// A config root, and beside it a directory outside the root that holds files of the same names
 /// with other bytes. Every byte outside holds the word `outside`.

@@ -108,7 +108,7 @@ fn three_updates() -> (tempfile::TempDir, ConfigManager, Arc<Live>, Vec<u8>) {
 fn the_scan_of_the_commands_that_wait_leaves_a_place_unread() {
     let (dir, manager, _live, bytes) = three_updates();
     drop(manager);
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let scan = move |zones: std::path::PathBuf| {
         move || {
             journaled_commands(
@@ -552,7 +552,7 @@ fn the_finish_of_a_new_journal_refuses_a_place_that_is_not_read() {
 fn the_move_aside_of_a_journal_refuses_a_place_that_is_not_read() {
     let (dir, manager, _live, bytes) = three_updates();
     drop(manager);
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let aside = journal(&dir).with_file_name(format!("{FILE}.torn"));
     let moved = |zones: std::path::PathBuf| {
         within_deadline("the move aside", move || {

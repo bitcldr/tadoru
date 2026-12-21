@@ -284,7 +284,7 @@ impl RunningProxy {
 #[derive(Clone)]
 pub struct Certificate {
     pub listeners: Arc<crate::listeners::Listeners>,
-    pub live: Arc<config::Live>,
+    pub live: Arc<settings::Live>,
 }
 
 impl Readers {

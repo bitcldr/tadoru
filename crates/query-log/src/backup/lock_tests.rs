@@ -20,7 +20,7 @@ use crate::Column;
 use crate::OneIn;
 use crate::durable::Step;
 use crate::durable::hooks::Recorder;
-use crate::flow::testing::{NOW, PATIENCE, Run, free, send, shown, taken};
+use crate::flow::testing::{NOW, PATIENCE, Run, free, send, shown, step_shown, taken};
 use crate::frame;
 use crate::rollup::bench::{Bench, in_the_log, in_the_seals, same};
 use crate::rollup::{Closed, DAY_MS, HOUR_MS, OPEN_HOUR};
@@ -818,7 +818,7 @@ fn a_stall_at_the_owed_days_of_the_writer_writes_them_soon_after_the_backup() {
     send(&run, 0, 5, NOVEMBER + 1);
     taken(&run);
     shown(&run, 5);
-    run.step(Duration::from_secs(3_600));
+    step_shown(&run, Duration::from_secs(3_600));
     run.step_until("the seal of 22:00", Duration::from_secs(600), |_| {
         seals(run.root.path())
             .iter()

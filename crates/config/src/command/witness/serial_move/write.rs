@@ -73,7 +73,7 @@ impl ConfigManager {
     /// row `row`, at `now` for the ledger and `at` for the row and the frames.
     pub(super) fn write_move(
         &self,
-        (applying, live): (&Applying<'_>, &crate::live::Live),
+        (applying, live): (&Applying<'_>, &settings::live::Live),
         id: &zone::ZoneId,
         (candidate, to, reason): (&zone::Zone, Serial, MoveReason),
         (row, now, at): (Option<&state::WitnessRow>, i64, i64),

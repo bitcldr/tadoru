@@ -1332,7 +1332,7 @@ impl Policy {
                 .to_vec()
         };
         // A network covers another where it holds the other whole, as the check of the set reads
-        // it for a narrower zone (`config::cross_file`), which errs on the side of the narrowed
+        // it for a narrower zone (`settings::cross_file`), which errs on the side of the narrowed
         // zone. A recursion list holds the owner's list where the clients that it allows hold
         // every address of it, deny entries applied ([`tadoru_core::Recursion::covers`]), as the
         // check of the set reads it for a route. Review found a list of two halves refused.

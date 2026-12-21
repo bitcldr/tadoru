@@ -70,13 +70,16 @@ pub struct CatalogMemberRow {
 }
 
 /// Whether `snapshot` holds `id` as a catalog zone.
-pub(crate) fn is_catalog(snapshot: &config::Snapshot, id: &zone::ZoneId) -> bool {
+pub(crate) fn is_catalog(snapshot: &settings::Snapshot, id: &zone::ZoneId) -> bool {
     snapshot.catalogs.contains(id)
 }
 
 /// The members of the catalog zone `catalog` of `snapshot`, as its build lists them. `None` where
 /// the snapshot keeps no list of it, which no revision of this server gives.
-pub(crate) fn catalog_row(snapshot: &config::Snapshot, catalog: &zone::Zone) -> Option<CatalogRow> {
+pub(crate) fn catalog_row(
+    snapshot: &settings::Snapshot,
+    catalog: &zone::Zone,
+) -> Option<CatalogRow> {
     let read = snapshot.catalog_members.get(catalog.id())?;
     let members = read
         .members()
@@ -106,7 +109,7 @@ pub(crate) fn catalog_row(snapshot: &config::Snapshot, catalog: &zone::Zone) -> 
 
 /// The ids of the zones that the catalog zone `id` of `snapshot` lists, sorted: the zones that
 /// name it in `catalog` or in `catalog_leaving`. Empty where `id` is no catalog zone.
-pub(crate) fn members_of(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Vec<String> {
+pub(crate) fn members_of(snapshot: &settings::Snapshot, id: &zone::ZoneId) -> Vec<String> {
     let Some(read) = snapshot
         .catalog_members
         .get(id)
@@ -126,7 +129,7 @@ pub(crate) fn members_of(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Vec<
 
 /// The id of the zone of an operator of `snapshot` at `name`, in any case.
 fn member_zone<'s>(
-    snapshot: &'s config::Snapshot,
+    snapshot: &'s settings::Snapshot,
     name: &dns_proto::Name<'_>,
 ) -> Option<&'s zone::ZoneId> {
     snapshot

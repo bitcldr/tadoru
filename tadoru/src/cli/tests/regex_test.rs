@@ -75,12 +75,12 @@ fn the_running_form_names_the_rule_the_group_and_the_answer() {
     let (_dir, roots) = adopted();
     submitted(
         &roots,
-        config::clients::FILE,
+        settings::clients::FILE,
         "[[group]]\nname = \"kids\"\nsources = \"all\"\n",
     );
     submitted(
         &roots,
-        config::blocking::FILE,
+        settings::blocking::FILE,
         "[[regex]]\npattern = \"^ads\\\\.\"\ngroups = [\"kids\"]\nmode = \
          \"nxdomain\"\n\n[[regex]]\npattern = \"^track\\\\.\"\n",
     );
@@ -121,12 +121,12 @@ fn the_running_report_reads_as_a_whole() {
     let (_dir, roots) = adopted();
     submitted(
         &roots,
-        config::clients::FILE,
+        settings::clients::FILE,
         "[[group]]\nname = \"aaa\"\nsources = \"all\"\n",
     );
     submitted(
         &roots,
-        config::blocking::FILE,
+        settings::blocking::FILE,
         "[[regex]]\npattern = \"^ads\\\\.\"\nmode = \"address\"\nblock_v4 = \"10.0.0.1\"\n",
     );
     let revision = config::Generations::new(&roots.state.path)
@@ -179,7 +179,7 @@ fn the_answer_depends_on_the_query_type() {
     let (_dir, roots) = adopted();
     submitted(
         &roots,
-        config::blocking::FILE,
+        settings::blocking::FILE,
         "block_report = true\n\n[[regex]]\npattern = \"^ads\\\\.\"\nmode = \
          \"address\"\nblock_v4 = \"10.0.0.1\"\n",
     );
@@ -215,12 +215,12 @@ fn a_group_that_tests_nothing_says_so() {
     let (_dir, roots) = adopted();
     submitted(
         &roots,
-        config::clients::FILE,
+        settings::clients::FILE,
         "[[group]]\nname = \"open\"\nsources = \"all\"\nblocking = false\n",
     );
     submitted(
         &roots,
-        config::blocking::FILE,
+        settings::blocking::FILE,
         "[[regex]]\npattern = \"^ads\\\\.\"\n",
     );
 
@@ -241,7 +241,7 @@ fn an_allow_rule_beats_a_block_rule_in_the_report() {
     let (_dir, roots) = adopted();
     submitted(
         &roots,
-        config::blocking::FILE,
+        settings::blocking::FILE,
         "[[regex]]\npattern = \"^ads\\\\.\"\n\n[[regex]]\npattern = \
          \"^ads\\\\.example\\\\.com\"\naction = \"allow\"\n",
     );
@@ -259,7 +259,7 @@ fn the_running_form_asks_as_the_type_it_was_given() {
     let (_dir, roots) = adopted();
     submitted(
         &roots,
-        config::blocking::FILE,
+        settings::blocking::FILE,
         "[[regex]]\npattern = \"^ads\\\\.\"\nqtype = [\"AAAA\"]\n",
     );
 

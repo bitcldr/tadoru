@@ -477,7 +477,7 @@ fn clock_on(dir: &std::path::Path, host: &Host, reliance: Reliance) -> Arc<Share
 /// The sweeper of the tests, with `busy` for the queue of updates.
 fn sweeper(
     manager: &Arc<config::ConfigManager>,
-    live: &Arc<config::Live>,
+    live: &Arc<settings::Live>,
     clock: &Arc<SharedClock>,
     busy: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> (Sweeper, Arc<Counts>) {

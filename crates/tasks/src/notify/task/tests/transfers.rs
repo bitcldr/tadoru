@@ -129,16 +129,16 @@ async fn ask(service: &DnsService, apex: &str, from: IpAddr) -> Result<Transfer,
 }
 
 /// A `[zones]` that lets each client of `127.0.0.0/8` transfer each zone.
-fn transferring_server() -> config::Server {
-    let raw: config::raw::Server =
+fn transferring_server() -> settings::Server {
+    let raw: settings::raw::Server =
         toml::from_str("[[zones.transfer.allow]]\nfrom = [\"127.0.0.0/8\"]\n").unwrap();
-    config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
+    settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
 }
 
 /// The revision `revision` with `zones_of`, which `service` serves first, with the settings that a
 /// transfer reads, copied from the snapshot as the binary copies them, so a secondary that a
 /// NOTIFY of it reaches transfers the new serial.
-fn served(service: &DnsService, revision: u64, zones_of: Vec<Zone>) -> config::Snapshot {
+fn served(service: &DnsService, revision: u64, zones_of: Vec<Zone>) -> settings::Snapshot {
     let snapshot = snapshot(revision, transferring_server(), zones_of);
     let settings = pipeline::Settings {
         zone_query_from: snapshot.server.zone_defaults().query_from().to_vec(),
@@ -166,7 +166,7 @@ async fn three_at_once(holds: bool) {
             .map(|id| notifying(read(id, serial, ""), &to, None))
             .to_vec()
     };
-    let live = Arc::new(config::Live::new(served(&service, 1, with(1))));
+    let live = Arc::new(settings::Live::new(served(&service, 1, with(1))));
     let _task = started_on(&live, service.clone(), UpstreamClient::new());
     // The start rounds carry the serial that the secondary holds, so it asks for no transfer.
     pass(200).await;
@@ -297,7 +297,7 @@ async fn from_the_neighbor(prior: u32) -> BestEffort {
         let transfer = ask(&service, "example.test.", neighbor).await;
         transfer.expect("a start inside the limit").end(Ended::Sent);
     }
-    let live = Arc::new(config::Live::new(first));
+    let live = Arc::new(settings::Live::new(first));
     let _task = started_on(&live, service.clone(), UpstreamClient::new());
     pass(5).await;
     let seen = secondary.seen();

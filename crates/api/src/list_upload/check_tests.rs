@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use blocklist::gate::Refusal;
 use blocklist::{Action, Compiled, Compiler, Sources};
-use config::blocking::{Blocking, Source};
+use settings::blocking::{Blocking, Source};
 
 use super::hooks;
 

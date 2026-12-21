@@ -51,7 +51,7 @@ pub struct RecordsImported {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// The serial of the SOA of the zone after the merge.
-    #[serde(with = "config::serial_number")]
+    #[serde(with = "settings::serial_number")]
     #[schema(value_type = u32)]
     pub serial: Serial,
     /// The records of the file that the zone did not serve, which the merge added.

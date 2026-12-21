@@ -251,10 +251,10 @@ fn read_back(manager: &config::ConfigManager, file: SettingsFile) -> serde_json:
     let text = text_of(manager, file).expect("the generation holds the file");
     let value = match file {
         SettingsFile::Blocking => {
-            serde_json::to_value(toml::from_str::<config::raw::Blocking>(&text).unwrap())
+            serde_json::to_value(toml::from_str::<settings::raw::Blocking>(&text).unwrap())
         }
         SettingsFile::Clients => {
-            serde_json::to_value(toml::from_str::<config::raw::Clients>(&text).unwrap())
+            serde_json::to_value(toml::from_str::<settings::raw::Clients>(&text).unwrap())
         }
         _ => panic!("not a file of this test"),
     };
@@ -682,7 +682,7 @@ async fn the_blocking_reads_answer_as_the_direct_ones() {
     for file in OPTIONAL {
         for case in ["there", "filled", "absent", "damaged"] {
             // A file with a client in it, so a read that gives the default for any bytes differs.
-            if case == "filled" && file.path() != config::clients::FILE {
+            if case == "filled" && file.path() != settings::clients::FILE {
                 continue;
             }
             let served = fixture();
@@ -734,7 +734,7 @@ async fn the_blocking_reads_answer_as_the_direct_ones() {
                 }
                 (case, direct, _) => panic!("{file:?} {case}: {:?}", direct.map(|v| v.len())),
             }
-            if file.path() == config::clients::FILE {
+            if file.path() == settings::clients::FILE {
                 let direct = crate::routes::clients_file_on(&served.manager, revision);
                 let blocking = crate::routes::clients_file_at(&served.state, revision).await;
                 match (case, direct, blocking) {
@@ -743,12 +743,12 @@ async fn the_blocking_reads_answer_as_the_direct_ones() {
                         assert_eq!(blocking.status(), StatusCode::INTERNAL_SERVER_ERROR);
                     }
                     (case, Ok(direct), Ok(blocking)) => {
-                        let value = |file: &config::raw::Clients| serde_json::to_value(file);
+                        let value = |file: &settings::raw::Clients| serde_json::to_value(file);
                         assert_eq!(value(&direct).unwrap(), value(&blocking).unwrap());
                         // The file as the parse of its text, and the empty file where it is
                         // absent, so a read that gives the default for any bytes fails.
                         let text = text_of(&served.manager, file).unwrap_or_default();
-                        let parsed: config::raw::Clients = toml::from_str(&text).unwrap();
+                        let parsed: settings::raw::Clients = toml::from_str(&text).unwrap();
                         assert_eq!(case == "filled", parsed.client.is_some(), "{case}");
                         assert_eq!(value(&blocking).unwrap(), value(&parsed).unwrap(), "{case}");
                     }

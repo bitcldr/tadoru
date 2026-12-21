@@ -253,10 +253,10 @@ fn sample(published: Arc<ArcSwap<AnchorReport>>, every: Duration) {
 }
 
 /// What the configuration treats as a supported algorithm, for the validator and for the tracker.
-pub fn support(server: &config::Server) -> Support {
+pub fn support(server: &settings::Server) -> Support {
     Support::new(match server.dnssec_sha1() {
-        config::Sha1::Insecure => resolver::Sha1::Insecure,
-        config::Sha1::Validate => resolver::Sha1::Validate,
+        settings::Sha1::Insecure => resolver::Sha1::Insecure,
+        settings::Sha1::Validate => resolver::Sha1::Validate,
     })
 }
 
@@ -281,7 +281,7 @@ pub fn watch(
     report: Arc<ArcSwap<AnchorReport>>,
     anchors: Arc<resolver::Anchors>,
     service: DnsService,
-    live: Arc<config::Live>,
+    live: Arc<settings::Live>,
     clock: Arc<ClockGate>,
 ) {
     let mut revisions = live.changed();
@@ -306,7 +306,7 @@ pub fn watch(
     tokio::spawn(async move {
         loop {
             let snapshot = live.snapshot();
-            let on = snapshot.revision != config::Live::NOTHING_PUBLISHED
+            let on = snapshot.revision != settings::Live::NOTHING_PUBLISHED
                 && snapshot.server.dnssec_validation();
             let at = Instant::now();
             let wake = if !on {
@@ -369,7 +369,7 @@ struct Task {
 /// A fetch that did not start is not an attempt. It changes neither the tracker nor the file, and
 /// the task tries again at the retry time. The algorithm support is read after the fetch, so a
 /// reload of `dnssec_sha1` while it waits applies to this set.
-async fn refresh(mut task: Task, service: &DnsService, live: &config::Live) -> Task {
+async fn refresh(mut task: Task, service: &DnsService, live: &settings::Live) -> Task {
     let fetched = match service.root_keys().await {
         RootKeys::Skipped => {
             let retry = task.tracker.retry_after(SystemTime::now());

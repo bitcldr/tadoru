@@ -73,7 +73,7 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
 /// The journal of `lab-test` in `dir`.
 fn lab_journal(dir: &std::path::Path) -> std::path::PathBuf {
     dir.join("state")
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("lab-test")
         .join(zone_store::journal::FILE)
 }
@@ -306,7 +306,7 @@ fn a_cut_and_a_remake_before_the_start_each_stop_the_zone_freeze_uncertain() {
         drop(manager);
         assert_eq!(after_a_start(&dir, NOW + 200).0, 2, "remake {remake}");
         let path = state_root(&dir)
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join("lab-test")
             .join(zone_store::journal::FILE);
         let mut bytes = std::fs::read(&path).unwrap();
@@ -381,7 +381,7 @@ fn a_cut_and_a_remake_each_followed_by_a_statement_lead_to_one_move() {
         drop(manager);
         assert_eq!(after_a_start(&dir, NOW + 200).0, 2, "remake {remake}");
         let path = state_root(&dir)
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join("lab-test")
             .join(zone_store::journal::FILE);
         let mut bytes = std::fs::read(&path).unwrap();
@@ -661,7 +661,7 @@ fn a_stop_for_the_journal_outlives_the_owed_wake() {
     let waiting = stop_in(&live, "example-test").flatten().unwrap();
     assert!(waiting.contains("change of records"), "{waiting}");
     let path = state_root(&dir)
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("example-test")
         .join(zone_store::journal::FILE);
     let mut bytes = std::fs::read(&path).unwrap();
@@ -741,7 +741,7 @@ fn frames_of_example(dir: &tempfile::TempDir) -> Vec<(zone::journal::Kind, u32, 
 /// The journal of `example-test` under the state root of `dir`.
 fn example_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
     state_root(dir)
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("example-test")
         .join(zone_store::journal::FILE)
 }

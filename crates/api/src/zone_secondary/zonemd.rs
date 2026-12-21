@@ -22,12 +22,12 @@ pub enum ZonemdPolicy {
     Require,
 }
 
-impl From<config::zones::ZonemdPolicy> for ZonemdPolicy {
-    fn from(policy: config::zones::ZonemdPolicy) -> Self {
+impl From<settings::zones::ZonemdPolicy> for ZonemdPolicy {
+    fn from(policy: settings::zones::ZonemdPolicy) -> Self {
         match policy {
-            config::zones::ZonemdPolicy::Off => Self::Off,
-            config::zones::ZonemdPolicy::Verify => Self::Verify,
-            config::zones::ZonemdPolicy::Require => Self::Require,
+            settings::zones::ZonemdPolicy::Off => Self::Off,
+            settings::zones::ZonemdPolicy::Verify => Self::Verify,
+            settings::zones::ZonemdPolicy::Require => Self::Require,
         }
     }
 }
@@ -39,7 +39,7 @@ pub struct ZonemdVerificationRow {
     #[schema(value_type = u64)]
     pub at: UnixSeconds,
     /// The serial of the SOA record of the copy that it verified.
-    #[serde(with = "config::serial_number")]
+    #[serde(with = "settings::serial_number")]
     #[schema(value_type = u32)]
     pub serial: Serial,
     /// What it decided.

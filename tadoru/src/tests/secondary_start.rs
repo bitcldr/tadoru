@@ -166,7 +166,7 @@ fn started(
 ) -> (
     tempfile::TempDir,
     Arc<config::ConfigManager>,
-    Arc<config::Live>,
+    Arc<settings::Live>,
 ) {
     let dir = tempfile::tempdir().unwrap();
     let decided = |name: &str| config::Decided {
@@ -191,7 +191,7 @@ fn started(
     };
     writer.submit(command("secondary", file), NOW).unwrap();
     drop(writer);
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     let manager = config::ConfigManager::open(&roots)
         .unwrap()
         .with_live(Arc::clone(&live));
@@ -211,7 +211,7 @@ fn started(
 
 /// A NOTIFY of [`APEX`] from the host of `primary`, from another port, over UDP through
 /// `service`, which serves the revision in force of `live`. Its code, or `None` for no answer.
-async fn notify(service: &DnsService, live: &config::Live, primary: SocketAddr) -> Option<Rcode> {
+async fn notify(service: &DnsService, live: &settings::Live, primary: SocketAddr) -> Option<Rcode> {
     let snapshot = live.snapshot();
     service.reload(
         tadoru_core::Revision::new(snapshot.revision),
@@ -243,7 +243,7 @@ async fn within(most: Duration, done: impl Fn() -> bool) -> bool {
 }
 
 /// The serial that the revision in force serves for [`APEX`], and the reason of its stop.
-fn served(live: &config::Live) -> (Option<u32>, Option<String>) {
+fn served(live: &settings::Live) -> (Option<u32>, Option<String>) {
     let snapshot = live.snapshot();
     let zone = snapshot
         .zones
@@ -260,7 +260,7 @@ fn served(live: &config::Live) -> (Option<u32>, Option<String>) {
 /// it takes, with the API's end of its asks and of its report, which the binary keeps until the
 /// stop.
 fn refreshing(
-    live: &Arc<config::Live>,
+    live: &Arc<settings::Live>,
     manager: &Arc<config::ConfigManager>,
     dir: &tempfile::TempDir,
 ) -> (secondary::Watching, DnsService, api::CopyRefresh) {

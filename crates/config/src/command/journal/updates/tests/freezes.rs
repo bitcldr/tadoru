@@ -269,7 +269,7 @@ fn a_journal_of_unknown_origin_is_read_for_its_freeze() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     update_n(&manager, 0, 200);
     let serial = last_serial(&dir);
     append_marks(
@@ -330,7 +330,7 @@ fn a_listed_zone_is_read_for_its_freeze() {
             replacement: None,
         };
         let mut made =
-            Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+            Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
         for transaction in transactions {
             made.append(transaction).unwrap();
         }
@@ -1117,7 +1117,7 @@ fn a_blind_rollback_is_refused_where_the_running_zones_do_not_list() {
     let zones = manager
         .generations
         .directory(running)
-        .join(crate::zones::DIR);
+        .join(crate::ZONES_DIR);
     let mode = |mode| std::fs::Permissions::from_mode(mode);
     std::fs::set_permissions(&zones, mode(0o000)).unwrap();
     // A user that the mode does not stop, such as root, cannot run this test.
@@ -1291,7 +1291,7 @@ fn a_freeze_of_a_zone_that_cannot_take_one_is_refused() {
             let journal = dir
                 .path()
                 .join("state")
-                .join(crate::zones::DIR)
+                .join(crate::ZONES_DIR)
                 .join(zone.as_str())
                 .join(FILE);
             assert!(!journal.exists(), "no journal written");
@@ -1473,7 +1473,7 @@ fn a_freeze_of_a_zone_whose_journal_is_missing_names_the_first_update() {
         .submit_update(command("u1", add("a", 1)), 310)
         .unwrap();
     let (_, reading) = Journal::open(
-        &dir.path().join("state").join(crate::zones::DIR),
+        &dir.path().join("state").join(crate::ZONES_DIR),
         &example_test(),
     )
     .unwrap();

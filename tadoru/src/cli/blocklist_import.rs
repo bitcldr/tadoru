@@ -201,7 +201,7 @@ impl Run<'_> {
             lines.push(format!(
                 "the {} that asked for an address answer with {address}, which is what {} holds",
                 noun(added),
-                config::blocking::FILE
+                settings::blocking::FILE
             ));
         }
         Ok(lines)
@@ -302,7 +302,7 @@ impl Run<'_> {
             quoted(&self.roots.runtime.path.display().to_string()),
             into_word(self.which),
             quoted(self.again),
-            config::blocking::FILE
+            settings::blocking::FILE
         ));
         said
     }
@@ -347,7 +347,7 @@ impl Run<'_> {
             ),
             Err(_) => unread(format!(
                 "{} of revision {revision} does not take the file",
-                config::blocking::FILE
+                settings::blocking::FILE
             )),
         }
     }

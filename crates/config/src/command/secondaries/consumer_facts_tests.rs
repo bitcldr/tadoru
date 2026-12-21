@@ -8,7 +8,7 @@ use tadoru_core::ChangeOrigin;
 
 use crate::command::tests::{id, manager};
 use crate::command::{Command, ConfigManager, Payload};
-use crate::live::{Live, Snapshot};
+use settings::live::{Live, Snapshot};
 
 const NOW: i64 = 1_791_374_400;
 

@@ -13,8 +13,8 @@ use std::sync::Arc;
 /// root, `telemetry.sqlite` with its copies and its side files, refuse nothing: no store reads them.
 pub(crate) fn asked(
     roots: &config::Roots,
-    node: &config::Node,
-    server: &config::Server,
+    node: &settings::Node,
+    server: &settings::Server,
 ) -> query_log::Asked {
     let asked = query_log::Asked {
         storage: node.telemetry_storage(),

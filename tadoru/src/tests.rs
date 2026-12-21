@@ -55,7 +55,7 @@ async fn a_task_that_panics_is_logged_by_its_id_alone() {
         (Writer::Watcher, "the watcher did not stop cleanly"),
         (Writer::Applier, "the applier did not close cleanly"),
     ] {
-        for format in [config::LogFormat::Text, config::LogFormat::Json] {
+        for format in [settings::LogFormat::Text, settings::LogFormat::Json] {
             let said = crate::logging::logged_as(format, || did_not_stop(writer, &error));
             assert!(said.contains(line), "{said}");
             assert!(said.contains(&task), "{said}");
@@ -174,10 +174,10 @@ fn the_child_that_looks_with_no_budget_left() {
 /// leave `max_bytes` at the default, and it is 1024 MiB; read `retention_days` for the counts.
 #[test]
 fn the_bounds_of_the_query_log_come_from_the_generation() {
-    let raw: config::raw::Server =
+    let raw: settings::raw::Server =
         toml::from_str("retention_days = 7\nretention_mib = 128\nstats_retention_days = 90")
             .unwrap();
-    let settings = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    let settings = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
     assert_eq!(
         retention(&settings),
         Retention {
@@ -199,7 +199,7 @@ fn the_bounds_of_the_query_log_come_from_the_generation() {
 /// or count block rules for an allow source.
 #[test]
 fn the_rules_gauge_counts_the_rules_of_the_action_of_a_source() {
-    let file = config::blocking::Blocking::from_text(
+    let file = settings::blocking::Blocking::from_text(
         "[[source]]\nid = \"mixed\"\nurl = \"https://lists.example.com/a\"\n\
          [[source]]\nid = \"unread\"\nurl = \"https://lists.example.com/b\"\n",
         std::path::Path::new("/etc/tadoru/blocking.toml"),
@@ -247,7 +247,7 @@ fn the_rules_gauge_counts_the_rules_of_the_action_of_a_source() {
 
     // A revision turns the same source to allow. The set of the block source is still held,
     // under its old key, and no pass has compiled the allow set yet.
-    let allowed = config::blocking::Blocking::from_text(
+    let allowed = settings::blocking::Blocking::from_text(
         "[[source]]\nid = \"mixed\"\nurl = \"https://lists.example.com/a\"\n\
          action = \"allow\"\n",
         std::path::Path::new("/etc/tadoru/blocking.toml"),
@@ -489,11 +489,11 @@ fn a_start_with_no_pointer_refuses_a_store_not_known_to_be_empty() {
 #[test]
 fn the_preflight_refuses_a_forward_that_points_at_this_node() {
     let checked = |listen: &str, forwards: &str| {
-        let node: config::raw::Node = toml::from_str(listen).expect("valid TOML");
-        let node = config::Node::validate(node, std::path::Path::new("node.toml"))
+        let node: settings::raw::Node = toml::from_str(listen).expect("valid TOML");
+        let node = settings::Node::validate(node, std::path::Path::new("node.toml"))
             .expect("valid node.toml");
-        let server: config::raw::Server = toml::from_str(forwards).expect("valid TOML");
-        let server = config::Server::validate(server, std::path::Path::new("server.toml"))
+        let server: settings::raw::Server = toml::from_str(forwards).expect("valid TOML");
+        let server = settings::Server::validate(server, std::path::Path::new("server.toml"))
             .expect("valid server.toml");
         (node, server)
     };
@@ -508,7 +508,7 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
         root,
         &server,
         &node,
-        config::cross_file::Dns01Zones::alone(&none),
+        settings::cross_file::Dns01Zones::alone(&none),
     )
     .expect_err("that destination is this server");
     assert!(refused.contains("127.0.0.1:5300"), "{refused}");
@@ -525,7 +525,7 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
             root,
             &server,
             &node,
-            config::cross_file::Dns01Zones::alone(&none)
+            settings::cross_file::Dns01Zones::alone(&none)
         )
         .is_ok()
     );
@@ -545,7 +545,7 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
                 root,
                 &server,
                 &node,
-                config::cross_file::Dns01Zones::alone(&none)
+                settings::cross_file::Dns01Zones::alone(&none)
             )
             .is_ok(),
             "{api}"
@@ -563,7 +563,7 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
             root,
             &server,
             &node,
-            config::cross_file::Dns01Zones::alone(&none),
+            settings::cross_file::Dns01Zones::alone(&none),
         )
         .expect_err("console_listen");
         assert_eq!(
@@ -578,7 +578,7 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
             root,
             &server,
             &node,
-            config::cross_file::Dns01Zones::alone(&none)
+            settings::cross_file::Dns01Zones::alone(&none)
         )
         .is_ok()
     );
@@ -590,7 +590,7 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
             root,
             &server,
             &node,
-            config::cross_file::Dns01Zones::alone(&none)
+            settings::cross_file::Dns01Zones::alone(&none)
         )
         .is_ok()
     );
@@ -606,7 +606,7 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
             root,
             &server,
             &node,
-            config::cross_file::Dns01Zones::alone(&none)
+            settings::cross_file::Dns01Zones::alone(&none)
         )
         .is_ok()
     );
@@ -645,7 +645,7 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
             root,
             &server,
             &node,
-            config::cross_file::Dns01Zones::alone(&zones),
+            settings::cross_file::Dns01Zones::alone(&zones),
         );
         assert!(taken.is_ok(), "{text}: {taken:?}");
     }
@@ -655,7 +655,7 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
         root,
         &server,
         &node,
-        config::cross_file::Dns01Zones::alone(&zones),
+        settings::cross_file::Dns01Zones::alone(&zones),
     )
     .expect_err("no zone");
     assert!(refused.contains("in no zone of this server"), "{refused}");
@@ -671,7 +671,7 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
             root,
             &server,
             &node,
-            config::cross_file::Dns01Zones::alone(&none)
+            settings::cross_file::Dns01Zones::alone(&none)
         )
         .is_ok()
     );
@@ -695,12 +695,12 @@ fn preflighted() -> (tempfile::TempDir, config::ConfigManager) {
     let root = roots.config.path.clone();
     let manager = config::ConfigManager::open(&roots)
         .unwrap()
-        .with_preflight(Box::new(move |snapshot: &config::Snapshot| {
+        .with_preflight(Box::new(move |snapshot: &settings::Snapshot| {
             node_refusals(
                 &root,
                 &snapshot.server,
                 &snapshot.node,
-                config::cross_file::Dns01Zones::of(snapshot),
+                settings::cross_file::Dns01Zones::of(snapshot),
             )
             .map_err(config::MachineRefusal::Node)
         }));
@@ -820,7 +820,7 @@ fn the_stop_lets_a_held_change_land_and_refuses_the_next() {
     let manager = Arc::new(
         config::ConfigManager::open(&roots)
             .unwrap()
-            .with_preflight(Box::new(move |_: &config::Snapshot| {
+            .with_preflight(Box::new(move |_: &settings::Snapshot| {
                 let _ = entered.send(());
                 let _ = released
                     .lock()
@@ -934,9 +934,10 @@ async fn wait_for_warns_once_and_waits_on() {
 
 /// The forwarding of a revision, built from `forwarders` with the run values of `walking`.
 fn forwarding_of(forwarders: &str, walking: &Walking) -> Forwarding {
-    let raw: config::raw::Server = toml::from_str(&format!("forwarders = {forwarders}\n")).unwrap();
-    let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-    build_forwarding(&server, &config::Node::default(), walking)
+    let raw: settings::raw::Server =
+        toml::from_str(&format!("forwarders = {forwarders}\n")).unwrap();
+    let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    build_forwarding(&server, &settings::Node::default(), walking)
 }
 
 /// Each encrypted entry becomes one upstream per address, of its protocol, with its name, its
@@ -992,10 +993,10 @@ fn each_address_of_an_encrypted_entry_is_an_upstream() {
 /// The forwarding and the client of the walk of a `server.toml` of `text`, with the run values
 /// of a fresh run.
 fn forwarding_and_walk(text: &str) -> (Forwarding, UpstreamClient) {
-    let raw: config::raw::Server = toml::from_str(text).unwrap();
-    let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    let raw: settings::raw::Server = toml::from_str(text).unwrap();
+    let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
     let walking = Walking::default();
-    let node = config::Node::default();
+    let node = settings::Node::default();
     let walk = outbound_client(&server, &node, &walking.sockets, &walking.case_marks);
     (build_forwarding(&server, &node, &walking), walk)
 }
@@ -1008,14 +1009,14 @@ fn forwarding_and_walk(text: &str) -> (Forwarding, UpstreamClient) {
 #[test]
 fn the_forwarders_take_the_routes_of_the_node() {
     let server = |text: &str| {
-        let raw: config::raw::Server = toml::from_str(text).unwrap();
-        config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
+        let raw: settings::raw::Server = toml::from_str(text).unwrap();
+        settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
     };
     let plain = server("forwarders = [\"192.0.2.53\"]\n");
     let encrypted = server("forwarders = [\"tls://dns.example (192.0.2.54)\"]\n");
     let node = |text: &str| {
-        let raw: config::raw::Node = toml::from_str(text).unwrap();
-        config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
+        let raw: settings::raw::Node = toml::from_str(text).unwrap();
+        settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
     };
     let proxy = "outbound_proxy = \"socks5://127.0.0.1:9050\"\n";
     let walking = Walking::default();
@@ -1298,11 +1299,11 @@ async fn a_validating_client_never_falls_back_without_opt() {
 #[tokio::test]
 async fn a_walk_from_the_root_offers_the_setting() {
     let root = Offered::bind(false).await;
-    let raw: config::raw::Server =
+    let raw: settings::raw::Server =
         toml::from_str("resolution = \"recurse\"\nedns_upstream_payload = 1400\n").unwrap();
-    let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
     let hint = std::net::IpAddr::from([192, 0, 2, 1]);
-    let walk = walk_of(&server, &config::Node::default(), &Walking::default())
+    let walk = walk_of(&server, &settings::Node::default(), &Walking::default())
         .with_hints(vec![hint])
         .with_route(hint, root.socket);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -1502,14 +1503,14 @@ fn keep_one_row_in_reaches_the_sample_of_the_pipeline() {
 
 /// Revision `revision` of the file `text` of `server.toml`, with a `node.toml` that lets the
 /// loopback ask for recursion and an empty `blocking.toml`.
-fn snapshot_of(text: &str, revision: u64) -> config::Snapshot {
-    let raw: config::raw::Server = toml::from_str(text).unwrap();
-    let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-    let blocking = config::Blocking::from_text("", std::path::Path::new("blocking.toml"))
+fn snapshot_of(text: &str, revision: u64) -> settings::Snapshot {
+    let raw: settings::raw::Server = toml::from_str(text).unwrap();
+    let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    let blocking = settings::Blocking::from_text("", std::path::Path::new("blocking.toml"))
         .expect("a checked file");
-    let node: config::raw::Node = toml::from_str("allow_recursion = [\"127.0.0.0/8\"]").unwrap();
-    let node = config::Node::validate(node, std::path::Path::new("node.toml")).unwrap();
-    config::Snapshot::new(
+    let node: settings::raw::Node = toml::from_str("allow_recursion = [\"127.0.0.0/8\"]").unwrap();
+    let node = settings::Node::validate(node, std::path::Path::new("node.toml")).unwrap();
+    settings::Snapshot::new(
         revision,
         node,
         server,
@@ -1678,14 +1679,14 @@ async fn every_revision_shares_the_connections_of_the_run() {
 #[test]
 fn the_preflight_refuses_a_source_address_this_machine_does_not_hold() {
     let root = std::path::Path::new("/etc/tadoru");
-    let server = config::Server::validate(
+    let server = settings::Server::validate(
         toml::from_str("# nothing\n").expect("valid TOML"),
         std::path::Path::new("server.toml"),
     )
     .expect("valid server.toml");
     let none = zone::Zones::new(Vec::new(), zone::Served::Locally).expect("no zone");
     let node = |text: &str| {
-        config::Node::validate(
+        settings::Node::validate(
             toml::from_str(text).expect("valid TOML"),
             std::path::Path::new("node.toml"),
         )
@@ -1695,7 +1696,7 @@ fn the_preflight_refuses_a_source_address_this_machine_does_not_hold() {
         root,
         &server,
         &node("outbound_addresses = [\"127.0.0.1\", \"192.0.2.1\"]\n"),
-        config::cross_file::Dns01Zones::alone(&none),
+        settings::cross_file::Dns01Zones::alone(&none),
     )
     .expect_err("no machine holds 192.0.2.1");
     assert!(refused.contains("192.0.2.1"), "{refused}");
@@ -1705,7 +1706,7 @@ fn the_preflight_refuses_a_source_address_this_machine_does_not_hold() {
             root,
             &server,
             &node("outbound_addresses = [\"127.0.0.1\"]\n"),
-            config::cross_file::Dns01Zones::alone(&none),
+            settings::cross_file::Dns01Zones::alone(&none),
         )
         .is_ok()
     );
@@ -1982,33 +1983,33 @@ fn section<'a>(text: &'a str, group: &str) -> &'a str {
 #[test]
 fn each_group_gets_the_keys_of_the_sources_it_named() {
     let blocking = {
-        let raw: config::raw::Blocking = toml::from_str(
+        let raw: settings::raw::Blocking = toml::from_str(
             "mode = \"nxdomain\"\n\
              [[source]]\nid = \"ads\"\nurl = \"https://example.test/ads.txt\"\n\
              [[source]]\nid = \"malware\"\nurl = \"https://example.test/bad.txt\"\n\
              [[regex]]\npattern = \"tracker\"\ngroups = [\"kids\"]\n",
         )
         .unwrap();
-        config::Blocking::validate(raw, std::path::Path::new("blocking.toml")).unwrap()
+        settings::Blocking::validate(raw, std::path::Path::new("blocking.toml")).unwrap()
     };
     let clients = {
-        let raw: config::raw::Clients = toml::from_str(
+        let raw: settings::raw::Clients = toml::from_str(
             "[[group]]\nname = \"default\"\nsources = \"all\"\n\
              [[group]]\nname = \"kids\"\nsources = [\"malware\", \"ads\"]\n\
              mode = \"zero\"\nblock = [\"games.example\"]\ncname_blocking = false\n\
              [[group]]\nname = \"guest\"\nsources = []\nblocking = false\n",
         )
         .unwrap();
-        config::clients::validate(raw, std::path::Path::new("clients.toml")).unwrap()
+        settings::clients::validate(raw, std::path::Path::new("clients.toml")).unwrap()
     };
 
     let patterns =
-        config::patterns::compile(std::path::Path::new("."), &blocking, &clients).unwrap();
+        settings::patterns::compile(std::path::Path::new("."), &blocking, &clients).unwrap();
 
-    let snapshot = config::Snapshot::new(
+    let snapshot = settings::Snapshot::new(
         7,
-        config::Node::default(),
-        config::Server::default(),
+        settings::Node::default(),
+        settings::Server::default(),
         blocking.clone(),
         clients.clone(),
         patterns,
@@ -2080,13 +2081,13 @@ fn each_group_gets_the_keys_of_the_sources_it_named() {
 #[test]
 fn the_query_path_learns_whether_an_encrypted_listener_answers() {
     let settings = |text: &str| {
-        let raw: config::raw::Node = toml::from_str(text).unwrap();
-        let node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
-        let snapshot = config::Snapshot::new(
+        let raw: settings::raw::Node = toml::from_str(text).unwrap();
+        let node = settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+        let snapshot = settings::Snapshot::new(
             1,
             node,
-            config::Server::default(),
-            config::Blocking::default(),
+            settings::Server::default(),
+            settings::Blocking::default(),
             Default::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
@@ -2103,13 +2104,13 @@ fn the_query_path_learns_whether_an_encrypted_listener_answers() {
 #[test]
 fn the_dnssec_switch_gives_the_query_path_a_validator() {
     let snapshot = |text: &str| {
-        let raw: config::raw::Server = toml::from_str(text).unwrap();
-        let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-        config::Snapshot::new(
+        let raw: settings::raw::Server = toml::from_str(text).unwrap();
+        let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        settings::Snapshot::new(
             1,
-            config::Node::default(),
+            settings::Node::default(),
             server,
-            config::Blocking::default(),
+            settings::Blocking::default(),
             Default::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
@@ -2123,7 +2124,7 @@ fn the_dnssec_switch_gives_the_query_path_a_validator() {
     let validator = on.dnssec.expect("validation is on by default");
     assert_eq!(
         validator.grace_names.len(),
-        config::Node::default().clock_grace_names().len()
+        settings::Node::default().clock_grace_names().len()
     );
     assert!(
         Arc::ptr_eq(&validator.chain, &walking.chain),
@@ -2160,13 +2161,13 @@ fn the_dnssec_switch_gives_the_query_path_a_validator() {
 #[test]
 fn the_answer_size_reaches_the_policy_under_the_cap() {
     let settings = |text: &str| {
-        let raw: config::raw::Server = toml::from_str(text).unwrap();
-        let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-        let snapshot = config::Snapshot::new(
+        let raw: settings::raw::Server = toml::from_str(text).unwrap();
+        let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        let snapshot = settings::Snapshot::new(
             1,
-            config::Node::default(),
+            settings::Node::default(),
             server,
-            config::Blocking::default(),
+            settings::Blocking::default(),
             Default::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
@@ -2185,13 +2186,13 @@ fn the_answer_size_reaches_the_policy_under_the_cap() {
 #[test]
 fn the_rate_window_reaches_the_policy() {
     let window = |text: &str| {
-        let raw: config::raw::Server = toml::from_str(text).unwrap();
-        let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-        let snapshot = config::Snapshot::new(
+        let raw: settings::raw::Server = toml::from_str(text).unwrap();
+        let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        let snapshot = settings::Snapshot::new(
             1,
-            config::Node::default(),
+            settings::Node::default(),
             server,
-            config::Blocking::default(),
+            settings::Blocking::default(),
             Default::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
@@ -2211,13 +2212,13 @@ fn the_rate_window_reaches_the_policy() {
 #[test]
 fn the_bar_of_udp_reaches_the_policy() {
     let rates = |text: &str| {
-        let raw: config::raw::Server = toml::from_str(text).unwrap();
-        let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-        let snapshot = config::Snapshot::new(
+        let raw: settings::raw::Server = toml::from_str(text).unwrap();
+        let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        let snapshot = settings::Snapshot::new(
             1,
-            config::Node::default(),
+            settings::Node::default(),
             server,
-            config::Blocking::default(),
+            settings::Blocking::default(),
             Default::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
@@ -2245,13 +2246,13 @@ fn the_bar_of_udp_reaches_the_policy() {
 #[test]
 fn the_limits_of_strangers_reach_the_policy() {
     let rates = |text: &str| {
-        let raw: config::raw::Server = toml::from_str(text).unwrap();
-        let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-        let snapshot = config::Snapshot::new(
+        let raw: settings::raw::Server = toml::from_str(text).unwrap();
+        let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        let snapshot = settings::Snapshot::new(
             1,
-            config::Node::default(),
+            settings::Node::default(),
             server,
-            config::Blocking::default(),
+            settings::Blocking::default(),
             Default::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
@@ -2288,13 +2289,13 @@ rate_stranger_answers_per_second = 11
 #[test]
 fn the_rate_prefix_reaches_the_policy() {
     let lengths = |text: &str| {
-        let raw: config::raw::Server = toml::from_str(text).unwrap();
-        let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-        let snapshot = config::Snapshot::new(
+        let raw: settings::raw::Server = toml::from_str(text).unwrap();
+        let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        let snapshot = settings::Snapshot::new(
             1,
-            config::Node::default(),
+            settings::Node::default(),
             server,
-            config::Blocking::default(),
+            settings::Blocking::default(),
             Default::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
@@ -2313,11 +2314,11 @@ fn the_rate_prefix_reaches_the_policy() {
 /// `Whole` in `build_settings`, or the lists of `Whole` kept.
 #[test]
 fn a_server_of_one_node_answers_ixfr_with_its_differences() {
-    let snapshot = config::Snapshot::new(
+    let snapshot = settings::Snapshot::new(
         7,
-        config::Node::default(),
-        config::Server::default(),
-        config::Blocking::default(),
+        settings::Node::default(),
+        settings::Server::default(),
+        settings::Blocking::default(),
         Default::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
@@ -2342,7 +2343,7 @@ fn a_server_of_one_node_answers_ixfr_with_its_differences() {
 /// allow source without its action.
 #[test]
 fn an_allow_source_of_the_file_cancels_the_blocks_of_its_groups() {
-    let blocking = config::blocking::Blocking::from_text(
+    let blocking = settings::blocking::Blocking::from_text(
         "[[source]]\nid = \"ads\"\nurl = \"https://example.test/ads.txt\"\n\
          [[source]]\nid = \"fixes\"\nurl = \"https://example.test/fixes.txt\"\n\
          action = \"allow\"\n",
@@ -2350,13 +2351,13 @@ fn an_allow_source_of_the_file_cancels_the_blocks_of_its_groups() {
     )
     .unwrap();
     let clients = {
-        let raw: config::raw::Clients = toml::from_str(
+        let raw: settings::raw::Clients = toml::from_str(
             "[[group]]\nname = \"default\"\nsources = [\"ads\"]\n\
              [[group]]\nname = \"both\"\nsources = \"all\"\n\
              [[client]]\nname = \"laptop\"\naddresses = [\"192.0.2.7\"]\ngroup = \"both\"\n",
         )
         .unwrap();
-        config::clients::validate(raw, std::path::Path::new("clients.toml")).unwrap()
+        settings::clients::validate(raw, std::path::Path::new("clients.toml")).unwrap()
     };
     // Each body names the same name, and each set is compiled from its checked source.
     let mut sets = blocklist::Sources::empty();
@@ -2373,11 +2374,11 @@ fn an_allow_source_of_the_file_cancels_the_blocks_of_its_groups() {
         }));
     }
     let patterns =
-        config::patterns::compile(std::path::Path::new("."), &blocking, &clients).unwrap();
-    let snapshot = config::Snapshot::new(
+        settings::patterns::compile(std::path::Path::new("."), &blocking, &clients).unwrap();
+    let snapshot = settings::Snapshot::new(
         3,
-        config::Node::default(),
-        config::Server::default(),
+        settings::Node::default(),
+        settings::Server::default(),
         blocking,
         clients,
         patterns,
@@ -2433,34 +2434,34 @@ fn an_allow_source_of_the_file_cancels_the_blocks_of_its_groups() {
 #[test]
 fn a_group_inherits_or_overrides_the_two_built_in_answers() {
     let blocking = {
-        let raw: config::raw::Blocking = toml::from_str(
+        let raw: settings::raw::Blocking = toml::from_str(
             "canary = false\nprivate_relay = \"block\"\n\
          [[source]]\nid = \"ads\"\nurl = \"https://example.test/ads.txt\"\n",
         )
         .unwrap();
-        config::Blocking::validate(raw, std::path::Path::new("blocking.toml")).unwrap()
+        settings::Blocking::validate(raw, std::path::Path::new("blocking.toml")).unwrap()
     };
     // Both reversed, so neither assertion below can pass on the default.
     assert!(!blocking.canary(), "the file is what sets the baseline");
     assert!(blocking.private_relay_blocked());
 
     let clients = {
-        let raw: config::raw::Clients = toml::from_str(
+        let raw: settings::raw::Clients = toml::from_str(
             "[[group]]\nname = \"default\"\nsources = \"all\"\n\
          [[group]]\nname = \"firefox\"\nsources = \"all\"\ncanary = true\n\
          [[group]]\nname = \"apple\"\nsources = \"all\"\nprivate_relay = \"allow\"\n",
         )
         .unwrap();
-        config::clients::validate(raw, std::path::Path::new("clients.toml")).unwrap()
+        settings::clients::validate(raw, std::path::Path::new("clients.toml")).unwrap()
     };
 
     let patterns =
-        config::patterns::compile(std::path::Path::new("."), &blocking, &clients).unwrap();
+        settings::patterns::compile(std::path::Path::new("."), &blocking, &clients).unwrap();
     let settings = build_settings(
-        &config::Snapshot::new(
+        &settings::Snapshot::new(
             9,
-            config::Node::default(),
-            config::Server::default(),
+            settings::Node::default(),
+            settings::Server::default(),
             blocking,
             clients,
             patterns,
@@ -2540,7 +2541,7 @@ fn a_child_that_commits_with_metrics() {
         free_address(),
         free_address(),
     );
-    let raw: config::raw::Node = toml::from_str(&format!(
+    let raw: settings::raw::Node = toml::from_str(&format!(
         "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"{metrics}\"\n\
          quic_listen = [\"{quic}\"]\nhttp3_listen = [\"{http3}\"]\n\
          tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
@@ -2548,12 +2549,12 @@ fn a_child_that_commits_with_metrics() {
         key.display().to_string(),
     ))
     .unwrap();
-    let snapshot = config::Snapshot::new(
+    let snapshot = settings::Snapshot::new(
         1,
-        config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
-        config::Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
+        settings::Server::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         Arc::default(),
     );
@@ -2683,7 +2684,7 @@ fn the_query_path_serves_an_update() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let reload = test_reload(&runtime, dir.path());
-    let live = config::Live::starting();
+    let live = settings::Live::starting();
     live.publish(designation::tests::snapshot("", ""));
     let updated = designation::tests::snapshot("", "a IN A 192.0.2.9\n").zones;
     let before = runtime.block_on(addresses_of(&reload.service, "a.home.arpa"));
@@ -2754,13 +2755,13 @@ fn a_commit_sets_the_limit_of_a_bare_denial() {
     let dir = tempfile::tempdir().unwrap();
     let reload = test_reload(&runtime, dir.path());
     let with = |revision: u64, text: &str| {
-        let raw: config::raw::Server = toml::from_str(text).unwrap();
-        let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-        config::Snapshot::new(
+        let raw: settings::raw::Server = toml::from_str(text).unwrap();
+        let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        settings::Snapshot::new(
             revision,
-            config::Node::default(),
+            settings::Node::default(),
             server,
-            config::Blocking::default(),
+            settings::Blocking::default(),
             Default::default(),
             std::collections::BTreeMap::new(),
             Arc::default(),
@@ -2802,16 +2803,16 @@ fn a_commit_sets_the_limit_of_a_bare_denial() {
 
 /// A revision whose `blocking.toml` blocks `ads.example.com`, with the setting `enabled` as
 /// given.
-fn blocking_revision(revision: u64, enabled: bool) -> config::Snapshot {
-    let blocking = config::Blocking::from_text(
+fn blocking_revision(revision: u64, enabled: bool) -> settings::Snapshot {
+    let blocking = settings::Blocking::from_text(
         &format!("enabled = {enabled}\n\n[[block]]\nname = \"ads.example.com\"\n"),
         std::path::Path::new("blocking.toml"),
     )
     .expect("a checked file");
-    config::Snapshot::new(
+    settings::Snapshot::new(
         revision,
-        config::Node::default(),
-        config::Server::default(),
+        settings::Node::default(),
+        settings::Server::default(),
         blocking,
         Default::default(),
         std::collections::BTreeMap::new(),
@@ -2978,18 +2979,18 @@ fn the_default_of_query_from_logs_at_a_start_and_warns_at_each_revision() {
         zone_reach::tests::node("allow_recursion = [\"192.168.1.0/24\", \"2001:db8:1234::/48\"]\n");
     let zones = Arc::new(zone_reach::tests::zones(None));
     let revision = |revision: u64, server: &str| {
-        let raw: config::raw::Server = toml::from_str(server).unwrap();
-        config::Snapshot::new(
+        let raw: settings::raw::Server = toml::from_str(server).unwrap();
+        settings::Snapshot::new(
             revision,
             node.clone(),
-            config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap(),
-            config::Blocking::default(),
+            settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap(),
+            settings::Blocking::default(),
             Default::default(),
             std::collections::BTreeMap::new(),
             Arc::clone(&zones),
         )
     };
-    let lines = |reload: &Reload, snapshot: &config::Snapshot| {
+    let lines = |reload: &Reload, snapshot: &settings::Snapshot| {
         let before = kept.text().len();
         tracing::subscriber::with_default(kept.subscriber(tracing::Level::INFO), || {
             reload.commit(snapshot);
@@ -3038,7 +3039,7 @@ fn a_commit_writes_what_runs_and_warns_for_what_waits() {
         .build()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let gate = clock::gate(config::Node::LONGEST_GRACE);
+    let gate = clock::gate(settings::Node::LONGEST_GRACE);
     let reload = Reload {
         serving: nothing_served(&gate),
         clock: gate,
@@ -3049,14 +3050,14 @@ fn a_commit_writes_what_runs_and_warns_for_what_waits() {
     // The lines that each commit logged with "needs a restart".
     let commit = |revision: u64, lines: &str| {
         let text = format!("listen = [\"{address}\"]\nmetrics_listen = \"\"\n{lines}");
-        let raw: config::raw::Node = toml::from_str(&text).unwrap();
-        let node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
-        let snapshot = config::Snapshot::new(
+        let raw: settings::raw::Node = toml::from_str(&text).unwrap();
+        let node = settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+        let snapshot = settings::Snapshot::new(
             revision,
             node,
-            config::Server::default(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
+            settings::Server::default(),
+            settings::Blocking::default(),
+            settings::clients::Checked::default(),
             std::collections::BTreeMap::new(),
             Arc::default(),
         );
@@ -3124,14 +3125,14 @@ fn a_commit_keeps_the_place_of_the_query_log_that_the_start_asked_for() {
     let kept = aname::testing::Kept::default();
     let commit = |revision: u64, lines: &str| {
         let text = format!("listen = [\"{address}\"]\nmetrics_listen = \"\"\n{lines}");
-        let raw: config::raw::Node = toml::from_str(&text).unwrap();
-        let node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
-        let snapshot = config::Snapshot::new(
+        let raw: settings::raw::Node = toml::from_str(&text).unwrap();
+        let node = settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+        let snapshot = settings::Snapshot::new(
             revision,
             node,
-            config::Server::default(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
+            settings::Server::default(),
+            settings::Blocking::default(),
+            settings::clients::Checked::default(),
             std::collections::BTreeMap::new(),
             Arc::default(),
         );
@@ -3148,7 +3149,7 @@ fn a_commit_keeps_the_place_of_the_query_log_that_the_start_asked_for() {
     assert_eq!(served(), None, "before the start asks");
     reload.serve_telemetry(
         tadoru_core::TelemetryServed::Disk,
-        config::Server::default().retention_served(),
+        settings::Server::default().retention_served(),
     );
     assert_eq!(served(), Some(tadoru_core::TelemetryServed::Disk));
     let logged = commit(
@@ -3165,7 +3166,7 @@ fn a_commit_keeps_the_place_of_the_query_log_that_the_start_asked_for() {
     // A second ask of the same process changes nothing.
     reload.serve_telemetry(
         tadoru_core::TelemetryServed::Memory { mib: 128 },
-        config::Server::default().retention_served(),
+        settings::Server::default().retention_served(),
     );
     assert_eq!(served(), Some(tadoru_core::TelemetryServed::Disk));
     let logged = commit(4, "");
@@ -3189,11 +3190,11 @@ fn a_commit_keeps_the_retention_that_the_start_asked_for() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_with(dir.path(), "");
     let server_of = |text: &str| {
-        let raw: config::raw::Server = toml::from_str(text).unwrap();
-        config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
+        let raw: settings::raw::Server = toml::from_str(text).unwrap();
+        settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
     };
     let started = server_of("retention_days = 7\nretention_mib = 128\nstats_retention_days = 90");
-    let asked = telemetry_place::asked(&roots, &config::Node::default(), &started);
+    let asked = telemetry_place::asked(&roots, &settings::Node::default(), &started);
     let retention = telemetry_place::retention_served(&asked);
     assert_eq!(retention, started.retention_served());
     assert_eq!(
@@ -3209,26 +3210,27 @@ fn a_commit_keeps_the_retention_that_the_start_asked_for() {
     let kept = aname::testing::Kept::default();
     // Each process binds an address of its own: the listener of one that ends can still hold its
     // address for a moment.
-    let commit = |reload: &Reload, address: SocketAddr, revision: u64, server: &config::Server| {
-        let text = format!("listen = [\"{address}\"]\nmetrics_listen = \"\"\n");
-        let raw: config::raw::Node = toml::from_str(&text).unwrap();
-        let node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
-        let snapshot = config::Snapshot::new(
-            revision,
-            node,
-            server.clone(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
-            std::collections::BTreeMap::new(),
-            Arc::default(),
-        );
-        reload.listeners.bind_for(&snapshot, None).unwrap();
-        let before = kept.text().len();
-        tracing::subscriber::with_default(kept.subscriber(tracing::Level::WARN), || {
-            reload.commit(&snapshot);
-        });
-        kept.text()[before..].to_string()
-    };
+    let commit =
+        |reload: &Reload, address: SocketAddr, revision: u64, server: &settings::Server| {
+            let text = format!("listen = [\"{address}\"]\nmetrics_listen = \"\"\n");
+            let raw: settings::raw::Node = toml::from_str(&text).unwrap();
+            let node = settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+            let snapshot = settings::Snapshot::new(
+                revision,
+                node,
+                server.clone(),
+                settings::Blocking::default(),
+                settings::clients::Checked::default(),
+                std::collections::BTreeMap::new(),
+                Arc::default(),
+            );
+            reload.listeners.bind_for(&snapshot, None).unwrap();
+            let before = kept.text().len();
+            tracing::subscriber::with_default(kept.subscriber(tracing::Level::WARN), || {
+                reload.commit(&snapshot);
+            });
+            kept.text()[before..].to_string()
+        };
 
     let address = listeners::testing::free_address();
     commit(&reload, address, 1, &started);
@@ -3257,7 +3259,7 @@ fn a_commit_keeps_the_retention_that_the_start_asked_for() {
 
     // The restart: a new process that starts with the revision of 8 days.
     let reload = test_reload(&runtime, dir.path());
-    let asked = telemetry_place::asked(&roots, &config::Node::default(), &longer);
+    let asked = telemetry_place::asked(&roots, &settings::Node::default(), &longer);
     reload.serve_telemetry(
         telemetry_place::served(&asked),
         telemetry_place::retention_served(&asked),
@@ -3288,7 +3290,7 @@ fn a_commit_warns_for_a_new_device_of_a_served_address() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     // A gate with the longest window, which each revision shortens, as at a start.
-    let gate = clock::gate(config::Node::LONGEST_GRACE);
+    let gate = clock::gate(settings::Node::LONGEST_GRACE);
     let reload = Reload {
         serving: nothing_served(&gate),
         clock: gate,
@@ -3301,14 +3303,14 @@ fn a_commit_warns_for_a_new_device_of_a_served_address() {
     let kept = aname::testing::Kept::default();
     let commit = |revision: u64, listen: &str| {
         let text = format!("listen = [{listen}]\nmetrics_listen = \"\"\n");
-        let raw: config::raw::Node = toml::from_str(&text).unwrap();
-        let node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
-        let snapshot = config::Snapshot::new(
+        let raw: settings::raw::Node = toml::from_str(&text).unwrap();
+        let node = settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+        let snapshot = settings::Snapshot::new(
             revision,
             node,
-            config::Server::default(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
+            settings::Server::default(),
+            settings::Blocking::default(),
+            settings::clients::Checked::default(),
             std::collections::BTreeMap::new(),
             Arc::default(),
         );
@@ -3355,7 +3357,7 @@ fn the_discovery_report_follows_an_update_of_the_tls_name() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let reload = test_reload(&runtime, dir.path());
-    let live = config::Live::starting();
+    let live = settings::Live::starting();
     let first = designation::tests::snapshot(designation::tests::BOTH, "dns IN A 192.168.1.2\n");
     reload
         .listeners
@@ -3410,13 +3412,13 @@ fn a_generation_with_a_loose_key_file_is_refused() {
     // A port that is free now, because the default listen of 127.0.0.1:5300 collides with
     // whatever else runs here, and the bind of the control at 0600 then fails.
     let text = node_naming(listeners::testing::free_address(), &chain, &key);
-    let raw: config::raw::Node = toml::from_str(&text).unwrap();
-    let snapshot = config::Snapshot::new(
+    let raw: settings::raw::Node = toml::from_str(&text).unwrap();
+    let snapshot = settings::Snapshot::new(
         2,
-        config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
-        config::Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
+        settings::Server::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     );
@@ -3750,13 +3752,13 @@ fn a_generation_that_puts_the_console_on_the_network_needs_the_feature() {
             chain.display().to_string(),
             key.display().to_string(),
         );
-        let raw: config::raw::Node = toml::from_str(&text).unwrap();
-        config::Snapshot::new(
+        let raw: settings::raw::Node = toml::from_str(&text).unwrap();
+        settings::Snapshot::new(
             revision,
-            config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
-            config::Server::default(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
+            settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
+            settings::Server::default(),
+            settings::Blocking::default(),
+            settings::clients::Checked::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
         )
@@ -3845,11 +3847,11 @@ fn the_settings_carry_the_stubs_of_the_revision() {
         tadoru_core::Dnssec::Insecure { note: None },
         false,
     );
-    let snapshot = config::Snapshot::new(
+    let snapshot = settings::Snapshot::new(
         1,
-        config::Node::default(),
-        config::Server::default(),
-        config::Blocking::default(),
+        settings::Node::default(),
+        settings::Server::default(),
+        settings::Blocking::default(),
         Default::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
@@ -3872,13 +3874,13 @@ fn the_settings_carry_the_stubs_of_the_revision() {
 #[tokio::test]
 async fn a_forwarding_revision_gets_a_walk_for_its_stubs_alone() {
     let snapshot = |text: &str| {
-        let raw: config::raw::Server = toml::from_str(text).unwrap();
-        let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-        config::Snapshot::new(
+        let raw: settings::raw::Server = toml::from_str(text).unwrap();
+        let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        settings::Snapshot::new(
             1,
-            config::Node::default(),
+            settings::Node::default(),
             server,
-            config::Blocking::default(),
+            settings::Blocking::default(),
             Default::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
@@ -3928,13 +3930,13 @@ async fn a_forwarding_revision_gets_a_walk_for_its_stubs_alone() {
 #[test]
 fn a_reload_keeps_the_health_of_the_servers_of_the_walk() {
     let snapshot = |text: &str| {
-        let raw: config::raw::Server = toml::from_str(text).unwrap();
-        let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
-        config::Snapshot::new(
+        let raw: settings::raw::Server = toml::from_str(text).unwrap();
+        let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        settings::Snapshot::new(
             1,
-            config::Node::default(),
+            settings::Node::default(),
             server,
-            config::Blocking::default(),
+            settings::Blocking::default(),
             Default::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),

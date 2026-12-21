@@ -187,7 +187,7 @@ fn unreadable(name: &str, revision: u64, problem: &str) -> axum::response::Respo
 pub(crate) async fn clients_file_at(
     state: &ApiState,
     revision: u64,
-) -> Result<config::raw::Clients, axum::response::Response> {
+) -> Result<settings::raw::Clients, axum::response::Response> {
     let config = std::sync::Arc::clone(&state.config);
     match tokio::task::spawn_blocking(move || clients_file_on(&config, revision)).await {
         Ok(read) => read,
@@ -203,12 +203,12 @@ pub(crate) async fn clients_file_at(
 pub(crate) fn clients_file_on(
     config: &config::ConfigManager,
     revision: u64,
-) -> Result<config::raw::Clients, axum::response::Response> {
+) -> Result<settings::raw::Clients, axum::response::Response> {
     let contents = running_bytes_of(config, SettingsFile::Clients, revision)?;
     clients_file_of(&contents).map_err(|error| {
-        tracing::error!(target: "api::routes", %error, file = config::clients::FILE, revision, "a running file does not read");
+        tracing::error!(target: "api::routes", %error, file = settings::clients::FILE, revision, "a running file does not read");
         unreadable(
-            config::clients::FILE,
+            settings::clients::FILE,
             revision,
             ": does not read as the file it was checked as.",
         )
@@ -217,7 +217,7 @@ pub(crate) fn clients_file_on(
 
 /// The bytes of `clients.toml` as its raw type. Strict UTF-8, unlike [`text_of`], because a value
 /// with a replacement character in it is not what the file says.
-fn clients_file_of(contents: &[u8]) -> Result<config::raw::Clients, String> {
+fn clients_file_of(contents: &[u8]) -> Result<settings::raw::Clients, String> {
     let text = std::str::from_utf8(contents).map_err(|error| error.to_string())?;
     // Its line alone, as a log line shows it: the message of the parser can quote a value of the
     // file.
@@ -241,7 +241,7 @@ fn clients_file_of(contents: &[u8]) -> Result<config::raw::Clients, String> {
     responses(
         (
             status = 200,
-            body = config::raw::Server,
+            body = settings::raw::Server,
             description = "The resolver settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag",
             headers(("etag" = String, description = "The revision this answer is from, with its record. Send it back as If-Match to write against it")),
             example = json!({"forwarders": ["1.1.1.1", "9.9.9.9"], "resolution_deadline_ms": 3000, "upstream_timeout_ms": 2000, "max_retries": 2, "latency_alpha": 20, "cache_bytes": 67108864, "minimum_ttl": 0, "maximum_ttl": 86400, "failure_ttl": 60, "rebind_protection": true, "rebind_allow": ["nas.example.com"], "rebind_inside": ["2001:db8:1234::/56"], "rebind_nat64": ["64:ff9b::/96"], "local_zones": true, "store_names": true, "store_clients": true, "retention_days": 30, "forward": []}),
@@ -272,7 +272,7 @@ pub(super) async fn read_server(
     tagged(
         &state,
         snapshot.revision,
-        Json(config::raw::Server::from(&snapshot.server)),
+        Json(settings::raw::Server::from(&snapshot.server)),
     )
     .await
 }
@@ -292,7 +292,7 @@ pub(super) async fn read_server(
     responses(
         (
             status = 200,
-            body = config::raw::Node,
+            body = settings::raw::Node,
             description = "The node settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag",
             headers(("etag" = String, description = "The revision this answer is from, with its record. Send it back as If-Match to write against it")),
             example = json!({"listen": ["127.0.0.1:5300"], "metrics_listen": "127.0.0.1:9153", "api_listen": [], "udp_workers": 0, "allow_recursion": ["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7"]}),
@@ -320,7 +320,7 @@ pub(super) async fn read_node(
     tagged(
         &state,
         snapshot.revision,
-        Json(config::raw::Node::from(&snapshot.node)),
+        Json(settings::raw::Node::from(&snapshot.node)),
     )
     .await
 }
@@ -372,7 +372,7 @@ pub(super) async fn read_blocking(
         &state,
         snapshot.revision,
         Json(crate::setting_rules::BlockingRead::of(
-            config::raw::Blocking::from(&snapshot.blocking),
+            settings::raw::Blocking::from(&snapshot.blocking),
         )),
     )
     .await
@@ -878,7 +878,7 @@ pub struct ClientPolicy {
     ///
     /// It differs from the lists in three places. The lists name `default` as a client, give the
     /// group of a client that names none, and count the entries of a group that the file lists.
-    pub file: config::raw::Clients,
+    pub file: settings::raw::Clients,
 }
 
 /// One client, the group whose policy applies to it, and the selectors that pick it.
@@ -1035,10 +1035,10 @@ pub(super) async fn clients(
             name: String::from(group.name.as_str()),
             sources: GroupSources::from(&group.sources),
             resolved_sources: match &group.sources {
-                config::clients::Selection::AllEnabled => every.clone(),
+                settings::clients::Selection::AllEnabled => every.clone(),
                 // Every id here names a source this revision defines, because a group naming one
                 // nothing defines is a refused revision.
-                config::clients::Selection::Only(named) => {
+                settings::clients::Selection::Only(named) => {
                     named.iter().map(|id| String::from(id.as_str())).collect()
                 }
             },
@@ -1242,7 +1242,7 @@ impl utoipa::PartialSchema for ServerPatch {
     fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
         use utoipa::openapi::RefOr;
         use utoipa::openapi::schema::Schema;
-        let mut file = <config::raw::Server as utoipa::PartialSchema>::schema();
+        let mut file = <settings::raw::Server as utoipa::PartialSchema>::schema();
         if let RefOr::T(Schema::Object(object)) = &mut file {
             object.description = Some(String::from(
                 "The body of `PATCH /api/server`: the settings of `server.toml` to change, with \
@@ -1257,17 +1257,17 @@ impl utoipa::PartialSchema for ServerPatch {
             ));
             object.properties.remove("zones");
             if let RefOr::T(Schema::Object(zones)) =
-                <config::raw::ZoneDefaults as utoipa::PartialSchema>::schema()
+                <settings::raw::ZoneDefaults as utoipa::PartialSchema>::schema()
             {
                 for (key, value) in zones.properties {
                     let setting = format!("zones.{key}");
                     // A table that holds a list of tables, `zones.transfer`, goes by the list, as
                     // a body sends it: this body takes no table.
-                    let path = std::path::Path::new(config::server::FILE);
-                    if let Some(array) = config::rules::array_inside(path, &setting) {
+                    let path = std::path::Path::new(settings::server::FILE);
+                    if let Some(array) = settings::rules::array_inside(path, &setting) {
                         let inner = array.setting.rsplit('.').next().unwrap_or(array.setting);
                         if let RefOr::T(Schema::Object(table)) =
-                            <config::raw::ZoneTransfer as utoipa::PartialSchema>::schema()
+                            <settings::raw::ZoneTransfer as utoipa::PartialSchema>::schema()
                             && let Some(list) = table.properties.get(inner)
                         {
                             object
@@ -1291,7 +1291,7 @@ impl utoipa::ToSchema for ServerPatch {
             utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
         )>,
     ) {
-        <config::raw::Server as utoipa::ToSchema>::schemas(schemas);
+        <settings::raw::Server as utoipa::ToSchema>::schemas(schemas);
     }
 }
 
@@ -1385,14 +1385,14 @@ pub fn settings_payload(headers: &HeaderMap, file: &str, body: &str) -> Result<P
         }
         // `member` and `group` of a secondary catalog zone go whole, with `transfer` as an object
         // inside each table: the writer of the file judges their shape.
-        if config::replaced_whole(std::path::Path::new(file), setting) {
+        if settings::replaced_whole(std::path::Path::new(file), setting) {
             // The member that names the settings taken out is the server's own, made from the
             // `null` members of a table alone, so a body cannot send it as intent.
-            if tables_of(value).any(|table| table.contains_key(config::TAKEN_OUT)) {
+            if tables_of(value).any(|table| table.contains_key(settings::TAKEN_OUT)) {
                 return Err(Problem::bad_request(format!(
                     "{setting} holds {}, which is no setting of a table. Send a setting as null to \
                      take it out",
-                    config::TAKEN_OUT
+                    settings::TAKEN_OUT
                 )));
             }
             let Some(mut toml) = nested_as_value(value) else {
@@ -1555,14 +1555,14 @@ fn one_setting_twice<'n>(names: impl Iterator<Item = &'n String>) -> Option<(&'n
 }
 
 /// The refusal of `setting` of `file` where it names the table that holds a list of tables, such as
-/// `transfer` of `zone.toml` (`config::rules::array_inside`), whatever its value. A body sends the
+/// `transfer` of `zone.toml` (`settings::rules::array_inside`), whatever its value. A body sends the
 /// list by its own name: a list of objects, an empty list or `null`, which the table alone cannot
 /// say. Without this, `null` would reach the applier as the unset of a table, which it refuses
 /// with no word of the list. The setting is read as a TOML key path, as the applier reads it, so
 /// `"transfer"` and `'transfer'` are refused too. A key that does not read is
 /// the applier's to refuse.
 fn held_table_refusal(file: &str, setting: &str) -> Option<Problem> {
-    let array = config::rules::array_inside(std::path::Path::new(file), setting)?;
+    let array = settings::rules::array_inside(std::path::Path::new(file), setting)?;
     let list = array.setting;
     // The rules of updates are a key of a primary zone, which a secondary refuses.
     let whose = match list {
@@ -1586,7 +1586,7 @@ fn tables_as_toml(
 ) -> Result<String, Problem> {
     // By the key path, as the applier reads it, so a quoted spelling of the name takes its tables
     // as an empty list and `null` of it reach the writer.
-    let takes_tables = config::rules::array_named(std::path::Path::new(file), setting).is_some();
+    let takes_tables = settings::rules::array_named(std::path::Path::new(file), setting).is_some();
     if !takes_tables {
         return Err(Problem::bad_request(match own_lists(file) {
             Some(lists) => format!(
@@ -1640,10 +1640,10 @@ fn tables_as_toml(
 /// hold no table of settings. `None` for every other file, whose refusals keep the words that name
 /// `forward` and `[zones]`, byte for byte.
 fn own_lists(file: &str) -> Option<String> {
-    if file != config::blocking::FILE && file != config::clients::FILE {
+    if file != settings::blocking::FILE && file != settings::clients::FILE {
         return None;
     }
-    let names: Vec<&str> = config::rules::arrays_of(std::path::Path::new(file))
+    let names: Vec<&str> = settings::rules::arrays_of(std::path::Path::new(file))
         .iter()
         .map(|array| array.setting)
         .collect();
@@ -1691,12 +1691,12 @@ fn tables_of(
     objects.filter_map(serde_json::Value::as_object)
 }
 
-/// Write into each table of `toml`, the TOML of `sent`, the settings of [`config::PROTECTED`] that
-/// its object of `sent` sends as `null`, as the member [`config::TAKEN_OUT`]. The writer of the
+/// Write into each table of `toml`, the TOML of `sent`, the settings of [`settings::PROTECTED`] that
+/// its object of `sent` sends as `null`, as the member [`settings::TAKEN_OUT`]. The writer of the
 /// file refuses to drop such a setting where the table does not name it so.
 fn mark_taken_out(toml: &mut toml_edit::Value, sent: &serde_json::Value) {
     let mark = |table: &mut toml_edit::InlineTable, object: &serde_json::Map<String, _>| {
-        let names: toml_edit::Array = config::PROTECTED
+        let names: toml_edit::Array = settings::PROTECTED
             .iter()
             .filter(|setting| {
                 object
@@ -1706,7 +1706,7 @@ fn mark_taken_out(toml: &mut toml_edit::Value, sent: &serde_json::Value) {
             .copied()
             .collect();
         if !names.is_empty() {
-            table.insert(config::TAKEN_OUT, toml_edit::Value::Array(names));
+            table.insert(settings::TAKEN_OUT, toml_edit::Value::Array(names));
         }
     };
     match (toml, sent) {

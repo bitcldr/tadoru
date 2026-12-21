@@ -12,15 +12,15 @@ use front::transfer_identity::{IdentityState, TransferIdentity};
 use super::*;
 
 /// The encrypted secondary `corp` of one primary over TLS, with `lines` after it.
-fn encrypted(lines: &str) -> config::zones::EncryptedSecondaries {
+fn encrypted(lines: &str) -> settings::zones::EncryptedSecondaries {
     let text = format!(
         "name = \"corp.example\"\nkind = \"secondary\"\nprimaries = [\"tls://192.0.2.53\"]\n\
          primary_pins = [\"{}\"]\n{lines}",
         dns_proto::KeyPin::new([1; 32])
     );
-    let raw: config::raw::Zone = toml::from_str(&text).unwrap();
-    let meta = config::zones::validate_meta(&raw, std::path::Path::new("zone.toml")).unwrap();
-    let config::zones::ZoneKind::Secondary(secondary) = meta.kind() else {
+    let raw: settings::raw::Zone = toml::from_str(&text).unwrap();
+    let meta = settings::zones::validate_meta(&raw, std::path::Path::new("zone.toml")).unwrap();
+    let settings::zones::ZoneKind::Secondary(secondary) = meta.kind() else {
         panic!("a secondary");
     };
     let primaries = secondary.channel().encrypted().unwrap().clone();
@@ -30,14 +30,17 @@ fn encrypted(lines: &str) -> config::zones::EncryptedSecondaries {
 }
 
 /// The snapshot of revision 2 that listens on `listen`, with the encrypted secondaries `copies`.
-fn snapshot(listen: SocketAddr, copies: config::zones::EncryptedSecondaries) -> config::Snapshot {
-    let node: config::raw::Node = toml::from_str(&format!("listen = [\"{listen}\"]\n")).unwrap();
-    config::Snapshot::new(
+fn snapshot(
+    listen: SocketAddr,
+    copies: settings::zones::EncryptedSecondaries,
+) -> settings::Snapshot {
+    let node: settings::raw::Node = toml::from_str(&format!("listen = [\"{listen}\"]\n")).unwrap();
+    settings::Snapshot::new(
         2,
-        config::Node::validate(node, std::path::Path::new("node.toml")).unwrap(),
-        config::Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Node::validate(node, std::path::Path::new("node.toml")).unwrap(),
+        settings::Server::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         Arc::default(),
     )

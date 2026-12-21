@@ -420,7 +420,7 @@ type Listed = (String, Vec<zone::catalog::Member>);
 /// `served` reads them, with what that start serves at `id`: a secondary or another zone.
 fn restarted(served: &Served, id: &str) -> (Vec<Listed>, bool) {
     let manager = config::ConfigManager::open_beside(served.manager.roots()).unwrap();
-    let live = config::Live::starting();
+    let live = settings::Live::starting();
     let running = manager.verified_current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager

@@ -19,11 +19,11 @@ fn a_check_hook_sees_the_judged_set_and_a_save_never_calls_it() {
         Arc::clone(&refuse),
     );
     let manager = manager
-        .with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
+        .with_preflight(Box::new(move |_snapshot: &settings::Snapshot| {
             counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         }))
-        .with_check(Box::new(move |snapshot: &crate::Snapshot| {
+        .with_check(Box::new(move |snapshot: &settings::Snapshot| {
             if let Ok(mut checked) = recorder.lock() {
                 checked.push((snapshot.revision, snapshot.server.max_retries()));
             }

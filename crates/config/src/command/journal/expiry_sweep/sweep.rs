@@ -142,7 +142,7 @@ impl ConfigManager {
         let Some(published) = self.live.as_ref().map(|live| live.snapshot()) else {
             return Some(ExpiryOutcome::Passed(PassedOver::NotHeld));
         };
-        if published.revision == crate::live::Live::NOTHING_PUBLISHED {
+        if published.revision == settings::live::Live::NOTHING_PUBLISHED {
             return Some(ExpiryOutcome::Passed(PassedOver::NotHeld));
         }
         let Some(zone) = published

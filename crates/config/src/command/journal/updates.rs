@@ -20,8 +20,8 @@ use crate::command::applying::Applying;
 use crate::command::secondaries::Journalless;
 use crate::command::zone_files::{checkpoint, room};
 use crate::command::{Command, CommandError, ConfigManager, Payload, Run, summarize, witness};
-use crate::live::Snapshot;
 use replay::Step;
+use settings::live::Snapshot;
 mod aside;
 pub(in crate::command) use aside::move_aside;
 pub(in crate::command) use scan::journaled_commands;
@@ -212,7 +212,7 @@ impl ConfigManager {
     /// not read, is warned, and the next start or prune of the zone deletes the copy. Review found
     /// the copy of a zone that the start left at its files kept, and the errors not warned.
     fn remove_prune_copies(&self) {
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let entries = match std::fs::read_dir(&zones_dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
@@ -768,7 +768,7 @@ impl ConfigManager {
             self.scan_judge(name, file, frames, running.as_ref(), waiting)
         };
         let mut scan = journaled_commands(
-            &self.roots.state.path.join(crate::zones::DIR),
+            &self.roots.state.path.join(crate::ZONES_DIR),
             wanted,
             &judge,
             &expected,
@@ -1225,7 +1225,7 @@ impl ConfigManager {
         let published = live.snapshot();
         // Before the start publishes, nothing is served, which is no reason to tell the client
         // that this server does not hold the zone.
-        if published.revision == crate::live::Live::NOTHING_PUBLISHED {
+        if published.revision == settings::live::Live::NOTHING_PUBLISHED {
             return Err(UpdateFailed::failed(
                 "no configuration is published yet, so there is no zone to update",
             ));
@@ -1624,7 +1624,7 @@ impl ConfigManager {
         if let Some(except) = except {
             held.remove(except);
         }
-        if held.is_empty() || revision == crate::live::Live::NOTHING_PUBLISHED {
+        if held.is_empty() || revision == settings::live::Live::NOTHING_PUBLISHED {
             return Ok(Held::default());
         }
         let failed = |error: &dyn std::fmt::Display| UpdateFailed::failed(error.to_string());
@@ -1638,7 +1638,7 @@ impl ConfigManager {
         let record = self.recorded_generation(revision).map_err(|e| failed(&e))?;
         let record = record.ok_or_else(|| failed(&format!("revision {revision} has no record")))?;
         let directory = self.generations.directory(revision);
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let mut out = Held::default();
         for id in held {
             // The files of this zone alone, as recorded: the whole running set held up to
@@ -1648,7 +1648,8 @@ impl ConfigManager {
             // A catalog zone keeps no journal, and no file of it holds its records: the update
             // builds it as the next start does, and stops it where the start stops it, over a
             // trace of a journal under its id.
-            if crate::zones::catalogs_in_set(&directory, &files).is_ok_and(|ids| ids.contains(&id))
+            if settings::zones::catalogs_in_set(&directory, &files)
+                .is_ok_and(|ids| ids.contains(&id))
                 && let Some(trace) = self.journal_trace(&id)
             {
                 let reason = super::super::secondaries::catalog_with_journal(&id, &trace);
@@ -1668,17 +1669,17 @@ impl ConfigManager {
                 out.stops.push((id, Arc::from(reason.as_str())));
                 continue;
             }
-            let catalogs = crate::zones::Catalogs::of(published.server.zone_defaults());
+            let catalogs = settings::zones::Catalogs::of(published.server.zone_defaults());
             let rows = self.rows();
             let catalogs = catalogs.with_rows(&rows);
-            if let Some(built) = crate::zones::catalog_in_set(&directory, &files, &id, &catalogs)
+            if let Some(built) = settings::zones::catalog_in_set(&directory, &files, &id, &catalogs)
                 .map_err(|e| failed(&e.logged()))?
             {
                 out.replays.push(built);
                 continue;
             }
-            let at_files =
-                crate::zones::zone_of(&directory, &files, &id).map_err(|e| failed(&e.logged()))?;
+            let at_files = settings::zones::zone_of(&directory, &files, &id)
+                .map_err(|e| failed(&e.logged()))?;
             let Some(at_files) = at_files else {
                 continue;
             };
@@ -1724,12 +1725,12 @@ impl ConfigManager {
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("revision {revision} has no record"))?;
         let directory = self.generations.directory(revision);
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let files = self
             .zone_files_in(&record, id)
             .map_err(|error| error.to_string())?;
         // The summary of a refusal, as a stop of the zone logs it, which quotes no value.
-        let at_files = crate::zones::zone_of(&directory, &files, id)
+        let at_files = settings::zones::zone_of(&directory, &files, id)
             .map_err(|error| error.logged().to_string())?
             .ok_or_else(|| format!("revision {revision} holds no zone {id}"))?;
         match self.replay_one(
@@ -1764,7 +1765,7 @@ impl ConfigManager {
     /// set by its name ([`zone::UncheckedZones::with_stopped`]), then the replayed zones together
     /// ([`zone::UncheckedZones::with_zones`]), and the rules of a set run once on the result
     /// ([`zone::UncheckedZones::check`]). The checks across the files run on that set too, with
-    /// each stopped zone by its name ([`crate::cross_file::check_zones`]). Where no zone replays,
+    /// each stopped zone by its name ([`settings::cross_file::check_zones`]). Where no zone replays,
     /// the set at its files with its stops is checked the same way.
     /// [`ZonesHandle::replay_and_publish`] runs them again on the set it serves, whatever
     /// replayed. Where the set is refused, the zones go in one at a time, in passes, and then with
@@ -1780,7 +1781,7 @@ impl ConfigManager {
     /// sets the heads, so a head never claims a zone that is not served.
     fn replay_journals(
         &self,
-        unserved: crate::Unserved,
+        unserved: settings::Unserved,
     ) -> Result<(Snapshot, Replayed), CommandError> {
         self.replay_journals_as(unserved, ReadFor::Start)
     }
@@ -1790,19 +1791,19 @@ impl ConfigManager {
     /// gets the set as the next start serves it, with its checks across the files.
     pub(in crate::command) fn replay_journals_as(
         &self,
-        unserved: crate::Unserved,
+        unserved: settings::Unserved,
         reader: ReadFor,
     ) -> Result<(Snapshot, Replayed), CommandError> {
-        let unserved = crate::live::reserved(self.live.as_deref(), unserved);
+        let unserved = settings::live::reserved(self.live.as_deref(), unserved);
         let revision = unserved.revision;
         let record = self.recorded_generation(revision)?.ok_or_else(|| {
-            CommandError::Invalid(crate::ConfigError::invalid(
+            CommandError::Invalid(settings::ConfigError::invalid(
                 &self.roots.state.path,
                 "generation",
                 format!("revision {revision} has no record to replay its journals against"),
             ))
         })?;
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let mut replayed = Replayed::default();
         let mut zones_after = Vec::new();
         let mut heads = Vec::new();
@@ -1885,7 +1886,7 @@ impl ConfigManager {
                 .iter()
                 .map(|(id, reason)| (id.clone(), Arc::from(reason.as_str())))
                 .collect();
-            crate::zones::check(&self.roots.config.path, unserved.zones.with_stopped(&stops))
+            settings::zones::check(&self.roots.config.path, unserved.zones.with_stopped(&stops))
                 .map_err(CommandError::Invalid)
         };
         if zones_after.is_empty() {
@@ -1930,7 +1931,7 @@ impl ConfigManager {
                 .map_err(|error| {
                     format!("the replayed zones break a rule of a set of zones: {error}")
                 })?;
-            crate::cross_file::check_zones(
+            settings::cross_file::check_zones(
                 &self.roots.config.path,
                 Some(&unserved.node),
                 &unserved.server,
@@ -2043,18 +2044,18 @@ impl crate::command::Locked<'_> {
     /// generation marks and changes a zone that the reading stops, the generation is refused.
     pub(in crate::command) fn replay_for_generation(
         &self,
-        unserved: crate::Unserved,
+        unserved: settings::Unserved,
         marks: &crate::generation::Marks,
         changed: &dyn Fn(&ZoneId) -> bool,
         run: Run,
     ) -> Result<(Snapshot, GenerationReplay), CommandError> {
-        let unserved = crate::live::reserved(self.live.as_deref(), unserved);
+        let unserved = settings::live::reserved(self.live.as_deref(), unserved);
         let mut out = GenerationReplay::default();
         #[cfg(test)]
         if FILES_ALONE.with(|files_alone| files_alone.replace(false)) {
-            let zones = crate::zones::check(&self.roots.config.path, unserved.zones.clone())?;
+            let zones = settings::zones::check(&self.roots.config.path, unserved.zones.clone())?;
             let snapshot = unserved.serve(Arc::new(zones));
-            crate::cross_file::check_zones(
+            settings::cross_file::check_zones(
                 &self.roots.config.path,
                 Some(&snapshot.node),
                 &snapshot.server,
@@ -2064,13 +2065,13 @@ impl crate::command::Locked<'_> {
             return Ok((snapshot, out));
         }
         let refused = |problem: String| {
-            CommandError::Invalid(crate::ConfigError::invalid(
-                &self.roots.config.path.join(crate::zones::DIR),
+            CommandError::Invalid(settings::ConfigError::invalid(
+                &self.roots.config.path.join(crate::ZONES_DIR),
                 "zones",
                 problem,
             ))
         };
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let held_stopped: Vec<ZoneId> = self.zone_book().stopped_ids();
         let mut zones = Vec::new();
         // Each zone that the reading stops for its journal, held stopped or not.
@@ -2210,7 +2211,7 @@ impl crate::command::Locked<'_> {
         // The checks of the zones across the files, every time, on the set as the next start
         // serves it. A zone stopped for its journal counts by its name alone, a zone held stopped
         // whose journal replays counts with its replay, and a listed zone with its files.
-        crate::cross_file::check_zones(
+        settings::cross_file::check_zones(
             &self.roots.config.path,
             Some(&snapshot.node),
             &snapshot.server,
@@ -2616,7 +2617,7 @@ impl ZonesHandle<'_> {
     /// held by a test helper alone.
     ///
     /// Before the publish, the checks of the zones across the files run on the set that it serves
-    /// ([`crate::cross_file::check_zones`]). A refusal there refuses the start. The replay then
+    /// ([`settings::cross_file::check_zones`]). A refusal there refuses the start. The replay then
     /// publishes and settles nothing, though the reconcile of the start may have published before.
     ///
     /// All of it runs under the lock of the applier, as an update does. An update runs after the
@@ -2627,7 +2628,7 @@ impl ZonesHandle<'_> {
     /// publish, and the publish taking it away while its head stayed.
     pub fn replay_and_publish<E: From<CommandError>>(
         self,
-        unserved: crate::Unserved,
+        unserved: settings::Unserved,
         publish: impl FnOnce(Snapshot) -> Result<(), E>,
     ) -> Result<Replayed, E> {
         let applying = self.manager.hold_applying().map_err(CommandError::from)?;
@@ -2702,7 +2703,7 @@ impl ZonesHandle<'_> {
         // passes above kept no replay that breaks one, so a refusal here does not come from a
         // journal. A zone at its files, or a name, breaks it with every replayed zone stopped. The
         // start refuses that set, as a check of the files alone did.
-        crate::cross_file::check_zones(
+        settings::cross_file::check_zones(
             &self.manager.roots.config.path,
             Some(&snapshot.node),
             &snapshot.server,
@@ -2714,7 +2715,9 @@ impl ZonesHandle<'_> {
             .manager
             .live
             .as_ref()
-            .map_or(crate::live::Live::NOTHING_PUBLISHED, |live| live.revision());
+            .map_or(settings::live::Live::NOTHING_PUBLISHED, |live| {
+                live.revision()
+            });
         // Every zone that the start serves, listed ones too, is looked at for a checkpoint that
         // is due, with whether it has an update policy. A stopped zone takes none.
         let operators: Vec<(ZoneId, bool)> = snapshot
@@ -2782,7 +2785,7 @@ impl crate::command::Locked<'_> {
     /// of the applier.
     pub(in crate::command) fn serve_without_writes(
         &self,
-        live: &crate::live::Live,
+        live: &settings::live::Live,
         revision: u64,
     ) -> Result<(), CommandError> {
         let unserved = self.snapshot_of(revision)?;
@@ -2796,7 +2799,7 @@ impl crate::command::Locked<'_> {
             .collect();
         snapshot.zones = Arc::new(snapshot.zones.with_stopped(&stops));
         snapshot.zones = Arc::new(snapshot.zones.with_frozen(&replayed.frozen));
-        crate::cross_file::check_zones(
+        settings::cross_file::check_zones(
             &self.roots.config.path,
             Some(&snapshot.node),
             &snapshot.server,
@@ -3219,7 +3222,7 @@ impl ConfigManager {
                 .highest_sequence(journal)
                 .map_err(|error| failed(&error))
         };
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let path = zones_dir.join(id.as_str()).join(FILE);
         let exists = path
             .try_exists()
@@ -3483,7 +3486,7 @@ impl ConfigManager {
         id: &ZoneId,
         revision: u64,
     ) -> Result<OpenJournal, UpdateFailed> {
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         // `bound` found no journal, but a name in place of it, such as a link to nothing, would
         // refuse the move into place after the row. Nothing is written for it.
         let path = zones_dir.join(id.as_str()).join(FILE);
@@ -3546,7 +3549,7 @@ impl crate::command::Locked<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::command) fn serve_append(
         &self,
-        live: &crate::live::Live,
+        live: &settings::live::Live,
         id: &ZoneId,
         zones: zone::Zones,
         (journal, revision): (&OpenJournal, u64),
@@ -3611,7 +3614,7 @@ impl ConfigManager {
         id: &ZoneId,
         revision: u64,
     ) -> Result<Option<[u8; 16]>, UpdateFailed> {
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let path = zones_dir.join(id.as_str()).join(FILE);
         let ledger = |error: state::StoreError| UpdateFailed::from(CommandError::from(error));
         let aside = |at: Name| {
@@ -3702,7 +3705,7 @@ impl ConfigManager {
         };
         let published = live.snapshot();
         let revision = published.revision;
-        if revision == crate::live::Live::NOTHING_PUBLISHED {
+        if revision == settings::live::Live::NOTHING_PUBLISHED {
             return Ok(());
         }
         // A zone turned off makes no journal again: it takes no update.
@@ -3740,7 +3743,7 @@ impl ConfigManager {
         {
             return Ok(());
         }
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let directory = zones_dir.join(id.as_str());
         let present = |path: &std::path::Path| std::fs::symlink_metadata(path).is_ok();
         // A name that is not a directory, a link to nothing included, in place of the directory

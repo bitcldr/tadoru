@@ -23,7 +23,7 @@ use crate::command::journal::updates::tests::{
     add, add_room_zone, command as update, generation, journal, note, other_command,
     restarted_recovered, restarted_with, serving,
 };
-use crate::live::Live;
+use settings::live::Live;
 use zone_store::journal::{Journal, new_id};
 
 mod held_place;
@@ -99,7 +99,7 @@ fn the_start_finishes_a_new_journal_of_a_zone_with_a_row() {
                     .unwrap();
             }
         }
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         let revision = manager.generations.current().unwrap().unwrap();
         let header = Header {
             zone: id(),
@@ -910,7 +910,7 @@ fn the_start_checks_a_full_window() {
             let path = dir
                 .path()
                 .join("state")
-                .join(crate::zones::DIR)
+                .join(crate::ZONES_DIR)
                 .join(zone.as_str())
                 .join(zone_store::journal::FILE);
             zone::journal::read(&std::fs::read(path).unwrap())
@@ -1054,7 +1054,7 @@ fn the_start_checks_a_full_window() {
         let path = dir
             .path()
             .join("state")
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join(zone.as_str())
             .join(zone_store::journal::FILE);
         let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();

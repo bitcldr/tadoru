@@ -98,9 +98,9 @@ impl ZonesHandle<'_> {
         id: &ZoneId,
         serial: Serial,
         from: std::net::SocketAddr,
-        ask: Option<(&super::CopyAsk, crate::zones::ZonemdPolicy)>,
+        ask: Option<(&super::CopyAsk, settings::zones::ZonemdPolicy)>,
         now: i64,
-        make: impl FnOnce(&super::HeldCopy, &crate::zones::SecondaryZone) -> Checked,
+        make: impl FnOnce(&super::HeldCopy, &settings::zones::SecondaryZone) -> Checked,
     ) -> Result<Committed<CheckDone>, CheckRefused> {
         let manager = self.manager;
         // Before the lock, the digest of the zone in force at the serial of the check, which costs

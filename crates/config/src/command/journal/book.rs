@@ -76,7 +76,7 @@ struct Generations {
     turns: std::collections::HashMap<zone::ZoneId, u64>,
     /// The encrypted primaries of each secondary zone of the last revision noted, `None` for plain
     /// ones.
-    channels: std::collections::HashMap<zone::ZoneId, Option<crate::zones::EncryptedPrimaries>>,
+    channels: std::collections::HashMap<zone::ZoneId, Option<settings::zones::EncryptedPrimaries>>,
     /// The channel turn of each secondary zone: a value that moves at each revision that changes
     /// how the zone asks its primaries, plain or encrypted with other entries, pins or client
     /// certificate, and 0 where no noted revision did. A try takes the turn and its cell when it
@@ -118,7 +118,7 @@ impl Generations {
     /// Note the generation of each secondary zone of `snapshot`: a zone held at the same apex keeps
     /// its generation, a new one, or one at another apex, takes the revision of `snapshot`, and a
     /// zone that `snapshot` holds as no secondary goes.
-    fn note(&mut self, snapshot: &crate::live::Snapshot) {
+    fn note(&mut self, snapshot: &settings::live::Snapshot) {
         self.written = true;
         self.note_keys(snapshot);
         self.note_channels(snapshot);
@@ -146,7 +146,7 @@ impl Generations {
     /// revision changes. Each revision is noted as it is published, so a change that the refresh
     /// task never reads, such as a key changed and changed back, moves the turn all the same. A
     /// zone noted for the first time keeps the turn 0.
-    fn note_keys(&mut self, snapshot: &crate::live::Snapshot) {
+    fn note_keys(&mut self, snapshot: &settings::live::Snapshot) {
         self.keys.retain(|id, _| snapshot.secondaries.contains(id));
         self.turns.retain(|id, _| snapshot.secondaries.contains(id));
         for id in snapshot.secondaries.iter() {
@@ -176,7 +176,7 @@ impl Generations {
     /// noted for the first time keeps the turn 0. The cell of a zone that leaves moves, then goes,
     /// so a zone made again at the id takes a cell of its own, and a try of the zone before matches
     /// none.
-    fn note_channels(&mut self, snapshot: &crate::live::Snapshot) {
+    fn note_channels(&mut self, snapshot: &settings::live::Snapshot) {
         self.revoke_channels(snapshot);
         self.unsettled.clear();
         self.channels
@@ -197,7 +197,7 @@ impl Generations {
     /// applier, so no try reads a turn between the two moves. The notes change only at that note:
     /// where the publish never comes, the next revision still compares with the revision in force.
     /// Gives each zone moved, with its cell and the turn before the move.
-    fn revoke_channels(&mut self, snapshot: &crate::live::Snapshot) -> Vec<Moved> {
+    fn revoke_channels(&mut self, snapshot: &settings::live::Snapshot) -> Vec<Moved> {
         let moved: Vec<(zone::ZoneId, ChannelTurn)> = self
             .channel_turns
             .iter()
@@ -262,7 +262,7 @@ pub(in crate::command) struct Moved {
 /// as by a commit hook that panics, it ends the publish with [`ZoneBook::publish_unwound`].
 pub(in crate::command) struct Publishing<'a> {
     book: &'a ZoneBook,
-    live: Option<&'a crate::Live>,
+    live: Option<&'a settings::Live>,
     revision: u64,
     moved: Vec<Moved>,
     /// Whether the activation started: the commit that gives the revision to the query path.
@@ -275,10 +275,10 @@ impl<'a> Publishing<'a> {
     /// watch its publish to `live`.
     pub(in crate::command) fn start(
         book: &'a ZoneBook,
-        live: Option<&'a crate::Live>,
-        snapshot: &crate::live::Snapshot,
+        live: Option<&'a settings::Live>,
+        snapshot: &settings::live::Snapshot,
     ) -> Self {
-        let in_force = live.map(crate::Live::snapshot);
+        let in_force = live.map(settings::Live::snapshot);
         let moved = book.revoke_channels(snapshot, in_force.as_deref());
         Self {
             book,
@@ -507,7 +507,7 @@ impl ZoneBook {
 
     /// Note the generation of each secondary zone of `snapshot`, a revision just published
     /// ([`Generations::note`]).
-    pub(in crate::command) fn note_generations(&self, snapshot: &crate::live::Snapshot) {
+    pub(in crate::command) fn note_generations(&self, snapshot: &settings::live::Snapshot) {
         self.generations_held().note(snapshot);
     }
 
@@ -517,7 +517,7 @@ impl ZoneBook {
     /// start: the caller gives the revision in force, never an older one.
     pub(in crate::command) fn generation_of(
         &self,
-        published: &crate::live::Snapshot,
+        published: &settings::live::Snapshot,
         id: &zone::ZoneId,
     ) -> Option<(dns_proto::Name<'static>, u64)> {
         let mut generations = self.generations_held();
@@ -532,7 +532,7 @@ impl ZoneBook {
     /// no revision noted them since the start, as [`ZoneBook::generation_of`] does.
     pub(in crate::command) fn key_turn_of(
         &self,
-        published: &crate::live::Snapshot,
+        published: &settings::live::Snapshot,
         id: &zone::ZoneId,
     ) -> u64 {
         let mut generations = self.generations_held();
@@ -547,7 +547,7 @@ impl ZoneBook {
     /// noted them since the start, as [`ZoneBook::generation_of`] does.
     pub(in crate::command) fn channel_turn_of(
         &self,
-        published: &crate::live::Snapshot,
+        published: &settings::live::Snapshot,
         id: &zone::ZoneId,
     ) -> (u64, ChannelTurn) {
         let mut generations = self.generations_held();
@@ -570,8 +570,8 @@ impl ZoneBook {
     /// unwinds before any read still leaves its zones unsettled.
     pub(in crate::command) fn revoke_channels(
         &self,
-        snapshot: &crate::live::Snapshot,
-        in_force: Option<&crate::live::Snapshot>,
+        snapshot: &settings::live::Snapshot,
+        in_force: Option<&settings::live::Snapshot>,
     ) -> Vec<Moved> {
         let mut generations = self.generations_held();
         if !generations.written {
@@ -598,11 +598,11 @@ impl ZoneBook {
     ///   each try of them gets a turn that no cell holds until a later note.
     pub(in crate::command) fn publish_unwound(
         &self,
-        live: Option<&crate::Live>,
+        live: Option<&settings::Live>,
         (revision, moved): (u64, &[Moved]),
         entered: bool,
     ) {
-        let published = live.map(crate::Live::snapshot);
+        let published = live.map(settings::Live::snapshot);
         match published {
             Some(published) if published.revision == revision => {
                 self.generations_held().note(&published);
@@ -657,7 +657,7 @@ impl ZoneBook {
 
 /// The apex of the zone `id` of the operator in `snapshot`.
 fn apex_in<'s>(
-    snapshot: &'s crate::live::Snapshot,
+    snapshot: &'s settings::live::Snapshot,
     id: &zone::ZoneId,
 ) -> Option<&'s dns_proto::Name<'static>> {
     snapshot

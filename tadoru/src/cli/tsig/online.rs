@@ -42,14 +42,14 @@ pub(super) const KEYS_BYTES: usize = 256 * 1024;
 /// for the `notify_key` of each file, and one for the `primary_key` of each zone. Each zone can be
 /// a secondary catalog zone too, whose `[member]` and profiles name the keys of their rules, at
 /// most `MAX_PROFILE_KEYS` together, and a `notify_key` and a `primary_key` each.
-pub(super) const MOST_USES: usize = (zone::MAX_ZONES + 1)
-    * zone::TransferRules::MAX_RULES
-    * zone::TransferRule::MAX_KEYS
-    + zone::MAX_ZONES * zone::UpdatePolicy::MAX_KEYED_RULES * zone::UpdateRule::MAX_KEYS
-    + zone::MAX_ZONES * zone::UpdateForward::MAX_RULES * zone::TransferRule::MAX_KEYS
-    + (zone::MAX_ZONES + 1)
-    + zone::MAX_ZONES
-    + zone::MAX_ZONES * (config::zones::MAX_PROFILE_KEYS + 2 * (1 + config::zones::MAX_PROFILES));
+pub(super) const MOST_USES: usize =
+    (zone::MAX_ZONES + 1) * zone::TransferRules::MAX_RULES * zone::TransferRule::MAX_KEYS
+        + zone::MAX_ZONES * zone::UpdatePolicy::MAX_KEYED_RULES * zone::UpdateRule::MAX_KEYS
+        + zone::MAX_ZONES * zone::UpdateForward::MAX_RULES * zone::TransferRule::MAX_KEYS
+        + (zone::MAX_ZONES + 1)
+        + zone::MAX_ZONES
+        + zone::MAX_ZONES
+            * (settings::zones::MAX_PROFILE_KEYS + 2 * (1 + settings::zones::MAX_PROFILES));
 
 /// The longest setting that names a key: a rule of a profile of a secondary catalog zone. A setting
 /// of the rules of updates, whose index has up to [`super::reply::INDEX_DIGITS`] digits, is no

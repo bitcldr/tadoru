@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use blocklist::{Compiled, Sources, gate, record};
-use config::Live;
-use config::blocking::{Blocking, Source};
+use settings::Live;
+use settings::blocking::{Blocking, Source};
 
 use super::{
     Bodies, INTERVAL, NextRead, NextReads, NotTheFile, Outcome, RETRY, Unread, Warned, attempt_of,

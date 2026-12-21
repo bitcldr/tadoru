@@ -198,7 +198,7 @@ pub async fn serve_with(
 #[derive(Debug, Clone)]
 pub(crate) struct Advert {
     pub(crate) alternative: crate::alt_svc::Alternative,
-    pub(crate) live: Arc<config::Live>,
+    pub(crate) live: Arc<settings::Live>,
 }
 
 /// [`serve_with`], with the router `app`, which a test can give a route of its own, and the

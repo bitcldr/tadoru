@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use config::{LogFormat, LogLevel};
+use settings::{LogFormat, LogLevel};
 use tracing::level_filters::LevelFilter;
 use tracing::span;
 use tracing_subscriber::filter::Targets;
@@ -92,7 +92,7 @@ impl FileSwitch {
     /// Say what the log file of `node` wants: no file where `log_file_days` is 0, and otherwise the
     /// file with its limits. The worker starts at the first revision that wants the file. A start
     /// that fails warns and leaves the file off, and the next revision tries again.
-    pub(crate) fn apply(&self, node: &config::Node) {
+    pub(crate) fn apply(&self, node: &settings::Node) {
         let Some(pipe) = &self.pipe else {
             return;
         };
@@ -188,7 +188,7 @@ const QUIET_LIBRARIES: [&str; 7] = [
 /// operator. Standard output keeps such an event where `TADORU_LOG` names its library, because the
 /// operator of the machine asked for it there. A test holds this list to the members of the
 /// workspace.
-pub(crate) const SERVER_CRATES: [&str; 24] = [
+pub(crate) const SERVER_CRATES: [&str; 25] = [
     "acme",
     "api",
     "blocklist",
@@ -206,6 +206,7 @@ pub(crate) const SERVER_CRATES: [&str; 24] = [
     "query_log",
     "resolver",
     "server",
+    "settings",
     "sqlite_base",
     "state",
     "tadoru",
@@ -571,8 +572,8 @@ pub(crate) struct Log {
 /// Nothing here can log, because the log does not exist yet. A file that does not read is refused
 /// later, by the path that owns it, with its own message.
 pub(crate) fn on_disk(config_root: &Path, state_root: &Path) -> (LogLevel, LogFormat) {
-    let name = config::ConfigFile::Node.name();
-    let read = |path: &Path| config::Node::read_regular(path).ok();
+    let name = settings::ConfigFile::Node.name();
+    let read = |path: &Path| settings::Node::read_regular(path).ok();
     let edited = read(&config_root.join(name));
     let generations = config::Generations::new(state_root);
     let running = generations
@@ -583,13 +584,13 @@ pub(crate) fn on_disk(config_root: &Path, state_root: &Path) -> (LogLevel, LogFo
     let level = [&edited, &running]
         .into_iter()
         .flatten()
-        .map(config::Node::log_level)
+        .map(settings::Node::log_level)
         .max()
         .unwrap_or_default();
     let format = edited
         .as_ref()
         .or(running.as_ref())
-        .map_or_else(LogFormat::default, config::Node::log_format);
+        .map_or_else(LogFormat::default, settings::Node::log_format);
     (level, format)
 }
 
@@ -709,7 +710,7 @@ impl Log {
 
     /// Take the level, the format and the zone of the time that a revision names. A value that the environment fixed is
     /// left alone, and the log says so, as a warning, once for each change of the file.
-    pub(crate) fn apply(&self, node: &config::Node) {
+    pub(crate) fn apply(&self, node: &settings::Node) {
         // The zone first, so a line about the other changes already has its time in it.
         match (
             node.log_local_time(),
@@ -953,10 +954,10 @@ mod tests {
     }
 
     /// A node that names a level and a format.
-    fn node(level: &str, format: &str) -> config::Node {
-        let raw: config::raw::Node =
+    fn node(level: &str, format: &str) -> settings::Node {
+        let raw: settings::raw::Node =
             toml::from_str(&format!("log_level = {level:?}\nlog_format = {format:?}\n")).unwrap();
-        config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
+        settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
     }
 
     /// A config root and a state root, with a `node.toml` in the config root and one in an active
@@ -1036,7 +1037,7 @@ mod tests {
     #[test]
     fn a_file_past_the_limit_counts_as_absent() {
         let mut text = String::from("log_format = \"json\"\n");
-        text.push_str(&"#".repeat(usize::try_from(config::MAX_FILE_BYTES).unwrap()));
+        text.push_str(&"#".repeat(usize::try_from(settings::MAX_FILE_BYTES).unwrap()));
         let dir = roots(Some(&text), None);
         assert_eq!(found(&dir), (LogLevel::Info, LogFormat::Text));
     }
@@ -1703,12 +1704,12 @@ mod tests {
     }
 
     /// A node that names a level and `log_resolution_errors`.
-    fn node_with_errors(level: &str, errors: bool) -> config::Node {
-        let raw: config::raw::Node = toml::from_str(&format!(
+    fn node_with_errors(level: &str, errors: bool) -> settings::Node {
+        let raw: settings::raw::Node = toml::from_str(&format!(
             "log_level = {level:?}\nlog_resolution_errors = {errors}\n"
         ))
         .unwrap();
-        config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
+        settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
     }
 
     /// One line of the target `resolution` and one about the server itself, at `warn`.
@@ -1903,7 +1904,7 @@ mod tests {
         let sink = Captured::default();
         let (subscriber, log) = build(None, None, sink.writer());
         tracing::subscriber::with_default(subscriber, || {
-            log.apply(&config::Node::default());
+            log.apply(&settings::Node::default());
             tracing::debug!("below info");
         });
         assert!(sink.lines().is_empty(), "{:?}", sink.lines());

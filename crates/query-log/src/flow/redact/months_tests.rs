@@ -105,7 +105,7 @@ pub(super) fn with_daily(keep_out: Arc<dyn KeepBackupsOut>) -> Run {
     send(&run, 0, 10, NOW);
     taken(&run);
     synced(&run);
-    run.step(Duration::from_secs(15 * 3_600));
+    step_shown(&run, Duration::from_secs(15 * 3_600));
     run.step_until(
         "the daily lists of the day",
         Duration::from_secs(120),

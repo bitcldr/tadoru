@@ -17,6 +17,8 @@ tadoru-core.workspace = true
 dns-proto.workspace = true
 # The revision in force, which every module here reads.
 config.workspace = true
+# What the configuration files say, their checks and the snapshot that this crate reads.
+settings.workspace = true
 # The names of the directory and of the lock of the store of the self-signed certificate, which
 # the backup takes too.
 state.workspace = true

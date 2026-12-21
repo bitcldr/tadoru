@@ -69,7 +69,7 @@ fn the_status_of_a_stopped_server_counts_the_rules_of_the_action() {
     let (_dir, roots) = adopted();
     submitted(
         &roots,
-        config::blocking::FILE,
+        settings::blocking::FILE,
         "[[source]]\nid = \"mixed\"\npath = \"blocklists/mixed.txt\"\nmin_rules = 2\n",
     );
     // In a revision, because a start serves a stored set of the list file of the revision alone.
@@ -104,7 +104,7 @@ fn the_status_of_a_stopped_server_counts_the_rules_of_an_allow_source() {
     let (_dir, roots) = adopted();
     submitted(
         &roots,
-        config::blocking::FILE,
+        settings::blocking::FILE,
         "[[source]]\nid = \"fixes\"\npath = \"blocklists/fixes.txt\"\naction = \"allow\"\n\
          min_rules = 3\n",
     );
@@ -182,7 +182,7 @@ fn the_status_of_a_stopped_server_says_what_the_running_revision_serves() {
     let (_dir, roots) = adopted();
     submitted(
         &roots,
-        config::blocking::FILE,
+        settings::blocking::FILE,
         "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
     );
     let id = blocklist::SourceId::new("ours").unwrap();
@@ -228,7 +228,7 @@ fn the_status_of_a_stopped_server_says_what_the_running_revision_serves() {
 fn the_status_says_that_a_hand_edit_waits_for_the_next_start() {
     let (_dir, roots) = adopted();
     let source = "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n";
-    submitted(&roots, config::blocking::FILE, source);
+    submitted(&roots, settings::blocking::FILE, source);
     let revision = listed(&roots, "blocklists/ours.txt", &four("d"));
     let id = blocklist::SourceId::new("ours").unwrap();
     pass_over_offline(&roots, &id, None).unwrap();
@@ -257,7 +257,7 @@ fn the_status_says_that_a_hand_edit_waits_for_the_next_start() {
 
     // An edit of `blocking.toml` that raises the floor past the four rules of the stored set.
     std::fs::write(
-        roots.config.path.join(config::blocking::FILE),
+        roots.config.path.join(settings::blocking::FILE),
         format!("{source}min_rules = 5\n"),
     )
     .unwrap();
@@ -301,7 +301,7 @@ fn the_status_before_the_first_start_says_that_the_config_root_waits() {
         std::fs::create_dir_all(roots.config.path.join("blocklists")).unwrap();
         std::fs::write(roots.config.path.join("blocklists/ours.txt"), four("d")).unwrap();
         std::fs::write(
-            roots.config.path.join(config::blocking::FILE),
+            roots.config.path.join(settings::blocking::FILE),
             "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
         )
         .unwrap();
@@ -351,7 +351,7 @@ fn a_refresh_of_a_stopped_server_says_that_a_hand_edit_waits() {
     let (_dir, roots) = adopted();
     submitted(
         &roots,
-        config::blocking::FILE,
+        settings::blocking::FILE,
         "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
     );
     listed(&roots, "blocklists/ours.txt", &four("d"));
@@ -411,7 +411,7 @@ fn the_status_and_a_start_judge_a_damaged_list_file_alike() {
     let (_dir, roots) = adopted();
     submitted(
         &roots,
-        config::blocking::FILE,
+        settings::blocking::FILE,
         "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
     );
     let revision = listed(&roots, "blocklists/ours.txt", &four("d"));
@@ -484,7 +484,7 @@ fn the_status_takes_a_link_in_the_checkout_as_a_waiting_edit() {
     let (dir, roots) = adopted();
     submitted(
         &roots,
-        config::blocking::FILE,
+        settings::blocking::FILE,
         "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
     );
     let revision = listed(&roots, "blocklists/ours.txt", &four("d"));

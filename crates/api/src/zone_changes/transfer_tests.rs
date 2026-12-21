@@ -370,7 +370,7 @@ async fn the_check_of_the_rules_says_what_the_save_does() {
 #[tokio::test]
 async fn the_rules_then_a_key_of_zones_keep_the_shipped_file_in_order() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
-    let shipped = config::ConfigFile::Server.default_text();
+    let shipped = settings::ConfigFile::Server.default_text();
     let file = manager.roots().config.path.join("server.toml");
     if std::fs::read_to_string(&file).unwrap() != shipped {
         written(&manager, "shipped", "server.toml", shipped);
@@ -591,10 +591,10 @@ async fn an_aname_zone_takes_rules_with_its_warning_and_a_viewer_does_not() {
     );
     let warned = |manager: &config::ConfigManager| {
         let snapshot = manager.live().unwrap().snapshot();
-        config::transfer::warnings(snapshot.server.zone_defaults(), &snapshot.zones)
+        settings::transfer::warnings(snapshot.server.zone_defaults(), &snapshot.zones)
             .into_iter()
             .any(|(_, warning)| {
-                matches!(warning, config::transfer::TransferWarning::Aname { id }
+                matches!(warning, settings::transfer::TransferWarning::Aname { id }
                     if id.as_str() == "static-zone")
             })
     };

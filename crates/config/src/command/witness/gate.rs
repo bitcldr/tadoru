@@ -178,7 +178,7 @@ pub(in crate::command) fn system_time(now: i64) -> SystemTime {
 pub(in crate::command) fn count_move(reason: MoveReason) {
     metrics::counter!(
         crate::telemetry::SERIAL_MOVES,
-        crate::telemetry::REASON => reason_word(reason)
+        settings::telemetry::REASON => reason_word(reason)
     )
     .increment(1);
 }
@@ -395,7 +395,7 @@ impl ConfigManager {
     /// Nothing where the process holds no witness.
     pub(in crate::command) fn judge_start(
         &self,
-        snapshot: &crate::live::Snapshot,
+        snapshot: &settings::live::Snapshot,
         held_back: &[(zone::ZoneId, String)],
         frozen: &[(zone::ZoneId, zone::journal::Frozen)],
         head_of: &dyn Fn(&zone::ZoneId) -> Option<Head>,
@@ -536,7 +536,7 @@ impl ConfigManager {
     /// skips, and turned on it waits `Move` again. A wait `Refused` waits `Move` again, since the
     /// generation can have made room or mended the zone. `Frozen`, `Owed` and `Failed` stay: a
     /// thaw, a settle and a restart end them.
-    pub(in crate::command) fn refresh_waits(&self, snapshot: &crate::live::Snapshot) {
+    pub(in crate::command) fn refresh_waits(&self, snapshot: &settings::live::Snapshot) {
         let mut held = self.witness_lock();
         let Some(held) = held.as_mut() else {
             return;
@@ -565,7 +565,7 @@ impl ConfigManager {
     /// Drop the wait of each zone that `snapshot`, once published, no longer holds, as the stops
     /// go. A zone made again under the id is another zone, which a generation judges. A
     /// zone turned off keeps its wait, so it waits again once it is turned on.
-    pub(in crate::command) fn forget_gone_waits(&self, snapshot: &crate::live::Snapshot) {
+    pub(in crate::command) fn forget_gone_waits(&self, snapshot: &settings::live::Snapshot) {
         let mut held = self.witness_lock();
         let Some(held) = held.as_mut() else {
             return;

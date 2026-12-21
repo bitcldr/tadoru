@@ -6,8 +6,8 @@ use std::sync::atomic::AtomicBool;
 use super::*;
 use crate::command::journal::updates::tests::{add, command, restarted, sent_by, stranger};
 use crate::command::tests::{ZONE_META, ZONE_RECORDS, id, manager};
-use crate::live::Live;
 use crate::{ChangeOrigin, Command, Payload};
+use settings::live::Live;
 
 /// The command that adds `example-test` from its two files.
 fn add_zone() -> Command {
@@ -966,7 +966,7 @@ fn a_reader_gets_the_view_before_or_after_a_writer_whole() {
             .with_live(Arc::new(Live::starting()))
             .with_commit(Box::new({
                 let stall = Arc::clone(&stall);
-                move |_: &crate::Snapshot| stall.hold()
+                move |_: &settings::Snapshot| stall.hold()
             }))
             .with_zones_commit(Box::new({
                 let stall = Arc::clone(&stall);

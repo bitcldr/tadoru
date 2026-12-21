@@ -18,7 +18,7 @@ use crate::command::tests::roots_of;
 use crate::command::tests::{id, manager};
 use crate::command::{Command, CommandError, ConfigManager, Payload};
 #[cfg(debug_assertions)]
-use crate::live::Live;
+use settings::live::Live;
 
 const NOW: i64 = 1_791_374_400;
 const CATALOG: &str = "name = \"catalog.invalid\"\nkind = \"catalog\"\n";
@@ -263,7 +263,7 @@ fn a_catalog_takes_the_serial_of_the_row_of_its_apex() {
 /// Put a file in the place of the journal of zone `id` in the state root of `dir`: a trace of a
 /// journal under that id, whatever it holds.
 fn trace_under(dir: &tempfile::TempDir, id: &str) {
-    let place = dir.path().join("state").join(crate::zones::DIR).join(id);
+    let place = dir.path().join("state").join(crate::ZONES_DIR).join(id);
     std::fs::create_dir_all(&place).unwrap();
     std::fs::write(
         place.join(zone_store::journal::FILE),
@@ -298,7 +298,7 @@ fn a_catalog_at_an_id_with_a_journal_is_refused() {
     std::fs::remove_dir_all(
         dir.path()
             .join("state")
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join("catalog"),
     )
     .unwrap();
@@ -351,7 +351,7 @@ fn a_start_stops_a_catalog_over_a_journal() {
     let revision = write(&manager, "add-catalog", CATALOG, NOW).unwrap();
     drop(manager);
     trace_under(&dir, "catalog");
-    let live = std::sync::Arc::new(crate::live::Live::starting());
+    let live = std::sync::Arc::new(settings::live::Live::starting());
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
         .unwrap()
         .with_live(std::sync::Arc::clone(&live));
@@ -405,7 +405,7 @@ fn a_stopped_catalog_keeps_its_members_in_the_snapshot() {
     .unwrap();
     drop(manager);
     trace_under(&dir, "catalog");
-    let live = std::sync::Arc::new(crate::live::Live::starting());
+    let live = std::sync::Arc::new(settings::live::Live::starting());
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
         .unwrap()
         .with_live(std::sync::Arc::clone(&live));
@@ -453,12 +453,12 @@ fn a_restored_revision_takes_the_rows_of_the_restore() {
     let roots = crate::command::tests::roots_of(&dir);
     let directory = manager.generations.directory(revision);
     drop(manager);
-    let row = crate::zones::catalog_tests::row_at(9, crate::zones::catalog_tests::BUILT_IN);
+    let row = crate::testing::row_at(9, crate::testing::BUILT_IN);
     let rows = |apex: &dns_proto::Name<'_>| row(apex);
     let restored = crate::command::snapshot_in(&directory, &roots, revision, &rows).unwrap();
     assert_eq!(serial_in(&restored.zones.check().unwrap()), Some(9));
-    let none =
-        crate::command::snapshot_in(&directory, &roots, revision, &crate::zones::no_row).unwrap();
+    let none = crate::command::snapshot_in(&directory, &roots, revision, &settings::zones::no_row)
+        .unwrap();
     let seconds = serial_in(&none.zones.check().unwrap()).unwrap();
     assert!(seconds > 1_700_000_000, "{seconds}");
 }
@@ -524,13 +524,13 @@ fn the_words_of_a_catalog_over_a_trace_follow_the_trace() {
 #[test]
 fn a_generation_stops_a_catalog_over_a_place_that_does_not_read() {
     let (dir, manager) = manager();
-    let live = std::sync::Arc::new(crate::live::Live::starting());
+    let live = std::sync::Arc::new(settings::live::Live::starting());
     let manager = manager.with_live(std::sync::Arc::clone(&live));
     write(&manager, "add-catalog", CATALOG, NOW).unwrap();
     let place = dir
         .path()
         .join("state")
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("catalog")
         .join(zone_store::journal::FILE);
     std::fs::create_dir_all(&place).unwrap();

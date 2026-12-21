@@ -11,7 +11,7 @@
 use tadoru_core::exposure::exposures;
 
 /// Log one warning for each exposure of `node`, under the revision that it runs.
-pub(crate) fn note(node: &config::Node, revision: u64) {
+pub(crate) fn note(node: &settings::Node, revision: u64) {
     let private_on_global = node.recursion_private_on_global();
     for found in exposures(node.listen(), node.recursion(), node.rate_bypass()) {
         let listener = found.listener().map(ToString::to_string);
@@ -264,11 +264,11 @@ mod tests {
     /// allow entries, which names `10.0.0.0/8` too.
     #[test]
     fn a_deny_entry_is_never_named() {
-        let refused: config::raw::Node = toml::from_str(
+        let refused: settings::raw::Node = toml::from_str(
             "listen = [\"1.2.3.4:53\"]\nallow_recursion = [\"!10.0.0.0/8\", \"8.8.0.0/16\"]\n",
         )
         .expect("TOML");
-        assert!(config::Node::validate(refused, std::path::Path::new("node.toml")).is_err());
+        assert!(settings::Node::validate(refused, std::path::Path::new("node.toml")).is_err());
         let lines = lines(
             "listen = [\"1.2.3.4:53\"]\nallow_recursion = [\"0.0.0.0/1\", \"!10.0.0.0/8\"]\n",
         );

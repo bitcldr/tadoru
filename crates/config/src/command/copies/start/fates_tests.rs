@@ -6,8 +6,8 @@ use zone::copy::CopyMark;
 use zone::zonemd::{HashAlgorithm, Scheme, ZonemdFailure, ZonemdOutcome};
 
 use super::{Verdict, pair_word, verdict};
-use crate::zonemd_check::judge;
-use crate::zones::ZonemdPolicy;
+use settings::zonemd_check::judge;
+use settings::zones::ZonemdPolicy;
 
 fn verified(algorithm: HashAlgorithm) -> ZonemdOutcome {
     ZonemdOutcome::Verified {

@@ -340,6 +340,7 @@ jobs:
 
       # Two tests that fill or refuse a small tmpfs. They need root only for the mount: the
       # directory is the runner's, and the tests run as the runner, as the head of the test says.
+      # Both take a mount of 128 to 192 MiB: the least room of a log in memory is 128 MiB.
       # `!cancelled()`, so a failure of the service test does not hide these two.
       - name: The query log in memory on a small tmpfs
         if: ${{ !cancelled() && env.TEST_BIN_telemetry_memory != '' }}
@@ -349,7 +350,7 @@ jobs:
           set -euo pipefail
           small="$RUNNER_TEMP/small-tmpfs"
           mkdir -p "$small"
-          sudo mount -t tmpfs -o size=96m tadoru-test-tmpfs "$small"
+          sudo mount -t tmpfs -o size=160m tadoru-test-tmpfs "$small"
           sudo chown "$(id -u):$(id -g)" "$small"
           TADORU_TEST_SMALL_TMPFS="$small" \
             timeout 420 "$TEST_BIN_telemetry_memory" --ignored --test-threads=1 \
@@ -413,7 +414,7 @@ jobs:
           - crate: acme
             targets: >-
               certificate_read order_step
-          - crate: config
+          - crate: settings
             targets: >-
               setting_write blocking_read clients_read
               list_import
@@ -625,8 +626,8 @@ jobs:
         crates/resolver:step_read crates/resolver:signature_check crates/resolver:plan_denial
         crates/resolver:local_root_reply crates/resolver:transfer_in
         crates/acme:certificate_read crates/acme:order_step
-        crates/config:setting_write crates/config:blocking_read crates/config:clients_read
-        crates/config:list_import crates/cert-files:pkcs12_read crates/cert-files:pkcs12_inside
+        crates/settings:setting_write crates/settings:blocking_read crates/settings:clients_read
+        crates/settings:list_import crates/cert-files:pkcs12_read crates/cert-files:pkcs12_inside
         crates/api:settings_body crates/api:dns_client_reply crates/api:secret_body
         crates/api:client_header
         crates/http3-quic:frame_read crates/http3-quic:head_read

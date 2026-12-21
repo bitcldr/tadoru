@@ -27,7 +27,7 @@ fn a_repeat_and_an_update_that_changes_nothing_write_nothing() {
             .unwrap(),
         UpdateDone::Unchanged
     );
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let (_, reading) =
         Journal::open_reading(&zones, &zone::ZoneId::new("example-test").unwrap()).unwrap();
     assert_eq!(reading.transactions.len(), 1);

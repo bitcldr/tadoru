@@ -42,14 +42,15 @@ use zone::{ZoneId, Zones};
 use zone_store::secondary_copies::{CopyUnread, PlaceError, Stored};
 
 use super::{
-    HeldCopy, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND, StartCheck,
-    expire_of, seconds_until, served_zone,
+    HeldCopy, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND, expire_of,
+    seconds_until, served_zone,
 };
 use crate::command::witness::copies::{CopyJudged, CopyRow};
 use crate::command::{CommandError, Locked};
-use crate::live::Snapshot;
-use crate::zonemd_check::{Verification, judged, pair_of};
-use crate::zones::{SecondaryZone, ZonemdPolicy};
+use settings::live::Snapshot;
+use settings::local_root_state::StartCheck;
+use settings::zonemd_check::{Verification, judged, pair_of};
+use settings::zones::{SecondaryZone, ZonemdPolicy};
 
 mod workers;
 
@@ -67,7 +68,7 @@ mod fates_tests;
 pub(in crate::command) struct StartCopies {
     kept: Vec<(ZoneId, HeldCopy)>,
     /// The copy of the local root that the start took, which never makes the start publish.
-    root: Option<super::root::HeldRoot>,
+    root: Option<settings::local_root_state::HeldRoot>,
 }
 
 impl StartCopies {
@@ -677,7 +678,7 @@ pub(in crate::command) fn refusals_name_nothing(nothing: bool) {
 /// Why the set of a start refused copies: a rule of a set of zones, or a check across the files.
 enum Refusal {
     Zones(zone::ZoneError),
-    Files(crate::error::ConfigError),
+    Files(settings::error::ConfigError),
 }
 
 impl std::fmt::Display for Refusal {
@@ -717,7 +718,7 @@ impl Refusal {
                 })
             }
             Self::Files(error) => {
-                let zones = config_root.join(crate::zones::DIR);
+                let zones = config_root.join(crate::ZONES_DIR);
                 read.iter()
                     .position(|one| error.file.starts_with(zones.join(one.id.as_str())))
             }
@@ -771,7 +772,7 @@ fn taken_into(locked: &Locked<'_>, snapshot: &Snapshot, read: Vec<Read>) -> (Zon
             })
             .collect();
         let set = zones.with_shared_zones(shared).map_err(Refusal::Zones)?;
-        crate::cross_file::check_zones(
+        settings::cross_file::check_zones(
             &locked.roots.config.path,
             Some(&snapshot.node),
             &snapshot.server,

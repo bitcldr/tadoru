@@ -449,7 +449,7 @@ pub struct Applied {
     /// It is read when the answer is made, as `waits_for_restart` is, so another change that lands
     /// first gives the list of its revision. A repeat of a change gets the list of now too. Present
     /// also where it is empty.
-    pub warnings: Vec<config::revision_warnings::RevisionWarning>,
+    pub warnings: Vec<settings::revision_warnings::RevisionWarning>,
 }
 
 /// Whether an answer [`Applied`] lists the warnings of the revision that runs.
@@ -468,7 +468,7 @@ impl Warned {
     pub(crate) fn warnings(
         self,
         state: &ApiState,
-    ) -> Vec<config::revision_warnings::RevisionWarning> {
+    ) -> Vec<settings::revision_warnings::RevisionWarning> {
         match self {
             Self::Listed => state.live.warnings(),
             Self::Unlisted => Vec::new(),
@@ -485,7 +485,7 @@ pub(crate) fn running_waits(state: &ApiState) -> Vec<String> {
 
 /// The settings of `node` whose change waits for a restart, against what the process serves.
 /// Empty where nothing handed the API what it serves, as in a state built by hand.
-pub(crate) fn waits_for_restart(state: &ApiState, node: &config::Node) -> Vec<String> {
+pub(crate) fn waits_for_restart(state: &ApiState, node: &settings::Node) -> Vec<String> {
     let Some(serving) = &state.serving else {
         return Vec::new();
     };
@@ -907,12 +907,12 @@ pub(crate) fn moving() -> Problem {
 /// cannot give, where nothing was saved.
 enum Written {
     Done(Result<config::Applied, CommandError>),
-    Needs(config::grants::Grants),
+    Needs(settings::grants::Grants),
 }
 
 /// The 403 of a change that gives what an admin alone gives: it names each
 /// source and why, and no address.
-pub(crate) fn needs_admin(caller: &auth::Caller, grants: &config::grants::Grants) -> Problem {
+pub(crate) fn needs_admin(caller: &auth::Caller, grants: &settings::grants::Grants) -> Problem {
     use crate::problem::{Grant, GrantedSource};
     let named = |ids: &[blocklist::SourceId]| {
         ids.iter()
@@ -1247,10 +1247,10 @@ pub(crate) fn now_seconds() -> i64 {
         crate::tsig_keys::TsigKeyAdded,
         crate::tsig_keys::TsigKeyRemoved,
         crate::tsig_keys::TsigKeyInUse,
-        config::raw::Server,
+        settings::raw::Server,
         ServerPatch,
-        config::raw::ZoneDefaults,
-        config::raw::Node,
+        settings::raw::ZoneDefaults,
+        settings::raw::Node,
         crate::setting_rules::NodePatch,
         crate::setting_rules::BlockingRead,
         crate::setting_rules::BlockingPatch,
@@ -1272,7 +1272,7 @@ pub(crate) fn now_seconds() -> i64 {
         ClientPolicy,
         ClientRow,
         ClientGroup,
-        config::raw::Clients,
+        settings::raw::Clients,
         crate::setting_rules::ClientsPatch,
         RevisionRow,
         crate::difference::Difference,

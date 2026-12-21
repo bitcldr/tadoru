@@ -19,8 +19,8 @@ use crate::command::UpdateFailed;
 use crate::command::ZonesHandle;
 use crate::command::journal::updates::{Head, ReadFor};
 use crate::command::{Applied, Command, CommandError, CommandId, ConfigManager, Payload};
-use crate::error::ConfigError;
 use crate::generation::{ConfigGeneration, FileSet, JournalMark};
+use settings::error::ConfigError;
 use zone_store::journal::FILE;
 
 /// What a checkpoint did ([`ZonesHandle::checkpoint`]).
@@ -332,7 +332,7 @@ impl StoppedHandle<'_> {
             .roots
             .state
             .path
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join(zone.as_str())
             .join(format!("{FILE}.new"));
         if std::fs::symlink_metadata(&new).is_ok() {
@@ -397,9 +397,9 @@ impl ConfigManager {
     /// with a hook of a server, or whose live pointer holds a published revision.
     pub(in crate::command) fn serving_refusal(
         &self,
-        live: &crate::live::Live,
+        live: &settings::live::Live,
     ) -> Option<CommandError> {
-        (self.commit.is_some() || live.revision() != crate::live::Live::NOTHING_PUBLISHED).then(
+        (self.commit.is_some() || live.revision() != settings::live::Live::NOTHING_PUBLISHED).then(
             || {
                 CommandError::Invalid(ConfigError::invalid(
                     &self.roots.config.path,
@@ -469,7 +469,7 @@ impl ConfigManager {
         // off, rather than why its journal does not read.
         if asked == Asked::Hand {
             let files = self.current_files(Some(revision))?;
-            let parts = crate::zones::parts_in_set(&self.roots.config.path, &files, zone)?;
+            let parts = settings::zones::parts_in_set(&self.roots.config.path, &files, zone)?;
             if parts.meta.is_none() {
                 return Err(refused(
                     self,
@@ -821,7 +821,7 @@ impl crate::command::Locked<'_> {
         }
         let mut files = self.current_files(Some(revision))?;
         let root = &self.roots.config.path;
-        let parts = crate::zones::parts_in_set(root, &files, zone)?;
+        let parts = settings::zones::parts_in_set(root, &files, zone)?;
         if parts.meta.is_none() {
             return Err(refused(
                 self,
@@ -848,9 +848,9 @@ impl crate::command::Locked<'_> {
             }
         };
 
-        let path = std::path::Path::new(crate::zones::DIR)
+        let path = std::path::Path::new(crate::ZONES_DIR)
             .join(zone.as_str())
-            .join(crate::zones::RECORDS);
+            .join(settings::zones::RECORDS);
         // The kept layout fits one master file and what the other zones with updates leave of
         // the whole configuration. Otherwise the export, which the bound of the zone holds, so the
         // set that the writers counted still fits.
@@ -865,9 +865,9 @@ impl crate::command::Locked<'_> {
             _ => 0,
         };
         let (text, layout_kept, read_bound) =
-            match crate::zones::checkpoint_text(root, zone, &parts, at_head, room)? {
-                Some((crate::zones::Rewritten::Kept(text), bound)) => (text, true, bound),
-                Some((crate::zones::Rewritten::Whole(text), bound)) => (text, false, bound),
+            match settings::zones::checkpoint_text(root, zone, &parts, at_head, room)? {
+                Some((settings::zones::Rewritten::Kept(text), bound)) => (text, true, bound),
+                Some((settings::zones::Rewritten::Whole(text), bound)) => (text, false, bound),
                 None => {
                     return Err(refused(
                         self,
@@ -880,9 +880,9 @@ impl crate::command::Locked<'_> {
         // the next revision does not count it again. The text reads back as the zone at the head,
         // notes included, and the larger of the two bounds holds the zone that the next start
         // reads.
-        let meta = std::path::Path::new(crate::zones::DIR)
+        let meta = std::path::Path::new(crate::ZONES_DIR)
             .join(zone.as_str())
-            .join(crate::zones::META);
+            .join(settings::zones::META);
         if let Some((meta, _)) = files.get(&meta) {
             let place = state::JournalPlace {
                 journal: head.journal,
@@ -924,7 +924,7 @@ impl ConfigManager {
         revision: u64,
         record: &ConfigGeneration,
         reading: &zone::journal::Outline,
-    ) -> Option<std::sync::Arc<crate::live::Snapshot>> {
+    ) -> Option<std::sync::Arc<settings::live::Snapshot>> {
         let Some(Head::At {
             place,
             history: held,
@@ -961,15 +961,15 @@ impl crate::command::Locked<'_> {
         zone: &zone::ZoneId,
         revision: u64,
         record: &ConfigGeneration,
-        parts: &crate::zones::Parts<'_>,
+        parts: &settings::zones::Parts<'_>,
         asked: Asked,
     ) -> Result<zone::Zone, CommandError> {
         #[cfg(test)]
         CHECKPOINT_REPLAYS.with(|replays| replays.set(replays.get() + 1));
         let root = &self.roots.config.path;
-        let served = crate::zones::one(root, zone, parts)?;
+        let served = settings::zones::one(root, zone, parts)?;
         let recorded = crate::command::journal::updates::ZoneRecord::in_generation(record, zone);
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let one = self
             .replay_one(&zones_dir, &served, recorded, revision, ReadFor::Generation)
             .map_err(|stop| {
@@ -1357,8 +1357,8 @@ impl ConfigManager {
     /// caller holds the lock of the applier, and the clocks are read here, under it.
     pub(in crate::command) fn note_quiet_zones(
         &self,
-        before: Option<&crate::live::Snapshot>,
-        after: &crate::live::Snapshot,
+        before: Option<&settings::live::Snapshot>,
+        after: &settings::live::Snapshot,
     ) {
         let Some(before) = before else {
             return;
@@ -1439,7 +1439,7 @@ impl ConfigManager {
         self.roots
             .state
             .path
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join(zone.as_str())
             .join(FILE)
     }
@@ -1569,7 +1569,7 @@ impl ConfigManager {
     /// run under the lock of the applier, and every writer of a journal holds it and replaces a
     /// journal by rename, so a journal is not missing for a moment between the two reads.
     fn journal_absent(&self, zone: &zone::ZoneId) -> bool {
-        let zones = self.roots.state.path.join(crate::zones::DIR);
+        let zones = self.roots.state.path.join(crate::ZONES_DIR);
         matches!(
             zone_store::journal::held::reader(
                 &zones,
@@ -1765,7 +1765,7 @@ impl ConfigManager {
         let started = std::time::SystemTime::now();
         // Held, so a link, a named pipe or a socket at the place counts as unknown, and nothing
         // there makes the tick wait: the gauge goes on to the next zone.
-        let zones = self.roots.state.path.join(crate::zones::DIR);
+        let zones = self.roots.state.path.join(crate::ZONES_DIR);
         let opened = zone_store::journal::held::reader(
             &zones,
             zone,
@@ -2538,9 +2538,9 @@ fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> Comma
             .roots
             .config
             .path
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join(zone.as_str())
-            .join(crate::zones::RECORDS),
+            .join(settings::zones::RECORDS),
         "checkpoint",
         format!("zone {zone} takes no checkpoint: {problem}"),
     ))

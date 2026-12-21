@@ -13,7 +13,7 @@ const BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A `server.toml` of `text`.
 fn server_of(text: &str) -> Server {
-    let raw: config::raw::Server = toml::from_str(text).unwrap();
+    let raw: settings::raw::Server = toml::from_str(text).unwrap();
     Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
 }
 

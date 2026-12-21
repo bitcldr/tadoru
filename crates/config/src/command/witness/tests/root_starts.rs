@@ -13,8 +13,9 @@ use super::copies::*;
 use super::root_loads::*;
 use super::*;
 use crate::command::CommandError;
-use crate::command::copies::root::{RootAside, RootUse};
+use crate::command::copies::root::RootAside;
 use crate::command::copies::{LoadRefused, hooks};
+use settings::local_root_state::RootUse;
 
 /// The mark of a copy that a load verified.
 pub(super) const VERIFIED: CopyMark = CopyMark::Verified {
@@ -278,7 +279,7 @@ fn a_start_with_a_copy_whose_digest_fails_moves_it_aside() {
         CopyMark::Off,
     );
     let mut started = None;
-    let logs = crate::zones::tests::logged(|| started = Some(start_root(&dir, NOW + 100)));
+    let logs = crate::testing::logged(|| started = Some(start_root(&dir, NOW + 100)));
     let (_manager, live) = started.unwrap();
     assert_eq!(left(&dir, &live), (false, false, true, 0));
     assert!(logs.contains("fails its ZONEMD verification"), "{logs}");
@@ -401,7 +402,7 @@ fn a_start_with_a_stopped_witness_or_same_serial_takes_no_copy() {
         ..row
     });
     let mut started = None;
-    let logs = crate::zones::tests::logged(|| started = Some(start_root(&dir, NOW + 200)));
+    let logs = crate::testing::logged(|| started = Some(start_root(&dir, NOW + 200)));
     let (manager, live) = started.unwrap();
     assert_eq!(left(&dir, &live), (false, true, false, 0));
     assert!(logs.contains("the serial witness refuses it"), "{logs}");
@@ -511,7 +512,7 @@ fn filler(hosts: usize) -> zone::Zone {
 fn start_root_between(
     dir: &tempfile::TempDir,
     now: i64,
-    between: impl FnOnce(&mut crate::Unserved),
+    between: impl FnOnce(&mut settings::Unserved),
 ) -> (ConfigManager, Arc<Live>) {
     let (manager, live) = opened_with(dir, now, |manager| manager);
     let running = manager.generations.current().unwrap().unwrap();

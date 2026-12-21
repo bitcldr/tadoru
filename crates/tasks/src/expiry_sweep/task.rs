@@ -22,7 +22,7 @@ const COALESCE: Duration = Duration::from_secs(1);
 /// What the task sweeps with.
 pub struct Sweeper {
     pub(crate) manager: Arc<ConfigManager>,
-    pub(crate) live: Arc<config::Live>,
+    pub(crate) live: Arc<settings::Live>,
     pub(crate) clock: Arc<SharedClock>,
     /// Whether an update holds a place in the queue of the query path, which a due zone gives way
     /// to for 10 minutes at most.
@@ -53,7 +53,7 @@ impl Sweeper {
     /// The sweeper of the server: `busy` says whether an update waits in the queue.
     pub fn new(
         manager: Arc<ConfigManager>,
-        live: Arc<config::Live>,
+        live: Arc<settings::Live>,
         clock: Arc<SharedClock>,
         busy: Arc<dyn Fn() -> bool + Send + Sync>,
         report: Arc<arc_swap::ArcSwap<ExpiryReport>>,
@@ -387,7 +387,7 @@ async fn round(
     schedule: &mut Schedule,
     stop: &tokio::sync::watch::Receiver<bool>,
     watch: &mut Watch,
-    seen: &Arc<config::live::Snapshot>,
+    seen: &Arc<settings::live::Snapshot>,
 ) -> bool {
     let mut swept = false;
     for id in schedule.due(Instant::now()) {
@@ -514,7 +514,7 @@ async fn sleep_until(until: Option<Instant>) {
 async fn read(
     sweeper: &Sweeper,
     states: bool,
-) -> Option<(Read, bool, Arc<config::live::Snapshot>)> {
+) -> Option<(Read, bool, Arc<settings::live::Snapshot>)> {
     #[cfg(test)]
     sweeper
         .counts

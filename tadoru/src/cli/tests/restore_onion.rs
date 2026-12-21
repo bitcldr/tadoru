@@ -75,7 +75,7 @@ fn restores_with_its_warning(witnessed: bool) {
                 .open_witness(state::backup::now().value())
                 .unwrap();
         }
-        config::take_onion_as_an_older_build_for_tests(true);
+        settings::take_onion_as_an_older_build_for_tests(true);
         let applied = manager.submit(
             config::Command {
                 id: config::CommandId::new("older-onion").unwrap(),
@@ -88,7 +88,7 @@ fn restores_with_its_warning(witnessed: bool) {
             },
             150,
         );
-        config::take_onion_as_an_older_build_for_tests(false);
+        settings::take_onion_as_an_older_build_for_tests(false);
         applied.expect("an older build took it");
     }
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();

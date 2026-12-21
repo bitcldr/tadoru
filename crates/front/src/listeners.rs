@@ -21,9 +21,9 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
-use config::Snapshot;
 use config::command::SettingRefusal;
 use pipeline::DnsService;
+use settings::Snapshot;
 use tadoru_core::{ListenList, Transport};
 use tokio::task::JoinHandle;
 
@@ -356,20 +356,20 @@ enum SourceKey {
 
 impl SourceKey {
     /// The source that `node` names, or `None` where it names neither.
-    fn of(node: &config::Node) -> Option<Self> {
+    fn of(node: &settings::Node) -> Option<Self> {
         match node.certificate_source()? {
-            config::CertificateSource::Files(files) => Some(Self::Files {
+            settings::CertificateSource::Files(files) => Some(Self::Files {
                 certificate: files.certificate().to_path_buf(),
                 key: files.private_key().to_path_buf(),
             }),
-            config::CertificateSource::Pkcs12(file) => Some(Self::Pkcs12 {
+            settings::CertificateSource::Pkcs12(file) => Some(Self::Pkcs12 {
                 file: file.to_path_buf(),
             }),
-            config::CertificateSource::Acme(acme) => Some(Self::Acme(AcmeEntries {
+            settings::CertificateSource::Acme(acme) => Some(Self::Acme(AcmeEntries {
                 names: acme.names().to_vec(),
                 directory: acme.directory().to_owned(),
             })),
-            config::CertificateSource::SelfSigned => Some(Self::SelfSigned(
+            settings::CertificateSource::SelfSigned => Some(Self::SelfSigned(
                 crate::self_signed::names::Names::of_node(node),
             )),
         }
@@ -603,7 +603,7 @@ struct SocketOptions {
 }
 
 impl SocketOptions {
-    fn of(node: &config::Node) -> Self {
+    fn of(node: &settings::Node) -> Self {
         Self {
             backlog: node.tcp_backlog(),
             buffers: server::handle::Buffers {
@@ -1831,7 +1831,7 @@ impl Listeners {
 
     /// What a change of the password looks at now, with no read: the revision, the source
     /// generation, and whether the revision reads a PKCS #12 file.
-    pub(crate) fn under(&self, live: &config::Live) -> Under {
+    pub(crate) fn under(&self, live: &settings::Live) -> Under {
         let generation = self.source_generation();
         let snapshot = live.snapshot();
         Under {
@@ -1848,7 +1848,7 @@ impl Listeners {
     /// for the reload after the commit. A revision that reads no PKCS #12 file tries nothing.
     pub(crate) fn try_password(
         &self,
-        live: &config::Live,
+        live: &settings::Live,
         candidate: Option<&tadoru_core::Secret>,
     ) -> Result<Under, tadoru_core::Refusal> {
         let generation = self.source_generation();
@@ -1885,7 +1885,7 @@ impl Listeners {
     /// the try, and its store runs under every guard.
     pub(crate) fn reload_password(
         &self,
-        live: &config::Live,
+        live: &settings::Live,
         under: Under,
         generation: u64,
     ) -> tadoru_core::Reload {
@@ -1937,7 +1937,7 @@ impl Listeners {
 
     /// Wait until the revision of the last commit that asked for a read is in force. A commit asks
     /// inside its activation, under the publishing lock, so one wait for that lock is enough.
-    pub(super) fn wait_for_asked(&self, live: &config::Live) {
+    pub(super) fn wait_for_asked(&self, live: &settings::Live) {
         let asked = self.read_after.load(std::sync::atomic::Ordering::Acquire);
         if live.revision() < asked {
             #[cfg(test)]
@@ -1961,7 +1961,7 @@ impl Listeners {
     /// - where a newer read already took the password of `generation`, nothing is written, and the
     ///   answer is `Served` where it served;
     /// - else a read is pending, the health says why, and the watch reads at once.
-    fn password_moved(&self, live: &config::Live, generation: u64) -> tadoru_core::Reload {
+    fn password_moved(&self, live: &settings::Live, generation: u64) -> tadoru_core::Reload {
         use tadoru_core::{Reload, ReloadFailure};
         let moved = Reload::Failed(ReloadFailure::Moved);
         live.while_current(|_| {
@@ -2302,7 +2302,7 @@ impl Listeners {
     /// `None` where it is another source, or where the commit of `node` has not run yet. The
     /// renewal task reads the generation and its plan from one `node` this way, so an order never
     /// runs under the generation of another source.
-    pub(crate) fn acme_generation(&self, node: &config::Node) -> Option<u64> {
+    pub(crate) fn acme_generation(&self, node: &settings::Node) -> Option<u64> {
         let key = SourceKey::of(node).filter(|key| matches!(key, SourceKey::Acme(_)))?;
         let slots = self.slots();
         (slots.source.as_ref() == Some(&key)).then_some(slots.generation)
@@ -2355,7 +2355,7 @@ impl Listeners {
     /// stored certificate is for the names and the directory of `node`. A restart then serves at
     /// once, and orders nothing while the certificate is inside its renewal time. Returns whether
     /// it served.
-    pub(crate) fn serve_stored(&self, node: &config::Node, store: &acme::store::Store) -> bool {
+    pub(crate) fn serve_stored(&self, node: &settings::Node, store: &acme::store::Store) -> bool {
         let (Some(generation), Some(acme)) = (self.acme_generation(node), node.acme()) else {
             return false;
         };
@@ -2891,7 +2891,7 @@ fn holds(entries: &[tadoru_core::ListenEntry], address: SocketAddr) -> bool {
 /// What each plain HTTP address of `node` serves: DoH where `http_listen` holds it, the challenge
 /// where the HTTP-01 responder answers on it, and both where both hold it.
 fn plain_modes(
-    node: &config::Node,
+    node: &settings::Node,
 ) -> std::collections::BTreeMap<SocketAddr, server::https::plain::Mode> {
     let http01 = http01_listen(node);
     addresses(node.http_listen())
@@ -2917,9 +2917,9 @@ fn serves(mode: server::https::plain::Mode) -> &'static str {
 
 /// The addresses of the HTTP-01 responder that `node` names: those of `acme_http_listen` where
 /// ACME is on with the http-01 challenge, and none otherwise.
-fn http01_listen(node: &config::Node) -> &[SocketAddr] {
-    match node.acme().map(config::Acme::challenge) {
-        Some(config::AcmeChallenge::Http01 { listen }) => listen,
+fn http01_listen(node: &settings::Node) -> &[SocketAddr] {
+    match node.acme().map(settings::Acme::challenge) {
+        Some(settings::AcmeChallenge::Http01 { listen }) => listen,
         _ => &[],
     }
 }

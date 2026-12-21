@@ -125,7 +125,7 @@ fn a_missing_journal_in_place_leaves_its_zone_at_its_files() {
             Revision::new(revision),
         )
         .unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     drop(Journal::create(&zones, &header).unwrap());
     manager.control.record_in_place(header.id.octets()).unwrap();
     drop(manager);
@@ -181,9 +181,9 @@ fn a_start_refused_after_its_reconcile_keeps_what_the_reconcile_published() {
     assert!(matches!(head, Some(Head::At { .. })), "{head:?}");
     let mut snapshot = manager.snapshot_of(published).unwrap();
     let forward = "[[forward]]\nsuffix = \"x.other.test\"\nto = [\"192.0.2.53\"]\n";
-    let raw: crate::raw::Server = toml::from_str(forward).unwrap();
-    let path = std::path::Path::new(crate::server::FILE);
-    snapshot.server = crate::server::Server::validate(raw, path).unwrap();
+    let raw: settings::raw::Server = toml::from_str(forward).unwrap();
+    let path = std::path::Path::new(settings::server::FILE);
+    snapshot.server = settings::server::Server::validate(raw, path).unwrap();
     let error = manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {
@@ -271,7 +271,7 @@ fn a_journal_with_no_first_revision_leaves_the_zone_its_files() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager
         .zones()
         .submit_update(command("u1", add("a", 1)), 200)

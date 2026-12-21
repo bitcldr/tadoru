@@ -10,8 +10,9 @@ use dns_proto::Name;
 use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
 
 use super::tests::{command, manager};
-use crate::revision_warnings::{WarningCode, revision_warnings};
-use crate::{Live, Payload};
+use crate::Payload;
+use settings::Live;
+use settings::revision_warnings::{WarningCode, revision_warnings};
 
 /// The head of the `zone.toml` of the secondary catalog zone `catalog`.
 const HEAD: &str = "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
@@ -29,7 +30,7 @@ fn keys(names: &[&str]) -> TsigKeys {
 }
 
 /// The snapshot in force after a revision of the `zone.toml` files `files`, each `(id, text)`.
-fn snapshot_of(files: &[(&str, String)]) -> (tempfile::TempDir, Arc<crate::Snapshot>) {
+fn snapshot_of(files: &[(&str, String)]) -> (tempfile::TempDir, Arc<settings::Snapshot>) {
     let (dir, manager) = manager();
     let live = Arc::new(Live::starting());
     let manager = manager.with_live(Arc::clone(&live));
@@ -47,7 +48,7 @@ fn snapshot_of(files: &[(&str, String)]) -> (tempfile::TempDir, Arc<crate::Snaps
 }
 
 /// The warnings of `snapshot` with the key set `keys`, as `(file, code, words)`.
-fn said(snapshot: &crate::Snapshot, keys: &TsigKeys) -> Vec<(String, WarningCode, String)> {
+fn said(snapshot: &settings::Snapshot, keys: &TsigKeys) -> Vec<(String, WarningCode, String)> {
     revision_warnings(None, snapshot, Some(keys))
         .into_iter()
         .map(|warning| {

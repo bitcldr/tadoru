@@ -8,8 +8,8 @@ use zone::ZoneId;
 
 use super::Held;
 use crate::command::ConfigManager;
-use crate::error::ConfigError;
-use crate::live::Snapshot;
+use settings::error::ConfigError;
+use settings::live::Snapshot;
 
 /// Why the set with a zone in place is refused.
 #[derive(Debug, thiserror::Error)]
@@ -39,7 +39,7 @@ impl ConfigManager {
         zone: impl Into<Arc<zone::Zone>>,
     ) -> Result<zone::Zones, SetRefused> {
         let check = |zones: &zone::Zones| {
-            crate::cross_file::check(
+            settings::cross_file::check(
                 &self.roots.config.path,
                 &published.blocking,
                 &published.clients,
@@ -95,7 +95,7 @@ impl ConfigManager {
             .with_zones(replays)
             .ok()
             .filter(|base| {
-                crate::cross_file::check(
+                settings::cross_file::check(
                     &self.roots.config.path,
                     &published.blocking,
                     &published.clients,

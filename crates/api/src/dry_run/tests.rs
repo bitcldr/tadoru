@@ -815,7 +815,7 @@ async fn two_keyless_writers_with_one_refused() {
 async fn a_refusal_says_where_the_save_can_answer_otherwise() {
     let (_dir, state, _manager, _token) = crate::testing::served();
     let refusal = || {
-        config::CommandError::Invalid(config::ConfigError::invalid(
+        config::CommandError::Invalid(settings::ConfigError::invalid(
             std::path::Path::new("server.toml"),
             "max_retries",
             "is past 10",
@@ -1229,8 +1229,8 @@ async fn an_unchanged_check_names_what_waits_of_its_revision() {
         role: tadoru_core::Role::Admin,
         how: crate::auth::How::Token,
     };
-    let raw: config::raw::Server = toml::from_str("retention_days = 7").unwrap();
-    let found = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    let raw: settings::raw::Server = toml::from_str("retention_days = 7").unwrap();
+    let found = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
     let answer = super::answer(
         &state,
         &caller,

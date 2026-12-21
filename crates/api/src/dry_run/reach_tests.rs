@@ -100,7 +100,7 @@ fn reach_default() -> Value {
     json!({
         "file": "server.toml",
         "code": "zone_reach_default",
-        "detail": config::zone_reach::DEFAULT_WORDS,
+        "detail": settings::zone_reach::DEFAULT_WORDS,
     })
 }
 
@@ -176,7 +176,7 @@ async fn a_network_that_the_default_leaves_out_answers_its_entry() {
         json!([{
             "file": "node.toml",
             "code": "zone_reach_uncovered",
-            "detail": config::zone_reach::uncovered_words("allow_recursion", &net),
+            "detail": settings::zone_reach::uncovered_words("allow_recursion", &net),
         }]),
         "{check}"
     );

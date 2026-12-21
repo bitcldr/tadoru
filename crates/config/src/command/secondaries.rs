@@ -27,7 +27,7 @@ mod local_root_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod secondary_catalog_tests;
-use crate::error::ConfigError;
+use settings::error::ConfigError;
 
 impl ConfigManager {
     /// The refusal of a revision whose files `files` hold a new catalog zone with a trace of a
@@ -38,7 +38,8 @@ impl ConfigManager {
         files: &crate::generation::FileSet,
     ) -> Result<(), CommandError> {
         let root = &self.roots.config.path;
-        let catalogs = crate::zones::catalogs_in_set(root, files).map_err(CommandError::Invalid)?;
+        let catalogs =
+            settings::zones::catalogs_in_set(root, files).map_err(CommandError::Invalid)?;
         // A new catalog zone, or a zone that turns into one, at an id that holds a trace of a
         // journal of a primary: the server builds its records and replays no journal onto it, so
         // nothing says what that journal holds.
@@ -64,7 +65,7 @@ impl ConfigManager {
     /// a revision passes here, a hand edit and an adoption too.
     pub(in crate::command) fn refuse_secondaries_over_journals(
         &self,
-        secondaries: &[crate::zones::SecondaryZone],
+        secondaries: &[settings::zones::SecondaryZone],
     ) -> Result<(), CommandError> {
         // A new secondary, or a zone that turns into one, at an id that holds a trace of a journal
         // of a primary: the records of a secondary come from its primaries, and the start replays
@@ -92,7 +93,7 @@ impl ConfigManager {
     /// and read nothing of that place as its journal.
     pub(in crate::command) fn over_a_journal(
         &self,
-        unserved: &crate::Unserved,
+        unserved: &settings::Unserved,
         id: &zone::ZoneId,
     ) -> Option<String> {
         let kind = Journalless::in_unserved(unserved, id)?;
@@ -121,16 +122,16 @@ impl ConfigManager {
     ) -> Result<Option<Journalless>, CommandError> {
         if let Some(live) = &self.live {
             let published = live.snapshot();
-            if published.revision != crate::live::Live::NOTHING_PUBLISHED {
+            if published.revision != settings::live::Live::NOTHING_PUBLISHED {
                 return Ok(Journalless::in_snapshot(&published, id));
             }
         }
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
             return Ok(None);
         };
-        let meta = std::path::Path::new(crate::zones::DIR)
+        let meta = std::path::Path::new(crate::ZONES_DIR)
             .join(id.as_str())
-            .join(crate::zones::META);
+            .join(settings::zones::META);
         let Some(bytes) = self.file_of(revision, &meta)? else {
             return Ok(None);
         };
@@ -187,13 +188,13 @@ impl ConfigManager {
                 .as_ref()
                 .is_some_and(|local| local.id() == id)
         });
-        let meta = std::path::Path::new(crate::zones::DIR)
+        let meta = std::path::Path::new(crate::ZONES_DIR)
             .join(id.as_str())
-            .join(crate::zones::META);
+            .join(settings::zones::META);
         let running = matches!(
             self.file_of(revision, &meta),
             Ok(Some(bytes)) if std::str::from_utf8(&bytes)
-                .is_ok_and(|text| crate::zones::says_kind(text, crate::zones::LOCAL_ROOT))
+                .is_ok_and(|text| settings::zones::says_kind(text, settings::zones::LOCAL_ROOT))
         );
         if !published && !running {
             return Ok(());
@@ -213,9 +214,9 @@ impl ConfigManager {
         self.roots
             .config
             .path
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join(id.as_str())
-            .join(crate::zones::META)
+            .join(settings::zones::META)
     }
 }
 
@@ -233,7 +234,7 @@ pub(in crate::command) enum Journalless {
 impl Journalless {
     /// The kind of zone `id` of `snapshot`, where it keeps no journal.
     pub(in crate::command) fn in_snapshot(
-        snapshot: &crate::live::Snapshot,
+        snapshot: &settings::live::Snapshot,
         id: &zone::ZoneId,
     ) -> Option<Self> {
         Self::in_ids(&snapshot.secondaries, &snapshot.catalogs, id)
@@ -241,7 +242,7 @@ impl Journalless {
 
     /// The kind of zone `id` of `unserved`, where it keeps no journal.
     pub(in crate::command) fn in_unserved(
-        unserved: &crate::Unserved,
+        unserved: &settings::Unserved,
         id: &zone::ZoneId,
     ) -> Option<Self> {
         Self::in_ids(&unserved.secondaries, &unserved.catalogs, id)
@@ -262,10 +263,10 @@ impl Journalless {
 
     /// The kind that the text of a `zone.toml` says, where it keeps no journal.
     fn of_meta(meta: &str) -> Option<Self> {
-        if crate::zones::says_secondary(meta) {
+        if settings::zones::says_secondary(meta) {
             return Some(Self::Secondary);
         }
-        crate::zones::says_catalog(meta).then_some(Self::Catalog)
+        settings::zones::says_catalog(meta).then_some(Self::Catalog)
     }
 
     /// The reason that zone `id`, of this kind, takes no journal command.

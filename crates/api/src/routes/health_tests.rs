@@ -484,7 +484,7 @@ fn a_source_serving_nothing_is_named_in_the_health_line() {
     use blocklist::gate::Refusal;
     use blocklist::record::{Attempt, Records};
 
-    let file = config::blocking::Blocking::from_text(
+    let file = settings::blocking::Blocking::from_text(
         "[[source]]\nid = \"serving\"\nurl = \"https://lists.example.com/a\"\n\
              [[source]]\nid = \"refused\"\nurl = \"https://lists.example.com/b\"\n",
         std::path::Path::new("/etc/tadoru/blocking.toml"),
@@ -541,7 +541,7 @@ fn a_source_serving_nothing_is_named_in_the_health_line() {
     assert!(problem.contains("100"), "{problem}");
 
     // Every source serving is ok, and nothing to report.
-    let one = config::blocking::Blocking::from_text(
+    let one = settings::blocking::Blocking::from_text(
         "[[source]]\nid = \"serving\"\nurl = \"https://lists.example.com/a\"\n",
         std::path::Path::new("/etc/tadoru/blocking.toml"),
     )
@@ -553,7 +553,7 @@ fn a_source_serving_nothing_is_named_in_the_health_line() {
 
     // A source nothing has ever read has no state to report, and is still not serving. That is
     // the answer for the seconds between a start and its first pass.
-    let never = config::blocking::Blocking::from_text(
+    let never = settings::blocking::Blocking::from_text(
         "[[source]]\nid = \"new\"\nurl = \"https://lists.example.com/c\"\n",
         std::path::Path::new("/etc/tadoru/blocking.toml"),
     )
@@ -567,7 +567,7 @@ fn a_source_serving_nothing_is_named_in_the_health_line() {
     // changed `subtree`, so the set that was serving no longer answers and the pass this server
     // remembers was about the list as it used to be compiled. Reporting that pass as this
     // source's would read as "the last pass worked" beside "serving nothing". Found by review.
-    let changed = config::blocking::Blocking::from_text(
+    let changed = settings::blocking::Blocking::from_text(
         "[[source]]\nid = \"refused\"\nurl = \"https://lists.example.com/b\"\n\
              subtree = false\n",
         std::path::Path::new("/etc/tadoru/blocking.toml"),
@@ -604,7 +604,7 @@ fn an_empty_list_names_the_kind_it_was_not_reached_for() {
     use blocklist::gate::Refusal;
     use blocklist::record::{Attempt, Records, Unreached};
 
-    let file = config::blocking::Blocking::from_text(
+    let file = settings::blocking::Blocking::from_text(
         "[[source]]\nid = \"house\"\nurl = \"https://lists.example.com/a\"\n\
              [[source]]\nid = \"gate\"\nurl = \"https://lists.example.com/b\"\n",
         std::path::Path::new("/etc/tadoru/blocking.toml"),
@@ -666,7 +666,7 @@ fn an_empty_list_names_the_kind_it_was_not_reached_for() {
 /// `block` on the row.
 #[test]
 fn a_working_allow_source_serves_in_the_health() {
-    let file = config::blocking::Blocking::from_text(
+    let file = settings::blocking::Blocking::from_text(
         "[[source]]\nid = \"fixes\"\nurl = \"https://lists.example.com/a\"\n\
              action = \"allow\"\n",
         std::path::Path::new("/etc/tadoru/blocking.toml"),
@@ -713,7 +713,7 @@ fn a_working_allow_source_serves_in_the_health() {
 /// `blocking_health`, or write `allow` on the row.
 #[test]
 fn a_block_source_counts_its_block_rules_alone() {
-    let file = config::blocking::Blocking::from_text(
+    let file = settings::blocking::Blocking::from_text(
         "[[source]]\nid = \"mixed\"\nurl = \"https://lists.example.com/a\"\n\
              exceptions = \"global\"\n\
              [[source]]\nid = \"exceptions\"\nurl = \"https://lists.example.com/b\"\n",
@@ -721,7 +721,7 @@ fn a_block_source_counts_its_block_rules_alone() {
     )
     .expect("a checked file");
     let sources = file.sources();
-    let set = |source: &config::blocking::Source, body: &[u8], all: usize| {
+    let set = |source: &settings::blocking::Source, body: &[u8], all: usize| {
         let mut compiler = blocklist::Compiler::new(source.reading());
         compiler.read_body(body).expect("a body of names");
         let (rules, counts) = compiler.finish();

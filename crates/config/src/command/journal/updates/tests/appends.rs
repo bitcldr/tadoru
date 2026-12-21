@@ -81,7 +81,7 @@ fn an_append_to_a_journal_of_unknown_origin_records_no_first_revision() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager
         .zones()
         .submit_update(command("u1", add("a", 1)), 200)
@@ -142,7 +142,7 @@ fn a_header_with_another_base_checksum_is_refused() {
         replacement: None,
     };
     Journal::create(
-        &dir.path().join("state").join(crate::zones::DIR),
+        &dir.path().join("state").join(crate::ZONES_DIR),
         &header([1; 32]),
     )
     .unwrap();
@@ -209,7 +209,7 @@ fn a_generation_whose_commit_panics_keeps_the_heads() {
         let armed = Arc::clone(&armed);
         manager
             .with_live(Arc::clone(&live))
-            .with_commit(Box::new(move |_: &crate::Snapshot| {
+            .with_commit(Box::new(move |_: &settings::Snapshot| {
                 if armed.swap(false, Ordering::SeqCst) {
                     panic!("a commit hook that fails once");
                 }

@@ -896,8 +896,8 @@ pub(super) fn consistent(state: &crate::ApiState) -> bool {
         .groups()
         .iter()
         .all(|group| match &group.sources {
-            config::clients::Selection::AllEnabled => true,
-            config::clients::Selection::Only(ids) => {
+            settings::clients::Selection::AllEnabled => true,
+            settings::clients::Selection::Only(ids) => {
                 ids.iter().all(|id| defined.contains(&id.as_str()))
             }
         });

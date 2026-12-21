@@ -218,7 +218,7 @@ pub async fn import(
                     let same = config::Payload::ReplaceFile {
                         path: FilePath::new(zone_store::zones::DIR)
                             .join(id.as_str())
-                            .join(config::zones::RECORDS),
+                            .join(settings::zones::RECORDS),
                         content: (*text).clone(),
                     };
                     // The answer of no change comes before the rules of a frozen zone and of a hand
@@ -309,13 +309,13 @@ async fn read_text(
 fn identity_of(id: &zone::ZoneId, import: &Import, digest: &[u8; 32]) -> config::Payload {
     let directory = FilePath::new(zone_store::zones::DIR).join(id.as_str());
     let records = config::Payload::ReplaceFile {
-        path: directory.join(config::zones::RECORDS),
+        path: directory.join(settings::zones::RECORDS),
         content: format!("sha256:{}", hex(digest)),
     };
     match import {
         Import::Make { name, serial } => config::Payload::Batch(vec![
             config::Payload::CreateFile {
-                path: directory.join(config::zones::META),
+                path: directory.join(settings::zones::META),
                 content: config::zone_import::meta_text(name, *serial),
             },
             records,
@@ -477,7 +477,7 @@ async fn zone_rules(
 
 /// Refuse the make of zone `id` against `snapshot`: an id that a zone, a stub or the local root
 /// holds.
-fn made(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Result<(), Problem> {
+fn made(snapshot: &settings::Snapshot, id: &zone::ZoneId) -> Result<(), Problem> {
     if crate::zone_changes::held_id(snapshot, id) {
         return Err(zone_exists(id.as_str()));
     }
@@ -489,7 +489,7 @@ fn made(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Result<(), Problem> {
 /// zone, whose records the server builds, and of a secondary zone, whose records come from its
 /// primaries.
 fn replaced(
-    snapshot: &config::Snapshot,
+    snapshot: &settings::Snapshot,
     id: &zone::ZoneId,
 ) -> Result<dns_proto::Name<'static>, Problem> {
     if let Some(problem) = crate::zone_kind::refused(snapshot, id) {

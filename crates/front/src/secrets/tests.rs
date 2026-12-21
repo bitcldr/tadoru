@@ -642,7 +642,7 @@ fn a_reader_runs_only_while_its_generation_holds() {
 /// The log under `run`, at `info`, through the text or the JSON form of `tracing-subscriber`, which
 /// print each field of each event and of its spans. A second subscriber is registered first and
 /// never goes, so a line that a thread of another test met first is not read as never wanted.
-fn logged_as(format: config::LogFormat, run: impl FnOnce()) -> String {
+fn logged_as(format: settings::LogFormat, run: impl FnOnce()) -> String {
     #[derive(Clone, Default)]
     struct Kept(std::sync::Arc<Mutex<Vec<u8>>>);
     impl std::io::Write for Kept {
@@ -665,8 +665,8 @@ fn logged_as(format: config::LogFormat, run: impl FnOnce()) -> String {
         .with_max_level(tracing::Level::INFO)
         .with_writer(move || sink.clone());
     let dispatch = match format {
-        config::LogFormat::Json => tracing::Dispatch::new(builder.json().finish()),
-        config::LogFormat::Text => tracing::Dispatch::new(builder.finish()),
+        settings::LogFormat::Json => tracing::Dispatch::new(builder.json().finish()),
+        settings::LogFormat::Text => tracing::Dispatch::new(builder.finish()),
     };
     tracing::dispatcher::with_default(&dispatch, run);
     let bytes = kept.0.lock().unwrap().clone();
@@ -679,7 +679,7 @@ fn logged_as(format: config::LogFormat, run: impl FnOnce()) -> String {
 #[test]
 fn no_answer_and_no_log_line_holds_a_value() {
     const MARKER: &str = "MARKER-e04d";
-    for format in [config::LogFormat::Text, config::LogFormat::Json] {
+    for format in [settings::LogFormat::Text, settings::LogFormat::Json] {
         let dir = tempfile::tempdir().unwrap();
         put(dir.path(), format!("{MARKER}\n").as_bytes(), 0o600);
         let mut answers = Vec::new();

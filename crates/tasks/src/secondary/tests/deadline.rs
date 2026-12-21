@@ -235,7 +235,7 @@ fn load_of(
         expires,
         transfer: config::CopyTransfer::Whole,
         deadline: std::time::Instant::now() + Duration::from_secs(600),
-        zonemd: config::zones::ZonemdPolicy::Off,
+        zonemd: settings::zones::ZonemdPolicy::Off,
     }
 }
 

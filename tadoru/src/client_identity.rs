@@ -35,7 +35,7 @@ pub(crate) struct ClientIdentity {
     runtime: tokio::runtime::Handle,
     /// Where the snapshot in force is published, which tells a kept need from a new one with no
     /// read of the files once the start published its revision.
-    live: Option<Arc<config::Live>>,
+    live: Option<Arc<settings::Live>>,
     /// The makes beside a revision that started, for a test.
     #[cfg(all(test, debug_assertions))]
     pub(crate) started: Arc<std::sync::atomic::AtomicUsize>,
@@ -58,7 +58,7 @@ impl ClientIdentity {
 
     /// The same identity, reading the snapshot in force from `live`.
     #[must_use]
-    pub(crate) fn with_live(self, live: Arc<config::Live>) -> Self {
+    pub(crate) fn with_live(self, live: Arc<settings::Live>) -> Self {
         Self {
             live: Some(live),
             ..self
@@ -103,7 +103,7 @@ impl ClientIdentity {
     /// refusal.
     pub(crate) fn prepare(
         &self,
-        snapshot: &config::Snapshot,
+        snapshot: &settings::Snapshot,
         give_back: impl FnOnce(),
     ) -> Result<(), config::MachineRefusal> {
         let Some(zone) = snapshot.encrypted_secondaries.showing_client_certificate() else {
@@ -111,7 +111,10 @@ impl ClientIdentity {
         };
         let name = snapshot.node.name().map(str::to_owned);
         let published = self.live.as_ref().map(|live| live.snapshot());
-        if config::zones::in_force_shows_client_identity(&self.generations, published.as_deref()) {
+        if config::zone_root::in_force_shows_client_identity(
+            &self.generations,
+            published.as_deref(),
+        ) {
             self.kept(zone, name);
             return Ok(());
         }

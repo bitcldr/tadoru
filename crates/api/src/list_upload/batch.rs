@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use axum::http::StatusCode;
 use blocklist::Action;
 use blocklist::gate::Limits;
-use config::blocking::{Blocking, Source};
+use settings::blocking::{Blocking, Source};
 
 use super::identity::{Asked, ListText, place_of};
 use super::owner::Owner;
@@ -62,17 +62,17 @@ pub fn planned(
         return Err(crate::routes::out_of_time());
     }
     let place = place_of(&asked.source);
-    let mut raw = config::raw::Blocking::from(blocking);
+    let mut raw = settings::raw::Blocking::from(blocking);
     let mut sources = raw.source.take().unwrap_or_default();
     let created = match owner {
         Owner::New => {
-            sources.push(config::raw::Source {
+            sources.push(settings::raw::Source {
                 id: Some(asked.source.as_str().to_string()),
                 path: Some(place.display().to_string()),
                 // A block source writes no `action`, so an older build reads the file.
                 action: (asked.action == Some(Action::Allow))
                     .then(|| String::from(Action::Allow.word())),
-                ..config::raw::Source::default()
+                ..settings::raw::Source::default()
             });
             true
         }
@@ -107,7 +107,7 @@ pub fn planned(
     raw.block = None;
     raw.allow = None;
     raw.regex = None;
-    let new = Blocking::validate(raw, &root.join(config::blocking::FILE))
+    let new = Blocking::validate(raw, &root.join(settings::blocking::FILE))
         .map_err(|error| Problem::invalid(&error))?;
     let source = new
         .sources()
@@ -119,7 +119,7 @@ pub fn planned(
         source: source.clone(),
         limits: new.limits_for(source),
         set: Some(config::Payload::Set {
-            path: PathBuf::from(config::blocking::FILE),
+            path: PathBuf::from(settings::blocking::FILE),
             setting: String::from("source"),
             value,
         }),

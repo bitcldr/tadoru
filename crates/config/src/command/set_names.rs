@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-use crate::ConfigError;
+use settings::ConfigError;
 
 /// The words of a part outside ASCII that the running revision does not hold.
 const OUTSIDE_ASCII: &str = "has a name outside ASCII that the running revision does not hold, \

@@ -578,7 +578,7 @@ pub(super) fn restored_zones(
             let mut parts = inside.components();
             let id = parts.next()?.as_os_str().to_str()?;
             let meta = parts.next()?.as_os_str();
-            (meta == config::zones::META && parts.next().is_none())
+            (meta == settings::zones::META && parts.next().is_none())
                 .then(|| zone::ZoneId::new(id).ok())
                 .flatten()
         })

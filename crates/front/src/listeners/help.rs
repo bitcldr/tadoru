@@ -5,7 +5,7 @@
 use server::https::help::{Pages, Site};
 
 /// The pages of `node`, or `None` where `http_help_page` is off.
-pub(super) fn pages(node: &config::Node) -> Option<Pages> {
+pub(super) fn pages(node: &settings::Node) -> Option<Pages> {
     if !node.http_help_page() {
         return None;
     }
@@ -39,9 +39,9 @@ mod tests {
     const CERTIFICATE: &str = "tls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\n\
                                tls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n";
 
-    fn node(text: &str) -> config::Node {
-        let raw: config::raw::Node = toml::from_str(&format!("{text}\n{CERTIFICATE}")).unwrap();
-        config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
+    fn node(text: &str) -> settings::Node {
+        let raw: settings::raw::Node = toml::from_str(&format!("{text}\n{CERTIFICATE}")).unwrap();
+        settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
     }
 
     fn text(pages: &Pages, door: Door) -> String {

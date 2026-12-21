@@ -443,13 +443,15 @@ fn a_run_with_the_rollups_off_keeps_no_carrier() {
     send(&run, 0, 3, NOW + 1);
     taken(&run);
     super::rollup_tests::until_sealed(&run, NOW);
-    // The seals of four hours on, past the hour of the rows.
-    for _ in 0..4 {
+    // The seals of four hours on, past the hour of the rows, each on its own: one seal of all four
+    // would be the last one, which a later version writes below, and no seal before it would cover
+    // segment 1.
+    for hour in 2..=5 {
         run.step(ONE_HOUR);
+        run.flush_until("the seal of one more hour", |_| {
+            last_seal(&run).1 >= NOW + hour * HOUR
+        });
     }
-    run.flush_until("the seals of four hours", |_| {
-        last_seal(&run).1 >= NOW + 4 * HOUR
-    });
     assert!(run.stop());
     seal_newest(&run);
     // The last seal, as a later version writes it: the rollups stay off, and the seals before it

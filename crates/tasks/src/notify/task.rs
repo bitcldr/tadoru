@@ -1,7 +1,7 @@
 //! The task of NOTIFY: it reads the zones that send, runs the plan of [`Rounds`], sends each round
 //! through [`UpstreamClient::exchange_notify`], and logs and counts how each one ends.
 //!
-//! It wakes on [`config::Live::zones_changed`], at the wake of the plan, and at the end of each
+//! It wakes on [`settings::Live::zones_changed`], at the wake of the plan, and at the end of each
 //! round. Each wake reads the zones that run, so a change that the signal skips is not lost. The
 //! client is the one of the revision in force, so a NOTIFY goes out by the source rule and under
 //! the socket budget of every other query of this server. The level of a log line follows the
@@ -46,10 +46,10 @@ const TARGET: &str = "tadoru::notify::task";
 /// copy that a crash can take back. Its first copy sends a start round, as a zone that a revision
 /// adds does. A check at the same serial publishes nothing, and sends nothing. A secondary with no
 /// copy and an `expired` one are stopped, so they send nothing. One that serves again sends a
-/// start round, which the number of [`config::Snapshot::serving`] gives also where the task did
+/// start round, which the number of [`settings::Snapshot::serving`] gives also where the task did
 /// not read the set in which it was stopped. It takes the list of `[zones]` where it names none,
 /// as a primary does.
-fn senders(snapshot: &config::Snapshot) -> Vec<Sender> {
+fn senders(snapshot: &settings::Snapshot) -> Vec<Sender> {
     let defaults = snapshot.server.zone_defaults();
     snapshot
         .zones
@@ -63,7 +63,7 @@ fn senders(snapshot: &config::Snapshot) -> Vec<Sender> {
         .filter_map(|zone| {
             // A secondary with no copy holds no SOA of its own, so it has no serial to send.
             let soa = zone.held_soa()?;
-            let targets = config::notify::targets_of(zone, defaults).targets();
+            let targets = settings::notify::targets_of(zone, defaults).targets();
             (!targets.is_empty()).then(|| Sender {
                 zone: zone.id().clone(),
                 apex: zone.apex().clone(),
@@ -81,7 +81,7 @@ fn senders(snapshot: &config::Snapshot) -> Vec<Sender> {
 /// The SOA that the NOTIFY of `aim` carries: the one of its zone in `snapshot`, where the
 /// `query_from` of the zone takes the target in. `Notify::new` leaves it out where it does not fit
 /// in 512 octets.
-fn soa_for(snapshot: &config::Snapshot, aim: &Aim) -> Option<Record<'static>> {
+fn soa_for(snapshot: &settings::Snapshot, aim: &Aim) -> Option<Record<'static>> {
     let zone = snapshot.zones.iter().find(|zone| *zone.id() == aim.zone)?;
     let query_from = zone
         .overrides()
@@ -98,9 +98,9 @@ fn soa_for(snapshot: &config::Snapshot, aim: &Aim) -> Option<Record<'static>> {
 
 /// The name of the TSIG key that signs the NOTIFY of `aim`: the `notify_key` of its zone in
 /// `snapshot`, or that of `[zones]`.
-fn key_for(snapshot: &config::Snapshot, aim: &Aim) -> Option<dns_proto::Name<'static>> {
+fn key_for(snapshot: &settings::Snapshot, aim: &Aim) -> Option<dns_proto::Name<'static>> {
     let zone = snapshot.zones.iter().find(|zone| *zone.id() == aim.zone)?;
-    config::notify::key_of(zone, snapshot.server.zone_defaults()).cloned()
+    settings::notify::key_of(zone, snapshot.server.zone_defaults()).cloned()
 }
 
 /// A random wait from 0 to [`NOTIFY_JITTER`]. Where the system gives no random octets, the round
@@ -204,7 +204,7 @@ impl Task {
     /// of its zone in `keys`, the key set of this moment. Gives the wake of the plan.
     fn turn(
         &mut self,
-        snapshot: &config::Snapshot,
+        snapshot: &settings::Snapshot,
         keys: Option<&TsigKeys>,
         service: &pipeline::DnsService,
         client: &UpstreamClient,
@@ -310,7 +310,7 @@ impl Task {
                 // level.
                 counter!(ROUNDS, "outcome" => "failed").increment(1);
                 tracing::debug!(target: TARGET, zone = %aim.zone, serial = serial.value(),
-                    target = %aim.target, key = %config::transfer::shown_key(&key),
+                    target = %aim.target, key = %settings::transfer::shown_key(&key),
                     "sent no NOTIFY: the zone names a TSIG key that this server does not hold");
                 return;
             }
@@ -330,7 +330,7 @@ impl Task {
         let (zone, apex, target) = (&aim.zone, &aim.apex, aim.target);
         let serial = serial.value();
         if let (Heard::BadSignature, Some(fault)) = (heard, &dropped) {
-            let key = flying.key.as_ref().map(config::transfer::shown_key);
+            let key = flying.key.as_ref().map(settings::transfer::shown_key);
             bad_signature_line(first, aim, serial, key.as_deref(), fault);
             return;
         }
@@ -461,8 +461,8 @@ impl Notifier {
 /// makes. Dropping the [`Notifier`] stops the task too, without the wait of [`Notifier::stop`].
 pub fn start(
     service: pipeline::DnsService,
-    live: &Arc<config::Live>,
-    client_of: impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static,
+    live: &Arc<settings::Live>,
+    client_of: impl Fn(&settings::Snapshot) -> UpstreamClient + Send + 'static,
 ) -> Notifier {
     let (stop, stopped) = oneshot::channel();
     let task = spawned(Task::default(), service, live, client_of, Some(stopped));
@@ -492,8 +492,8 @@ fn guarded(task: JoinHandle<()>, stop: oneshot::Sender<()>) -> Notifier {
 #[cfg(test)]
 pub(crate) fn watch(
     service: pipeline::DnsService,
-    live: &Arc<config::Live>,
-    client_of: impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static,
+    live: &Arc<settings::Live>,
+    client_of: impl Fn(&settings::Snapshot) -> UpstreamClient + Send + 'static,
 ) -> JoinHandle<()> {
     spawned(Task::default(), service, live, client_of, None)
 }
@@ -522,8 +522,8 @@ async fn saying(stop: &mut Option<oneshot::Receiver<()>>) {
 fn spawned(
     mut task: Task,
     service: pipeline::DnsService,
-    live: &Arc<config::Live>,
-    client_of: impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static,
+    live: &Arc<settings::Live>,
+    client_of: impl Fn(&settings::Snapshot) -> UpstreamClient + Send + 'static,
     mut stop: Option<oneshot::Receiver<()>>,
 ) -> JoinHandle<()> {
     let mut changes = live.zones_changed();

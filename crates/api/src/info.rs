@@ -54,7 +54,7 @@ pub struct Process {
     /// When the process started.
     pub started: Started,
     /// The host name of the machine, read once at the start, where it fits the rule of `name` in
-    /// `node.toml` ([`config::node::is_node_name`]).
+    /// `node.toml` ([`settings::node::is_node_name`]).
     pub host_name: Option<String>,
     /// The slot that the update check of the binary writes, and `None` where nothing runs one.
     pub update: Option<Arc<UpdateSlot>>,
@@ -69,7 +69,12 @@ impl Process {
     /// loads the snapshot first and the slot second. A commit that turns the check off clears the
     /// slot before the pointer of the snapshot moves, so a reader between the two shows `waiting`
     /// for that moment, and never a report of a check that is off.
-    pub fn info(&self, now: Instant, node: &config::Node, waits_for_restart: Vec<String>) -> Info {
+    pub fn info(
+        &self,
+        now: Instant,
+        node: &settings::Node,
+        waits_for_restart: Vec<String>,
+    ) -> Info {
         Info {
             version: self.version.to_string(),
             build: self.build.map(str::to_string),
@@ -175,8 +180,8 @@ pub(crate) async fn read(
 /// query log. Empty where nothing handed the API what it serves, as in a state built by hand.
 pub(crate) fn waits_for_restart(
     state: &ApiState,
-    node: &config::Node,
-    server: &config::Server,
+    node: &settings::Node,
+    server: &settings::Server,
 ) -> Vec<String> {
     let mut waiting = crate::routes::waits_for_restart(state, node);
     if let Some(serving) = &state.serving {
@@ -314,11 +319,12 @@ mod tests {
         let bearer = || Some(format!("Bearer {token}"));
         let publish = |name: Option<&str>| {
             let mut snapshot = (*state.live.snapshot()).clone();
-            let raw = config::raw::Node {
+            let raw = settings::raw::Node {
                 name: name.map(str::to_owned),
-                ..config::raw::Node::default()
+                ..settings::raw::Node::default()
             };
-            snapshot.node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+            snapshot.node =
+                settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
             snapshot.revision += 1;
             state.live.publish(snapshot);
         };
@@ -354,7 +360,7 @@ mod tests {
         };
         let later = process.started.monotonic + Duration::from_secs(90);
         let answer =
-            serde_json::to_value(process.info(later, &config::Node::default(), Vec::new()))
+            serde_json::to_value(process.info(later, &settings::Node::default(), Vec::new()))
                 .unwrap();
         assert!(answer.get("build").is_none(), "{answer}");
         assert_eq!(answer["uptime_seconds"], 90, "{answer}");

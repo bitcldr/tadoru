@@ -593,7 +593,7 @@ pub(crate) async fn built_on(
     state: &ApiState,
     asked: &ConvertZone,
     id: &zone::ZoneId,
-    snapshot: &config::Snapshot,
+    snapshot: &settings::Snapshot,
     deadline: tokio::time::Instant,
 ) -> Built {
     let to_stub = asked.kind == NewZoneKind::Stub;
@@ -603,7 +603,7 @@ pub(crate) async fn built_on(
             let mut meta = toml::Table::new();
             meta.insert(
                 String::from("kind"),
-                toml::Value::String(String::from(config::zones::LOCAL_ROOT)),
+                toml::Value::String(String::from(settings::zones::LOCAL_ROOT)),
             );
             if let Err(config::NoPair(words)) = config::convert_source(id, &meta, to_stub) {
                 return Built::Refused(kind_refused(words));
@@ -706,7 +706,7 @@ fn planned(
     asked: &ConvertZone,
     id: &zone::ZoneId,
     view: &View<'_>,
-    snapshot: &config::Snapshot,
+    snapshot: &settings::Snapshot,
     now: std::time::SystemTime,
 ) -> Result<Planned, Problem> {
     let (before, apex) = (view.before, view.apex);
@@ -914,7 +914,7 @@ fn planned(
 
 /// The apex of zone `id` in `snapshot`, or `None` where it holds no zone of an operator, a
 /// secondary among them, and no stub of that id.
-fn apex_of(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Option<dns_proto::Name<'static>> {
+fn apex_of(snapshot: &settings::Snapshot, id: &zone::ZoneId) -> Option<dns_proto::Name<'static>> {
     if let Some(zone) = snapshot
         .zones
         .iter()
@@ -998,7 +998,7 @@ async fn old_meta(
     let config = Arc::clone(&state.config);
     let path = FilePath::new(zone_store::zones::DIR)
         .join(id.as_str())
-        .join(config::zones::META);
+        .join(settings::zones::META);
     let reading = tokio::task::spawn_blocking(move || config.file_of(base, &path));
     match tokio::time::timeout_at(deadline, reading).await {
         Ok(Ok(Ok(Some(bytes)))) => read(bytes).map(Some),
@@ -1139,7 +1139,7 @@ pub(crate) fn convert_identity(id: &zone::ZoneId, asked: &ConvertZone) -> config
         Some(scheme) => field(
             &mut text,
             "serial",
-            config::zone_defaults::serial_word(scheme.into()),
+            settings::zone_defaults::serial_word(scheme.into()),
         ),
         None => text.push_str("no serial\n"),
     }

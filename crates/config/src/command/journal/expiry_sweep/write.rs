@@ -85,7 +85,7 @@ fn crashed() -> ExpiryOutcome {
 
 /// What the writes of one sweep take, all decided under the locks before the row.
 pub(super) struct Sweep<'a> {
-    pub(super) live: &'a crate::live::Live,
+    pub(super) live: &'a settings::live::Live,
     pub(super) id: &'a zone::ZoneId,
     pub(super) command: &'a Command,
     pub(super) change: &'a zone::Change,

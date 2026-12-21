@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::atomic;
-use crate::error::ConfigError;
+use settings::error::ConfigError;
 
 /// The file name in the state root.
 pub const FILE: &str = state::backup::PROJECTION;

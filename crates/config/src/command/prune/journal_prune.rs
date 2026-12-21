@@ -397,7 +397,7 @@ impl ConfigManager {
         base: u64,
     ) -> u64 {
         scanned_whole();
-        let Some(file) = held_journal(&self.roots.state.path.join(crate::zones::DIR), id) else {
+        let Some(file) = held_journal(&self.roots.state.path.join(crate::ZONES_DIR), id) else {
             return 0;
         };
         let mut source = std::io::BufReader::new(file);
@@ -509,7 +509,7 @@ impl crate::command::Locked<'_> {
     /// read. A kept record, or the listing of the revisions, that does not read is an error for
     /// the tick.
     fn plans(&self, only: Option<&zone::ZoneId>) -> Result<Vec<Read>, String> {
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let ids: Vec<zone::ZoneId> = match only {
             Some(id) => vec![id.clone()],
             None => {
@@ -634,7 +634,7 @@ impl ConfigManager {
         states: &[(zone::ZoneId, ZoneState, Arc<str>)],
         waiters: &Waiters,
     ) -> Result<(Plan, u64), Unread> {
-        let zones = self.roots.state.path.join(crate::zones::DIR);
+        let zones = self.roots.state.path.join(crate::ZONES_DIR);
         let directory = zones.join(id.as_str());
         let Some(header) = read_header(&zones, id) else {
             return Ok((Plan::Left(Left::Unread), 0));
@@ -766,7 +766,7 @@ impl ConfigManager {
         base: u64,
         served: Served,
     ) -> Result<Pruned, JournalFileError> {
-        let zones = self.roots.state.path.join(crate::zones::DIR);
+        let zones = self.roots.state.path.join(crate::ZONES_DIR);
         let mut copy = Copy::make(&zones, id, journal, base, served)?;
         #[cfg(test)]
         if let Some(after) = AFTER_COPY.with(|hook| hook.borrow_mut().take()) {

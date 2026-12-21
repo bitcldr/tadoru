@@ -49,9 +49,10 @@ use crate::command::journal::updates::held_set::SetRefused;
 use crate::command::witness::copies::CopyJudged;
 use crate::command::witness::lists::PublishedAs;
 use crate::command::{ConfigManager, Locked, ZonesHandle};
-use crate::error::ConfigError;
-use crate::live::Snapshot;
-use crate::zones::ZonemdPolicy;
+use settings::error::ConfigError;
+use settings::live::Snapshot;
+use settings::local_root_state::{RootUse, StartCheck};
+use settings::zones::ZonemdPolicy;
 
 mod asked;
 mod check;
@@ -166,12 +167,12 @@ pub enum CopyGone {
     LocalRoot(ZoneId),
     /// The local root of the revision is idle: the walk cannot use a copy now.
     #[error("local root {id} takes no copy now: {usage}")]
-    Idle { id: ZoneId, usage: root::RootUse },
+    Idle { id: ZoneId, usage: RootUse },
 }
 
 /// A key of `primary_key` in the words of a refusal: its name without the last dot, or "none".
 fn shown(key: Option<&Name<'static>>) -> String {
-    key.map_or_else(|| String::from("none"), crate::transfer::shown_key)
+    key.map_or_else(|| String::from("none"), settings::transfer::shown_key)
 }
 
 /// Why a copy did not load. A refusal at steps 1 to 3 writes nothing. A failure at steps 4 to 6
@@ -301,63 +302,6 @@ pub struct HeldCopy {
     /// The TSIG key that signed the transfer of the copy, as the header of its file names it, or
     /// `None` for a copy that came unsigned. Boxed, so a copy of no key stays small.
     key: Option<Box<Name<'static>>>,
-}
-
-/// What a start found of the copy of a secondary that it read from the disk and took: the value of
-/// `zonemd` under which it judged the copy, its ZONEMD verification where that value is not `off`,
-/// whether the verification doubts a copy that no build verified, and whether the mark on the disk
-/// is the one that the verification gives. The refresh task of the secondaries reads it at its first
-/// revision alone.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StartCheck {
-    policy: ZonemdPolicy,
-    reported: Option<zone::copy::CopyVerification>,
-    doubted: bool,
-    marked: bool,
-}
-
-impl StartCheck {
-    /// The check of a start that judged a copy under `policy`, with the report of its verification
-    /// where one ran, whether it `doubted` the copy, and whether the copy is `marked` as that
-    /// verification marks it.
-    pub(in crate::command) fn new(
-        policy: ZonemdPolicy,
-        reported: Option<zone::copy::CopyVerification>,
-        doubted: bool,
-        marked: bool,
-    ) -> Self {
-        Self {
-            policy,
-            reported,
-            doubted,
-            marked,
-        }
-    }
-
-    /// The value of `zonemd` in force at the start, under which it judged the copy.
-    pub fn policy(&self) -> ZonemdPolicy {
-        self.policy
-    }
-
-    /// The ZONEMD verification of the copy at the start, and `None` under `off`.
-    pub fn reported(&self) -> Option<&zone::copy::CopyVerification> {
-        self.reported.as_ref()
-    }
-
-    /// Whether the start doubts the copy: it has no mark of a verification that passed, and its
-    /// verification fails under the value of the start. The copy serves, and a try starts at once.
-    pub fn doubted(&self) -> bool {
-        self.doubted
-    }
-
-    /// The value of `zonemd` under which the copy holds its mark, where the mark on the disk is the
-    /// one that the verification of the start gives under [`Self::policy`]: a copy marked
-    /// `verified` that verified with the same pair, or marked `absent` or `unsupported` that the
-    /// start found so under `verify`, or marked `off` under `off`. `None` for any other copy, such
-    /// as one with no mark or with a mark of another value, which a full try marks again.
-    pub fn marked(&self) -> Option<ZonemdPolicy> {
-        (self.marked && !self.doubted).then_some(self.policy)
-    }
 }
 
 impl HeldCopy {
@@ -776,10 +720,10 @@ impl ConfigManager {
         &self,
         published: &Snapshot,
         id: &ZoneId,
-    ) -> Result<Option<crate::zones::SecondaryZone>, LoadRefused> {
-        let meta = std::path::Path::new(crate::zones::DIR)
+    ) -> Result<Option<settings::zones::SecondaryZone>, LoadRefused> {
+        let meta = std::path::Path::new(crate::ZONES_DIR)
             .join(id.as_str())
-            .join(crate::zones::META);
+            .join(settings::zones::META);
         let Some(bytes) = self
             .file_of(published.revision, &meta)
             .map_err(LoadRefused::Revision)?
@@ -790,21 +734,21 @@ impl ConfigManager {
         // A member takes its primaries, its bounds and its `notify_from` from its secondary
         // catalog zone where it writes none, so the catalog's `zone.toml` of the same revision
         // reads beside it. A revision that holds no such file refuses the member at `member_of`.
-        let catalog = toml::from_str::<crate::raw::Zone>(&text)
+        let catalog = toml::from_str::<settings::raw::Zone>(&text)
             .ok()
             .and_then(|raw| raw.member_of)
             .and_then(|of| ZoneId::new(&of).ok())
             .filter(|of| of != id);
-        let part = |meta| crate::zones::Parts {
+        let part = |meta| settings::zones::Parts {
             meta: Some(meta),
             records: None,
             included: BTreeMap::new(),
         };
         let mut parts = BTreeMap::new();
         if let Some(catalog) = catalog {
-            let meta = std::path::Path::new(crate::zones::DIR)
+            let meta = std::path::Path::new(crate::ZONES_DIR)
                 .join(catalog.as_str())
-                .join(crate::zones::META);
+                .join(settings::zones::META);
             if let Some(bytes) = self
                 .file_of(published.revision, &meta)
                 .map_err(LoadRefused::Revision)?
@@ -814,7 +758,7 @@ impl ConfigManager {
             }
         }
         parts.insert(id.clone(), part(text));
-        let found = crate::zones::secondaries_in(
+        let found = settings::zones::secondaries_in(
             &self.roots.config.path,
             &parts,
             published.server.zone_defaults(),
@@ -839,7 +783,7 @@ impl Locked<'_> {
         id: &ZoneId,
         apex: &Name<'static>,
         from: SocketAddr,
-    ) -> Result<crate::zones::SecondaryZone, LoadRefused> {
+    ) -> Result<settings::zones::SecondaryZone, LoadRefused> {
         let found = match published.secondaries.contains(id) {
             true => self.secondary_of(published, id)?,
             false => None,
@@ -1099,7 +1043,7 @@ fn set_refused(refused: SetRefused) -> LoadRefused {
 /// E, the expire of the SOA of `zone` after the clamps of the bounds of `secondary`, in seconds:
 /// the largest EXPIRE that this server tells its own secondaries.
 pub(in crate::command) fn expire_of(
-    secondary: &crate::zones::SecondaryZone,
+    secondary: &settings::zones::SecondaryZone,
     zone: &zone::Zone,
 ) -> u32 {
     let expire = CopyTimers::of(zone.soa(), secondary.bounds())
@@ -1121,7 +1065,7 @@ impl ZonesHandle<'_> {
     pub fn secondaries(
         self,
         published: &Snapshot,
-    ) -> Result<Vec<crate::zones::SecondaryZone>, LoadRefused> {
+    ) -> Result<Vec<settings::zones::SecondaryZone>, LoadRefused> {
         let mut ids: Vec<&ZoneId> = published.secondaries.iter().collect();
         ids.sort_unstable();
         let mut found = Vec::with_capacity(ids.len());
@@ -1144,7 +1088,7 @@ impl ZonesHandle<'_> {
         self,
         published: &Snapshot,
         id: &ZoneId,
-    ) -> Result<Option<crate::zones::SecondaryZone>, LoadRefused> {
+    ) -> Result<Option<settings::zones::SecondaryZone>, LoadRefused> {
         if !published.secondaries.contains(id) {
             return Ok(None);
         }

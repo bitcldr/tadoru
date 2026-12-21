@@ -21,7 +21,7 @@ use crate::command::journal::updates::tests::{
     add, add_room_zone, command as update, journal, other_command, restarted_recovered, serving,
 };
 use crate::command::journal::updates::{Head, ZoneState};
-use crate::live::Live;
+use settings::live::Live;
 
 fn id() -> zone::ZoneId {
     zone::ZoneId::new("example-test").unwrap()
@@ -638,7 +638,7 @@ fn a_row_that_turns_unreadable_under_the_lock_holds_every_zone() {
         let path = dir
             .path()
             .join("state")
-            .join(crate::zones::DIR)
+            .join(crate::ZONES_DIR)
             .join("example-test")
             .join(zone_store::journal::FILE);
         let journal = super::tests::made_journal(&path);
@@ -719,7 +719,7 @@ fn the_zone_that_a_pending_row_holds_is_the_one_of_its_journal() {
             let path = dir
                 .path()
                 .join("state")
-                .join(crate::zones::DIR)
+                .join(crate::ZONES_DIR)
                 .join(name)
                 .join(zone_store::journal::FILE);
             super::tests::made_journal(&path)

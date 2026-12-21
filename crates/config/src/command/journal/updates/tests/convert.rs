@@ -10,7 +10,7 @@ use super::stub_patch::{
 };
 use super::*;
 use crate::command::convert::{ConvertLists, ConvertZone, Target, convert_lists};
-use crate::error::Rule;
+use settings::error::Rule;
 use tadoru_core::{Revision, UnixSeconds};
 
 /// A primary of `example.test` that takes no update, with a key and a table that a stub drops.

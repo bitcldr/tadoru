@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::fault_tests::{attach_again, frames_under, hour_of, seal_of, step_until_job, synced};
 use super::step_one_tests::redact;
 use crate::durable::Tree;
-use crate::flow::testing::{HOUR, NOW, Run, frames, free, send, taken};
+use crate::flow::testing::{HOUR, NOW, Run, frames, free, send, step_shown, taken};
 use crate::frame::{self, Before, Body, Kind};
 use crate::rollup::{DAY_MS, Months, OwnedLists};
 
@@ -36,7 +36,7 @@ fn bounds_segment(run: &mut Run) -> PathBuf {
     send(run, 0, 5, NOW);
     taken(run);
     synced(run);
-    run.step(Duration::from_secs(3_600));
+    step_shown(run, Duration::from_secs(3_600));
     run.step_until("the seal of the hour", Duration::from_secs(600), |_| {
         seal_of(&run.telemetry(), hour_of(NOW))
     });

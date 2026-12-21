@@ -1837,7 +1837,7 @@ fn restored_storage(staged: &state::backup::Staged) -> Result<query_log::Storage
             "this archive names no active configuration, so nothing was replaced",
         ));
     };
-    config::Node::read(&generations.directory(revision).join(config::node::FILE))
+    settings::Node::read(&generations.directory(revision).join(settings::node::FILE))
         .map(|node| node.telemetry_storage())
         .map_err(|error| {
             format!("this archive holds a configuration this server cannot use: {error}")

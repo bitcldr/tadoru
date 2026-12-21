@@ -1,6 +1,6 @@
 //! Whether each list of the catalog still answers and still reads.
 //!
-//! `config::catalog::BLOCKLISTS` is a table built into the server, and a test of `config` holds
+//! `settings::catalog::BLOCKLISTS` is a table built into the server, and a test of `config` holds
 //! its rules without the network. This one reads each address with the fetcher of this crate, then
 //! reads the body with the reader and the gates of the entry, as a pass does. It needs the network
 //! and the trust store of the machine, so `cargo test` skips it, and `scheduled.yml` runs it:
@@ -18,8 +18,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use blocklist::{Action, Compiled, Compiler, Format, gate, header};
-use config::Blocking;
-use config::catalog::{BLOCKLISTS, KnownList};
+use settings::Blocking;
+use settings::catalog::{BLOCKLISTS, KnownList};
 
 use crate::fetch::{Asking, Fetched, Fetcher, Way};
 use crate::refresh::FETCH_TIMEOUT;

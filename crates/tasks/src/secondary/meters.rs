@@ -87,7 +87,7 @@ const OFF: usize = 6;
 /// Set [`SECONDARY_ZONES`] for the secondaries of `snapshot`: each zone that is turned off counts
 /// `off`, and each other one the state that `report` gives it, `pending` where the report does not
 /// hold it. Every label is set, so a state that empties reads 0.
-pub(super) fn states(snapshot: &config::Snapshot, report: &CopyTries) {
+pub(super) fn states(snapshot: &settings::Snapshot, report: &CopyTries) {
     let mut counts = [0usize; STATES.len()];
     for id in snapshot.secondaries.iter() {
         let off = super::zone_of(snapshot, id).is_some_and(|zone| !zone.enabled());

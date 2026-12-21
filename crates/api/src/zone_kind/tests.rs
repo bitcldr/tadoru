@@ -129,7 +129,7 @@ async fn a_key_that_stored_the_422_keeps_it() {
     let view = served.manager.zones().zone_view().unwrap();
     let mut hidden = (*view.snapshot).clone();
     hidden.secondaries = Arc::default();
-    let publish = |snapshot: Arc<config::Snapshot>| {
+    let publish = |snapshot: Arc<settings::Snapshot>| {
         config::publish_view_for_tests(
             &served.manager,
             config::command::view::ZoneView::for_tests(

@@ -163,7 +163,7 @@ the kind of failure. No field at all means that the check is off.
 | `proxy`       | Through the proxy, the proxy refused or did not answer, or its password cannot go with its user  | Check the proxy, as [A request that fails through the proxy](#a-request-that-fails-through-the-proxy) says |
 | `tls`         | The TLS handshake failed, or the certificate does not name `api.github.com`                      | A proxy or a firewall that looks inside TLS needs its own authority in the trust store of the machine   |
 | `timeout`     | A page took more than 30 seconds, or the whole check more than 2 minutes                         | Check the speed of the route, or of the proxy                                                           |
-| `unavailable` | GitHub answered 404 or a redirect: the list of releases cannot be read with no login             | Nothing to do on the server: today the list of releases of the project is not open to such a request   |
+| `unavailable` | GitHub answered 404 or a redirect: the list of releases cannot be read with no login             | Try again later. If it stays, look at the status page of GitHub, and at a proxy that changes answers   |
 | `limit`       | GitHub limits the address: a 429, or a 403 that says so                                          | Nothing to do: the check waits for the wait that GitHub names. Many nodes behind one address reach it  |
 | `status`      | GitHub answered another status, or an answer that does not read as HTTP                          | Try again later. Where it stays, a proxy or a firewall may answer in place of GitHub                    |
 | `body`        | The answer was not JSON, passed 4 MiB, was not a list, or broke after its head                    | Try again later. Where it stays, a proxy or a firewall may answer in place of GitHub                    |
@@ -962,6 +962,24 @@ so nothing more went out`. A check or a copy that the try got before the revisio
 and `last_try` says `a revision changed the transport of the primaries of the zone after the try
 started, so the try changes nothing: no copy loads and no deadline moves`. A new try starts at once
 under the revision in force.
+
+### A change that weakens the transport of a secondary
+
+`PATCH /api/zones/{id}` and its check, `POST /api/zones/{id}/check`, answer `428` with the type
+`channel-downgrade` where the change takes a secondary from `tls://` or `quic://` primaries to plain
+addresses, or from `primary_pins` to the chain of the certificate, and the request names no strong
+entity tag:
+
+```
+this change takes zone corp from TLS or QUIC checked by pins to plain DNS. Such a change needs a strong entity tag of the running revision: send it again with If-Match of a read of the configuration
+```
+
+Read the zone or the configuration, and send the change again with the `ETag` of that read in
+`If-Match`. A missing `If-Match`, `*` and weak tags alone (`W/"..."`) confirm nothing. The `428` is
+not kept under an `Idempotency-Key`, so the same key works again with the tag. A tag of a revision
+that no longer runs gets the `409` of a stale tag, and a key keeps that refusal: read again, and
+send the change with the new tag and a new key. A hand edit of the files and the commands of the
+command line take no such check.
 
 ### The client identity of transfers
 
@@ -4001,6 +4019,14 @@ alias where it holds a CNAME, and where a DNAME above it rewrites it, even into 
 exist. A client would follow
 one of two answers, or names no rule of this server read, so this server takes the answer from
 nobody and asks the next upstream or name server first.
+
+The recursive mode makes one exception. Some name servers answer one name with two CNAMEs, each to
+a server of their own, and public resolvers follow one of them. Where a name server of the zone
+sends two CNAMEs with two targets at one name, the walk follows the target that comes first in the
+canonical order of names (RFC 4034 section 6.1). It keeps that CNAME alone, so the client gets one
+chain. The order of the records in the answer does not change the choice. Below a DNAME, two
+CNAMEs are still refused. An upstream in the forwarding mode gets no exception, because its answer
+goes to the client as it arrives.
 
 `dig` straight at the upstream shows the answer as it arrives:
 

@@ -1531,7 +1531,7 @@ async fn a_patch_of_a_zone_writes_its_notify_list() {
             .unwrap();
         assert_eq!(zone.overrides().notify().is_some(), own, "{body}");
         let targets: Vec<String> =
-            config::notify::targets_of(zone, snapshot.server.zone_defaults())
+            settings::notify::targets_of(zone, snapshot.server.zone_defaults())
                 .targets()
                 .iter()
                 .map(ToString::to_string)

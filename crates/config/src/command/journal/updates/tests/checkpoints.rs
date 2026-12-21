@@ -365,7 +365,7 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    drop(Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap());
+    drop(Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap());
     refusal(&manager, "nothing in its journal is past the base");
     assert_eq!(spent(&manager), before);
     // A journal with history that nothing places against the files is refused with the reason
@@ -376,7 +376,7 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
         ..header.clone()
     };
     let mut made = Journal::create(
-        &unplaced.path().join("state").join(crate::zones::DIR),
+        &unplaced.path().join("state").join(crate::ZONES_DIR),
         &unplaced_header,
     )
     .unwrap();
@@ -467,7 +467,7 @@ fn a_checkpoint_that_failed_after_its_row_is_tried_again() {
     let (_dir, manager, _live) = serving();
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let failing = Arc::clone(&fail);
-    let manager = manager.with_preflight(Box::new(move |_: &crate::Snapshot| {
+    let manager = manager.with_preflight(Box::new(move |_: &settings::Snapshot| {
         if failing.swap(false, std::sync::atomic::Ordering::SeqCst) {
             return Err(crate::MachineRefusal::Bind(
                 crate::command::SettingRefusal::new("listen", "a preflight that fails once"),
@@ -548,7 +548,7 @@ fn a_checkpoint_finishes_a_journal_that_a_writer_left() {
             .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
         let old = reading.header.id.octets();
         let header = Header {
@@ -616,7 +616,7 @@ fn a_checkpoint_binds_a_listed_zone() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     // The ledger loses the table of the highest places, as a rename loses it, and gets it
     // back at the drop.
     let lost = manager.control.lose_table_for_tests("journal_highest");
@@ -798,7 +798,7 @@ fn a_checkpoint_with_the_server_stopped_binds_a_listed_zone() {
         base_checksum: [0; 32],
         replacement: None,
     };
-    Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+    Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     // The ledger loses the table of the highest places, as a rename loses it, and gets it
     // back at the drop.
     let lost = manager.control.lose_table_for_tests("journal_highest");
@@ -936,7 +936,7 @@ fn a_checkpoint_with_the_server_stopped_refuses_what_a_start_settles_first() {
             let new = dir
                 .path()
                 .join("state")
-                .join(crate::zones::DIR)
+                .join(crate::ZONES_DIR)
                 .join("example-test")
                 .join(format!("{FILE}.new"));
             std::fs::write(new, b"left by a writer").unwrap();
@@ -961,7 +961,7 @@ fn a_checkpoint_with_the_server_stopped_runs_the_preflight_before_its_row() {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
         .unwrap()
         .with_live(Arc::clone(&live))
-        .with_preflight(Box::new(|_: &crate::Snapshot| {
+        .with_preflight(Box::new(|_: &settings::Snapshot| {
             Err(crate::MachineRefusal::Bind(
                 crate::command::SettingRefusal::new("listen", "no listener binds here"),
             ))
@@ -1404,7 +1404,7 @@ fn a_tick_that_panics_leaves_its_zone_due() {
     let (_dir, manager, _live) = serving();
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let panicking = Arc::clone(&armed);
-    let manager = manager.with_commit(Box::new(move |_: &crate::Snapshot| {
+    let manager = manager.with_commit(Box::new(move |_: &settings::Snapshot| {
         if panicking.swap(false, std::sync::atomic::Ordering::SeqCst) {
             panic!("a commit hook that panics once");
         }
@@ -1940,7 +1940,7 @@ fn a_listed_zone_takes_a_trigger_only_with_an_anchor() {
         replacement: None,
     };
     let mut made =
-        Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     for sequence in 1..=3 {
         made.append(&Transaction {
             kind: Kind::Change,
@@ -2198,7 +2198,7 @@ fn a_listed_zone_is_quiet_only_with_an_anchor() {
         replacement: None,
     };
     let mut made =
-        Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
+        Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     made.append(&Transaction {
         kind: Kind::Change,
         sequence: 1,

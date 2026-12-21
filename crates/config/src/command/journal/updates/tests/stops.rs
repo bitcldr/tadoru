@@ -165,7 +165,7 @@ fn a_rollback_and_a_restore_list_a_zone_whose_journal_is_lost() {
                 base_checksum: [0; 32],
                 replacement: None,
             };
-            let zones = dir.path().join("state").join(crate::zones::DIR);
+            let zones = dir.path().join("state").join(crate::ZONES_DIR);
             manager
                 .control
                 .record_journal(
@@ -196,7 +196,7 @@ fn a_rollback_and_a_restore_list_a_zone_whose_journal_is_lost() {
                     id: new_id(),
                     ..header
                 };
-                let zones = dir.path().join("state").join(crate::zones::DIR);
+                let zones = dir.path().join("state").join(crate::ZONES_DIR);
                 drop(Journal::create(&zones, &other).unwrap());
             }
             Left::HeaderCutShort => std::fs::write(journal(&dir), &bytes[..10]).unwrap(),
@@ -755,7 +755,7 @@ fn a_zones_directory_behind_a_link_to_nothing_stops_the_zone() {
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
-    let zones_dir = dir.path().join("state").join(crate::zones::DIR);
+    let zones_dir = dir.path().join("state").join(crate::ZONES_DIR);
     std::fs::rename(&zones_dir, zones_dir.with_extension("moved")).unwrap();
     std::os::unix::fs::symlink(dir.path().join("nowhere"), &zones_dir).unwrap();
     let (_manager, live, replayed) = restarted(&dir);

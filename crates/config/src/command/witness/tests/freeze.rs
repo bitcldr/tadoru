@@ -10,7 +10,7 @@ use tadoru_core::{Revision, UnixSeconds};
 /// The journal of `example-test` in `dir`.
 pub(super) fn example_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
     state_root(dir)
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("example-test")
         .join(zone_store::journal::FILE)
 }
@@ -171,7 +171,7 @@ fn a_thaw_that_the_start_could_not_append_is_no_doubt() {
         drop((manager, live));
         if !pending {
             let path = state_root(&dir)
-                .join(crate::zones::DIR)
+                .join(crate::ZONES_DIR)
                 .join("lab-test")
                 .join(zone_store::journal::FILE);
             let mut bytes = std::fs::read(&path).unwrap();

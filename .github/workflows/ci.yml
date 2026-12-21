@@ -689,7 +689,7 @@ jobs:
           - crate: acme
             targets: >-
               certificate_read order_step
-          - crate: config
+          - crate: settings
             targets: >-
               setting_write blocking_read clients_read
               list_import

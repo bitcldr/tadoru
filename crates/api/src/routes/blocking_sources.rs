@@ -306,7 +306,7 @@ pub(super) async fn blocking_sources(
 /// Every route that answers a row uses this, so a refresh and the list cannot drift about what a
 /// field means.
 pub(crate) fn report_of(
-    source: &config::blocking::Source,
+    source: &settings::blocking::Source,
     held: &blocklist::Sources,
     records: &blocklist::record::Records,
     next_at: Option<tadoru_core::UnixSeconds>,
@@ -318,8 +318,8 @@ pub(crate) fn report_of(
     // compiled bytes depend on, and the origin covers the address, which the fingerprint leaves out
     // on purpose. A record from before either changed is a record about another list. Found by review.
     let origin = match source.origin() {
-        config::blocking::Origin::Url(url) => url.clone(),
-        config::blocking::Origin::Path(path) => path.display().to_string(),
+        settings::blocking::Origin::Url(url) => url.clone(),
+        settings::blocking::Origin::Path(path) => path.display().to_string(),
     };
     let last = records.get(source.id()).filter(|attempt| {
         attempt.inputs == Some(source.inputs()) && attempt.origin.as_ref() == Some(&origin)

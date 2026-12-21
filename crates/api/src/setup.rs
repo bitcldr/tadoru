@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use config::ConfigError;
+use settings::ConfigError;
 use state::{AuthStore, StoreError, Token, TokenKind};
 use tadoru_core::{Presented, Secret, UnixSeconds, hash_token};
 

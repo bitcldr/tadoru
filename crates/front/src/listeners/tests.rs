@@ -2,7 +2,7 @@
 
 use super::testing::*;
 use super::*;
-use config::{Node, Server, Snapshot};
+use settings::{Node, Server, Snapshot};
 
 mod console_http3;
 mod free_port;
@@ -224,7 +224,7 @@ async fn a_held_bind_names_the_setting_of_its_entry() {
             "udp" => Box::new(std::net::UdpSocket::bind(address).unwrap()),
             _ => Box::new(std::os::unix::net::UnixListener::bind(&socket).unwrap()),
         };
-        let raw: config::raw::Node = toml::from_str(&format!(
+        let raw: settings::raw::Node = toml::from_str(&format!(
             "listen = [\"{}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n{}{}",
             free_address(),
             entry(address),
@@ -236,8 +236,8 @@ async fn a_held_bind_names_the_setting_of_its_entry() {
             1,
             node,
             Server::default(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
+            settings::Blocking::default(),
+            settings::clients::Checked::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
         );
@@ -301,7 +301,7 @@ pub(crate) fn serving_tls(
         .map(|address| format!("\"{address}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    let raw: config::raw::Node = toml::from_str(&format!(
+    let raw: settings::raw::Node = toml::from_str(&format!(
         "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
          tls_listen = [{tls}]\ntls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
         certificate.display().to_string(),
@@ -313,8 +313,8 @@ pub(crate) fn serving_tls(
         revision,
         node,
         Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     )
@@ -645,7 +645,7 @@ async fn a_reload_serves_changed_files_and_keeps_the_old_for_broken_ones() {
     let first = serving_tls(1, plain, &[encrypted], &chain, &key);
     listeners.bind_for(&first, loaded(&first)).unwrap();
     listeners.commit(&first, &service);
-    let live = config::Live::new(first);
+    let live = settings::Live::new(first);
 
     assert_eq!(
         listeners.watch_certificate(&live, watch::Look::Content),
@@ -713,7 +713,7 @@ async fn a_reload_from_a_revision_that_left_stores_nothing() {
 
     // The reload reads revision 1, whose files now hold certificate 1. Revision 2 is published
     // between the read and the store, so the store finds another revision running.
-    let live = config::Live::new(serving_tls(
+    let live = settings::Live::new(serving_tls(
         1,
         plain,
         &[encrypted],
@@ -769,7 +769,7 @@ async fn a_reload_from_before_a_change_to_acme_stores_nothing() {
 
         // The reload reads the files and builds what it read. The revision that changes the
         // source to ACME lands before the store.
-        let live = config::Live::new(serving_all(
+        let live = settings::Live::new(serving_all(
             1,
             plain,
             &encrypted,
@@ -834,7 +834,7 @@ async fn a_client_that_found_the_server_by_its_address_gets_an_answer() {
         );
         let service = DnsService::new();
         let https = free_address();
-        let raw: config::raw::Node = toml::from_str(&format!(
+        let raw: settings::raw::Node = toml::from_str(&format!(
             "listen = [\"{}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
              https_listen = [\"{https}\"]\nhttp_path = {path:?}\n\
              tls_server_name = \"dns.example.test\"\n\
@@ -849,8 +849,8 @@ async fn a_client_that_found_the_server_by_its_address_gets_an_answer() {
             revision,
             node,
             Server::default(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
+            settings::Blocking::default(),
+            settings::clients::Checked::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
         );
@@ -927,7 +927,7 @@ fn serving_doh(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let raw: config::raw::Node = toml::from_str(&format!(
+    let raw: settings::raw::Node = toml::from_str(&format!(
         "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
          https_listen = [{}]\nhttp_listen = [{}]\nhttp_socket = {socket}\n\
          http_trust = [\"127.0.0.1\"]\n\
@@ -943,8 +943,8 @@ fn serving_doh(
         revision,
         node,
         Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     )
@@ -1598,7 +1598,7 @@ async fn leaf_over_quic_offering(
 /// A snapshot that serves plain DNS on `plain` and one address of each encrypted transport,
 /// with the certificate that `source` names in TOML.
 fn serving_all(revision: u64, plain: SocketAddr, encrypted: &Encrypted, source: &str) -> Snapshot {
-    let raw: config::raw::Node = toml::from_str(&format!(
+    let raw: settings::raw::Node = toml::from_str(&format!(
         "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
          tls_listen = [\"{}\"]\nhttps_listen = [\"{}\"]\n\
          quic_listen = [\"{}\"]\nhttp3_listen = [\"{}\"]\n{source}",
@@ -1610,8 +1610,8 @@ fn serving_all(revision: u64, plain: SocketAddr, encrypted: &Encrypted, source: 
         revision,
         node,
         Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     )
@@ -1713,7 +1713,7 @@ async fn each_listener_of_dns_keeps_a_handle_on_each_socket() {
     let encrypted = Encrypted::free();
     // Two workers, the HTTP of a proxy and a door of the API, beside one address of each
     // encrypted transport.
-    let raw: config::raw::Node = toml::from_str(&format!(
+    let raw: settings::raw::Node = toml::from_str(&format!(
         "listen = [\"{plain}\"]\nudp_workers = 2\nmetrics_listen = \"\"\n\
          tls_listen = [\"{}\"]\nhttps_listen = [\"{}\"]\nhttp_listen = [\"{http}\"]\n\
          quic_listen = [\"{}\"]\nhttp3_listen = [\"{}\"]\napi_listen = [\"{door}\"]\n{ACME}",
@@ -1724,8 +1724,8 @@ async fn each_listener_of_dns_keeps_a_handle_on_each_socket() {
         1,
         Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
         Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     );
@@ -1802,7 +1802,7 @@ fn serving_udp(
         .map(|address| format!("\"{address}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    let raw: config::raw::Node = toml::from_str(&format!(
+    let raw: settings::raw::Node = toml::from_str(&format!(
         "listen = [{listen}]\nudp_workers = 2\nmetrics_listen = \"\"\n\
          quic_listen = [\"{}\"]\nhttp3_listen = [\"{}\"]\ntls_listen = [\"{}\"]\n{ACME}{options}",
         encrypted.0, encrypted.1, encrypted.2,
@@ -1812,8 +1812,8 @@ fn serving_udp(
         revision,
         Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
         Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     )
@@ -2173,7 +2173,7 @@ async fn a_revision_sets_the_backlog_of_each_tcp_listener() {
         free_address(),
     );
     let revision = |number: u64, options: &str| {
-        let raw: config::raw::Node = toml::from_str(&format!(
+        let raw: settings::raw::Node = toml::from_str(&format!(
             "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
              tls_listen = [\"{tls}\"]\nhttps_listen = [\"{https}\"]\n\
              http_listen = [\"{http}\"]\n{ACME}{options}"
@@ -2183,8 +2183,8 @@ async fn a_revision_sets_the_backlog_of_each_tcp_listener() {
             number,
             Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
             Server::default(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
+            settings::Blocking::default(),
+            settings::clients::Checked::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
         )
@@ -2873,7 +2873,7 @@ fn serving_quic(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let raw: config::raw::Node = toml::from_str(&format!(
+    let raw: settings::raw::Node = toml::from_str(&format!(
         "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
          quic_listen = [{}]\nhttp3_listen = [{}]\n\
          tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
@@ -2888,8 +2888,8 @@ fn serving_quic(
         revision,
         node,
         Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     )
@@ -3132,7 +3132,7 @@ async fn an_https_response_advertises_the_http3_listener_of_the_revision() {
             .map(|address| format!("\"{address}\""))
             .collect::<Vec<_>>()
             .join(", ");
-        let raw: config::raw::Node = toml::from_str(&format!(
+        let raw: settings::raw::Node = toml::from_str(&format!(
             "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
              https_listen = [\"{https}\"]\nhttp3_listen = [{list}]\n\
              tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
@@ -3144,8 +3144,8 @@ async fn an_https_response_advertises_the_http3_listener_of_the_revision() {
             revision,
             Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
             Server::default(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
+            settings::Blocking::default(),
+            settings::clients::Checked::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
         )
@@ -3182,7 +3182,7 @@ async fn a_commit_puts_the_tcp_waits_of_its_revision_on_the_listeners() {
     let service = DnsService::new();
     let plain = free_address();
     let snapshot = |revision: u64, waits: &str| {
-        let raw: config::raw::Node = toml::from_str(&format!(
+        let raw: settings::raw::Node = toml::from_str(&format!(
             "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n{waits}"
         ))
         .unwrap();
@@ -3190,8 +3190,8 @@ async fn a_commit_puts_the_tcp_waits_of_its_revision_on_the_listeners() {
             revision,
             Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
             Server::default(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
+            settings::Blocking::default(),
+            settings::clients::Checked::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
         )
@@ -3263,7 +3263,7 @@ async fn a_new_tuning_reaches_the_endpoints_that_stay() {
     listeners.bind_for(&first, loaded(&first)).unwrap();
     listeners.commit(&first, &service);
 
-    let raw: config::raw::Node = toml::from_str(&format!(
+    let raw: settings::raw::Node = toml::from_str(&format!(
         "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
          quic_listen = [\"{quic}\"]\nquic_max_streams = 7\n\
          tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
@@ -3275,8 +3275,8 @@ async fn a_new_tuning_reaches_the_endpoints_that_stay() {
         2,
         Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
         Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     );

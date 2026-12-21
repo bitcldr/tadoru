@@ -303,7 +303,7 @@ pub struct CopyBoundsRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct CopyRow {
     /// The serial of the SOA record of the copy.
-    #[serde(with = "config::serial_number")]
+    #[serde(with = "settings::serial_number")]
     #[schema(value_type = u32)]
     pub serial: Serial,
     /// The primary that sent the copy, as an address and a port. A later check of another
@@ -421,9 +421,9 @@ impl SecondaryState {
 /// free, the read fails, runs out of time, or its task ends without an answer.
 pub(crate) async fn settings_of(
     state: &ApiState,
-    snapshot: &Arc<config::Snapshot>,
+    snapshot: &Arc<settings::Snapshot>,
     id: &zone::ZoneId,
-) -> Option<config::zones::SecondaryZone> {
+) -> Option<settings::zones::SecondaryZone> {
     let place = Arc::clone(&state.looking).try_acquire_owned().ok()?;
     let config = Arc::clone(&state.config);
     let snapshot = Arc::clone(snapshot);
@@ -447,8 +447,8 @@ pub(crate) async fn settings_of(
 /// So a client that sends the list back makes the same zone, never a plain one at port 853.
 pub(crate) fn row_of(
     zone: &zone::Zone,
-    settings: Option<&config::zones::SecondaryZone>,
-    encrypted: Option<&config::zones::EncryptedPrimaries>,
+    settings: Option<&settings::zones::SecondaryZone>,
+    encrypted: Option<&settings::zones::EncryptedPrimaries>,
     tries: Option<&CopyTries>,
     now: SystemTime,
 ) -> SecondaryRow {
@@ -478,12 +478,12 @@ pub(crate) fn row_of(
         .and_then(zone::Notifiers::from)
         .map(|nets| nets.iter().map(ToString::to_string).collect());
     let update_forward = zone.overrides().update_forward().map(forward_rows);
-    let bounds = settings.map(config::zones::SecondaryZone::bounds);
+    let bounds = settings.map(settings::zones::SecondaryZone::bounds);
     let zonemd = settings.map(|settings| settings.written_zonemd().map(ZonemdPolicy::from));
     // The report can hold a verification of the value before a revision to `off` for a moment, so
     // the value in force, from `zone.toml` or `[zones]`, hides it too, where the file read.
     let verifies =
-        settings.is_none_or(|settings| settings.zonemd() != config::zones::ZonemdPolicy::Off);
+        settings.is_none_or(|settings| settings.zonemd() != settings::zones::ZonemdPolicy::Off);
     // A check moves the deadline first and the last check next, with no lock. The last check is
     // read first, with acquire order, so a read that shows the last check of a check shows its
     // deadline too, and a read while a check ends shows at most its deadline beside the last check
@@ -550,7 +550,7 @@ fn forward_rows(rules: &zone::UpdateForward) -> Vec<ForwardRuleRow> {
             key: (!rule.keys().is_empty()).then(|| {
                 rule.keys()
                     .iter()
-                    .map(|key| config::transfer::shown_key(key))
+                    .map(|key| settings::transfer::shown_key(key))
                     .collect()
             }),
         })

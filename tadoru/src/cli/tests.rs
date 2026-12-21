@@ -413,12 +413,12 @@ pub(super) fn blocking_revision(manager: &ConfigManager, id: &str, enabled: bool
 fn the_checks_of_the_command_line_refuse_an_unpinned_primary_with_no_root() {
     use config::command::Preflight as _;
     let snapshot = |copies| {
-        config::Snapshot::new(
+        settings::Snapshot::new(
             2,
-            config::Node::default(),
-            config::Server::default(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
+            settings::Node::default(),
+            settings::Server::default(),
+            settings::Blocking::default(),
+            settings::clients::Checked::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
         )
@@ -463,14 +463,14 @@ fn the_checks_of_the_command_line_refuse_by_cause() {
         },
     };
     let snapshot = |node: &str, server: &str| {
-        let node: config::raw::Node = toml::from_str(node).unwrap();
-        let server: config::raw::Server = toml::from_str(server).unwrap();
-        config::Snapshot::new(
+        let node: settings::raw::Node = toml::from_str(node).unwrap();
+        let server: settings::raw::Server = toml::from_str(server).unwrap();
+        settings::Snapshot::new(
             2,
-            config::Node::validate(node, Path::new("node.toml")).unwrap(),
-            config::Server::validate(server, Path::new("server.toml")).unwrap(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
+            settings::Node::validate(node, Path::new("node.toml")).unwrap(),
+            settings::Server::validate(server, Path::new("server.toml")).unwrap(),
+            settings::Blocking::default(),
+            settings::clients::Checked::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::default(),
         )
@@ -505,7 +505,7 @@ fn the_checks_of_the_command_line_refuse_by_cause() {
 /// `blocking.toml` with this text, through the write path, so the config root and the
 /// configuration hold the same file.
 pub(super) fn applied(roots: &Roots, text: &str) {
-    submitted(roots, config::blocking::FILE, text);
+    submitted(roots, settings::blocking::FILE, text);
 }
 
 /// The words clap hands over, as the two forms read them.
@@ -685,7 +685,7 @@ pub(super) fn held(roots: &Roots, path: &str) -> Option<String> {
 /// The zone `id` of the name `name`, with a policy and three updates in its journal, as a
 /// started server would leave it.
 pub(super) fn journaled(roots: &Roots, id: &str, name: &str) {
-    let live = std::sync::Arc::new(config::Live::starting());
+    let live = std::sync::Arc::new(settings::Live::starting());
     let manager = open(roots).unwrap().with_live(live);
     let files = |file: &str, content: &str| config::Payload::CreateFile {
         path: std::path::PathBuf::from(format!("zones/{id}/{file}")),

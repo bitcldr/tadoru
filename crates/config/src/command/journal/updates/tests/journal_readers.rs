@@ -354,7 +354,7 @@ fn directory_link_words(path: &std::path::Path) -> String {
 fn a_linked_folder_with_no_journal_makes_none_and_stops_the_zone() {
     for case in ["zone folder", "zones"] {
         let (dir, manager, live) = serving();
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         std::fs::create_dir_all(&zones).unwrap();
         let (linked, target) = match case {
             "zone folder" => (

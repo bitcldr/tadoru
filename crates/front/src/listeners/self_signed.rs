@@ -429,7 +429,7 @@ impl Listeners {
     /// still that of the slots. Otherwise it makes a new generation where one is due, with the
     /// flock alone, and commits it under the slots where the source and its generation are still
     /// those that it was made under. `live` gives only the revision of the stamp.
-    pub(crate) fn renew_self_signed(&self, live: &config::Live, wall: SystemTime, now: Instant) {
+    pub(crate) fn renew_self_signed(&self, live: &settings::Live, wall: SystemTime, now: Instant) {
         let (Some(store), Ok(setup)) = (self.self_signed.store(), self.self_signed_setup()) else {
             return;
         };
@@ -629,7 +629,11 @@ impl Listeners {
 }
 
 /// Run the renewal task: at once, then after each period or a wake from a commit.
-pub fn watch(runtime: &tokio::runtime::Handle, listeners: Arc<Listeners>, live: Arc<config::Live>) {
+pub fn watch(
+    runtime: &tokio::runtime::Handle,
+    listeners: Arc<Listeners>,
+    live: Arc<settings::Live>,
+) {
     runtime.spawn(async move {
         loop {
             let run = {

@@ -36,7 +36,6 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use config::zones::ZonemdPolicy;
 use config::{
     AskHolds, CheckAsk, CheckRefused, CopyAsk, CopyLoad, CopyLoaded, CopyTransfer, HeldCopy,
     LoadRefused,
@@ -44,6 +43,7 @@ use config::{
 use dns_proto::transfer::{Limits, TransferError, Transferred};
 use dns_proto::{Name, RData, Rcode, Record, Serial};
 use resolver::{CheckFailed, TransferAsk, TransferFailed, UpstreamError};
+use settings::zones::ZonemdPolicy;
 use tadoru_core::TsigKey;
 use tadoru_core::tsig::ReplyFault;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -147,7 +147,7 @@ impl fmt::Display for Why {
                 "tsig-no-key: the zone takes the TSIG key {} for its primaries. It comes from its \
                  own zone.toml, or from [member] or a [[group]] of its catalog zone. This server \
                  does not hold it, so the try sent nothing",
-                config::transfer::shown_key(key)
+                settings::transfer::shown_key(key)
             ),
             Self::Encrypted => out.write_str(
                 "tls-unserved: the primaries of the zone are encrypted, and this build takes no \

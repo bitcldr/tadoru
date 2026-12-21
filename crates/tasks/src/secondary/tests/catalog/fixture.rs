@@ -15,7 +15,8 @@ use super::super::{
     Asks, CopyTries, Hooks, NOW, Places, Running, Shared, Stop, Wall, command, roots, run,
     wall_start,
 };
-use config::{ConfigManager, Live, Payload};
+use config::{ConfigManager, Payload};
+use settings::Live;
 
 /// The `zone.toml` of the secondary catalog zone `apex` from `primary`, which takes the names
 /// below `partner.example`, with `more` after it.
@@ -96,7 +97,7 @@ pub(super) fn boot_delayed(
         paused: Some((wall, tokio::time::Instant::now())),
     };
     let delayed = Arc::clone(delay);
-    let commit = move |_: &config::Snapshot| {
+    let commit = move |_: &settings::Snapshot| {
         if delayed.swap(false, Ordering::SeqCst) {
             clock.shift(10);
         }
@@ -402,7 +403,7 @@ impl Synced {
                 expires,
                 transfer: config::CopyTransfer::Whole,
                 deadline: std::time::Instant::now() + Duration::from_secs(600),
-                zonemd: config::zones::ZonemdPolicy::Verify,
+                zonemd: settings::zones::ZonemdPolicy::Verify,
             };
             manager
                 .zones()

@@ -2,7 +2,7 @@
 //! command that compares it with a generation, and one zone directory for `tadoru config validate`.
 //!
 //! They walk the config root through held directories, with no link followed, and hand the files
-//! that they read to the rules of [`crate::zones`], which a file set goes through as well. So the
+//! that they read to the rules of [`settings::zones`], which a file set goes through as well. So the
 //! root and a file set accept the same trees.
 
 use std::borrow::Cow;
@@ -12,8 +12,8 @@ use std::path::Path;
 use tadoru_core::zone_folder::DIR;
 use zone::{Served, ZoneId, Zones};
 
-use crate::error::ConfigError;
-use crate::zones::{
+use settings::error::ConfigError;
+use settings::zones::{
     self, Catalogs, META, Part, Parts, RECORDS, another_spelling, assemble, part_of,
     spelled_like_dir,
 };
@@ -21,6 +21,9 @@ use crate::zones::{
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod held_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod identity_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod secondary_catalog_tests;
@@ -209,9 +212,9 @@ pub fn parts_under(root: &Path) -> Result<BTreeMap<ZoneId, Parts<'static>>, Conf
         let name = name.map_err(|refused| refused.into_config("zones"))?;
         let path = directory.join(&name);
         // An editor's leavings are skipped, the same as everywhere else this walks a directory a
-        // person writes into (`crate::skipped::skipped_name`). The name rather than the path,
+        // person writes into (`settings::skipped::skipped_name`). The name rather than the path,
         // because the path rule holds one file at the top of the config root.
-        if crate::skipped::skipped_name(&name).is_some() {
+        if settings::skipped::skipped_name(&name).is_some() {
             continue;
         }
         match zones
@@ -307,7 +310,7 @@ fn parts_in(
         .map_err(|refused| refused.into_config("zones"))?
     {
         let name = name.map_err(|refused| refused.into_config("zones"))?;
-        if crate::skipped::skipped_name(&name).is_some() {
+        if settings::skipped::skipped_name(&name).is_some() {
             continue;
         }
         // Judged before it is read, the same order the write path uses: a file that is not one
@@ -369,7 +372,7 @@ fn text_in(
         }
         _ => return Err(ConfigError::invalid(path, "zones", "is not a regular file")),
     }
-    // The bound of the part, the one `crate::max_bytes_of` gives on the write path. The look above
+    // The bound of the part, the one `settings::max_bytes_of` gives on the write path. The look above
     // gives the message about a link, and this read opens relative to the held directory without
     // following one, so a swap between the two reads nothing from outside the directory.
     let bytes = directory
@@ -427,4 +430,73 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
         .and_then(Path::parent)
         .unwrap_or(Path::new(""));
     zones::check_without_set(root, &id, &parts)
+}
+
+/// Whether the revision in force of `generations` names `primary_client_certificate = true` on a
+/// secondary with encrypted primaries. Where `published`, the snapshot in force, is that revision,
+/// its encrypted secondaries answer, and no file is read. Else, at the start, the `zone.toml` of each zone of
+/// its directory answers. Each zone opens through held directories with no link followed. `false`
+/// where no revision is in force, and where the pointer or the directory does not read: a caller
+/// then takes the need of the identity as new. A `zone.toml` that does not read names nothing.
+///
+/// The binary reads it under the lock of the applier, which alone moves the pointer, so the
+/// answer is the revision in force at that moment.
+pub fn in_force_shows_client_identity(
+    generations: &crate::Generations,
+    published: Option<&settings::live::Snapshot>,
+) -> bool {
+    let Ok(Some(revision)) = generations.current() else {
+        return false;
+    };
+    if let Some(published) = published.filter(|published| published.revision == revision) {
+        return published
+            .encrypted_secondaries
+            .showing_client_certificate()
+            .is_some();
+    }
+    let Ok(top) = crate::walk::Directory::root(&generations.directory(revision)) else {
+        return false;
+    };
+    let Ok(zones) = top.open(std::ffi::OsStr::new(DIR)) else {
+        return false;
+    };
+    let Ok(names) = zones.names() else {
+        return false;
+    };
+    for name in names {
+        let Some(id) = name
+            .ok()
+            .and_then(|name| name.to_str().and_then(|name| ZoneId::new(name).ok()))
+        else {
+            continue;
+        };
+        let meta = Path::new(DIR).join(id.as_str()).join(META);
+        let Ok(bytes) = zones
+            .open(std::ffi::OsStr::new(id.as_str()))
+            .and_then(|zone| {
+                zone.read_file(std::ffi::OsStr::new(META), settings::max_bytes_of(&meta))
+            })
+        else {
+            continue;
+        };
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        if !zones::says_kind(text, zones::SECONDARY) {
+            continue;
+        }
+        let Ok(raw) = toml::from_str::<settings::raw::Zone>(text) else {
+            continue;
+        };
+        if let Ok(checked) = zones::validate_meta(&raw, &meta)
+            && let zones::ZoneKind::Secondary(secondary) = checked.kind()
+            && secondary
+                .channel()
+                .encrypted()
+                .is_some_and(zones::EncryptedPrimaries::shows_client_certificate)
+        {
+            return true;
+        }
+    }
+    false
 }

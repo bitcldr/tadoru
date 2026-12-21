@@ -200,9 +200,9 @@ fn alt_svc_of(headers: &axum::http::HeaderMap) -> Option<String> {
 }
 
 /// The snapshot that runs in `live`, as the next revision, with `node` read from `text`.
-fn publish(live: &config::Live, text: &str) {
-    let raw: config::raw::Node = toml::from_str(text).unwrap();
-    let node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+fn publish(live: &settings::Live, text: &str) {
+    let raw: settings::raw::Node = toml::from_str(text).unwrap();
+    let node = settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
     let mut next = (*live.snapshot()).clone();
     next.revision += 1;
     next.node = node;

@@ -17,7 +17,7 @@ use crate::command::tests::roots_of;
 use crate::command::tests::{id, manager};
 use crate::command::{Command, CommandError, ConfigManager, Payload};
 #[cfg(debug_assertions)]
-use crate::live::Live;
+use settings::live::Live;
 
 const NOW: i64 = 1_791_374_400;
 
@@ -53,7 +53,7 @@ fn write(
 }
 
 /// The refusal of the configuration in `answer`.
-fn refusal(answer: Result<u64, CommandError>) -> crate::error::ConfigError {
+fn refusal(answer: Result<u64, CommandError>) -> settings::error::ConfigError {
     match answer {
         Err(CommandError::Invalid(error)) => error,
         other => panic!("not a refusal of the configuration: {other:?}"),
@@ -89,8 +89,8 @@ fn a_restore_takes_a_secondary_catalog() {
     let meta = "zones/example-test/zone.toml";
     let files = [("node.toml", ""), ("server.toml", ""), (meta, CATALOG)];
     let root = std::path::Path::new("/staged");
-    crate::check_set_of_running(root, &files).expect("a secondary catalog that a restore runs");
-    crate::check_set_of_history(root, &files).expect("a secondary catalog in the history");
+    settings::check_set_of_running(root, &files).expect("a secondary catalog that a restore runs");
+    settings::check_set_of_history(root, &files).expect("a secondary catalog in the history");
 }
 
 /// A manager that serves to a live pointer, with the secondary catalog zone
@@ -311,7 +311,7 @@ fn a_hand_edit_that_deletes_a_catalog_and_leaves_its_members_is_refused() {
 #[test]
 fn the_reader_of_one_secondary_reads_its_catalog() {
     let (_dir, manager) = manager();
-    let live = std::sync::Arc::new(crate::live::Live::starting());
+    let live = std::sync::Arc::new(settings::live::Live::starting());
     let manager = manager.with_live(std::sync::Arc::clone(&live));
     with_members(&manager);
     let snapshot = live.snapshot();
@@ -347,7 +347,7 @@ fn the_reader_of_one_secondary_reads_its_catalog() {
         })
         .collect();
     let one = |primary: &str| vec![String::from(primary)];
-    let default = crate::zone_defaults::ZoneDefaults::default()
+    let default = settings::zone_defaults::ZoneDefaults::default()
         .copy_bounds()
         .min_refresh()
         .as_secs();
@@ -368,7 +368,7 @@ fn the_reader_of_one_secondary_reads_its_catalog() {
 #[test]
 fn a_change_of_member_in_the_catalog_changes_its_members() {
     let (_dir, manager) = manager();
-    let live = std::sync::Arc::new(crate::live::Live::starting());
+    let live = std::sync::Arc::new(settings::live::Live::starting());
     let manager = manager.with_live(std::sync::Arc::clone(&live));
     with_members(&manager);
     let changed = PARENT.replace(

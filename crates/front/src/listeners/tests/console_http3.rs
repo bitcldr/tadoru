@@ -28,7 +28,7 @@ fn doors_over_http3(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let raw: config::raw::Node = toml::from_str(&format!(
+    let raw: settings::raw::Node = toml::from_str(&format!(
         "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
          api_listen = [{}]\nconsole_listen = [{}]\nconsole_http3 = {http3}\n\
          http3_listen = [{}]\n\
@@ -45,8 +45,8 @@ fn doors_over_http3(
         revision,
         node,
         Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     )

@@ -1,6 +1,6 @@
 # The crates
 
-The Tadoru workspace has 23 crates and one binary, and each one has one job. The binary, `tadoru`, wires the crates
+The Tadoru workspace has 24 crates and one binary, and each one has one job. The binary, `tadoru`, wires the crates
 together. One more crate, `xtask`, holds the release tasks and is not part of the server. This page says what
 each crate holds.
 
@@ -22,6 +22,7 @@ plain bytes.
 | `crates/zone`              | The authoritative engine. It compiles a master file, then answers from it. Pure          |
 | `crates/resolver`          | The upstream client, retries and failover, the walk from the root, and DNSSEC validation |
 | `crates/config`            | The configuration manager: the config root, [revision](glossary.md#revision)s, the generations, the watcher and the write path |
+| `crates/settings`          | What the configuration files say: their types, their checks, the edit of one setting and the snapshot. It writes nothing |
 | `crates/state`             | The SQLite stores but the query log, with the backup, the restore and the rewrite        |
 | `crates/zone-store`        | The zone files of the state root: the journals, the learned stubs and the zone clock     |
 | `crates/sqlite-base`       | What every SQLite store shares: the open and the migration of a file, and its error      |
@@ -62,8 +63,9 @@ state. The query log keeps files of its own, and zstd compresses their frames.
 ## Who writes what
 
 One crate, `crates/config`, writes the configuration files. The API never writes a configuration file itself.
-`crates/config` also holds the generations, `projected.toml`, the lists that the watcher owes and the snapshot that the
-server runs. Other crates hold what it once held: `crates/file-io` the write that no reader sees half of,
+`crates/config` also holds the generations, `projected.toml` and the lists that the watcher owes. Other crates hold what
+it once held: `crates/settings` what each file says, its checks and the snapshot that the server runs, which it reads
+one file at a time and never writes, `crates/file-io` the write that no reader sees half of,
 `crates/cert-files` the reads of certificate files, `crates/tasks` the tasks that run beside the server, and
 `crates/core` the shared types.
 A secret never lives in a configuration file.

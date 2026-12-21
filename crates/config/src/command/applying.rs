@@ -214,7 +214,7 @@ impl ConfigManager {
     pub(in crate::command) fn hold_applying_tried_for(
         &self,
         id: &ZoneId,
-        live: &crate::live::Live,
+        live: &settings::live::Live,
     ) -> Result<AfterTry<'_>, CommandError> {
         let applying = self.hold_applying()?;
         if let Some(refused) = self.serving_refusal(live) {

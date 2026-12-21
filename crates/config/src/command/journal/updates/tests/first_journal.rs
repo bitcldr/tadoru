@@ -28,7 +28,7 @@ fn a_lost_journal_is_not_started_over() {
     let journal = dir
         .path()
         .join("state")
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("example-test")
         .join(FILE);
     std::fs::remove_file(&journal).unwrap();
@@ -56,7 +56,7 @@ fn a_lost_journal_is_not_started_over() {
 #[test]
 fn a_journal_whose_write_fails_records_nothing() {
     let (dir, manager, _live) = serving();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     // The state root takes no new entry, so `zones/` cannot be made. Reading finds no journal.
     // `Journal::create` sets the mode of a directory that it finds, so a `zones/` that is
     // there would be opened up again.
@@ -164,7 +164,7 @@ fn a_crash_after_each_step_of_a_new_journal_is_finished() {
         (4, true),
     ] {
         let (dir, manager, live) = serving();
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         let revision = manager.generations.current().unwrap().unwrap();
         let header = Header {
             zone: example_test(),
@@ -227,7 +227,7 @@ fn a_crash_after_each_step_of_a_new_journal_is_finished() {
         .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let stray = Header {
         zone: example_test(),
         id: new_id(),
@@ -256,7 +256,7 @@ fn a_crash_after_each_step_of_a_new_journal_is_finished() {
 #[test]
 fn a_new_journal_of_an_earlier_revision_is_moved_aside() {
     let (dir, manager, _live) = serving();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let revision = manager.generations.current().unwrap().unwrap();
     let header = Header {
         zone: example_test(),
@@ -320,7 +320,7 @@ fn the_finish_of_a_new_journal_over_a_journal_in_place() {
         } else {
             manager
         };
-        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let zones = dir.path().join("state").join(crate::ZONES_DIR);
         let directory = zones.join("example-test");
         let revision = manager.generations.current().unwrap().unwrap();
         let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
@@ -431,7 +431,7 @@ fn a_link_in_place_of_a_first_journal_writes_nothing() {
     let directory = dir
         .path()
         .join("state")
-        .join(crate::zones::DIR)
+        .join(crate::ZONES_DIR)
         .join("example-test");
     std::fs::create_dir_all(&directory).unwrap();
     std::os::unix::fs::symlink(dir.path().join("nowhere"), directory.join(FILE)).unwrap();
@@ -456,7 +456,7 @@ fn a_link_in_place_of_a_first_journal_writes_nothing() {
 #[test]
 fn a_torn_create_is_moved_aside_by_the_next_update() {
     let (dir, manager, _live) = serving();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let header = Header {
         zone: example_test(),
         id: new_id(),
@@ -535,7 +535,7 @@ fn a_journal_not_in_place_is_recorded_before_its_append() {
             Revision::new(revision),
         )
         .unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     drop(Journal::create(&zones, &header).unwrap());
     drop(manager);
     let (manager, live, replayed) = restarted(&dir);
@@ -593,7 +593,7 @@ fn a_refused_update_records_nothing_in_place() {
     let (mut header, _) = Header::read(&bytes).unwrap();
     header.base_checksum = [1; 32];
     std::fs::remove_file(journal(&dir)).unwrap();
-    let zones = dir.path().join("state").join(crate::zones::DIR);
+    let zones = dir.path().join("state").join(crate::ZONES_DIR);
     drop(Journal::create(&zones, &header).unwrap());
     let error = manager
         .zones()

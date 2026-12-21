@@ -12,7 +12,7 @@ use tadoru_core::DiscoveryReport;
 
 /// The designation of the node of `snapshot`, or `None` where it names no host, turned advertising
 /// off, has no encrypted DNS listener, or has no local answer of one address with a set.
-pub(crate) fn of(snapshot: &config::Snapshot) -> Option<Designation> {
+pub(crate) fn of(snapshot: &settings::Snapshot) -> Option<Designation> {
     built(snapshot).0
 }
 
@@ -24,14 +24,14 @@ pub(crate) fn of(snapshot: &config::Snapshot) -> Option<Designation> {
 /// client lands on the address it asked. No local record, two addresses, one A and one AAAA
 /// record, an address with no set, and a stopped zone each give no designation. The report names
 /// each of them, each set the local answer leaves out, and a path that gives no DoH record.
-pub(crate) fn built(snapshot: &config::Snapshot) -> (Option<Designation>, DiscoveryReport) {
+pub(crate) fn built(snapshot: &settings::Snapshot) -> (Option<Designation>, DiscoveryReport) {
     built_of(&snapshot.node, &snapshot.zones)
 }
 
 /// [`built`] from the node and the zones alone, for the zones that an update publishes, where
 /// the rest of the revision stays.
 pub(crate) fn built_of(
-    node: &config::Node,
+    node: &settings::Node,
     zones: &zone::Zones,
 ) -> (Option<Designation>, DiscoveryReport) {
     // A name with no encrypted DNS listener is there for the doors of the console and of the API
@@ -150,7 +150,7 @@ pub(crate) fn built_of(
 /// Whether `node` has a DNS listener that discovery can name: an address in `tls_listen`,
 /// `https_listen`, `quic_listen` or `http3_listen`. The plain HTTP of a reverse proxy and the
 /// doors of the console and of the API are not.
-fn encrypted_dns(node: &config::Node) -> bool {
+fn encrypted_dns(node: &settings::Node) -> bool {
     [
         node.tls_listen(),
         node.https_listen(),
@@ -166,7 +166,7 @@ fn encrypted_dns(node: &config::Node) -> bool {
 /// A listener with an IPv6 scope, such as `fe80::1%7`, has no set. A record and a local AAAA
 /// record carry no scope, so a client could not tell the link of the listener from them, and
 /// `fe80::1%7` and `fe80::1%8` are two listeners on two links.
-fn listening(node: &config::Node) -> Vec<Listening> {
+fn listening(node: &settings::Node) -> Vec<Listening> {
     let mut plain: Vec<IpAddr> = node
         .listen()
         .iter()
@@ -217,25 +217,25 @@ pub(crate) mod tests {
 
     /// A revision of the node `text`, with the two certificate files every encrypted listener
     /// needs, and a zone of `home.arpa` that holds `lines`.
-    pub(crate) fn snapshot(text: &str, lines: &str) -> config::Snapshot {
+    pub(crate) fn snapshot(text: &str, lines: &str) -> settings::Snapshot {
         let text = format!(
             "{text}\ntls_certificate_file = \"/etc/tadoru/cert.pem\"\n\
              tls_private_key_file = \"/etc/tadoru/key.pem\"\n"
         );
-        let raw: config::raw::Node = toml::from_str(&text).unwrap();
-        let node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+        let raw: settings::raw::Node = toml::from_str(&text).unwrap();
+        let node = settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
         let zone = zone::Zone::read(
             zone::ZoneId::new("home").unwrap(),
             dns_proto::Name::from_text("home.arpa").unwrap(),
             &format!("$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n{lines}"),
         )
         .unwrap();
-        config::Snapshot::new(
+        settings::Snapshot::new(
             1,
             node,
-            config::Server::default(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
+            settings::Server::default(),
+            settings::Blocking::default(),
+            settings::clients::Checked::default(),
             std::collections::BTreeMap::new(),
             std::sync::Arc::new(zone::Zones::new(vec![zone], zone::Served::Locally).unwrap()),
         )
@@ -332,13 +332,13 @@ pub(crate) mod tests {
             "tls_listen = [\"0.0.0.0:853\"]",
             "https_listen = [\"[::]:443\"]",
         ] {
-            let raw: config::raw::Node = toml::from_str(&format!(
+            let raw: settings::raw::Node = toml::from_str(&format!(
                 "{text}\ntls_certificate_file = \"/etc/tadoru/cert.pem\"\n\
                  tls_private_key_file = \"/etc/tadoru/key.pem\"\n"
             ))
             .unwrap();
             assert!(
-                config::Node::validate(raw, std::path::Path::new("node.toml")).is_err(),
+                settings::Node::validate(raw, std::path::Path::new("node.toml")).is_err(),
                 "{text}"
             );
         }

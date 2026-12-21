@@ -21,7 +21,7 @@ async fn a_start_from_an_expired_file_answers_servfail_22() {
     let held = Arc::new(pipeline::LearnedStubs::default());
     let start = Start::new(dir.path().to_path_buf(), Arc::clone(&held));
     let service = pipeline::DnsService::new().with_learned_stubs(Arc::clone(&held));
-    let live = config::Live::starting();
+    let live = settings::Live::starting();
     let snapshot = revision(1, &[("corp", "corp.example", &primaries, true)]);
     live.publish_after(snapshot, |snapshot| {
         start.commit(&snapshot.stubs);

@@ -8,7 +8,7 @@
 use std::io::Write as _;
 
 use super::*;
-use config::{Node, Server, Snapshot};
+use settings::{Node, Server, Snapshot};
 use tadoru_core::UnixSeconds;
 
 pub(crate) mod free_port;
@@ -54,7 +54,7 @@ pub fn listening_with(revision: u64, addresses: &[SocketAddr], workers: u32) -> 
         .map(|address| format!("\"{address}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    let raw: config::raw::Node = toml::from_str(&format!(
+    let raw: settings::raw::Node = toml::from_str(&format!(
         "listen = [{listen}]\nudp_workers = {workers}\nmetrics_listen = \"\"\n"
     ))
     .unwrap();
@@ -63,8 +63,8 @@ pub fn listening_with(revision: u64, addresses: &[SocketAddr], workers: u32) -> 
         revision,
         node,
         Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     )
@@ -144,7 +144,7 @@ pub fn api_state() -> (tempfile::TempDir, api::ApiState) {
     // The state file that a start makes first. This module builds with the feature of the tests
     // of the binary too, which does not turn on the fixtures of `state`.
     drop(state::state_file::open_at_start(&roots.state.path, &mut |_| {}).unwrap());
-    let live = Arc::new(config::Live::starting());
+    let live = Arc::new(settings::Live::starting());
     let manager = Arc::new(
         config::ConfigManager::open(&roots)
             .unwrap()
@@ -238,7 +238,7 @@ pub fn serving_doors(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let raw: config::raw::Node = toml::from_str(&format!(
+    let raw: settings::raw::Node = toml::from_str(&format!(
         "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
          api_listen = [{}]\nconsole_listen = [{}]\n\
          tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
@@ -253,8 +253,8 @@ pub fn serving_doors(
         revision,
         node,
         Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
         std::collections::BTreeMap::new(),
         std::sync::Arc::default(),
     )
