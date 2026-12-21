@@ -98,15 +98,22 @@ fn two_splits_keep_their_deadlines_across_a_step_of_the_clock_back() {
     run.until_started();
     let (ticket, job) = reserved(&run, Column::Name, false);
     assert_eq!(job.split.len(), 2, "{:?}", job.split);
+    // The job file shows the reserve before the writer sets the bounds of its splits, at the end of
+    // the same turn. A step of the clock between the two would move the bounds with it.
+    settled(&run);
     let began = run.clock.mono();
     run.clock.step_wall(-3 * HOUR);
-    for _ in 0..9 {
+    for _ in 0..6 {
         if splits_done(&run) {
             break;
         }
         idle(&run, 1);
     }
-    assert!(splits_done(&run), "the parts wait past 9 hours");
+    // On a slow machine the writer meets both bounds in one step of the clock, and it writes the
+    // second split at its next turn.
+    run.step_until("both splits", Duration::from_secs(60), |_| {
+        splits_done(&run)
+    });
     let took = run.clock.mono() - began;
     assert!(took <= Duration::from_secs(6 * HOUR_SECS + 60), "{took:?}");
     until_done(&run, ticket);

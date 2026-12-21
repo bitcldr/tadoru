@@ -18,7 +18,7 @@ use crate::cursor::{Cursor, Direction, Order, Page, Sort};
 use crate::durable::{Step, Tree};
 use crate::flow::redact::{Cleared, Found, JOB_FILE, Outcome, Ticket, job_of};
 use crate::flow::testing::{
-    HOUR, NOW, PATIENCE, Run, STATS_DAYS, free, send, switch, taken, until,
+    HOUR, NOW, PATIENCE, Run, STATS_DAYS, free, send, step_shown, switch, taken, until,
 };
 use crate::frame::{self, Before, Body, Job};
 use crate::index::Catalog;
@@ -331,7 +331,7 @@ fn with_daily() -> Run {
     send(&run, 0, 10, NOW);
     taken(&run);
     synced(&run);
-    run.step(Duration::from_secs(15 * 3_600));
+    step_shown(&run, Duration::from_secs(15 * 3_600));
     run.step_until(
         "the daily lists of the day",
         Duration::from_secs(120),

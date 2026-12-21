@@ -21,7 +21,7 @@ use super::rewrite_tests::{cleared, sealed, stalled, tick_until, with_flushes};
 use super::{Outcome, Ticket};
 use crate::Column;
 use crate::durable::Step;
-use crate::flow::testing::{NOW, PATIENCE, Run, send, taken};
+use crate::flow::testing::{NOW, PATIENCE, Run, send, step_shown, taken};
 use crate::frame;
 use crate::part::hooks;
 use crate::rollup::month_path;
@@ -111,7 +111,7 @@ fn step_5_deletes_each_month_file_of_a_later_version() {
     send(&run, 100, 5, wall);
     taken(&run);
     synced(&run);
-    run.step(Duration::from_secs(24 * 3_600));
+    step_shown(&run, Duration::from_secs(24 * 3_600));
     run.step_until(
         "the daily lists of the next day",
         Duration::from_secs(120),

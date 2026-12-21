@@ -407,11 +407,11 @@ fn a_read_that_fails_gives_no_bound() {
 /// holds `Unknown`, so the bound comes from the clock.
 #[test]
 fn a_start_that_stops_before_any_roll_leaves_a_head_that_bounds_a_later_hole() {
-    use crate::flow::testing::{HOUR, NOW, Run, free, send, taken};
+    use crate::flow::testing::{HOUR, NOW, Run, free, send, step_shown, taken};
     let mut run = Run::started();
     send(&run, 0, 3, NOW + 5 * MINUTE);
     taken(&run);
-    run.step(std::time::Duration::from_secs(3600));
+    step_shown(&run, std::time::Duration::from_secs(3600));
     run.flush_until("the seal of the hour", |_| {
         super::hole_tests::holds(run.root.path(), NOW)
     });
@@ -474,11 +474,11 @@ fn a_log_with_no_head_that_reads_gives_no_bound() {
 /// head then holds the bound of the seals.
 #[test]
 fn a_start_with_no_head_that_reads_takes_its_bound_from_the_clock() {
-    use crate::flow::testing::{NOW, Run, free, send, taken};
+    use crate::flow::testing::{NOW, Run, free, send, step_shown, taken};
     let mut run = Run::started();
     send(&run, 0, 3, NOW + 5 * MINUTE);
     taken(&run);
-    run.step(std::time::Duration::from_secs(3600));
+    step_shown(&run, std::time::Duration::from_secs(3600));
     run.flush_until("the seal of the hour", |_| {
         super::hole_tests::holds(run.root.path(), NOW)
     });
@@ -641,13 +641,15 @@ fn a_head_of_empty_explains_the_numbers_before_it() {
 /// at each try.
 #[test]
 fn a_start_that_a_backup_holds_reads_its_bound_once() {
-    use crate::flow::testing::{NOW, Run, send, switch, taken};
+    use crate::flow::testing::{NOW, Run, send, step_shown, switch, taken};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     let mut run = Run::started();
     send(&run, 0, 3, NOW + 5 * MINUTE);
     taken(&run);
-    run.step(std::time::Duration::from_secs(3600));
+    // The rows show before the hour ends, so its seal covers them, and the log that goes below held
+    // more than nothing.
+    step_shown(&run, std::time::Duration::from_secs(3600));
     run.flush_until("the seal of the hour", |_| {
         super::hole_tests::holds(run.root.path(), NOW)
     });
@@ -657,14 +659,16 @@ fn a_start_that_a_backup_holds_reads_its_bound_once() {
     let before = hooks::reads_of(&run.telemetry());
     let tried = hooks::tries_of(&run.telemetry());
     run.start(switch(Arc::clone(&held)));
-    // The clock moves a second at a time until the start tried three times.
-    let mut steps = 0;
-    while hooks::tries_of(&run.telemetry()) < tried + 3 {
-        assert!(steps < 600, "three tries of the start");
-        run.step(std::time::Duration::from_secs(1));
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        steps += 1;
-    }
+    // The first try needs no step of the clock. Then the clock moves a second at a time until the
+    // start tried three times.
+    run.until("the first try of the start", |_| {
+        hooks::tries_of(&run.telemetry()) > tried
+    });
+    run.step_until(
+        "three tries of the start",
+        std::time::Duration::from_secs(600),
+        |_| hooks::tries_of(&run.telemetry()) >= tried + 3,
+    );
     assert!(run.flow().health().starting, "the backup holds the start");
     held.store(false, Ordering::Release);
     run.step_until("the start", std::time::Duration::from_secs(10), |flow| {
