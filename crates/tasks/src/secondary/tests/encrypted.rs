@@ -9,6 +9,23 @@ use crate::secondary::attempt::{Channel, Way};
 /// The timers of the copy: a refresh of 300 seconds, a retry of 60, and an expire of 7,200.
 const TIMERS: (u32, u32, u32) = (300, 60, 7200);
 
+/// One try that a test drives itself, with no client of TLS or QUIC.
+async fn attempt(
+    shared: Arc<Shared>,
+    client: resolver::UpstreamClient,
+    id: ZoneId,
+    turns: (u64, u64, u64, Channel),
+    definition: crate::secondary::Definition,
+    way: Way,
+    signing: crate::signing::Signing,
+) -> crate::secondary::attempt::Tried {
+    let linked = &mut crate::secondary::attempt::Linked::default();
+    crate::secondary::attempt::attempt_linked(
+        shared, client, id, turns, definition, way, signing, linked,
+    )
+    .await
+}
+
 /// The `zone.toml` of `copy.test` with its one primary at `primary` over TLS, the same address and
 /// port as the plain primary.
 fn encrypted_meta(primary: SocketAddr) -> String {
@@ -207,7 +224,7 @@ async fn a_revoked_transfer_with_a_full_budget_stops_as_revoked() {
     let client = resolver::UpstreamClient::new().with_budget(resolver::SocketBudget::new(0));
     let held = running.shared.hooks.before_transfer.lock().await;
     let calls = running.shared.hooks.transfer_calls.load(Ordering::SeqCst);
-    let try_once = crate::secondary::attempt::attempt(
+    let try_once = attempt(
         Arc::clone(&running.shared),
         client,
         zone.clone(),
@@ -234,6 +251,107 @@ async fn a_revoked_transfer_with_a_full_budget_stops_as_revoked() {
         )
     );
     assert_eq!(next.queries(), 0, "the try asked the next primary");
+}
+
+/// A plain try that a revision stops while it waits for a place of its primary ends at the next
+/// poll of its gate, with the words of a withdrawn primary, and asks no next primary. Both places
+/// of the primary are taken, and the clock is held, so only the test moves it: the revision comes
+/// once the try waits in the queue of the places, and one poll later the try is over. Break: no
+/// ask of the gate while the try waits for a place (it is still waiting after the poll).
+#[tokio::test(start_paused = true)]
+async fn a_revoked_try_waits_for_no_place() {
+    let (primary, running) = loaded().await;
+    let (zone, snapshot) = (zone_id("copy.test"), running.live.snapshot());
+    let plain = secondary_of(&running, &snapshot);
+    let mut definition = crate::secondary::Definition::of(&plain);
+    let next = Primary::new(&[("copy.test", Served::at(11))]).await;
+    definition.primaries = vec![primary.address, next.address];
+    let book = running
+        .manager
+        .zones()
+        .secondary_book(&snapshot, &zone, plain.channel().encrypted())
+        .unwrap();
+    let channel = Channel {
+        turn: book.channel_turn,
+        cell: book.channel_cell.clone(),
+    };
+    let until = tokio::time::Instant::now() + crate::secondary::TRY_LIMIT;
+    let places = &running.shared.places;
+    let _taken = [
+        places.take(primary.address, until).await.unwrap(),
+        places.take(primary.address, until).await.unwrap(),
+    ];
+    let still = xot::Still::hold();
+    let start = tokio::time::Instant::now();
+    let try_once = tokio::spawn(attempt(
+        Arc::clone(&running.shared),
+        resolver::UpstreamClient::new(),
+        zone.clone(),
+        (1, book.generation, book.key_turn, channel),
+        definition,
+        Way::Whole,
+        Ok(None),
+    ));
+    xot::soon("the try in the queue of the places", || {
+        xot::waiting(places, primary.address) == 1
+    })
+    .await;
+    switch(&running, primary.address, true);
+    tokio::time::advance(crate::secondary::attempt::GATE_POLL).await;
+    xot::soon("the end of the try one poll after the revision", || {
+        try_once.is_finished()
+    })
+    .await;
+    drop(still);
+    let tried = try_once.await.unwrap();
+    assert_eq!(
+        tried.detail(),
+        format!(
+            "{at}: {at}: {}",
+            resolver::gate::Withdrawn,
+            at = primary.address
+        )
+    );
+    assert_eq!(
+        tokio::time::Instant::now() - start,
+        crate::secondary::attempt::GATE_POLL,
+        "the clock moved past the hand of the test"
+    );
+    assert_eq!(xot::waiting(places, primary.address), 0, "the wait stayed");
+    assert_eq!(next.queries(), 0, "the try asked the next primary");
+}
+
+/// A place that comes free after the gate of a waiting try failed, and before its next poll, goes
+/// back at once: the try takes no place and the primary keeps both free. Break: the end of the
+/// wait gives its place with no ask of the gate.
+#[tokio::test(start_paused = true)]
+async fn a_place_freed_after_a_withdrawal_goes_back() {
+    let places = Places::default();
+    let primary = SocketAddr::from(([192, 0, 2, 1], 53));
+    let until = tokio::time::Instant::now() + crate::secondary::TRY_LIMIT;
+    let taken = [
+        places.take(primary, until).await.unwrap(),
+        places.take(primary, until).await.unwrap(),
+    ];
+    let open = std::sync::atomic::AtomicBool::new(true);
+    let gate = || open.load(Ordering::SeqCst);
+    let still = xot::Still::hold();
+    let free = async {
+        xot::soon("the wait in the queue of the places", || {
+            xot::waiting(&places, primary) == 1
+        })
+        .await;
+        open.store(false, Ordering::SeqCst);
+        drop(taken);
+    };
+    let (taking, ()) = tokio::join!(places.take_while(primary, until, &gate), free);
+    drop(still);
+    assert!(taking.is_err(), "the try took a place");
+    assert_eq!(
+        xot::free(&places, primary),
+        crate::secondary::PER_PRIMARY,
+        "a place stayed taken"
+    );
 }
 
 /// (c) A late load. A plain transfer of serial 11 ends and is held before its load, a revision
@@ -321,7 +439,7 @@ async fn a_try_of_a_plain_revision_that_a_switch_passed_sends_nothing() {
             cell: book.channel_cell.clone(),
         };
         assert_eq!(control, book.channel_turn == channel.cell.now());
-        crate::secondary::attempt::attempt(
+        attempt(
             Arc::clone(&running.shared),
             resolver::UpstreamClient::new(),
             zone.clone(),
@@ -385,7 +503,7 @@ async fn tried_with(
         .zones()
         .secondary_book(&running.live.snapshot(), &zone_id("copy.test"), None)
         .unwrap();
-    crate::secondary::attempt::attempt(
+    attempt(
         Arc::clone(&running.shared),
         resolver::UpstreamClient::new(),
         zone_id("copy.test"),

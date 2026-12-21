@@ -30,6 +30,9 @@
 //! that is turned off, for a value of `zonemd` that a revision changed, or for a server that
 //! stops ends the try, as does a temporary file that does not write: the next primary would meet
 //! the same.
+//!
+//! A zone whose primaries are encrypted asks each entry over TLS or QUIC on one link of its own,
+//! never over plain DNS ([`linked`]).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -59,14 +62,24 @@ use super::zonemd::{self, Judged, Refusal, Verification};
 use super::{BOOK_WAIT, Definition, PER_PRIMARY, Seen, Shared, TRY_LIMIT, on_manager, seconds};
 use crate::signing::Signing;
 
+mod linked;
+
+use linked::Over;
+#[cfg(test)]
+pub(super) use linked::Prepared;
+pub(super) use linked::{Linked, Sessions};
+
 /// The target of the log events of this module: the path that it would have in the crate
 /// `tadoru`, as the other tasks name theirs.
 const TARGET: &str = "tadoru::secondary::attempt";
 
+/// How often a try that waits for a place asks its gate again.
+pub(super) const GATE_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// The places of the transfers from each primary address: at most [`PER_PRIMARY`] at once.
 #[derive(Debug, Default)]
 pub(super) struct Places {
-    primaries: Mutex<HashMap<SocketAddr, Arc<Semaphore>>>,
+    pub(super) primaries: Mutex<HashMap<SocketAddr, Arc<Semaphore>>>,
 }
 
 impl Places {
@@ -95,6 +108,34 @@ impl Places {
             .await
             .ok()?
             .ok()
+    }
+
+    /// [`Places::take`] while `gate` holds. The gate is asked before the wait, again at each
+    /// [`GATE_POLL`] of it, and once more when the wait ends, so a try that a revision stopped
+    /// waits at most that long more, a try that waits keeps its turn, and a place that came free
+    /// after the gate failed goes back at once. `Err` where the gate failed.
+    pub(super) async fn take_while(
+        &self,
+        primary: SocketAddr,
+        until: Instant,
+        gate: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<Option<OwnedSemaphorePermit>, resolver::gate::Withdrawn> {
+        let taken = self.take(primary, until);
+        tokio::pin!(taken);
+        while gate() {
+            tokio::select! {
+                taken = &mut taken => {
+                    if gate() {
+                        return Ok(taken);
+                    }
+                    // The gate failed since its last ask: the place goes back now.
+                    drop(taken);
+                    break;
+                }
+                () = tokio::time::sleep(GATE_POLL) => {}
+            }
+        }
+        Err(resolver::gate::Withdrawn)
     }
 }
 
@@ -126,9 +167,12 @@ pub(super) enum Why {
     /// The key of the primaries of the zone, from its `primary_key` or from a table of its
     /// catalog zone, is not in the key set, so the try sent nothing.
     NoKey(Name<'static>),
-    /// The primaries of the zone are encrypted, and this build takes no copy over TLS or QUIC yet,
-    /// so the try sent nothing.
+    /// The primaries of the zone are encrypted, and the task has no client of TLS or QUIC, so the
+    /// try sent nothing.
     Encrypted,
+    /// The link to an encrypted primary failed: the reason of the try, such as `tls-pin`, and the
+    /// words without the primary.
+    Tls { reason: &'static str, words: String },
     /// Any other failure, in the words that a viewer of the zone reads.
     Other(String),
 }
@@ -154,6 +198,7 @@ impl fmt::Display for Why {
                 "tls-unserved: the primaries of the zone are encrypted, and this build takes no \
                  copy over TLS or QUIC yet, so the try sent nothing",
             ),
+            Self::Tls { reason, words } => write!(out, "{reason}, {words}"),
             Self::Other(words) => out.write_str(words),
         }
     }
@@ -183,6 +228,8 @@ pub(super) struct Tried {
     pub(super) transfer: CopyTransferKind,
     /// The primary that loaded the copy or found it current.
     pub(super) primary: Option<SocketAddr>,
+    /// The transport of that primary: `tcp`, `tls` or `quic`.
+    pub(super) transport: Option<&'static str>,
     /// The serial that loaded or was found current.
     pub(super) serial: Option<Serial>,
     /// The warnings of the copy that loaded.
@@ -220,6 +267,7 @@ impl Tried {
             outcome: CopyOutcome::Failed,
             transfer: CopyTransferKind::None,
             primary: None,
+            transport: None,
             serial: None,
             warnings: 0,
             failures,
@@ -448,10 +496,11 @@ pub(super) fn failure_class(failed: &TransferFailed) -> Ended {
     }
 }
 
-/// What a transfer leaves the try with: its end with this primary, or AXFR from the same primary.
+/// What a transfer leaves the try with: its end with this primary, or AXFR from the same primary,
+/// with why the answer gave no copy. A try over TLS or QUIC fails this primary with that reason.
 enum Turn {
     Done(Result<Done, Stop>),
-    Whole,
+    Whole(Why),
 }
 
 impl Turn {
@@ -487,8 +536,10 @@ impl Channel {
 }
 
 /// One try of the zone `id` of `definition`, with `client`, which asks each primary in the `way`
-/// of the try.
-pub(super) async fn attempt(
+/// of the try. Encrypted primaries are asked over TLS or QUIC with the clients of `linked`, which
+/// keeps the TLS of the zone for its next try.
+#[allow(clippy::too_many_arguments)] // The parts of one try, each of its own kind.
+pub(super) async fn attempt_linked(
     shared: Arc<Shared>,
     client: resolver::UpstreamClient,
     id: ZoneId,
@@ -496,6 +547,7 @@ pub(super) async fn attempt(
     definition: Definition,
     way: Way,
     signing: Signing,
+    linked: &mut Linked,
 ) -> Tried {
     let until = Instant::now() + TRY_LIMIT;
     #[cfg(test)]
@@ -507,9 +559,10 @@ pub(super) async fn attempt(
     {
         panic!("a test panics this try");
     }
-    // Encrypted primaries end the try before anything goes out: a plain exchange in place of one
-    // over TLS or QUIC is a downgrade, and this build has no client of either yet.
-    if definition.channel.encrypted().is_some() {
+    // Encrypted primaries with no client of TLS or QUIC end the try before anything goes out, and
+    // before the key and the book: a plain exchange in place of one over TLS or QUIC is a
+    // downgrade.
+    if definition.channel.encrypted().is_some() && linked.clients.is_none() {
         let mut tried = Tried::failed(vec![Failure {
             primary: None,
             why: Why::Encrypted,
@@ -532,6 +585,11 @@ pub(super) async fn attempt(
     };
     // The read of the book waits for the lock of the applier, within the time of the try.
     let looked = id.clone();
+    #[cfg(test)]
+    shared
+        .hooks
+        .proof_reads
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let read = on_manager(&shared, move |manager, _| {
         manager.zones().held_copy_proof(&looked)
     });
@@ -551,6 +609,16 @@ pub(super) async fn attempt(
         true => Way::Whole,
         false => way,
     };
+    // The entries of encrypted primaries in the order of the try, and the TLS of the zone.
+    let mut prepared = match linked::Prepared::of(&definition, linked) {
+        Ok(prepared) => prepared,
+        Err(why) => {
+            let mut tried = Tried::failed(vec![Failure { primary: None, why }]);
+            tried.key = definition.key.clone();
+            return tried;
+        }
+    };
+    let linked_gate = linked::gate(&shared, &channel);
     // The gate of each send of the try, one read of its cell: no revision since its start changed
     // how the zone asks its primaries, or took the zone away. The applier moves the turn before
     // the query path takes such a revision, and over a change and a change back. A try whose
@@ -560,7 +628,15 @@ pub(super) async fn attempt(
     let gate = move || channel.cell.now() == channel.turn;
     let mut tried = Tried::failed(Vec::new());
     tried.key = definition.key.clone();
-    for &primary in &definition.primaries {
+    let targets = match &prepared {
+        Some(prepared) => prepared.targets(),
+        None => definition
+            .primaries
+            .iter()
+            .map(|&primary| (primary, None))
+            .collect(),
+    };
+    for (primary, entry) in targets {
         if Instant::now() >= until {
             tried.failures.push(Failure {
                 primary: None,
@@ -571,13 +647,37 @@ pub(super) async fn attempt(
         // The gate before each primary: a try whose gate failed binds no socket, and its words name
         // the primary once. The client asks the gate again right before each TCP connect. It comes
         // after the steps that end an encrypted try with no clients, so such a try still says why.
-        if !gate() {
+        // A link asks the gate of its own.
+        if entry.is_none() && !gate() {
             tried.failures.push(Failure {
                 primary: Some(primary),
                 why: Why::Other(resolver::gate::Withdrawn.to_string()),
             });
             break;
         }
+        // An encrypted try asks each entry on its link alone, never over plain DNS.
+        let over = match (prepared.as_mut(), entry) {
+            (None, None) => Over::Plain,
+            (Some(prepared), Some(entry)) => {
+                match prepared
+                    .link(&shared, &client, &entry, until, &linked_gate)
+                    .await
+                {
+                    Ok(over) => over,
+                    Err(Stop::Next(why)) => {
+                        let primary = Some(primary);
+                        tried.failures.push(Failure { primary, why });
+                        continue;
+                    }
+                    Err(Stop::End(why)) => {
+                        let primary = Some(primary);
+                        tried.failures.push(Failure { primary, why });
+                        break;
+                    }
+                }
+            }
+            (None, Some(_)) | (Some(_), None) => break,
+        };
         let mut with = With {
             incarnation,
             generation,
@@ -596,8 +696,10 @@ pub(super) async fn attempt(
             verification: None,
             refusals: Vec::new(),
             unsupported: Vec::new(),
+            over,
         };
         let asked = with.ask(held.as_ref(), way).await;
+        with.release().await;
         tried.transfer = with.transfer;
         if let Some(verification) = with.verification.take() {
             tried.verification = Some(verification);
@@ -627,6 +729,7 @@ pub(super) async fn attempt(
                 tried.outcome = outcome;
                 tried.proved = unproven;
                 tried.primary = Some(primary);
+                tried.transport = Some(with.over.transport());
                 tried.serial = Some(serial);
                 tried.warnings = warnings;
                 break;
@@ -643,6 +746,9 @@ pub(super) async fn attempt(
                 break;
             }
         }
+    }
+    if let Some(prepared) = prepared {
+        prepared.keep(linked);
     }
     // A try that committed knows the copy of the book from its commit. Any other reads the book
     // at its end, no longer than a turn of the task, and the task keeps the copy that it saw
@@ -701,6 +807,8 @@ struct With<'a> {
     refusals: Vec<Refusal>,
     /// The pairs of the last copy that its verification let load with no supported pair.
     unsupported: Vec<(u8, u8)>,
+    /// Over plain DNS, or on the link of an encrypted entry.
+    over: Over<'a>,
 }
 
 impl With<'_> {
@@ -741,23 +849,28 @@ impl With<'_> {
             return self.transfer(None, held, true).await;
         }
         let full = way == Way::Marked;
-        let checked = self
-            .client
-            .check_soa_while(
-                self.primary,
-                &self.definition.apex,
-                self.key,
-                self.until,
-                self.gate,
-            )
-            .await
-            .map_err(|failed| match failed {
-                CheckFailed::Tsig { fault, .. } => Stop::Next(Why::Tsig(fault)),
-                // A revision changed how the zone asks its primaries: the try ends, and the next
-                // one asks as the revision in force says.
-                failed @ CheckFailed::Withdrawn { .. } => Stop::End(Why::Other(failed.to_string())),
-                failed => Stop::Next(Why::Other(failed.to_string())),
-            })?;
+        let checked = match self.over {
+            Over::Linked { .. } => self.linked_check().await?,
+            Over::Plain => self
+                .client
+                .check_soa_while(
+                    self.primary,
+                    &self.definition.apex,
+                    self.key,
+                    self.until,
+                    self.gate,
+                )
+                .await
+                .map_err(|failed| match failed {
+                    CheckFailed::Tsig { fault, .. } => Stop::Next(Why::Tsig(fault)),
+                    // A revision changed how the zone asks its primaries: the try ends, and the
+                    // next one asks as the revision in force says.
+                    failed @ CheckFailed::Withdrawn { .. } => {
+                        Stop::End(Why::Other(failed.to_string()))
+                    }
+                    failed => Stop::Next(Why::Other(failed.to_string())),
+                })?,
+        };
         let Some(held) = held else {
             return self.transfer(None, None, checked.edns()).await;
         };
@@ -788,11 +901,6 @@ impl With<'_> {
         let copy = held.map(|held| held.copy().zone().soa().serial);
         let mut incremental = start;
         loop {
-            let ask = match incremental {
-                Some(from) => TransferAsk::ixfr(from.copy().zone().soa()),
-                None => TransferAsk::axfr(),
-            }
-            .with_edns(edns);
             let kind = match incremental {
                 Some(_) => {
                     self.transfer = CopyTransferKind::Ixfr;
@@ -803,59 +911,87 @@ impl With<'_> {
                     "axfr"
                 }
             };
-            let transferred = {
-                // A try with no place sends nothing, so it counts no transfer.
-                let _place = self
-                    .shared
-                    .places
-                    .take(self.primary, self.until)
-                    .await
-                    .ok_or_else(|| {
-                        Stop::Next(Why::Other(String::from(
-                            "no place of a transfer from the primary came free in the time of the try",
-                        )))
-                    })?;
-                let limits = match self.definition.catalog {
-                    true => super::catalog::catalog_limits(),
-                    false => limits(),
-                };
-                #[cfg(test)]
-                {
-                    self.shared
-                        .hooks
-                        .transfer_calls
-                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    drop(self.shared.hooks.before_transfer.lock().await);
+            let limits = match self.definition.catalog {
+                true => super::catalog::catalog_limits(),
+                false => limits(),
+            };
+            let (turn, ended) = match self.over {
+                // The link holds its place of the primary from before its dial.
+                Over::Linked { .. } => {
+                    #[cfg(test)]
+                    self.held_before_transfer().await;
+                    self.fetch(limits, incremental, start, copy).await
                 }
-                // The try asks the gate before the client, so a try that a revision stopped ends
-                // as revoked, also where the client would fail first for want of a socket and the
-                // try would ask the next primary. The client asks it again before each connect.
-                match (self.gate)() {
-                    true => {
-                        self.client
-                            .transfer_while(
-                                self.primary,
-                                &self.definition.apex,
-                                ask,
-                                self.key,
-                                limits,
-                                self.until,
-                                self.gate,
-                            )
-                            .await
+                Over::Plain => {
+                    let ask = match incremental {
+                        Some(from) => TransferAsk::ixfr(from.copy().zone().soa()),
+                        None => TransferAsk::axfr(),
                     }
-                    false => Err(TransferFailed::Withdrawn {
-                        primary: self.primary,
-                    }),
+                    .with_edns(edns);
+                    let transferred = {
+                        // A try with no place sends nothing, so it counts no transfer. A try that
+                        // a revision stopped waits for no place.
+                        let places = &self.shared.places;
+                        let taken = places.take_while(self.primary, self.until, self.gate).await;
+                        let _place = match taken {
+                            Ok(Some(place)) => place,
+                            Ok(None) => {
+                                return Err(Stop::Next(Why::Other(String::from(
+                                    "no place of a transfer from the primary came free in the time of the try",
+                                ))));
+                            }
+                            Err(_) => {
+                                let primary = self.primary;
+                                let withdrawn = TransferFailed::Withdrawn { primary };
+                                return Err(Stop::End(Why::Other(withdrawn.to_string())));
+                            }
+                        };
+                        #[cfg(test)]
+                        self.held_before_transfer().await;
+                        // The try asks the gate before the client, so a try that a revision
+                        // stopped ends as revoked, also where the client would fail first for want
+                        // of a socket. The client asks it again before each connect.
+                        match (self.gate)() {
+                            true => {
+                                self.client
+                                    .transfer_while(
+                                        self.primary,
+                                        &self.definition.apex,
+                                        ask,
+                                        self.key,
+                                        limits,
+                                        self.until,
+                                        self.gate,
+                                    )
+                                    .await
+                            }
+                            false => Err(TransferFailed::Withdrawn {
+                                primary: self.primary,
+                            }),
+                        }
+                    };
+                    self.turn(transferred, incremental, start, copy).await
                 }
             };
-            let (turn, ended) = self.turn(transferred, incremental, start, copy).await;
             meters::transferred(kind, ended);
             match turn {
                 Turn::Done(done) => return done,
-                Turn::Whole => incremental = None,
+                // A try over TLS or QUIC asks no AXFR after an answer that gave no copy: the
+                // primary fails with why.
+                Turn::Whole(why) if self.over.linked() => return Err(Stop::Next(why)),
+                Turn::Whole(_) => incremental = None,
             }
         }
+    }
+
+    /// Count a transfer that reached its call of the client, and wait for the test to let it go.
+    #[cfg(test)]
+    async fn held_before_transfer(&self) {
+        self.shared
+            .hooks
+            .transfer_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        drop(self.shared.hooks.before_transfer.lock().await);
     }
 
     /// What one transfer gave, `transferred`, asked as IXFR from `incremental` or as AXFR, and how
@@ -879,7 +1015,8 @@ impl With<'_> {
                 ..
             }) if incremental.is_some() => {
                 tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %rcode, "the primary refused IXFR, so the try asks for AXFR");
-                return (Turn::Whole, Ended::Refused);
+                let why = Why::Other(format!("answered the IXFR with {rcode}"));
+                return (Turn::Whole(why), Ended::Refused);
             }
             // The differences of a catalog zone can pass a bound of its transfer where its whole
             // zone does not, so the try asks for AXFR once, and the copy holds to the bound.
@@ -890,7 +1027,8 @@ impl With<'_> {
                 },
             ) if incremental.is_some() && self.definition.catalog => {
                 tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %error, "the IXFR of a catalog zone passed a bound, so the try asks for AXFR");
-                return (Turn::Whole, failure_class(&error));
+                let ended = failure_class(&error);
+                return (Turn::Whole(Why::Other(error.to_string())), ended);
             }
             Err(TransferFailed::Tsig { fault, .. }) => {
                 return (Turn::Done(Err(Stop::Next(Why::Tsig(fault)))), Ended::Stream);
@@ -903,6 +1041,19 @@ impl With<'_> {
             }
             Err(error) => return (Turn::Done(Err(failed(&error))), failure_class(&error)),
         };
+        self.received(received, incremental, start, copy).await
+    }
+
+    /// What a whole answer `received` gave, asked as [`Self::turn`] says, and how it ended. The
+    /// link of a try over TLS or QUIC went back before this.
+    async fn received(
+        &mut self,
+        received: resolver::Received,
+        incremental: Option<&HeldCopy>,
+        start: Option<&HeldCopy>,
+        copy: Option<Serial>,
+    ) -> (Turn, Ended) {
+        let failed = |failed: &dyn fmt::Display| Stop::Next(Why::Other(failed.to_string()));
         let expire = received.expire();
         let started = start.map(|start| start.copy().zone().soa().serial);
         match received.into_transferred() {
@@ -979,13 +1130,16 @@ impl With<'_> {
                         // A primary whose differences were wrong can still hold the true
                         // zone, so the try asks it for AXFR once.
                         Err(refusal) => {
-                            tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %refusal, "the copy of an IXFR fails its ZONEMD verification, so the try asks for AXFR");
-                            (Turn::Whole, Ended::Build)
+                            tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %refusal, "the copy of an IXFR fails its ZONEMD verification, so the try asks for AXFR, or the next primary over TLS or QUIC");
+                            (Turn::Whole(Why::Zonemd(refusal)), Ended::Build)
                         }
                     },
                     Ok(Err(fault)) => {
-                        tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %fault, "the differences of an IXFR do not apply to the copy, so the try asks for AXFR");
-                        (Turn::Whole, Ended::Build)
+                        tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %fault, "the differences of an IXFR do not apply to the copy, so the try asks for AXFR, or the next primary over TLS or QUIC");
+                        let why = Why::Other(format!(
+                            "the differences of an IXFR do not apply to the copy: {fault}"
+                        ));
+                        (Turn::Whole(why), Ended::Build)
                     }
                     Err((stop, ended)) => (Turn::Done(Err(stop)), ended),
                 }
@@ -1008,7 +1162,7 @@ impl With<'_> {
     /// A check that worked at the serial of `held`, whose answer carried the EDNS EXPIRE
     /// `expire`: the applier writes it and moves the deadline, unless a revision changed `zonemd`
     /// since the start of the try.
-    async fn checked(&self, held: &HeldCopy, expire: Option<u32>) -> Result<Done, Stop> {
+    async fn checked(&mut self, held: &HeldCopy, expire: Option<u32>) -> Result<Done, Stop> {
         self.checked_classed(held, expire)
             .await
             .map_err(|(stop, _)| stop)
@@ -1016,10 +1170,12 @@ impl With<'_> {
 
     /// [`Self::checked`], with how a transfer that it ends ended where it fails.
     async fn checked_classed(
-        &self,
+        &mut self,
         held: &HeldCopy,
         expire: Option<u32>,
     ) -> Result<Done, (Stop, Ended)> {
+        // The link waits on no lock of the applier.
+        self.release().await;
         let (id, primary, zonemd) = (self.id.clone(), self.primary, self.definition.zonemd);
         let serial = held.copy().zone().soa().serial;
         let ask = self.copy_ask(expire);
@@ -1187,12 +1343,13 @@ impl With<'_> {
     /// verification gave `mark`: its temporary file with the mark, then the load under the lock of
     /// the applier, to its end.
     async fn load(
-        &self,
+        &mut self,
         copy: Copy,
         transfer: CopyTransfer,
         expire: Option<u32>,
         mark: CopyMark,
     ) -> Result<Done, (Stop, Ended)> {
+        self.release().await;
         let (id, primary, bounds) = (self.id.clone(), self.primary, self.definition.bounds);
         let zonemd = self.definition.zonemd;
 

@@ -143,6 +143,7 @@ pub struct Asks {
     root: Option<root::follow::RootFollow>,
     catalogs: Option<catalog::Syncs>,
     releases: Option<tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>>,
+    xot: Option<resolver::xot::XotClients>,
 }
 
 impl Asks {
@@ -158,7 +159,16 @@ impl Asks {
             root: None,
             catalogs: None,
             releases: None,
+            xot: None,
         }
+    }
+
+    /// The same, with the clients of TLS and QUIC, which ask the encrypted primaries. Without
+    /// them, each try of a zone with encrypted primaries ends with `tls-unserved`, nothing sent.
+    #[must_use]
+    pub fn with_xot(mut self, clients: resolver::xot::XotClients) -> Self {
+        self.xot = Some(clients);
+        self
     }
 
     /// The same, with the end of the slots of NOTIFY of the pipeline, whose wake the task follows.
@@ -263,9 +273,8 @@ struct Definition {
     /// The name of the TSIG key that signs each check and each transfer, from `primary_key`.
     key: Option<Name<'static>>,
     /// How the zone asks its primaries: over plain DNS, or over TLS or QUIC alone with its
-    /// entries, pins and client certificate. This build takes no copy over TLS or QUIC yet, so
-    /// each try of an encrypted zone ends before it sends anything. The book grants a try the
-    /// turn of its channel only where this is the channel noted for the zone.
+    /// entries, pins and client certificate. The book grants a try the turn of its channel only
+    /// where this is the channel noted for the zone.
     channel: settings::zones::PrimaryChannel,
 }
 
@@ -446,6 +455,14 @@ struct Hooks {
     before_transfer: tokio::sync::Mutex<()>,
     /// The transfers of the tries that reached [`Hooks::before_transfer`].
     transfer_calls: std::sync::atomic::AtomicUsize,
+    /// The reads of the copy and its proof at the start of a try.
+    proof_reads: std::sync::atomic::AtomicUsize,
+    /// The polls of the tries that ended, each counted at its end.
+    polls: std::sync::atomic::AtomicUsize,
+    /// The links to an encrypted primary that ended, made or failed.
+    link_ends: std::sync::atomic::AtomicUsize,
+    /// Each gate of a send of a try over TLS or QUIC waits here first, so a test can hold one.
+    gate_pause: Arc<tests::xot::GatePause>,
     /// Each call of the applier to expire a copy holds this first, after its count in
     /// [`Hooks::expiries`].
     hold_expiry: std::sync::Mutex<()>,
@@ -551,11 +568,11 @@ impl Hooks {
         joined: Result<(tokio::task::Id, Job), tokio::task::JoinError>,
     ) -> Result<(tokio::task::Id, Job), tokio::task::JoinError> {
         match joined {
-            Ok((task, Job::Tried(id, incarnation, mut tried)))
+            Ok((task, Job::Tried(id, incarnation, mut tried, sessions)))
                 if self.lose_book.swap(false, Ordering::SeqCst) =>
             {
                 tried.book = None;
-                Ok((task, Job::Tried(id, incarnation, tried)))
+                Ok((task, Job::Tried(id, incarnation, tried, sessions)))
             }
             joined => joined,
         }
@@ -600,6 +617,10 @@ impl Default for Hooks {
             hold_try_end: tokio::sync::Mutex::new(()),
             before_transfer: tokio::sync::Mutex::new(()),
             transfer_calls: std::sync::atomic::AtomicUsize::new(0),
+            proof_reads: std::sync::atomic::AtomicUsize::new(0),
+            polls: std::sync::atomic::AtomicUsize::new(0),
+            link_ends: std::sync::atomic::AtomicUsize::new(0),
+            gate_pause: Arc::default(),
             hold_expiry: std::sync::Mutex::new(()),
             expiry_answers: std::sync::atomic::AtomicUsize::new(0),
             hold_expiry_answer: std::sync::Mutex::new(()),
@@ -760,6 +781,8 @@ struct Shared {
 #[derive(Debug, Default)]
 pub(super) struct Stop {
     gate: Mutex<Gate>,
+    /// Set first by [`Stop::close`]: the gate of each send of a try over TLS or QUIC reads it.
+    revoked: Arc<std::sync::atomic::AtomicBool>,
     left: tokio::sync::Notify,
     closing: tokio::sync::Notify,
 }
@@ -791,8 +814,10 @@ impl Stop {
         }
     }
 
-    /// Close the gate: no call of the applier enters after this, and the loop of the task ends.
+    /// Close the gate: no send of a try over TLS or QUIC passes its gate after this, no call of
+    /// the applier enters, and the loop of the task ends.
     fn close(&self) {
+        self.revoked.store(true, Ordering::SeqCst);
         self.gate
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -966,6 +991,8 @@ struct Followed {
     /// The last TSIG reason of each primary that a try logged: another reason logs at warn again.
     /// A try that works clears it.
     tsig_warned: HashMap<SocketAddr, &'static str>,
+    /// The TLS of the encrypted primaries that the last try left, which the next try resumes.
+    sessions: attempt::Sessions,
 }
 
 impl Followed {
@@ -1027,6 +1054,7 @@ impl Followed {
             unsupported: None,
             notified: None,
             tsig_warned: HashMap::new(),
+            sessions: attempt::Sessions::default(),
         }
     }
 
@@ -1203,8 +1231,8 @@ fn remove_copy_files(
 
 /// What a job of the task gave.
 enum Job {
-    /// A try of the zone, for the incarnation that it started for.
-    Tried(ZoneId, u64, Box<Tried>),
+    /// A try of the zone, for the incarnation that it started for, with the TLS that it left.
+    Tried(ZoneId, u64, Box<Tried>, attempt::Sessions),
     /// The read of the secondaries of the revision of a snapshot, and the snapshot.
     Read(Arc<settings::Snapshot>, Result<Read, Why>),
     /// The expiry of the zone, started at the value of `zones_changed` that the turn read before
@@ -1292,6 +1320,8 @@ struct Task {
     catalogs_read: Option<BTreeSet<ZoneId>>,
     /// The end of the releases of the API, or `None` where the task takes none.
     releasing: Option<tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>>,
+    /// The clients of TLS and QUIC, or `None` where [`Asks::with_xot`] gave none.
+    xot: Option<resolver::xot::XotClients>,
     /// The zone and the first primary of each try that started, for the tests in memory.
     #[cfg(test)]
     firsts: Vec<(ZoneId, Option<SocketAddr>)>,
@@ -1907,14 +1937,24 @@ impl Task {
             (false, false) => Way::Checked,
         };
         // The try takes the NOTIFY that waits, whatever started it, and asks its sender first
-        // where that is still a primary.
-        let sender = followed.notified.take().and_then(|notify| notify.sender);
+        // where that is still a primary: the primary at its host now, as a revision can move a
+        // port after the NOTIFY.
+        let primaries = &followed.definition.primaries;
+        let sender = followed
+            .notified
+            .take()
+            .and_then(|notify| notified::primary_at(primaries, notify.sender?));
         let mut definition = followed.definition.clone();
         definition.primaries = notified::sender_first(&definition.primaries, sender);
         let signing = crate::signing::signing(definition.key.clone(), keys);
         let (incarnation, generation) = (followed.incarnation, followed.generation);
         let key_turn = followed.key_turn;
         let channel = followed.channel.clone();
+        let linked = attempt::Linked {
+            clients: self.xot.clone(),
+            sessions: std::mem::take(&mut followed.sessions),
+            sender,
+        };
         if followed.kind == Kind::Root {
             // The generation of the local root is its token.
             let ask = self
@@ -1954,17 +1994,22 @@ impl Task {
         let handle = self.jobs.spawn(async move {
             #[cfg(test)]
             let _alive = Alive::of(&shared.hooks);
-            let tried = attempt::attempt(
-                shared,
+            let mut linked = linked;
+            let trying = attempt::attempt_linked(
+                Arc::clone(&shared),
                 client,
                 zone.clone(),
                 (incarnation, generation, key_turn, channel),
                 definition,
                 way,
                 signing,
-            )
-            .await;
-            Job::Tried(zone, incarnation, Box::new(tried))
+                &mut linked,
+            );
+            #[cfg(test)]
+            let tried = tests::xot::polled(&shared.hooks.polls, trying).await;
+            #[cfg(not(test))]
+            let tried = trying.await;
+            Job::Tried(zone, incarnation, Box::new(tried), linked.sessions)
         });
         self.flights
             .insert(handle.id(), Flight::Try(id.clone(), incarnation));
@@ -2244,8 +2289,14 @@ impl Task {
             Ok((task, job)) => {
                 self.flights.remove(&task);
                 match job {
-                    Job::Tried(id, incarnation, tried) => {
+                    Job::Tried(id, incarnation, tried, sessions) => {
                         self.ended(&id, incarnation, *tried, now);
+                        // The TLS of a zone that left since drops with the try.
+                        if let Some(followed) = self.followed.get_mut(&id)
+                            && followed.incarnation == incarnation
+                        {
+                            followed.sessions = sessions;
+                        }
                         true
                     }
                     Job::Removed(taken, kept) => {
@@ -2482,7 +2533,7 @@ fn logged(id: &ZoneId, followed: &mut Followed, tried: &Tried, detail: &str) {
     match tried.outcome {
         CopyOutcome::Loaded => {
             let zonemd = tried.mark.map_or("off", zonemd::mark_word);
-            tracing::info!(target: TARGET, zone = %id, %apex, serial = ?tried.serial.map(dns_proto::Serial::value), primary = ?tried.primary, transfer = ?tried.transfer, zonemd, "loaded a copy of a zone");
+            tracing::info!(target: TARGET, zone = %id, %apex, serial = ?tried.serial.map(dns_proto::Serial::value), primary = ?tried.primary, transport = tried.transport, transfer = ?tried.transfer, zonemd, "loaded a copy of a zone");
             if tried.warnings > 0 {
                 tracing::warn!(target: TARGET, zone = %id, %apex, warnings = tried.warnings, "a copy of a zone loads with warnings");
             }
@@ -2585,11 +2636,13 @@ pub fn watch(
         #[cfg(test)]
         hooks: Hooks::default(),
     });
+    let xot = asks.xot.clone();
     let (ended, task) = spawned(live, Arc::clone(&shared), asks, client_of);
     Watching {
         ended,
         shared,
         task,
+        xot,
     }
 }
 
@@ -2599,6 +2652,8 @@ pub struct Watching {
     ended: Arc<AtomicUsize>,
     shared: Arc<Shared>,
     task: tokio::task::JoinHandle<()>,
+    /// The clients of TLS and QUIC of the tries, whose sends the stop fences.
+    xot: Option<resolver::xot::XotClients>,
 }
 
 impl Watching {
@@ -2612,15 +2667,21 @@ impl Watching {
     /// until it is gone, a try with its socket included. Then the stop waits for each call of the
     /// applier that runs on a blocking
     /// thread, a load or a check under the lock of the applier, or a write of a copy file, so the
-    /// applier can close after it with no work of the task inside. The asks still queued drop with
-    /// their replies.
+    /// applier can close after it with no work of the task inside. Last, it fences the sends of
+    /// the sockets of QUIC, which quinn can still hold after a try: their gates fail from the
+    /// start of the stop, and the fence waits for a send that passed its gate before. So once the
+    /// stop returns, no socket of a try sends. The asks still queued drop with their replies.
     pub async fn stop(self) {
         self.shared.stop.close();
         // The close ends the loop, and the task then cancels each of its jobs and waits for it,
-        // so the task is gone once its handle ends. A panic of the loop ends it too, and drops its
-        // jobs with it.
+        // so the task is gone once its handle ends. A loop that panicked closes and waits the
+        // same way before its task ends.
         let _ = self.task.await;
         self.shared.stop.drained().await;
+        if let Some(clients) = self.xot {
+            // The fence blocks its thread.
+            let _ = tokio::task::spawn_blocking(move || clients.fence()).await;
+        }
         tracing::info!(target: TARGET, "the refresh task of the secondary zones stopped");
     }
 }
@@ -2657,6 +2718,7 @@ fn spawned(
         root,
         catalogs,
         releases: releasing,
+        xot,
     } = asks;
     let task = tokio::spawn(async move {
         // The gauge of the states reads 0 once the task ends, however it ends, and so do the gauges
@@ -2669,6 +2731,7 @@ fn spawned(
             root,
             syncs: catalogs,
             releasing,
+            xot,
             ..Task::default()
         };
         let mut zones_open = true;
@@ -2843,11 +2906,25 @@ fn spawned(
             }
         };
         // The stop ends the loop wherever it waits, a read of the applier included, whose work
-        // on its blocking thread the drain of the stop waits for.
-        tokio::select! {
+        // on its blocking thread the drain of the stop waits for. A panic of the loop is caught,
+        // so its end runs the steps below too, and the task panics on with it after them.
+        let mut turns = Box::pin(turns);
+        let caught = std::future::poll_fn(move |context| {
+            let polled = std::panic::AssertUnwindSafe(|| turns.as_mut().poll(context));
+            match std::panic::catch_unwind(polled) {
+                Ok(polled) => polled.map(|()| None),
+                Err(panic) => std::task::Poll::Ready(Some(panic)),
+            }
+        });
+        let panicked = tokio::select! {
             biased;
-            () = closing.stop.closed() => {}
-            () = turns => {}
+            () = closing.stop.closed() => None,
+            panicked = caught => panicked,
+        };
+        // A loop that panicked stops as a stop would: the gates of the sends fail from here, and
+        // no call of the applier enters.
+        if panicked.is_some() {
+            closing.stop.close();
         }
         // Each job of the task is cancelled and gone before the task ends, a try with its socket
         // included, so none of them runs or sends once the stop returns. A drop of the set alone
@@ -2863,6 +2940,9 @@ fn spawned(
                     "the release was not done: the refresh task stopped",
                 )));
             }
+        }
+        if let Some(panic) = panicked {
+            std::panic::resume_unwind(panic);
         }
     });
     (ended, task)

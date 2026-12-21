@@ -1158,7 +1158,8 @@ verification of a copy failed` at the level `warn`, with the zone, the serial, t
 reason and the transfer. It logs that once in a row for each reason. A copy whose ZONEMD records use
 only pairs that this server cannot check loads, and logs `a copy holds only ZONEMD records that this
 server cannot verify` once for each serial. `loaded a copy of a zone` holds `zonemd`: `verified
-sha384`, `verified sha512`, `absent`, `unsupported` or `off`.
+sha384`, `verified sha512`, `absent`, `unsupported` or `off`. It also holds `transport`, how the
+primary gave the copy. This build takes copies over plain DNS alone, so it is `tcp`.
 
 The checks of a start count in the same metrics. Two lines at the level `warn` come from a start:
 

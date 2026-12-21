@@ -239,6 +239,16 @@ enum Met {
     Dropped,
 }
 
+/// What the primary answers to one query on a stream.
+pub(super) enum Streamed {
+    /// The messages of the answer, each without its length.
+    Frames(Vec<Vec<u8>>),
+    /// The refusal of the check of its TSIG record, after which the primary closes.
+    Refused(Vec<u8>),
+    /// No answer, and a close.
+    Dropped,
+}
+
 /// A query that the primary took: its transport, its type, and its apex.
 pub(super) type Asked = (&'static str, RecordType, String);
 
@@ -299,10 +309,10 @@ impl Primary {
             let mut buffer = vec![0u8; 4096];
             while let Ok((length, sender)) = udp.recv_from(&mut buffer).await {
                 let reply = match answering.met(&buffer[..length], Transport::Udp) {
-                    Met::Plain(query) => answering.soa_answer(&query),
+                    Met::Plain(query) => answering.soa_answer(&query, "udp"),
                     Met::Signed(signed, query) => {
                         let reply = answering
-                            .soa_answer(&query)
+                            .soa_answer(&query, "udp")
                             .map(|reply| answering.sealed(&signed, reply));
                         answering.empty_after_soa();
                         reply
@@ -504,12 +514,14 @@ impl Primary {
         (served, reply, apex)
     }
 
-    fn soa_answer(&self, query: &Message<'static>) -> Option<Vec<u8>> {
+    /// The answer to the SOA query `query`, which came `over` a transport, or none where the zone
+    /// is silent.
+    fn soa_answer(&self, query: &Message<'static>, over: &'static str) -> Option<Vec<u8>> {
         let (served, mut reply, apex) = self.reply_to(query);
         self.asked
             .lock()
             .unwrap()
-            .push(("udp", query.questions[0].qtype, apex.clone()));
+            .push((over, query.questions[0].qtype, apex.clone()));
         let served = served?;
         if served.silent {
             return None;
@@ -526,7 +538,7 @@ impl Primary {
         Some(wire)
     }
 
-    /// Read one query from `stream`, and answer it with one message.
+    /// Read one query from `stream`, and answer it.
     async fn transfer(self, mut stream: tokio::net::TcpStream) {
         let mut length = [0u8; 2];
         if stream.read_exact(&mut length).await.is_err() {
@@ -536,21 +548,59 @@ impl Primary {
         if stream.read_exact(&mut wire).await.is_err() {
             return;
         }
-        let (query, signed) = match self.met(&wire, Transport::Tcp) {
-            Met::Plain(query) => (query, None),
-            Met::Signed(signed, query) => (query, Some(signed)),
-            Met::Refused(refusal) => {
+        let frames = match self.streamed(&wire, Transport::Tcp, "tcp") {
+            Streamed::Frames(frames) => frames,
+            Streamed::Refused(refusal) => {
                 let mut framed = u16::try_from(refusal.len()).unwrap().to_be_bytes().to_vec();
                 framed.extend(refusal);
                 let _ = stream.write_all(&framed).await;
                 let _ = stream.shutdown().await;
                 return;
             }
-            Met::Dropped => {
+            Streamed::Dropped => {
                 let _ = stream.shutdown().await;
                 return;
             }
         };
+        let now = self.open.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(now, Ordering::SeqCst);
+        let _place = self.gate.acquire().await.unwrap();
+        for out in frames {
+            let mut framed = u16::try_from(out.len()).unwrap().to_be_bytes().to_vec();
+            framed.extend(out);
+            if stream.write_all(&framed).await.is_err() {
+                break;
+            }
+            self.sent.fetch_add(framed.len() - 2, Ordering::SeqCst);
+        }
+        let _ = stream.shutdown().await;
+        self.open.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// The answer to the query `wire` on a stream of `transport`, which the list of the queries
+    /// names `over`. Over a stream other than TCP, the SOA query takes its answer there too.
+    pub(super) fn streamed(
+        &self,
+        wire: &[u8],
+        transport: Transport,
+        over: &'static str,
+    ) -> Streamed {
+        let (query, signed) = match self.met(wire, transport) {
+            Met::Plain(query) => (query, None),
+            Met::Signed(signed, query) => (query, Some(signed)),
+            Met::Refused(refusal) => return Streamed::Refused(refusal),
+            Met::Dropped => return Streamed::Dropped,
+        };
+        if over != "tcp" && query.questions[0].qtype == RecordType::SOA {
+            let Some(reply) = self.soa_answer(&query, over) else {
+                return Streamed::Dropped;
+            };
+            let reply = match &signed {
+                Some(signed) => self.sealed(signed, reply),
+                None => reply,
+            };
+            return Streamed::Frames(vec![reply]);
+        }
         let answer = self.answer();
         let mut signer = signed
             .as_ref()
@@ -571,14 +621,9 @@ impl Primary {
         };
         let (served, mut reply, apex) = self.reply_to(&query);
         let qtype = query.questions[0].qtype;
-        self.asked
-            .lock()
-            .unwrap()
-            .push(("tcp", qtype, apex.clone()));
-        let now = self.open.fetch_add(1, Ordering::SeqCst) + 1;
-        self.most.fetch_max(now, Ordering::SeqCst);
-        let _place = self.gate.acquire().await.unwrap();
+        self.asked.lock().unwrap().push((over, qtype, apex.clone()));
         let apex = name(&apex);
+        let mut frames = Vec::new();
         if let Some(content) = served.as_ref().and_then(|served| served.content.clone()) {
             let served = served.unwrap_or_else(|| Served::at(0));
             let asked = query
@@ -608,16 +653,9 @@ impl Primary {
                 let mut out = Vec::new();
                 message.write(&mut out).unwrap();
                 seal(&mut out);
-                let mut framed = u16::try_from(out.len()).unwrap().to_be_bytes().to_vec();
-                framed.extend(out);
-                if stream.write_all(&framed).await.is_err() {
-                    break;
-                }
-                self.sent.fetch_add(framed.len() - 2, Ordering::SeqCst);
+                frames.push(out);
             }
-            let _ = stream.shutdown().await;
-            self.open.fetch_sub(1, Ordering::SeqCst);
-            return;
+            return Streamed::Frames(frames);
         }
         match served {
             Some(served) if !served.refused => {
@@ -678,12 +716,7 @@ impl Primary {
         let mut out = Vec::new();
         reply.write(&mut out).unwrap();
         seal(&mut out);
-        let mut framed = u16::try_from(out.len()).unwrap().to_be_bytes().to_vec();
-        framed.extend(out);
-        if stream.write_all(&framed).await.is_ok() {
-            self.sent.fetch_add(framed.len() - 2, Ordering::SeqCst);
-        }
-        let _ = stream.shutdown().await;
-        self.open.fetch_sub(1, Ordering::SeqCst);
+        frames.push(out);
+        Streamed::Frames(frames)
     }
 }

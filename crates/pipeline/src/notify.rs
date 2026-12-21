@@ -215,11 +215,7 @@ impl Notifies {
         let held = zone.held_soa().map(|soa| soa.serial);
         let needs = hint.is_none() || hint != held;
         let key = (zone.id().clone(), revision);
-        let primaries = zone
-            .overrides()
-            .notifiers()
-            .map_or(&[][..], zone::Notifiers::primaries);
-        let folded = fold(&mut slots.by_zone, zone, revision, primaries);
+        let folded = fold(&mut slots.by_zone, zone, revision);
         let primary = match sender {
             NotifySender::Primary(primary) => Some(primary),
             NotifySender::Inside | NotifySender::Stranger => None,
@@ -291,13 +287,13 @@ impl Notifies {
 }
 
 /// Take out of `slots` each slot of the zone of `zone` from a revision older than `revision`. Give
-/// back what those at the apex of `zone` held: whether one set the check, and its sender where that
-/// is still one of `primaries`. A slot of another apex is of another life of the id, and goes.
+/// back what those at the apex of `zone` held: whether one set the check, and its sender where a
+/// primary of `zone` is at its host, as that primary: a NOTIFY names the host, whatever its port.
+/// A slot of another apex is of another life of the id, and goes.
 fn fold(
     slots: &mut HashMap<(ZoneId, Revision), Slot>,
     zone: &Zone,
     revision: Revision,
-    primaries: &[SocketAddr],
 ) -> Option<(bool, Option<SocketAddr>)> {
     let older: Vec<(ZoneId, Revision)> = slots
         .keys()
@@ -312,7 +308,12 @@ fn fold(
         if !same_apex(&slot.apex, zone.apex()) {
             continue;
         }
-        let sender = slot.sender.filter(|sender| primaries.contains(sender));
+        let sender = slot.sender.and_then(|sender| {
+            match zone.overrides().notifiers()?.sender(sender, &[]) {
+                NotifySender::Primary(primary) => Some(primary),
+                NotifySender::Inside | NotifySender::Stranger => None,
+            }
+        });
         let (check, kept) = folded.get_or_insert((false, None));
         *check |= slot.check;
         *kept = kept.or(sender);

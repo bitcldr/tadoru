@@ -255,6 +255,27 @@ async fn a_change_of_primary_between_two_notify_keeps_a_sender_that_is_still_one
     assert_eq!(slot.sender(), at(PRIMARY));
 }
 
+/// A reload that moves the primary to another port of its host: the folded slot keeps its sender,
+/// now the primary at its new port, as a NOTIFY names the host. So the NOTIFY of another primary
+/// after it does not take its place. Break: keep a folded sender only at its old port (the slot
+/// names 192.0.2.54).
+#[tokio::test]
+async fn a_reload_that_moves_the_port_of_the_primary_keeps_its_sender() {
+    let (service, wake) = serving(Vec::new());
+    reloaded(&service, 1, vec![secondary("corp.test", &[PRIMARY], None)]);
+    assert!(taken(&service, &Ask::of("corp.test"), PRIMARY).await);
+    let moved = SocketAddr::new(PRIMARY.parse().unwrap(), 853);
+    let other = SocketAddr::new("192.0.2.54".parse().unwrap(), 53);
+    let notifiers = Notifiers::new(vec![other, moved], None);
+    let zone = Zone::unloaded(id_of("corp.test"), Name::from_text("corp.test").unwrap())
+        .with_overrides(Overrides::default().with_notifiers(notifiers));
+    reloaded(&service, 2, vec![zone]);
+    assert!(taken(&service, &Ask::of("corp.test"), "192.0.2.54").await);
+    let slot = one(&wake);
+    assert_eq!(slot.revision(), Revision::new(2));
+    assert_eq!(slot.sender(), Some(moved));
+}
+
 /// A zone removed and made again under the same id at another apex is another life: the slot of
 /// the old apex goes, and a NOTIFY at the new apex that sets nothing makes no slot. Break: fold a
 /// slot of another apex, and the take holds the check of the old life.

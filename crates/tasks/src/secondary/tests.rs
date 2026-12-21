@@ -46,6 +46,10 @@ mod stop;
 pub(super) mod tsig;
 #[cfg(debug_assertions)]
 mod waits;
+pub(super) mod xot;
+mod xot_held;
+mod xot_link;
+mod xot_try;
 mod zonemd;
 
 use primary::{Ixfr, Primary, Served};
@@ -145,6 +149,16 @@ fn started_keyed_with(
     before: impl FnOnce(&Hooks, &std::path::Path),
     keys: Option<Arc<arc_swap::ArcSwap<tadoru_core::TsigKeys>>>,
 ) -> Running {
+    started_over(zones, before, keys, None)
+}
+
+/// [`started_keyed_with`], where the task asks encrypted primaries with `xot`.
+fn started_over(
+    zones: &[(&str, String)],
+    before: impl FnOnce(&Hooks, &std::path::Path),
+    keys: Option<Arc<arc_swap::ArcSwap<tadoru_core::TsigKeys>>>,
+    xot: Option<resolver::xot::XotClients>,
+) -> Running {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots(&dir);
     config::prepare(&roots).unwrap();
@@ -164,7 +178,7 @@ fn started_keyed_with(
         )
         .unwrap();
     drop(writer);
-    boot_keyed(dir, NOW + 10, before, keys)
+    boot_over(dir, NOW + 10, before, keys, xot)
 }
 
 /// A start over `dir` at `now`, with its witness, as the binary starts, and the refresh task of
@@ -184,6 +198,17 @@ fn boot_keyed(
     now: i64,
     before: impl FnOnce(&Hooks, &std::path::Path),
     keys: Option<Arc<arc_swap::ArcSwap<tadoru_core::TsigKeys>>>,
+) -> Running {
+    boot_over(dir, now, before, keys, None)
+}
+
+/// [`boot_keyed`], where the task asks encrypted primaries with `xot` where there are some.
+fn boot_over(
+    dir: tempfile::TempDir,
+    now: i64,
+    before: impl FnOnce(&Hooks, &std::path::Path),
+    keys: Option<Arc<arc_swap::ArcSwap<tadoru_core::TsigKeys>>>,
+    xot: Option<resolver::xot::XotClients>,
 ) -> Running {
     let roots = roots(&dir);
     let live = Arc::new(Live::starting());
@@ -225,18 +250,18 @@ fn boot_keyed(
     let (asks, asking) = tokio::sync::mpsc::channel(crate::learned::ASKS);
     let (notifies, wake) = pipeline::Notifies::new();
     let sourced = Arc::clone(&shared);
-    let ended = run(
-        &live,
-        Arc::clone(&shared),
-        Asks::new(asking, Arc::clone(&tries)).with_notifies(wake),
-        move |_| {
-            let sources = sourced.hooks.sources.lock().unwrap().clone();
-            match sources.is_empty() {
-                true => resolver::UpstreamClient::new(),
-                false => resolver::UpstreamClient::new().with_sources(&sources),
-            }
-        },
-    );
+    let taken = Asks::new(asking, Arc::clone(&tries)).with_notifies(wake);
+    let taken = match xot {
+        Some(clients) => taken.with_xot(clients),
+        None => taken,
+    };
+    let ended = run(&live, Arc::clone(&shared), taken, move |_| {
+        let sources = sourced.hooks.sources.lock().unwrap().clone();
+        match sources.is_empty() {
+            true => resolver::UpstreamClient::new(),
+            false => resolver::UpstreamClient::new().with_sources(&sources),
+        }
+    });
     Running {
         _dir: dir,
         manager,

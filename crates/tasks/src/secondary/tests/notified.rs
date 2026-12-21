@@ -395,7 +395,7 @@ fn secondary_zone(apex: &str, primaries: &[SocketAddr]) -> zone::Zone {
 }
 
 /// The definition of `apex` from `primaries`.
-fn definition_of(apex: &str, primaries: &[SocketAddr]) -> Definition {
+pub(super) fn definition_of(apex: &str, primaries: &[SocketAddr]) -> Definition {
     Definition {
         apex: primary::name(apex),
         primaries: primaries.to_vec(),
@@ -1085,11 +1085,38 @@ async fn a_stale_end_leaves_the_new_generation_alone() {
     assert!(memory.task.firsts.is_empty(), "the old try runs");
     let tried = Tried::stopped("the old try");
     assert!(memory.task.joined(
-        Ok((held, Job::Tried(zone_id("a.test"), 1, Box::new(tried)))),
+        Ok((
+            held,
+            Job::Tried(zone_id("a.test"), 1, Box::new(tried), Default::default())
+        )),
         wall
     ));
     assert!(memory.notified("a.test").is_some());
     memory.turn();
     assert_eq!(memory.task.firsts, vec![(zone_id("a.test"), Some(host(1)))]);
     assert_eq!(memory.task.followed[&zone_id("a.test")].incarnation, 2);
+}
+
+/// A NOTIFY of B waits while a try runs, and a revision then moves B to another port of its host,
+/// with no NOTIFY after it. The next try still asks B first, at its new port: the start takes the
+/// primary at the host of the sender. Break: the sender matched whole at the start (A first).
+#[tokio::test(start_paused = true)]
+async fn a_sender_that_waits_is_asked_first_at_its_new_port() {
+    let (a, b) = (host(1), host(2));
+    let mut memory = memory(&["a.test"], &[a, b]);
+    hold(&mut memory.task, "a.test", 1);
+    memory.task.noted(noted("a.test", 1, Some(b)));
+    assert_eq!(
+        memory.notified("a.test").map(|notify| notify.sender),
+        Some(Some(b))
+    );
+    let moved = SocketAddr::new(b.ip(), b.port() + 1);
+    memory.follow(2, &[a, moved]);
+    memory.free_all();
+    let from = memory.task.firsts.len();
+    memory.turn();
+    assert_eq!(
+        memory.firsts_since(from),
+        vec![(zone_id("a.test"), Some(moved))]
+    );
 }

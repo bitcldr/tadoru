@@ -20,11 +20,12 @@
 //!   revision or an ask make due starts as before, and its try takes the NOTIFY with it.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use dns_proto::Name;
 use pipeline::{Notified, NotifyWake};
+use tadoru_core::EncryptedPrimary;
 use zone::ZoneId;
 
 use super::{NOTIFY_CHECKS, Task};
@@ -258,6 +259,40 @@ pub(super) fn sender_first(
     }
 }
 
+/// The host of `at`, as a zone matches the sender of a NOTIFY: the address in its canonical form,
+/// an IPv4 address for its mapped IPv6 form, with the scope id that the form keeps, never the port.
+fn host(at: SocketAddr) -> (IpAddr, u32) {
+    match zone::NotifyTargets::canonical(at) {
+        SocketAddr::V4(four) => (IpAddr::V4(*four.ip()), 0),
+        SocketAddr::V6(six) => (IpAddr::V6(*six.ip()), six.scope_id()),
+    }
+}
+
+/// The first of `primaries` at the host of `sender`, which a NOTIFY from it names.
+pub(super) fn primary_at(primaries: &[SocketAddr], sender: SocketAddr) -> Option<SocketAddr> {
+    let sender = host(sender);
+    primaries
+        .iter()
+        .copied()
+        .find(|&primary| host(primary) == sender)
+}
+
+/// `entries` with each entry at the host of `sender` first, in the order of the file among them,
+/// then the others in theirs: `tls://B:853` and `quic://B:8853` both move.
+pub(super) fn entries_first(
+    entries: &[EncryptedPrimary],
+    sender: Option<SocketAddr>,
+) -> Vec<EncryptedPrimary> {
+    let Some(sender) = sender.map(host) else {
+        return entries.to_vec();
+    };
+    let (first, rest): (Vec<_>, Vec<_>) = entries
+        .iter()
+        .cloned()
+        .partition(|entry| host(*entry.address()) == sender);
+    first.into_iter().chain(rest).collect()
+}
+
 fn same_apex(one: &Name<'_>, other: &Name<'_>) -> bool {
     one.wire().eq_ignore_ascii_case(other.wire())
 }
@@ -309,17 +344,18 @@ impl Task {
             tracing::debug!(target: TARGET, zone = %noted.zone, revision = noted.revision, generation = followed.generation, "a NOTIFY of a zone before its generation is dropped");
             return;
         }
+        // A sender is the primary at its host, so a port that a revision moved, or an address in
+        // another form, keeps it first.
         let primaries = &followed.definition.primaries;
         let sender = noted
             .senders
             .iter()
-            .copied()
-            .find(|sender| primaries.contains(sender));
+            .find_map(|&sender| primary_at(primaries, sender));
         match &mut followed.notified {
             Some(notify) => {
                 notify.sender = notify
                     .sender
-                    .filter(|kept| primaries.contains(kept))
+                    .and_then(|kept| primary_at(primaries, kept))
                     .or(sender);
             }
             None => {

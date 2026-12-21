@@ -298,6 +298,7 @@ fn watched(
         ended: Arc::clone(&ended),
         shared: Arc::clone(&shared),
         task,
+        xot: None,
     };
     let running = Running {
         _dir: dir,

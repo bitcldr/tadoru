@@ -12,6 +12,14 @@ use tadoru_core::UnixSeconds;
 fn watching(
     zones: &[(&str, String)],
 ) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>, Watching) {
+    watching_over(zones, None)
+}
+
+/// [`watching`], where the task asks encrypted primaries with `xot` where there are some.
+pub(super) fn watching_over(
+    zones: &[(&str, String)],
+    xot: Option<resolver::xot::XotClients>,
+) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>, Watching) {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots(&dir);
     config::prepare(&roots).unwrap();
@@ -63,13 +71,19 @@ fn watching(
     });
     let tries = Arc::<arc_swap::ArcSwap<CopyTries>>::default();
     let (_asks, asking) = tokio::sync::mpsc::channel(crate::learned::ASKS);
-    let (ended, task) = spawned(&live, Arc::clone(&shared), Asks::new(asking, tries), |_| {
+    let asks = Asks::new(asking, tries);
+    let asks = match xot.clone() {
+        Some(clients) => asks.with_xot(clients),
+        None => asks,
+    };
+    let (ended, task) = spawned(&live, Arc::clone(&shared), asks, |_| {
         resolver::UpstreamClient::new()
     });
     let watching = Watching {
         ended,
         shared,
         task,
+        xot,
     };
     (dir, manager, live, watching)
 }
