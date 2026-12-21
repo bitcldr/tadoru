@@ -349,6 +349,10 @@ fn rows_into(roots: &Roots, prefix: &str, count: usize) {
     }
 }
 
+/// The variable that runs [`a_union_past_the_limit_refuses_before_the_mark_and_keeps_the_octets`]
+/// in its child process.
+const UNION_CHILD: &str = "TADORU_TEST_RESTORE_UNION_CHILD";
+
 /// The copy of an archive of another node with 60,000 apexes, and a witness here of 60,000 others,
 /// each with the row of `home.arpa`: the union is past the limit of 100,000 rows. The dry run says
 /// that `--yes` refuses and changes nothing. The run refuses before its mark with the count and
@@ -356,8 +360,19 @@ fn rows_into(roots: &Roots, prefix: &str, count: usize) {
 /// headers of the databases that it opened ([`Opened::Stores`]). The control: 50,000 and 49,999,
 /// with the row of the zone, at the limit, restore. Break: refuse in the merge, after the mark, as
 /// a preflight that previews nothing would.
+///
+/// Each merge of 100,000 rows is one long write, which holds the write queue of the process for
+/// seconds, and every other test of this binary waits 5 seconds at most in that queue. So the test
+/// runs in a child process of its own.
 #[test]
 fn a_union_past_the_limit_refuses_before_the_mark_and_keeps_the_octets() {
+    if std::env::var_os(UNION_CHILD).is_none() {
+        crate::tests::child::in_a_child(
+            "cli::tests::restore_runs::a_union_past_the_limit_refuses_before_the_mark_and_keeps_the_octets",
+            UNION_CHILD,
+        );
+        return;
+    }
     for (there, here, refused) in [(60_000, 60_000, true), (50_000, 49_999, false)] {
         let (other, other_roots) = adopted_with_zone(ZONE);
         super::witness_commands::a_start(&other_roots);

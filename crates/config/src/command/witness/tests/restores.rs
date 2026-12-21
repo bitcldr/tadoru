@@ -79,11 +79,66 @@ fn store_of(dir: &std::path::Path, prefix: &str, count: usize) -> SerialWitness 
     store
 }
 
+/// The variable that runs
+/// [`the_preflight_refuses_a_union_past_the_limit_with_its_way_out_and_changes_nothing`] in its
+/// child process.
+const UNION_CHILD: &str = "TADORU_TEST_CONFIG_UNION_CHILD";
+
+/// The longest that a test in a child process may run: only a hang meets it.
+const HANG: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Run the test `name` of this binary again in a child process of its own, with `variable` set, so
+/// it holds the write queue of a process with no other test beside it. The test fails where the
+/// child fails, runs no test, or runs past [`HANG`], which kills it.
+fn in_a_child(name: &str, variable: &str) {
+    let child = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env(variable, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the child test");
+    let pid = child.id();
+    let (ended, has_ended) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let _ = ended.send(child.wait_with_output());
+    });
+    let output = match has_ended.recv_timeout(HANG) {
+        Ok(output) => output.expect("the output of the child"),
+        Err(_) => {
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+            let _ = waiter.join();
+            panic!("the child test {name} ran past {HANG:?}");
+        }
+    };
+    waiter.join().expect("the waiter of the child");
+    let out = String::from_utf8_lossy(&output.stdout);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && out.contains("1 passed"),
+        "the child test {name} failed:\n{out}\n{err}"
+    );
+}
+
 /// A witness here of 60,000 apexes and a copy of 60,000 others: the preflight refuses with the
 /// count over the limit and the reset, and the witness here keeps every row. The control: 50,000
 /// and 50,000 pass. Break: give the refusal of the store as it stands, which names no way out.
+///
+/// Each merge of 100,000 rows is one long write, which holds the write queue of the process for
+/// seconds, and every other test of this crate waits 5 seconds at most in that queue. So the test
+/// runs in a child process of its own.
 #[test]
 fn the_preflight_refuses_a_union_past_the_limit_with_its_way_out_and_changes_nothing() {
+    if std::env::var_os(UNION_CHILD).is_none() {
+        in_a_child(
+            "command::witness::tests::restores::the_preflight_refuses_a_union_past_the_limit_with_its_way_out_and_changes_nothing",
+            UNION_CHILD,
+        );
+        return;
+    }
     for (each, refused) in [(60_000, true), (50_000, false)] {
         let here = tempfile::tempdir().unwrap();
         let local = store_of(here.path(), "here", each);

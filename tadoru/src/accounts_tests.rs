@@ -192,6 +192,10 @@ fn an_account_command_on_a_root_that_no_start_made_makes_nothing() {
 /// the begin of the command that the file is busy. The command is still waiting a bounded while
 /// later, and then the write goes. The wait of 30 seconds has a test of its own in `state`.
 /// Break: give the command a wait of a millisecond, and it fails on the lock.
+///
+/// The write of the times holds the write queue of the process for seconds, and every other test
+/// of this binary waits 5 seconds at most in that queue. So the test runs in a child process of its
+/// own.
 // The hooks of a write exist only with debug assertions, so a release build of the tests leaves
 // this out.
 #[cfg(debug_assertions)]
@@ -200,6 +204,15 @@ fn an_account_command_waits_for_a_whole_write_of_the_times() {
     use state::record_times::{Switch, Timed, TimesHead, TimesPoint, TimesWrite};
     use state::testing::{WritePoint, at_the_next};
     use std::time::Duration;
+    /// The variable that runs this test in its child process.
+    const CHILD: &str = "TADORU_TEST_ACCOUNTS_TIMES_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        crate::tests::child::in_a_child(
+            "accounts::tests::an_account_command_waits_for_a_whole_write_of_the_times",
+            CHILD,
+        );
+        return;
+    }
     // Each wait on the other thread is bounded, so a step that never comes fails the test.
     const BOUND: Duration = Duration::from_secs(120);
     let (_dir, roots, _passphrase) = two_accounts();

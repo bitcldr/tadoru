@@ -6,6 +6,9 @@ use front::certificates;
 use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
+/// A test of this binary run again in a child process of its own, with the write queue of its
+/// process to itself.
+pub(crate) mod child;
 /// The start logs a damaged anchor file by its line alone, in each form of the log.
 mod damaged_anchor_log;
 /// A start from an expired `stub.zone` answers SERVFAIL through `build_settings`.
