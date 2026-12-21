@@ -10,14 +10,14 @@
 //!
 //! - `TADORU_TEST_TMPFS`: a writable directory on a tmpfs with 256 MiB free, such as `/dev/shm`.
 //!   Each test there takes a room of 64 MiB, so run them one at a time (`--test-threads=1`);
-//! - `TADORU_TEST_SMALL_TMPFS`: a writable directory on a tmpfs of its own of 64 to 128 MiB, which
+//! - `TADORU_TEST_SMALL_TMPFS`: a writable directory on a tmpfs of its own of 128 to 192 MiB, which
 //!   a test fills (never `/dev/shm`), and less than 571 MiB free;
 //! - `TADORU_TEST_RAMFS`: a writable directory on ramfs.
 //!
-//! Root makes the last two, as `mount -t tmpfs -o size=96m none DIR` and `mount -t ramfs none DIR`,
-//! with the directory owned by the user of the test. A check of a release runs them. Every wait has
-//! an outer limit: each command of the test runs within [`LIMIT`], and is killed and reaped past
-//! it, and each server is killed when its test ends.
+//! Root makes the last two, as `mount -t tmpfs -o size=160m none DIR` and
+//! `mount -t ramfs none DIR`, with the directory owned by the user of the test. A check of a
+//! release runs them. Every wait has an outer limit: each command of the test runs within
+//! [`LIMIT`], and is killed and reaped past it, and each server is killed when its test ends.
 
 #![cfg(target_os = "linux")]
 // A test panics where a program would answer, and that is the point of `expect` here: the message
