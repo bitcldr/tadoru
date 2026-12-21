@@ -1261,7 +1261,7 @@ fn the_root_tests_build_install_and_make_their_marker() {
     let small: Vec<&str> = small.lines().map(str::trim).collect();
     let order = [
         "small=\"$RUNNER_TEMP/small-tmpfs\"",
-        "sudo mount -t tmpfs -o size=96m tadoru-test-tmpfs \"$small\"",
+        "sudo mount -t tmpfs -o size=160m tadoru-test-tmpfs \"$small\"",
         "sudo chown \"$(id -u):$(id -g)\" \"$small\"",
         "TADORU_TEST_SMALL_TMPFS=\"$small\" \\",
         "timeout 420 \"$TEST_BIN_telemetry_memory\" --ignored --test-threads=1 \\",

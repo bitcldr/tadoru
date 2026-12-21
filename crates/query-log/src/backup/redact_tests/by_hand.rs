@@ -15,7 +15,7 @@ use crate::backup::{ROLLUPS_LOCK, TREE};
 use crate::durable::Tree;
 use crate::durable::hooks::Recorder;
 use crate::flow::testing::{
-    HOUR, NOW, PATIENCE, Run, STATS_DAYS, free, once, send as send_at, taken,
+    HOUR, NOW, PATIENCE, Run, STATS_DAYS, free, once, send as send_at, step_shown, taken,
 };
 use crate::flow::{Manual, Ticket};
 use crate::frame::Counters;
@@ -133,7 +133,7 @@ fn copied_by_hand(whole: bool) {
     send_at(&run, 200, 5, later + 1_000);
     taken(&run);
     synced(&run, on_disk);
-    run.step(Duration::from_secs(3_600));
+    step_shown(&run, Duration::from_secs(3_600));
     until_sealed(&run, later);
     let health = run.flow().health();
     let end = run.flow().shared().clock.wall_ms();

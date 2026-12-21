@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "http3-quic"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "http3-quic-fuzz"

@@ -836,7 +836,8 @@ jobs:
           else
             sudo touch "$file"
           fi
-          printf '\n[[source]]\nid = "%s"\nurl = "https://localhost:8443/list.txt"\nprivate = true\n' "$id" \
+          # The list has one rule, and a source with no floor of its own needs 100.
+          printf '\n[[source]]\nid = "%s"\nurl = "https://localhost:8443/list.txt"\nprivate = true\nmin_rules = 1\n' "$id" \
             | sudo tee -a "$file" > /dev/null
           sudo /usr/bin/tadoru config apply "$file"
           # The apply starts the fetch of the new source, so a refresh now would meet it running.

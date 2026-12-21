@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use super::FLUSH_EVERY;
-use super::testing::{HOUR, NOW, PATIENCE, Run, send, taken};
+use super::testing::{HOUR, NOW, PATIENCE, Run, send, step_shown, taken};
 use crate::durable::Tree;
 use crate::frame::{self, Body, HeadBound};
 use crate::segment::{self, Rule, Start};
@@ -352,7 +352,7 @@ fn off_with_an_unknown_newest() -> Run {
     send(&run, 0, 3, NOW + 5 * 60_000);
     taken(&run);
     for _ in 0..3 {
-        run.step(Duration::from_secs(3600));
+        step_shown(&run, Duration::from_secs(3600));
     }
     run.flush_until("the seals of three hours", |_| {
         run.root.path().join(DECEMBER).exists()

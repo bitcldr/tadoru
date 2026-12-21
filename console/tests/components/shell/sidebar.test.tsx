@@ -154,7 +154,7 @@ test("the sidebar that is open mounts the tooltip of a page hidden", async () =>
 
 // The version is fine print: small gray type at the weight of body text, with tabular figures,
 // smaller than the text-sm of the items of the sidebar. The folded rail hides it.
-test("the version and the line of a release end the footer, under the user menu, in fine print that the rail hides", async () => {
+test("the version ends the footer, under the user menu, in fine print that the rail hides", async () => {
   await renderFrame()
   const footer = document.querySelector('[data-slot="sidebar-footer"]')
   await waitFor(() => assert.equal(footer?.lastElementChild?.textContent, "Version 0.1.0"))
@@ -228,29 +228,37 @@ test("the fold goes to the cookie of the primitive, and a new frame reads it bac
   assert.equal(stateOf(), "collapsed icon")
 })
 
-// While the update check names a newer release, a second line under the version links to its
-// release notes. The line keeps its height on every node, so the user menu never moves.
+// While the update check names a newer release, a badge at the end of the version line links to its
+// release notes. The line has the height of the badge with and without it, so the user menu never
+// moves, and no empty line takes room.
 const URL_120 = "https://github.com/bitcldr/tadoru/releases/tag/v1.2.0"
 const CHECKED = 1_790_000_000
 const NEWER = { state: "ok", checked_at: CHECKED, latest: "1.2.0", newer: true, url: URL_120 }
-const releaseLine = () => document.querySelector('[data-slot="newer-release"]')
+const versionLine = () => document.querySelector('[data-slot="sidebar-footer"]')?.lastElementChild
+const badge = () => versionLine()?.querySelector("a")
 
 for (const [name, update] of [
   ["a good check", NEWER],
   ["a failed check that keeps it", { ...NEWER, state: "failed", good_at: CHECKED - 86_400, reason: "timeout" }],
 ] as const) {
-  test(`the line under the version names a newer release of ${name}, with its link in a new tab`, async () => {
+  test(`the badge beside the version names a newer release of ${name}, with its link in a new tab`, async () => {
+    const user = userEvent.setup()
     await renderFrame(undefined, true, { ...INFO, update })
     const link = await waitFor(() => {
-      const found = releaseLine()?.querySelector("a")
-      assert.ok(found, "no link under the version")
+      const found = badge()
+      assert.ok(found, "no badge beside the version")
       return found
     })
-    assert.equal(link.textContent, "Version 1.2.0 is out (opens in a new tab)")
+    assert.equal(link.textContent, "New: Version 1.2.0 is out (opens in a new tab)")
+    assert.equal(link.previousElementSibling?.getAttribute("data-slot"), "version")
     assert.equal(link.getAttribute("href"), URL_120)
     assert.equal(link.getAttribute("target"), "_blank")
     assert.equal(link.getAttribute("rel"), "noopener noreferrer")
-    assert.equal(releaseLine()?.classList.contains("min-h-4"), true)
+    assert.deepEqual([link.classList.contains("h-4"), versionLine()?.classList.contains("min-h-4")], [true, true])
+    await user.hover(link)
+    await waitFor(() =>
+      assert.equal(document.querySelector('[data-slot="tooltip-content"]')?.textContent, "Version 1.2.0 is out"),
+    )
   })
 }
 
@@ -260,7 +268,7 @@ for (const [name, update] of [
   ["a newer release with no latest", { ...NEWER, latest: undefined }],
   ["the check off", undefined],
 ] as const) {
-  test(`the line under the version keeps its room and shows nothing for ${name}`, async () => {
+  test(`the version stands alone on its line, with no badge, for ${name}`, async () => {
     await renderFrame(undefined, true, { ...INFO, ...(update ? { update } : {}) })
     await waitFor(() =>
       assert.equal(
@@ -268,7 +276,8 @@ for (const [name, update] of [
         true,
       ),
     )
-    assert.equal(releaseLine()?.textContent, "")
-    assert.equal(releaseLine()?.classList.contains("min-h-4"), true)
+    assert.equal(badge() ?? null, null)
+    assert.equal(versionLine()?.childElementCount, 1)
+    assert.equal(versionLine()?.classList.contains("min-h-4"), true)
   })
 }

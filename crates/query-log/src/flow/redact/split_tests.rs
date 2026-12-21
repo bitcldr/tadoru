@@ -12,7 +12,7 @@ use std::time::Duration;
 use super::fault_tests::{attach_again, frames_under, job_file, step_until_job};
 use super::split_clear_tests::{Frame, segment};
 use crate::durable::Tree;
-use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, send, taken, until};
+use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, send, step_shown, taken, until};
 use crate::frame::{self, Body, GapCause, Job, MAX_ENTRIES};
 use crate::index::Carried;
 use crate::segment::{self, OpenSegment, Place, Shape};
@@ -510,7 +510,7 @@ fn the_count_stays_a_lower_bound_while_a_start_holds_a_staged_part() {
         }
         send(&run, 2_100 + hour, 1, run.clock.wall_ms());
         taken(&run);
-        run.step(Duration::from_secs(3_600));
+        step_shown(&run, Duration::from_secs(3_600));
         settled(&run);
     }
     until_no_job(&run);

@@ -340,6 +340,7 @@ jobs:
 
       # Two tests that fill or refuse a small tmpfs. They need root only for the mount: the
       # directory is the runner's, and the tests run as the runner, as the head of the test says.
+      # Both take a mount of 128 to 192 MiB: the least room of a log in memory is 128 MiB.
       # `!cancelled()`, so a failure of the service test does not hide these two.
       - name: The query log in memory on a small tmpfs
         if: ${{ !cancelled() && env.TEST_BIN_telemetry_memory != '' }}
@@ -349,7 +350,7 @@ jobs:
           set -euo pipefail
           small="$RUNNER_TEMP/small-tmpfs"
           mkdir -p "$small"
-          sudo mount -t tmpfs -o size=96m tadoru-test-tmpfs "$small"
+          sudo mount -t tmpfs -o size=160m tadoru-test-tmpfs "$small"
           sudo chown "$(id -u):$(id -g)" "$small"
           TADORU_TEST_SMALL_TMPFS="$small" \
             timeout 420 "$TEST_BIN_telemetry_memory" --ignored --test-threads=1 \

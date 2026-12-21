@@ -863,7 +863,15 @@ fn the_frames_of_a_retry_keep_all_that_waits_within_its_bound_with_rows_that_bar
     for sender in senders {
         sender.join().unwrap();
     }
-    taken(&run);
+    // The clock goes on: an intake at its bound takes no item until a flush frees its room. The
+    // rows that it took and does not show yet are in no chunk, so they must show first too.
+    until("the intake took the queue and showed its rows", || {
+        run.step(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(20));
+        shared.queued.load(Ordering::Acquire) == 0
+            && shared.handled.load(Ordering::Acquire) == shared.sent.load(Ordering::Acquire)
+            && shared.open_rows.load(Ordering::Acquire) == 0
+    });
     run.flush_until("every row on the disk", |flow| {
         let state = flow.shared().lock();
         state.chunks.is_empty() && state.in_flight.is_none()

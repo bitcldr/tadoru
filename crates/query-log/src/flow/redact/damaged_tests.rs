@@ -178,7 +178,7 @@ fn a_month_file_past_its_budget_is_listed_and_deleted() {
     // The rollups write the month file again from the next seal on, with no tail of the old one.
     send(&run, 50, 3, run.flow().shared().clock.wall_ms());
     taken(&run);
-    run.step(Duration::from_secs(3_600));
+    step_shown(&run, Duration::from_secs(3_600));
     run.step_until("a new month file", Duration::from_secs(300), |_| {
         full.exists()
     });
@@ -268,7 +268,7 @@ fn the_rollups_start_again_after_the_delete_of_a_month_file_with_a_settled_mark(
     send(&run, 0, 10, NOW);
     taken(&run);
     synced(&run);
-    run.step(Duration::from_secs(3_600));
+    step_shown(&run, Duration::from_secs(3_600));
     run.step_until("the seal of the hour", Duration::from_secs(120), |_| {
         super::fault_tests::seal_of(&run.telemetry(), NOW)
     });

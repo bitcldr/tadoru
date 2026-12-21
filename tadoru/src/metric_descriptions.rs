@@ -210,6 +210,7 @@ pub(crate) fn register() {
         resolver::INFLIGHT => "Distinct questions in flight now.",
         resolver::LOCAL_ROOT_IN_USE => "1 while the walk reads the local copy of the root, and 0 otherwise.",
         resolver::LOCAL_ROOT_SERIAL => "Serial of the copy of the root in force, and 0 where no copy is in force.",
+        crate::process_memory::RESIDENT_BYTES => "Resident memory of the process, in bytes, on Linux. It includes what the allocator keeps after a free, which no accounted size shows.",
         cache::ENTRIES => "Names held in the cache now.",
         cache::BYTES => "Bytes accounted for by cache entries and shard tables, excluding allocator overhead.",
         cache::SPAN_BYTES => "Bytes accounted for by cached proofs of denial, excluding allocator overhead and dns_cache_accounted_bytes.",
