@@ -15,6 +15,7 @@ const SHELL_WORDS: readonly (readonly [string, string])[] = [
   ["shell.version", "Version {{version}}"],
   ["shell.versionBuild", "Version {{version}} (build {{build}})"],
   ["shell.newerVersion", "Version {{latest}} is out"],
+  ["shell.newBadge", "New"],
 ]
 const INFO: Info = { version: "0.1.0", contract: "3", started_at: 0, uptime_seconds: 60 }
 
@@ -32,7 +33,7 @@ test("versionPhrase gives the first 8 characters of the build", () => {
 
 test("the words of the version are the lines of the words table of the shell", () => {
   const rows = new Map(SHELL_WORDS)
-  for (const key of ["shell.version", "shell.versionBuild", "shell.newerVersion"]) {
+  for (const key of ["shell.version", "shell.versionBuild", "shell.newerVersion", "shell.newBadge"]) {
     const text = english(key)
     assert.equal(typeof text, "string", key)
     assert.equal(rows.get(key), text, key)
