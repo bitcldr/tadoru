@@ -1,7 +1,6 @@
 //! The tests of an ACME record against the room of its zone and of the set.
 
 use super::*;
-use tadoru_core::Revision;
 
 /// An add past the room of its zone is refused for good, and holds nothing.
 #[test]
@@ -60,7 +59,7 @@ fn an_add_past_the_room_of_the_set_waits_for_a_checkpoint() {
     let other = zone::ZoneId::new("other-test").unwrap();
     let snapshot = live.load();
     let record = manager
-        .recorded_generation(Revision::new(snapshot.revision))
+        .recorded_generation(snapshot.revision)
         .unwrap()
         .unwrap();
     let total: u64 = record.manifest.iter().map(|entry| entry.bytes).sum();

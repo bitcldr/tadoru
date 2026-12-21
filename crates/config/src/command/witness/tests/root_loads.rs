@@ -134,7 +134,7 @@ pub(super) fn root_load_from(
     .unwrap();
     RootLoad {
         id: copy.id().clone(),
-        since: live.local_root().since(),
+        since: (live.local_root().since()).value(),
         records: copy,
         digest,
         staged,

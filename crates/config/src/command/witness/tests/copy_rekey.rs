@@ -10,6 +10,7 @@ use super::*;
 use crate::command::copies::{
     AskHolds, CheckAsk, CheckRefused, CopyAsk, CopyLoaded, CopyTransfer, LoadRefused,
 };
+use tadoru_core::Revision;
 
 const KEY: &str = "xfr.copy.test.";
 
@@ -460,7 +461,7 @@ fn the_mark_of_a_rekey_holds_in_every_branch_of_the_start() {
     );
     // The revision before the secondary was added: its settings do not read at the start.
     let (_dir, manager, _live) = crashed_rekey(whole(10, ""), NOW + 500, |snapshot| {
-        snapshot.revision = 1;
+        snapshot.revision = Revision::new(1);
     });
     assert_eq!(manager.zones().held_copy(&copy_id()).unwrap().key(), None);
 }

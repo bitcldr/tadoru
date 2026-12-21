@@ -1082,7 +1082,7 @@ impl Refresher {
         let limits = snapshot.blocking.limits_for(&source);
         let way = Way::new(snapshot.node.routes().clone(), self.password.clone())
             .with_rebinding(snapshot.server.rebinding().clone());
-        Some((source, limits, snapshot.revision, way))
+        Some((source, limits, snapshot.revision.value(), way))
     }
 
     /// What every source last did, from the file with anything newer in memory kept.
@@ -1663,7 +1663,7 @@ pub async fn keep_current(refresher: Arc<Refresher>, loaded: ArrivedAt) {
             }
         }
 
-        ran_for = running.max(ran_for);
+        ran_for = Revision::new(running.max(ran_for.value()));
 
         // The sweep is over, so a refresh somebody asks for can have the pass. Before the sleep
         // rather than after it: the wait is not a pass.

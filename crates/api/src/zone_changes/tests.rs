@@ -2523,7 +2523,7 @@ async fn a_deletion_whose_files_cannot_be_listed_submits_nothing() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
     let view = manager.zones().zone_view().unwrap();
     let mut snapshot = (*view.snapshot).clone();
-    snapshot.revision = 999;
+    snapshot.revision = Revision::new(999);
     config::publish_view_for_tests(
         &manager,
         config::command::view::ZoneView::for_tests(

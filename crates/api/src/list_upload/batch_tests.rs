@@ -6,7 +6,6 @@
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tadoru_core::Revision;
 
 use blocklist::{Action, Exceptions, SourceId};
 use config::Payload;
@@ -423,24 +422,24 @@ async fn each_batch_lands_as_one_revision() {
         let asked = asked("a", action);
         let owner = owner_of(&snapshot.blocking, &asked.source).unwrap();
         let planned = planned(&snapshot.blocking, owner, &asked, &root, later()).unwrap();
-        let held = manager.recorded_digests(base).unwrap();
+        let held = manager.recorded_digests(base.value()).unwrap();
         let built = planned.batch(list(body), &held);
         let identity = super::super::identity::identity_of(&asked, &list(body));
         let command = config::Command {
-            id: config::command_id("api", &identity, Revision::new(base)),
+            id: config::command_id("api", &identity, base),
             origin: tadoru_core::ChangeOrigin::Filesystem,
             revision: None,
             payload: built.batch,
         };
-        let sent = manager.submit_without_key(command, Some(Revision::new(base)), 200);
+        let sent = manager.submit_without_key(command, Some(base), 200);
         match crate::list_upload::landing::applied(
             crate::list_upload::landing::Sent::Unkeyed,
             sent,
-            base,
+            base.value(),
             crate::list_upload::landing::Act::Upload,
         ) {
             Ok(crate::list_upload::landing::Landed::Applied(applied)) => {
-                assert_eq!(applied.revision, base + 1);
+                assert_eq!(applied.revision, base.value() + 1);
                 (applied.revision, built.created)
             }
             other => panic!("a revision, and not {other:?}"),
@@ -504,20 +503,20 @@ async fn a_change_of_action_through_the_applier_keeps_every_other_source() {
         let asked = asked(&format!("s{turned}"), Some(action));
         let owner = owner_of(&before.blocking, &asked.source).unwrap();
         let planned = planned(&before.blocking, owner, &asked, &root, later()).unwrap();
-        let held = manager.recorded_digests(base).unwrap();
+        let held = manager.recorded_digests(base.value()).unwrap();
         let built = planned.batch(list("x.example\n"), &held);
         let identity = super::super::identity::identity_of(&asked, &list("x.example\n"));
         let command = config::Command {
-            id: config::command_id("api", &identity, Revision::new(base)),
+            id: config::command_id("api", &identity, base),
             origin: tadoru_core::ChangeOrigin::Filesystem,
             revision: None,
             payload: built.batch,
         };
-        let sent = manager.submit_without_key(command, Some(Revision::new(base)), 200);
+        let sent = manager.submit_without_key(command, Some(base), 200);
         let landed = crate::list_upload::landing::applied(
             crate::list_upload::landing::Sent::Unkeyed,
             sent,
-            base,
+            base.value(),
             crate::list_upload::landing::Act::Upload,
         );
         assert!(
@@ -525,7 +524,7 @@ async fn a_change_of_action_through_the_applier_keeps_every_other_source() {
             "{case}: {landed:?} for {text}"
         );
         let after = state.live.snapshot();
-        assert_eq!(after.revision, base + 1, "{case}");
+        assert_eq!(after.revision, base.value() + 1, "{case}");
         let (old, new) = (before.blocking.sources(), after.blocking.sources());
         assert_eq!(old.len(), new.len(), "{case}");
         for at in (0..old.len()).filter(|at| *at != turned) {

@@ -363,7 +363,7 @@ impl ZoneView {
         let files = &self.listed.as_ref()?.inputs.get(id)?.files;
         Some(state::record_times::TimesPoint {
             version: version_octets(id, files, head),
-            revision: Revision::new(self.snapshot.revision),
+            revision: self.snapshot.revision,
             record: self.identity?,
             files: super::record_times::files_digest(id, files),
             head: match head {
@@ -393,7 +393,12 @@ impl ZoneView {
         if revision != self.snapshot.revision {
             return None;
         }
-        let version_head = version_head(self.snapshot.revision, self.listed.as_ref()?, id, head)?;
+        let version_head = version_head(
+            self.snapshot.revision.value(),
+            self.listed.as_ref()?,
+            id,
+            head,
+        )?;
         self.version_of(id, version_head)
     }
 
@@ -589,7 +594,7 @@ impl crate::command::Locked<'_> {
             {
                 Ok(listed)
             }
-            _ => self.read_listed(snapshot.revision, built.at_files),
+            _ => self.read_listed(snapshot.revision.value(), built.at_files),
         };
         let zones = listed
             .as_ref()
@@ -597,7 +602,7 @@ impl crate::command::Locked<'_> {
             .map_err(ZonesUnread::clone);
         let identity = listed.as_ref().ok().map(|listed| listed.identity);
         let heads = match &listed {
-            Ok(listed) => self.version_heads(snapshot.revision, listed),
+            Ok(listed) => self.version_heads(snapshot.revision.value(), listed),
             Err(_) => BTreeMap::new(),
         };
         let times = self.zone_book().times_maps();

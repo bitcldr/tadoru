@@ -15,7 +15,7 @@ fn snapshot_of(node: &str, server: &str) -> settings::Snapshot {
     let node: settings::raw::Node = toml::from_str(node).unwrap();
     let server: settings::raw::Server = toml::from_str(server).unwrap();
     settings::Snapshot::new(
-        2,
+        Revision::new(2),
         settings::Node::validate(node, std::path::Path::new("node.toml")).unwrap(),
         settings::Server::validate(server, std::path::Path::new("server.toml")).unwrap(),
         settings::Blocking::default(),

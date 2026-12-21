@@ -105,7 +105,7 @@ fn a_reset_with_no_record_of_the_revision_names_the_read_over_tls() {
     drop(manager);
     state::testing::witness_dropped(&state_root(&dir)).unwrap();
     let (manager, live) = start(&dir, NOW + 300);
-    let revision = i64::try_from(live.revision()).unwrap();
+    let revision = i64::try_from(live.revision().value()).unwrap();
     drop(manager);
     let cleared = rusqlite::Connection::open(state_root(&dir).join("state.sqlite"))
         .unwrap()

@@ -609,7 +609,7 @@ impl crate::command::Locked<'_> {
                         reason: move_reason(zone, witness, frozen),
                         zones: Arc::clone(&built),
                         head: None,
-                        revision: snapshot.revision,
+                        revision: snapshot.revision.value(),
                         replayed: None,
                     };
                     gate.waits.push((id.clone(), wait));

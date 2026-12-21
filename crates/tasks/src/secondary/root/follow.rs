@@ -29,6 +29,7 @@
 use std::net::IpAddr;
 use std::sync::{Arc, PoisonError};
 use std::time::SystemTime;
+use tadoru_core::Revision;
 
 use config::RootLoaded;
 use dns_proto::{Name, Serial};
@@ -63,7 +64,7 @@ pub(in crate::secondary) struct RootFollow {
     /// The last state that the task read, which the start of a try reads.
     state: Option<Arc<LocalRootState>>,
     /// The id and the token of the local root that the task knows.
-    at: Option<(ZoneId, u64)>,
+    at: Option<(ZoneId, tadoru_core::Revision)>,
     /// The generation of the last state that the sync acted on.
     acted: Option<RootGeneration>,
     /// Whether that state made the local root usable.
@@ -101,12 +102,15 @@ impl RootFollow {
 
     /// The revision of the last state of the local root that the task read.
     pub(in crate::secondary) fn revision_read(&self) -> Option<u64> {
-        self.state.as_ref().map(|state| state.revision())
+        self.state
+            .as_ref()
+            .map(|state| state.revision())
+            .map(Revision::value)
     }
 
     /// The id and the token of the local root that the task knows, also while it is off or idle.
     /// The report names it only where the task follows it.
-    pub(in crate::secondary) fn followed(&self) -> Option<(&ZoneId, u64)> {
+    pub(in crate::secondary) fn followed(&self) -> Option<(&ZoneId, Revision)> {
         self.at.as_ref().map(|(id, since)| (id, *since))
     }
 
@@ -401,7 +405,7 @@ impl Task {
                 root.usable = true;
                 match state.copy() {
                     Some(held) if root.installed != Some((held.serial(), held.digest())) => {
-                        self.start_root_index(shared, (&id, since), generation, held);
+                        self.start_root_index(shared, (&id, since.value()), generation, held);
                     }
                     Some(_) => {}
                     // No copy to put in force: the slot says so, not the reason of a revision
@@ -409,7 +413,7 @@ impl Task {
                     None if unloaded(&root.slot) => {}
                     None => withdraw(shared, &root.slot, path, generation, Revised::Deleted),
                 }
-                self.follow_root(shared, (&id, since), zone, state.copy());
+                self.follow_root(shared, (&id, since.value()), zone, state.copy());
             }
         }
     }

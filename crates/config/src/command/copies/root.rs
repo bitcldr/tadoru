@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Instant, SystemTime};
+use tadoru_core::Revision;
 
 use zone::ZoneId;
 use zone::copy::RootRecords;
@@ -60,10 +61,10 @@ impl Noted {
         let zone = snapshot.local_root.as_ref()?;
         let since = before
             .filter(|before| &before.id == zone.id())
-            .map_or(snapshot.revision, |before| before.since);
+            .map_or(snapshot.revision, |before| Revision::new(before.since));
         Some(Self {
             id: zone.id().clone(),
-            since,
+            since: since.value(),
             enabled: zone.enabled(),
             sources: zone.sources().clone(),
             usage: RootUse::of(zone, &snapshot.server),
@@ -108,7 +109,7 @@ impl RootBook {
             self.copy = None;
         }
         self.noted = noted;
-        self.revision = Some(snapshot.revision);
+        self.revision = Some(snapshot.revision.value());
         dropped
     }
 
@@ -117,7 +118,9 @@ impl RootBook {
         LocalRootState::new(
             snapshot.revision,
             snapshot.local_root.clone(),
-            self.noted.as_ref().map_or(0, |noted| noted.since),
+            self.noted
+                .as_ref()
+                .map_or(Revision::new(0), |noted| Revision::new(noted.since)),
             self.noted
                 .as_ref()
                 .map_or(RootUse::Off, |noted| noted.usage),
@@ -146,7 +149,7 @@ impl Locked<'_> {
     /// The local root of `published`, the revision in force under the lock, noted where the book
     /// noted an older one: a revision that some path published with no note.
     fn noted_root(&self, published: &Snapshot) {
-        let behind = self.zone_book().root().revision != Some(published.revision);
+        let behind = self.zone_book().root().revision != Some(published.revision.value());
         if behind {
             self.note_local_root(published);
         }

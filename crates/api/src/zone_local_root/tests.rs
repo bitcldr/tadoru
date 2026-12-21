@@ -26,7 +26,7 @@ fn following(rooted: &Rooted, state: CopyState) -> CopyTries {
     tries.zones.insert(root_id(), tried(state));
     tries.root = Some(zone::copy::RootFollowed {
         id: root_id(),
-        since: rooted.state.live.local_root().since(),
+        since: (rooted.state.live.local_root().since()).value(),
     });
     tries
 }
@@ -304,7 +304,7 @@ async fn the_row_of_another_zone_at_the_id_shows_nothing() {
     let mut tries = following(&rooted, CopyState::Fresh);
     tries.root = Some(zone::copy::RootFollowed {
         id: zone::ZoneId::new("old-root").unwrap(),
-        since: rooted.state.live.local_root().since(),
+        since: (rooted.state.live.local_root().since()).value(),
     });
     let mut old = tried(CopyState::Retrying);
     old.verification = Some(zone::copy::CopyVerification {
@@ -340,7 +340,7 @@ async fn a_report_of_the_same_id_with_another_token_shows_nothing() {
     let mut tries = following(&rooted, CopyState::Fresh);
     tries.root = Some(zone::copy::RootFollowed {
         id: root_id(),
-        since: since.wrapping_sub(1),
+        since: (tadoru_core::Revision::new(since.value().wrapping_sub(1))).value(),
     });
     rooted.report(tries);
     rooted.look(LocalRootSeen {

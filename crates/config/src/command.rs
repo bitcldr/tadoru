@@ -1818,7 +1818,7 @@ impl ConfigManager {
             .live
             .as_ref()
             .map(|live| live.snapshot())
-            .filter(|running| Some(Revision::new(running.revision)) == current);
+            .filter(|running| Some(running.revision) == current);
         drop(applying);
         let keys = self.live.as_ref().and_then(|live| live.tsig_keys());
         let warnings = settings::revision_warnings::answer_of(
@@ -2948,7 +2948,7 @@ impl ConfigManager {
             verify_against(&generation, &files, &self.generations.directory(to))?;
             // A source whose `path` the walk skips, which a build before this one took. Its file is
             // in no revision, so the words say to choose another revision rather than to rename.
-            if let Some(refused) = settings::blocking::rollback_refusal(&files, to.value()) {
+            if let Some(refused) = settings::blocking::rollback_refusal(&files, to) {
                 return Err(CommandError::Invalid(refused));
             }
             // The serial of each zone goes forward from the serials that it served, so a secondary
@@ -4030,7 +4030,7 @@ fn validate(
     // of the snapshot.
     blocking.record_list_digests(files, &roots.config.path.join(settings::blocking::FILE))?;
     let mut config = settings::Unserved {
-        revision: revision.value(),
+        revision,
         node,
         server,
         blocking,

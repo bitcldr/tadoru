@@ -226,7 +226,7 @@ impl Listeners {
             false => None,
         };
         Ok(Some(Reading::of(
-            snapshot.revision,
+            snapshot.revision.value(),
             generation,
             source,
             self.read_source(source, entered),

@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 use super::*;
 use crate::transfer::{CatalogWarning, catalog_warnings};
@@ -601,7 +602,7 @@ pub(super) fn snapshot(zones: Zones, catalogs: &[&str], server: &str) -> crate::
     let raw: raw::Server = toml::from_str(server).expect("a server.toml that parses");
     let server = crate::Server::validate(raw, Path::new("server.toml")).expect("a server.toml");
     let mut snapshot = crate::Snapshot::new(
-        1,
+        Revision::new(1),
         crate::Node::default(),
         server,
         crate::Blocking::default(),
@@ -804,7 +805,7 @@ fn the_publish_of_a_renamed_catalog_logs_its_warning() {
             &["catalog"],
             "",
         );
-        snapshot.revision = revision;
+        snapshot.revision = Revision::new(revision);
         snapshot
     };
     let live = crate::Live::new(of("catalog.invalid", 1));

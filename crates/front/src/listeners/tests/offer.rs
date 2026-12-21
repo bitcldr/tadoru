@@ -941,7 +941,7 @@ fn offer_of_root(server: &str, zones: &[(&str, String)]) -> ClientOffer {
     }
     let config = config::load(&roots).unwrap();
     let snapshot = Snapshot::new(
-        1,
+        Revision::new(1),
         config.node,
         config.server,
         config.blocking,

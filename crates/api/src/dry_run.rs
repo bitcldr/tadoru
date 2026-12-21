@@ -201,7 +201,7 @@ pub(crate) async fn check_file(
         Ok(Some(id)) => id,
         Ok(None) => match &against {
             Some(against) => config::command_id_against("api", &payload, against),
-            None => config::command_id("api", &payload, Revision::new(state.live.revision())),
+            None => config::command_id("api", &payload, state.live.revision()),
         },
         Err(problem) => return problem.into_response(),
     };
@@ -699,7 +699,7 @@ pub(crate) async fn check_zone(
         if let Some(problem) = crate::zone_changes::refused_in_view(&view.snapshot, &id, &payload) {
             let judging = Judging {
                 against: against.clone(),
-                base,
+                base: base.value(),
                 deadline,
                 held: Arc::clone(&place),
                 keep: keep.clone(),
@@ -714,7 +714,7 @@ pub(crate) async fn check_zone(
         let id = match (&keyed, &against) {
             (Some(named), _) => named.clone(),
             (None, Some(against)) => config::command_id_against("api", &payload, against),
-            (None, None) => config::command_id("api", &payload, Revision::new(base)),
+            (None, None) => config::command_id("api", &payload, base),
         };
         let command = Command {
             id,
@@ -747,7 +747,7 @@ pub(crate) async fn check_zone(
             Ok(checked) => checked,
             Err(error) => return task_ended(&error),
         };
-        if judged_elsewhere(&dry.outcome, after.map(Revision::value), base) {
+        if judged_elsewhere(&dry.outcome, after.map(Revision::value), base.value()) {
             continue;
         }
         return answer(&state, &caller, dry);

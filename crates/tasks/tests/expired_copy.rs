@@ -17,7 +17,7 @@ use config::{ConfigManager, CopyLoad, CopyLoaded, Payload};
 use dns_proto::{Class, IpNet, Message, Name, Opcode, Question, Rcode, RecordType};
 use pipeline::{DnsService, PeerAddress, QueryContext, Relays, Response};
 use settings::Live;
-use tadoru_core::{RateLimits, Revision, Transport};
+use tadoru_core::{RateLimits, Transport};
 use zone::ZoneId;
 use zone::copy::{Copy, CopyMark};
 
@@ -136,7 +136,7 @@ fn service_of(live: &Live) -> DnsService {
     let snapshot = live.snapshot();
     let service = DnsService::new();
     service.reload(
-        Revision::new(snapshot.revision),
+        snapshot.revision,
         pipeline::Settings {
             zones: Arc::clone(&snapshot.zones),
             zone_query_from: vec![

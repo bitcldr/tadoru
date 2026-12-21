@@ -550,7 +550,7 @@ fn spawned(
                 _ => client_of(&snapshot),
             };
             let wake = task.turn(&snapshot, keys.as_deref(), &service, &current);
-            client = Some((snapshot.revision, current));
+            client = Some((snapshot.revision.value(), current));
             let sleep = async move {
                 match wake {
                     Some(at) => tokio::time::sleep_until(at).await,

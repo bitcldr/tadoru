@@ -553,7 +553,7 @@ fn a_move_that_waits_for_a_secondary_passes_it_over() {
                 reason: Arc::from("seeded by the test"),
                 zones: Arc::clone(&published.zones),
                 head: None,
-                revision: published.revision,
+                revision: published.revision.value(),
                 replayed: None,
             },
         );

@@ -325,7 +325,7 @@ mod tests {
             };
             snapshot.node =
                 settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
-            snapshot.revision += 1;
+            snapshot.revision = tadoru_core::Revision::new(snapshot.revision.value() + 1);
             state.live.publish(snapshot);
         };
 

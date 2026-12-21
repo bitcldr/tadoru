@@ -76,7 +76,7 @@ fn ask(rooted: &Rooted, full: bool) -> tokio::sync::oneshot::Receiver<zone::Refr
         .try_send(zone::RefreshAsk {
             zone: id("root"),
             full,
-            root: Some(rooted.live.local_root().since()),
+            root: Some((rooted.live.local_root().since()).value()),
             reply: Box::new(move |asked| answer.send(asked).is_ok()),
         })
         .unwrap();
@@ -449,7 +449,7 @@ async fn the_report_names_the_local_root_only_while_the_task_follows_it() {
             named(rooted)
                 == Some(zone::copy::RootFollowed {
                     id: id("root"),
-                    since,
+                    since: since.value(),
                 })
         })
         .await;

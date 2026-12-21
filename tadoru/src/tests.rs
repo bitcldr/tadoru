@@ -1512,7 +1512,7 @@ fn snapshot_of(text: &str, revision: u64) -> settings::Snapshot {
     let node: settings::raw::Node = toml::from_str("allow_recursion = [\"127.0.0.0/8\"]").unwrap();
     let node = settings::Node::validate(node, std::path::Path::new("node.toml")).unwrap();
     settings::Snapshot::new(
-        revision,
+        Revision::new(revision),
         node,
         server,
         blocking,
@@ -2008,7 +2008,7 @@ fn each_group_gets_the_keys_of_the_sources_it_named() {
         settings::patterns::compile(std::path::Path::new("."), &blocking, &clients).unwrap();
 
     let snapshot = settings::Snapshot::new(
-        7,
+        Revision::new(7),
         settings::Node::default(),
         settings::Server::default(),
         blocking.clone(),
@@ -2085,7 +2085,7 @@ fn the_query_path_learns_whether_an_encrypted_listener_answers() {
         let raw: settings::raw::Node = toml::from_str(text).unwrap();
         let node = settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
         let snapshot = settings::Snapshot::new(
-            1,
+            Revision::new(1),
             node,
             settings::Server::default(),
             settings::Blocking::default(),
@@ -2108,7 +2108,7 @@ fn the_dnssec_switch_gives_the_query_path_a_validator() {
         let raw: settings::raw::Server = toml::from_str(text).unwrap();
         let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
         settings::Snapshot::new(
-            1,
+            Revision::new(1),
             settings::Node::default(),
             server,
             settings::Blocking::default(),
@@ -2165,7 +2165,7 @@ fn the_answer_size_reaches_the_policy_under_the_cap() {
         let raw: settings::raw::Server = toml::from_str(text).unwrap();
         let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
         let snapshot = settings::Snapshot::new(
-            1,
+            Revision::new(1),
             settings::Node::default(),
             server,
             settings::Blocking::default(),
@@ -2190,7 +2190,7 @@ fn the_rate_window_reaches_the_policy() {
         let raw: settings::raw::Server = toml::from_str(text).unwrap();
         let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
         let snapshot = settings::Snapshot::new(
-            1,
+            Revision::new(1),
             settings::Node::default(),
             server,
             settings::Blocking::default(),
@@ -2216,7 +2216,7 @@ fn the_bar_of_udp_reaches_the_policy() {
         let raw: settings::raw::Server = toml::from_str(text).unwrap();
         let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
         let snapshot = settings::Snapshot::new(
-            1,
+            Revision::new(1),
             settings::Node::default(),
             server,
             settings::Blocking::default(),
@@ -2250,7 +2250,7 @@ fn the_limits_of_strangers_reach_the_policy() {
         let raw: settings::raw::Server = toml::from_str(text).unwrap();
         let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
         let snapshot = settings::Snapshot::new(
-            1,
+            Revision::new(1),
             settings::Node::default(),
             server,
             settings::Blocking::default(),
@@ -2293,7 +2293,7 @@ fn the_rate_prefix_reaches_the_policy() {
         let raw: settings::raw::Server = toml::from_str(text).unwrap();
         let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
         let snapshot = settings::Snapshot::new(
-            1,
+            Revision::new(1),
             settings::Node::default(),
             server,
             settings::Blocking::default(),
@@ -2316,7 +2316,7 @@ fn the_rate_prefix_reaches_the_policy() {
 #[test]
 fn a_server_of_one_node_answers_ixfr_with_its_differences() {
     let snapshot = settings::Snapshot::new(
-        7,
+        Revision::new(7),
         settings::Node::default(),
         settings::Server::default(),
         settings::Blocking::default(),
@@ -2377,7 +2377,7 @@ fn an_allow_source_of_the_file_cancels_the_blocks_of_its_groups() {
     let patterns =
         settings::patterns::compile(std::path::Path::new("."), &blocking, &clients).unwrap();
     let snapshot = settings::Snapshot::new(
-        3,
+        Revision::new(3),
         settings::Node::default(),
         settings::Server::default(),
         blocking,
@@ -2460,7 +2460,7 @@ fn a_group_inherits_or_overrides_the_two_built_in_answers() {
         settings::patterns::compile(std::path::Path::new("."), &blocking, &clients).unwrap();
     let settings = build_settings(
         &settings::Snapshot::new(
-            9,
+            Revision::new(9),
             settings::Node::default(),
             settings::Server::default(),
             blocking,
@@ -2551,7 +2551,7 @@ fn a_child_that_commits_with_metrics() {
     ))
     .unwrap();
     let snapshot = settings::Snapshot::new(
-        1,
+        Revision::new(1),
         settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
         settings::Server::default(),
         settings::Blocking::default(),
@@ -2759,7 +2759,7 @@ fn a_commit_sets_the_limit_of_a_bare_denial() {
         let raw: settings::raw::Server = toml::from_str(text).unwrap();
         let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
         settings::Snapshot::new(
-            revision,
+            Revision::new(revision),
             settings::Node::default(),
             server,
             settings::Blocking::default(),
@@ -2811,7 +2811,7 @@ fn blocking_revision(revision: u64, enabled: bool) -> settings::Snapshot {
     )
     .expect("a checked file");
     settings::Snapshot::new(
-        revision,
+        Revision::new(revision),
         settings::Node::default(),
         settings::Server::default(),
         blocking,
@@ -2982,7 +2982,7 @@ fn the_default_of_query_from_logs_at_a_start_and_warns_at_each_revision() {
     let revision = |revision: u64, server: &str| {
         let raw: settings::raw::Server = toml::from_str(server).unwrap();
         settings::Snapshot::new(
-            revision,
+            Revision::new(revision),
             node.clone(),
             settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap(),
             settings::Blocking::default(),
@@ -3054,7 +3054,7 @@ fn a_commit_writes_what_runs_and_warns_for_what_waits() {
         let raw: settings::raw::Node = toml::from_str(&text).unwrap();
         let node = settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
         let snapshot = settings::Snapshot::new(
-            revision,
+            Revision::new(revision),
             node,
             settings::Server::default(),
             settings::Blocking::default(),
@@ -3129,7 +3129,7 @@ fn a_commit_keeps_the_place_of_the_query_log_that_the_start_asked_for() {
         let raw: settings::raw::Node = toml::from_str(&text).unwrap();
         let node = settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
         let snapshot = settings::Snapshot::new(
-            revision,
+            Revision::new(revision),
             node,
             settings::Server::default(),
             settings::Blocking::default(),
@@ -3217,7 +3217,7 @@ fn a_commit_keeps_the_retention_that_the_start_asked_for() {
             let raw: settings::raw::Node = toml::from_str(&text).unwrap();
             let node = settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
             let snapshot = settings::Snapshot::new(
-                revision,
+                Revision::new(revision),
                 node,
                 server.clone(),
                 settings::Blocking::default(),
@@ -3307,7 +3307,7 @@ fn a_commit_warns_for_a_new_device_of_a_served_address() {
         let raw: settings::raw::Node = toml::from_str(&text).unwrap();
         let node = settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
         let snapshot = settings::Snapshot::new(
-            revision,
+            Revision::new(revision),
             node,
             settings::Server::default(),
             settings::Blocking::default(),
@@ -3415,7 +3415,7 @@ fn a_generation_with_a_loose_key_file_is_refused() {
     let text = node_naming(listeners::testing::free_address(), &chain, &key);
     let raw: settings::raw::Node = toml::from_str(&text).unwrap();
     let snapshot = settings::Snapshot::new(
-        2,
+        Revision::new(2),
         settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
         settings::Server::default(),
         settings::Blocking::default(),
@@ -3761,7 +3761,7 @@ fn a_generation_that_puts_the_console_on_the_network_needs_the_feature() {
         );
         let raw: settings::raw::Node = toml::from_str(&text).unwrap();
         settings::Snapshot::new(
-            revision,
+            Revision::new(revision),
             settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
             settings::Server::default(),
             settings::Blocking::default(),
@@ -3855,7 +3855,7 @@ fn the_settings_carry_the_stubs_of_the_revision() {
         false,
     );
     let snapshot = settings::Snapshot::new(
-        1,
+        Revision::new(1),
         settings::Node::default(),
         settings::Server::default(),
         settings::Blocking::default(),
@@ -3884,7 +3884,7 @@ async fn a_forwarding_revision_gets_a_walk_for_its_stubs_alone() {
         let raw: settings::raw::Server = toml::from_str(text).unwrap();
         let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
         settings::Snapshot::new(
-            1,
+            Revision::new(1),
             settings::Node::default(),
             server,
             settings::Blocking::default(),
@@ -3940,7 +3940,7 @@ fn a_reload_keeps_the_health_of_the_servers_of_the_walk() {
         let raw: settings::raw::Server = toml::from_str(text).unwrap();
         let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
         settings::Snapshot::new(
-            1,
+            Revision::new(1),
             settings::Node::default(),
             server,
             settings::Blocking::default(),

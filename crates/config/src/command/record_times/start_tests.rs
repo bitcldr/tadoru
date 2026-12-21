@@ -232,7 +232,7 @@ fn a_zone_that_the_start_stops() {
         .iter()
         .find(|zone| zone.id() == &example())
         .unwrap();
-    let zone = manager.snapshot_of(snapshot.revision).unwrap();
+    let zone = manager.snapshot_of(snapshot.revision.value()).unwrap();
     let whole = zone
         .zones
         .iter()

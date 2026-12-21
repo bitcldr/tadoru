@@ -193,7 +193,7 @@ fn local_zones_in_a_command_decides_the_published_zone_set() {
     );
     assert!(published.zones.covering(&loopback).is_some());
     // The restart path, which reads the generation rather than what the commit published.
-    let restarted = served_of(&manager, published.revision);
+    let restarted = served_of(&manager, published.revision.value());
     assert!(
         restarted.zones.covering(&private).is_some(),
         "on by default"
@@ -211,7 +211,7 @@ fn local_zones_in_a_command_decides_the_published_zone_set() {
         published.zones.covering(&private).is_none(),
         "the reverse zones go upstream"
     );
-    let restarted = served_of(&manager, published.revision);
+    let restarted = served_of(&manager, published.revision.value());
     assert!(
         restarted.zones.covering(&private).is_none(),
         "a restart reads the setting too"
@@ -363,7 +363,7 @@ fn a_static_stub_is_served_by_the_write_path() {
     let published = live.snapshot();
     assert_eq!(apexes(&published), std::slice::from_ref(&apex));
     assert_eq!(published.stub_rules.len(), 1);
-    let restarted = served_of(&manager, published.revision);
+    let restarted = served_of(&manager, published.revision.value());
     assert_eq!(apexes(&restarted), [apex]);
     assert_eq!(restarted.stub_rules, published.stub_rules);
 
@@ -902,7 +902,7 @@ fn the_preflight_sees_the_snapshot_it_will_serve() {
     let recorder = Arc::clone(&seen);
     let manager = manager.with_preflight(Box::new(move |snapshot: &settings::Snapshot| {
         if let Ok(mut seen) = recorder.lock() {
-            seen.push(snapshot.revision);
+            seen.push(snapshot.revision.value());
         }
         Ok(())
     }));
@@ -5976,7 +5976,10 @@ fn the_commit_runs_before_the_snapshot_is_published() {
         .clone();
     assert_eq!(
         seen,
-        vec![(1, Live::NOTHING_PUBLISHED), (2, 1)],
+        vec![
+            (Revision::new(1), Revision::new(Live::NOTHING_PUBLISHED)),
+            (Revision::new(2), Revision::new(1))
+        ],
         "the snapshot was published before the commit ran"
     );
     assert_eq!(live.revision(), 2);

@@ -36,7 +36,7 @@ fn snapshot(
 ) -> settings::Snapshot {
     let node: settings::raw::Node = toml::from_str(&format!("listen = [\"{listen}\"]\n")).unwrap();
     settings::Snapshot::new(
-        2,
+        Revision::new(2),
         settings::Node::validate(node, std::path::Path::new("node.toml")).unwrap(),
         settings::Server::default(),
         settings::Blocking::default(),

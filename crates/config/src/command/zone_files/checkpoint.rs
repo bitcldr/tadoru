@@ -1370,13 +1370,17 @@ impl ConfigManager {
         if removed.is_empty() {
             return;
         }
-        let record = self
-            .recorded_generation(Revision::new(after.revision))
-            .ok()
-            .flatten();
+        let record = self.recorded_generation(after.revision).ok().flatten();
         let (now, at) = self.clocks();
         for zone in &removed {
-            self.note_reading(record.as_ref(), zone, after.revision, false, now, at);
+            self.note_reading(
+                record.as_ref(),
+                zone,
+                after.revision.value(),
+                false,
+                now,
+                at,
+            );
         }
     }
 
@@ -1739,7 +1743,7 @@ impl ZonesHandle<'_> {
             }
             let (count, entry) =
                 self.manager
-                    .gauge_count(zone, revision, settle, entry, &mut record);
+                    .gauge_count(zone, revision.value(), settle, entry, &mut record);
             counts.insert(zone.clone(), count);
             if let Some(entry) = entry {
                 kept.insert(zone.clone(), entry);

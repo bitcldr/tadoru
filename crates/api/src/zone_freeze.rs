@@ -435,7 +435,7 @@ async fn first_check(
                 summary: Some(summary),
                 caller,
                 problem: refusal,
-                base: view.snapshot.revision,
+                base: view.snapshot.revision.value(),
                 deadline,
                 keep: None,
                 warned: crate::routes::Warned::Listed,

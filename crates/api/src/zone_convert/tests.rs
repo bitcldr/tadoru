@@ -751,7 +751,7 @@ pub(crate) fn view_at_running(
     view: &config::command::view::ZoneView,
 ) {
     let snapshot = settings::Snapshot {
-        revision: running(manager),
+        revision: tadoru_core::Revision::new(running(manager)),
         ..(*view.snapshot).clone()
     };
     config::publish_view_for_tests(

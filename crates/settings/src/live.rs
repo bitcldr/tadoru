@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use arc_swap::ArcSwap;
-use tadoru_core::GroupName;
+use tadoru_core::{GroupName, Revision};
 use tokio::sync::watch;
 
 use crate::blocking::Blocking;
@@ -33,7 +33,7 @@ pub type SecondaryCatalogs = BTreeMap<zone::ZoneId, crate::zones::SecondaryCatal
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     /// The generation this was built from.
-    pub revision: u64,
+    pub revision: Revision,
     pub node: Node,
     pub server: Server,
     /// What this revision blocks: the sources it names, and the operator's own entries
@@ -166,7 +166,7 @@ impl Snapshot {
     /// Seven arguments rather than three and four setters, so a caller cannot publish a
     /// revision whose blocking, clients, patterns or zones are silently the default.
     pub fn new(
-        revision: u64,
+        revision: Revision,
         node: Node,
         server: Server,
         blocking: Blocking,
@@ -283,7 +283,7 @@ impl Snapshot {
 /// cannot be published.
 #[derive(Debug, Clone)]
 pub struct Unserved {
-    pub revision: u64,
+    pub revision: Revision,
     pub node: Node,
     pub server: Server,
     pub blocking: Blocking,
@@ -368,7 +368,7 @@ impl Unserved {
 #[derive(Debug)]
 pub struct Live {
     current: ArcSwap<Snapshot>,
-    changed: watch::Sender<u64>,
+    changed: watch::Sender<Revision>,
     /// A count that every publish of the zones moves, a new revision and an update alike.
     /// The count says only "the zones changed", so a reader
     /// that skips values reads the zones that run and loses nothing.
@@ -408,7 +408,7 @@ pub struct Live {
     /// each with its revision, for [`Live::warnings`]. [`Live::publish_after`] writes them under its
     /// lock, before the store of the snapshot, so a reader finds the entries of the revision that it
     /// reads on either side of the store.
-    reach: ArcSwap<Vec<(u64, Vec<crate::revision_warnings::RevisionWarning>)>>,
+    reach: ArcSwap<Vec<(Revision, Vec<crate::revision_warnings::RevisionWarning>)>>,
     /// A test's step right after the store of a new revision, before its warnings.
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(crate) after_store: AfterStore,
@@ -428,7 +428,7 @@ pub struct Live {
 /// then not of the zones that run.
 #[derive(Debug, Default)]
 struct LoggedWarnings {
-    revision: Option<u64>,
+    revision: Option<Revision>,
     zones: std::sync::Weak<zone::Zones>,
     unkeyed: crate::revision_warnings::CappedWarnings,
 }
@@ -437,7 +437,7 @@ struct LoggedWarnings {
 /// where a step after the store unwinds.
 struct Wake<'a> {
     live: &'a Live,
-    revision: u64,
+    revision: Revision,
 }
 
 impl Drop for Wake<'_> {
@@ -472,7 +472,7 @@ impl Live {
     /// revision no generation ever has.
     pub fn starting() -> Self {
         Self::new(Snapshot::new(
-            Self::NOTHING_PUBLISHED,
+            Revision::new(Self::NOTHING_PUBLISHED),
             Node::default(),
             Server::default(),
             Blocking::default(),
@@ -581,7 +581,7 @@ impl Live {
         self.current.load_full()
     }
 
-    pub fn revision(&self) -> u64 {
+    pub fn revision(&self) -> Revision {
         self.load().revision
     }
 
@@ -703,7 +703,7 @@ impl Live {
     /// second, and it must not write over the newer list.
     pub(crate) fn keep_warnings(
         &self,
-        revision: u64,
+        revision: Revision,
         zones: &Arc<zone::Zones>,
         unkeyed: crate::revision_warnings::CappedWarnings,
     ) {
@@ -721,8 +721,8 @@ impl Live {
     /// and drop any other. Under the lock of a publish, so writers come one at a time.
     fn keep_reach(
         &self,
-        running: u64,
-        revision: u64,
+        running: Revision,
+        revision: Revision,
         reach: Vec<crate::revision_warnings::RevisionWarning>,
     ) {
         let mut next: Vec<_> = self
@@ -809,7 +809,7 @@ impl Live {
     }
 
     /// A receiver that wakes when a new revision is published.
-    pub fn changed(&self) -> watch::Receiver<u64> {
+    pub fn changed(&self) -> watch::Receiver<Revision> {
         self.changed.subscribe()
     }
 
@@ -951,7 +951,7 @@ mod tests {
 
     fn snapshot(revision: u64) -> Snapshot {
         Snapshot::new(
-            revision,
+            Revision::new(revision),
             Node::default(),
             Server::default(),
             Blocking::default(),

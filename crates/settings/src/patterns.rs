@@ -137,13 +137,13 @@ pub fn program(file: &Path, blocking: &Blocking) -> Result<Arc<blocklist::Progra
 pub fn of(
     patterns: &BTreeMap<GroupName, GroupPatterns>,
     group: &GroupName,
-    revision: u64,
+    revision: tadoru_core::Revision,
 ) -> GroupPatterns {
     match patterns.get(group) {
         Some(held) => held.clone(),
         None => {
             tracing::error!(target: "config::patterns",
-                revision,
+                revision = revision.value(),
                 group = group.as_str(),
                 "this revision compiled no pattern rules for this group, so it tests none"
             );
@@ -187,6 +187,7 @@ impl Key {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use tadoru_core::Revision;
 
     fn root() -> &'static Path {
         Path::new("/etc/tadoru")
@@ -265,11 +266,11 @@ mod tests {
         let rules = blocking("[[regex]]\npattern = \"^ads\\\\.\"\n");
         let compiled = compile(root(), &rules, &Checked::default()).expect("one rule");
 
-        let held = of(&compiled, &default_group(), 7);
+        let held = of(&compiled, &default_group(), Revision::new(7));
         assert_eq!(held.block().len(), 1);
 
         let absent = GroupName::new("kids").expect("a group name");
-        let nothing = of(&compiled, &absent, 7);
+        let nothing = of(&compiled, &absent, Revision::new(7));
         assert!(nothing.is_empty(), "a missing group read another group");
     }
 

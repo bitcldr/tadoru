@@ -189,7 +189,7 @@ impl Rooted {
         let ask = RootAsk {
             id: zone.id().clone(),
             incarnation: INCARNATION,
-            since: state.since(),
+            since: state.since().value(),
             definition: RootDefinition::of(zone, outbound, &mut || Some(0)),
             way,
             held: state.copy().cloned(),

@@ -134,13 +134,13 @@ async fn each_case_of_the_table_plans_its_change_or_its_refusal() {
     );
     let snapshot = server.state.live.snapshot();
     let base = snapshot.revision;
-    let held = server.manager.recorded_digests(base).unwrap();
+    let held = server.manager.recorded_digests(base.value()).unwrap();
     let plan = |id: &str| {
         deletion(
             &snapshot.blocking,
             &blocklist::SourceId::new(id).unwrap(),
             &held,
-            base,
+            base.value(),
         )
     };
     let file = |id: &str| Payload::DeleteFile {
@@ -203,12 +203,15 @@ async fn the_last_source_out_unsets_the_array_and_keeps_the_rest() {
                 [[source]]\nid = \"last\"\npath = \"blocklists/last.txt\"\n";
     let server = server(text, &[("blocklists/last.txt", TWO)]);
     let snapshot = server.state.live.snapshot();
-    let held = server.manager.recorded_digests(snapshot.revision).unwrap();
+    let held = server
+        .manager
+        .recorded_digests(snapshot.revision.value())
+        .unwrap();
     let planned = deletion(
         &snapshot.blocking,
         &blocklist::SourceId::new("last").unwrap(),
         &held,
-        snapshot.revision,
+        snapshot.revision.value(),
     )
     .unwrap();
     let Payload::Batch(members) = planned else {
@@ -818,10 +821,10 @@ async fn only_whole_words_of_the_delete_are_its_own() {
     );
     let snapshot = server.state.live.snapshot();
     let base = snapshot.revision;
-    let held = server.manager.recorded_digests(base).unwrap();
+    let held = server.manager.recorded_digests(base.value()).unwrap();
     let id = |name: &str| blocklist::SourceId::new(name).unwrap();
     for name in ["far", "web", "shared", "nobody"] {
-        let refused = deletion(&snapshot.blocking, &id(name), &held, base).unwrap_err();
+        let refused = deletion(&snapshot.blocking, &id(name), &held, base.value()).unwrap_err();
         assert!(
             super::own_words(&refused.detail, &id(name)),
             "{name}: {}",

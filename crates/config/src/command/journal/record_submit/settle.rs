@@ -941,11 +941,11 @@ impl ConfigManager {
         let held = self.hold_applying().unwrap();
         let revision = self.live.as_ref().unwrap().snapshot().revision;
         let Ok(Bound::Journal(open)) =
-            self.bound_reading(id, revision, &std::cell::Cell::new(false))
+            self.bound_reading(id, revision.value(), &std::cell::Cell::new(false))
         else {
             panic!("zone {id} has no journal");
         };
-        let before = open.before(revision);
+        let before = open.before(revision.value());
         let sent = super::tests::submission(id.as_str(), key, None, "op");
         let state::RecordStart::Pending { outcomes, .. } = super::tests::pending() else {
             unreachable!("pending() is pending");

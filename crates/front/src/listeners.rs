@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use tadoru_core::Revision;
 
 use arc_swap::ArcSwap;
 use config::command::SettingRefusal;
@@ -1188,14 +1189,14 @@ impl Listeners {
         let certificate = match certificate {
             Certificate::SelfSigned(self_signed::Plan::Wanted(names)) => {
                 let plan = self
-                    .prepare_self_signed(names, snapshot.revision, offer::of(snapshot))
+                    .prepare_self_signed(names, snapshot.revision.value(), offer::of(snapshot))
                     .map_err(|words| SettingRefusal::new("tls_self_signed", words))?;
                 Certificate::SelfSigned(plan)
             }
             certificate => certificate,
         };
         let candidate = Candidate {
-            revision: snapshot.revision,
+            revision: snapshot.revision.value(),
             sockets: prepared,
             certificate,
         };
@@ -1364,8 +1365,10 @@ impl Listeners {
             certificates::Source::of(&snapshot.node).map(|source| source.file().to_path_buf());
         let source = SourceKey::of(&snapshot.node);
         // The revision that a read at once of this commit must see.
-        self.read_after
-            .store(snapshot.revision, std::sync::atomic::Ordering::Release);
+        self.read_after.store(
+            snapshot.revision.value(),
+            std::sync::atomic::Ordering::Release,
+        );
         // A due watch has nothing to wait for once no PKCS #12 file is the source.
         if !matches!(source, Some(SourceKey::Pkcs12 { .. })) {
             self.pkcs12.forget_due();
@@ -1835,7 +1838,7 @@ impl Listeners {
         let generation = self.source_generation();
         let snapshot = live.snapshot();
         Under {
-            revision: snapshot.revision,
+            revision: snapshot.revision.value(),
             generation,
             pkcs12: certificates::Source::of(&snapshot.node)
                 .is_some_and(certificates::Source::is_pkcs12),
@@ -1855,7 +1858,7 @@ impl Listeners {
         let snapshot = live.snapshot();
         let source = certificates::Source::of(&snapshot.node);
         let under = Under {
-            revision: snapshot.revision,
+            revision: snapshot.revision.value(),
             generation,
             pkcs12: source.is_some_and(certificates::Source::is_pkcs12),
         };
@@ -1919,7 +1922,7 @@ impl Listeners {
         {
             hook();
         }
-        let reading = watch::Reading::of(snapshot.revision, under.generation, source, seen);
+        let reading = watch::Reading::of(snapshot.revision.value(), under.generation, source, seen);
         match (self.store_certificate(live, reading), failure) {
             (watch::Watched::Served | watch::Watched::Same, None) => Reload::Served,
             (watch::Watched::Refused { .. } | watch::Watched::Unserved { .. }, Some(failure)) => {
@@ -1939,7 +1942,7 @@ impl Listeners {
     /// inside its activation, under the publishing lock, so one wait for that lock is enough.
     pub(super) fn wait_for_asked(&self, live: &settings::Live) {
         let asked = self.read_after.load(std::sync::atomic::Ordering::Acquire);
-        if live.revision() < asked {
+        if live.revision() < Revision::new(asked) {
             #[cfg(test)]
             if let Some(hook) = self
                 .before_wait

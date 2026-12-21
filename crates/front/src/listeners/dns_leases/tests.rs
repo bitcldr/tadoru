@@ -230,6 +230,7 @@ fn a_failed_start_withdraws_the_lease_before_the_last_handle_closes() {
 /// The tests of the leases through the listener set itself.
 mod through_the_listeners {
     use super::*;
+    use tadoru_core::Revision;
 
     use std::time::Duration;
 
@@ -246,7 +247,7 @@ mod through_the_listeners {
             toml::from_str(&format!("udp_workers = 1\nmetrics_listen = \"\"\n{lists}")).unwrap();
         let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
         Snapshot::new(
-            revision,
+            Revision::new(revision),
             node,
             Server::default(),
             settings::Blocking::default(),

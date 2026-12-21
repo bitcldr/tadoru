@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 use dns_proto::{KeyPin, Name};
 use zone::{NotifyTargets, Overrides, TransferRules, Zone, ZoneId, Zones};
@@ -589,7 +590,7 @@ fn the_list_of_a_revision_holds_the_channel_after_the_transfers() {
         None,
     )]);
     let snapshot = crate::Snapshot::new(
-        1,
+        Revision::new(1),
         Node::default(),
         server,
         crate::Blocking::default(),

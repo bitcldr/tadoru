@@ -888,7 +888,7 @@ mod tests {
         assert!(queue.is_empty(), "every place is given back");
         assert_eq!(
             live.revision(),
-            before + 1,
+            before.value() + 1,
             "the checkpoint once the queue is empty"
         );
         stop.send(true).unwrap();
@@ -1040,7 +1040,7 @@ mod tests {
         config::set_checkpoint_limits_for_tests(&manager, 0, u64::MAX);
         config::note_due_for_tests(&manager, &zone::ZoneId::new("home-arpa").unwrap());
         let before = live.revision();
-        (dir, manager, live, before, held, release, entered)
+        (dir, manager, live, before.value(), held, release, entered)
     }
 
     /// The timer of `manager` with a short tick, and what its ticks saw of `queue`.

@@ -216,14 +216,14 @@ pub(super) fn start_on(
         caller: "acct-1",
         fingerprint: sent.change().fingerprint(),
         precondition: None,
-        revision: Revision::new(revision),
+        revision,
         zone: sent.change().zone().as_str(),
         user: "op",
         counts_shared_quotas: true,
         kind: sent.change().kind(),
         summary: &summary,
     };
-    let bases = manager.journal_bases(revision).unwrap();
+    let bases = manager.journal_bases(revision.value()).unwrap();
     store
         .start_record_change(&request, limits, &bases, UnixSeconds::new(now), make)
         .unwrap()
@@ -609,7 +609,7 @@ fn a_stored_line_is_one_excerpt_in_the_row_and_the_body() {
     let first = stored(manager.store_refusal(
         &sent,
         (
-            manager.live.as_ref().unwrap().snapshot().revision,
+            (manager.live.as_ref().unwrap().snapshot().revision).value(),
             &RECORD_LIMITS,
         ),
         refusal,
@@ -852,7 +852,10 @@ pub(super) fn first_journal(manager: &ConfigManager) -> ([u8; 16], u64) {
         Some(crate::command::journal::updates::Head::At { place, .. }) => place.journal,
         other => panic!("{other:?}"),
     };
-    (journal, manager.live.as_ref().unwrap().snapshot().revision)
+    (
+        journal,
+        (manager.live.as_ref().unwrap().snapshot().revision).value(),
+    )
 }
 
 /// The bases follow the whole chain of a zone: two cuts, each replaced journal read through
@@ -1141,10 +1144,7 @@ fn a_listed_zone_pins_the_journal_of_its_header() {
         300,
     );
     let revision = manager.live.as_ref().unwrap().snapshot().revision;
-    let record = manager
-        .recorded_generation(Revision::new(revision))
-        .unwrap()
-        .unwrap();
+    let record = manager.recorded_generation(revision).unwrap().unwrap();
     assert_eq!(record.unmarked, ["example-test"]);
     let fifth = [0x26; 16];
     header_only(&dir, "example-test", fifth, None);
@@ -1198,10 +1198,7 @@ fn a_listed_zone_pins_its_journals_from_zero() {
         300,
     );
     let revision = manager.live.as_ref().unwrap().snapshot().revision;
-    let record = manager
-        .recorded_generation(Revision::new(revision))
-        .unwrap()
-        .unwrap();
+    let record = manager.recorded_generation(revision).unwrap().unwrap();
     assert_eq!(record.unmarked, ["example-test"]);
     let pinned = kept_n(&manager, 1, (first, 0));
     let one = state::RecordLimits {
@@ -2276,7 +2273,7 @@ fn a_failure_of_the_engine_is_stored_or_answered() {
     let first = stored(manager.store_refusal(
         &sent,
         (
-            manager.live.as_ref().unwrap().snapshot().revision,
+            (manager.live.as_ref().unwrap().snapshot().revision).value(),
             &RECORD_LIMITS,
         ),
         refusal,
@@ -2750,7 +2747,7 @@ fn a_set_past_the_room_notes_the_zones_with_updates_due() {
     let other = zone::ZoneId::new("other-test").unwrap();
     let snapshot = live.load();
     let record = manager
-        .recorded_generation(Revision::new(snapshot.revision))
+        .recorded_generation(snapshot.revision)
         .unwrap()
         .unwrap();
     let total: u64 = record.manifest.iter().map(|entry| entry.bytes).sum();

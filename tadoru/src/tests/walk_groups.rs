@@ -290,7 +290,7 @@ impl World {
             toml::from_str("allow_recursion = [\"0.0.0.0/0\"]").unwrap();
         let node = settings::Node::validate(node, std::path::Path::new("node.toml")).unwrap();
         let mut snapshot = settings::Snapshot::new(
-            1,
+            Revision::new(1),
             node,
             server,
             settings::Blocking::default(),

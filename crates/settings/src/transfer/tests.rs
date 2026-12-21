@@ -229,6 +229,7 @@ fn the_server_settings_answer_the_rules() {
 
 mod warnings {
     use std::path::PathBuf;
+    use tadoru_core::Revision;
 
     use dns_proto::{IpNet, Name};
     use zone::{Overrides, TransferRule, TransferRules, Zone, ZoneId, Zones};
@@ -903,7 +904,7 @@ mod warnings {
             .map(|at| zone(&format!("z{at}"), &format!("z{at}.example"), "", None, None))
             .collect();
         let mut snapshot = crate::Snapshot::new(
-            2,
+            Revision::new(2),
             crate::Node::default(),
             crate::Server::default(),
             crate::Blocking::default(),

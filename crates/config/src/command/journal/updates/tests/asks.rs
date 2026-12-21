@@ -834,7 +834,7 @@ fn measure_step_three() {
         let revision = million.live.revision();
         let bound: Vec<_> = (0..RUNS)
             .map(|_| {
-                let (took, bound) = timed(|| million.manager.bound(&id0, revision));
+                let (took, bound) = timed(|| million.manager.bound(&id0, revision.value()));
                 drop(bound.expect("the bound of zone0"));
                 took
             })

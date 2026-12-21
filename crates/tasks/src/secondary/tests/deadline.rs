@@ -107,7 +107,11 @@ async fn answer(running: &Running) -> (Rcode, bool) {
         .clone()
         .expect("the test holds the slots");
     let snapshot = running.live.snapshot();
-    let service = service_over(&notifies, Arc::clone(&snapshot.zones), snapshot.revision);
+    let service = service_over(
+        &notifies,
+        Arc::clone(&snapshot.zones),
+        snapshot.revision.value(),
+    );
     let question = Question {
         name: primary::name(APEX),
         qtype: RecordType::SOA,

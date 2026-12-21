@@ -235,7 +235,7 @@ impl Rooted {
         .unwrap();
         let load = config::RootLoad {
             id: root_id(),
-            since: self.state.live.local_root().since(),
+            since: (self.state.live.local_root().since()).value(),
             digest: copy.digest(),
             records: copy,
             staged,

@@ -173,7 +173,7 @@ fn a_start_refused_after_its_reconcile_keeps_what_the_reconcile_published() {
     let published = live.revision();
     let head = manager.head(&example_test());
     assert!(matches!(head, Some(Head::At { .. })), "{head:?}");
-    let mut snapshot = manager.snapshot_of(published).unwrap();
+    let mut snapshot = manager.snapshot_of(published.value()).unwrap();
     let forward = "[[forward]]\nsuffix = \"x.other.test\"\nto = [\"192.0.2.53\"]\n";
     let raw: settings::raw::Server = toml::from_str(forward).unwrap();
     let path = std::path::Path::new(settings::server::FILE);
@@ -439,7 +439,7 @@ fn a_head_names_the_zone_only_under_a_later_revision() {
         .submit_update(command("u1", add("a", 1)), 300)
         .unwrap();
     assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
-    let older = crate::command::tests::served_of(&manager, first);
+    let older = crate::command::tests::served_of(&manager, first.value());
     assert!(manager.zones().zone_states(&older).is_empty());
 }
 

@@ -213,12 +213,20 @@ pub async fn import_entries(
         headers: &headers,
         identity: &identity,
         caller: &caller,
-        base,
+        base: base.value(),
         deadline,
         act: Act::Import,
         summary: Some(&summary),
     };
-    match write::stale_for(&state.config, against.as_ref(), base, deadline, Act::Import).await {
+    match write::stale_for(
+        &state.config,
+        against.as_ref(),
+        base.value(),
+        deadline,
+        Act::Import,
+    )
+    .await
+    {
         Ok(None) => {}
         Ok(Some(stale)) => return refused(&request, stale).await,
         Err(problem) => return problem.into_response(),
@@ -230,7 +238,7 @@ pub async fn import_entries(
         asked.into,
         body,
         charge.clone(),
-        base,
+        base.value(),
         deadline,
     )
     .await
@@ -253,7 +261,7 @@ pub async fn import_entries(
         // a revision that no longer runs holds the file.
         (0, true) => {
             return match write::confirm(&request).await {
-                Ok(()) => answer_unchanged(base, &counts),
+                Ok(()) => answer_unchanged(base.value(), &counts),
                 Err(problem) => problem.into_response(),
             };
         }

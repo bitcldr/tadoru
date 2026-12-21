@@ -23,7 +23,7 @@ fn a_revision_that_keeps_the_lists_warns_again() {
     let kept = aname::testing::Kept::default();
     let revision = |revision: u64, node: &str| {
         settings::Snapshot::new(
-            revision,
+            Revision::new(revision),
             zone_reach::tests::node(&format!("listen = [\"1.2.3.4:53\"]\n{node}")),
             settings::Server::default(),
             settings::Blocking::default(),
@@ -119,7 +119,7 @@ async fn each_revision_carries_the_setting_of_a_private_source_to_the_query_path
     let server = settings::Server::validate(server, std::path::Path::new("server.toml")).unwrap();
     let snapshot = |revision: u64, on: bool| {
         settings::Snapshot::new(
-            revision,
+            Revision::new(revision),
             zone_reach::tests::node(&format!(
                 "listen = [\"1.2.3.4:53\"]\nrecursion_private_on_global = {on}\n"
             )),

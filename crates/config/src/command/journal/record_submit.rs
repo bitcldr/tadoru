@@ -720,7 +720,12 @@ impl ConfigManager {
         }
         let id = change.zone();
         let store = |refusal: Refusal| {
-            answered(self.store_refusal(submission, (published.revision, limits), refusal, now))
+            answered(self.store_refusal(
+                submission,
+                (published.revision.value(), limits),
+                refusal,
+                now,
+            ))
         };
         // Step 5. A stub zone is held, and of another kind: its records are on its servers. A
         // secondary is too: its records come from its primaries alone. So is a catalog zone,
@@ -840,7 +845,7 @@ impl ConfigManager {
                 });
             }
         }
-        match self.listed_unanchored(id, published.revision) {
+        match self.listed_unanchored(id, published.revision.value()) {
             Err(error) => return answered(RecordChangeAnswer::again(error.to_string())),
             Ok(None) => {
                 return answered(RecordChangeAnswer::again(format!(
@@ -884,7 +889,7 @@ impl ConfigManager {
             Err(failure) => return answered(RecordChangeAnswer::again(failure.to_string())),
         };
         let lost = std::cell::Cell::new(false);
-        let bound = match self.bound_reading(id, published.revision, &lost) {
+        let bound = match self.bound_reading(id, published.revision.value(), &lost) {
             Ok(bound) => bound,
             Err(failure) if lost.get() => {
                 return store(Refusal {
@@ -979,7 +984,7 @@ impl ConfigManager {
                 };
                 return answered(self.store_unchanged(
                     submission,
-                    (published.revision, limits),
+                    (published.revision.value(), limits),
                     (outcomes, &version),
                     now,
                 ));
@@ -1066,7 +1071,7 @@ impl ConfigManager {
         // change past one makes no journal (step 13). The start stays the authority. The bases
         // are read once for the request, under the lock, for the admission and for the start of
         // its row.
-        let bases = match self.journal_bases(published.revision) {
+        let bases = match self.journal_bases(published.revision.value()) {
             Ok(bases) => bases,
             Err(answer) => return answered(answer),
         };
@@ -1080,7 +1085,7 @@ impl ConfigManager {
         };
         if let Some(answer) = self.admit_journal_row(
             submission,
-            (published.revision, limits),
+            (published.revision.value(), limits),
             (&bases, place),
             now,
         ) {
@@ -1112,7 +1117,7 @@ impl ConfigManager {
         };
         answered(applying.locked().land(settle::Landing {
             submission,
-            within: (published.revision, limits),
+            within: (published.revision.value(), limits),
             bases: &bases,
             now,
             bound,

@@ -236,7 +236,7 @@ fn a_zone_past_the_cap_by_its_export_takes_a_shorter_text_only_where_it_fits() {
     // The export after must fit the set too, with every other file of the revision.
     let snapshot = live.load();
     let record = manager
-        .recorded_generation(Revision::new(snapshot.revision))
+        .recorded_generation(snapshot.revision)
         .unwrap()
         .unwrap();
     let path = std::path::PathBuf::from("zones/example-test/records.zone");
@@ -282,7 +282,7 @@ fn a_zone_listed_unmarked_counts_a_whole_file_in_the_room_of_the_set() {
     add_room_zone(&manager);
     let snapshot = live.load();
     let record = manager
-        .recorded_generation(Revision::new(snapshot.revision))
+        .recorded_generation(snapshot.revision)
         .unwrap()
         .unwrap();
     assert_eq!(record.unmarked, ["example-test"]);
@@ -340,7 +340,7 @@ fn the_kept_bound_names_the_history_of_its_journal() {
 /// The real bytes of the files of the running revision.
 fn real_bytes(manager: &ConfigManager, live: &Live) -> u64 {
     let record = manager
-        .recorded_generation(Revision::new(live.load().revision))
+        .recorded_generation(live.load().revision)
         .unwrap()
         .unwrap();
     record.manifest.iter().map(|entry| entry.bytes).sum()
@@ -422,7 +422,7 @@ fn a_dry_run_says_what_the_save_says() {
         manager
             .with_preflight(Box::new(refuses))
             .with_check(Box::new(move |snapshot: &settings::Snapshot| {
-                seen.lock().unwrap().push(snapshot.revision);
+                seen.lock().unwrap().push(snapshot.revision.value());
                 refuses(snapshot)
             }))
     });
@@ -954,7 +954,7 @@ fn a_zone_listed_unmarked_counts_a_whole_file_in_the_room_of_a_generation() {
         300,
     );
     let record = manager
-        .recorded_generation(Revision::new(live.load().revision))
+        .recorded_generation(live.load().revision)
         .unwrap()
         .unwrap();
     assert_eq!(record.unmarked, ["example-test"]);
@@ -1189,7 +1189,7 @@ fn a_zone_held_stopped_counts_a_whole_file_in_the_room_of_the_set() {
     let other = zone::ZoneId::new("other-test").unwrap();
     let snapshot = live.load();
     let record = manager
-        .recorded_generation(Revision::new(snapshot.revision))
+        .recorded_generation(snapshot.revision)
         .unwrap()
         .unwrap();
     let size = |zone: &str| {
@@ -1246,7 +1246,7 @@ fn the_room_of_the_set_counts_every_zone_with_updates() {
     // its file.
     let snapshot = live.load();
     let record = manager
-        .recorded_generation(Revision::new(snapshot.revision))
+        .recorded_generation(snapshot.revision)
         .unwrap()
         .unwrap();
     let size = |zone: &str| {

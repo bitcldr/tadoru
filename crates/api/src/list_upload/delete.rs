@@ -194,18 +194,18 @@ async fn deleted(
     let base = snapshot.revision;
     #[cfg(test)]
     super::route::hooks::after_snapshot(id.as_str()).await;
-    let held = write::held_at(&state.config, base, deadline, Act::Delete).await?;
+    let held = write::held_at(&state.config, base.value(), deadline, Act::Delete).await?;
     let request = Request {
         state,
         headers,
         identity: &identity,
         caller: &caller,
-        base,
+        base: base.value(),
         deadline,
         act: Act::Delete,
         summary: None,
     };
-    match deletion(&snapshot.blocking, &id, &held, base) {
+    match deletion(&snapshot.blocking, &id, &held, base.value()) {
         Ok(batch) => write::submit(&request, batch, None).await,
         Err(refusal) => {
             let detail = refusal.detail.clone();

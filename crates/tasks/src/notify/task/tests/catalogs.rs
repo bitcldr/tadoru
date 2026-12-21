@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use tadoru_core::Revision;
 
 use settings::zones::Catalogs;
 use zone::{ContentDigest, RowState, Witnessed};
@@ -120,7 +121,7 @@ impl Witness {
 fn revision(revision: u64, zones: Arc<Zones>) -> settings::Snapshot {
     let catalogs = HashSet::from([ZoneId::new("catalog").unwrap()]);
     settings::Snapshot::new(
-        revision,
+        Revision::new(revision),
         settings::Node::default(),
         settings::Server::default(),
         settings::Blocking::default(),

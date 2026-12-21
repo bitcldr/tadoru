@@ -3,6 +3,7 @@
 //! task holds. Each test reads the answer of the route by literal.
 
 use super::*;
+use tadoru_core::Revision;
 use zone::copy::{CopyVerification, VerificationOutcome};
 use zone::zonemd::{HashAlgorithm, Scheme, ZonemdFailure};
 
@@ -255,7 +256,7 @@ async fn zonemd_is_absent_where_the_file_does_not_read() {
     let view = served.manager.zones().zone_view().unwrap();
     let mut snapshot = (*view.snapshot).clone();
     // A revision that the store holds no record of, so the file of the zone does not read.
-    snapshot.revision = 9_999;
+    snapshot.revision = Revision::new(9_999);
     config::publish_view_for_tests(
         &served.manager,
         config::command::view::ZoneView::for_tests(

@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
+use tadoru_core::Revision;
 
 use dns_proto::Serial;
 use dns_proto::notify::Received;
@@ -131,7 +132,7 @@ fn zones(zones: Vec<Zone>) -> Arc<Zones> {
 /// The revision `revision` of `server` with `zones`.
 fn snapshot(revision: u64, server: settings::Server, zones_of: Vec<Zone>) -> settings::Snapshot {
     settings::Snapshot::new(
-        revision,
+        Revision::new(revision),
         settings::Node::default(),
         server,
         settings::Blocking::default(),
@@ -643,7 +644,7 @@ async fn a_zone_turned_off_and_a_built_in_zone_send_none() {
         "the set holds built-in zones"
     );
     let live = Arc::new(settings::Live::new(settings::Snapshot::new(
-        1,
+        Revision::new(1),
         settings::Node::default(),
         notifying_server(secondary.address),
         settings::Blocking::default(),
@@ -970,12 +971,16 @@ async fn a_stop_that_comes_with_a_change_runs_no_turn() {
                 .await
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(300)).await;
-            let read: Vec<u64> = seen.lock().unwrap().clone();
+            let read: Vec<tadoru_core::Revision> = seen.lock().unwrap().clone();
             let got = secondary.got().len();
             drop(kept);
             let _ = ended.await;
             // The first turn can read revision 2 already, so only revision 3 counts.
-            assert_eq!(read.contains(&3), !stops, "the turns read {read:?}");
+            assert_eq!(
+                read.contains(&tadoru_core::Revision::new(3)),
+                !stops,
+                "the turns read {read:?}"
+            );
             assert_eq!(got, usize::from(!stops), "the datagrams of revision 3");
         }
     }

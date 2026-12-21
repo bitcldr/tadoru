@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tadoru_core::Revision;
 
 use dns_proto::Serial;
 use tadoru_core::ClockGate;
@@ -30,7 +31,7 @@ fn following() -> RootFollow {
         UNIX_EPOCH,
     )));
     let mut follow = RootFollow::new(resolver::LocalRoot::new(), anchors, gate);
-    follow.at = Some((zone::ZoneId::new("root").unwrap(), 1));
+    follow.at = Some((zone::ZoneId::new("root").unwrap(), Revision::new(1)));
     follow
 }
 

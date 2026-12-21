@@ -1019,7 +1019,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
             None => config::command_id(
                 "api",
                 identity,
-                Revision::new(base.unwrap_or(state.live.revision())),
+                Revision::new(base.unwrap_or(state.live.revision().value())),
             ),
         },
         Err(problem) => return Step::Answer(problem.into_response()),

@@ -273,6 +273,7 @@ fn a_set_of_the_same_list_keeps_the_text() {
 /// The warnings of a revision.
 mod warnings {
     use std::path::PathBuf;
+    use tadoru_core::Revision;
 
     use dns_proto::{IpNet, Name};
     use zone::{NotifyTargets, Overrides, Zone, ZoneId, Zones};
@@ -579,7 +580,7 @@ mod warnings {
                 .map(|at| zone(&format!("z{at}"), "", None, None))
                 .collect();
             let snapshot = crate::Snapshot::new(
-                2,
+                Revision::new(2),
                 Node::default(),
                 server.clone(),
                 crate::Blocking::default(),

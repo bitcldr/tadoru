@@ -2,6 +2,7 @@
 //! an encrypted primary.
 
 use std::path::Path;
+use tadoru_core::Revision;
 
 use zone::ZoneId;
 
@@ -43,7 +44,7 @@ fn the_revision_in_force_says_whether_it_shows_the_identity() {
         };
         let encrypted = secondary.channel().encrypted().unwrap().clone();
         settings::Snapshot::new(
-            revision,
+            Revision::new(revision),
             settings::Node::default(),
             settings::Server::default(),
             settings::Blocking::default(),

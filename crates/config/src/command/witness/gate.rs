@@ -425,7 +425,7 @@ impl ConfigManager {
                 (zone, &snapshot.zones),
                 scheme,
                 is_frozen,
-                (head_of(id), snapshot.revision),
+                (head_of(id), snapshot.revision.value()),
                 now,
             );
             match gated {
@@ -551,7 +551,7 @@ impl ConfigManager {
             };
             if zone.stopped().is_none() {
                 wait.zones = Arc::clone(&snapshot.zones);
-                wait.revision = snapshot.revision;
+                wait.revision = snapshot.revision.value();
                 wait.head = None;
             }
             wait.kind = match (&wait.kind, zone.enabled()) {

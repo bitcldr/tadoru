@@ -4,6 +4,7 @@
 //! files of a deleted local root, the check of a copy, and the watch of the state.
 
 use std::sync::{Mutex, OnceLock};
+use tadoru_core::Revision;
 
 use super::copies::*;
 use super::root_loads::*;
@@ -29,7 +30,7 @@ fn edit_root(manager: &ConfigManager, name: &str, lines: &str, now: i64) {
 /// that `live` holds now.
 fn root_check(live: &Live, serial: u32, from: std::net::SocketAddr, now: i64) -> RootCheck {
     RootCheck {
-        since: live.local_root().since(),
+        since: (live.local_root().since()).value(),
         serial: Serial::new(serial),
         from,
         at: at(now),
@@ -402,7 +403,7 @@ fn the_watch_of_the_local_root_moves_at_a_load_and_at_each_revision() {
 #[derive(Default)]
 struct Seen {
     live: OnceLock<Arc<Live>>,
-    seen: Mutex<Vec<(u64, u64, u64)>>,
+    seen: Mutex<Vec<(Revision, Revision, Revision)>>,
 }
 
 /// The commit of a test, which reads `Live` before the publish of each revision.

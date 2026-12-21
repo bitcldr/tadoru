@@ -41,7 +41,9 @@ fn a_switch_moves_the_turn_before_the_query_path_takes_it() {
     let (cell, kept) = (Arc::clone(&watched), Arc::clone(&seen));
     let commit = move |snapshot: &settings::Snapshot| {
         if let Some(cell) = cell.lock().unwrap().as_ref() {
-            kept.lock().unwrap().push((snapshot.revision, cell.now()));
+            kept.lock()
+                .unwrap()
+                .push((snapshot.revision.value(), cell.now()));
         }
     };
     let (manager, live) = opened_with(&dir, NOW + 100, |manager| {

@@ -80,7 +80,7 @@ pub async fn export_entries(
     hooks::exported(&state.config).await;
     crate::routes::tagged(
         &state,
-        revision,
+        revision.value(),
         ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text),
     )
     .await

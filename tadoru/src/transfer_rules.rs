@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::net::{IpAddr, SocketAddr};
+use tadoru_core::Revision;
 
 use dns_proto::transfer::{Limits, Mode, Reader, Step, Transferred};
 use dns_proto::{Class, Edns, Message, Name, Opcode, Question, Rcode, RecordType};
@@ -86,7 +87,7 @@ fn service_with(server: &str, own: &str) -> (tempfile::TempDir, DnsService) {
     }
     let config = config::load(&roots).unwrap();
     let snapshot = settings::Snapshot::new(
-        1,
+        Revision::new(1),
         config.node,
         config.server,
         config.blocking,

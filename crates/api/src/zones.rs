@@ -805,7 +805,7 @@ pub async fn one(
         let at = (std::time::SystemTime::now(), std::time::Instant::now());
         let mut row = crate::zone_local_root::one_of(&state, &view.snapshot, local, at);
         row.journal = Some(journal);
-        let answer = tagged(&state, view.snapshot.revision, Json(row)).await;
+        let answer = tagged(&state, view.snapshot.revision.value(), Json(row)).await;
         return ([(axum::http::header::CACHE_CONTROL, "no-store")], answer).into_response();
     }
     match rows_in(&state, &view, Some(&id)) {
@@ -849,7 +849,7 @@ pub async fn one(
                     .iter()
                     .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == &id);
                 row.anames = zone
-                    .map(|zone| aname_rows(zone, &state.anames.load(), revision))
+                    .map(|zone| aname_rows(zone, &state.anames.load(), revision.value()))
                     .filter(|rows| !rows.is_empty());
                 row.replication = zone.map(|zone| replication_row(zone.overrides()));
                 row.secondary = zone.filter(|_| secondary).map(|zone| {
@@ -934,7 +934,7 @@ pub async fn one(
                 // The raw file of the revision, on a blocking thread: the checked policy is not
                 // what the file says.
                 if let Some(id) = primary.map(|zone| zone.id().clone()) {
-                    row.update = crate::zone_update::update_of(&state, revision, &id).await;
+                    row.update = crate::zone_update::update_of(&state, revision.value(), &id).await;
                 }
                 // From the zone that the route serves, and the report of the scheduler where it
                 // read the zone at the same version.
@@ -959,7 +959,7 @@ pub async fn one(
                 // The stub state moves with the clock and the ANAME states with each sample, with
                 // no new revision, so no cache keeps the answer. The entity tag is the revision
                 // and its record, which `If-Match` of a change takes.
-                let answer = tagged(&state, revision, Json(row)).await;
+                let answer = tagged(&state, revision.value(), Json(row)).await;
                 ([(axum::http::header::CACHE_CONTROL, "no-store")], answer).into_response()
             }
             None => Problem::not_found(format!("no zone {id}")).into_response(),
@@ -1000,7 +1000,7 @@ pub(crate) async fn journal_of(state: &ApiState, id: &zone::ZoneId) -> bool {
 /// one whose revision has no record that reads, is a 503 rather than a zone that reads as healthy.
 fn rows(state: &ApiState, only: Option<&zone::ZoneId>) -> Result<(u64, Vec<ZoneRow>), Problem> {
     let view = view_of(state)?;
-    Ok((view.snapshot.revision, rows_in(state, &view, only)?))
+    Ok((view.snapshot.revision.value(), rows_in(state, &view, only)?))
 }
 
 /// The tries of the learned stub `stub` that is on, from `tried`, the report of the refresh task,

@@ -5,6 +5,7 @@
 //! rather than hang.
 
 use super::*;
+use tadoru_core::Revision;
 
 mod exit;
 mod lookups;
@@ -829,7 +830,7 @@ fn live_with(store_names: bool) -> settings::Snapshot {
     let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
     let starting = settings::Live::starting().snapshot();
     settings::Snapshot::new(
-        starting.revision + 1,
+        Revision::new(starting.revision.value() + 1),
         starting.node.clone(),
         server,
         settings::Blocking::default(),

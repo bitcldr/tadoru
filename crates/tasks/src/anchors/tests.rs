@@ -1,4 +1,5 @@
 use super::*;
+use tadoru_core::Revision;
 
 const DAY: u64 = 86_400;
 
@@ -667,7 +668,7 @@ async fn root_service(
 fn revision(revision: u64, text: &str) -> settings::Snapshot {
     let raw: settings::raw::Server = toml::from_str(text).unwrap();
     settings::Snapshot::new(
-        revision,
+        Revision::new(revision),
         settings::Node::default(),
         settings::Server::validate(raw, Path::new("server.toml")).unwrap(),
         settings::Blocking::default(),

@@ -25,7 +25,7 @@ fn a_check_hook_sees_the_judged_set_and_a_save_never_calls_it() {
         }))
         .with_check(Box::new(move |snapshot: &settings::Snapshot| {
             if let Ok(mut checked) = recorder.lock() {
-                checked.push((snapshot.revision, snapshot.server.max_retries()));
+                checked.push((snapshot.revision.value(), snapshot.server.max_retries()));
             }
             if refusing.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(crate::MachineRefusal::Certificate(

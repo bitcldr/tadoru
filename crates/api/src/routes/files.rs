@@ -56,7 +56,7 @@ fn wants_text(headers: &HeaderMap) -> bool {
 /// The text and the tag are of one revision: the number is read once, and [`file_text_at`] uses it
 /// for both.
 pub(crate) async fn file_text(state: &ApiState, file: SettingsFile) -> axum::response::Response {
-    file_text_at(state, file, state.live.snapshot().revision).await
+    file_text_at(state, file, (state.live.snapshot().revision).value()).await
 }
 
 /// [`file_text`] of `revision`, which the text and the tag both name.
@@ -272,7 +272,7 @@ pub(super) async fn read_server(
     }
     tagged(
         &state,
-        snapshot.revision,
+        snapshot.revision.value(),
         Json(settings::raw::Server::from(&snapshot.server)),
     )
     .await
@@ -320,7 +320,7 @@ pub(super) async fn read_node(
     }
     tagged(
         &state,
-        snapshot.revision,
+        snapshot.revision.value(),
         Json(settings::raw::Node::from(&snapshot.node)),
     )
     .await
@@ -367,11 +367,11 @@ pub(super) async fn read_blocking(
     // as for `/api/server`.
     let snapshot = state.live.snapshot();
     if wants_text(&headers) {
-        return file_text_at(&state, SettingsFile::Blocking, snapshot.revision).await;
+        return file_text_at(&state, SettingsFile::Blocking, snapshot.revision.value()).await;
     }
     tagged(
         &state,
-        snapshot.revision,
+        snapshot.revision.value(),
         Json(crate::setting_rules::BlockingRead::of(
             settings::raw::Blocking::from(&snapshot.blocking),
         )),
@@ -1010,12 +1010,12 @@ pub(super) async fn clients(
     // can hold an edit nobody adopted.
     let snapshot = state.live.snapshot();
     if wants_text(&headers) {
-        return file_text_at(&state, SettingsFile::Clients, snapshot.revision).await;
+        return file_text_at(&state, SettingsFile::Clients, snapshot.revision.value()).await;
     }
     // The file as it was written, because a checked group holds compiled entries and not the
     // names. A file that cannot be read is a 500 rather than an answer without it, which a form
     // would save as no clients.
-    let file = match clients_file_at(&state, snapshot.revision).await {
+    let file = match clients_file_at(&state, snapshot.revision.value()).await {
         Ok(file) => file,
         Err(problem) => return problem,
     };
@@ -1100,7 +1100,7 @@ pub(super) async fn clients(
 
     tagged(
         &state,
-        revision,
+        revision.value(),
         Json(ClientPolicy {
             clients,
             groups,

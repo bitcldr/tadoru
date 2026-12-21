@@ -1381,7 +1381,7 @@ fn only_marks_at_the_head_unlisted_leave_an_earlier_head_unnamed() {
     generation(&manager, "note", note(), 250);
     let snapshot = live.snapshot();
     let record = manager
-        .recorded_generation(Revision::new(snapshot.revision))
+        .recorded_generation(snapshot.revision)
         .unwrap()
         .unwrap();
     let named = |record: &crate::ConfigGeneration| {

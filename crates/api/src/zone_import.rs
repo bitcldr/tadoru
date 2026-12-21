@@ -179,7 +179,7 @@ pub async fn import(
         };
         let refusal = match checked {
             Err(problem) => Some(problem),
-            Ok(apex) => match stale(&state, against.as_ref(), base).await {
+            Ok(apex) => match stale(&state, against.as_ref(), base.value()).await {
                 Some(problem) => Some(problem),
                 None => {
                     let seen = match verdict.take() {
@@ -197,7 +197,13 @@ pub async fn import(
         };
         if let Some(problem) = refusal {
             let step = crate::routes::refuse_keyed(
-                &state, &headers, &identity, &caller, problem, base, deadline,
+                &state,
+                &headers,
+                &identity,
+                &caller,
+                problem,
+                base.value(),
+                deadline,
             )
             .await;
             match step {
@@ -205,7 +211,7 @@ pub async fn import(
                 Step::Again => continue,
             }
         }
-        let held = match listed(&state, base, deadline).await {
+        let held = match listed(&state, base.value(), deadline).await {
             Listed::Held(held) => held,
             Listed::Moved => continue,
             Listed::Broken(answer) => return answer,
@@ -228,7 +234,8 @@ pub async fn import(
                     if headers.contains_key("idempotency-key") {
                         same
                     } else {
-                        match zone_rules(&state, same, charge.clone(), base, deadline).await {
+                        match zone_rules(&state, same, charge.clone(), base.value(), deadline).await
+                        {
                             Ok(same) => same,
                             Err(Step::Again) => continue,
                             Err(Step::Answer(answer)) => return answer,
@@ -247,7 +254,7 @@ pub async fn import(
                 }
                 _ => None,
             },
-            base: Some(base),
+            base: Some(base.value()),
             deadline: Some(deadline),
             keep: charge.clone(),
             warned: crate::routes::Warned::Listed,

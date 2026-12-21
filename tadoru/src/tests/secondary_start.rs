@@ -214,7 +214,7 @@ fn started(
 async fn notify(service: &DnsService, live: &settings::Live, primary: SocketAddr) -> Option<Rcode> {
     let snapshot = live.snapshot();
     service.reload(
-        tadoru_core::Revision::new(snapshot.revision),
+        snapshot.revision,
         build_settings(&snapshot, &Walking::default()),
     );
     let request = dns_proto::notify::Notify::new(0x4e51, &name(APEX), None, 0);

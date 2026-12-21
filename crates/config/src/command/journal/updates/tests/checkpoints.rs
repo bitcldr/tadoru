@@ -94,7 +94,7 @@ fn the_tick_checkpoints_a_zone_noted_for_room_below_its_limits() {
         .unwrap();
     let snapshot = live.load();
     let record = manager
-        .recorded_generation(Revision::new(snapshot.revision))
+        .recorded_generation(snapshot.revision)
         .unwrap()
         .unwrap();
     let size = |zone: &str| {
@@ -1756,7 +1756,7 @@ fn a_live_snapshot_of_another_revision_is_not_taken() {
     update_n(&manager, 0, 200);
     update_n(&manager, 1, 200);
     let mut other = (*live.snapshot()).clone();
-    other.revision += 100;
+    other.revision = Revision::new(other.revision.value() + 100);
     live.publish(other);
     checkpoint_counts_from_zero();
     assert!(matches!(

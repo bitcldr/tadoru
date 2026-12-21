@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tadoru_core::Revision;
 
 use api::tsig_keys::TsigControl;
 use base64::Engine as _;
@@ -1077,7 +1078,7 @@ fn naming(revision: u64, key: &str) -> settings::Snapshot {
     .unwrap()
     .with_overrides(zone::Overrides::new(None, None, None).with_transfer(rules));
     settings::Snapshot::new(
-        revision,
+        Revision::new(revision),
         settings::Node::default(),
         settings::Server::default(),
         settings::Blocking::default(),
@@ -1202,7 +1203,7 @@ fn notifying(revision: u64, key: &str) -> settings::Snapshot {
         toml::from_str(&format!("[zones]\nnotify_key = {key:?}\n")).unwrap();
     let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
     settings::Snapshot::new(
-        revision,
+        Revision::new(revision),
         settings::Node::default(),
         server,
         settings::Blocking::default(),
@@ -1316,7 +1317,7 @@ fn forwarding(revision: u64, key: &str) -> settings::Snapshot {
     .unwrap()
     .with_overrides(zone::Overrides::default().with_transfer(rules));
     settings::Snapshot::new(
-        revision,
+        Revision::new(revision),
         settings::Node::default(),
         settings::Server::default(),
         settings::Blocking::default(),
@@ -1467,7 +1468,7 @@ fn of_the_primaries(revision: u64, key: &str) -> settings::Snapshot {
     let raw: settings::raw::Server = toml::from_str("").unwrap();
     let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
     settings::Snapshot::new(
-        revision,
+        Revision::new(revision),
         settings::Node::default(),
         server,
         settings::Blocking::default(),
@@ -1543,7 +1544,7 @@ fn of_a_profile(revision: u64, key: &str) -> settings::Snapshot {
     let raw: settings::raw::Server = toml::from_str("").unwrap();
     let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
     settings::Snapshot::new(
-        revision,
+        Revision::new(revision),
         settings::Node::default(),
         server,
         settings::Blocking::default(),

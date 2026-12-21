@@ -389,7 +389,7 @@ async fn each_pair_of_the_setting_and_the_switch_reports_what_is_in_force() {
         )
         .expect("a checked file");
         state.live.publish(settings::Snapshot::new(
-            2,
+            Revision::new(2),
             settings::Node::default(),
             settings::Server::default(),
             file,
@@ -453,7 +453,7 @@ async fn a_timed_disable_that_ended_while_the_setting_is_false_stays_off_in_forc
     )
     .expect("a checked file");
     state.live.publish(settings::Snapshot::new(
-        2,
+        Revision::new(2),
         settings::Node::default(),
         settings::Server::default(),
         file,

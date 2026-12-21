@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use dns_proto::Serial;
+use tadoru_core::Revision;
 use zone::ContentDigest;
 use zone::copy::{CopyDeadline, CopyStamp, RootRecords};
 
@@ -150,9 +151,9 @@ impl HeldRoot {
 /// one generation with the use of another.
 #[derive(Debug, Clone)]
 pub struct LocalRootState {
-    revision: u64,
+    revision: Revision,
     zone: Option<LocalRootZone>,
-    since: u64,
+    since: Revision,
     usage: RootUse,
     generation: RootGeneration,
     copy: Option<HeldRoot>,
@@ -162,9 +163,9 @@ impl LocalRootState {
     /// The state of `revision`: its local root, its token `since`, its use, the generation and the
     /// copy of the book.
     pub fn new(
-        revision: u64,
+        revision: Revision,
         zone: Option<LocalRootZone>,
-        since: u64,
+        since: Revision,
         usage: RootUse,
         generation: RootGeneration,
         copy: Option<HeldRoot>,
@@ -182,9 +183,9 @@ impl LocalRootState {
     /// The state before any revision: no local root, and generation 0.
     pub(crate) fn starting() -> Self {
         Self {
-            revision: crate::live::Live::NOTHING_PUBLISHED,
+            revision: Revision::new(crate::live::Live::NOTHING_PUBLISHED),
             zone: None,
-            since: 0,
+            since: Revision::new(0),
             usage: RootUse::Off,
             generation: RootGeneration::default(),
             copy: None,
@@ -193,7 +194,7 @@ impl LocalRootState {
 
     /// The revision whose local root this is. It can be behind the snapshot of `Live` for a moment,
     /// never ahead of it.
-    pub fn revision(&self) -> u64 {
+    pub fn revision(&self) -> Revision {
         self.revision
     }
 
@@ -203,7 +204,7 @@ impl LocalRootState {
     }
 
     /// The token that a try of the local root carries: the revision since which it is at its id.
-    pub fn since(&self) -> u64 {
+    pub fn since(&self) -> Revision {
         self.since
     }
 

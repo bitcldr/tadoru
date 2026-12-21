@@ -9,6 +9,7 @@
 //! last step serves, and the zone stays stopped until then.
 
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 use dns_proto::Serial;
 use state::{WitnessRow, WitnessWrite};
@@ -145,7 +146,7 @@ impl ConfigManager {
             .flatten();
         let candidate = match kept {
             Some(zone) => zone,
-            None => match self.zone_as_read(id, published.revision) {
+            None => match self.zone_as_read(id, published.revision.value()) {
                 Ok(zone) => zone,
                 Err(reason) => return applying.locked().lasting(id, &reason),
             },
@@ -233,7 +234,7 @@ impl crate::command::Locked<'_> {
             self.stop_zone(id, &reason);
             return;
         }
-        if gone || running != Some(revision) {
+        if gone || running != Some(Revision::new(revision)) {
             self.lasting(
                 id,
                 "the result of a change of records that the move waited for settled, and the \
@@ -333,7 +334,7 @@ impl ConfigManager {
                 }
                 _ => false,
             })
-            .filter(|wait| Some(wait.revision) == running)
+            .filter(|wait| Some(wait.revision) == running.map(Revision::value))
             .and_then(|wait| wait.replayed);
         let Some(Head::At {
             place: replayed,
@@ -344,7 +345,7 @@ impl ConfigManager {
         else {
             return;
         };
-        if replayed != place || read != history || Some(revision) != running {
+        if replayed != place || read != history || Some(revision) != running.map(Revision::value) {
             return;
         }
         self.set_head(

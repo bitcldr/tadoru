@@ -461,7 +461,7 @@ impl Task {
             }
         }
         self.known = configured;
-        self.revision = Some(snapshot.revision);
+        self.revision = Some(snapshot.revision.value());
     }
 
     /// Delete the file of each stub to be forgotten, and forget its servers where that worked.
@@ -719,7 +719,7 @@ pub fn watch(
                 .is_none_or(|(revision, _)| *revision != snapshot.revision)
             {
                 let client = client_of(&snapshot).with_payload_marks(service.payload_marks());
-                task.client = Some((snapshot.revision, client));
+                task.client = Some((snapshot.revision.value(), client));
             }
             let now = Now::read();
             task.start_due(&held, now);
@@ -751,7 +751,7 @@ pub fn watch(
                     // revision in force, which the task may not have followed yet.
                     let revision = owner.snapshot().revision;
                     drop(owner);
-                    task.ask(ask, Now::read(), revision);
+                    task.ask(ask, Now::read(), revision.value());
                 }
                 changed = revisions.changed() => {
                     if changed.is_err() {
@@ -870,6 +870,7 @@ impl Task {
 pub mod testing {
     use super::*;
     use dns_proto::{Name, Serial};
+    use tadoru_core::Revision;
 
     pub fn name(text: &str) -> Name<'static> {
         Name::from_text(text).unwrap()
@@ -899,7 +900,7 @@ pub mod testing {
             })
             .collect();
         settings::Snapshot::new(
-            revision,
+            Revision::new(revision),
             settings::Node::default(),
             settings::Server::default(),
             settings::Blocking::default(),
@@ -947,6 +948,7 @@ mod tests {
     use super::testing::{Wanted, corp, learned_at, name, revision, soa};
     use super::*;
     use dns_proto::{Class, Message, Name, RData, Rcode, Record, RecordType, Ttl};
+    use tadoru_core::Revision;
 
     /// A primary of `corp.example` on loopback that holds `dc1.corp.example` at `address`. It
     /// drops the first `drops` copies of each question, and a silent one answers nothing. It
@@ -1387,7 +1389,7 @@ mod tests {
         let read = zone_store::learned_stubs::read(dir.path(), &corp(), &apex, &primaries).unwrap();
         assert_eq!(read.as_ref(), held.get(&corp()).as_deref());
         live.publish(revision(2, &[("corp", "corp.example", &primaries, true)]));
-        until_done(|| built.lock().unwrap().contains(&2)).await;
+        until_done(|| built.lock().unwrap().contains(&Revision::new(2))).await;
         assert_eq!(*built.lock().unwrap(), [1, 2], "a client per revision");
     }
 

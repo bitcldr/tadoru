@@ -1319,7 +1319,7 @@ impl ConfigManager {
         // against it, a change that is no change and a prerequisite that fails included. Review
         // found a deletion answered `Unchanged` against a zone that lacked the add it deleted.
         // `remake_missing` finished what an earlier writer left, before the row.
-        let bound = self.bound(id, published.revision)?;
+        let bound = self.bound(id, published.revision.value())?;
         // The zone serves its journal now, so the reason of the start or of a remake to keep it at
         // its files is over, whether or not the update changes anything. Taken to change only
         // where it names the zone, so an update refused below builds no view (`command/view.rs`).
@@ -1410,7 +1410,7 @@ impl ConfigManager {
 
         let mut journal = match bound {
             Bound::Journal(journal) => journal,
-            Bound::None => self.made_journal(id, published.revision)?,
+            Bound::None => self.made_journal(id, published.revision.value())?,
         };
         // The row of the witness is the last write before the append. A
         // failed row refuses the update, and nothing else is written for it.
@@ -1454,7 +1454,7 @@ impl ConfigManager {
             live,
             id,
             zones,
-            (&journal, published.revision),
+            (&journal, published.revision.value()),
             (place, history),
             carried,
             None,
@@ -1635,11 +1635,9 @@ impl ConfigManager {
             Ok(false) => {}
             Err(error) => return Err(failed(&error)),
         }
-        let record = self
-            .recorded_generation(Revision::new(revision))
-            .map_err(|e| failed(&e))?;
+        let record = self.recorded_generation(revision).map_err(|e| failed(&e))?;
         let record = record.ok_or_else(|| failed(&format!("revision {revision} has no record")))?;
-        let directory = self.generations.directory(Revision::new(revision));
+        let directory = self.generations.directory(revision);
         let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let mut out = Held::default();
         for id in held {
@@ -1689,7 +1687,7 @@ impl ConfigManager {
                 &zones_dir,
                 &at_files,
                 ZoneRecord::in_generation(&record, &id),
-                revision,
+                revision.value(),
                 ReadFor::Generation,
             );
             match reading {
@@ -1798,15 +1796,13 @@ impl ConfigManager {
     ) -> Result<(Snapshot, Replayed), CommandError> {
         let unserved = settings::live::reserved(self.live.as_deref(), unserved);
         let revision = unserved.revision;
-        let record = self
-            .recorded_generation(Revision::new(revision))?
-            .ok_or_else(|| {
-                CommandError::Invalid(settings::ConfigError::invalid(
-                    &self.roots.state.path,
-                    "generation",
-                    format!("revision {revision} has no record to replay its journals against"),
-                ))
-            })?;
+        let record = self.recorded_generation(revision)?.ok_or_else(|| {
+            CommandError::Invalid(settings::ConfigError::invalid(
+                &self.roots.state.path,
+                "generation",
+                format!("revision {revision} has no record to replay its journals against"),
+            ))
+        })?;
         let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let mut replayed = Replayed::default();
         let mut zones_after = Vec::new();
@@ -1831,7 +1827,7 @@ impl ConfigManager {
             if reader == ReadFor::Start {
                 replayed.read.push(id.clone());
             }
-            match self.replay_one(&zones_dir, served, recorded, revision, reader) {
+            match self.replay_one(&zones_dir, served, recorded, revision.value(), reader) {
                 Ok(one) => {
                     // A journal that is gone, or one that a cut or a remake made and did not read
                     // what it replaced. A command of the command line reads the doubt
@@ -2107,7 +2103,7 @@ impl crate::command::Locked<'_> {
                     &zones_dir,
                     served,
                     ZoneRecord::in_marks(marks, id),
-                    unserved.revision,
+                    unserved.revision.value(),
                     ReadFor::Generation,
                 ),
             };
@@ -2496,7 +2492,7 @@ impl ConfigManager {
             .filter_map(|(id, head)| match head {
                 Head::At {
                     revision, place, ..
-                } if *revision < snapshot.revision => {
+                } if *revision < snapshot.revision.value() => {
                     earlier.push((id.clone(), *place));
                     None
                 }
@@ -2721,7 +2717,7 @@ impl ZonesHandle<'_> {
             .live
             .as_ref()
             .map_or(settings::live::Live::NOTHING_PUBLISHED, |live| {
-                live.revision()
+                live.revision().value()
             });
         // Every zone that the start serves, listed ones too, is looked at for a checkpoint that
         // is due, with whether it has an update policy. A stopped zone takes none.
@@ -2752,7 +2748,7 @@ impl ZonesHandle<'_> {
         if waited
             || !copies.is_empty()
             || gate.changes_the_publish()
-            || replayed.needs_publish(live, revision)
+            || replayed.needs_publish(live, revision.value())
         {
             // Every list of differences starts empty at a start (`command/witness/lists.rs`).
             let mut emptied = witness::lists::EmptiedLists::default();
@@ -2770,10 +2766,12 @@ impl ZonesHandle<'_> {
         applying.locked().settle_replayed(&replayed);
         // The rows of changes of records that the recovery of the start left for the replay,
         // against what this call published, with every head of a zone that owes held already.
-        let stopped = applying.locked().settle_recovering(&replayed, revision);
+        let stopped = applying
+            .locked()
+            .settle_recovering(&replayed, revision.value());
         replayed.stopped.extend(stopped);
         self.manager.record_raised(&replayed);
-        self.manager.note_due_at_start(revision, &operators);
+        self.manager.note_due_at_start(revision.value(), &operators);
         Ok(replayed)
     }
 }
@@ -3724,12 +3722,13 @@ impl ConfigManager {
         // A writer finishes what an earlier writer left first: a `.new` of a remake that failed or
         // stopped after step 1 or 2. A finish that fails is a remake that fails. Before the policy
         // and `query_from`.
-        self.finish_journal(id, revision).inspect_err(|failure| {
-            self.set_at_files(
-                id,
-                format!("a journal that an earlier writer left cannot be finished: {failure}"),
-            );
-        })?;
+        self.finish_journal(id, revision.value())
+            .inspect_err(|failure| {
+                self.set_at_files(
+                    id,
+                    format!("a journal that an earlier writer left cannot be finished: {failure}"),
+                );
+            })?;
         // A frozen zone takes no update, so it makes no journal again either: a journal made again
         // would hold no freeze, and would thaw the zone without a thaw. The stop of a zone that
         // waits for its `SerialMove` is the move's own, which it lifts. Any other stop holds the
@@ -3766,7 +3765,7 @@ impl ConfigManager {
         if !matches!(writing.recorded(&self.control), Ok(false)) {
             return Ok(());
         }
-        let Ok(Some(record)) = self.recorded_generation(Revision::new(revision)) else {
+        let Ok(Some(record)) = self.recorded_generation(revision) else {
             return Ok(());
         };
         let marks = record
@@ -3774,8 +3773,7 @@ impl ConfigManager {
             .iter()
             .find(|marks| marks.zone == id.as_str());
         let listed = record.unmarked.iter().any(|zone| zone == id.as_str());
-        let Ok(Some((chain, journals))) =
-            self.chain_of_zone(id, Revision::new(revision), marks, listed, None)
+        let Ok(Some((chain, journals))) = self.chain_of_zone(id, revision, marks, listed, None)
         else {
             return Ok(());
         };
@@ -3836,7 +3834,7 @@ impl ConfigManager {
                 id.as_str(),
                 header.base,
                 header.base_checksum,
-                Revision::new(revision),
+                revision,
                 state::Replacement::Remake {
                     from: Some(current),
                 },
@@ -3865,7 +3863,7 @@ impl ConfigManager {
                         sequence: header.base,
                     },
                     history: history_start(&header),
-                    revision,
+                    revision: revision.value(),
                     header_base: header.base,
                 },
             );

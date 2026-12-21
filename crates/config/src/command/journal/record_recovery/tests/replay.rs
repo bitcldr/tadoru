@@ -510,7 +510,7 @@ fn a_record_that_does_not_read_gives_an_answer_with_no_version() {
             .lock_for_tests()
             .execute(
                 "UPDATE commands SET generation = NULL WHERE revision = ?1",
-                [i64::try_from(revision).unwrap()],
+                [i64::try_from(revision.value()).unwrap()],
             )
             .unwrap();
     });

@@ -50,7 +50,7 @@ pub(super) fn read_revision(live: &Live, password: &Password) -> (u64, Blocking,
         .with_rebinding(snapshot.server.rebinding().clone());
     drop(snapshot);
     let sources: Vec<Source> = blocking.sources().to_vec();
-    (running, blocking, way, sources)
+    (running.value(), blocking, way, sources)
 }
 
 /// The deadlines of a list file that did not read under another revision than `running` go.

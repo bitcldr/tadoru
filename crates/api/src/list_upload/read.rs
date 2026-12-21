@@ -165,7 +165,7 @@ pub(crate) async fn read_list_file(
     drop(snapshot);
     #[cfg(test)]
     let deadline = hooks::read_deadline(id.as_str()).unwrap_or(deadline);
-    let charge = match size_of(&state, revision, &place, deadline).await {
+    let charge = match size_of(&state, revision.value(), &place, deadline).await {
         Err(problem) => return problem.into_response(),
         Ok(size) if size.is_some_and(|size| size <= LARGE) => None,
         // A file larger than 1 MiB, or one whose size does not read: the read that follows then
@@ -184,12 +184,12 @@ pub(crate) async fn read_list_file(
     let reading = tokio::task::spawn_blocking(move || {
         #[cfg(test)]
         hooks::reach(hooks::Step::File, &key);
-        let found = match manager.file_of(revision, &reading_place) {
+        let found = match manager.file_of(revision.value(), &reading_place) {
             Ok(Some(mut bytes)) => {
                 bytes.shrink_to_fit();
                 #[cfg(test)]
                 hooks::reach(hooks::Step::Tag, &key);
-                let identity = manager.record_identity(revision).ok().flatten();
+                let identity = manager.record_identity(revision.value()).ok().flatten();
                 // On this thread too: the check of 16 MiB is work for no thread of the runtime.
                 let kind = match std::str::from_utf8(&bytes) {
                     Ok(_) => TEXT,
@@ -208,7 +208,7 @@ pub(crate) async fn read_list_file(
             Err(error) => {
                 // The words of the error name the state root, so they go to the log alone.
                 tracing::warn!(
-                    revision,
+                    revision = revision.value(),
                     reason = %error,
                     "a list file of the configuration did not read as its record says"
                 );
@@ -234,7 +234,7 @@ pub(crate) async fn read_list_file(
             .into_response();
         }
     };
-    let moved = running != Some(Revision::new(revision));
+    let moved = running != Some(revision);
     match found {
         Found::File(held, kind, identity) => {
             #[cfg(test)]
@@ -242,14 +242,14 @@ pub(crate) async fn read_list_file(
             #[cfg(not(test))]
             let delivery = DELIVERY;
             let body = delivered(watch, held, tokio::time::Instant::now() + delivery);
-            answer(body, kind, revision, identity, moved)
+            answer(body, kind, revision.value(), identity, moved)
         }
         Found::Absent => Problem::not_found(format!(
             "revision {revision} holds no file at {}, which source {id} reads",
             place.display()
         ))
         .into_response(),
-        Found::Unread if moved => stale(revision).into_response(),
+        Found::Unread if moved => stale(revision.value()).into_response(),
         Found::Unread => Problem::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "storage",

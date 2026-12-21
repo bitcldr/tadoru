@@ -1,6 +1,7 @@
 //! The entries of an answer for the zones that take the default of `query_from`.
 
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 use super::*;
 
@@ -42,7 +43,7 @@ fn snapshot(
     zones: Vec<zone::Zone>,
 ) -> crate::Snapshot {
     crate::Snapshot::new(
-        revision,
+        Revision::new(revision),
         node,
         server,
         crate::Blocking::default(),

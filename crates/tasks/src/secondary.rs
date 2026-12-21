@@ -1332,7 +1332,7 @@ impl Task {
             .root
             .as_ref()
             .and_then(root::follow::RootFollow::revision_read)
-            .is_some_and(|revision| revision > snapshot.revision);
+            .is_some_and(|revision| revision > snapshot.revision.value());
         self.followed.retain(|id, followed| match followed.kind {
             Kind::Root => root_later || !configured.contains_key(id),
             Kind::Secondary => configured
@@ -1437,7 +1437,7 @@ impl Task {
                 (id, generation)
             })
             .collect();
-        self.revision = Some(snapshot.revision);
+        self.revision = Some(snapshot.revision.value());
     }
 
     /// Take the published zones of `snapshot`, which the turn read after it copied the value
@@ -1487,14 +1487,15 @@ impl Task {
             let read = read(&shared, Arc::clone(&snapshot)).await;
             Job::Read(snapshot, read)
         });
-        self.flights.insert(handle.id(), Flight::Read(revision));
+        self.flights
+            .insert(handle.id(), Flight::Read(revision.value()));
     }
 
     /// Whether the read of a revision is due at `now` for `snapshot`: the task has not followed its
     /// revision, or the last read failed, and no read runs. A revision whose read failed waits for
     /// [`REMOVAL_RETRY`] from the failure.
     fn read_due(&self, snapshot: &settings::Snapshot, now: tokio::time::Instant) -> bool {
-        (self.revision != Some(snapshot.revision) || self.unread)
+        (self.revision != Some(snapshot.revision.value()) || self.unread)
             && !self.reading()
             && self.read_failed.is_none_or(|(revision, at)| {
                 revision != snapshot.revision || now >= at + REMOVAL_RETRY
@@ -1518,10 +1519,10 @@ impl Task {
             }
             Err(why) => {
                 self.unread = true;
-                self.read_failed = Some((snapshot.revision, tokio::time::Instant::now()));
+                self.read_failed = Some((snapshot.revision.value(), tokio::time::Instant::now()));
                 tracing::warn!(
                     target: TARGET,
-                    revision = snapshot.revision,
+                    revision = snapshot.revision.value(),
                     %why,
                     "the secondary zones of a revision did not read, and the task tries again"
                 );
@@ -1856,7 +1857,7 @@ impl Task {
         #[cfg(test)]
         shared.hooks.before_admit.run();
         live.while_current(|published| {
-            if self.unread || self.revision != Some(published.revision) {
+            if self.unread || self.revision != Some(published.revision.value()) {
                 return false;
             }
             self.admitted(shared, id, now, full, keys.as_deref());
@@ -2100,7 +2101,7 @@ impl Task {
             })
             .map(|(id, since)| zone::copy::RootFollowed {
                 id: id.clone(),
-                since,
+                since: since.value(),
             });
         CopyTries { zones, root }
     }
@@ -2718,7 +2719,7 @@ fn spawned(
                     }
                     if task.read_due(&snapshot, tokio::time::Instant::now()) {
                         let client = client_of(&snapshot);
-                        task.client = Some((snapshot.revision, client));
+                        task.client = Some((snapshot.revision.value(), client));
                         task.start_read(&shared, Arc::clone(&snapshot));
                     }
                     let now = Now::read(shared.wall);
@@ -2782,7 +2783,7 @@ fn spawned(
                             // revision in force, which the task may not have followed yet.
                             let revision = owner.snapshot().revision;
                             drop(owner);
-                            task.ask(&shared, ask, Now::read(shared.wall), revision);
+                            task.ask(&shared, ask, Now::read(shared.wall), revision.value());
                         }
                         release = released(task.releasing.as_mut()), if task.releasing.is_some() => {
                             match (release, task.syncs.as_mut()) {

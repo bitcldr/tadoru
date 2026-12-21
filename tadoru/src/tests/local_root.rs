@@ -363,9 +363,7 @@ impl Rig {
             }
             stubs => stubs,
         });
-        self.reload
-            .service
-            .reload(tadoru_core::Revision::new(snapshot.revision), settings);
+        self.reload.service.reload(snapshot.revision, settings);
         rooted
     }
 
@@ -811,10 +809,7 @@ fn restores(runtime: &tokio::runtime::Runtime, rig: &Rig, most: Duration) -> boo
     {
         let _entered = runtime.enter();
         let settings = rig.reload.settings_for(&rig.live.snapshot());
-        service.reload(
-            tadoru_core::Revision::new(rig.live.snapshot().revision),
-            settings,
-        );
+        service.reload(rig.live.snapshot().revision, settings);
     }
     let started = snapshots::Snapshots::start(
         runtime.handle(),

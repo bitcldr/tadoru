@@ -2,6 +2,7 @@
 //! ledger did not take is written again, where the zone owes it, before a writer of its journal
 //! goes on. Each writer calls it.
 
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 use tadoru_core::{CommandId, CommandState};
 
@@ -526,7 +527,7 @@ impl ConfigManager {
             Some(head) => head == restore,
             None => false,
         };
-        if left && running == Some(revision) {
+        if left && running == Some(Revision::new(revision)) {
             self.set_head(id, restore);
         }
     }

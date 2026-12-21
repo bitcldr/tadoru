@@ -280,7 +280,7 @@ fn a_rollback_moves_past_the_serial_that_the_server_serves() {
     submit(&manager, "at-500", at_500, 220);
     let unserved = manager.snapshot_of(at_520).unwrap();
     let mut snapshot = (*live.snapshot()).clone();
-    snapshot.revision = at_520;
+    snapshot.revision = Revision::new(at_520);
     snapshot.zones =
         Arc::new(settings::zones::check(&manager.roots.config.path, unserved.zones).unwrap());
     live.publish(snapshot);
@@ -585,7 +585,7 @@ fn a_rollback_moves_past_the_serial_of_a_stopped_zone() {
     let zones = settings::zones::check(&manager.roots.config.path, unserved.zones).unwrap();
     let stop = (zone::ZoneId::new("static-test").unwrap(), "stopped".into());
     let mut snapshot = (*live.snapshot()).clone();
-    snapshot.revision = at_520;
+    snapshot.revision = Revision::new(at_520);
     snapshot.zones = Arc::new(zones.with_stopped(&[stop]));
     live.publish(snapshot);
     assert_eq!(rolled_back(&manager, made), records_at(521, OLD));

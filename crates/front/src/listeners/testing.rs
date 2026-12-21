@@ -60,7 +60,7 @@ pub fn listening_with(revision: u64, addresses: &[SocketAddr], workers: u32) -> 
     .unwrap();
     let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
     Snapshot::new(
-        revision,
+        Revision::new(revision),
         node,
         Server::default(),
         settings::Blocking::default(),
@@ -250,7 +250,7 @@ pub fn serving_doors(
     .unwrap();
     let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
     Snapshot::new(
-        revision,
+        Revision::new(revision),
         node,
         Server::default(),
         settings::Blocking::default(),

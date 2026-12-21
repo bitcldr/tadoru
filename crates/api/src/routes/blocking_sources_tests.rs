@@ -29,7 +29,7 @@ async fn the_sources_route_reports_what_each_source_is_doing() {
     .expect("a checked file");
     let sources = blocking_file.sources().to_vec();
     state.live.publish(settings::Snapshot::new(
-        7,
+        Revision::new(7),
         settings::Node::default(),
         settings::Server::default(),
         blocking_file,
@@ -155,7 +155,7 @@ async fn a_record_from_another_address_is_not_reported() {
     .expect("a checked file");
     let source = blocking_file.sources()[0].clone();
     state.live.publish(settings::Snapshot::new(
-        2,
+        Revision::new(2),
         settings::Node::default(),
         settings::Server::default(),
         blocking_file,

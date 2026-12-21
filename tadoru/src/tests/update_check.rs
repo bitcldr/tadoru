@@ -139,7 +139,7 @@ fn revision(revision: u64, node: &str) -> settings::Snapshot {
     let node: settings::raw::Node = toml::from_str(&text).unwrap();
     let node = settings::Node::validate(node, std::path::Path::new("node.toml")).unwrap();
     settings::Snapshot::new(
-        revision,
+        Revision::new(revision),
         node,
         server,
         blocking,

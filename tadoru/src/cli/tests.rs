@@ -414,7 +414,7 @@ fn the_checks_of_the_command_line_refuse_an_unpinned_primary_with_no_root() {
     use config::command::Preflight as _;
     let snapshot = |copies| {
         settings::Snapshot::new(
-            2,
+            Revision::new(2),
             settings::Node::default(),
             settings::Server::default(),
             settings::Blocking::default(),
@@ -466,7 +466,7 @@ fn the_checks_of_the_command_line_refuse_by_cause() {
         let node: settings::raw::Node = toml::from_str(node).unwrap();
         let server: settings::raw::Server = toml::from_str(server).unwrap();
         settings::Snapshot::new(
-            2,
+            Revision::new(2),
             settings::Node::validate(node, Path::new("node.toml")).unwrap(),
             settings::Server::validate(server, Path::new("server.toml")).unwrap(),
             settings::Blocking::default(),

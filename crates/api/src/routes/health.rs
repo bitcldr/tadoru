@@ -1061,7 +1061,7 @@ pub(super) async fn health(
     let reports = state.queries.as_ref().map(query_log::LogStore::reports);
     Json(Health {
         live: true,
-        revision: Revision::new(snapshot.revision),
+        revision: snapshot.revision,
         listen: snapshot
             .node
             .listen()

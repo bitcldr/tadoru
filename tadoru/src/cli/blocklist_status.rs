@@ -632,7 +632,7 @@ fn pass_over_held(
     #[cfg(test)]
     after_the_routes();
     let live = std::sync::Arc::new(settings::Live::new(settings::Snapshot::new(
-        running.unwrap_or_default().value(),
+        running.unwrap_or_default(),
         node,
         settings::Server::default(),
         blocking,

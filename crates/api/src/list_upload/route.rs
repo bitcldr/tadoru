@@ -259,12 +259,12 @@ pub async fn upload(
         headers: &headers,
         identity: &identity,
         caller: &caller,
-        base,
+        base: base.value(),
         deadline,
         act: super::landing::Act::Upload,
         summary: None,
     };
-    match write::stale(&state.config, against.as_ref(), base, deadline).await {
+    match write::stale(&state.config, against.as_ref(), base.value(), deadline).await {
         Ok(None) => {}
         Ok(Some(stale)) => return refused(&request, &asked.source, stale).await,
         Err(problem) => return problem.into_response(),
@@ -316,11 +316,17 @@ pub async fn upload(
         }
         Err(problem) => return problem.into_response(),
     };
-    let held =
-        match write::held_at(&state.config, base, deadline, super::landing::Act::Upload).await {
-            Ok(held) => held,
-            Err(problem) => return problem.into_response(),
-        };
+    let held = match write::held_at(
+        &state.config,
+        base.value(),
+        deadline,
+        super::landing::Act::Upload,
+    )
+    .await
+    {
+        Ok(held) => held,
+        Err(problem) => return problem.into_response(),
+    };
     let built = match write::built(planned, text, held, charge.clone(), deadline).await {
         Ok(built) => built,
         Err(problem) => return problem.into_response(),

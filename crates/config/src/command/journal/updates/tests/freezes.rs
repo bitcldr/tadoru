@@ -1416,7 +1416,7 @@ fn a_freeze_of_a_zone_that_cannot_take_one_is_refused() {
 fn a_freeze_under_a_live_snapshot_of_another_revision_is_refused() {
     let (dir, manager, live) = serving();
     let mut other = (*live.snapshot()).clone();
-    other.revision += 100;
+    other.revision = Revision::new(other.revision.value() + 100);
     live.publish(other);
     let error = manager
         .zones()

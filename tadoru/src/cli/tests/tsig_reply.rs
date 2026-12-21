@@ -2,6 +2,7 @@
 //! it, and each that it refuses.
 
 use super::*;
+use tadoru_core::Revision;
 
 /// A list as the route writes it, with names that hold an escape of their form, `\032` and `\"`,
 /// reads into the words of this command. Break: a name read with its JSON escape left in.
@@ -449,7 +450,7 @@ fn each_setting_that_used_by_writes_reads() {
     ))
     .unwrap();
     let mut snapshot = settings::Snapshot::new(
-        2,
+        Revision::new(2),
         settings::Node::default(),
         settings::Server::default(),
         settings::Blocking::default(),

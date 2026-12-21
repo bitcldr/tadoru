@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 use arc_swap::ArcSwap;
 use dns_proto::Name;
@@ -54,7 +55,7 @@ fn catalog_at(name: &str, revision: u64) -> crate::Snapshot {
         &["catalog"],
         ASK,
     );
-    snapshot.revision = revision;
+    snapshot.revision = Revision::new(revision);
     snapshot
 }
 
@@ -93,7 +94,7 @@ fn a_key_taken_out_after_the_publish_shows_in_the_next_read() {
         &[],
         ASK,
     );
-    named.revision = 2;
+    named.revision = Revision::new(2);
     live.publish(named);
     assert!(
         !codes(&live.warnings()).contains(&WarningCode::TransferUnheldKey),
@@ -121,7 +122,7 @@ fn a_list_of_another_revision_is_built_again_from_the_snapshot() {
         &[],
         ASK,
     );
-    open.revision = 4;
+    open.revision = Revision::new(4);
     let live = crate::Live::new(open);
     assert_eq!(codes(&live.warnings()), [WarningCode::TransferWholeFamily]);
 }
@@ -133,7 +134,11 @@ fn a_list_of_another_revision_is_built_again_from_the_snapshot() {
 fn an_older_list_never_writes_over_a_newer_one() {
     let live = crate::Live::new(catalog_at("catalog.invalid", 1));
     live.publish_after(catalog_at("catalog2.invalid", 2), |_| {});
-    live.keep_warnings(1, &live.snapshot().zones, CappedWarnings::of(Vec::new()));
+    live.keep_warnings(
+        Revision::new(1),
+        &live.snapshot().zones,
+        CappedWarnings::of(Vec::new()),
+    );
     assert_eq!(codes(&live.warnings()), RENAMED);
 }
 
@@ -147,7 +152,7 @@ fn an_update_of_the_zones_alone_gives_the_list_of_its_zones() {
     let aname = "@ IN ANAME ns.dynamic.test.\n";
     let zones = |records: &str| set_ok(&primary("home", "home.example", open, records));
     let mut first = snapshot(zones(aname), &[], ASK);
-    first.revision = 2;
+    first.revision = Revision::new(2);
     let live = crate::Live::new(catalog_at("catalog.invalid", 1));
     live.publish(first);
     let aname_codes = [WarningCode::TransferWholeFamily, WarningCode::TransferAname];
@@ -167,10 +172,10 @@ fn an_update_of_the_zones_alone_gives_the_list_of_its_zones() {
 fn an_update_of_the_zones_alone_keeps_the_entries_of_the_default() {
     let zones = |records: &str| set_ok(&primary("home", "home.example", "", records));
     let mut first = snapshot(zones(""), &[], "");
-    first.revision = 1;
+    first.revision = Revision::new(1);
     let live = crate::Live::new(first);
     let mut second = snapshot(zones(""), &[], "");
-    second.revision = 2;
+    second.revision = Revision::new(2);
     live.publish(second);
     assert!(
         !codes(&live.warnings()).contains(&WarningCode::ZoneReachDefault),
@@ -198,7 +203,7 @@ fn an_update_of_the_zones_alone_keeps_the_entries_of_the_default() {
 fn the_moment_after_the_store_reads_the_kept_entries_of_the_default() {
     let zones = |records: &str| set_ok(&primary("home", "home.example", "", records));
     let mut first = snapshot(zones(""), &[], "");
-    first.revision = 1;
+    first.revision = Revision::new(1);
     let live = Arc::new(crate::Live::new(first));
     let seen: Arc<std::sync::Mutex<Option<Vec<WarningCode>>>> = Arc::default();
     {
@@ -209,7 +214,7 @@ fn the_moment_after_the_store_reads_the_kept_entries_of_the_default() {
         }));
     }
     let mut second = snapshot(zones(""), &[], "");
-    second.revision = 2;
+    second.revision = Revision::new(2);
     live.publish(second);
     let seen = seen
         .lock()

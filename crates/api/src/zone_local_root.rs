@@ -435,7 +435,7 @@ fn follows(
     let named = local.zone().is_some_and(|zone| zone.id() == id);
     let root = RootFollowed {
         id: id.clone(),
-        since: local.since(),
+        since: local.since().value(),
     };
     named && report.root.as_ref() == Some(&root) && report.zones.contains_key(id)
 }

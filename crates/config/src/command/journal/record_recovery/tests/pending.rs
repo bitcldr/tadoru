@@ -733,7 +733,7 @@ pub(super) fn pending_in(
         caller: "acct-1",
         fingerprint: sent.change().fingerprint(),
         precondition: None,
-        revision: Revision::new(revision),
+        revision,
         zone,
         user: "op",
         counts_shared_quotas: true,
@@ -745,7 +745,7 @@ pub(super) fn pending_in(
         .start_record_change(
             &request,
             &crate::command::journal::record_submit::RECORD_LIMITS,
-            &manager.journal_bases(revision).unwrap(),
+            &manager.journal_bases(revision.value()).unwrap(),
             UnixSeconds::new(210),
             |_| state::RecordStart::Pending { place, outcomes },
         )
@@ -883,7 +883,7 @@ fn a_change_that_waits_holds_back_the_prune_of_its_journal() {
         caller: "acct-1",
         fingerprint: sent.change().fingerprint(),
         precondition: None,
-        revision: Revision::new(revision),
+        revision,
         zone: "example-test",
         user: "op",
         counts_shared_quotas: true,
@@ -895,7 +895,7 @@ fn a_change_that_waits_holds_back_the_prune_of_its_journal() {
         .start_record_change(
             &request,
             &crate::command::journal::record_submit::RECORD_LIMITS,
-            &manager.journal_bases(revision).unwrap(),
+            &manager.journal_bases(revision.value()).unwrap(),
             UnixSeconds::new(450),
             |_| state::RecordStart::Pending { place, outcomes },
         )

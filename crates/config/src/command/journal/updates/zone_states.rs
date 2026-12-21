@@ -1,7 +1,6 @@
 //! The states of the zones that the health report names.
 
 use std::sync::Arc;
-use tadoru_core::Revision;
 
 use zone::ZoneId;
 
@@ -34,11 +33,13 @@ impl ZonesHandle<'_> {
         // that does not read marks no zone at its head, the safe side.
         let read = self
             .manager
-            .recorded_generation(Revision::new(snapshot.revision))
+            .recorded_generation(snapshot.revision)
             .and_then(|record| {
                 record
                     .map(|record| {
-                        let listed = self.manager.listed_in(&record, snapshot.revision, false)?;
+                        let listed =
+                            self.manager
+                                .listed_in(&record, snapshot.revision.value(), false)?;
                         Ok((listed, marked_at_head(&record)))
                     })
                     .transpose()
@@ -49,7 +50,7 @@ impl ZonesHandle<'_> {
             Err(error) => {
                 tracing::warn!(
                     error = %error.logged(),
-                    revision = snapshot.revision,
+                    revision = snapshot.revision.value(),
                     "the record of the revision cannot be read, so the health report names no \
                      zone that it lists"
                 );

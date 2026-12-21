@@ -192,7 +192,7 @@ pub async fn convert(
             summary: Some(summary(&id, &asked)),
             caller: &caller,
             problem,
-            base,
+            base: base.value(),
             deadline,
             keep: charge.clone(),
             warned: crate::routes::Warned::Unlisted,
@@ -205,7 +205,7 @@ pub async fn convert(
                     caller: &caller,
                     turned_off: Vec::new(),
                     refine: convert_refined,
-                    base: Some(base),
+                    base: Some(base.value()),
                     deadline: Some(deadline),
                     keep: charge.clone(),
                     warned: crate::routes::Warned::Unlisted,
@@ -344,7 +344,7 @@ pub async fn check(
             Built::Refused(problem) => {
                 let judging = crate::dry_run::Judging {
                     against: against.clone(),
-                    base,
+                    base: base.value(),
                     deadline,
                     held: Arc::clone(&place),
                     keep: charge.clone(),
@@ -361,7 +361,7 @@ pub async fn check(
             Ok(Some(named)) => named,
             Ok(None) => match &against {
                 Some(against) => config::command_id_against("api", &identity, against),
-                None => config::command_id("api", &identity, Revision::new(base)),
+                None => config::command_id("api", &identity, base),
             },
             Err(problem) => return problem.into_response(),
         };
@@ -408,7 +408,10 @@ pub async fn check(
                 .into_response();
             }
         };
-        let judged = Judged { base, judged };
+        let judged = Judged {
+            base: base.value(),
+            judged,
+        };
         match checked_of(&state, &caller, &zone, keyed, judged, dry).await {
             Step::Answer(answer) => return answer,
             Step::Again => continue,
@@ -614,7 +617,7 @@ pub(crate) async fn built_on(
         // A kind outside the zones of the view, such as the local root, is still the kind of a
         // zone: its refusal comes before the answer that no zone is there. Any read that fails
         // leaves that answer.
-        if let Ok(Some(meta)) = old_meta(state, id, snapshot.revision, deadline).await
+        if let Ok(Some(meta)) = old_meta(state, id, snapshot.revision.value(), deadline).await
             && let Err(config::NoPair(words)) = config::convert_source(id, &meta, to_stub)
         {
             return Built::Refused(kind_refused(words));
@@ -626,11 +629,11 @@ pub(crate) async fn built_on(
     if crate::zone_catalog::is_catalog(snapshot, id) {
         return Built::Refused(kind_refused(crate::zone_catalog::kind_words(id)));
     }
-    let files = match files_of(state, id, snapshot.revision, deadline).await {
+    let files = match files_of(state, id, snapshot.revision.value(), deadline).await {
         Ok(files) => files,
         Err(built) => return built,
     };
-    let meta = match old_meta(state, id, snapshot.revision, deadline).await {
+    let meta = match old_meta(state, id, snapshot.revision.value(), deadline).await {
         Ok(Some(meta)) => meta,
         // The record holds no such zone, as the applier answers.
         Ok(None) => return Built::Refused(Problem::not_found(format!("no zone {id}"))),

@@ -200,7 +200,7 @@ fn with_stubs_as(role: Role) -> (tempfile::TempDir, Router, InForce, u64) {
         dir,
         crate::router(state, crate::Door::Socket),
         in_force,
-        revision,
+        revision.value(),
     )
 }
 
@@ -558,7 +558,7 @@ async fn one_zone_gives_where_each_aname_owner_stands() {
         },
     );
     let fresh = tadoru_core::AnameReport {
-        revision: tadoru_core::Revision::new(revision),
+        revision,
         sampled: Some(at(1_789_137_404)),
         owners,
     };
@@ -582,7 +582,7 @@ async fn one_zone_gives_where_each_aname_owner_stands() {
     // A report of the revision before says nothing of the owners of this one. Review found
     // its states shown under the view of a later revision.
     report.store(Arc::new(tadoru_core::AnameReport {
-        revision: tadoru_core::Revision::new(revision - 1),
+        revision: tadoru_core::Revision::new(revision.value() - 1),
         ..fresh
     }));
     let (_, _, body) = call(&router, get("/api/zones/flat-zone")).await;
@@ -752,7 +752,7 @@ async fn one_zone_gives_the_serials_of_its_row_in_the_witness() {
     assert_eq!(status, StatusCode::OK, "{body}");
     absent(&body);
 
-    let snapshot = manager.snapshot_of(live.revision()).unwrap();
+    let snapshot = manager.snapshot_of(live.revision().value()).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {
@@ -837,7 +837,7 @@ async fn one_zone_reads_its_serials_while_a_writer_holds_the_witness() {
     let live = Arc::clone(&state.live);
     let router = crate::testing::router(state, crate::Door::Socket);
     manager.witness().open_witness(400).unwrap();
-    let snapshot = manager.snapshot_of(live.revision()).unwrap();
+    let snapshot = manager.snapshot_of(live.revision().value()).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {

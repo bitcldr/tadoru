@@ -22,7 +22,7 @@ fn a_written_default_list_taken_out_logs_no_line_and_answers_the_entry() {
     let revision = |revision: u64, server: &str| {
         let raw: settings::raw::Server = toml::from_str(server).unwrap();
         settings::Snapshot::new(
-            revision,
+            Revision::new(revision),
             node.clone(),
             settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap(),
             settings::Blocking::default(),

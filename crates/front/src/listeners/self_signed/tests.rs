@@ -12,6 +12,7 @@
 use std::net::SocketAddr;
 use std::sync::mpsc;
 use std::time::UNIX_EPOCH;
+use tadoru_core::Revision;
 
 use sha2::{Digest as _, Sha256};
 
@@ -95,7 +96,7 @@ fn snapshot(revision: u64, text: &str) -> settings::Snapshot {
         toml::from_str(&format!("udp_workers = 1\nmetrics_listen = \"\"\n{text}")).unwrap();
     let node = settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
     settings::Snapshot::new(
-        revision,
+        Revision::new(revision),
         node,
         settings::Server::default(),
         settings::Blocking::default(),

@@ -78,7 +78,7 @@ fn notifying(id: &str, serial: u32, targets: &[SocketAddr]) -> Zone {
 /// The revision `revision` of `node`, with `zones`.
 fn on_node(revision: u64, node: settings::Node, zones: Vec<Zone>) -> settings::Snapshot {
     settings::Snapshot::new(
-        revision,
+        Revision::new(revision),
         node,
         settings::Server::default(),
         settings::Blocking::default(),

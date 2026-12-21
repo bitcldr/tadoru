@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tadoru_core::Revision;
 
 use arc_swap::ArcSwap;
 use dns_proto::Name;
@@ -343,7 +344,7 @@ fn a_key_that_the_set_does_not_hold_warns_once_for_each_file() {
 /// The snapshot of revision `revision` with `zones`.
 fn snapshot(revision: u64, zones: Zones) -> crate::Snapshot {
     crate::Snapshot::new(
-        revision,
+        Revision::new(revision),
         crate::Node::default(),
         crate::Server::default(),
         crate::Blocking::default(),

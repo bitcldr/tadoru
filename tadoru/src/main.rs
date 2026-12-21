@@ -1614,7 +1614,7 @@ fn load_blocklists(
             signal = stops.asked() => Err(signal),
             loaded = async {
                 held_for_tests_async("TADORU_TEST_HOLD_IN_LOAD").await;
-                let revision = tadoru_core::Revision::new(held.revision);
+                let revision = held.revision;
                 blocklist_sources::load(manager, revision, &held.blocking, compiled).await
             } => Ok(loaded),
         }
@@ -3387,16 +3387,21 @@ impl Reload {
             (self.service.revision() != 0).then(|| self.service.settings().blocking.enabled);
         let reach_before = (self.service.revision() != 0)
             .then(|| zone_reach::took_default(&self.service.settings()));
-        let revision = tadoru_core::Revision::new(snapshot.revision);
+        let revision = snapshot.revision;
         self.service.reload(revision, self.settings_for(snapshot));
         warn_setting(
             enabled_before,
             snapshot.blocking.enabled(),
-            snapshot.revision,
+            snapshot.revision.value(),
         );
         let reach = settings::zone_reach::taking_default(&snapshot.server, &snapshot.zones);
-        zone_reach::note(reach_before, reach, &snapshot.node, snapshot.revision);
-        exposure::note(&snapshot.node, snapshot.revision);
+        zone_reach::note(
+            reach_before,
+            reach,
+            &snapshot.node,
+            snapshot.revision.value(),
+        );
+        exposure::note(&snapshot.node, snapshot.revision.value());
         let (limits, stale, bytes) = cache_policy(settings);
         self.cache.reload(limits, stale, bytes);
 
@@ -3482,11 +3487,11 @@ impl Reload {
                 .spawn(async move { service.probe_signatures(&found).await });
         }
 
-        gauge!(telemetry::RUNNING_REVISION).set(revision_as_f64(snapshot.revision));
+        gauge!(telemetry::RUNNING_REVISION).set(revision_as_f64(snapshot.revision.value()));
         report_setting(&snapshot.blocking);
 
         tracing::info!(
-            revision = snapshot.revision,
+            revision = snapshot.revision.value(),
             listening = self.listeners.serving(),
             upstreams = settings.forwarders().len(),
             cache_bytes = bytes,
@@ -3744,7 +3749,7 @@ async fn run(
 
     tracing::info!(
         version = RELEASE_VERSION,
-        revision = snapshot.revision,
+        revision = snapshot.revision.value(),
         %listen,
         %metrics,
         workers = snapshot.node.udp_workers().count(),

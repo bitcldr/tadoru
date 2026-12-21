@@ -66,7 +66,9 @@ impl ConfigManager {
             .ok_or(PruneFailure::NoConfiguration)?;
         #[cfg(test)]
         BASES_BUILT.with(|built| built.set(built.get() + 1));
-        let bases = self.journal_bases(revision).map_err(bases_failure)?;
+        let bases = self
+            .journal_bases(revision.value())
+            .map_err(bases_failure)?;
         #[cfg(test)]
         if let Some(hook) = AROUND_DELETE.with(std::cell::Cell::get) {
             hook(self);
@@ -267,10 +269,7 @@ mod tests {
             300,
         );
         let revision = manager.live.as_ref().unwrap().snapshot().revision;
-        let record = manager
-            .recorded_generation(Revision::new(revision))
-            .unwrap()
-            .unwrap();
+        let record = manager.recorded_generation(revision).unwrap().unwrap();
         assert_eq!(record.unmarked, ["example-test"]);
         let pinned = kept(&manager, 1, (journal, 0));
         let loose = kept(&manager, 2, ([7; 16], 2));
@@ -303,10 +302,7 @@ mod tests {
             )
             .unwrap();
         let revision = manager.live.as_ref().unwrap().snapshot().revision;
-        let record = manager
-            .recorded_generation(Revision::new(revision))
-            .unwrap()
-            .unwrap();
+        let record = manager.recorded_generation(revision).unwrap().unwrap();
         assert_eq!(record.unmarked, ["example-test"]);
         let pinned = kept(&manager, 1, (journal, 0));
         let loose = kept(&manager, 2, ([7; 16], 2));
@@ -525,7 +521,7 @@ mod tests {
         );
         kept(&manager, 1, (journal, 0));
         let revision = manager.live.as_ref().unwrap().snapshot().revision;
-        let bases = manager.journal_bases(revision).unwrap();
+        let bases = manager.journal_bases(revision.value()).unwrap();
         let limits = state::RecordLimits {
             server_pinned: std::num::NonZeroU64::MIN,
             ..crate::command::prune::record_prune::tests::WIDE
@@ -535,7 +531,7 @@ mod tests {
             caller: "alice",
             fingerprint: [0x11; 32],
             precondition: None,
-            revision: Revision::new(revision),
+            revision,
             zone: "other-zone",
             user: "operator",
             summary: "zone records",

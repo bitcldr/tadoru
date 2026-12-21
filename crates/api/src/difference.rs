@@ -233,7 +233,7 @@ pub(crate) async fn difference(
     // The permit goes with the reads, so a client that hangs up frees it when they end.
     let compared = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        compare(&config, running, target, after.as_deref(), limit)
+        compare(&config, running.value(), target, after.as_deref(), limit)
     })
     .await;
     match compared {

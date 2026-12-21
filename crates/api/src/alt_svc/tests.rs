@@ -204,7 +204,7 @@ fn publish(live: &settings::Live, text: &str) {
     let raw: settings::raw::Node = toml::from_str(text).unwrap();
     let node = settings::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
     let mut next = (*live.snapshot()).clone();
-    next.revision += 1;
+    next.revision = tadoru_core::Revision::new(next.revision.value() + 1);
     next.node = node;
     live.publish(next);
 }

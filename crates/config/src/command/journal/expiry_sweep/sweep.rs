@@ -175,7 +175,7 @@ impl ConfigManager {
         if at_files {
             return Some(ExpiryOutcome::Passed(PassedOver::AtFiles));
         }
-        match self.listed_unanchored(id, published.revision) {
+        match self.listed_unanchored(id, published.revision.value()) {
             Ok(Some(false)) => None,
             Ok(Some(true)) => Some(ExpiryOutcome::Passed(PassedOver::Listed)),
             // Nothing says whether the zone serves its journal, so the sweep fails and tries again
@@ -214,7 +214,7 @@ impl crate::command::Locked<'_> {
             return ExpiryOutcome::Passed(PassedOver::NotHeld);
         };
         // The zone served holds every transaction of its journal before anything is judged.
-        let bound = match self.bound(id, published.revision) {
+        let bound = match self.bound(id, published.revision.value()) {
             Ok(bound) => bound,
             Err(failure) => return failed(failure.to_string()),
         };
@@ -330,7 +330,7 @@ impl crate::command::Locked<'_> {
                 written: &written,
                 serials,
                 bound,
-                revision: published.revision,
+                revision: published.revision.value(),
                 zones,
                 carried,
                 emptied,

@@ -233,7 +233,7 @@ async fn a_held_bind_names_the_setting_of_its_entry() {
         .unwrap();
         let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
         let snapshot = Snapshot::new(
-            1,
+            Revision::new(1),
             node,
             Server::default(),
             settings::Blocking::default(),
@@ -310,7 +310,7 @@ pub(crate) fn serving_tls(
     .unwrap();
     let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
     Snapshot::new(
-        revision,
+        Revision::new(revision),
         node,
         Server::default(),
         settings::Blocking::default(),
@@ -846,7 +846,7 @@ async fn a_client_that_found_the_server_by_its_address_gets_an_answer() {
         .unwrap();
         let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
         let snapshot = Snapshot::new(
-            revision,
+            Revision::new(revision),
             node,
             Server::default(),
             settings::Blocking::default(),
@@ -940,7 +940,7 @@ fn serving_doh(
     .unwrap();
     let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
     Snapshot::new(
-        revision,
+        Revision::new(revision),
         node,
         Server::default(),
         settings::Blocking::default(),
@@ -1607,7 +1607,7 @@ fn serving_all(revision: u64, plain: SocketAddr, encrypted: &Encrypted, source: 
     .unwrap();
     let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
     Snapshot::new(
-        revision,
+        Revision::new(revision),
         node,
         Server::default(),
         settings::Blocking::default(),
@@ -1721,7 +1721,7 @@ async fn each_listener_of_dns_keeps_a_handle_on_each_socket() {
     ))
     .unwrap();
     let all = Snapshot::new(
-        1,
+        Revision::new(1),
         Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
         Server::default(),
         settings::Blocking::default(),
@@ -1809,7 +1809,7 @@ fn serving_udp(
     ))
     .unwrap();
     Snapshot::new(
-        revision,
+        Revision::new(revision),
         Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
         Server::default(),
         settings::Blocking::default(),
@@ -2180,7 +2180,7 @@ async fn a_revision_sets_the_backlog_of_each_tcp_listener() {
         ))
         .unwrap();
         Snapshot::new(
-            number,
+            Revision::new(number),
             Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
             Server::default(),
             settings::Blocking::default(),
@@ -2885,7 +2885,7 @@ fn serving_quic(
     .unwrap();
     let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
     Snapshot::new(
-        revision,
+        Revision::new(revision),
         node,
         Server::default(),
         settings::Blocking::default(),
@@ -3141,7 +3141,7 @@ async fn an_https_response_advertises_the_http3_listener_of_the_revision() {
         ))
         .unwrap();
         Snapshot::new(
-            revision,
+            Revision::new(revision),
             Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
             Server::default(),
             settings::Blocking::default(),
@@ -3187,7 +3187,7 @@ async fn a_commit_puts_the_tcp_waits_of_its_revision_on_the_listeners() {
         ))
         .unwrap();
         Snapshot::new(
-            revision,
+            Revision::new(revision),
             Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
             Server::default(),
             settings::Blocking::default(),
@@ -3272,7 +3272,7 @@ async fn a_new_tuning_reaches_the_endpoints_that_stay() {
     ))
     .unwrap();
     let second = Snapshot::new(
-        2,
+        Revision::new(2),
         Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
         Server::default(),
         settings::Blocking::default(),

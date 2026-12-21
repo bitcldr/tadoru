@@ -559,6 +559,7 @@ fn fixture_leaf(chain: &str) -> CertificateDer<'static> {
 mod pkcs12 {
     use std::sync::mpsc;
     use std::time::Duration;
+    use tadoru_core::Revision;
 
     use tadoru_core::{NodeSecret, Secret, SecretFault};
 
@@ -618,7 +619,7 @@ mod pkcs12 {
         let raw: settings::raw::Node =
             toml::from_str(&format!("udp_workers = 1\nmetrics_listen = \"\"\n{node}")).unwrap();
         settings::Snapshot::new(
-            revision,
+            Revision::new(revision),
             settings::Node::validate(raw, Path::new("node.toml")).unwrap(),
             settings::Server::default(),
             settings::Blocking::default(),

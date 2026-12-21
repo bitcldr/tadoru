@@ -785,7 +785,7 @@ fn a_checkpoint_with_the_server_stopped_tries_nothing_once_a_server_runs() {
         });
         barrier.wait();
         let mut snapshot = (*live.snapshot()).clone();
-        snapshot.revision = 7;
+        snapshot.revision = Revision::new(7);
         live.publish(snapshot);
         barrier.wait();
         waits.join().unwrap()

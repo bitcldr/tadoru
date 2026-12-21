@@ -725,7 +725,7 @@ impl ConfigManager {
             .join(id.as_str())
             .join(settings::zones::META);
         let Some(bytes) = self
-            .file_of(published.revision, &meta)
+            .file_of(published.revision.value(), &meta)
             .map_err(LoadRefused::Revision)?
         else {
             return Ok(None);
@@ -750,7 +750,7 @@ impl ConfigManager {
                 .join(catalog.as_str())
                 .join(settings::zones::META);
             if let Some(bytes) = self
-                .file_of(published.revision, &meta)
+                .file_of(published.revision.value(), &meta)
                 .map_err(LoadRefused::Revision)?
             {
                 let owned = String::from_utf8_lossy(&bytes).into_owned();

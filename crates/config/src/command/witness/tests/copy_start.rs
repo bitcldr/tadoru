@@ -976,11 +976,11 @@ fn a_copy_whose_settings_do_not_read_at_a_start_stays_stopped() {
         let mut kept = None;
         let (manager, live) = start_between(&dir, NOW + 400, |manager, snapshot| match case {
             "changed" => {
-                let path = stored_meta(manager, snapshot.revision);
+                let path = stored_meta(manager, snapshot.revision.value());
                 kept = Some((path.clone(), std::fs::read(&path).unwrap()));
                 std::fs::write(&path, "name = \"copy.test\"\nkind = \"secondary\"\n").unwrap();
             }
-            _ => snapshot.revision = 1,
+            _ => snapshot.revision = Revision::new(1),
         });
         let stop = stop_in(&live, "copy-test").unwrap().unwrap();
         assert!(

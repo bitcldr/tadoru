@@ -1056,7 +1056,7 @@ other IN A 192.0.2.20
 "
     );
     let snapshot = settings::Snapshot::new(
-        1,
+        Revision::new(1),
         settings::Node::default(),
         settings::Server::default(),
         settings::Blocking::default(),

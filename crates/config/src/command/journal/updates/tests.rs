@@ -286,7 +286,7 @@ fn text_bound(live: &Live) -> u64 {
 /// The room of the set of the running revision, as the writers count it.
 fn running_room(manager: &ConfigManager, live: &Live) -> u64 {
     let record = manager
-        .recorded_generation(Revision::new(live.load().revision))
+        .recorded_generation(live.load().revision)
         .unwrap()
         .unwrap();
     manager.locked_for_tests(|locked| locked.running_set(&record, true).unwrap())
@@ -1993,7 +1993,7 @@ impl Million {
             Journal::open_reading(&zones, &Self::id()).expect("the journal of zone0");
         let record = self
             .manager
-            .recorded_generation(Revision::new(self.live.revision()))
+            .recorded_generation(self.live.revision())
             .expect("the record of the live revision")
             .expect("a record of the live revision");
         let base = record

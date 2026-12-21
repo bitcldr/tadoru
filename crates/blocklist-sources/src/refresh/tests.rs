@@ -2528,7 +2528,7 @@ async fn a_restart_after_a_new_file_serves_the_new_file_and_not_the_stored_set()
 
     // The restart: nothing serves, then the start loads, then the first sweep runs.
     let snapshot = bench.live.snapshot();
-    let revision = Revision::new(snapshot.revision);
+    let revision = snapshot.revision;
     let held = Arc::new(ArcSwap::from_pointee(Sources::empty()));
     let loaded = load(&bench.manager, revision, &snapshot.blocking, &held).await;
     assert!(loaded.is_empty(), "the stored set of the old file served");
@@ -3061,7 +3061,7 @@ async fn a_list_of_the_house_without_private_keeps_its_body_and_waits() {
     let snapshot = bench.live.snapshot();
     load(
         &bench.manager,
-        Revision::new(snapshot.revision),
+        snapshot.revision,
         &snapshot.blocking,
         &fresh,
     )
@@ -3932,7 +3932,7 @@ async fn a_damaged_list_file_waits_its_interval_and_warns_once() {
     let file = bench
         .manager
         .generations()
-        .directory(Revision::new(running))
+        .directory(running)
         .join("blocklists/damaged.txt");
     let _ = std::fs::remove_file(&file);
     std::fs::write(&file, b"not the recorded bytes\n").unwrap();
@@ -4001,7 +4001,7 @@ async fn a_list_file_that_the_system_does_not_open_is_tried_again_in_half_a_minu
     let file = bench
         .manager
         .generations()
-        .directory(Revision::new(bench.live.revision()))
+        .directory(bench.live.revision())
         .join("blocklists/closed.txt");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::File::open(&file).is_ok() {
@@ -4064,18 +4064,13 @@ async fn a_rollback_that_mends_a_damaged_file_is_read_at_once() {
     let file = bench
         .manager
         .generations()
-        .directory(Revision::new(damaged))
+        .directory(damaged)
         .join("blocklists/mended.txt");
     let _ = std::fs::remove_file(&file);
     std::fs::write(&file, b"not the recorded bytes\n").unwrap();
     let (unread, sweeping) = swept_to_its_interval(&bench, "mended").await;
     assert_eq!(unread.state, record::State::Unreachable, "{unread:?}");
-    submitted(
-        &bench.manager,
-        config::Payload::Rollback {
-            to: Revision::new(healthy),
-        },
-    );
+    submitted(&bench.manager, config::Payload::Rollback { to: healthy });
     bench
         .until(|bench| {
             bench
@@ -4154,14 +4149,12 @@ async fn the_lines_of_the_steps_of_the_sweep_have_the_target_of_refresh() {
         .finish();
     tracing::subscriber::with_default(subscriber, || {
         let overtaken = Err(Unread {
-            why: NotTheFile::Overtaken {
-                revision: Revision::new(running),
-            },
+            why: NotTheFile::Overtaken { revision: running },
             lasting: false,
         });
         let settled = sweep::settled(
             &bench.live,
-            running,
+            running.value(),
             overtaken,
             &source,
             limits,
@@ -4171,14 +4164,14 @@ async fn the_lines_of_the_steps_of_the_sweep_have_the_target_of_refresh() {
         assert!(settled.is_none());
         let unread = Err(Unread {
             why: NotTheFile::Absent {
-                revision: Revision::new(running),
+                revision: running,
                 path: PathBuf::from("blocklists/a.txt"),
             },
             lasting: true,
         });
         let settled = sweep::settled(
             &bench.live,
-            running + 1,
+            running.value() + 1,
             unread,
             &source,
             limits,
@@ -4193,7 +4186,7 @@ async fn the_lines_of_the_steps_of_the_sweep_have_the_target_of_refresh() {
             &snapshot.blocking,
             &outcome,
             limits,
-            running,
+            running.value(),
             &mut due,
             &next_reads,
         );

@@ -409,7 +409,7 @@ impl Server {
         let serial = records.serial();
         let load = RootLoad {
             id: id(),
-            since,
+            since: since.value(),
             records,
             digest,
             staged,

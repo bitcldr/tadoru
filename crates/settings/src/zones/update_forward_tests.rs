@@ -3,6 +3,7 @@
 //! refusals, each at its place, and the warnings of a key that it names. The refusals come first.
 
 use std::path::PathBuf;
+use tadoru_core::Revision;
 
 use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
 
@@ -361,7 +362,7 @@ fn the_warning_of_a_held_key_is_logged_at_a_revision() {
     )
     .unwrap();
     let snapshot = crate::Snapshot::new(
-        2,
+        Revision::new(2),
         crate::Node::default(),
         crate::Server::default(),
         crate::Blocking::default(),
@@ -407,7 +408,7 @@ fn the_warnings_of_a_held_key_come_last_in_the_list_of_a_revision() {
     )
     .unwrap();
     let snapshot = crate::Snapshot::new(
-        2,
+        Revision::new(2),
         crate::Node::default(),
         crate::Server::default(),
         crate::Blocking::default(),

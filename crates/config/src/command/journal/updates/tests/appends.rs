@@ -299,12 +299,15 @@ fn an_append_names_its_place_and_its_stage() {
         .submit_update(command("u1", add("a", 1)), 100)
         .unwrap();
     let revision = live.snapshot().revision;
-    let open =
-        || match manager.bound_reading(&example_test(), revision, &std::cell::Cell::new(false)) {
-            Ok(Bound::Journal(open)) => open,
-            Ok(Bound::None) => panic!("no journal"),
-            Err(error) => panic!("{error}"),
-        };
+    let open = || match manager.bound_reading(
+        &example_test(),
+        revision.value(),
+        &std::cell::Cell::new(false),
+    ) {
+        Ok(Bound::Journal(open)) => open,
+        Ok(Bound::None) => panic!("no journal"),
+        Err(error) => panic!("{error}"),
+    };
     let bytes = std::fs::read(journal(&dir)).unwrap();
     let change = zone::Change::default();
     let mut journal_of = open();

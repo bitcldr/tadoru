@@ -432,7 +432,7 @@ fn kind_of(
             settings::local_root_state::RootUse::Usable => {
                 let held = state.live.local_root();
                 match held.revision() == view.snapshot.revision {
-                    true => Ok((Refreshed::LocalRoot, Some(held.since()))),
+                    true => Ok((Refreshed::LocalRoot, Some(held.since().value()))),
                     false => Err(pending(Refreshed::LocalRoot, id)),
                 }
             }

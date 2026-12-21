@@ -1414,7 +1414,10 @@ fn case_alias_in<'f>(files: &'f crate::file_set::FileSet, path: &Path) -> Option
 /// before this one took such a path, so a generation of the history can hold one. The revision
 /// cannot change, so the words say to choose another revision, or to write the path again in a new
 /// one, rather than to rename a file.
-pub fn rollback_refusal(files: &crate::file_set::FileSet, revision: u64) -> Option<ConfigError> {
+pub fn rollback_refusal(
+    files: &crate::file_set::FileSet,
+    revision: tadoru_core::Revision,
+) -> Option<ConfigError> {
     if skipped_paths_taken() {
         return None;
     }

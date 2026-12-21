@@ -84,7 +84,11 @@ impl Running {
             .clone()
             .expect("the test holds the slots");
         let snapshot = self.live.snapshot();
-        service_over(&notifies, Arc::clone(&snapshot.zones), snapshot.revision)
+        service_over(
+            &notifies,
+            Arc::clone(&snapshot.zones),
+            snapshot.revision.value(),
+        )
     }
 
     /// A NOTIFY of `apex` from `from` with `hint`, through the revision in force. Whether it got

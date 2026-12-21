@@ -685,7 +685,7 @@ async fn a_copy_that_the_walk_withdrew_stays_withdrawn() {
         .try_send(zone::RefreshAsk {
             zone: id("root"),
             full: false,
-            root: Some(rooted.live.local_root().since()),
+            root: Some((rooted.live.local_root().since()).value()),
             reply: Box::new(move |asked| answer.send(asked).is_ok()),
         })
         .unwrap();
@@ -722,7 +722,7 @@ async fn an_operator_ask_with_full_puts_a_withdrawn_copy_back() {
         .try_send(zone::RefreshAsk {
             zone: id("root"),
             full: true,
-            root: Some(rooted.live.local_root().since()),
+            root: Some((rooted.live.local_root().since()).value()),
             reply: Box::new(move |asked| answer.send(asked).is_ok()),
         })
         .unwrap();
@@ -1037,7 +1037,7 @@ async fn a_late_ask_of_the_local_root_starts_nothing_for_a_secondary_at_its_id()
         })
         .await;
     assert_eq!(
-        asked_with(&rooted, Some(since)).await,
+        asked_with(&rooted, Some(since.value())).await,
         zone::RefreshAsked::NotFollowed
     );
     assert_ne!(
@@ -1075,7 +1075,7 @@ async fn a_late_ask_of_a_local_root_made_again_starts_nothing() {
     let now = rooted.tries.load().root.as_ref().unwrap().since;
     assert_eq!(now, rooted.live.local_root().since());
     assert_eq!(
-        asked_with(&rooted, Some(before)).await,
+        asked_with(&rooted, Some(before.value())).await,
         zone::RefreshAsked::NotFollowed
     );
     assert_ne!(

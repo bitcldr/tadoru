@@ -509,7 +509,7 @@ impl crate::command::Locked<'_> {
         change: &zone::Change,
         published: &settings::live::Snapshot,
     ) -> Result<(Carried, Option<NoRoom>), UpdateFailed> {
-        let record = self.record_of(published.revision)?;
+        let record = self.record_of(published.revision.value())?;
         let index = Index::of(&record, published);
         let place = match self.head(id) {
             Some(Head::At { place, history, .. }) => Some((place, history)),
@@ -595,7 +595,7 @@ impl crate::command::Locked<'_> {
         id: &zone::ZoneId,
         published: &settings::live::Snapshot,
     ) -> Result<u64, UpdateFailed> {
-        let record = self.record_of(published.revision)?;
+        let record = self.record_of(published.revision.value())?;
         let index = Index::of(&record, published);
         let caps = self.room_caps();
         let others = self.others_room(Some(id), &index, caps, true)?.total;

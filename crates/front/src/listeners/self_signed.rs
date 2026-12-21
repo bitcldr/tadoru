@@ -488,7 +488,7 @@ impl Listeners {
             Verdict::Make(due) => due,
         };
         let made = store
-            .stamp(revision)
+            .stamp(revision.value())
             .map_err(|error| error.to_string())
             .and_then(|stamp| {
                 let key = serving.as_ref().map(|generation| generation.key.as_slice());

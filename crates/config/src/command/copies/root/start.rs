@@ -159,7 +159,7 @@ impl Locked<'_> {
             book.copy = copy.map(|held| held.with_generation(generation));
             if let Some(published) = &published {
                 book.noted = Noted::of(published, book.noted.as_ref());
-                book.revision = Some(published.revision);
+                book.revision = Some(published.revision.value());
             }
             let records = book.copy.as_ref().map(|held| Arc::clone(held.records()));
             (

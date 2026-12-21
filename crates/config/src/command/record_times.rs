@@ -582,7 +582,7 @@ impl ConfigManager {
             && !moved.is_empty()
         {
             let names: Vec<&str> = moved.iter().map(zone::ZoneId::as_str).collect();
-            if let Err(error) = store.move_points(&names, Revision::new(revision), record) {
+            if let Err(error) = store.move_points(&names, revision, record) {
                 for id in &moved {
                     warn_unrepaired(id, &error.to_string());
                     judged.insert(id.clone(), Known::Unrepaired);
@@ -911,7 +911,7 @@ fn move_points(
         return;
     };
     let names: Vec<&str> = moves.iter().map(|(id, _)| id.as_str()).collect();
-    match store.move_points(&names, Revision::new(view.snapshot.revision), record) {
+    match store.move_points(&names, view.snapshot.revision, record) {
         Ok(()) => decided.extend(
             moves
                 .into_iter()

@@ -10,6 +10,7 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use tadoru_core::Revision;
 
 use config::command::SettingRefusal;
 use pipeline::DnsService;
@@ -47,7 +48,7 @@ fn snapshot(revision: u64, text: &str) -> Snapshot {
     let node =
         Node::validate(raw, std::path::Path::new("node.toml")).unwrap_or_else(|e| panic!("{e}"));
     Snapshot::new(
-        revision,
+        Revision::new(revision),
         node,
         Server::default(),
         settings::Blocking::default(),

@@ -209,6 +209,7 @@ fn unscoped(address: &std::net::SocketAddr) -> bool {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod tests {
     use super::*;
+    use tadoru_core::Revision;
 
     /// The plain and encrypted listeners of the tests: plain on A and B, DoT on both.
     pub(crate) const BOTH: &str = "listen = [\"192.168.1.2:53\", \"192.168.1.3:53\"]\n\
@@ -231,7 +232,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         settings::Snapshot::new(
-            1,
+            Revision::new(1),
             node,
             settings::Server::default(),
             settings::Blocking::default(),

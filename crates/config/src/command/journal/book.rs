@@ -134,7 +134,7 @@ impl Generations {
                 .is_some_and(|(held, _)| held.wire().eq_ignore_ascii_case(apex.wire()));
             if !same {
                 self.held
-                    .insert(id.clone(), (apex.clone(), snapshot.revision));
+                    .insert(id.clone(), (apex.clone(), snapshot.revision.value()));
             }
         }
     }
@@ -165,7 +165,7 @@ impl Generations {
                 .get(id)
                 .is_some_and(|before| *before != now && (before.0.is_some() || now.0.is_some()));
             if turned {
-                self.turns.insert(id.clone(), snapshot.revision);
+                self.turns.insert(id.clone(), snapshot.revision.value());
             }
             self.keys.insert(id.clone(), now);
         }
@@ -283,7 +283,7 @@ impl<'a> Publishing<'a> {
         Self {
             book,
             live,
-            revision: snapshot.revision,
+            revision: snapshot.revision.value(),
             moved,
             entered: std::cell::Cell::new(false),
             done: false,

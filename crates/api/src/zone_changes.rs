@@ -312,7 +312,7 @@ pub async fn create(
                     summary: None,
                     caller: &caller,
                     problem,
-                    base,
+                    base: base.value(),
                     deadline,
                     keep: charge.clone(),
                     warned: crate::routes::Warned::Listed,
@@ -332,7 +332,7 @@ pub async fn create(
                         }),
                         _ => None,
                     },
-                    base: Some(base),
+                    base: Some(base.value()),
                     deadline: Some(deadline),
                     keep: charge.clone(),
                     warned: crate::routes::Warned::Listed,
@@ -1308,7 +1308,13 @@ pub async fn delete(
         if !held_id(&view.snapshot, &id) {
             let missing = crate::zones::no_zone(&view.snapshot, &id);
             let step = crate::routes::refuse_keyed(
-                &state, &headers, &identity, &caller, missing, base, deadline,
+                &state,
+                &headers,
+                &identity,
+                &caller,
+                missing,
+                base.value(),
+                deadline,
             )
             .await;
             match step {
@@ -1323,7 +1329,13 @@ pub async fn delete(
         if !members.is_empty() {
             let in_use = crate::zone_catalog::in_use(&id, members);
             let step = crate::routes::refuse_keyed(
-                &state, &headers, &identity, &caller, in_use, base, deadline,
+                &state,
+                &headers,
+                &identity,
+                &caller,
+                in_use,
+                base.value(),
+                deadline,
             )
             .await;
             match step {
@@ -1334,7 +1346,13 @@ pub async fn delete(
         // A member of a secondary catalog zone stays: the next sync of its catalog makes it again.
         if let Some(listed) = crate::zone_consumer::member_refusal(&view.snapshot, &id) {
             let step = crate::routes::refuse_keyed(
-                &state, &headers, &identity, &caller, listed, base, deadline,
+                &state,
+                &headers,
+                &identity,
+                &caller,
+                listed,
+                base.value(),
+                deadline,
             )
             .await;
             match step {
@@ -1356,7 +1374,7 @@ pub async fn delete(
         crate::zone_consumer::before_the_delete();
         // The files that the revision of the check holds, which the applier deletes only where
         // that revision still runs.
-        let files: Vec<PathBuf> = match recorded_files(&state, base, deadline).await {
+        let files: Vec<PathBuf> = match recorded_files(&state, base.value(), deadline).await {
             Ok(Ok(Some(paths))) => paths
                 .into_iter()
                 .filter(|path| {
@@ -1388,7 +1406,7 @@ pub async fn delete(
                 ))),
                 _ => None,
             },
-            base: Some(base),
+            base: Some(base.value()),
             deadline: Some(deadline),
             keep: None,
             warned: crate::routes::Warned::Listed,
@@ -1543,7 +1561,7 @@ pub async fn patch(
                     summary: None,
                     caller: &caller,
                     problem,
-                    base,
+                    base: base.value(),
                     deadline,
                     keep: charge.clone(),
                     warned: crate::routes::Warned::Listed,
@@ -1557,7 +1575,7 @@ pub async fn patch(
                     caller: &caller,
                     turned_off: Vec::new(),
                     refine: |_| None,
-                    base: Some(base),
+                    base: Some(base.value()),
                     deadline: Some(deadline),
                     keep: charge.clone(),
                     warned: crate::routes::Warned::Listed,

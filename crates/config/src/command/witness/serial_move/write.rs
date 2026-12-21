@@ -84,7 +84,7 @@ impl ConfigManager {
         };
         let published = live.snapshot();
         let revision = published.revision;
-        let bound = match self.bound(id, revision) {
+        let bound = match self.bound(id, revision.value()) {
             Ok(bound) => bound,
             Err(failure) => return applying.locked().lasting(id, &failure.to_string()),
         };
@@ -131,7 +131,7 @@ impl ConfigManager {
         // A zone with no journal gets its first one after the row of the ledger.
         let mut journal = match bound {
             Bound::Journal(journal) => journal,
-            Bound::None => match self.made_journal(id, revision) {
+            Bound::None => match self.made_journal(id, revision.value()) {
                 Ok(journal) => journal,
                 Err(failure) => {
                     settle(&failure.to_string());
@@ -259,7 +259,7 @@ impl ConfigManager {
             live,
             id,
             zones,
-            (&journal, revision),
+            (&journal, revision.value()),
             (last, history),
             carried,
             Some(candidate),

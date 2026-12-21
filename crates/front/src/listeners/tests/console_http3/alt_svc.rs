@@ -27,7 +27,7 @@ fn doors_with(
     .unwrap();
     let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
     Snapshot::new(
-        revision,
+        Revision::new(revision),
         node,
         Server::default(),
         settings::Blocking::default(),
