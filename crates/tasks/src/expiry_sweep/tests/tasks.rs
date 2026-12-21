@@ -2,6 +2,7 @@
 //! manager over a zone of `record_expiry`.
 
 use super::*;
+use tadoru_core::UnixSeconds;
 
 /// The `zone.toml` of `label.test` with `record_expiry`, and no rule of an update.
 fn meta(label: &str) -> String {
@@ -86,7 +87,7 @@ pub(super) fn submit(manager: &config::ConfigManager, name: &str, payload: confi
                 revision: None,
                 payload,
             },
-            150,
+            UnixSeconds::new(150),
         )
         .unwrap();
 }

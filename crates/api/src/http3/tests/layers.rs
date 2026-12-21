@@ -4,6 +4,7 @@
 //! adapter puts in. No layer of a test does.
 
 use super::*;
+use tadoru_core::UnixSeconds;
 
 /// The store of the failed attempts of `state`.
 fn attempts(state: &crate::ApiState) -> Arc<crate::auth::Attempts> {
@@ -30,7 +31,7 @@ fn trust(manager: &config::ConfigManager, id: &str, list: &str) {
                     content: format!("api_trust = {list}\n{kept}"),
                 },
             },
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
 }

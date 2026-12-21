@@ -15,6 +15,7 @@ use std::io::BufRead as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
@@ -44,7 +45,7 @@ fn a_start_says_once_that_the_running_revision_records_a_skipped_name() {
     {
         let manager = config::ConfigManager::open(&roots).expect("the manager opens");
         assert_eq!(
-            manager.adopt(100).expect("the adoption"),
+            manager.adopt(UnixSeconds::new(100)).expect("the adoption"),
             Some(Revision::new(1))
         );
         config::older_build_for_tests(&manager, true);
@@ -59,7 +60,7 @@ fn a_start_says_once_that_the_running_revision_records_a_skipped_name() {
         };
         assert_eq!(
             manager
-                .submit(created, 200)
+                .submit(created, UnixSeconds::new(200))
                 .expect("the older build")
                 .revision,
             2

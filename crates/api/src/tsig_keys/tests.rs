@@ -1752,7 +1752,7 @@ fn applied(manager: &config::ConfigManager, id: &str, payloads: Vec<config::Payl
                 revision: None,
                 payload: config::Payload::Batch(payloads),
             },
-            400,
+            UnixSeconds::new(400),
         )
         .unwrap();
 }

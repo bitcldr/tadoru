@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::time::Duration;
+use tadoru_core::UnixSeconds;
 
 use axum::http::{HeaderMap, HeaderValue};
 use blocklist::SourceId;
@@ -139,7 +140,7 @@ async fn an_if_match_of_another_revision_is_stale() {
                 revision: None,
                 payload: other,
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     let refused = stale(&manager, own.as_ref(), base + 1, later())
@@ -169,7 +170,7 @@ async fn a_record_read_past_the_deadline_is_out_of_time() {
                 revision: None,
                 payload: list(&manager, "a.example\n"),
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     // A revision that the view of the zones does not hold, so the check reads its record.
@@ -493,7 +494,7 @@ async fn confirm_holds_the_base_and_the_tag_and_records_nothing() {
         summary: None,
     };
     confirm(&request).await.unwrap();
-    let rows = manager.audit(0, 1000).unwrap().len();
+    let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
 
     let command = config::Command {
         id: config::CommandId::new("test:moved").unwrap(),
@@ -501,8 +502,8 @@ async fn confirm_holds_the_base_and_the_tag_and_records_nothing() {
         revision: None,
         payload: list(&manager, "b.example\n"),
     };
-    manager.submit(command, 200).unwrap();
-    let rows_after = manager.audit(0, 1000).unwrap().len();
+    manager.submit(command, UnixSeconds::new(200)).unwrap();
+    let rows_after = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
 
     let moved = problem(confirm(&request).await);
     assert_eq!(moved.kind, "/problems/stale-revision");
@@ -531,5 +532,8 @@ async fn confirm_holds_the_base_and_the_tag_and_records_nothing() {
     };
     confirm(&bare).await.unwrap();
     assert_eq!(rows_after, rows + 1);
-    assert_eq!(manager.audit(0, 1000).unwrap().len(), rows_after);
+    assert_eq!(
+        manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
+        rows_after
+    );
 }

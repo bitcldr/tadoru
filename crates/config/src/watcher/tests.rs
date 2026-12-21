@@ -41,7 +41,7 @@ fn first_revision(manager: &ConfigManager) {
             content: "# the beginning\n".into(),
         },
     };
-    manager.submit(command, 100).unwrap();
+    manager.submit(command, UnixSeconds::new(100)).unwrap();
 }
 
 fn config(dir: &tempfile::TempDir) -> PathBuf {
@@ -158,7 +158,7 @@ fn an_edit_becomes_a_revision_with_origin_filesystem() {
     first_revision(&manager);
 
     std::fs::write(config(&dir).join("server.toml"), "# typed by hand\n").unwrap();
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
 
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert_eq!(
@@ -176,7 +176,7 @@ fn an_edit_becomes_a_revision_with_origin_filesystem() {
         "# typed by hand\n"
     );
 
-    let row = manager.audit(0, 10).unwrap();
+    let row = manager.audit(UnixSeconds::new(0), 10).unwrap();
     assert_eq!(row[0].origin, ChangeOrigin::Filesystem);
     assert_eq!(row[0].revision, Some(Revision::new(2)));
 }
@@ -190,14 +190,14 @@ fn an_unchanged_file_makes_no_revision() {
     first_revision(&manager);
 
     std::fs::write(config(&dir).join("server.toml"), "# typed by hand\n").unwrap();
-    reconciler.reconcile(200).unwrap();
+    reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert_eq!(
         manager.generations().current().unwrap(),
         Some(Revision::new(2))
     );
 
     // Again, over a config root that now matches what is running.
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert!(done.is_empty(), "{done:?}");
     assert_eq!(
         manager.generations().current().unwrap(),
@@ -207,7 +207,12 @@ fn an_unchanged_file_makes_no_revision() {
     // And again after writing the identical bytes back, which is what an
     // editor that saves without changing anything does.
     std::fs::write(config(&dir).join("server.toml"), "# typed by hand\n").unwrap();
-    assert!(reconciler.reconcile(400).unwrap().is_empty());
+    assert!(
+        reconciler
+            .reconcile(UnixSeconds::new(400))
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         manager.generations().current().unwrap(),
         Some(Revision::new(2))
@@ -226,7 +231,7 @@ fn a_rename_over_the_file_is_picked_up() {
     std::fs::write(&beside, "# written beside and renamed\n").unwrap();
     std::fs::rename(&beside, &target).unwrap();
 
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert_eq!(
         manager.generations().current().unwrap(),
@@ -242,7 +247,7 @@ fn a_damaged_edit_is_refused_and_the_old_configuration_keeps_serving() {
     first_revision(&manager);
 
     std::fs::write(config(&dir).join("server.toml"), "forwarders = \n").unwrap();
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
 
     assert_eq!(done.refused.len(), 1, "{done:?}");
     assert!(done.refused[0].1.contains("server.toml"), "{done:?}");
@@ -253,7 +258,7 @@ fn a_damaged_edit_is_refused_and_the_old_configuration_keeps_serving() {
     );
 
     // The reason is in the log, which is what an operator reads.
-    let audit = manager.audit(0, 10).unwrap();
+    let audit = manager.audit(UnixSeconds::new(0), 10).unwrap();
     assert!(
         audit.iter().any(|row| row.problem.is_some()),
         "the refusal was not recorded"
@@ -288,7 +293,7 @@ fn started(
                 false => Ok(()),
             },
         ));
-    manager.recover(50).unwrap();
+    manager.recover(UnixSeconds::new(50)).unwrap();
     Arc::new(manager)
 }
 
@@ -314,10 +319,24 @@ fn a_refused_edit_is_judged_again_at_the_next_start() {
     let manager = started(&dir, &refusing);
     let reconciler = Reconciler::new(Arc::clone(&manager));
     std::fs::write(config(&dir).join("server.toml"), "max_retries = 4\n").unwrap();
-    assert_eq!(reconciler.reconcile(200).unwrap().refused.len(), 1);
+    assert_eq!(
+        reconciler
+            .reconcile(UnixSeconds::new(200))
+            .unwrap()
+            .refused
+            .len(),
+        1
+    );
     // A later pass of the same run answers with the refusal and records nothing.
     let rows = history(&manager);
-    assert_eq!(reconciler.reconcile(210).unwrap().refused.len(), 1);
+    assert_eq!(
+        reconciler
+            .reconcile(UnixSeconds::new(210))
+            .unwrap()
+            .refused
+            .len(),
+        1
+    );
     assert_eq!(
         history(&manager),
         rows,
@@ -329,7 +348,8 @@ fn a_refused_edit_is_judged_again_at_the_next_start() {
     let manager = started(&dir, &refusing);
     let mut done = None;
     let said = logged(|| {
-        done = Some(Reconciler::new(Arc::clone(&manager)).reconcile_at_start(300));
+        done =
+            Some(Reconciler::new(Arc::clone(&manager)).reconcile_at_start(UnixSeconds::new(300)));
     });
     let done = done.unwrap().unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
@@ -366,7 +386,7 @@ fn an_edit_the_last_run_did_not_finish_is_judged_again() {
     std::fs::write(config(&dir).join("server.toml"), "max_retries = 4\n").unwrap();
     crate::command::CRASH_BEFORE.with(|crash| crash.set(Some(crate::command::CrashBefore::Judge)));
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        reconciler.reconcile_at_start(200)
+        reconciler.reconcile_at_start(UnixSeconds::new(200))
     }));
     crate::command::CRASH_BEFORE.with(|crash| crash.set(None));
     assert!(crashed.is_err(), "the crash came");
@@ -375,7 +395,7 @@ fn an_edit_the_last_run_did_not_finish_is_judged_again() {
     let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let manager = started(&dir, &refusing);
     let done = Reconciler::new(Arc::clone(&manager))
-        .reconcile_at_start(300)
+        .reconcile_at_start(UnixSeconds::new(300))
         .unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert!(done.refused.is_empty(), "{done:?}");
@@ -401,7 +421,7 @@ fn a_lasting_refusal_stops_at_five_refusals() {
     {
         let manager = started(&dir, &refusing);
         Reconciler::new(Arc::clone(&manager))
-            .reconcile(150)
+            .reconcile(UnixSeconds::new(150))
             .unwrap();
         assert_eq!(history(&manager)[0].1, CommandState::Failed);
     }
@@ -413,7 +433,7 @@ fn a_lasting_refusal_stops_at_five_refusals() {
         last = logged(|| {
             done = Some(
                 reconciler
-                    .reconcile_at_start(200 + i64::from(start))
+                    .reconcile_at_start(UnixSeconds::new(200 + i64::from(start)))
                     .unwrap(),
             );
         });
@@ -427,7 +447,7 @@ fn a_lasting_refusal_stops_at_five_refusals() {
         );
         // The pass of the watcher after the start pass records nothing more.
         let rows = history(&manager).len();
-        reconciler.reconcile(400).unwrap();
+        reconciler.reconcile(UnixSeconds::new(400)).unwrap();
         assert_eq!(history(&manager).len(), rows, "start {start}");
     }
     let manager = started(&dir, &refusing);
@@ -475,7 +495,7 @@ fn a_refused_deletion_comes_back_once_it_is_no_longer_judged() {
         std::fs::remove_file(&file).unwrap();
         let manager = started(&dir, &refusing);
         let done = Reconciler::new(Arc::clone(&manager))
-            .reconcile_at_start(200 + i64::from(start))
+            .reconcile_at_start(UnixSeconds::new(200 + i64::from(start)))
             .unwrap();
         assert_eq!(done.refused.len(), 1, "start {start}: {done:?}");
         assert!(
@@ -495,13 +515,13 @@ fn a_refused_edit_is_not_retried_until_it_changes() {
     let target = config(&dir).join("server.toml");
 
     std::fs::write(&target, "forwarders = \n").unwrap();
-    reconciler.reconcile(200).unwrap();
-    let after_first = manager.audit(0, 100).unwrap().len();
+    reconciler.reconcile(UnixSeconds::new(200)).unwrap();
+    let after_first = manager.audit(UnixSeconds::new(0), 100).unwrap().len();
 
     // The same broken content, again. No new command.
-    reconciler.reconcile(300).unwrap();
+    reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert_eq!(
-        manager.audit(0, 100).unwrap().len(),
+        manager.audit(UnixSeconds::new(0), 100).unwrap().len(),
         after_first,
         "the same broken file was recorded twice"
     );
@@ -510,7 +530,7 @@ fn a_refused_edit_is_not_retried_until_it_changes() {
     // number, so this is 3 rather than 2: numbers are identifiers, not a
     // count of what is running.
     std::fs::write(&target, "# fixed\n").unwrap();
-    let done = reconciler.reconcile(400).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(400)).unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert_eq!(
         manager.generations().current().unwrap(),
@@ -538,7 +558,7 @@ fn a_new_file_is_picked_up() {
     std::fs::create_dir_all(&notes).unwrap();
     std::fs::write(notes.join("example.md"), "# a note somebody added\n").unwrap();
 
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
     let revision = manager.generations().current().unwrap().unwrap();
     assert_eq!(
@@ -583,7 +603,7 @@ fn a_pass_with_a_swapped_directory_makes_no_revision() {
         })
     };
     let error = reconciler
-        .reconcile(200)
+        .reconcile(UnixSeconds::new(200))
         .expect_err("the link was followed");
     assert!(error.to_string().contains("symbolic link"), "{error}");
     assert_eq!(manager.generations().current().unwrap(), before);
@@ -592,7 +612,7 @@ fn a_pass_with_a_swapped_directory_makes_no_revision() {
     // The directory back where it was, and the pass reads it.
     std::fs::remove_file(&notes).unwrap();
     std::fs::rename(&moved, &notes).unwrap();
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
     let revision = manager.generations().current().unwrap().unwrap();
     assert_eq!(
@@ -630,7 +650,7 @@ fn a_zone_added_by_hand_becomes_one_revision() {
     )
     .unwrap();
 
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert!(done.refused.is_empty(), "{done:?}");
     let revision = manager.generations().current().unwrap().unwrap();
@@ -641,7 +661,7 @@ fn a_zone_added_by_hand_becomes_one_revision() {
     // And the zone deleted, which is the same story backwards: one file at a time leaves
     // half a zone, and half a zone is refused.
     std::fs::remove_dir_all(&zone).unwrap();
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert!(done.refused.is_empty(), "{done:?}");
     let revision = manager.generations().current().unwrap().unwrap();
@@ -673,7 +693,7 @@ fn a_zone_renamed_by_hand_keeps_it() {
     std::fs::create_dir_all(&before).unwrap();
     std::fs::write(before.join("zone.toml"), "name = \"home.arpa\"\n").unwrap();
     std::fs::write(before.join("records.zone"), records).unwrap();
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
 
     // The same zone under a new identity, which is what a rename is: the identity changes while
@@ -683,7 +703,7 @@ fn a_zone_renamed_by_hand_keeps_it() {
     let after = config(&dir).join("zones").join("attic-arpa");
     std::fs::rename(&before, &after).unwrap();
 
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert_eq!(
         done.applied.len(),
         1,
@@ -731,7 +751,7 @@ fn a_broken_zone_refuses_the_zone_deleted_with_it() {
         std::fs::write(zone.join("zone.toml"), format!("name = \"{apex}\"\n")).unwrap();
         std::fs::write(zone.join("records.zone"), records(apex)).unwrap();
     }
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert!(done.refused.is_empty(), "{done:?}");
     let running = manager.generations().current().unwrap().unwrap();
 
@@ -739,7 +759,7 @@ fn a_broken_zone_refuses_the_zone_deleted_with_it() {
     std::fs::write(home.join("records.zone"), "@ IN SOA not a record at all\n").unwrap();
     std::fs::remove_dir_all(&lab).unwrap();
 
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert!(done.applied.is_empty(), "{done:?}");
     assert_eq!(done.refused.len(), 1, "one group, one refusal: {done:?}");
     assert_eq!(
@@ -762,7 +782,7 @@ fn a_broken_zone_refuses_the_zone_deleted_with_it() {
     // bytes back would leave nothing to apply and pass either way. Review found that.
     let fixed = records("home.arpa").replace("( 1 3600", "( 2 3600");
     std::fs::write(home.join("records.zone"), &fixed).unwrap();
-    let done = reconciler.reconcile(400).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(400)).unwrap();
     assert!(done.refused.is_empty(), "{done:?}");
     assert_eq!(done.applied.len(), 1, "{done:?}");
     let revision = manager.generations().current().unwrap().unwrap();
@@ -804,23 +824,23 @@ fn a_broken_zone_holds_up_a_zone_change_saved_later() {
         zone
     };
     let home = write_zone("home-arpa", "home.arpa");
-    reconciler.reconcile(200).unwrap();
+    reconciler.reconcile(UnixSeconds::new(200)).unwrap();
 
     // One zone broken, and refused on its own.
     std::fs::write(home.join("records.zone"), "@ IN SOA not a record at all\n").unwrap();
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert_eq!(done.refused.len(), 1, "{done:?}");
 
     // A zone added later, which is valid on its own and refused with the broken one.
     write_zone("lab-arpa", "lab.arpa");
-    let done = reconciler.reconcile(400).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(400)).unwrap();
     assert!(done.applied.is_empty(), "the new zone waits: {done:?}");
     assert_eq!(done.refused.len(), 1, "one group, one refusal: {done:?}");
 
     // The broken zone taken out of `zones/` lets the new one through, which is the way out
     // an operator has besides fixing the file.
     std::fs::remove_dir_all(&home).unwrap();
-    let done = reconciler.reconcile(500).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(500)).unwrap();
     assert!(done.refused.is_empty(), "{done:?}");
     assert_eq!(done.applied.len(), 1, "{done:?}");
     let revision = manager.generations().current().unwrap().unwrap();
@@ -866,7 +886,7 @@ fn a_pass_lists_the_zones_directory_once() {
             }
         })
     };
-    let done = reconciler.reconcile(400).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(400)).unwrap();
     assert!(done.applied.is_empty(), "{done:?}");
     assert_eq!(opens.get(), 1);
 }
@@ -877,7 +897,14 @@ fn frozen_beside_thawed() -> (tempfile::TempDir, Arc<ConfigManager>, Reconciler,
     first_revision(&manager);
     let home = write_zone(&dir, "home-arpa", "home.arpa");
     write_zone(&dir, "lab-arpa", "lab.arpa");
-    assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1);
+    assert_eq!(
+        reconciler
+            .reconcile(UnixSeconds::new(200))
+            .unwrap()
+            .applied
+            .len(),
+        1
+    );
     manager
         .zones()
         .freeze(
@@ -908,7 +935,7 @@ fn the_files_of_a_frozen_zone_wait_for_its_thaw() {
     std::fs::write(home.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
     std::fs::write(home.join("zone.toml"), "# by hand\nname = \"home.arpa\"\n").unwrap();
 
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert!(done.is_empty(), "{done:?}");
     assert_eq!(done.waiting, [home_arpa()]);
     let Held::Frozen(frozen) = manager.files_held(&home_arpa()) else {
@@ -918,7 +945,7 @@ fn the_files_of_a_frozen_zone_wait_for_its_thaw() {
         !manager.first_wait(&home_arpa(), &Held::Frozen(frozen)),
         "logged by the pass"
     );
-    let done = reconciler.reconcile(400).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(400)).unwrap();
     assert!(done.is_empty(), "{done:?}");
     assert_eq!(done.waiting, [home_arpa()]);
     assert_eq!(manager.generations().current().unwrap(), Some(revision));
@@ -937,7 +964,7 @@ fn the_files_of_a_frozen_zone_wait_for_its_thaw() {
     let lab = config(&dir).join("zones/lab-arpa/records.zone");
     std::fs::write(&lab, zone_records("lab.arpa", 2)).unwrap();
     std::fs::write(config(&dir).join("server.toml"), "# typed by hand\n").unwrap();
-    let done = reconciler.reconcile(500).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(500)).unwrap();
     assert!(done.refused.is_empty(), "{done:?}");
     assert_eq!(
         done.applied.len(),
@@ -988,7 +1015,7 @@ fn a_zone_added_over_a_frozen_journal_is_added() {
                     },
                 ]),
             },
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     let journal = manager
@@ -1011,7 +1038,7 @@ fn a_zone_added_over_a_frozen_journal_is_added() {
     );
 
     write_zone(&dir, "home-arpa", "home.arpa");
-    let done = reconciler.reconcile(400).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(400)).unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert!(done.waiting.is_empty(), "{done:?}");
 }
@@ -1031,7 +1058,7 @@ fn api_edit(manager: &ConfigManager, id: &str, now: i64) {
                     content: format!("# {id}\n"),
                 },
             },
-            now,
+            UnixSeconds::new(now),
         )
         .unwrap();
 }
@@ -1069,7 +1096,7 @@ fn a_generation_leaves_the_files_of_a_frozen_zone() {
     let kept = record(&manager);
     assert!(kept.matches(Path::new("zones/home-arpa/records.zone"), Some(&records)));
 
-    let done = reconciler.reconcile(400).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(400)).unwrap();
     assert!(done.is_empty(), "{done:?}");
     assert_eq!(done.waiting, [home_arpa()]);
 }
@@ -1106,7 +1133,7 @@ fn a_start_and_a_put_back_leave_the_files_of_a_frozen_zone() {
     let roots = manager.roots().clone();
     drop(manager);
     let manager = ConfigManager::open(&roots).unwrap();
-    manager.recover(500).unwrap();
+    manager.recover(UnixSeconds::new(500)).unwrap();
     assert_eq!(
         std::fs::read_to_string(home.join("records.zone")).unwrap(),
         ours
@@ -1128,7 +1155,7 @@ fn a_start_and_a_put_back_leave_the_files_of_a_frozen_zone() {
         "zones/lab-arpa/records.zone",
         Some(lab_ours.as_bytes()),
     );
-    manager.recover(600).unwrap();
+    manager.recover(UnixSeconds::new(600)).unwrap();
     assert_eq!(
         std::fs::read_to_string(&lab).unwrap(),
         zone_records("lab.arpa", 1)
@@ -1156,11 +1183,11 @@ fn the_files_of_a_frozen_zone_wait_whoever_wrote_them() {
     record_as_ours(&manager, "zones/home-arpa/extra.zone", Some(extra));
     std::fs::write(home.join("notes.txt"), "what I am changing\n").unwrap();
 
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert!(done.is_empty(), "{done:?}");
     assert_eq!(done.waiting, [home_arpa()]);
     api_edit(&manager, "api-1", 400);
-    let done = reconciler.reconcile(500).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(500)).unwrap();
     assert!(done.is_empty(), "{done:?}");
     assert_eq!(
         std::fs::read_to_string(home.join("records.zone")).unwrap(),
@@ -1182,10 +1209,17 @@ fn a_rollback_leaves_the_files_of_a_frozen_zone() {
     let (dir, manager, reconciler) = setup();
     first_revision(&manager);
     let home = write_zone(&dir, "home-arpa", "home.arpa");
-    reconciler.reconcile(200).unwrap();
+    reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     let before = manager.generations().current().unwrap().unwrap();
     std::fs::write(home.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
-    assert_eq!(reconciler.reconcile(210).unwrap().applied.len(), 1);
+    assert_eq!(
+        reconciler
+            .reconcile(UnixSeconds::new(210))
+            .unwrap()
+            .applied
+            .len(),
+        1
+    );
     manager
         .zones()
         .freeze(
@@ -1207,7 +1241,7 @@ fn a_rollback_leaves_the_files_of_a_frozen_zone() {
                 revision: None,
                 payload: Payload::Rollback { to: before },
             },
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     assert_eq!(
@@ -1226,7 +1260,7 @@ fn a_rollback_keeps_the_record_of_a_deleted_file_of_a_frozen_zone() {
     let (dir, manager, reconciler) = setup();
     first_revision(&manager);
     let home = write_zone(&dir, "home-arpa", "home.arpa");
-    reconciler.reconcile(200).unwrap();
+    reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     let before = manager.generations().current().unwrap().unwrap();
     std::fs::write(
         home.join("records.zone"),
@@ -1234,7 +1268,14 @@ fn a_rollback_keeps_the_record_of_a_deleted_file_of_a_frozen_zone() {
     )
     .unwrap();
     std::fs::write(home.join("extra.zone"), "extra IN A 192.168.1.9\n").unwrap();
-    assert_eq!(reconciler.reconcile(210).unwrap().applied.len(), 1);
+    assert_eq!(
+        reconciler
+            .reconcile(UnixSeconds::new(210))
+            .unwrap()
+            .applied
+            .len(),
+        1
+    );
     manager
         .zones()
         .freeze(
@@ -1257,7 +1298,7 @@ fn a_rollback_keeps_the_record_of_a_deleted_file_of_a_frozen_zone() {
                 revision: None,
                 payload: Payload::Rollback { to: before },
             },
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     assert!(
@@ -1294,7 +1335,7 @@ fn a_frozen_zone_moved_to_another_directory_waits() {
     std::fs::rename(&home, &moved).unwrap();
     std::fs::write(moved.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
     let revision = manager.generations().current().unwrap();
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert!(done.is_empty(), "{done:?}");
     assert_eq!(done.waiting, [home_arpa()]);
     assert_eq!(manager.generations().current().unwrap(), revision);
@@ -1306,7 +1347,7 @@ fn a_frozen_zone_moved_to_another_directory_waits() {
     );
     assert!(moved.join("zone.toml").exists());
     assert_eq!(rescued(&dir), 0);
-    let done = reconciler.reconcile(500).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(500)).unwrap();
     assert!(done.is_empty(), "{done:?}");
 }
 
@@ -1331,7 +1372,7 @@ fn a_new_zone_that_shares_a_file_with_a_frozen_zone_is_added() {
     std::fs::create_dir_all(&copy).unwrap();
     std::fs::write(copy.join("zone.toml"), "name = \"copy.arpa\"\n").unwrap();
     std::fs::write(copy.join("records.zone"), zone_records("home.arpa", 1)).unwrap();
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert!(done.refused.is_empty(), "{done:?}");
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert!(done.waiting.is_empty(), "{done:?}");
@@ -1356,7 +1397,7 @@ fn a_frozen_zone_renamed_and_edited_waits_with_its_new_directory() {
     let moved = renamed(&dir, &home, "new-arpa", "new.arpa");
     let revision = manager.generations().current().unwrap();
     let said = logged(|| {
-        let done = reconciler.reconcile(300).unwrap();
+        let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
         assert!(done.is_empty(), "{done:?}");
         assert_eq!(done.waiting, [home_arpa()]);
     });
@@ -1365,7 +1406,14 @@ fn a_frozen_zone_renamed_and_edited_waits_with_its_new_directory() {
         "{said}"
     );
     assert_eq!(manager.generations().current().unwrap(), revision);
-    let again = logged(|| assert!(reconciler.reconcile(310).unwrap().is_empty()));
+    let again = logged(|| {
+        assert!(
+            reconciler
+                .reconcile(UnixSeconds::new(310))
+                .unwrap()
+                .is_empty()
+        )
+    });
     assert!(!again.contains("is gone"), "logged once: {again}");
     api_edit(&manager, "api-1", 400);
     assert_eq!(
@@ -1410,10 +1458,10 @@ fn a_start_keeps_a_frozen_zone_renamed_while_stopped() {
         },
     };
     let manager = Arc::new(ConfigManager::open(&roots).unwrap());
-    manager.recover(300).unwrap();
+    manager.recover(UnixSeconds::new(300)).unwrap();
     let revision = manager.generations().current().unwrap();
     let done = Reconciler::new(Arc::clone(&manager))
-        .reconcile(310)
+        .reconcile(UnixSeconds::new(310))
         .unwrap();
     assert!(done.applied.is_empty(), "{done:?}");
     assert_eq!(manager.generations().current().unwrap(), revision);
@@ -1428,7 +1476,7 @@ fn an_edited_copy_beside_a_frozen_zone_is_added() {
     std::fs::create_dir_all(&copy).unwrap();
     std::fs::write(copy.join("zone.toml"), "name = \"copy.arpa\"\n").unwrap();
     std::fs::write(copy.join("records.zone"), zone_records("copy.arpa", 1)).unwrap();
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert!(done.waiting.is_empty(), "{done:?}");
 }
@@ -1445,7 +1493,7 @@ fn two_new_zones_beside_a_vanished_frozen_zone_both_wait() {
     std::fs::write(other.join("records.zone"), zone_records("other.arpa", 1)).unwrap();
     let revision = manager.generations().current().unwrap();
     let said = logged(|| {
-        let done = reconciler.reconcile(300).unwrap();
+        let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
         assert!(done.applied.is_empty(), "{done:?}");
         assert_eq!(done.waiting, [home_arpa()]);
     });
@@ -1492,7 +1540,7 @@ fn a_thaw_of_a_renamed_frozen_zone_names_the_move_back() {
     thaw("thaw-2", 310).unwrap();
     assert_eq!(manager.files_held(&home_arpa()), Held::Free);
     std::fs::rename(&home, &moved).unwrap();
-    let done = reconciler.reconcile(320).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(320)).unwrap();
     assert!(done.refused.is_empty(), "{done:?}");
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert!(done.waiting.is_empty(), "{done:?}");
@@ -1511,10 +1559,24 @@ fn frozen_with_history() -> (
     let (dir, manager, reconciler) = setup();
     first_revision(&manager);
     let home = write_zone(&dir, "home-arpa", "home.arpa");
-    assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1);
+    assert_eq!(
+        reconciler
+            .reconcile(UnixSeconds::new(200))
+            .unwrap()
+            .applied
+            .len(),
+        1
+    );
     let alone = manager.generations().current().unwrap().unwrap();
     write_zone(&dir, "lab-arpa", "lab.arpa");
-    assert_eq!(reconciler.reconcile(210).unwrap().applied.len(), 1);
+    assert_eq!(
+        reconciler
+            .reconcile(UnixSeconds::new(210))
+            .unwrap()
+            .applied
+            .len(),
+        1
+    );
     manager
         .zones()
         .freeze(
@@ -1551,7 +1613,7 @@ fn a_command_that_makes_a_zone_while_a_frozen_directory_is_gone_is_refused() {
         ]),
     };
     let error = manager
-        .submit(import, 300)
+        .submit(import, UnixSeconds::new(300))
         .expect_err("a zone can have moved");
     assert!(
         error
@@ -1570,7 +1632,14 @@ fn a_rollback_that_makes_a_zone_again_is_refused_only_over_a_directory_of_a_pers
     let with_lab = manager.generations().current().unwrap().unwrap();
     let lab = config(&dir).join("zones/lab-arpa");
     std::fs::remove_dir_all(&lab).unwrap();
-    assert_eq!(reconciler.reconcile(260).unwrap().applied.len(), 1);
+    assert_eq!(
+        reconciler
+            .reconcile(UnixSeconds::new(260))
+            .unwrap()
+            .applied
+            .len(),
+        1
+    );
     renamed(&dir, &home, "new-arpa", "new.arpa");
     let back = |name: &str| Command {
         id: CommandId::new(name).unwrap(),
@@ -1583,7 +1652,7 @@ fn a_rollback_that_makes_a_zone_again_is_refused_only_over_a_directory_of_a_pers
     std::fs::create_dir_all(&lab).unwrap();
     std::fs::write(lab.join("zone.toml"), "name = \"lab.arpa\"\n# by hand\n").unwrap();
     let error = manager
-        .submit(back("back-1"), 300)
+        .submit(back("back-1"), UnixSeconds::new(300))
         .expect_err("a zone can have moved");
     assert!(
         error
@@ -1592,7 +1661,9 @@ fn a_rollback_that_makes_a_zone_again_is_refused_only_over_a_directory_of_a_pers
         "{error}"
     );
     std::fs::remove_dir_all(&lab).unwrap();
-    manager.submit(back("back-2"), 310).unwrap();
+    manager
+        .submit(back("back-2"), UnixSeconds::new(310))
+        .unwrap();
     assert!(lab.join("records.zone").exists());
 }
 
@@ -1612,7 +1683,7 @@ fn a_rollback_that_deletes_a_zone_removes_its_files_while_a_frozen_directory_is_
             to: Revision::new(alone),
         },
     };
-    manager.submit(back, 300).unwrap();
+    manager.submit(back, UnixSeconds::new(300)).unwrap();
     let lab = config(&dir).join("zones/lab-arpa");
     assert!(!lab.join("records.zone").exists());
     assert!(!lab.join("zone.toml").exists());
@@ -1653,7 +1724,7 @@ fn a_frozen_zone_toml_saved_by_a_rename_moves_nothing() {
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("zone.toml"), "name = \"other.arpa\"\n").unwrap();
     std::fs::write(other.join("records.zone"), zone_records("other.arpa", 1)).unwrap();
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert_eq!(done.waiting, [home_arpa()]);
 }
@@ -1663,13 +1734,29 @@ fn a_frozen_zone_toml_saved_by_a_rename_moves_nothing() {
 fn a_later_new_zone_beside_a_vanished_directory_is_logged_alone() {
     let (dir, _manager, reconciler, home) = frozen_beside_thawed();
     renamed(&dir, &home, "new-arpa", "new.arpa");
-    let first = logged(|| assert!(reconciler.reconcile(300).unwrap().applied.is_empty()));
+    let first = logged(|| {
+        assert!(
+            reconciler
+                .reconcile(UnixSeconds::new(300))
+                .unwrap()
+                .applied
+                .is_empty()
+        )
+    });
     assert!(first.contains("new-arpa"), "{first}");
     let other = config(&dir).join("zones/other-arpa");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("zone.toml"), "name = \"other.arpa\"\n").unwrap();
     std::fs::write(other.join("records.zone"), zone_records("other.arpa", 1)).unwrap();
-    let second = logged(|| assert!(reconciler.reconcile(310).unwrap().applied.is_empty()));
+    let second = logged(|| {
+        assert!(
+            reconciler
+                .reconcile(UnixSeconds::new(310))
+                .unwrap()
+                .applied
+                .is_empty()
+        )
+    });
     assert!(
         second.contains("other-arpa")
             && !second.contains("new-arpa")
@@ -1689,7 +1776,7 @@ fn an_empty_frozen_directory_moves_nothing() {
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("zone.toml"), "name = \"other.arpa\"\n").unwrap();
     std::fs::write(other.join("records.zone"), zone_records("other.arpa", 1)).unwrap();
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert_eq!(done.waiting, [home_arpa()]);
 }
@@ -1726,10 +1813,26 @@ fn a_new_zone_is_named_again_for_a_second_vanished_directory() {
         )
         .unwrap();
     renamed(&dir, &home, "new-arpa", "new.arpa");
-    let first = logged(|| assert!(reconciler.reconcile(300).unwrap().applied.is_empty()));
+    let first = logged(|| {
+        assert!(
+            reconciler
+                .reconcile(UnixSeconds::new(300))
+                .unwrap()
+                .applied
+                .is_empty()
+        )
+    });
     assert!(first.contains("new-arpa"), "{first}");
     std::fs::remove_dir_all(config(&dir).join("zones/lab-arpa")).unwrap();
-    let second = logged(|| assert!(reconciler.reconcile(310).unwrap().applied.is_empty()));
+    let second = logged(|| {
+        assert!(
+            reconciler
+                .reconcile(UnixSeconds::new(310))
+                .unwrap()
+                .applied
+                .is_empty()
+        )
+    });
     assert!(
         second.contains("new-arpa")
             && second.contains("lab-arpa")
@@ -1866,7 +1969,8 @@ fn a_refused_edit_logs_no_value_of_the_file() {
             std::fs::write(config(&dir).join(file), text).unwrap();
             let mut done = None;
             let said = logged_as(json, || {
-                done = Some(reconciler.reconcile(200 + i64::try_from(at).unwrap()));
+                done =
+                    Some(reconciler.reconcile(UnixSeconds::new(200 + i64::try_from(at).unwrap())));
             });
             let done = done.unwrap().unwrap();
             assert_eq!(done.refused.len(), 1, "{file}: {done:?}");
@@ -1901,10 +2005,17 @@ fn a_save_of_a_zone_with_an_update_policy_is_refused() {
              names = [\"lab.arpa\"]\ntypes = [\"*\"]\n",
     )
     .unwrap();
-    assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1);
+    assert_eq!(
+        reconciler
+            .reconcile(UnixSeconds::new(200))
+            .unwrap()
+            .applied
+            .len(),
+        1
+    );
     let edit = format!("{}new IN A 192.168.1.9\n", zone_records("lab.arpa", 2));
     std::fs::write(lab.join("records.zone"), &edit).unwrap();
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert!(done.applied.is_empty(), "{done:?}");
     assert_eq!(done.refused.len(), 1, "{done:?}");
     assert!(
@@ -1929,7 +2040,16 @@ fn an_edit_of_a_static_zone_that_keeps_its_serial_warns() {
     let (dir, manager, reconciler) = setup();
     first_revision(&manager);
     let home = write_zone(&dir, "home-arpa", "home.arpa");
-    let added = logged(|| assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1));
+    let added = logged(|| {
+        assert_eq!(
+            reconciler
+                .reconcile(UnixSeconds::new(200))
+                .unwrap()
+                .applied
+                .len(),
+            1
+        )
+    });
     assert!(!added.contains(SAID), "{added}");
     let added_at = crate::Generations::new(&dir.path().join("state"))
         .current()
@@ -1938,7 +2058,14 @@ fn an_edit_of_a_static_zone_that_keeps_its_serial_warns() {
     let edit = |records: String, now: i64| {
         logged(|| {
             std::fs::write(home.join("records.zone"), records).unwrap();
-            assert_eq!(reconciler.reconcile(now).unwrap().applied.len(), 1);
+            assert_eq!(
+                reconciler
+                    .reconcile(UnixSeconds::new(now))
+                    .unwrap()
+                    .applied
+                    .len(),
+                1
+            );
         })
     };
     let kept = edit(
@@ -1961,7 +2088,7 @@ fn an_edit_of_a_static_zone_that_keeps_its_serial_warns() {
                     revision: None,
                     payload: Payload::Rollback { to: added_at },
                 },
-                350,
+                UnixSeconds::new(350),
             )
             .unwrap();
     });
@@ -1986,7 +2113,14 @@ fn an_edit_of_a_static_zone_that_keeps_its_serial_warns() {
     assert!(lowered.contains(SAID), "{lowered}");
     let meta = logged(|| {
         std::fs::write(home.join("zone.toml"), "# a note\nname = \"home.arpa\"\n").unwrap();
-        assert_eq!(reconciler.reconcile(500).unwrap().applied.len(), 1);
+        assert_eq!(
+            reconciler
+                .reconcile(UnixSeconds::new(500))
+                .unwrap()
+                .applied
+                .len(),
+            1
+        );
     });
     assert!(!meta.contains(SAID), "{meta}");
 
@@ -1998,14 +2132,14 @@ fn an_edit_of_a_static_zone_that_keeps_its_serial_warns() {
              names = [\"lab.arpa\"]\ntypes = [\"*\"]\n",
     )
     .unwrap();
-    reconciler.reconcile(600).unwrap();
+    reconciler.reconcile(UnixSeconds::new(600)).unwrap();
     let dynamic = logged(|| {
         std::fs::write(
             lab.join("records.zone"),
             format!("{}new IN A 192.168.1.9\n", zone_records("lab.arpa", 1)),
         )
         .unwrap();
-        reconciler.reconcile(700).unwrap();
+        reconciler.reconcile(UnixSeconds::new(700)).unwrap();
     });
     assert!(!dynamic.contains(SAID), "{dynamic}");
 
@@ -2080,7 +2214,7 @@ fn a_refused_edit_gives_no_warning_of_its_serial() {
     let reconciler = Reconciler::new(Arc::clone(&manager));
     first_revision(&manager);
     let home = write_zone(&dir, "home-arpa", "home.arpa");
-    reconciler.reconcile(200).unwrap();
+    reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     fail.store(true, std::sync::atomic::Ordering::SeqCst);
     let refused = logged(|| {
         std::fs::write(
@@ -2088,7 +2222,7 @@ fn a_refused_edit_gives_no_warning_of_its_serial() {
             format!("{}new IN A 192.168.1.9\n", zone_records("home.arpa", 1)),
         )
         .unwrap();
-        let pass = reconciler.reconcile(300).unwrap();
+        let pass = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
         assert!(pass.applied.is_empty(), "{pass:?}");
     });
     // The line names the refusal, and not the problem of the hook, which can quote a value of
@@ -2104,7 +2238,14 @@ fn a_refused_edit_gives_no_warning_of_its_serial() {
             format!("{}new IN A 192.168.1.10\n", zone_records("home.arpa", 1)),
         )
         .unwrap();
-        assert_eq!(reconciler.reconcile(400).unwrap().applied.len(), 1);
+        assert_eq!(
+            reconciler
+                .reconcile(UnixSeconds::new(400))
+                .unwrap()
+                .applied
+                .len(),
+            1
+        );
     });
     assert!(taken.contains("serial did not move"), "{taken}");
 }
@@ -2118,7 +2259,7 @@ fn a_freeze_is_logged_once_in_the_process() {
     std::fs::write(home.join("records.zone"), [0xff, 0xfe, 0x00]).unwrap();
     std::fs::write(home.join("binary.zone"), [0xff, 0x00]).unwrap();
     let first = logged(|| {
-        let done = start.reconcile(300).unwrap();
+        let done = start.reconcile(UnixSeconds::new(300)).unwrap();
         assert_eq!(done.waiting, [home_arpa()]);
     });
     assert!(
@@ -2128,8 +2269,14 @@ fn a_freeze_is_logged_once_in_the_process() {
     assert!(!first.contains("not text"), "{first}");
     let watcher = Reconciler::new(Arc::clone(&manager));
     let later = logged(|| {
-        assert_eq!(watcher.reconcile(400).unwrap().waiting, [home_arpa()]);
-        assert_eq!(start.reconcile(500).unwrap().waiting, [home_arpa()]);
+        assert_eq!(
+            watcher.reconcile(UnixSeconds::new(400)).unwrap().waiting,
+            [home_arpa()]
+        );
+        assert_eq!(
+            start.reconcile(UnixSeconds::new(500)).unwrap().waiting,
+            [home_arpa()]
+        );
     });
     assert!(!later.contains("wait for its thaw"), "{later}");
 }
@@ -2144,7 +2291,10 @@ fn a_pass_after_the_replay_reads_no_journal() {
     let reads = || crate::command::JOURNAL_READS.with(std::cell::Cell::get);
     let before = reads();
     for now in [300, 400, 500] {
-        assert_eq!(reconciler.reconcile(now).unwrap().waiting, [home_arpa()]);
+        assert_eq!(
+            reconciler.reconcile(UnixSeconds::new(now)).unwrap().waiting,
+            [home_arpa()]
+        );
     }
     api_edit(&manager, "api-1", 600);
     assert_eq!(reads(), before, "no journal read");
@@ -2155,7 +2305,10 @@ fn a_pass_after_the_replay_reads_no_journal() {
     let reconciler = Reconciler::new(Arc::clone(&manager));
     let before = reads();
     for now in [700, 800] {
-        assert_eq!(reconciler.reconcile(now).unwrap().waiting, [home_arpa()]);
+        assert_eq!(
+            reconciler.reconcile(UnixSeconds::new(now)).unwrap().waiting,
+            [home_arpa()]
+        );
     }
     assert_eq!(reads(), before + 2, "one read for each pass");
 }
@@ -2173,7 +2326,7 @@ fn a_journal_that_goes_keeps_the_files_waiting() {
         .join(zone_store::journal::FILE);
     std::fs::rename(&journal, dir.path().join("aside.jnl")).unwrap();
     std::fs::write(home.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert!(done.is_empty(), "{done:?}");
     assert_eq!(done.waiting, [home_arpa()]);
     let done = manager.reproject().unwrap();
@@ -2266,7 +2419,7 @@ fn before_the_replay_a_journal_that_does_not_say_holds_the_files() {
         );
         let reconciler = Reconciler::new(Arc::clone(&manager));
         std::fs::write(home.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
-        let done = reconciler.reconcile(300).unwrap();
+        let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
         assert!(done.is_empty(), "{case}: {done:?}");
         assert_eq!(done.waiting, [home_arpa()], "{case}");
     }
@@ -2283,7 +2436,7 @@ fn no_record_is_built_while_a_frozen_zone_waits() {
     std::fs::remove_file(home.join("records.zone")).unwrap();
     api_edit(&manager, "api-1", 300);
     assert!(Record::read(&manager.roots().state.path).usable().is_none());
-    reconciler.reconcile(400).unwrap();
+    reconciler.reconcile(UnixSeconds::new(400)).unwrap();
     assert!(!home.join("records.zone").exists(), "the deletion stays");
     drop(dir);
 }
@@ -2294,7 +2447,7 @@ fn a_deletion_in_a_frozen_zone_waits_for_its_thaw() {
     let (_dir, manager, reconciler, home) = frozen_beside_thawed();
     let revision = manager.generations().current().unwrap();
     std::fs::remove_dir_all(&home).unwrap();
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert!(done.is_empty(), "{done:?}");
     assert_eq!(done.waiting, [home_arpa()]);
     assert_eq!(manager.generations().current().unwrap(), revision);
@@ -2311,7 +2464,7 @@ fn a_pass_before_the_replay_reads_the_freeze_from_the_journal() {
     let manager = Arc::new(ConfigManager::open(&roots).unwrap());
     let reconciler = Reconciler::new(Arc::clone(&manager));
     std::fs::write(home.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert!(done.is_empty(), "{done:?}");
     assert_eq!(done.waiting, [home_arpa()]);
     assert_eq!(manager.generations().current().unwrap(), revision);
@@ -2327,10 +2480,10 @@ fn a_deleted_file_is_picked_up() {
     let notes = config(&dir).join("notes");
     std::fs::create_dir_all(&notes).unwrap();
     std::fs::write(notes.join("example.md"), "# a note\n").unwrap();
-    reconciler.reconcile(200).unwrap();
+    reconciler.reconcile(UnixSeconds::new(200)).unwrap();
 
     std::fs::remove_file(notes.join("example.md")).unwrap();
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
 
     assert_eq!(done.applied.len(), 1, "{done:?}");
     let revision = manager.generations().current().unwrap().unwrap();
@@ -2358,7 +2511,7 @@ fn this_servers_own_unfinished_work_is_not_read_as_an_edit() {
     record.set(Path::new("server.toml"), b"# older\n");
     record.write(&manager.roots().state.path).unwrap();
 
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert!(
         done.applied.is_empty(),
         "it made a command out of its own work"
@@ -2446,7 +2599,7 @@ fn editor_droppings_are_ignored() {
         std::fs::write(config(&dir).join(name), "not configuration\n").unwrap();
     }
 
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert!(done.is_empty(), "{done:?}");
     assert_eq!(
         manager.generations().current().unwrap(),
@@ -2465,7 +2618,7 @@ fn two_edits_become_two_revisions() {
     std::fs::write(config(&dir).join("server.toml"), "# one\n").unwrap();
     std::fs::write(config(&dir).join("node.toml"), "# two\n").unwrap();
 
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert_eq!(done.applied.len(), 2, "{done:?}");
     assert_eq!(
         manager.generations().current().unwrap(),
@@ -2482,7 +2635,7 @@ fn a_refused_edit_does_not_stop_the_next_file() {
     std::fs::write(config(&dir).join("server.toml"), "forwarders = \n").unwrap();
     std::fs::write(config(&dir).join("node.toml"), "# fine\n").unwrap();
 
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert_eq!(done.refused.len(), 1, "{done:?}");
 }
@@ -2494,7 +2647,12 @@ fn nothing_happens_before_the_first_revision() {
     let (dir, manager, reconciler) = setup();
     std::fs::write(config(&dir).join("server.toml"), "# edited early\n").unwrap();
 
-    assert!(reconciler.reconcile(100).unwrap().is_empty());
+    assert!(
+        reconciler
+            .reconcile(UnixSeconds::new(100))
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(manager.generations().current().unwrap(), None);
 }
 
@@ -2512,7 +2670,7 @@ fn saving_the_same_content_again_later_is_a_new_edit() {
 
     for text in ["# A\n", "# B\n", "# A\n"] {
         std::fs::write(&target, text).unwrap();
-        reconciler.reconcile(200).unwrap();
+        reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     }
 
     let revision = manager.generations().current().unwrap().unwrap();
@@ -2530,7 +2688,12 @@ fn saving_the_same_content_again_later_is_a_new_edit() {
     );
 
     // And a pass over an unchanged file still does nothing.
-    assert!(reconciler.reconcile(300).unwrap().is_empty());
+    assert!(
+        reconciler
+            .reconcile(UnixSeconds::new(300))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// An editor's lock file does not stop the pass.
@@ -2554,7 +2717,7 @@ fn an_editors_lock_file_does_not_stop_the_pass() {
 
     // An unrelated edit still goes through.
     std::fs::write(config(&dir).join("node.toml"), "# edited\n").unwrap();
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
 
     assert_eq!(
         done.applied.len(),
@@ -2581,7 +2744,7 @@ fn unfinished_work_is_put_back_by_the_pass() {
     record.set(Path::new("server.toml"), b"# older\n");
     record.write(&manager.roots().state.path).unwrap();
 
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
 
     assert!(
         done.applied.is_empty(),
@@ -2612,7 +2775,7 @@ fn a_refused_deletion_is_put_back_from_what_is_running() {
     // The operator's own settings, not the shipped ones.
     let mine = "forwarders = [\"9.9.9.9\"]\n";
     std::fs::write(config(&dir).join("server.toml"), mine).unwrap();
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
     assert_eq!(
         manager.generations().current().unwrap(),
         Some(Revision::new(1))
@@ -2620,7 +2783,7 @@ fn a_refused_deletion_is_put_back_from_what_is_running() {
 
     // Somebody deletes a file the server cannot start without.
     std::fs::remove_file(config(&dir).join("server.toml")).unwrap();
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
 
     assert_eq!(done.refused.len(), 1, "the deletion was applied: {done:?}");
     assert_eq!(
@@ -2630,7 +2793,7 @@ fn a_refused_deletion_is_put_back_from_what_is_running() {
     );
 
     // And the next pass makes no revision out of what it just put back.
-    let again = reconciler.reconcile(300).unwrap();
+    let again = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert!(again.applied.is_empty(), "{again:?}");
     assert_eq!(
         manager.generations().current().unwrap(),
@@ -2646,7 +2809,7 @@ fn a_refused_edit_keeps_the_text_that_was_refused() {
     first_revision(&manager);
 
     std::fs::write(config(&dir).join("server.toml"), "forwarders = \n").unwrap();
-    reconciler.reconcile(200).unwrap();
+    reconciler.reconcile(UnixSeconds::new(200)).unwrap();
 
     assert_eq!(
         std::fs::read_to_string(config(&dir).join("server.toml")).unwrap(),
@@ -2666,12 +2829,14 @@ fn adoption_can_be_retried_after_it_was_refused() {
     let (dir, manager, _) = setup();
     std::fs::write(config(&dir).join("server.toml"), "forwarders = ").unwrap();
 
-    manager.adopt(100).expect_err("it does not parse");
+    manager
+        .adopt(UnixSeconds::new(100))
+        .expect_err("it does not parse");
     assert_eq!(manager.generations().current().unwrap(), None);
 
     std::fs::write(config(&dir).join("server.toml"), "# fixed\n").unwrap();
     assert_eq!(
-        manager.adopt(200).unwrap(),
+        manager.adopt(UnixSeconds::new(200)).unwrap(),
         Some(Revision::new(2)),
         "a corrected config root was refused with the first refusal"
     );
@@ -2691,7 +2856,7 @@ fn only_the_paths_whose_deletion_was_refused_come_back() {
     let notes = config(&dir).join("notes");
     std::fs::create_dir_all(&notes).unwrap();
     std::fs::write(notes.join("example.md"), "# a note\n").unwrap();
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
 
     // Both are gone from the config root and both are still running.
     std::fs::remove_file(config(&dir).join("server.toml")).unwrap();
@@ -2736,7 +2901,7 @@ fn a_lost_record_is_rebuilt_when_the_config_root_is_what_is_running() {
     first_revision(&manager);
     lose_the_record(&manager);
 
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert!(done.is_empty(), "{done:?}");
     assert_eq!(done.unjudged, None, "it refused a config root that agrees");
     assert!(
@@ -2746,7 +2911,14 @@ fn a_lost_record_is_rebuilt_when_the_config_root_is_what_is_running() {
 
     // And the next edit goes through, because the record is back.
     std::fs::write(config(&dir).join("server.toml"), "# after the rebuild\n").unwrap();
-    assert_eq!(reconciler.reconcile(300).unwrap().applied.len(), 1);
+    assert_eq!(
+        reconciler
+            .reconcile(UnixSeconds::new(300))
+            .unwrap()
+            .applied
+            .len(),
+        1
+    );
     assert_eq!(
         manager.generations().current().unwrap(),
         Some(Revision::new(2))
@@ -2771,7 +2943,7 @@ fn a_damaged_generation_file_is_not_what_is_running() {
     std::fs::write(&generation, damaged).unwrap();
     std::fs::write(config(&dir).join("server.toml"), damaged).unwrap();
 
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert_eq!(done.applied, [], "{done:?}");
     let [(_, reason)] = done.refused.as_slice() else {
         panic!("one refused edit: {done:?}");
@@ -2809,13 +2981,13 @@ fn a_damaged_generation_file_is_not_put_back() {
         kept.set(Path::new("server.toml"), root_holds.as_bytes());
         kept.write(&manager.roots().state.path).unwrap();
 
-        let done = reconciler.reconcile(200).unwrap();
+        let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
         assert_eq!(done.damaged, [PathBuf::from("server.toml")], "{done:?}");
         assert_eq!(done.restored, Vec::<PathBuf>::new(), "{root_holds:?}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), root_holds);
 
         std::fs::write(&file, "# an edit\n").unwrap();
-        let done = reconciler.reconcile(300).unwrap();
+        let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
         let [(_, reason)] = done.refused.as_slice() else {
             panic!("one refused edit: {done:?}");
         };
@@ -2842,7 +3014,7 @@ fn a_refused_deletion_is_not_put_back_from_a_damaged_generation() {
     let file = config(&dir).join("server.toml");
     std::fs::remove_file(&file).unwrap();
 
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert_eq!(done.refused.len(), 1, "the deletion was applied: {done:?}");
     assert_eq!(done.damaged, [PathBuf::from("server.toml")], "{done:?}");
     assert_eq!(done.restored, Vec::<PathBuf>::new(), "{done:?}");
@@ -2870,7 +3042,7 @@ fn an_edit_over_a_damaged_generation_file_is_left_and_the_rest_comes_back() {
     let notes = config(&dir).join("notes");
     std::fs::create_dir_all(&notes).unwrap();
     std::fs::write(notes.join("example.md"), "# a note\n").unwrap();
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
     let file = leave_unfinished(&dir, &manager);
     let generation = manager
         .generations()
@@ -2880,7 +3052,7 @@ fn an_edit_over_a_damaged_generation_file_is_left_and_the_rest_comes_back() {
     std::fs::write(&generation, "# damaged on disk\n").unwrap();
     std::fs::write(notes.join("example.md"), "# my edit\n").unwrap();
 
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert_eq!(done.damaged, Vec::<PathBuf>::new(), "{done:?}");
     assert_eq!(done.restored, [PathBuf::from("server.toml")], "{done:?}");
     assert_ne!(
@@ -2911,7 +3083,7 @@ fn a_link_in_place_of_a_generation_file_is_not_followed() {
     std::fs::remove_file(&generation).unwrap();
     std::os::unix::fs::symlink(&target, &generation).unwrap();
 
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert_eq!(done.damaged, [PathBuf::from("server.toml")], "{done:?}");
     assert_eq!(done.restored, Vec::<PathBuf>::new(), "{done:?}");
     assert_eq!(
@@ -2942,7 +3114,7 @@ fn a_pipe_in_place_of_a_generation_file_does_not_hold_the_pass() {
 
     let (send, receive) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
-        let _ = send.send(reconciler.reconcile(200));
+        let _ = send.send(reconciler.reconcile(UnixSeconds::new(200)));
     });
     let done = match receive.recv_timeout(Duration::from_secs(10)) {
         Ok(done) => done,
@@ -2981,7 +3153,7 @@ fn a_damaged_file_is_logged_once_per_revision() {
     std::fs::write(&generation, "# damaged on disk\n").unwrap();
 
     for now in [200, 300] {
-        let done = reconciler.reconcile(now).unwrap();
+        let done = reconciler.reconcile(UnixSeconds::new(now)).unwrap();
         assert_eq!(done.damaged, [PathBuf::from("server.toml")], "{done:?}");
     }
     let damaged = [(
@@ -3000,7 +3172,7 @@ fn a_damaged_file_is_logged_once_per_revision() {
     );
 
     // A pass over revision 1 forgets what was logged for revision 2.
-    reconciler.reconcile(400).unwrap();
+    reconciler.reconcile(UnixSeconds::new(400)).unwrap();
     let logged = reconciler.logged.lock().unwrap();
     assert!(
         logged.iter().all(|(revision, _)| *revision == 1),
@@ -3036,7 +3208,7 @@ fn a_lost_record_judges_nothing_while_the_config_root_differs() {
     std::fs::write(&target, "# older, and this server wrote it\n").unwrap();
     lose_the_record(&manager);
 
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert_eq!(done.unjudged, Some(Unjudged::NoRecord), "{done:?}");
     assert!(done.applied.is_empty(), "{done:?}");
     assert!(done.restored.is_empty(), "{done:?}");
@@ -3065,11 +3237,11 @@ fn a_deletion_is_not_judged_while_the_record_is_lost() {
     let notes = config(&dir).join("notes");
     std::fs::create_dir_all(&notes).unwrap();
     std::fs::write(notes.join("example.md"), "# a note\n").unwrap();
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
     lose_the_record(&manager);
 
     std::fs::remove_file(notes.join("example.md")).unwrap();
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
 
     assert_eq!(done.unjudged, Some(Unjudged::NoRecord), "{done:?}");
     let revision = manager.generations().current().unwrap().unwrap();
@@ -3104,7 +3276,7 @@ fn an_unusable_record_says_so_rather_than_reading_as_empty() {
     )
     .unwrap();
 
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     let Some(Unjudged::RecordUnusable(problem)) = &done.unjudged else {
         panic!("an unusable record was not reported as one: {done:?}");
     };
@@ -3134,7 +3306,9 @@ fn an_unusable_record_is_logged_with_no_value_of_it() {
         )
         .unwrap();
         let mut done = None;
-        let said = logged_as(json, || done = Some(reconciler.reconcile(200).unwrap()));
+        let said = logged_as(json, || {
+            done = Some(reconciler.reconcile(UnixSeconds::new(200)).unwrap())
+        });
         let Some(Unjudged::RecordUnusable(problem)) = &done.unwrap().unjudged else {
             panic!("an unusable record was not reported as one");
         };
@@ -3163,7 +3337,13 @@ fn a_command_rebuilds_the_record_and_ends_the_refusal() {
 
     std::fs::write(&target, "# of unknown origin\n").unwrap();
     lose_the_record(&manager);
-    assert!(reconciler.reconcile(200).unwrap().unjudged.is_some());
+    assert!(
+        reconciler
+            .reconcile(UnixSeconds::new(200))
+            .unwrap()
+            .unjudged
+            .is_some()
+    );
 
     // A command through the write path, which is what the API and the
     // command-line interface send.
@@ -3180,7 +3360,7 @@ fn a_command_rebuilds_the_record_and_ends_the_refusal() {
                     content: "# through the api\n".into(),
                 },
             },
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
 
@@ -3188,7 +3368,7 @@ fn a_command_rebuilds_the_record_and_ends_the_refusal() {
     let rescued = dir.path().join("state").join("overwritten");
     assert!(rescued.is_dir(), "no copy was kept");
 
-    let done = reconciler.reconcile(400).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(400)).unwrap();
     assert_eq!(done.unjudged, None, "the refusal outlived the command");
     assert!(
         record(&manager).matches(Path::new("node.toml"), Some(b"# through the api\n")),
@@ -3203,7 +3383,7 @@ fn a_running_watcher_picks_up_a_save() {
     let (dir, manager, _) = setup();
     first_revision(&manager);
 
-    let watcher = Watcher::start(Arc::clone(&manager), || 100);
+    let watcher = Watcher::start(Arc::clone(&manager), || UnixSeconds::new(100));
     std::fs::write(config(&dir).join("server.toml"), "# saved while watching\n").unwrap();
     wait_for(&manager, 2);
     drop(watcher);
@@ -3228,7 +3408,7 @@ fn an_edit_made_while_stopped_is_caught_when_it_starts() {
     // Nothing is watching. Somebody edits.
     std::fs::write(config(&dir).join("server.toml"), "# typed while down\n").unwrap();
 
-    let watcher = Watcher::start(Arc::clone(&manager), || 200);
+    let watcher = Watcher::start(Arc::clone(&manager), || UnixSeconds::new(200));
     wait_for(&manager, 2);
     drop(watcher);
 
@@ -3277,7 +3457,7 @@ fn a_file_written_in_two_halves_settles() {
     let before = "# before it started\n";
 
     std::fs::write(&target, before).unwrap();
-    let watcher = Watcher::start(Arc::clone(&manager), || 100);
+    let watcher = Watcher::start(Arc::clone(&manager), || UnixSeconds::new(100));
     wait_until("the pass at startup to apply the edit it was given", || {
         manager.generations().current().unwrap() == Some(Revision::new(2))
             && record(&manager).matches(Path::new("server.toml"), Some(before.as_bytes()))
@@ -3328,7 +3508,14 @@ fn a_half_read_by_one_pass_is_finished_by_the_next() {
     // The editor has truncated the file and written half of it. A pass runs
     // at that moment, which is what a start does.
     std::fs::write(&target, "# half").unwrap();
-    assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1);
+    assert_eq!(
+        reconciler
+            .reconcile(UnixSeconds::new(200))
+            .unwrap()
+            .applied
+            .len(),
+        1
+    );
     assert_eq!(
         manager.generations().current().unwrap(),
         Some(Revision::new(2))
@@ -3336,7 +3523,14 @@ fn a_half_read_by_one_pass_is_finished_by_the_next() {
 
     // The editor finishes, and the next pass takes the whole of it.
     std::fs::write(&target, "# the whole of it\n").unwrap();
-    assert_eq!(reconciler.reconcile(300).unwrap().applied.len(), 1);
+    assert_eq!(
+        reconciler
+            .reconcile(UnixSeconds::new(300))
+            .unwrap()
+            .applied
+            .len(),
+        1
+    );
     assert_eq!(
         std::fs::read_to_string(
             manager
@@ -3356,7 +3550,7 @@ fn dropping_the_watcher_stops_it() {
     let (dir, manager, _) = setup();
     first_revision(&manager);
 
-    let watcher = Watcher::start(Arc::clone(&manager), || 100);
+    let watcher = Watcher::start(Arc::clone(&manager), || UnixSeconds::new(100));
     std::thread::sleep(Duration::from_millis(50));
     drop(watcher);
 
@@ -3433,7 +3627,7 @@ fn reading(blocking: &str) -> (tempfile::TempDir, Arc<ConfigManager>, Reconciler
             content: blocking.into(),
         },
     };
-    manager.submit(command, 150).unwrap();
+    manager.submit(command, UnixSeconds::new(150)).unwrap();
     (dir, manager, reconciler)
 }
 
@@ -3457,7 +3651,7 @@ fn a_list_that_is_not_text_enters_a_revision_where_a_source_names_it() {
     let list = config(&dir).join("blocklists/latin.txt");
     std::fs::create_dir_all(list.parent().unwrap()).unwrap();
     std::fs::write(&list, LATIN).unwrap();
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert_eq!(done.applied.len(), 1, "{:?}", done.refused);
     assert_eq!(
         running_file(&manager, "blocklists/latin.txt").unwrap(),
@@ -3475,7 +3669,7 @@ fn a_list_that_is_not_text_enters_a_revision_where_a_source_names_it() {
 
     let edited = b"caf\xe9.example\nb\xe4d.example\n";
     std::fs::write(&list, edited).unwrap();
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert_eq!(done.applied.len(), 1, "{:?}", done.refused);
     assert_eq!(
         running_file(&manager, "blocklists/latin.txt").unwrap(),
@@ -3486,7 +3680,13 @@ fn a_list_that_is_not_text_enters_a_revision_where_a_source_names_it() {
         edited,
         "the checkout as written"
     );
-    assert!(reconciler.reconcile(400).unwrap().applied.is_empty());
+    assert!(
+        reconciler
+            .reconcile(UnixSeconds::new(400))
+            .unwrap()
+            .applied
+            .is_empty()
+    );
 }
 
 /// One pass that adds the source, as `./blocklists/latin.txt`, and its list: the change of
@@ -3503,7 +3703,7 @@ fn a_source_and_its_list_that_is_not_text_enter_in_one_pass() {
     .unwrap();
     std::fs::create_dir_all(config(&dir).join("blocklists")).unwrap();
     std::fs::write(config(&dir).join("blocklists/latin.txt"), LATIN).unwrap();
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert_eq!(done.applied.len(), 2, "{:?}", done.refused);
     assert_eq!(
         running_file(&manager, "blocklists/latin.txt").unwrap(),
@@ -3537,7 +3737,7 @@ fn a_file_that_is_not_text_and_no_source_names_is_left_alone() {
     std::fs::write(config(&dir).join("notes/picture.png"), b"\x89PNG\r\n\x1a\n").unwrap();
     std::fs::write(config(&dir).join("blocklists/other.bin"), b"\xff\xfe").unwrap();
     let said = logged(|| {
-        let done = reconciler.reconcile(200).unwrap();
+        let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
         assert!(done.applied.is_empty(), "{:?}", done.applied);
     });
     for file in ["notes/picture.png", "blocklists/other.bin"] {
@@ -3564,10 +3764,17 @@ fn a_refused_blocking_toml_does_not_hide_a_list_that_the_running_source_reads() 
         let (dir, manager, reconciler) = reading(&source("blocklists/p.txt"));
         std::fs::create_dir_all(config(&dir).join("blocklists")).unwrap();
         std::fs::write(config(&dir).join("blocklists/p.txt"), b"ads.example\n").unwrap();
-        assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1);
+        assert_eq!(
+            reconciler
+                .reconcile(UnixSeconds::new(200))
+                .unwrap()
+                .applied
+                .len(),
+            1
+        );
         std::fs::write(config(&dir).join("blocking.toml"), refused).unwrap();
         std::fs::write(config(&dir).join("blocklists/p.txt"), LATIN).unwrap();
-        let done = reconciler.reconcile(300).unwrap();
+        let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
         assert_eq!(done.refused.len(), 1, "{refused}: {:?}", done.refused);
         assert_eq!(done.applied.len(), 1, "{refused}");
         assert_eq!(running_file(&manager, "blocklists/p.txt").unwrap(), LATIN);
@@ -3594,14 +3801,21 @@ fn a_rename_of_a_list_in_case_alone_with_its_source_is_refused_whole() {
     let root = config(&dir);
     std::fs::create_dir_all(root.join("blocklists")).unwrap();
     std::fs::write(root.join("blocklists/latin.txt"), LATIN).unwrap();
-    assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1);
+    assert_eq!(
+        reconciler
+            .reconcile(UnixSeconds::new(200))
+            .unwrap()
+            .applied
+            .len(),
+        1
+    );
     std::fs::rename(
         root.join("blocklists/latin.txt"),
         root.join("blocklists/Latin.txt"),
     )
     .unwrap();
     std::fs::write(root.join("blocking.toml"), source("blocklists/Latin.txt")).unwrap();
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert!(done.applied.is_empty(), "{:?}", done.applied);
     assert_eq!(done.refused.len(), 2, "{:?}", done.refused);
     for (_, why) in &done.refused {
@@ -3626,11 +3840,18 @@ fn a_source_that_names_a_zone_file_holds_back_no_edit_of_another_zone() {
     let (dir, manager, reconciler) = reading(&source("zones/home-arpa/records.zone"));
     let home = write_zone(&dir, "home-arpa", "home.arpa");
     let lab = write_zone(&dir, "lab-arpa", "lab.arpa");
-    assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1);
+    assert_eq!(
+        reconciler
+            .reconcile(UnixSeconds::new(200))
+            .unwrap()
+            .applied
+            .len(),
+        1
+    );
     std::fs::write(home.join("records.zone"), b"@ IN TXT caf\xe9\n").unwrap();
     std::fs::write(lab.join("records.zone"), zone_records("lab.arpa", 2)).unwrap();
     let said = logged(|| {
-        let done = reconciler.reconcile(300).unwrap();
+        let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
         assert!(done.refused.is_empty(), "{:?}", done.refused);
         assert_eq!(done.applied.len(), 1, "{:?}", done.applied);
     });
@@ -3663,7 +3884,7 @@ fn a_list_that_a_source_names_in_another_case_is_said_on_its_own() {
     std::fs::create_dir_all(config(&dir).join("blocklists")).unwrap();
     std::fs::write(config(&dir).join("blocklists/latin.txt"), LATIN).unwrap();
     let said = logged(|| {
-        let done = reconciler.reconcile(200).unwrap();
+        let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
         assert_eq!(
             done.applied.len(),
             1,

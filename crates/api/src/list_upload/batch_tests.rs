@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use blocklist::{Action, Exceptions, SourceId};
 use config::Payload;
@@ -416,7 +417,7 @@ async fn each_batch_lands_as_one_revision() {
             ),
         },
     };
-    manager.submit(start, 200).unwrap();
+    manager.submit(start, UnixSeconds::new(200)).unwrap();
     let upload = |action: Option<Action>, body: &str| {
         let snapshot = state.live.snapshot();
         let base = snapshot.revision;
@@ -432,7 +433,7 @@ async fn each_batch_lands_as_one_revision() {
             revision: None,
             payload: built.batch,
         };
-        let sent = manager.submit_without_key(command, Some(base), 200);
+        let sent = manager.submit_without_key(command, Some(base), UnixSeconds::new(200));
         match crate::list_upload::landing::applied(
             crate::list_upload::landing::Sent::Unkeyed,
             sent,
@@ -503,7 +504,7 @@ async fn a_change_of_action_through_the_applier_keeps_every_other_source() {
                 content: text.clone(),
             },
         };
-        manager.submit(file, 200).unwrap();
+        manager.submit(file, UnixSeconds::new(200)).unwrap();
         let before = state.live.snapshot();
         let base = before.revision;
         let action = other_action(&before.blocking, turned);
@@ -519,7 +520,7 @@ async fn a_change_of_action_through_the_applier_keeps_every_other_source() {
             revision: None,
             payload: built.batch,
         };
-        let sent = manager.submit_without_key(command, Some(base), 200);
+        let sent = manager.submit_without_key(command, Some(base), UnixSeconds::new(200));
         let landed = crate::list_upload::landing::applied(
             crate::list_upload::landing::Sent::Unkeyed,
             sent,

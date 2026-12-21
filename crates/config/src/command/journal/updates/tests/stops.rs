@@ -269,7 +269,7 @@ fn a_start_with_no_record_writes_the_bump_through_no_link_and_no_pipe() {
         let live = Arc::new(Live::starting());
         let roots = crate::command::tests::roots_of_path(&path);
         let manager = ConfigManager::open(&roots).unwrap().with_live(live);
-        let recovered = manager.recover(190).is_ok();
+        let recovered = manager.recover(UnixSeconds::new(190)).is_ok();
         let _ = sent.send(recovered);
     });
     let recovered = received
@@ -306,7 +306,7 @@ fn the_applier_reads_the_text_a_bump_replaced_through_no_link() {
         })
     };
     let error = manager
-        .submit(thaw_command("thaw-1", bumped, thaw), 400)
+        .submit(thaw_command("thaw-1", bumped, thaw), UnixSeconds::new(400))
         .expect_err("the link was followed")
         .to_string();
     assert!(fired.get(), "the hook never ran");
@@ -363,14 +363,20 @@ fn a_file_that_exists_or_is_missing_is_a_typed_refusal() {
         ),
     };
     let error = manager
-        .submit(crate::command::tests::command("exists", exists), 300)
+        .submit(
+            crate::command::tests::command("exists", exists),
+            UnixSeconds::new(300),
+        )
         .expect_err("the file exists");
     assert!(matches!(error, CommandError::Exists(_)), "{error}");
     let missing = Payload::DeleteFile {
         path: zone_file("nothing-here", "zone.toml"),
     };
     let error = manager
-        .submit(crate::command::tests::command("missing", missing), 310)
+        .submit(
+            crate::command::tests::command("missing", missing),
+            UnixSeconds::new(310),
+        )
         .expect_err("the file is missing");
     assert!(matches!(error, CommandError::Missing(_)), "{error}");
 }
@@ -940,7 +946,7 @@ fn a_listed_zone_with_its_last_journal_missing_keeps_its_update() {
                 UnixSeconds::new(300),
             )
             .unwrap();
-        let recovered = manager.recover(400).unwrap();
+        let recovered = manager.recover(UnixSeconds::new(400)).unwrap();
         if waits {
             assert_eq!(recovered.waiting, [id("u9")], "{case}");
         } else {
@@ -983,7 +989,7 @@ fn a_lost_pointer_in_a_store_that_cannot_be_listed_keeps_the_update_received() {
         std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
         return;
     }
-    let recovered = manager.recover(200);
+    let recovered = manager.recover(UnixSeconds::new(200));
     std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
     if let Ok(recovered) = recovered {
         assert_eq!(recovered.waiting, [id("u2")]);
@@ -1023,7 +1029,7 @@ fn a_file_base_that_breaks_the_rule_stops_the_zone() {
 
         let dir = broken(case);
         let manager = waiting_at_five(&dir);
-        let recovered = manager.recover(500).unwrap();
+        let recovered = manager.recover(UnixSeconds::new(500)).unwrap();
         assert!(recovered.journaled.is_empty(), "{case}: {recovered:?}");
         assert_eq!(
             manager.control.get(&id("u5")).unwrap().unwrap().state,
@@ -1138,7 +1144,7 @@ fn a_zone_stopped_for_a_journal_that_differs_refuses_each_change_of_it() {
             let refused = manager
                 .submit(
                     crate::command::tests::command(&format!("edit-{turn}"), edit),
-                    520 + turn,
+                    UnixSeconds::new(520 + turn),
                 )
                 .unwrap_err()
                 .to_string();

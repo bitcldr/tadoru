@@ -11,7 +11,10 @@ const HOUSE: &str =
 
 fn write(manager: &ConfigManager, name: &str, text: &str, at: i64) -> u64 {
     (manager
-        .submit(command(name, replace("blocking.toml", text)), at)
+        .submit(
+            command(name, replace("blocking.toml", text)),
+            UnixSeconds::new(at),
+        )
         .unwrap()
         .revision)
         .value()
@@ -33,7 +36,10 @@ fn the_dry_run_carries_what_a_change_gives() {
     let (_dir, manager) = manager();
     let plain = write(&manager, "plain", PLAIN, 100);
     let marking = command("mark", replace("blocking.toml", HOUSE));
-    match manager.check(&marking, false, 110).outcome {
+    match manager
+        .check(&marking, false, UnixSeconds::new(110))
+        .outcome
+    {
         Ok(CheckedChange::Passed {
             revision, grants, ..
         }) => {
@@ -47,7 +53,10 @@ fn the_dry_run_carries_what_a_change_gives() {
         "keep",
         replace("blocking.toml", &format!("{HOUSE}refresh_hours = 6\n")),
     );
-    match manager.check_without_key(&keeping, 130).outcome {
+    match manager
+        .check_without_key(&keeping, UnixSeconds::new(130))
+        .outcome
+    {
         Ok(CheckedChange::Passed {
             revision, grants, ..
         }) => {
@@ -65,7 +74,11 @@ fn grants_of_a_hand_edit_name_the_revision_they_were_judged_on() {
     let (_dir, manager) = manager();
     let plain = write(&manager, "plain", PLAIN, 100);
     let granting = manager
-        .grants_of(&command("mark", replace("blocking.toml", HOUSE)), true, 110)
+        .grants_of(
+            &command("mark", replace("blocking.toml", HOUSE)),
+            true,
+            UnixSeconds::new(110),
+        )
         .unwrap();
     assert_eq!(granting.revision, Some(Revision::new(plain)));
     assert_eq!(private_ids(&granting.grants), ["house"]);
@@ -74,7 +87,7 @@ fn grants_of_a_hand_edit_name_the_revision_they_were_judged_on() {
         .grants_of(
             &command("server", replace("server.toml", "max_retries = 3\n")),
             true,
-            110,
+            UnixSeconds::new(110),
         )
         .unwrap();
     assert_eq!(other, Granting::default());
@@ -83,7 +96,7 @@ fn grants_of_a_hand_edit_name_the_revision_they_were_judged_on() {
         .grants_of(
             &command("same", replace("blocking.toml", PLAIN)),
             false,
-            110,
+            UnixSeconds::new(110),
         )
         .unwrap();
     assert!(same.grants.is_empty());
@@ -105,7 +118,7 @@ fn a_rollback_to_a_marked_revision_gives_the_mark() {
                 },
             ),
             true,
-            120,
+            UnixSeconds::new(120),
         )
         .unwrap();
     assert_eq!(back.revision, Some(Revision::new(plain)));
@@ -121,7 +134,7 @@ fn a_rollback_to_a_marked_revision_gives_the_mark() {
                 },
             ),
             true,
-            140,
+            UnixSeconds::new(140),
         )
         .unwrap();
     assert_eq!(to_plain.revision, Some(Revision::new(marked_again)));
@@ -139,10 +152,12 @@ fn a_change_that_does_not_judge_gives_nothing_pinned() {
         "broken",
         replace("blocking.toml", "[[source]]\nid = \"x\"\n"),
     );
-    let granting = manager.grants_of(&broken, true, 110).unwrap();
+    let granting = manager
+        .grants_of(&broken, true, UnixSeconds::new(110))
+        .unwrap();
     assert_eq!(granting.revision, Some(Revision::new(plain)));
     assert!(granting.grants.is_empty());
-    let saved = manager.submit_on(broken, Revision::new(plain), false, 120);
+    let saved = manager.submit_on(broken, Revision::new(plain), false, UnixSeconds::new(120));
     assert!(matches!(saved, Err(CommandError::Invalid(_))), "{saved:?}");
 }
 
@@ -163,7 +178,7 @@ fn a_rollback_is_judged_by_the_revision_it_puts_back() {
                 "direct",
                 Payload::Batch(vec![replace("blocking.toml", other), node("")]),
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap()
         .revision;
@@ -173,14 +188,14 @@ fn a_rollback_is_judged_by_the_revision_it_puts_back() {
                 "proxied",
                 Payload::Batch(vec![replace("blocking.toml", ""), node(proxy)]),
             ),
-            110,
+            UnixSeconds::new(110),
         )
         .unwrap();
     let back = manager
         .grants_of(
             &command("back", Payload::Rollback { to: direct }),
             true,
-            120,
+            UnixSeconds::new(120),
         )
         .unwrap();
     assert!(back.grants.is_empty(), "{:?}", back.grants);
@@ -191,7 +206,7 @@ fn a_rollback_is_judged_by_the_revision_it_puts_back() {
                 "through",
                 Payload::Batch(vec![replace("blocking.toml", other), node(proxy)]),
             ),
-            130,
+            UnixSeconds::new(130),
         )
         .unwrap()
         .revision;
@@ -201,14 +216,14 @@ fn a_rollback_is_judged_by_the_revision_it_puts_back() {
                 "neither",
                 Payload::Batch(vec![replace("blocking.toml", ""), node("")]),
             ),
-            140,
+            UnixSeconds::new(140),
         )
         .unwrap();
     let back = manager
         .grants_of(
             &command("again", Payload::Rollback { to: through }),
             true,
-            150,
+            UnixSeconds::new(150),
         )
         .unwrap();
     let proxied: Vec<&str> = back.grants.proxied().iter().map(|id| id.as_str()).collect();

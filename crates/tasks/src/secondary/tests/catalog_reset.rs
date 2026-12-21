@@ -2,6 +2,7 @@
 //! drops its follow and follows it again as a new zone, with a whole transfer.
 
 use super::*;
+use tadoru_core::UnixSeconds;
 
 /// The member `example.com`, whose two labels `x699065` and `x903718` give one id.
 const APEX: &str = "example.com";
@@ -30,7 +31,9 @@ fn started_catalog(primary: SocketAddr) -> Running {
         path: PathBuf::from("zones/catalog-test/zone.toml"),
         content: meta,
     };
-    writer.submit(command("catalog", file), NOW).unwrap();
+    writer
+        .submit(command("catalog", file), UnixSeconds::new(NOW))
+        .unwrap();
     drop(writer);
 
     let now = NOW + 10;
@@ -39,7 +42,7 @@ fn started_catalog(primary: SocketAddr) -> Running {
         .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager

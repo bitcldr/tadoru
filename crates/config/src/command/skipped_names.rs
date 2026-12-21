@@ -15,7 +15,10 @@ const TAIL: &str = ", and the walk of the config root skips such a name, so a co
 /// A manager with revision 1 adopted.
 fn adopted() -> (tempfile::TempDir, ConfigManager) {
     let (dir, manager) = manager();
-    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
+    assert_eq!(
+        manager.adopt(UnixSeconds::new(100)).unwrap(),
+        Some(Revision::new(1))
+    );
     (dir, manager)
 }
 
@@ -38,7 +41,7 @@ fn generation_dirs(manager: &ConfigManager) -> Vec<String> {
 
 /// The refusal of `payload`, which must be the words of an invalid configuration.
 fn refusal(manager: &ConfigManager, name: &str, payload: Payload) -> ConfigError {
-    match manager.submit(command(name, payload), 200) {
+    match manager.submit(command(name, payload), UnixSeconds::new(200)) {
         Err(CommandError::Invalid(error)) => error,
         other => panic!("{name}: {other:?}"),
     }
@@ -78,7 +81,10 @@ fn a_file_under_a_name_the_walk_skips_is_refused_and_nothing_moves() {
         assert_eq!(generation_dirs(&manager), before, "{path}");
     }
     let applied = manager
-        .submit(command("after", replace("server.toml", "# after\n")), 300)
+        .submit(
+            command("after", replace("server.toml", "# after\n")),
+            UnixSeconds::new(300),
+        )
         .unwrap();
     assert_eq!(applied.revision, 2 + cases.len() as u64);
 }
@@ -137,7 +143,7 @@ fn a_batch_with_one_skipped_name_is_refused_whole() {
 #[test]
 fn the_dry_run_answers_the_same_refusal() {
     let (_dir, manager) = adopted();
-    let checked = manager.check(&command("dry", create("x~")), false, 200);
+    let checked = manager.check(&command("dry", create("x~")), false, UnixSeconds::new(200));
     match checked.outcome {
         Err(CommandError::Invalid(error)) => {
             assert_eq!(
@@ -163,7 +169,10 @@ fn the_edges_of_the_rule() {
     }
     for (n, path) in ["Bootstrap.toml", "x.tmp."].into_iter().enumerate() {
         manager
-            .submit(command(&format!("kept-{n}"), create(path)), 300)
+            .submit(
+                command(&format!("kept-{n}"), create(path)),
+                UnixSeconds::new(300),
+            )
             .unwrap_or_else(|error| panic!("{path}: {error}"));
     }
     let left = refusal(&manager, "left", create("../.x"));
@@ -233,9 +242,12 @@ fn a_batch_names_its_first_skipped_member() {
 fn a_revision_an_older_build_wrote_with_such_a_file() {
     let (_dir, manager) = manager();
     crate::older_build_for_tests(&manager, true);
-    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
+    assert_eq!(
+        manager.adopt(UnixSeconds::new(100)).unwrap(),
+        Some(Revision::new(1))
+    );
     let legacy = manager
-        .submit(command("legacy", create(".notes")), 200)
+        .submit(command("legacy", create(".notes")), UnixSeconds::new(200))
         .unwrap();
     assert_eq!(legacy.revision, 2);
     assert_eq!(
@@ -247,7 +259,10 @@ fn a_revision_an_older_build_wrote_with_such_a_file() {
     );
 
     manager
-        .submit(command("next", replace("server.toml", "# next\n")), 300)
+        .submit(
+            command("next", replace("server.toml", "# next\n")),
+            UnixSeconds::new(300),
+        )
         .unwrap();
     assert_eq!(manager.skipped_in_current().unwrap(), None);
     assert!(

@@ -18,7 +18,7 @@ fn encrypted() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, _live) = serving();
     drop(manager);
     let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
-    writer.recover(NOW).unwrap();
+    writer.recover(UnixSeconds::new(NOW)).unwrap();
     generation(
         &writer,
         "secondary",

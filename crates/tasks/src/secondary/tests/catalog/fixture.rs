@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use tadoru_core::ClockGate;
 
@@ -44,7 +45,10 @@ pub(super) fn started(zones: &[(&str, String)]) -> Running {
         })
         .collect();
     writer
-        .submit(command("zones", Payload::Batch(files)), NOW)
+        .submit(
+            command("zones", Payload::Batch(files)),
+            UnixSeconds::new(NOW),
+        )
         .unwrap();
     drop(writer);
     boot(dir, NOW + 10, wall_start(), None)
@@ -108,7 +112,7 @@ pub(super) fn boot_delayed(
         .with_live(Arc::clone(&live))
         .with_commit(Box::new(commit));
     manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager
@@ -231,7 +235,10 @@ pub(super) fn syncing_keyed(
         })
         .collect();
     writer
-        .submit(command("zones", Payload::Batch(files)), NOW)
+        .submit(
+            command("zones", Payload::Batch(files)),
+            UnixSeconds::new(NOW),
+        )
         .unwrap();
     drop(writer);
     let sync: Sync = (Arc::default(), gate(trusted));

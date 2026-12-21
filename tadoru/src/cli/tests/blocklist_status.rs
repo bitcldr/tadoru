@@ -6,6 +6,7 @@ use crate::cli::config_command::{rolled_back_offline, submit_payload};
 use crate::cli::tests::{adopted, submitted};
 use crate::cli::*;
 use config::{Decided, Source};
+use tadoru_core::UnixSeconds;
 
 /// A time an operator reads, against times somebody can check by hand.
 ///
@@ -149,9 +150,9 @@ fn listed(roots: &Roots, name: &str, text: &str) -> u64 {
 /// a revision, as a start does, and a start goes on where it fails, so this does too.
 fn a_start_serves(roots: &Roots) -> Vec<String> {
     let manager = std::sync::Arc::new(open(roots).unwrap());
-    manager.adopt(unix_time()).unwrap();
+    manager.adopt(UnixSeconds::new(unix_time())).unwrap();
     if let Err(error) = config::watcher::Reconciler::new(std::sync::Arc::clone(&manager))
-        .reconcile_at_start(unix_time())
+        .reconcile_at_start(UnixSeconds::new(unix_time()))
     {
         eprintln!("the reconcile failed, and the start goes on: {error}");
     }
@@ -316,7 +317,10 @@ fn the_status_before_the_first_start_says_that_the_config_root_waits() {
     // The stored set of the same file, from another state root after its first start.
     let other = tempfile::tempdir().unwrap();
     let started = rooted(other.path());
-    ConfigManager::open(&started).unwrap().adopt(100).unwrap();
+    ConfigManager::open(&started)
+        .unwrap()
+        .adopt(UnixSeconds::new(100))
+        .unwrap();
     pass_over_offline(&started, &id, None).unwrap();
     let (from, to) = (
         started.state.path.join(blocklist_sources::DIRECTORY),

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use super::*;
 use crate::command::tests::{against, command, manager};
@@ -74,13 +75,15 @@ fn made(
         path: PathBuf::from(META),
         content: meta.to_owned(),
     };
-    let applied = manager.submit(command("make", create), 100).unwrap();
+    let applied = manager
+        .submit(command("make", create), UnixSeconds::new(100))
+        .unwrap();
     (dir, manager, applied.revision.value())
 }
 
 /// The rows of the ledger and the number that the next revision gets.
 fn ledger(manager: &ConfigManager) -> (usize, u64) {
-    let rows = manager.audit(0, 10_000).unwrap().len();
+    let rows = manager.audit(UnixSeconds::new(0), 10_000).unwrap().len();
     (rows, manager.control.next_revision().unwrap().value())
 }
 
@@ -155,9 +158,9 @@ fn a_weaker_change_needs_a_strong_tag_in_the_save_and_the_dry_run() {
         stale.tags[0].record[0] ^= 1;
         for (case, revision) in [("none", None), ("weak", Some(weak()))] {
             let change = sent(&format!("{name}-{case}"), body.clone(), revision);
-            let checked = manager.check(&change, false, 200).outcome;
+            let checked = manager.check(&change, false, UnixSeconds::new(200)).outcome;
             assert!(is_downgrade(&checked), "{name} {case}: {checked:?}");
-            let saved = manager.submit(change, 200);
+            let saved = manager.submit(change, UnixSeconds::new(200));
             assert!(is_downgrade(&saved), "{name} {case}: {saved:?}");
             let words = saved.unwrap_err().to_string();
             assert!(
@@ -167,12 +170,12 @@ fn a_weaker_change_needs_a_strong_tag_in_the_save_and_the_dry_run() {
         }
         for (case, revision) in [("unknown", unknown()), ("stale", stale)] {
             let change = sent(&format!("{name}-{case}"), body.clone(), Some(revision));
-            let checked = manager.check(&change, false, 200).outcome;
+            let checked = manager.check(&change, false, UnixSeconds::new(200)).outcome;
             assert!(
                 matches!(checked, Err(CommandError::Stale { .. })),
                 "{name} {case}: {checked:?}"
             );
-            let saved = manager.submit(change, 200);
+            let saved = manager.submit(change, UnixSeconds::new(200));
             assert!(
                 matches!(saved, Err(CommandError::Stale { .. })),
                 "{name} {case}: {saved:?}"
@@ -180,8 +183,14 @@ fn a_weaker_change_needs_a_strong_tag_in_the_save_and_the_dry_run() {
         }
         let current = Some(against(&manager, revision));
         let change = sent(&format!("{name}-current"), body.clone(), current);
-        assert!(manager.check(&change, false, 200).outcome.is_ok(), "{name}");
-        manager.submit(change, 200).unwrap();
+        assert!(
+            manager
+                .check(&change, false, UnixSeconds::new(200))
+                .outcome
+                .is_ok(),
+            "{name}"
+        );
+        manager.submit(change, UnixSeconds::new(200)).unwrap();
     }
 }
 
@@ -197,26 +206,34 @@ fn the_refusal_of_the_gate_records_nothing() {
     let (_dir, manager, revision) = pinned();
     let [(_, body), _] = weaker_bodies();
     let before = ledger(&manager);
-    let refused = manager.submit(sent("keyed", body.clone(), None), 200);
+    let refused = manager.submit(sent("keyed", body.clone(), None), UnixSeconds::new(200));
     assert!(is_downgrade(&refused), "{refused:?}");
-    let refused = manager.submit(sent("keyed", body.clone(), Some(weak())), 200);
+    let refused = manager.submit(
+        sent("keyed", body.clone(), Some(weak())),
+        UnixSeconds::new(200),
+    );
     assert!(is_downgrade(&refused), "{refused:?}");
     assert_eq!(ledger(&manager), before, "a row or a number of a revision");
     let current = Some(against(&manager, revision));
     let applied = manager
-        .submit(sent("keyed", body.clone(), current.clone()), 201)
+        .submit(
+            sent("keyed", body.clone(), current.clone()),
+            UnixSeconds::new(201),
+        )
         .unwrap();
     assert_eq!(applied.revision, before.1);
     let pins = Payload::Batch(vec![
         set("primaries", "[\"tls://192.0.2.53\"]"),
         set("primary_pins", &format!("[{}]", pin(1))),
     ]);
-    manager.submit(sent("pins-back", pins, None), 202).unwrap();
-    let fresh = manager.submit(sent("fresh", body.clone(), None), 203);
+    manager
+        .submit(sent("pins-back", pins, None), UnixSeconds::new(202))
+        .unwrap();
+    let fresh = manager.submit(sent("fresh", body.clone(), None), UnixSeconds::new(203));
     assert!(is_downgrade(&fresh), "{fresh:?}");
     // The repeat, as it was taken and with no tag at all, which the gate alone would refuse now.
     for (at, tag) in [(204, current), (205, None)] {
-        let again = manager.submit(sent("keyed", body.clone(), tag), at);
+        let again = manager.submit(sent("keyed", body.clone(), tag), UnixSeconds::new(at));
         assert!(
             matches!(&again, Err(CommandError::AlreadyApplied(first)) if first.revision == applied.revision),
             "{again:?}"
@@ -226,10 +243,10 @@ fn the_refusal_of_the_gate_records_nothing() {
     // the refusal, as before.
     let (_dir, manager, revision) = pinned();
     let broken = set("primaries", "[\"192.0.2.53\"]");
-    let first = manager.submit(sent("broken", broken.clone(), None), 200);
+    let first = manager.submit(sent("broken", broken.clone(), None), UnixSeconds::new(200));
     assert!(matches!(first, Err(CommandError::Invalid(_))), "{first:?}");
     let current = Some(against(&manager, revision));
-    let repeat = manager.submit(sent("broken", broken, current), 201);
+    let repeat = manager.submit(sent("broken", broken, current), UnixSeconds::new(201));
     assert!(
         matches!(repeat, Err(CommandError::AlreadyFailed { .. })),
         "{repeat:?}"
@@ -245,20 +262,33 @@ fn a_change_with_no_key_meets_the_gate() {
         let (_dir, manager, revision) = pinned();
         let before = ledger(&manager);
         let change = sent(name, body.clone(), None);
-        let checked = manager.check_without_key(&change, 200).outcome;
+        let checked = manager
+            .check_without_key(&change, UnixSeconds::new(200))
+            .outcome;
         assert!(is_downgrade(&checked), "{name}: {checked:?}");
         for base in [None, Some(revision)] {
-            let saved = manager.submit_without_key(change.clone(), base.map(Revision::new), 200);
+            let saved = manager.submit_without_key(
+                change.clone(),
+                base.map(Revision::new),
+                UnixSeconds::new(200),
+            );
             assert!(is_downgrade(&saved), "{name} {base:?}: {saved:?}");
         }
         assert_eq!(ledger(&manager), before, "{name}");
         let current = sent(name, body, Some(against(&manager, revision)));
         assert!(
-            manager.check_without_key(&current, 201).outcome.is_ok(),
+            manager
+                .check_without_key(&current, UnixSeconds::new(201))
+                .outcome
+                .is_ok(),
             "{name}"
         );
         let applied = manager
-            .submit_without_key(current, Some(Revision::new(revision)), 201)
+            .submit_without_key(
+                current,
+                Some(Revision::new(revision)),
+                UnixSeconds::new(201),
+            )
             .unwrap();
         assert_eq!(applied.id, change.id, "{name}");
         assert_eq!(applied.revision, before.1, "{name}");
@@ -290,7 +320,9 @@ fn a_build_that_failed_for_the_gate_is_the_one_refused() {
     overwrite(&server, b"# damaged\n");
     let change = sent("plain", body.clone(), None);
     let (probe, seen) = put_back();
-    let checked = hooks::after_the_gate_for_tests(probe, || manager.check(&change, false, 200));
+    let checked = hooks::after_the_gate_for_tests(probe, || {
+        manager.check(&change, false, UnixSeconds::new(200))
+    });
     assert_eq!(*seen.borrow(), Some(true), "the gate saw the failed build");
     assert!(
         matches!(checked.outcome, Err(CommandError::Invalid(_))),
@@ -299,20 +331,22 @@ fn a_build_that_failed_for_the_gate_is_the_one_refused() {
     );
     overwrite(&server, b"# damaged\n");
     let (probe, seen) = put_back();
-    let saved = hooks::after_the_gate_for_tests(probe, || manager.submit(change.clone(), 200));
+    let saved = hooks::after_the_gate_for_tests(probe, || {
+        manager.submit(change.clone(), UnixSeconds::new(200))
+    });
     assert_eq!(*seen.borrow(), Some(true), "the gate saw the failed build");
     assert!(matches!(saved, Err(CommandError::Invalid(_))), "{saved:?}");
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(revision))
     );
-    let repeat = manager.submit(change, 201);
+    let repeat = manager.submit(change, UnixSeconds::new(201));
     assert!(
         matches!(repeat, Err(CommandError::AlreadyFailed { .. })),
         "{repeat:?}"
     );
     // The zone still takes its pins: the downgrade with no tag is refused as before.
-    let fresh = manager.submit(sent("fresh", body, None), 202);
+    let fresh = manager.submit(sent("fresh", body, None), UnixSeconds::new(202));
     assert!(is_downgrade(&fresh), "{fresh:?}");
 }
 
@@ -340,12 +374,16 @@ fn the_staged_set_is_the_set_that_the_gate_checked() {
     let [(_, body), _] = weaker_bodies();
     let change = sent("plain", body, Some(against(&manager, revision)));
     let (probe, held) = damaging();
-    let checked = hooks::after_the_gate_for_tests(probe, || manager.check(&change, false, 200));
+    let checked = hooks::after_the_gate_for_tests(probe, || {
+        manager.check(&change, false, UnixSeconds::new(200))
+    });
     assert!(held.borrow().is_some(), "the gate built a set");
     assert!(checked.outcome.is_ok(), "{:?}", checked.outcome);
     overwrite(&server, &good);
     let (probe, held) = damaging();
-    let applied = hooks::after_the_gate_for_tests(probe, || manager.submit(change, 200)).unwrap();
+    let applied =
+        hooks::after_the_gate_for_tests(probe, || manager.submit(change, UnixSeconds::new(200)))
+            .unwrap();
     let staged = manager.files_of(applied.revision).unwrap();
     assert_eq!(held.borrow().as_ref(), Some(&staged));
     let meta = String::from_utf8(staged[Path::new(META)].0.clone()).unwrap();
@@ -367,7 +405,10 @@ fn the_gate_reads_the_live_snapshot_or_the_zone_files_alone() {
             |_| {},
             || {
                 hooks::after_the_gate_for_tests(probe, || {
-                    manager.submit(sent(name, set("min_refresh", "600"), None), 200)
+                    manager.submit(
+                        sent(name, set("min_refresh", "600"), None),
+                        UnixSeconds::new(200),
+                    )
                 })
             },
         );
@@ -389,7 +430,9 @@ fn the_gate_reads_the_live_snapshot_or_the_zone_files_alone() {
             "name = \"other.example\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.9\"]\n",
         ),
     };
-    manager.submit(command("other", other), 150).unwrap();
+    manager
+        .submit(command("other", other), UnixSeconds::new(150))
+        .unwrap();
     let (seen, reads) = built(&manager, "files");
     assert_eq!(seen, Some(true));
     assert_eq!(
@@ -414,7 +457,7 @@ fn a_running_zone_file_that_does_not_read_needs_a_tag() {
         ),
     };
     let revision = manager
-        .submit(command("alpha", alpha), 150)
+        .submit(command("alpha", alpha), UnixSeconds::new(150))
         .unwrap()
         .revision;
     let corp = generation_file(&manager, revision.value(), META);
@@ -432,7 +475,7 @@ fn a_running_zone_file_that_does_not_read_needs_a_tag() {
         ("same", set("min_refresh", "600")),
     ] {
         let (refused, _) = hooks::gate_reads_for_tests(flaky(), || {
-            manager.submit(sent(name, body.clone(), None), 200)
+            manager.submit(sent(name, body.clone(), None), UnixSeconds::new(200))
         });
         assert!(is_downgrade(&refused), "{name}: {refused:?}");
         let words = refused.unwrap_err().to_string();
@@ -440,7 +483,10 @@ fn a_running_zone_file_that_does_not_read_needs_a_tag() {
     }
     let current = Some(against(&manager, revision.value()));
     let (saved, _) = hooks::gate_reads_for_tests(flaky(), || {
-        manager.submit(sent("same", set("min_refresh", "600"), current), 201)
+        manager.submit(
+            sent("same", set("min_refresh", "600"), current),
+            UnixSeconds::new(201),
+        )
     });
     saved.unwrap();
     // Damaged for the build too: the refusal of the base, recorded, and nothing staged.
@@ -449,7 +495,10 @@ fn a_running_zone_file_that_does_not_read_needs_a_tag() {
         &generation_file(&manager, revision, META),
         secondary("").as_bytes(),
     );
-    let saved = manager.submit(sent("chain", unset("primary_pins"), None), 200);
+    let saved = manager.submit(
+        sent("chain", unset("primary_pins"), None),
+        UnixSeconds::new(200),
+    );
     assert!(matches!(saved, Err(CommandError::Invalid(_))), "{saved:?}");
     assert_eq!(
         manager.generations.current().unwrap(),
@@ -464,15 +513,21 @@ fn a_running_zone_file_that_does_not_read_needs_a_tag() {
 fn a_change_that_keeps_the_channel_needs_no_tag() {
     let (_dir, manager, _) = pinned();
     manager
-        .submit(sent("refresh", set("min_refresh", "600"), None), 200)
+        .submit(
+            sent("refresh", set("min_refresh", "600"), None),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     manager
         .submit(
             sent("pins", set("primary_pins", &format!("[{}]", pin(2))), None),
-            201,
+            UnixSeconds::new(201),
         )
         .unwrap();
-    let weakly = manager.submit(sent("weakly", set("min_refresh", "700"), Some(weak())), 202);
+    let weakly = manager.submit(
+        sent("weakly", set("min_refresh", "700"), Some(weak())),
+        UnixSeconds::new(202),
+    );
     assert!(
         matches!(weakly, Err(CommandError::Stale { .. })),
         "{weakly:?}"
@@ -481,7 +536,9 @@ fn a_change_that_keeps_the_channel_needs_no_tag() {
         path: PathBuf::from(META),
         content: secondary(""),
     };
-    manager.submit(sent("whole", whole, None), 203).unwrap();
+    manager
+        .submit(sent("whole", whole, None), UnixSeconds::new(203))
+        .unwrap();
 }
 
 /// The strengths of a set: a secondary over TLS by the chain, one with pins, and a plain one,

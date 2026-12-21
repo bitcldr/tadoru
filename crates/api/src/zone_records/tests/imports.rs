@@ -6,6 +6,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 
 use super::{bare, changes, json, records};
 use crate::zones::tests::{call, four_zones_state};
@@ -431,7 +432,7 @@ async fn a_settled_merge_answers_its_retry_whatever_the_apex_now() {
                     content: String::from("name = \"child.static.test\"\nkind = \"primary\"\n"),
                 },
             },
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     let (status, _, body) = call(&router, merge("k2", text)).await;

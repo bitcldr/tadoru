@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -269,7 +270,10 @@ async fn a_delete_takes_both_in_one_revision_and_a_rollback_brings_both_back() {
             to: Revision::new(before),
         },
     };
-    server.manager.submit(rollback, 400).unwrap();
+    server
+        .manager
+        .submit(rollback, UnixSeconds::new(400))
+        .unwrap();
     assert_eq!(
         bytes_at(&server, current(&server), "blocklists/both.txt"),
         Some(TWO.as_bytes().to_vec())
@@ -608,8 +612,9 @@ async fn a_projection_that_stopped_before_the_list_brings_nothing_back() {
 /// gone, and the stale list file at `list` leaves the checkout.
 async fn reconciled_to(server: &Server, after: u64, list: &Path) {
     let reconciler = config::watcher::Reconciler::new(std::sync::Arc::clone(&server.manager));
-    let passed =
-        tokio::task::spawn_blocking(move || reconciler.reconcile(crate::routes::now_seconds()));
+    let passed = tokio::task::spawn_blocking(move || {
+        reconciler.reconcile(UnixSeconds::new(crate::routes::now_seconds()))
+    });
     let reconciled = within(passed).await.unwrap().unwrap();
     assert!(reconciled.applied.is_empty(), "{reconciled:?}");
     assert!(reconciled.refused.is_empty(), "{reconciled:?}");
@@ -779,7 +784,7 @@ async fn a_stored_refusal_of_the_applier_answers_only_safe_words_on_its_repeat()
                 None,
                 recorded,
                 Revision::new(base),
-                500,
+                UnixSeconds::new(500),
             )
             .unwrap();
         let (status, body) = call(

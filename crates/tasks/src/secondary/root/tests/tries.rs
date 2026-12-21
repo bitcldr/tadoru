@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+use tadoru_core::UnixSeconds;
 
 use config::{ConfigManager, Payload, RootLoaded};
 use dns_proto::RecordType;
@@ -115,7 +116,10 @@ fn rooted(sources: &[&Source]) -> Rooted {
         },
     ];
     writer
-        .submit(command("local-root", Payload::Batch(files)), NOW)
+        .submit(
+            command("local-root", Payload::Batch(files)),
+            UnixSeconds::new(NOW),
+        )
         .unwrap();
     drop(writer);
     let live = Arc::new(Live::starting());
@@ -123,7 +127,7 @@ fn rooted(sources: &[&Source]) -> Rooted {
         .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(NOW + 10).unwrap();
-    manager.recover(NOW + 10).unwrap();
+    manager.recover(UnixSeconds::new(NOW + 10)).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager

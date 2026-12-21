@@ -137,7 +137,7 @@ fn start_with(dir: &tempfile::TempDir, now: i64, lands: bool, lists: Lists) -> S
         .with_live(Arc::clone(&live))
         .with_difference_lists(lists);
     manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     let replayed = manager
@@ -274,7 +274,7 @@ fn a_crash_between_the_row_and_the_publish_serves_the_same_serial() {
     let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         manager.submit(
             crate::command::tests::command("add-b", member("b")),
-            NOW + 20,
+            UnixSeconds::new(NOW + 20),
         )
     }));
     crate::command::CRASH_BEFORE.with(|crash| crash.set(None));
@@ -480,7 +480,7 @@ fn a_failed_row_refuses_the_revision_of_a_new_member() {
         manager.fail_next_witness_write_for_tests();
         let refused = manager.submit(
             crate::command::tests::command("join-b", change.clone()),
-            NOW + 20,
+            UnixSeconds::new(NOW + 20),
         );
         assert!(
             matches!(refused, Err(CommandError::Storage(_))),

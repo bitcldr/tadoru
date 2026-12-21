@@ -7,6 +7,7 @@ use crate::cli::tests::adopted;
 use crate::cli::*;
 use config::{Decided, Source};
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 /// The generations of an archive come in the order of their numbers, so a restore that
 /// refuses names the fault of the earliest one: `2` before `10`, which sorts first as text.
@@ -142,7 +143,7 @@ fn an_archive_whose_zone_does_not_read_is_refused() {
     )
     .unwrap();
     let manager = ConfigManager::open(&roots).unwrap();
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
 
     let archive = dir.path().join("backup.tar.gz");
     let what = state::backup::What {
@@ -201,7 +202,7 @@ fn an_archive_whose_generation_breaks_a_set_rule_is_refused() {
     config::prepare(&roots).unwrap();
     state::testing::state_file(&roots.state.path).unwrap();
     let manager = ConfigManager::open(&roots).unwrap();
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
 
     let archive = dir.path().join("backup.tar.gz");
     let what = state::backup::What {
@@ -303,7 +304,10 @@ fn a_restore_takes_a_list_file_at_its_bound_and_not_past_it() {
                 content: list,
             },
         };
-        manager.submit(created, 200).unwrap().revision
+        manager
+            .submit(created, UnixSeconds::new(200))
+            .unwrap()
+            .revision
     };
     let archive = dir.path().join("backup.tar.gz");
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
@@ -364,7 +368,7 @@ fn an_archive_holding_a_note_called_zone_toml_is_restorable() {
     )
     .unwrap();
     let manager = ConfigManager::open(&roots).unwrap();
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
 
     let archive = dir.path().join("backup.tar.gz");
     let what = state::backup::What {
@@ -409,7 +413,7 @@ fn staged_with_zone(adopted: &str) -> (state::backup::Staged, tempfile::TempDir)
     std::fs::create_dir_all(&zone).unwrap();
     std::fs::write(zone.join("zone.toml"), adopted).unwrap();
     let manager = ConfigManager::open(&roots).unwrap();
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
 
     let archive = dir.path().join("backup.tar.gz");
     let what = state::backup::What {
@@ -462,7 +466,7 @@ fn a_restore_with_yes_puts_the_local_root_back() {
     .unwrap();
     let manager = ConfigManager::open(&roots).unwrap();
     let done = config::watcher::Reconciler::new(std::sync::Arc::new(manager))
-        .reconcile(200)
+        .reconcile(UnixSeconds::new(200))
         .unwrap();
     assert!(done.refused.is_empty(), "{done:?}");
     let archive = dir.path().join("node.tar.gz");
@@ -492,7 +496,7 @@ fn a_restore_with_yes_puts_the_local_root_back() {
     );
     // The adoption that records the restore is in the history as a revision in force, and its
     // projection wrote the deleted `zone.toml` back into the config root.
-    let audit = manager.audit(0, 20).unwrap();
+    let audit = manager.audit(UnixSeconds::new(0), 20).unwrap();
     let recorded = audit
         .iter()
         .find(|row| row.id.as_str().starts_with("restore:"))

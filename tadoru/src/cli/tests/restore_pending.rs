@@ -60,7 +60,7 @@ fn owed_no_more(roots: &Roots, aside: &Path, step: &str) {
     std::fs::write(&list, LATIN).unwrap();
     let manager = std::sync::Arc::new(open(roots).unwrap());
     let done = config::watcher::Reconciler::new(std::sync::Arc::clone(&manager))
-        .reconcile_at_start(unix_time())
+        .reconcile_at_start(UnixSeconds::new(unix_time()))
         .unwrap();
     assert!(done.applied.is_empty(), "{step}: {done:?}");
     let revision = manager.verified_current().unwrap().unwrap();

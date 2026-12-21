@@ -283,7 +283,7 @@ fn a_start_judges_the_changes_made_with_the_server_stopped() {
     let (dir, manager, _live) = ready();
     seed(&manager, &[row(150)]);
     drop(manager);
-    offline(&dir, "note", note(), 300);
+    offline(&dir, "note", note(), UnixSeconds::new(300));
     let (manager, _live, _replayed) = restarted(&dir);
     manager.zones().start_record_times_as_a_start();
     assert_eq!(
@@ -297,7 +297,7 @@ fn a_start_judges_the_changes_made_with_the_server_stopped() {
         &dir,
         "edit",
         replace(records_path, &format!("{ZONE_RECORDS}h IN A 192.0.2.5\n")),
-        400,
+        UnixSeconds::new(400),
     );
     let (manager, _live, _replayed) = restarted(&dir);
     manager.zones().start_record_times_as_a_start();
@@ -314,9 +314,14 @@ fn a_start_judges_the_changes_made_with_the_server_stopped() {
         &dir,
         "edit",
         replace(records_path, &format!("{ZONE_RECORDS}h IN A 192.0.2.5\n")),
-        300,
+        UnixSeconds::new(300),
     );
-    offline(&dir, "undo", replace(records_path, ZONE_RECORDS), 310);
+    offline(
+        &dir,
+        "undo",
+        replace(records_path, ZONE_RECORDS),
+        UnixSeconds::new(310),
+    );
     let (manager, _live, _replayed) = restarted(&dir);
     manager.zones().start_record_times_as_a_start();
     assert_eq!(

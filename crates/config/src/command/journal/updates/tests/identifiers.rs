@@ -66,18 +66,23 @@ fn submit_on_answers_a_repeat_first_and_records_nothing_where_its_base_moved() {
     let base = manager.generations.current().unwrap().unwrap();
     let command = crate::command::tests::command("on-base", note());
     let error = manager
-        .submit_on(command.clone(), Revision::new(base.value() - 1), false, 300)
+        .submit_on(
+            command.clone(),
+            Revision::new(base.value() - 1),
+            false,
+            UnixSeconds::new(300),
+        )
         .expect_err("a base that moved");
     assert!(matches!(error, CommandError::Moved { .. }), "{error}");
     assert!(manager.control.get(&command.id).unwrap().is_none());
     assert_eq!(manager.generations.current().unwrap(), Some(base));
     let applied = manager
-        .submit_on(command.clone(), base, false, 310)
+        .submit_on(command.clone(), base, false, UnixSeconds::new(310))
         .unwrap();
     assert_eq!(applied.revision, base.value() + 1);
     // The base is the old one now, and the repeat still gets its first answer.
     let error = manager
-        .submit_on(command, base, false, 320)
+        .submit_on(command, base, false, UnixSeconds::new(320))
         .expect_err("a repeat");
     assert!(
         matches!(&error, CommandError::AlreadyApplied(again) if again.revision == base.value() + 1),
@@ -96,7 +101,7 @@ fn submit_on_answers_a_repeat_first_and_records_nothing_where_its_base_moved() {
 fn refuse_on_records_a_refused_key_once_and_it_never_applies() {
     let (_dir, manager, _live) = serving();
     let base = manager.generations.current().unwrap().unwrap();
-    let rows = || manager.audit(0, 1000).unwrap().len();
+    let rows = || manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
     let command = crate::command::tests::command("off-base", note());
     let error = manager
         .refuse_on(
@@ -105,28 +110,42 @@ fn refuse_on_records_a_refused_key_once_and_it_never_applies() {
             None,
             "no zone x",
             Revision::new(base.value() - 1),
-            300,
+            UnixSeconds::new(300),
         )
         .expect_err("a base that moved");
     assert!(matches!(error, CommandError::Moved { .. }), "{error}");
     assert!(manager.control.get(&command.id).unwrap().is_none());
     manager
-        .refuse_on(Some(&command), None, None, "no zone x", base, 310)
+        .refuse_on(
+            Some(&command),
+            None,
+            None,
+            "no zone x",
+            base,
+            UnixSeconds::new(310),
+        )
         .unwrap();
     let row = manager.control.get(&command.id).unwrap().unwrap();
     assert_eq!(row.state, CommandState::Failed);
     assert_eq!(row.problem.as_deref(), Some("no zone x"));
     let recorded = rows();
     let again = manager
-        .refuse_on(Some(&command), None, None, "no zone x", base, 320)
+        .refuse_on(
+            Some(&command),
+            None,
+            None,
+            "no zone x",
+            base,
+            UnixSeconds::new(320),
+        )
         .expect_err("a repeat");
     assert!(
         matches!(again, CommandError::AlreadyFailed { .. }),
         "{again}"
     );
     for error in [
-        manager.submit_on(command.clone(), base, false, 330),
-        manager.submit(command.clone(), 340),
+        manager.submit_on(command.clone(), base, false, UnixSeconds::new(330)),
+        manager.submit(command.clone(), UnixSeconds::new(340)),
     ]
     .map(|outcome| outcome.expect_err("the refused key"))
     {
@@ -138,7 +157,7 @@ fn refuse_on_records_a_refused_key_once_and_it_never_applies() {
     assert_eq!(rows(), recorded);
     assert_eq!(manager.generations.current().unwrap(), Some(base));
     manager
-        .refuse_on(None, None, None, "no zone x", base, 350)
+        .refuse_on(None, None, None, "no zone x", base, UnixSeconds::new(350))
         .unwrap();
     assert_eq!(rows(), recorded);
     let stale = manager
@@ -148,7 +167,7 @@ fn refuse_on_records_a_refused_key_once_and_it_never_applies() {
             Some(&crate::command::tests::against(&manager, base.value() - 1)),
             "no zone x",
             base,
-            360,
+            UnixSeconds::new(360),
         )
         .expect_err("a stale If-Match");
     assert!(matches!(stale, CommandError::Stale { .. }), "{stale}");
@@ -161,7 +180,7 @@ fn refuse_on_records_a_refused_key_once_and_it_never_applies() {
             Some(&crate::command::tests::against(&manager, base.value() - 1)),
             "no zone x",
             base,
-            370,
+            UnixSeconds::new(370),
         )
         .expect_err("a stale If-Match with a key");
     assert!(matches!(stale, CommandError::Stale { .. }), "{stale}");

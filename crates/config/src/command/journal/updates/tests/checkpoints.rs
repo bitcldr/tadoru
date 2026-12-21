@@ -51,7 +51,7 @@ fn a_checkpoint_moves_the_base_to_the_head() {
         revisions
     );
     // The audit lists the checkpoint, which is a revision.
-    let audit = manager.audit(0, 10).unwrap();
+    let audit = manager.audit(UnixSeconds::new(0), 10).unwrap();
     assert!(
         audit
             .iter()
@@ -263,7 +263,7 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         manager.submit(
             crate::command::tests::command("staged", sized_note("staged", 10)),
-            320,
+            UnixSeconds::new(320),
         )
     }));
     assert!(crashed.is_err(), "the crash came");
@@ -284,7 +284,7 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
     let error = error.to_string();
     assert!(error.contains("recovery has not settled it"), "{error}");
     assert_eq!(manager.generations.current().unwrap(), before);
-    manager.recover(340).unwrap();
+    manager.recover(UnixSeconds::new(340)).unwrap();
     assert_ne!(manager.generations.current().unwrap(), before, "activated");
 
     // The zone at its files, so the next checkpoint takes the fast path.
@@ -428,7 +428,9 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
             head,
         },
     };
-    let error = manager.submit(direct("direct", head), 300).unwrap_err();
+    let error = manager
+        .submit(direct("direct", head), UnixSeconds::new(300))
+        .unwrap_err();
     assert!(error.to_string().contains("the zone is stopped"), "{error}");
     manager.locked_for_tests(|locked| locked.zone_book().clear_stops_for_tests());
     let before = spent(&manager);
@@ -445,7 +447,7 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
     let mut stale = head;
     stale.sequence = 0;
     let error = manager
-        .submit(direct("stale", stale), 300)
+        .submit(direct("stale", stale), UnixSeconds::new(300))
         .expect_err("the journal moved");
     assert!(error.to_string().contains("moved since"), "{error}");
     // A torn tail is no head to checkpoint, until the next start cuts it.
@@ -893,7 +895,7 @@ fn a_checkpoint_with_the_server_stopped_refuses_what_a_start_settles_first() {
             let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 manager.submit(
                     crate::command::tests::command("staged", sized_note("staged", 10)),
-                    250,
+                    UnixSeconds::new(250),
                 )
             }));
             assert!(crashed.is_err(), "the crash came");
@@ -913,7 +915,7 @@ fn a_checkpoint_with_the_server_stopped_refuses_what_a_start_settles_first() {
     let staged = manager.generations.current().unwrap();
     drop(manager);
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
-    manager.recover(400).unwrap();
+    manager.recover(UnixSeconds::new(400)).unwrap();
     assert_ne!(manager.generations.current().unwrap(), staged, "activated");
 
     refused(

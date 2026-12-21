@@ -27,10 +27,10 @@ pub(super) fn a_start(
             .with_live(Arc::clone(&live)),
     );
     manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
-    manager.adopt(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
+    manager.adopt(UnixSeconds::new(now)).unwrap();
     crate::watcher::Reconciler::new(Arc::clone(&manager))
-        .reconcile_at_start(now)
+        .reconcile_at_start(UnixSeconds::new(now))
         .unwrap();
     replay(&manager, &live, true).unwrap();
     let moved = manager.witness().run_serial_moves(now);

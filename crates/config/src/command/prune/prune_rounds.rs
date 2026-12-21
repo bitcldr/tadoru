@@ -12,6 +12,7 @@
 //! built.
 
 use std::time::{Duration, Instant};
+use tadoru_core::UnixSeconds;
 
 use crate::command::ConfigManager;
 
@@ -179,7 +180,7 @@ impl ConfigManager {
     /// passes the count of its ticks and each arm leads in its turn.
     pub fn prune_rounds(
         &self,
-        clock: &dyn Fn() -> i64,
+        clock: &dyn Fn() -> UnixSeconds,
         busy: &dyn Fn() -> bool,
         timer: &dyn Fn() -> Instant,
         turn: usize,
@@ -208,7 +209,7 @@ impl ConfigManager {
                         end: RoundsEnd::Budget,
                     };
                 }
-                let (event, end) = self.run_batch(kind, batch, clock, timer);
+                let (event, end) = self.run_batch(kind, batch, &|| clock().value(), timer);
                 let full = event.as_ref().is_some_and(|(_, more)| *more);
                 if let Some((event, _)) = event {
                     events.push(event);
@@ -230,13 +231,13 @@ impl ConfigManager {
 
     /// One batch of each arm that is built, for the start, after the recovery and the replay: no
     /// budget and no wait for updates, because nothing else writes yet.
-    pub fn prune_at_start(&self, clock: &dyn Fn() -> i64) -> Rounds {
+    pub fn prune_at_start(&self, clock: &dyn Fn() -> UnixSeconds) -> Rounds {
         let mut events = Vec::new();
         for kind in PruneKind::ROUND {
             let Some(batch) = self.batch_of(kind) else {
                 continue;
             };
-            let (event, end) = self.run_batch(kind, batch, clock, &Instant::now);
+            let (event, end) = self.run_batch(kind, batch, &|| clock().value(), &Instant::now);
             if let Some((event, _)) = event {
                 events.push(event);
             }
@@ -468,7 +469,7 @@ mod tests {
         ROWS.with(|left| left.set(rows));
         RAN.with(|ran| ran.borrow_mut().clear());
         let start = Instant::now();
-        let rounds = manager.prune_rounds(&|| 0, busy, &|| start, turn);
+        let rounds = manager.prune_rounds(&|| UnixSeconds::new(0), busy, &|| start, turn);
         FAKE_ARMS.with(|fake| fake.set(None));
         (RAN.with(|ran| ran.borrow().clone()), rounds)
     }
@@ -655,7 +656,7 @@ mod tests {
         let start = Instant::now();
         let reads = Cell::new(0);
         let rounds = manager.prune_rounds(
-            &|| 0,
+            &|| UnixSeconds::new(0),
             &|| false,
             &|| {
                 reads.set(reads.get() + 1);
@@ -686,7 +687,7 @@ mod tests {
             TICKS.with(|ticks| ticks.set(0));
             // The timer moves 50 ms with each batch that ran in this tick.
             let timer = || start + ROUND_TIME * TICKS.with(Cell::get);
-            manager.prune_rounds(&|| 0, &|| false, &timer, turn);
+            manager.prune_rounds(&|| UnixSeconds::new(0), &|| false, &timer, turn);
         }
         FAKE_ARMS.with(|fake| fake.set(None));
         let ran = RAN.with(|ran| ran.borrow().clone());
@@ -703,7 +704,7 @@ mod tests {
         let start = Instant::now();
         let mut before = ROWS.with(Cell::get);
         for tick in 0..20 {
-            manager.prune_rounds(&|| 0, &|| false, &|| start, tick);
+            manager.prune_rounds(&|| UnixSeconds::new(0), &|| false, &|| start, tick);
             let after = ROWS.with(Cell::get);
             for kind in PruneKind::ROUND {
                 let at = index(kind);
@@ -730,10 +731,10 @@ mod tests {
             assert!(manager.batch_of(kind).is_some(), "{kind:?}");
         }
         let start = Instant::now();
-        let rounds = manager.prune_rounds(&|| 0, &|| false, &|| start, 0);
+        let rounds = manager.prune_rounds(&|| UnixSeconds::new(0), &|| false, &|| start, 0);
         let kinds: Vec<PruneKind> = rounds.events.iter().map(|event| event.kind).collect();
         assert_eq!(kinds, PruneKind::ROUND);
-        let rounds = manager.prune_at_start(&|| 0);
+        let rounds = manager.prune_at_start(&|| UnixSeconds::new(0));
         let kinds: Vec<PruneKind> = rounds.events.iter().map(|event| event.kind).collect();
         assert_eq!(kinds, PruneKind::ROUND);
     }
@@ -744,7 +745,7 @@ mod tests {
         let (_dir, manager) = crate::command::tests::manager();
         FAKE_ARMS.with(|fake| fake.set(Some(all_on)));
         ROWS.with(|left| left.set([10_000; 3]));
-        let rounds = manager.prune_at_start(&|| 0);
+        let rounds = manager.prune_at_start(&|| UnixSeconds::new(0));
         FAKE_ARMS.with(|fake| fake.set(None));
         assert_eq!(
             rounds

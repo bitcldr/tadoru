@@ -7,6 +7,7 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 
 use super::tests::{files_of, patch, written};
 use crate::zones::tests::{call, four_zones_as, get};
@@ -174,7 +175,7 @@ async fn an_empty_list_takes_the_blocks_out_and_aging_keeps_a_rule() {
         // The refusal above spent the next number on a row that failed, and the body is the one
         // after it, which runs now.
         let refused = manager
-            .audit(0, 2)
+            .audit(UnixSeconds::new(0), 2)
             .unwrap()
             .into_iter()
             .find(|row| row.revision == Some(tadoru_core::Revision::new(before.0 + 1)))
@@ -398,7 +399,7 @@ async fn the_table_of_the_rules_and_a_stub_are_refused() {
                 revision: None,
                 payload: config::Payload::Batch(files),
             },
-            600,
+            UnixSeconds::new(600),
         )
         .unwrap();
     let rule = |name: &str| json!({"update.allow": [{"from": ["192.0.2.1"], "names": [name], "types": ["A"]}]});

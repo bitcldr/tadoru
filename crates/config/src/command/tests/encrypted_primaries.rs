@@ -1,5 +1,6 @@
 //! The tests of the encrypted primaries of a member that drive a manager.
 
+use tadoru_core::UnixSeconds;
 use tadoru_core::zone_folder::DIR;
 
 use settings::zones::META;
@@ -22,7 +23,7 @@ fn each_path_of_a_revision_refuses_a_member_with_its_own_encrypted_list() {
     let roots = roots_in(dir.path());
     crate::prepare(&roots).unwrap();
     let (_live, manager) = started(dir.path(), NOW);
-    manager.adopt(NOW).unwrap();
+    manager.adopt(UnixSeconds::new(NOW)).unwrap();
     let meta = |id: &str| format!("{DIR}/{id}/{META}");
     let catalog = String::from(
         "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
@@ -48,14 +49,20 @@ fn each_path_of_a_revision_refuses_a_member_with_its_own_encrypted_list() {
         (meta("shop"), tls.clone()),
     ];
     let error = manager
-        .submit(writing("api-tls-member", &files, Vec::new()), NOW + 1)
+        .submit(
+            writing("api-tls-member", &files, Vec::new()),
+            UnixSeconds::new(NOW + 1),
+        )
         .unwrap_err();
     at_the_member(error.to_string());
     assert_eq!(current(&manager), before);
     // A revision with a plain member, whose generation an earlier build stored with the TLS list.
     let files = [(meta("catalog"), catalog), (meta("shop"), plain.clone())];
     let applied = manager
-        .submit(writing("api-plain-member", &files, Vec::new()), NOW + 2)
+        .submit(
+            writing("api-plain-member", &files, Vec::new()),
+            UnixSeconds::new(NOW + 2),
+        )
         .unwrap();
     let stored = manager
         .generations()
@@ -79,7 +86,7 @@ fn each_path_of_a_revision_refuses_a_member_with_its_own_encrypted_list() {
     by_hand(&tls);
     at_the_member(crate::load(&roots).unwrap_err().to_string());
     let done = crate::watcher::Reconciler::new(std::sync::Arc::clone(&manager))
-        .reconcile(NOW + 3)
+        .reconcile(UnixSeconds::new(NOW + 3))
         .unwrap();
     let [(_, said)] = &done.refused[..] else {
         panic!("one refusal: {:?}", done.refused);
@@ -91,7 +98,7 @@ fn each_path_of_a_revision_refuses_a_member_with_its_own_encrypted_list() {
     drop(manager);
     let (_live, manager) = started(dir.path(), NOW + 4);
     let done = crate::watcher::Reconciler::new(std::sync::Arc::clone(&manager))
-        .reconcile(NOW + 4)
+        .reconcile(UnixSeconds::new(NOW + 4))
         .unwrap();
     assert!(done.refused.is_empty(), "{:?}", done.refused);
     let running = current(&manager).unwrap();

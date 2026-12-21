@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use tadoru_core::UnixSeconds;
 
 use super::super::primary::{Primary, Served};
 use super::super::zone_id;
@@ -449,7 +450,7 @@ async fn a_catalog_that_a_revision_removes_during_a_round_has_no_report() {
         manager
             .submit(
                 super::super::command("gone", delete),
-                super::super::NOW + 50_000,
+                UnixSeconds::new(super::super::NOW + 50_000),
             )
             .unwrap();
         let end = std::time::Instant::now() + Duration::from_secs(20);

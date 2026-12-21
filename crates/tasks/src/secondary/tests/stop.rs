@@ -4,6 +4,7 @@
 
 use super::super::{Stop, Watching, on_manager, spawned};
 use super::*;
+use tadoru_core::UnixSeconds;
 
 /// A start over a new directory whose first revision holds the secondaries `zones`, as
 /// [`started_with`] makes it, with the refresh task started as [`super::super::watch`] starts it, so
@@ -24,7 +25,10 @@ fn watching(
         })
         .collect();
     writer
-        .submit(command("secondaries", Payload::Batch(files)), NOW)
+        .submit(
+            command("secondaries", Payload::Batch(files)),
+            UnixSeconds::new(NOW),
+        )
         .unwrap();
     drop(writer);
     let live = Arc::new(Live::starting());
@@ -32,7 +36,7 @@ fn watching(
         .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(NOW + 10).unwrap();
-    manager.recover(NOW + 10).unwrap();
+    manager.recover(UnixSeconds::new(NOW + 10)).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager

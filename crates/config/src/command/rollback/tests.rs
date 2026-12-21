@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 
@@ -52,7 +53,7 @@ fn submit(manager: &super::ConfigManager, name: &str, payload: Payload, now: i64
                 revision: None,
                 payload,
             },
-            now,
+            UnixSeconds::new(now),
         )
         .unwrap()
         .revision)
@@ -349,7 +350,7 @@ fn a_rollback_writes_a_text_that_ends_in_a_lone_backslash_whole() {
     let ended = records_at(7, "note IN TXT a\\");
     std::fs::write(root.join("records.zone"), &ended).unwrap();
     assert_eq!(
-        manager.adopt(100).unwrap(),
+        manager.adopt(UnixSeconds::new(100)).unwrap(),
         Some(Revision::new(1)),
         "a first boot takes it"
     );
@@ -406,7 +407,7 @@ fn a_rollback_writes_a_backslash_before_a_crlf_line_end_as_a_decimal_escape() {
     let escaped = records_at(7, "; kept by hand\nnote IN TXT a\\\r\n");
     std::fs::write(root.join("records.zone"), &escaped).unwrap();
     assert_eq!(
-        manager.adopt(100).unwrap(),
+        manager.adopt(UnixSeconds::new(100)).unwrap(),
         Some(Revision::new(1)),
         "a first boot takes it"
     );
@@ -622,7 +623,7 @@ fn three_updates() -> (tempfile::TempDir, super::ConfigManager, u64, u32, u32) {
     );
     drop(manager);
     let manager = super::ConfigManager::open(&super::super::tests::roots_of(&dir)).unwrap();
-    manager.recover(310).unwrap();
+    manager.recover(UnixSeconds::new(310)).unwrap();
     (dir, manager, made.value(), at_files, head.value())
 }
 

@@ -3,6 +3,7 @@
 
 use axum::http::StatusCode;
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 
 use super::tests::{convert, exposed, learned, moved, primary, running, send, with_stubs};
 use crate::zones::tests::{call, four_zones_as};
@@ -23,7 +24,7 @@ async fn check(
 
 /// How many rows the ledger holds.
 fn rows(manager: &config::ConfigManager) -> usize {
-    manager.audit(0, 1000).unwrap().len()
+    manager.audit(UnixSeconds::new(0), 1000).unwrap().len()
 }
 
 /// The check passes where the convert passes, with the same id and lists, and records nothing: no
@@ -203,7 +204,7 @@ async fn a_check_on_a_view_behind_checks_again() {
                     },
                 ]),
             },
-            280,
+            UnixSeconds::new(280),
         )
         .unwrap();
     config::publish_view_for_tests(

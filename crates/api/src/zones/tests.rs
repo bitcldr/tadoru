@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use axum::Router;
 use axum::body::Body;
@@ -119,7 +120,7 @@ pub(crate) fn four_zones_state(
                 revision: None,
                 payload: config::Payload::Batch(files),
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     manager
@@ -192,7 +193,7 @@ fn with_stubs_as(role: Role) -> (tempfile::TempDir, Router, InForce, u64) {
                     ),
                 ]),
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     let revision = manager.zones().zone_view().unwrap().snapshot.revision;
@@ -528,7 +529,7 @@ async fn one_zone_gives_where_each_aname_owner_stands() {
                     file("plain-zone", "records.zone", &records("")),
                 ]),
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     let revision = manager.zones().zone_view().unwrap().snapshot.revision;
@@ -816,7 +817,7 @@ async fn one_zone_gives_the_serials_of_its_row_in_the_witness() {
                     ),
                 },
             },
-            500,
+            UnixSeconds::new(500),
         )
         .unwrap();
     let (_, _, body) = call(&router, get("/api/zones/static-zone")).await;
@@ -928,7 +929,7 @@ async fn a_fenced_row_and_a_row_past_the_bound_give_their_serials_and_a_stub_non
                     },
                 ]),
             },
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     let row = |apex: &str, first: u32, serial: u32, state| state::WitnessRow {
@@ -1030,7 +1031,7 @@ fn replication_zones() -> (tempfile::TempDir, Router, Arc<config::ConfigManager>
                 revision: None,
                 payload: config::Payload::Batch(payloads),
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     (
@@ -1371,7 +1372,7 @@ async fn the_version_follows_the_journal() {
                     },
                 ]),
             },
-            400,
+            UnixSeconds::new(400),
         )
         .unwrap();
     let (_, _, moved) = call(&router, get("/api/zones/static-zone/records")).await;
@@ -1434,7 +1435,7 @@ async fn a_change_of_another_zone_moves_no_version() {
                         .into(),
                 },
             },
-            400,
+            UnixSeconds::new(400),
         )
         .unwrap();
     assert_ne!(manager.generations().current().unwrap(), revision);
@@ -1599,7 +1600,7 @@ async fn a_record_of_a_generic_type_reads_back() {
                     file("records.zone", records),
                 ]),
             },
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     let (status, _, body) = call(&router, get("/api/zones/generic-zone/records")).await;

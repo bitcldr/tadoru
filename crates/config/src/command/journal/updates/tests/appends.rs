@@ -242,7 +242,7 @@ fn a_generation_whose_commit_panics_keeps_the_heads() {
                 "delete-zone",
                 Payload::Batch(vec![delete("zone.toml"), delete("records.zone")]),
             ),
-            250,
+            UnixSeconds::new(250),
         )
     }));
     assert!(deleted.is_err(), "the commit hook panicked");

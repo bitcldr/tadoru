@@ -7,6 +7,7 @@
 use axum::http::StatusCode;
 use dns_proto::Serial;
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 
 use super::tests::{files_of, patch, send};
 use crate::zones::tests::{call, four_zones_as};
@@ -40,7 +41,7 @@ fn with_stubs(manager: &config::ConfigManager) {
                     create("zones/lab-stub/records.zone", SERVERS),
                 ]),
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
 }
@@ -49,7 +50,7 @@ fn with_stubs(manager: &config::ConfigManager) {
 fn seen(manager: &config::ConfigManager) -> (u64, usize) {
     (
         (manager.generations().current().unwrap().unwrap()).value(),
-        manager.audit(0, 10_000).unwrap().len(),
+        manager.audit(UnixSeconds::new(0), 10_000).unwrap().len(),
     )
 }
 
@@ -306,7 +307,7 @@ async fn a_change_read_on_a_stub_that_became_a_primary_lands_on_the_primary() {
                     revision: None,
                     payload,
                 },
-                300,
+                UnixSeconds::new(300),
             )
             .unwrap();
     };

@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -42,7 +43,11 @@ fn operator() -> Served {
 
 /// How many rows the ledger holds.
 fn rows(served: &Served) -> usize {
-    served.manager.audit(0, 1000).unwrap().len()
+    served
+        .manager
+        .audit(UnixSeconds::new(0), 1000)
+        .unwrap()
+        .len()
 }
 
 /// The words of the refusal of a route that changes the records of `copy-test`.

@@ -19,7 +19,10 @@ fn a_check_of_a_new_name_of_a_catalog_zone_answers_its_warning() {
     let (live, manager) = running(dir.path());
     let files = vec![catalog("catalog", "catalog.invalid", READ_BY)];
     manager
-        .submit(writing("api:catalog", &files, vec![asking()]), NOW + 1)
+        .submit(
+            writing("api:catalog", &files, vec![asking()]),
+            UnixSeconds::new(NOW + 1),
+        )
         .unwrap();
     assert!(
         !codes(&live.warnings()).contains(&WarningCode::CatalogRenamed),
@@ -31,8 +34,9 @@ fn a_check_of_a_new_name_of_a_catalog_zone_answers_its_warning() {
         "zones/catalog/zone.toml",
         &format!("name = \"catalog2.invalid\"\nkind = \"catalog\"\n{READ_BY}"),
     );
-    let Ok(crate::CheckedChange::Passed { warnings, .. }) =
-        manager.check(&renamed, true, NOW + 2).outcome
+    let Ok(crate::CheckedChange::Passed { warnings, .. }) = manager
+        .check(&renamed, true, UnixSeconds::new(NOW + 2))
+        .outcome
     else {
         panic!("a check that passes");
     };
@@ -57,14 +61,19 @@ fn an_unchanged_check_answers_the_warnings_of_the_revision_that_runs() {
         "",
     );
     manager
-        .submit(writing("api:keyed", &zone, vec![asking()]), NOW + 1)
+        .submit(
+            writing("api:keyed", &zone, vec![asking()]),
+            UnixSeconds::new(NOW + 1),
+        )
         .unwrap();
     let again = replacing("api:again", &zone[0].0, &zone[0].1);
-    let unchanged =
-        |manager: &crate::ConfigManager| match manager.check(&again, true, NOW + 2).outcome {
-            Ok(crate::CheckedChange::Unchanged { warnings, .. }) => warnings,
-            other => panic!("{other:?}"),
-        };
+    let unchanged = |manager: &crate::ConfigManager| match manager
+        .check(&again, true, UnixSeconds::new(NOW + 2))
+        .outcome
+    {
+        Ok(crate::CheckedChange::Unchanged { warnings, .. }) => warnings,
+        other => panic!("{other:?}"),
+    };
     assert_eq!(
         codes(&unchanged(&manager)),
         [WarningCode::TransferWholeFamily]
@@ -91,7 +100,7 @@ fn asking() -> crate::command::Payload {
 fn running(dir: &Path) -> (Arc<settings::Live>, Arc<crate::ConfigManager>) {
     crate::prepare(&roots_in(dir)).unwrap();
     let (live, manager) = started(dir, NOW);
-    manager.adopt(NOW).unwrap();
+    manager.adopt(UnixSeconds::new(NOW)).unwrap();
     (live, manager)
 }
 

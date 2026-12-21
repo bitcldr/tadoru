@@ -7,19 +7,17 @@ use std::sync::Arc;
 use tadoru_core::Revision;
 
 #[cfg(debug_assertions)]
-use dns_proto::{Name, Serial};
-#[cfg(debug_assertions)]
-use state::{WitnessRow, WitnessState};
-use tadoru_core::ChangeOrigin;
-#[cfg(debug_assertions)]
-use tadoru_core::UnixSeconds;
-
 #[cfg(debug_assertions)]
 use crate::command::tests::roots_of;
 use crate::command::tests::{id, manager};
 use crate::command::{Command, CommandError, ConfigManager, Payload};
 #[cfg(debug_assertions)]
+use dns_proto::{Name, Serial};
+#[cfg(debug_assertions)]
 use settings::live::Live;
+#[cfg(debug_assertions)]
+use state::{WitnessRow, WitnessState};
+use tadoru_core::ChangeOrigin;
 
 const NOW: i64 = 1_791_374_400;
 const CATALOG: &str = "name = \"catalog.invalid\"\nkind = \"catalog\"\n";
@@ -53,7 +51,9 @@ fn write(
         revision: None,
         payload,
     };
-    manager.submit(command, now).map(|done| done.revision)
+    manager
+        .submit(command, tadoru_core::UnixSeconds::new(now))
+        .map(|done| done.revision)
 }
 
 /// Submit the command `name` with `payload`.
@@ -69,7 +69,9 @@ fn submit(
         revision: None,
         payload,
     };
-    manager.submit(command, now).map(|done| done.revision)
+    manager
+        .submit(command, tadoru_core::UnixSeconds::new(now))
+        .map(|done| done.revision)
 }
 
 /// The catalog zone of `zones`, with its serial.
@@ -194,7 +196,7 @@ fn row_at(serial: u32) -> WitnessRow {
         digest_version: zone::ContentDigest::VERSION,
         state: WitnessState::Served,
         zone_id: Some(String::from("catalog")),
-        served_at: UnixSeconds::new(NOW),
+        served_at: tadoru_core::UnixSeconds::new(NOW),
         max_expire: None,
         spent_at: None,
     }
@@ -225,7 +227,9 @@ fn a_catalog_takes_the_serial_of_the_row_of_its_apex() {
         .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(NOW + 10).unwrap();
-    manager.recover(NOW + 10).unwrap();
+    manager
+        .recover(tadoru_core::UnixSeconds::new(NOW + 10))
+        .unwrap();
     let apex = Name::from_text("catalog.invalid").unwrap();
     assert_eq!(
         manager.witness().witness_serials(&apex),
@@ -333,7 +337,9 @@ fn a_hand_edit_of_a_catalog_over_a_journal_is_refused() {
             revision: None,
             payload,
         };
-        manager.submit(command, now).map(|done| done.revision)
+        manager
+            .submit(command, tadoru_core::UnixSeconds::new(now))
+            .map(|done| done.revision)
     };
     let (_, said) = refused(submit("to-primary", to_primary, NOW + 10));
     assert!(
@@ -357,7 +363,9 @@ fn a_start_stops_a_catalog_over_a_journal() {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
         .unwrap()
         .with_live(std::sync::Arc::clone(&live));
-    manager.recover(NOW + 10).unwrap();
+    manager
+        .recover(tadoru_core::UnixSeconds::new(NOW + 10))
+        .unwrap();
     let snapshot = manager.snapshot_of(revision).unwrap();
     let replayed = manager
         .zones()
@@ -411,7 +419,9 @@ fn a_stopped_catalog_keeps_its_members_in_the_snapshot() {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
         .unwrap()
         .with_live(std::sync::Arc::clone(&live));
-    manager.recover(NOW + 10).unwrap();
+    manager
+        .recover(tadoru_core::UnixSeconds::new(NOW + 10))
+        .unwrap();
     let snapshot = manager.snapshot_of(revision).unwrap();
     let replayed = manager
         .zones()
@@ -484,11 +494,17 @@ fn a_trace_under_a_running_catalog_refuses_no_other_edit() {
         },
     };
     manager
-        .submit(other("second", "add-second"), NOW + 10)
+        .submit(
+            other("second", "add-second"),
+            tadoru_core::UnixSeconds::new(NOW + 10),
+        )
         .expect("an edit of another zone passes");
     trace_under(&dir, "third");
     let answer = manager
-        .submit(other("third", "add-third"), NOW + 20)
+        .submit(
+            other("third", "add-third"),
+            tadoru_core::UnixSeconds::new(NOW + 20),
+        )
         .map(|done| done.revision);
     let (setting, said) = refused(answer);
     assert_eq!(setting.as_deref(), Some("kind"));
@@ -546,7 +562,7 @@ fn a_generation_stops_a_catalog_over_a_place_that_does_not_read() {
         },
     };
     manager
-        .submit(other, NOW + 10)
+        .submit(other, tadoru_core::UnixSeconds::new(NOW + 10))
         .expect("an edit of another zone passes");
     let published = live.load();
     let catalog = published

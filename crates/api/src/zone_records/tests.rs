@@ -5,6 +5,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 
 use crate::zones::tests::{call, four_zones_state};
 
@@ -71,7 +72,7 @@ pub(crate) fn records(zone: &str) -> Request<Body> {
 /// The commands of changes of records that the audit holds.
 pub(crate) fn changes(manager: &config::ConfigManager) -> Vec<tadoru_core::CommandId> {
     manager
-        .audit(0, 10_000)
+        .audit(UnixSeconds::new(0), 10_000)
         .unwrap()
         .into_iter()
         .filter(|row| row.id.as_str().starts_with("records:"))
@@ -239,7 +240,7 @@ async fn the_kernels_word_counts_on_the_socket_alone() {
     let (status, _, body) = call(&router, local(crate::Door::Socket)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let row = manager
-        .audit(0, 10_000)
+        .audit(UnixSeconds::new(0), 10_000)
         .unwrap()
         .into_iter()
         .find(|row| row.id.as_str().starts_with("records:"))

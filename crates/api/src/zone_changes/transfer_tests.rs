@@ -6,6 +6,7 @@
 
 use axum::http::StatusCode;
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 
 use super::tests::{files_of, patch, send, written};
 use crate::zones::tests::{call, four_zones_as};
@@ -52,7 +53,7 @@ async fn seen(router: &axum::Router, manager: &config::ConfigManager) -> (String
     assert_eq!(status, StatusCode::OK, "{revisions}");
     (
         revisions,
-        manager.audit(0, 10_000).unwrap().len(),
+        manager.audit(UnixSeconds::new(0), 10_000).unwrap().len(),
         revision(manager),
     )
 }

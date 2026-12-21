@@ -63,7 +63,7 @@ fn secondary_with(lines: &str) -> tempfile::TempDir {
     drop(manager);
     if !lines.is_empty() {
         let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
-        writer.recover(NOW + 150).unwrap();
+        writer.recover(UnixSeconds::new(NOW + 150)).unwrap();
         generation(
             &writer,
             "zonemd",
@@ -378,7 +378,7 @@ fn the_start_counts_each_verification() {
     };
     let dir = secondary_with("");
     let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
-    writer.recover(NOW + 150).unwrap();
+    writer.recover(UnixSeconds::new(NOW + 150)).unwrap();
     let files = (1..=ZM)
         .map(|n| Payload::CreateFile {
             path: std::path::PathBuf::from(format!("zones/zm{n}-test/zone.toml")),
@@ -540,7 +540,7 @@ fn a_read_that_panics_stops_the_start_before_its_publish() {
         .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(NOW + 300).unwrap();
-    manager.recover(NOW + 300).unwrap();
+    manager.recover(UnixSeconds::new(NOW + 300)).unwrap();
     crate::command::copies::start::hooks_of_the_start::panic_next_read(&state_root(&dir));
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         replay(&manager, &live, true)

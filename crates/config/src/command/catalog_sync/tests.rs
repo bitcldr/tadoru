@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use tadoru_core::{ChangeOrigin, CommandState};
 use zone::ZoneId;
@@ -302,7 +303,7 @@ fn a_revision_before_the_lock_ends_the_sync() {
                     revision: None,
                     payload,
                 };
-                manager.submit(command, at).unwrap();
+                manager.submit(command, UnixSeconds::new(at)).unwrap();
             }));
         });
         let revision = server.revision();
@@ -1125,7 +1126,7 @@ fn a_sync_goes_through_its_own_entry_alone() {
     let count = rows(&server);
     let command = server.sync_command("sent", None);
     let now = server.now();
-    let refused = server.manager().submit(command, now);
+    let refused = server.manager().submit(command, UnixSeconds::new(now));
     match refused {
         Err(CommandError::Invalid(error)) => assert!(
             error
@@ -1171,7 +1172,7 @@ fn a_sync_goes_through_its_own_entry_alone() {
             payload,
         };
         let now = server.now();
-        match server.manager().submit(command, now) {
+        match server.manager().submit(command, UnixSeconds::new(now)) {
             Err(CommandError::Invalid(error)) => assert!(
                 error
                     .to_string()
@@ -1190,7 +1191,7 @@ fn a_sync_goes_through_its_own_entry_alone() {
         None,
         "a refusal of a test",
         Revision::new(base),
-        now,
+        UnixSeconds::new(now),
     );
     assert!(
         matches!(refused, Err(CommandError::Invalid(_))),

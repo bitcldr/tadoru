@@ -155,7 +155,10 @@ fn a_rollback_takes_its_own_time() {
     records(&manager, "without-h", "", 310);
     assert_eq!(digest_at(&live, "h"), None, "control");
     manager
-        .submit(generation_of("back", Payload::Rollback { to: with_h }), 320)
+        .submit(
+            generation_of("back", Payload::Rollback { to: with_h }),
+            UnixSeconds::new(320),
+        )
         .unwrap();
     assert_eq!(time_at(&manager, &live, "h"), Some(320));
 }

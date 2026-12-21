@@ -4,6 +4,7 @@
 use axum::http::StatusCode;
 use dns_proto::Serial;
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 
 use super::tests::{files_of, post, send, with_defaults};
 use crate::zones::tests::{call, four_zones_as};
@@ -165,7 +166,7 @@ async fn a_new_zone_takes_the_day_of_its_clock() {
 async fn a_serial_that_is_no_scheme_is_an_unreadable_body() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
     with_defaults(&manager, "increment");
-    let rows = manager.audit(0, 1000).unwrap().len();
+    let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
     let keyed = [("idempotency-key", "weekly")];
     let body = r#"{"id": "home-arpa", "name": "home.arpa", "serial": "weekly"}"#;
     let (status, _, answer) = call(&router, post(body, &keyed)).await;
@@ -173,7 +174,10 @@ async fn a_serial_that_is_no_scheme_is_an_unreadable_body() {
     let problem: serde_json::Value = serde_json::from_str(&answer).unwrap();
     assert_eq!(problem["type"], "/problems/unreadable-body", "{answer}");
     assert_eq!(files_of(&manager, "home-arpa"), (None, None));
-    assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
+    assert_eq!(
+        manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
+        rows
+    );
 }
 
 /// A stub moves no serial, so a stub with `serial` is `invalid-zone` and writes nothing. The

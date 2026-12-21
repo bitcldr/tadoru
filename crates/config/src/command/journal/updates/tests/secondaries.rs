@@ -46,7 +46,7 @@ fn a_manager_takes_a_secondary_by_a_command_and_by_a_hand_edit() {
         if hand {
             made.origin = tadoru_core::ChangeOrigin::Filesystem;
         }
-        let applied = manager.submit(made, 100);
+        let applied = manager.submit(made, UnixSeconds::new(100));
         assert!(applied.is_ok(), "hand {hand}: {applied:?}");
         assert_ne!(
             manager.generations.current().unwrap(),
@@ -251,7 +251,11 @@ fn a_secondary_at_the_id_of_a_deleted_primary_with_a_journal_is_refused() {
             create("zone.toml", SECONDARY),
             hand,
         );
-        let (setting, said) = refusal(manager.submit(made, 310).map(|done| done.revision));
+        let (setting, said) = refusal(
+            manager
+                .submit(made, UnixSeconds::new(310))
+                .map(|done| done.revision),
+        );
         assert_eq!(setting.as_deref(), Some("kind"), "hand {hand}: {said}");
         assert!(said.contains(OVER_A_JOURNAL), "hand {hand}: {said}");
         assert_eq!(
@@ -290,7 +294,11 @@ fn a_primary_with_a_journal_turned_into_a_secondary_is_refused() {
             delete("records.zone"),
         ]);
         let made = by(&format!("turned-{hand}"), turned, hand);
-        let (setting, said) = refusal(manager.submit(made, 310).map(|done| done.revision));
+        let (setting, said) = refusal(
+            manager
+                .submit(made, UnixSeconds::new(310))
+                .map(|done| done.revision),
+        );
         assert_eq!(setting.as_deref(), Some("kind"), "hand {hand}: {said}");
         assert!(said.contains(OVER_A_JOURNAL), "hand {hand}: {said}");
         assert_eq!(
@@ -585,7 +593,11 @@ fn the_judge_alone_refuses_a_primary_with_no_policy_turned_into_a_secondary() {
             delete("records.zone"),
         ]);
         let made = by(&format!("turned-{hand}"), turned, hand);
-        let (setting, said) = refusal(manager.submit(made, 310).map(|done| done.revision));
+        let (setting, said) = refusal(
+            manager
+                .submit(made, UnixSeconds::new(310))
+                .map(|done| done.revision),
+        );
         assert_eq!(setting.as_deref(), Some("kind"), "hand {hand}: {said}");
         assert!(said.contains(OVER_A_JOURNAL), "hand {hand}: {said}");
         assert_eq!(

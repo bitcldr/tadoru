@@ -7,6 +7,7 @@
 //! deadline, as they were.
 
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use arc_swap::ArcSwap;
 use dns_proto::Rcode;
@@ -310,7 +311,7 @@ async fn a_publish_at_the_admission_starts_no_unsigned_try() {
                 content: keyed("copy.test", &[address], KEY),
             };
             manager
-                .submit(command("key", payload), NOW + 50_000)
+                .submit(command("key", payload), UnixSeconds::new(NOW + 50_000))
                 .unwrap();
         }));
         match asked {

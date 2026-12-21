@@ -998,7 +998,7 @@ fn a_panic_inside_a_sweep_leaves_the_clock_whole() {
             }
         }));
     manager.witness().open_witness(NOW).unwrap();
-    manager.recover(NOW).unwrap();
+    manager.recover(UnixSeconds::new(NOW)).unwrap();
     replay(&manager, &live, true).unwrap();
     let (_clock_dir, clock) = clock_at(CLOCK);
     armed.store(true, Ordering::SeqCst);

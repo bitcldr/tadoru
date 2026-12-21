@@ -6,6 +6,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use dns_proto::{Name, Update};
@@ -759,7 +760,7 @@ fn a_start_publishes_an_empty_list_and_the_next_update_adds_one() {
         .unwrap()
         .with_live(Arc::clone(&live))
         .with_difference_lists(DifferenceLists::Kept);
-    manager.recover(300).unwrap();
+    manager.recover(UnixSeconds::new(300)).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     let logs = logged_debug(|| {

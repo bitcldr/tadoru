@@ -8,6 +8,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use serde_json::Value;
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 
 use super::tests::{call, four_zones_as, get};
 
@@ -42,7 +43,7 @@ fn served() -> (tempfile::TempDir, Router) {
                 revision: None,
                 payload: config::Payload::Batch(files),
             },
-            700,
+            UnixSeconds::new(700),
         )
         .unwrap();
     (dir, router)

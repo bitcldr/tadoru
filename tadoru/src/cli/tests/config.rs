@@ -9,6 +9,7 @@ use crate::cli::tests::{
 };
 use crate::cli::*;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 /// An edit with the server stopped holds itself to the record of the revision that it read. A
 /// record that does not read is the error of the edit, and not an edit sent against no tag.
@@ -333,9 +334,21 @@ fn two_offline_rollbacks_after_a_refusal_are_two_attempts() {
             r#"["192.0.2.1"]"#,
             "node.toml",
         );
-        assert_eq!(manager.submit(held, 100).unwrap().revision, 2);
+        assert_eq!(
+            manager
+                .submit(held, UnixSeconds::new(100))
+                .unwrap()
+                .revision,
+            2
+        );
         let next = command("next", "max_retries", "7", "server.toml");
-        assert_eq!(manager.submit(next, 110).unwrap().revision, 3);
+        assert_eq!(
+            manager
+                .submit(next, UnixSeconds::new(110))
+                .unwrap()
+                .revision,
+            3
+        );
     }
     let first = rollback(&roots, 2).unwrap_err();
     let second = rollback(&roots, 2).unwrap_err();
@@ -444,7 +457,7 @@ fn apply_goes_through_the_write_path() {
 
     assert_eq!(shown(&roots, "server.max_retries"), "6");
     let manager = ConfigManager::open(&roots).unwrap();
-    let audit = manager.audit(0, 10).unwrap();
+    let audit = manager.audit(UnixSeconds::new(0), 10).unwrap();
     assert!(
         audit
             .iter()
@@ -529,7 +542,7 @@ fn an_offline_apply_adds_a_clients_file_the_revision_does_not_hold() {
                     path: PathBuf::from("clients.toml"),
                 },
             },
-            150,
+            UnixSeconds::new(150),
         )
         .unwrap();
     drop(manager);
@@ -664,7 +677,7 @@ fn the_readers_of_a_running_file_refuse_a_damaged_one() {
     let rows = |roots: &Roots| {
         ConfigManager::open(roots)
             .unwrap()
-            .audit(0, 100)
+            .audit(UnixSeconds::new(0), 100)
             .unwrap()
             .len()
     };

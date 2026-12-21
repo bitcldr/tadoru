@@ -15,6 +15,7 @@
 
 use std::path::{Path, PathBuf};
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 
@@ -145,7 +146,10 @@ fn an_adoption_holds_one_set_at_a_time() {
         assert_eq!(step, "adopt");
         let manager = ConfigManager::open(&roots_in(&directory)).unwrap();
         report(peak_of(|| {
-            manager.adopt(100).unwrap().expect("it was adopted");
+            manager
+                .adopt(UnixSeconds::new(100))
+                .unwrap()
+                .expect("it was adopted");
         }));
         return;
     }
@@ -213,7 +217,7 @@ fn an_unchanged_command_holds_the_files_it_names() {
             },
         };
         report(peak_of(|| {
-            let answer = manager.submit_if_changed(command, 200);
+            let answer = manager.submit_if_changed(command, UnixSeconds::new(200));
             assert!(
                 matches!(answer, Err(config::CommandError::AlreadyApplied(_))),
                 "{answer:?}"
@@ -237,7 +241,7 @@ fn an_unchanged_command_holds_the_files_it_names() {
     }
     ConfigManager::open(&roots)
         .unwrap()
-        .adopt(100)
+        .adopt(UnixSeconds::new(100))
         .unwrap()
         .expect("it was adopted");
 
@@ -300,7 +304,7 @@ fn a_read_of_one_file_holds_that_file() {
     }
     let revision = ConfigManager::open(&roots)
         .unwrap()
-        .adopt(100)
+        .adopt(UnixSeconds::new(100))
         .unwrap()
         .expect("it was adopted");
     assert_eq!(revision, 1);

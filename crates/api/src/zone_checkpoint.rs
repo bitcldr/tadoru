@@ -267,6 +267,7 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use tadoru_core::Revision;
     use tadoru_core::Role;
+    use tadoru_core::UnixSeconds;
 
     use crate::zones::tests::{call, four_zones_state};
 
@@ -383,7 +384,7 @@ mod tests {
         assert_eq!(made["result"], "made", "{body}");
         assert_eq!(made["revision"], before.value() + 1, "{body}");
         assert_eq!(made["text"], "kept", "{body}");
-        let row = &manager.audit(0, 1).unwrap()[0];
+        let row = &manager.audit(UnixSeconds::new(0), 1).unwrap()[0];
         assert_eq!(row.revision, Some(Revision::new(before.value() + 1)));
         assert_eq!(row.id.to_string(), made["command"].as_str().unwrap());
         assert_eq!(row.origin, tester());
@@ -453,7 +454,7 @@ mod tests {
             Some(Revision::new(revision))
         );
 
-        let rows = manager.audit(0, 1000).unwrap().len();
+        let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
         let (status, _, body) = call(
             &router,
             post_with("no-zone", &[("idempotency-key", "k3")], ""),
@@ -461,7 +462,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
         assert_eq!(
-            manager.audit(0, 1000).unwrap().len(),
+            manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
             rows,
             "nothing recorded"
         );
@@ -485,7 +486,7 @@ mod tests {
         let router = crate::testing::router(state, crate::Door::Socket);
         update(&manager, "u1", 5);
         let before = manager.generations().current().unwrap();
-        let rows = manager.audit(0, 1000).unwrap().len();
+        let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
         let (status, _, body) =
             call(&router, post("dynamic-zone", Some(crate::testing::TOKEN))).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
@@ -493,13 +494,15 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
         assert_eq!(manager.generations().current().unwrap(), before);
         assert_eq!(
-            manager.audit(0, 1000).unwrap().len(),
+            manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
             rows,
             "nothing recorded"
         );
         let (status, _, body) = call(&router, local("dynamic-zone")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        let actor = manager.audit(0, 1).unwrap()[0].origin.clone();
+        let actor = manager.audit(UnixSeconds::new(0), 1).unwrap()[0]
+            .origin
+            .clone();
         assert_eq!(
             actor,
             tadoru_core::ChangeOrigin::Api {
@@ -518,7 +521,7 @@ mod tests {
             let router = crate::testing::router(state, door);
             update(&manager, "u1", 5);
             let before = manager.generations().current().unwrap();
-            let rows = manager.audit(0, 1000).unwrap().len();
+            let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
             for (request, status) in [
                 (post("dynamic-zone", None), StatusCode::UNAUTHORIZED),
                 (local("dynamic-zone"), StatusCode::UNAUTHORIZED),
@@ -531,7 +534,11 @@ mod tests {
                 assert_eq!(got, status, "{door:?}: {body}");
             }
             assert_eq!(manager.generations().current().unwrap(), before, "{door:?}");
-            assert_eq!(manager.audit(0, 1000).unwrap().len(), rows, "{door:?}");
+            assert_eq!(
+                manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
+                rows,
+                "{door:?}"
+            );
         }
         let (_dir, state, manager) = four_zones_state(Role::Operator);
         let router = crate::testing::router(state, crate::Door::Api);
@@ -539,7 +546,10 @@ mod tests {
         let (status, _, body) =
             call(&router, post("dynamic-zone", Some(crate::testing::TOKEN))).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(manager.audit(0, 1).unwrap()[0].origin, tester());
+        assert_eq!(
+            manager.audit(UnixSeconds::new(0), 1).unwrap()[0].origin,
+            tester()
+        );
     }
 
     /// The handler checks the door itself. With no guard of the role in front of it, a request of
@@ -551,7 +561,7 @@ mod tests {
             let (_dir, state, manager) = four_zones_state(Role::Operator);
             update(&manager, "u1", 5);
             let before = manager.generations().current().unwrap();
-            let rows = manager.audit(0, 1000).unwrap().len();
+            let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
             let bare = axum::Router::new()
                 .route(
                     "/api/zones/{id}/checkpoint",
@@ -571,7 +581,11 @@ mod tests {
             let (status, _, body) = call(&bare, request).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{door:?}: {body}");
             assert_eq!(manager.generations().current().unwrap(), before, "{door:?}");
-            assert_eq!(manager.audit(0, 1000).unwrap().len(), rows, "{door:?}");
+            assert_eq!(
+                manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
+                rows,
+                "{door:?}"
+            );
         }
     }
 
@@ -633,7 +647,7 @@ mod tests {
                         ),
                     ]),
                 },
-                200,
+                UnixSeconds::new(200),
             )
             .unwrap();
         update(&manager, "u1", 5);
@@ -685,7 +699,7 @@ mod tests {
             Some(Revision::new(before.value() + 1))
         );
         let rows: Vec<_> = manager
-            .audit(0, 1000)
+            .audit(UnixSeconds::new(0), 1000)
             .unwrap()
             .into_iter()
             .filter(|row| row.id.to_string() == command)

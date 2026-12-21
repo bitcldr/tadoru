@@ -168,7 +168,7 @@ fn a_start_refused_after_its_reconcile_keeps_what_the_reconcile_published() {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
         .unwrap()
         .with_live(Arc::clone(&live));
-    manager.recover(250).unwrap();
+    manager.recover(UnixSeconds::new(250)).unwrap();
     generation(&manager, "reconcile", note(), 260);
     let published = live.revision();
     let head = manager.head(&example_test());

@@ -454,7 +454,10 @@ fn a_restore_takes_the_times_of_its_files() {
     let mut manager = stopped(&dir);
     manager.live = None;
     manager
-        .submit(crate::command::tests::command("adopt", Payload::Adopt), 400)
+        .submit(
+            crate::command::tests::command("adopt", Payload::Adopt),
+            UnixSeconds::new(400),
+        )
         .unwrap();
     drop(manager);
     let (_manager, live, _) = restarted(&dir);

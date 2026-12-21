@@ -621,7 +621,7 @@ fn delete(roots: &Roots, name: &str) {
                     path: PathBuf::from(name),
                 },
             },
-            150,
+            UnixSeconds::new(150),
         )
         .unwrap();
 }

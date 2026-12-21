@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Name;
 use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
@@ -43,7 +44,9 @@ fn snapshot_of(files: &[(&str, String)]) -> (tempfile::TempDir, Arc<settings::Sn
             })
             .collect(),
     );
-    manager.submit(command("files", batch), 100).unwrap();
+    manager
+        .submit(command("files", batch), UnixSeconds::new(100))
+        .unwrap();
     (dir, live.snapshot())
 }
 

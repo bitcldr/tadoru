@@ -1358,7 +1358,7 @@ pub(crate) mod testing {
                 .unwrap()
                 .with_live(Arc::clone(&live)),
         );
-        manager.adopt(100).unwrap();
+        manager.adopt(UnixSeconds::new(100)).unwrap();
 
         let store = Arc::new(state::testing::auth_store(&roots.state.path).unwrap());
         // The real clock, because the handler under test reads the real clock and a
@@ -1601,9 +1601,9 @@ pub(crate) mod testing {
             .refuse_adoption
             .load(std::sync::atomic::Ordering::SeqCst)
         {
-            manager.adopt(90).unwrap_err();
+            manager.adopt(UnixSeconds::new(90)).unwrap_err();
         }
-        manager.adopt(100).unwrap();
+        manager.adopt(UnixSeconds::new(100)).unwrap();
 
         let store = state::testing::auth_store(&roots.state.path).unwrap();
         // An administrator as well as the caller, so a test that removes or demotes

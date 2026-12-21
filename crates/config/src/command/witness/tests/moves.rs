@@ -523,7 +523,7 @@ fn a_move_that_waits_for_a_secondary_passes_it_over() {
     drop(manager);
     // A manager writes the secondary, and the start that follows serves it with no copy.
     let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
-    writer.recover(NOW).unwrap();
+    writer.recover(UnixSeconds::new(NOW)).unwrap();
     generation(
         &writer,
         "secondary",
@@ -580,7 +580,7 @@ pub(super) fn started_taking(dir: &tempfile::TempDir, now: i64) -> (ConfigManage
         .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     replay(&manager, &live, true).unwrap();
     (manager, live)
 }
@@ -604,7 +604,7 @@ fn a_start_writes_no_row_for_a_zone_with_no_copy() {
     let (dir, manager, _live) = serving();
     drop(manager);
     let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
-    writer.recover(NOW).unwrap();
+    writer.recover(UnixSeconds::new(NOW)).unwrap();
     generation(&writer, "secondary", copy_test(), NOW + 10);
     drop(writer);
     for at in [NOW + 100, NOW + 200] {
@@ -648,7 +648,7 @@ fn a_start_with_a_lost_witness_keeps_a_zone_with_no_copy_unloaded() {
     let (dir, manager, _live) = serving();
     drop(manager);
     let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
-    writer.recover(NOW).unwrap();
+    writer.recover(UnixSeconds::new(NOW)).unwrap();
     generation(&writer, "secondary", copy_test(), NOW + 10);
     drop(writer);
     let (manager, _live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
@@ -678,7 +678,7 @@ fn a_raise_at_a_secondary_with_no_copy_asks_for_the_expire() {
     let (dir, manager, _live) = serving();
     drop(manager);
     let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
-    writer.recover(NOW).unwrap();
+    writer.recover(UnixSeconds::new(NOW)).unwrap();
     generation(&writer, "secondary", copy_test(), NOW + 10);
     drop(writer);
     let (manager, _live, _witness, replayed) = started(&dir, NOW + 100, |_| {});

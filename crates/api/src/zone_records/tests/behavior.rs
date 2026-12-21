@@ -286,7 +286,7 @@ async fn a_change_past_its_deadline_writes_nothing_and_its_key_lands_after() {
         revision: None,
         payload: zone,
     };
-    manager.submit(made, 200).unwrap();
+    manager.submit(made, UnixSeconds::new(200)).unwrap();
     let router = bare(state.clone());
     let entered = hold.entered.load(SeqCst);
     hold.held.store(true, SeqCst);
@@ -303,7 +303,7 @@ async fn a_change_past_its_deadline_writes_nothing_and_its_key_lands_after() {
                 revision: None,
                 payload: note,
             };
-            manager.submit(command, 210)
+            manager.submit(command, UnixSeconds::new(210))
         })
     };
     wait(|| hold.entered.load(SeqCst) == entered + 1).await;

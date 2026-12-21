@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
@@ -126,7 +127,7 @@ fn a_start_refuses_a_list_file_that_the_walk_skips_and_serves_it_after_the_way_t
     let before = {
         let manager = config::ConfigManager::open(&roots).expect("the manager opens");
         assert_eq!(
-            manager.adopt(100).expect("the adoption"),
+            manager.adopt(UnixSeconds::new(100)).expect("the adoption"),
             Some(Revision::new(1))
         );
         let written = config::Command {
@@ -138,7 +139,7 @@ fn a_start_refuses_a_list_file_that_the_walk_skips_and_serves_it_after_the_way_t
                 content: source(".local-list"),
             },
         };
-        settings::without_list_path_refusals(|| manager.submit(written, 200))
+        settings::without_list_path_refusals(|| manager.submit(written, UnixSeconds::new(200)))
             .expect("the build before")
             .revision
     };

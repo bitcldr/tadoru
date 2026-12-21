@@ -33,7 +33,7 @@ fn revision(manager: &ConfigManager, name: &str, path: &str, list: Option<(&str,
     }
     let at = 100 + i64::try_from(manager.generations.revisions().len()).unwrap();
     (manager
-        .submit(command(name, Payload::Batch(batch)), at)
+        .submit(command(name, Payload::Batch(batch)), UnixSeconds::new(at))
         .unwrap()
         .revision)
         .value()
@@ -136,7 +136,7 @@ fn a_change_of_the_list_file_alone_changes_the_snapshot() {
     let second = manager
         .submit(
             command("second", replace("blocklists/x.txt", "tracker.example\n")),
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap()
         .revision;
@@ -212,7 +212,7 @@ fn a_path_that_the_watcher_skips_is_refused() {
     let said = manager
         .submit(
             command("skipped", replace("blocking.toml", &reading(".local-list"))),
-            100,
+            UnixSeconds::new(100),
         )
         .expect_err("a source that names a skipped file")
         .to_string();
@@ -234,7 +234,10 @@ fn one_file_read_twice_and_a_file_in_another_case() {
             content: "ads.example\n".into(),
         },
     ]);
-    let revision = manager.submit(command("two", batch), 100).unwrap().revision;
+    let revision = manager
+        .submit(command("two", batch), UnixSeconds::new(100))
+        .unwrap()
+        .revision;
     let snapshot = manager.snapshot_of(revision).unwrap();
     let digests: Vec<_> = snapshot
         .blocking
@@ -251,7 +254,7 @@ fn one_file_read_twice_and_a_file_in_another_case() {
                 "case",
                 replace("blocking.toml", &reading_after_a_url("blocklists/Home.txt")),
             ),
-            200,
+            UnixSeconds::new(200),
         )
         .expect_err("a path in another case")
         .to_string();
@@ -276,7 +279,7 @@ fn a_revision_of_the_build_before_is_refused_and_the_way_through_is_taken() {
     let before = settings::without_list_path_refusals(|| {
         manager.submit(
             command("before", replace("blocking.toml", &reading(".local-list"))),
-            100,
+            UnixSeconds::new(100),
         )
     })
     .unwrap()
@@ -300,7 +303,7 @@ fn a_revision_of_the_build_before_is_refused_and_the_way_through_is_taken() {
                 "edit",
                 replace("blocking.toml", &reading("blocklists/local.txt")),
             ),
-            200,
+            UnixSeconds::new(200),
         )
         .expect("the change of path")
         .revision;
@@ -310,7 +313,7 @@ fn a_revision_of_the_build_before_is_refused_and_the_way_through_is_taken() {
     std::fs::write(root.join("blocklists/local.txt"), "ads.example\n").unwrap();
     let manager = std::sync::Arc::new(manager);
     crate::watcher::Reconciler::new(std::sync::Arc::clone(&manager))
-        .reconcile(300)
+        .reconcile(UnixSeconds::new(300))
         .unwrap();
     let renamed = manager.generations.current().unwrap().unwrap();
     assert!(renamed > edited);
@@ -329,16 +332,22 @@ fn a_rollback_to_a_skipped_path_says_to_choose_another_revision() {
                 "before",
                 replace("blocking.toml", &reading_after_a_url(".local-list")),
             ),
-            100,
+            UnixSeconds::new(100),
         )
     })
     .unwrap()
     .revision;
     manager
-        .submit(command("after", replace("blocking.toml", "")), 200)
+        .submit(
+            command("after", replace("blocking.toml", "")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     let said = manager
-        .submit(command("back", Payload::Rollback { to: before }), 300)
+        .submit(
+            command("back", Payload::Rollback { to: before }),
+            UnixSeconds::new(300),
+        )
         .expect_err("the rollback")
         .to_string();
     assert!(said.contains("setting source[1].path:"), "{said}");
@@ -366,15 +375,22 @@ fn a_rollback_to_a_path_in_another_case_says_to_choose_another_revision() {
             content: "ads.example\n".into(),
         },
     ]);
-    let before =
-        settings::without_list_path_refusals(|| manager.submit(command("before", batch), 100))
-            .unwrap()
-            .revision;
+    let before = settings::without_list_path_refusals(|| {
+        manager.submit(command("before", batch), UnixSeconds::new(100))
+    })
+    .unwrap()
+    .revision;
     manager
-        .submit(command("after", replace("blocking.toml", "")), 200)
+        .submit(
+            command("after", replace("blocking.toml", "")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     let said = manager
-        .submit(command("back", Payload::Rollback { to: before }), 300)
+        .submit(
+            command("back", Payload::Rollback { to: before }),
+            UnixSeconds::new(300),
+        )
         .expect_err("the rollback")
         .to_string();
     assert!(said.contains("setting source[1].path:"), "{said}");
@@ -409,7 +425,7 @@ fn the_payloads_of_bytes_write_a_list_and_refuse_a_file_read_as_text() {
     manager
         .submit(
             command("create", bytes("blocklists/latin.txt", true, &latin)),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
     let file = dir.path().join("config/blocklists/latin.txt");
@@ -417,7 +433,7 @@ fn the_payloads_of_bytes_write_a_list_and_refuse_a_file_read_as_text() {
     let again = manager
         .submit(
             command("again", bytes("blocklists/latin.txt", true, b"x\xff")),
-            200,
+            UnixSeconds::new(200),
         )
         .expect_err("a file that the set holds");
     assert!(matches!(again, CommandError::Exists(_)), "{again}");
@@ -425,14 +441,14 @@ fn the_payloads_of_bytes_write_a_list_and_refuse_a_file_read_as_text() {
     manager
         .submit(
             command("replace", bytes("blocklists/latin.txt", false, other)),
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     assert_eq!(std::fs::read(&file).unwrap(), other);
     let missing = manager
         .submit(
             command("missing", bytes("blocklists/none.txt", false, other)),
-            400,
+            UnixSeconds::new(400),
         )
         .expect_err("a file that the set does not hold");
     assert!(missing.to_string().contains("none.txt"), "{missing}");
@@ -450,7 +466,7 @@ fn the_payloads_of_bytes_write_a_list_and_refuse_a_file_read_as_text() {
                 let said = manager
                     .submit(
                         command(&path.replace('/', ":"), bytes(path, create, content)),
-                        500,
+                        UnixSeconds::new(500),
                     )
                     .expect_err(path)
                     .to_string();
@@ -461,7 +477,7 @@ fn the_payloads_of_bytes_write_a_list_and_refuse_a_file_read_as_text() {
     let said = manager
         .submit(
             command("skipped", bytes("blocklists/.hidden", true, b"\xff")),
-            600,
+            UnixSeconds::new(600),
         )
         .expect_err("a skipped name")
         .to_string();

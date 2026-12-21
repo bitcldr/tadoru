@@ -13,7 +13,10 @@ use super::*;
 fn with_a_save(text: &str) -> (tempfile::TempDir, ConfigManager) {
     let (dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# running\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# running\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     std::fs::write(dir.path().join("config/server.toml"), text).unwrap();
     (dir, manager)
@@ -42,7 +45,10 @@ fn a_link_at_the_copies_writes_nothing_outside_and_keeps_the_edit() {
     symlink(&outside, dir.path().join("state/overwritten")).unwrap();
 
     let applied = manager
-        .submit(command("c2", replace("server.toml", "# c2\n")), 200)
+        .submit(
+            command("c2", replace("server.toml", "# c2\n")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     assert_eq!(
         manager.generations().current().unwrap(),
@@ -208,7 +214,10 @@ fn a_copy_whose_directories_cannot_be_flushed_keeps_the_edit() {
             crate::walk::fail_sync_after(passed);
         }
         let applied = manager
-            .submit(command("c2", replace("server.toml", "# c2\n")), 200)
+            .submit(
+                command("c2", replace("server.toml", "# c2\n")),
+                UnixSeconds::new(200),
+            )
             .unwrap();
         assert_eq!(
             manager.generations().current().unwrap(),
@@ -260,11 +269,14 @@ fn at_the_bound_the_save_stays_and_the_next_pass_takes_it() {
             );
         }
         manager
-            .submit(command("c2", replace("server.toml", "# c2\n")), 200)
+            .submit(
+                command("c2", replace("server.toml", "# c2\n")),
+                UnixSeconds::new(200),
+            )
             .unwrap();
         let running = manager.generations().current().unwrap().unwrap();
         let done = crate::watcher::Reconciler::new(std::sync::Arc::clone(&manager))
-            .reconcile(300)
+            .reconcile(UnixSeconds::new(300))
             .unwrap();
         let server = std::fs::read_to_string(dir.path().join("config/server.toml")).unwrap();
         if free {
@@ -309,7 +321,10 @@ fn a_missing_directory_of_copies_is_made_0750() {
     let copies = dir.path().join("state/overwritten");
     assert!(!copies.exists());
     manager
-        .submit(command("c2", replace("server.toml", "# c2\n")), 200)
+        .submit(
+            command("c2", replace("server.toml", "# c2\n")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&copies), 0o750);

@@ -2,6 +2,7 @@
 //! each form that does not read.
 
 use super::*;
+use tadoru_core::UnixSeconds;
 
 /// Where the records of these tests were written.
 fn at() -> Written {
@@ -189,9 +190,11 @@ fn a_link_a_directory_or_a_pipe_is_no_record() {
 #[test]
 fn a_record_is_set_aside_under_its_time() {
     let dir = state();
-    assert_eq!(set_aside(dir.path(), 0).unwrap(), None);
+    assert_eq!(set_aside(dir.path(), UnixSeconds::new(0)).unwrap(), None);
     std::fs::write(dir.path().join(FILE), "damaged").unwrap();
-    let first = set_aside(dir.path(), 86_399).unwrap().unwrap();
+    let first = set_aside(dir.path(), UnixSeconds::new(86_399))
+        .unwrap()
+        .unwrap();
     assert_eq!(
         first,
         dir.path()
@@ -199,7 +202,9 @@ fn a_record_is_set_aside_under_its_time() {
     );
     assert_eq!(std::fs::read(&first).unwrap(), b"damaged");
     std::fs::create_dir(dir.path().join(FILE)).unwrap();
-    let second = set_aside(dir.path(), 86_399).unwrap().unwrap();
+    let second = set_aside(dir.path(), UnixSeconds::new(86_399))
+        .unwrap()
+        .unwrap();
     assert_eq!(
         second,
         dir.path()

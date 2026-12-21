@@ -241,6 +241,7 @@ fn rewritten_paths(payload: &Payload) -> Option<BTreeSet<PathBuf>> {
 mod tests {
     use std::path::Path;
     use tadoru_core::Revision;
+    use tadoru_core::UnixSeconds;
 
     use tadoru_core::CommandState;
 
@@ -274,13 +275,13 @@ mod tests {
         manager
             .submit(
                 command("c1", replace("server.toml", "max_retries = 3\n")),
-                100,
+                UnixSeconds::new(100),
             )
             .unwrap();
         manager
             .submit(
                 command("c2", replace("server.toml", "max_retries = 4\n")),
-                110,
+                UnixSeconds::new(110),
             )
             .unwrap();
         (dir, manager)
@@ -295,7 +296,10 @@ mod tests {
         assert_eq!(file(&first, "server.toml").change, Change::Added);
         let put = "# four tries\nmax_retries = 5\n";
         manager
-            .submit(command("c3", replace("server.toml", put)), 120)
+            .submit(
+                command("c3", replace("server.toml", put)),
+                UnixSeconds::new(120),
+            )
             .unwrap();
         let changes = changed(&manager, "c3").unwrap();
         assert_eq!(changes.files.len(), 1, "{changes:?}");
@@ -311,7 +315,7 @@ mod tests {
         let (_dir, manager) = two_revisions();
         let refused = manager.submit(
             command("big", replace("server.toml", "max_retries = 900\n")),
-            120,
+            UnixSeconds::new(120),
         );
         assert!(refused.is_err(), "{refused:?}");
         let row = manager.control.get(&id("big")).unwrap().unwrap();
@@ -324,7 +328,7 @@ mod tests {
 
         let broken = manager.submit(
             command("broken", replace("server.toml", "max_retries = [\n")),
-            130,
+            UnixSeconds::new(130),
         );
         assert!(broken.is_err(), "{broken:?}");
         let changes = changed(&manager, "broken").unwrap();
@@ -339,7 +343,10 @@ mod tests {
         let (_dir, manager) = two_revisions();
         let key = "k".repeat(200 * 1024);
         let put = format!("max_retries = 4\n{key} = 1\n");
-        let refused = manager.submit(command("huge", replace("server.toml", &put)), 120);
+        let refused = manager.submit(
+            command("huge", replace("server.toml", &put)),
+            UnixSeconds::new(120),
+        );
         assert!(refused.is_err(), "{refused:?}");
         let row = manager.control.get(&id("huge")).unwrap().unwrap();
         let text = row.changes.unwrap();
@@ -447,7 +454,9 @@ mod tests {
             ("adopt", Payload::Adopt),
         ];
         for (now, (name, payload)) in (200..).zip(cases) {
-            manager.submit(command(name, payload), now).unwrap();
+            manager
+                .submit(command(name, payload), UnixSeconds::new(now))
+                .unwrap();
             assert!(changed(&manager, name).is_some(), "{name}");
         }
         assert_eq!(
@@ -473,7 +482,7 @@ mod tests {
         let (_dir, manager) = two_revisions();
         let mut stale = command("stale", replace("server.toml", "max_retries = 6\n"));
         stale.revision = Some(against(&manager, 1));
-        assert!(manager.submit(stale, 120).is_err());
+        assert!(manager.submit(stale, UnixSeconds::new(120)).is_err());
         let row = manager.control.get(&id("stale")).unwrap().unwrap();
         assert_eq!((row.state, row.changes), (CommandState::Failed, None));
     }
@@ -492,7 +501,7 @@ mod tests {
                             to: Revision::new(to),
                         },
                     ),
-                    now,
+                    UnixSeconds::new(now),
                 )
                 .unwrap()
         };
@@ -568,7 +577,7 @@ mod tests {
         let applied = manager
             .submit(
                 command("c3", replace("server.toml", "max_retries = 5\n")),
-                120,
+                UnixSeconds::new(120),
             )
             .unwrap();
         assert_eq!(
@@ -583,7 +592,12 @@ mod tests {
     fn a_dry_run_writes_no_changes() {
         let (_dir, manager) = two_revisions();
         let check = command("check", replace("server.toml", "max_retries = 5\n"));
-        assert!(manager.check(&check, false, 120).outcome.is_ok());
+        assert!(
+            manager
+                .check(&check, false, UnixSeconds::new(120))
+                .outcome
+                .is_ok()
+        );
         assert_eq!(manager.control.get(&id("check")).unwrap(), None);
         let rows = manager.control.revisions(None, 10).unwrap();
         assert_eq!(rows.len(), 2);
@@ -596,14 +610,14 @@ mod tests {
         let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             manager.submit(
                 command("c3", replace("server.toml", "max_retries = 5\n")),
-                120,
+                UnixSeconds::new(120),
             )
         }));
         CRASH_BEFORE.with(|crash| crash.set(None));
         assert!(crashed.is_err(), "the crash came");
         drop(manager);
         let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-        manager.recover(200).unwrap();
+        manager.recover(UnixSeconds::new(200)).unwrap();
         manager.control.get(&id("c3")).unwrap().unwrap()
     }
 

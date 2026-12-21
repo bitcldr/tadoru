@@ -99,7 +99,12 @@ fn a_damaged_node_of_the_active_generation_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let roots = prepared(dir.path());
         std::fs::write(roots.config.path.join("node.toml"), "name = \"dns1\"\n").unwrap();
-        assert!(manager_of(&roots).adopt(100).unwrap().is_some());
+        assert!(
+            manager_of(&roots)
+                .adopt(UnixSeconds::new(100))
+                .unwrap()
+                .is_some()
+        );
         let file = active_node_file(&roots);
         match deleted {
             true => std::fs::remove_file(&file).unwrap(),
@@ -155,7 +160,7 @@ fn adopted_with(dir: &Path, node: &str, server: &str) -> Roots {
     std::fs::write(roots.config.path.join("node.toml"), node).unwrap();
     std::fs::write(roots.config.path.join("server.toml"), server).unwrap();
     let manager = ConfigManager::open(&roots).unwrap();
-    assert!(manager.adopt(100).unwrap().is_some());
+    assert!(manager.adopt(UnixSeconds::new(100)).unwrap().is_some());
     roots
 }
 
@@ -298,7 +303,7 @@ fn a_stopped_list_refresh_takes_the_routes_of_the_active_generation() {
             ),
         },
     };
-    manager.submit(command, 200).unwrap();
+    manager.submit(command, UnixSeconds::new(200)).unwrap();
     drop(manager);
     std::fs::write(
         roots.config.path.join("node.toml"),
@@ -350,7 +355,7 @@ fn swapped(at_opens: bool) {
                     ),
                 },
             };
-            manager.submit(command, 200).unwrap();
+            manager.submit(command, UnixSeconds::new(200)).unwrap();
         }
         // Another installation, with another proxy and another password, which the swap puts at
         // the path of the state root.

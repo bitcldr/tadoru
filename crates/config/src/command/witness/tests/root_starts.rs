@@ -80,7 +80,7 @@ pub(super) fn root_left(
 /// over `dir`, with the server stopped.
 pub(super) fn root_offline(dir: &tempfile::TempDir, name: &str, payload: Payload, now: i64) {
     let writer = ConfigManager::open(&roots_of(dir)).unwrap();
-    writer.recover(now).unwrap();
+    writer.recover(UnixSeconds::new(now)).unwrap();
     crate::command::hand_edit::uncheck_hand_edits();
     generation(&writer, name, payload, now);
 }

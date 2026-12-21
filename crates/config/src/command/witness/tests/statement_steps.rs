@@ -260,7 +260,7 @@ fn a_statement_reports_a_stop_of_the_replay_first() {
         let manager = ConfigManager::open(&roots_of(&dir))
             .unwrap()
             .with_live(Arc::clone(&live));
-        manager.recover(NOW + 60).unwrap();
+        manager.recover(UnixSeconds::new(NOW + 60)).unwrap();
         replay(&manager, &live, true).unwrap();
         let delegated =
             format!("{ZONE_RECORDS}iot IN NS ns.iot.example.test.\nns.iot IN A 192.0.2.53\n");

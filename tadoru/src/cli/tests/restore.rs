@@ -120,7 +120,7 @@ fn a_backup_and_a_restore_round_trip() {
                         value: String::from("7"),
                     },
                 },
-                100,
+                UnixSeconds::new(100),
             )
             .unwrap();
     }
@@ -145,7 +145,7 @@ fn a_backup_and_a_restore_round_trip() {
 
     // The history came back with it, and the restore is in the history too.
     let manager = open(&roots).unwrap();
-    let audit = manager.audit(0, 10).unwrap();
+    let audit = manager.audit(UnixSeconds::new(0), 10).unwrap();
     assert!(
         audit
             .iter()
@@ -183,7 +183,13 @@ fn a_restore_says_once_that_the_restored_revision_records_a_skipped_name() {
                 content: "# a note\n".into(),
             },
         };
-        assert_eq!(manager.submit(created, 100).unwrap().revision, 2);
+        assert_eq!(
+            manager
+                .submit(created, UnixSeconds::new(100))
+                .unwrap()
+                .revision,
+            2
+        );
     }
     let archive = dir.path().join("backup.tar.gz");
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
@@ -243,7 +249,13 @@ fn a_backup_says_which_revision_a_rollback_after_its_restore_refuses() {
                 content: "# a note\n".into(),
             },
         };
-        assert_eq!(manager.submit(created, 100).unwrap().revision, 2);
+        assert_eq!(
+            manager
+                .submit(created, UnixSeconds::new(100))
+                .unwrap()
+                .revision,
+            2
+        );
         config::older_build_for_tests(&manager, false);
         let next = config::Command {
             id: config::CommandId::new("next").unwrap(),
@@ -255,7 +267,13 @@ fn a_backup_says_which_revision_a_rollback_after_its_restore_refuses() {
                 value: String::from("7"),
             },
         };
-        assert_eq!(manager.submit(next, 200).unwrap().revision, 3);
+        assert_eq!(
+            manager
+                .submit(next, UnixSeconds::new(200))
+                .unwrap()
+                .revision,
+            3
+        );
     }
     let archive = dir.path().join("backup.tar.gz");
     let mut said = Vec::new();
@@ -333,7 +351,7 @@ fn a_restore_of_an_older_archive_over_later_generations_finishes() {
                         value: String::from("7"),
                     },
                 },
-                100,
+                UnixSeconds::new(100),
             )
             .unwrap();
     }
@@ -526,10 +544,12 @@ fn a_restore_takes_wide_load_balancers_in_the_history_alone() {
     let archive = dir.path().join("backup.tar.gz");
     let earlier = {
         let manager = open(&roots).unwrap();
-        let earlier = settings::without_whole_family_refusal(|| manager.submit(set(wide), 100))
-            .unwrap()
-            .revision;
-        manager.submit(set(named), 200).unwrap();
+        let earlier = settings::without_whole_family_refusal(|| {
+            manager.submit(set(wide), UnixSeconds::new(100))
+        })
+        .unwrap()
+        .revision;
+        manager.submit(set(named), UnixSeconds::new(200)).unwrap();
         earlier
     };
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
@@ -566,8 +586,8 @@ fn a_restore_takes_wide_load_balancers_in_the_history_alone() {
     let archive = dir.path().join("backup.tar.gz");
     let active = {
         let manager = open(&roots).unwrap();
-        manager.submit(set(named), 100).unwrap();
-        settings::without_whole_family_refusal(|| manager.submit(set(wide), 200))
+        manager.submit(set(named), UnixSeconds::new(100)).unwrap();
+        settings::without_whole_family_refusal(|| manager.submit(set(wide), UnixSeconds::new(200)))
             .unwrap()
             .revision
     };
@@ -607,11 +627,14 @@ fn a_restore_takes_a_skipped_list_path_in_the_history_alone() {
     let archive = dir.path().join("backup.tar.gz");
     let earlier = {
         let manager = open(&roots).unwrap();
-        let earlier =
-            settings::without_list_path_refusals(|| manager.submit(set("before", skipped), 100))
-                .unwrap()
-                .revision;
-        manager.submit(set("after", ""), 200).unwrap();
+        let earlier = settings::without_list_path_refusals(|| {
+            manager.submit(set("before", skipped), UnixSeconds::new(100))
+        })
+        .unwrap()
+        .revision;
+        manager
+            .submit(set("after", ""), UnixSeconds::new(200))
+            .unwrap();
         earlier
     };
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
@@ -634,9 +657,11 @@ fn a_restore_takes_a_skipped_list_path_in_the_history_alone() {
     let archive = dir.path().join("backup.tar.gz");
     let active = {
         let manager = open(&roots).unwrap();
-        settings::without_list_path_refusals(|| manager.submit(set("active", skipped), 100))
-            .unwrap()
-            .revision
+        settings::without_list_path_refusals(|| {
+            manager.submit(set("active", skipped), UnixSeconds::new(100))
+        })
+        .unwrap()
+        .revision
     };
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
@@ -689,9 +714,11 @@ fn a_restore_refuses_a_list_path_in_another_case_where_it_runs_alone() {
     let archive = dir.path().join("backup.tar.gz");
     let active = {
         let manager = open(&roots).unwrap();
-        settings::without_list_path_refusals(|| manager.submit(alias("active"), 100))
-            .unwrap()
-            .revision
+        settings::without_list_path_refusals(|| {
+            manager.submit(alias("active"), UnixSeconds::new(100))
+        })
+        .unwrap()
+        .revision
     };
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
     let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
@@ -722,11 +749,12 @@ fn a_restore_refuses_a_list_path_in_another_case_where_it_runs_alone() {
     let archive = dir.path().join("backup.tar.gz");
     let earlier = {
         let manager = open(&roots).unwrap();
-        let earlier =
-            settings::without_list_path_refusals(|| manager.submit(alias("earlier"), 100))
-                .unwrap()
-                .revision;
-        manager.submit(cleared, 200).unwrap();
+        let earlier = settings::without_list_path_refusals(|| {
+            manager.submit(alias("earlier"), UnixSeconds::new(100))
+        })
+        .unwrap()
+        .revision;
+        manager.submit(cleared, UnixSeconds::new(200)).unwrap();
         earlier
     };
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
@@ -807,7 +835,7 @@ fn older_set_of(roots: &Roots, total: usize, prefix: &str) -> u64 {
             revision: None,
             payload: Payload::Batch(notes),
         },
-        150,
+        UnixSeconds::new(150),
     );
     config::admit_any_count_for_tests(false);
     let revision = applied.unwrap().revision;
@@ -930,7 +958,7 @@ fn a_restore_takes_its_own_backup_of_a_set_past_the_count() {
                     content: String::from("x\n"),
                 },
             },
-            400,
+            UnixSeconds::new(400),
         )
         .expect_err("a set that grows");
     assert!(
@@ -1091,7 +1119,7 @@ fn a_restore_refuses_the_record_of_another_revision_under_its_pointer() {
                     content: String::from("x\n"),
                 },
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap()
         .revision;
@@ -1188,7 +1216,7 @@ fn a_restore_takes_a_history_past_the_count_and_refuses_its_rollback() {
                     revision: None,
                     payload: Payload::Batch(down),
                 },
-                200,
+                UnixSeconds::new(200),
             )
             .unwrap();
         assert_eq!(manager.files_of(applied.revision).unwrap().len(), 95);
@@ -1265,12 +1293,12 @@ fn a_restore_takes_an_earlier_generation_that_trusts_a_whole_family() {
     let wide = {
         let manager = open(&roots).unwrap();
         let wide = settings::without_whole_family_refusal(|| {
-            manager.submit(trust("wide", r#"["0.0.0.0/0"]"#), 100)
+            manager.submit(trust("wide", r#"["0.0.0.0/0"]"#), UnixSeconds::new(100))
         })
         .unwrap()
         .revision;
         manager
-            .submit(trust("named", r#"["192.0.2.1"]"#), 200)
+            .submit(trust("named", r#"["192.0.2.1"]"#), UnixSeconds::new(200))
             .unwrap();
         wide
     };
@@ -1345,7 +1373,7 @@ fn a_restore_takes_a_stub_at_a_cut_that_an_update_added() {
                         revision: None,
                         payload,
                     },
-                    now,
+                    UnixSeconds::new(now),
                 )
                 .unwrap();
         };
@@ -1425,7 +1453,7 @@ fn a_restore_takes_a_stub_at_a_cut_that_an_update_added() {
     let manager = open(&roots)
         .unwrap()
         .with_live(std::sync::Arc::clone(&live));
-    manager.recover(500).unwrap();
+    manager.recover(UnixSeconds::new(500)).unwrap();
     let revision = manager.verified_current().unwrap().unwrap();
     let held = manager.snapshot_of(revision).unwrap();
     manager
@@ -1744,7 +1772,7 @@ fn a_restore_gives_each_held_add_a_line() {
                         },
                     ]),
                 },
-                100,
+                UnixSeconds::new(100),
             )
             .unwrap();
     }

@@ -160,7 +160,7 @@ fn a_restart_serves_the_stored_copy_with_the_notifiers_in_force() {
     assert_eq!(served(&live), expect(&["192.0.2.53"], None));
     drop(manager);
     let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
-    writer.recover(NOW + 300).unwrap();
+    writer.recover(UnixSeconds::new(NOW + 300)).unwrap();
     generation(
         &writer,
         "new-primary",

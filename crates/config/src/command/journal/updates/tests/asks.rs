@@ -253,7 +253,10 @@ fn a_journal_that_cannot_be_read_refuses_the_generation() {
             _ => note(),
         };
         let error = manager
-            .submit(crate::command::tests::command("change", payload), 300)
+            .submit(
+                crate::command::tests::command("change", payload),
+                UnixSeconds::new(300),
+            )
             .expect_err("nothing says whether the journal replays");
         // Before the asserts, so a failed assert leaves a directory that can be removed.
         #[cfg(unix)]
@@ -332,7 +335,10 @@ fn a_path_out_of_a_zone_reads_no_journal() {
     );
     // The command is refused for its path.
     let error = manager
-        .submit(crate::command::tests::command("escape", escape), 300)
+        .submit(
+            crate::command::tests::command("escape", escape),
+            UnixSeconds::new(300),
+        )
         .expect_err("the path is refused");
     assert!(!error.to_string().contains("frozen"), "{error}");
 }
@@ -570,7 +576,10 @@ fn submit_refuses_an_update_and_records_nothing() {
         ),
     ] {
         let error = manager
-            .submit(crate::command::tests::command(name, payload), 200)
+            .submit(
+                crate::command::tests::command(name, payload),
+                UnixSeconds::new(200),
+            )
             .expect_err("an update is not a change of the configuration");
         assert!(
             matches!(error, crate::command::CommandError::Invalid(_)),
@@ -788,7 +797,7 @@ fn a_record_that_does_not_decode_keeps_the_update_undecided() {
             UnixSeconds::new(160),
         )
         .unwrap();
-    assert!(manager.recover(200).is_err());
+    assert!(manager.recover(UnixSeconds::new(200)).is_err());
     assert_eq!(
         manager.control.get(&id("u2")).unwrap().unwrap().state,
         CommandState::Received

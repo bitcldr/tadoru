@@ -12,6 +12,7 @@
 //! default from ever reaching anybody.
 
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
@@ -705,7 +706,7 @@ pub(crate) async fn refuse_keyed_as(
             against.as_ref(),
             &detail,
             Revision::new(base),
-            now,
+            UnixSeconds::new(now),
         )
     });
     // A refusal is answered once the applier decided it, never before: a stale `If-Match` is a
@@ -1060,9 +1061,13 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
         // Without a key, a repeat of a refused change is judged again as a new attempt, and a
         // repeat of one that landed or has not settled gets its first answer.
         let save = |command: Command, base: Option<u64>| match (keyed, base) {
-            (true, Some(base)) => config.submit_on(command, Revision::new(base), false, now),
-            (true, None) => config.submit(command, now),
-            (false, base) => config.submit_without_key(command, base.map(Revision::new), now),
+            (true, Some(base)) => {
+                config.submit_on(command, Revision::new(base), false, UnixSeconds::new(now))
+            }
+            (true, None) => config.submit(command, UnixSeconds::new(now)),
+            (false, base) => {
+                config.submit_without_key(command, base.map(Revision::new), UnixSeconds::new(now))
+            }
         };
         if !limited {
             return Written::Done(save(command, base));
@@ -1070,7 +1075,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
         // Where the route names no base, a revision that lands between the judge and the save is
         // judged again, twice at most.
         for _ in 0..3 {
-            let granting = match config.grants_of(&command, keyed, now) {
+            let granting = match config.grants_of(&command, keyed, UnixSeconds::new(now)) {
                 Ok(granting) => granting,
                 Err(error) => return Written::Done(Err(error)),
             };

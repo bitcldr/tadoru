@@ -46,7 +46,10 @@ fn submitted(
     now: i64,
 ) -> Result<Revision, CommandError> {
     manager
-        .submit(crate::command::tests::command(name, payload), now)
+        .submit(
+            crate::command::tests::command(name, payload),
+            UnixSeconds::new(now),
+        )
         .map(|applied| applied.revision)
 }
 

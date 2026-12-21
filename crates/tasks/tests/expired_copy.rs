@@ -12,6 +12,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+use tadoru_core::UnixSeconds;
 
 use config::{ConfigManager, CopyLoad, CopyLoaded, Payload};
 use dns_proto::{Class, IpNet, Message, Name, Opcode, Question, Rcode, RecordType};
@@ -77,13 +78,13 @@ fn started(dir: &tempfile::TempDir, live: &Arc<Live>, now: i64) -> ConfigManager
             content: meta,
         },
     };
-    writer.submit(made, now).unwrap();
+    writer.submit(made, UnixSeconds::new(now)).unwrap();
     drop(writer);
     let manager = ConfigManager::open(&roots)
         .unwrap()
         .with_live(Arc::clone(live));
     manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager

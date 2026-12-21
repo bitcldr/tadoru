@@ -59,7 +59,7 @@ fn a_save_a_pass_and_a_start_go_through_every_fallback_of_the_applier() {
     state::testing::state_file(&roots.state.path).unwrap();
     let manager = Arc::new(ConfigManager::open(&roots).unwrap());
     let first = manager
-        .adopt(100)
+        .adopt(UnixSeconds::new(100))
         .unwrap()
         .expect("the first start adopts the root");
 
@@ -82,7 +82,7 @@ fn a_save_a_pass_and_a_start_go_through_every_fallback_of_the_applier() {
                     content: saved.clone(),
                 },
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     assert!(applied.revision > first);
@@ -97,7 +97,7 @@ fn a_save_a_pass_and_a_start_go_through_every_fallback_of_the_applier() {
     let notes = roots.config.path.join("notes.md");
     std::fs::write(&notes, "# Notes\n").unwrap();
     let reconciled = config::watcher::Reconciler::new(Arc::clone(&manager))
-        .reconcile(300)
+        .reconcile(UnixSeconds::new(300))
         .unwrap();
     assert_eq!(reconciled.applied.len(), 1, "{:?}", reconciled.refused);
     let (_, passed) = reconciled.applied[0].clone();
@@ -105,7 +105,7 @@ fn a_save_a_pass_and_a_start_go_through_every_fallback_of_the_applier() {
     drop(manager);
 
     let manager = ConfigManager::open(&roots).unwrap();
-    let recovered = manager.recover(400).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(400)).unwrap();
     assert!(recovered.is_empty(), "nothing was left to recover");
     assert_eq!(manager.verified_current().unwrap(), Some(passed));
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), "# Notes\n");
@@ -130,7 +130,7 @@ fn the_store_the_walk_and_a_pass_go_through_every_fallback_of_the_crate() {
     state::testing::state_file(&roots.state.path).unwrap();
     let manager = Arc::new(ConfigManager::open(&roots).unwrap());
     let first = manager
-        .adopt(100)
+        .adopt(UnixSeconds::new(100))
         .unwrap()
         .expect("the first start adopts the root");
 
@@ -153,7 +153,7 @@ fn the_store_the_walk_and_a_pass_go_through_every_fallback_of_the_crate() {
                     content: saved.clone(),
                 },
             },
-            150,
+            UnixSeconds::new(150),
         )
         .unwrap();
     assert_eq!(std::fs::read_to_string(&node).unwrap(), saved);
@@ -178,7 +178,7 @@ fn the_store_the_walk_and_a_pass_go_through_every_fallback_of_the_crate() {
                     content: String::from("# Today\n"),
                 },
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     let written = roots.config.path.join("notes/today.md");
@@ -186,7 +186,7 @@ fn the_store_the_walk_and_a_pass_go_through_every_fallback_of_the_crate() {
 
     std::fs::write(&written, "# Today, by hand\n").unwrap();
     let reconciled = config::watcher::Reconciler::new(Arc::clone(&manager))
-        .reconcile(300)
+        .reconcile(UnixSeconds::new(300))
         .unwrap();
     assert_eq!(reconciled.applied.len(), 1, "{:?}", reconciled.refused);
     let (_, passed) = reconciled.applied[0].clone();

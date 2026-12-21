@@ -23,7 +23,7 @@ fn after_the_thaw_the_files_of_the_zone_take_changes_again() {
         .unwrap();
     assert_eq!(manager.files_held(&home_arpa()), Held::Free);
     std::fs::write(home.join("records.zone"), zone_records("home.arpa", 3)).unwrap();
-    let done = reconciler.reconcile(400).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(400)).unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert!(done.waiting.is_empty(), "{done:?}");
 
@@ -59,7 +59,7 @@ fn a_new_zone_with_the_apex_of_a_frozen_zone_waits_for_that_zone() {
     std::fs::write(copy.join("zone.toml"), "name = \"lab.arpa\"\n").unwrap();
     std::fs::write(copy.join("records.zone"), zone_records("lab.arpa", 2)).unwrap();
     let said = logged(|| {
-        let done = reconciler.reconcile(300).unwrap();
+        let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
         assert!(done.applied.is_empty(), "{done:?}");
         assert_eq!(
             done.waiting,

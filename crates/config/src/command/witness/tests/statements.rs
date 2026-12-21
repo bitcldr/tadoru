@@ -170,7 +170,7 @@ fn a_freeze_over_updates_past_the_files_is_refused() {
             let manager = ConfigManager::open(&roots_of(&dir))
                 .unwrap()
                 .with_live(Arc::clone(&live));
-            manager.recover(NOW + 65).unwrap();
+            manager.recover(UnixSeconds::new(NOW + 65)).unwrap();
             replay(&manager, &live, true).unwrap();
             manager
                 .zones()

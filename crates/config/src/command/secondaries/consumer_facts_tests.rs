@@ -3,6 +3,7 @@
 //! which of `notify` and `transfer` a member's own file writes.
 
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use tadoru_core::ChangeOrigin;
 
@@ -80,7 +81,7 @@ fn served() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
                 revision: None,
                 payload: batch,
             },
-            NOW,
+            UnixSeconds::new(NOW),
         )
         .expect("a catalog and its members");
     (dir, manager, live)

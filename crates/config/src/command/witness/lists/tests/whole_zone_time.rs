@@ -4,6 +4,7 @@
 //! the publishes is the wall clock of the manager, which each test sets on its own thread.
 
 use std::cell::Cell;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 
@@ -43,10 +44,10 @@ fn start(dir: &tempfile::TempDir, now: i64) -> (Arc<ConfigManager>, Arc<Live>, S
     );
     manager.set_wall_clock_for_tests(wall);
     manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
-    manager.adopt(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
+    manager.adopt(UnixSeconds::new(now)).unwrap();
     crate::watcher::Reconciler::new(Arc::clone(&manager))
-        .reconcile_at_start(now)
+        .reconcile_at_start(UnixSeconds::new(now))
         .unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
@@ -291,7 +292,7 @@ fn long_lived(serial: u32) -> Payload {
 /// A generation over `dir` at `now` from a manager with no witness, as with the server stopped.
 fn offline(dir: &tempfile::TempDir, name: &str, payload: Payload, now: i64) {
     let manager = stopped(dir);
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     generation(&manager, name, payload, now);
 }
 

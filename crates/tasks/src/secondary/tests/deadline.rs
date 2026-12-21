@@ -10,6 +10,7 @@
 #![allow(clippy::await_holding_lock)]
 
 use std::net::SocketAddr;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::{Class, Message, Opcode, Question, Rcode};
 use pipeline::{PeerAddress, QueryContext, Relays, Response};
@@ -257,7 +258,7 @@ fn watched(
         .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager
@@ -325,7 +326,10 @@ fn made(zones: &[(&str, String)]) -> tempfile::TempDir {
         })
         .collect();
     writer
-        .submit(command("secondaries", Payload::Batch(files)), NOW)
+        .submit(
+            command("secondaries", Payload::Batch(files)),
+            UnixSeconds::new(NOW),
+        )
         .unwrap();
     dir
 }

@@ -11,7 +11,10 @@ fn projecting_writes_only_what_differs() {
     let root = dir.path().join("config");
 
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let untouched = std::fs::metadata(root.join("node.toml"))
         .unwrap()
@@ -47,7 +50,7 @@ fn an_edit_the_projection_overwrites_is_kept() {
     manager
         .submit(
             command("c1", replace("server.toml", "# from a command\n")),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
 
@@ -57,7 +60,10 @@ fn an_edit_the_projection_overwrites_is_kept() {
 
     // A second command lands, and its projection overwrites that save.
     manager
-        .submit(command("c2", replace("node.toml", "# and node too\n")), 200)
+        .submit(
+            command("c2", replace("node.toml", "# and node too\n")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
 
     let kept: Vec<PathBuf> = std::fs::read_dir(dir.path().join("state").join(RESCUED))
@@ -90,7 +96,10 @@ fn two_overwritten_edits_are_two_copies() {
     let (dir, manager) = manager();
     let root = dir.path().join("config");
     manager
-        .submit(command("c1", replace("server.toml", "# running\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# running\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     for (n, text) in ["# first save\n", "# second save\n"].iter().enumerate() {
@@ -101,7 +110,7 @@ fn two_overwritten_edits_are_two_copies() {
                     &format!("c{}", n + 2),
                     replace("node.toml", &format!("# {n}\n")),
                 ),
-                200,
+                UnixSeconds::new(200),
             )
             .unwrap();
     }
@@ -128,10 +137,16 @@ fn two_overwritten_edits_are_two_copies() {
 fn an_ordinary_overwrite_keeps_no_copy() {
     let (dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     manager
-        .submit(command("c2", replace("server.toml", "# second\n")), 200)
+        .submit(
+            command("c2", replace("server.toml", "# second\n")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
 
     let rescued = dir.path().join("state").join(RESCUED);
@@ -150,10 +165,16 @@ fn a_projection_left_half_done_is_finished_at_startup() {
     let (dir, manager) = manager();
     let root = dir.path().join("config");
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     manager
-        .submit(command("c2", replace("server.toml", "# second\n")), 200)
+        .submit(
+            command("c2", replace("server.toml", "# second\n")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
 
     // What a crash between the flip and the projection leaves: the config
@@ -171,7 +192,7 @@ fn a_projection_left_half_done_is_finished_at_startup() {
     written.set(Path::new("server.toml"), &previous);
     written.write(&manager.roots.state.path).unwrap();
 
-    manager.recover(300).unwrap();
+    manager.recover(UnixSeconds::new(300)).unwrap();
     assert_eq!(
         std::fs::read_to_string(root.join("server.toml")).unwrap(),
         "# second\n",
@@ -189,16 +210,22 @@ fn an_edit_made_while_stopped_is_left_for_the_reconcile() {
     let (dir, manager) = manager();
     let root = dir.path().join("config");
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     manager
-        .submit(command("c2", replace("server.toml", "# second\n")), 200)
+        .submit(
+            command("c2", replace("server.toml", "# second\n")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
 
     // Somebody edits while it is not running. This matches no generation.
     std::fs::write(root.join("server.toml"), "# typed while it was down\n").unwrap();
 
-    manager.recover(300).unwrap();
+    manager.recover(UnixSeconds::new(300)).unwrap();
     assert_eq!(
         std::fs::read_to_string(root.join("server.toml")).unwrap(),
         "# typed while it was down\n",
@@ -220,7 +247,10 @@ fn the_two_projections_differ_only_in_what_they_do_about_an_edit() {
     let (dir, manager) = manager();
     let root = dir.path().join("config");
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let revision = manager.generations.current().unwrap().unwrap();
@@ -257,7 +287,10 @@ fn the_projection_refuses_a_path_it_should_not_write_through() {
     let (dir, manager) = manager();
     let root = dir.path().join("config");
     manager
-        .submit(command("c1", replace("server.toml", "# running\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# running\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let revision = manager.generations.current().unwrap().unwrap();
@@ -286,7 +319,10 @@ fn the_projection_refuses_something_that_is_not_a_file() {
     let (dir, manager) = manager();
     let root = dir.path().join("config");
     manager
-        .submit(command("c1", replace("server.toml", "# running\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# running\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let revision = manager.generations.current().unwrap().unwrap();
@@ -317,7 +353,7 @@ fn an_edit_removed_by_a_deletion_is_kept() {
                     content: "# a note\n".into(),
                 },
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
 
@@ -332,7 +368,7 @@ fn an_edit_removed_by_a_deletion_is_kept() {
                     path: PathBuf::from("notes/example.md"),
                 },
             ),
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
 
@@ -359,13 +395,19 @@ fn a_run_of_failed_projections_does_not_turn_stale_text_into_an_edit() {
     let root = dir.path().join("config");
 
     manager
-        .submit(command("c1", replace("server.toml", "# a\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# a\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     // Two more revisions land, and neither projection reaches the disk.
     for (n, text) in [(2, "# b\n"), (3, "# c\n")] {
         manager
-            .submit(command(&format!("c{n}"), replace("server.toml", text)), 100)
+            .submit(
+                command(&format!("c{n}"), replace("server.toml", text)),
+                UnixSeconds::new(100),
+            )
             .unwrap();
     }
     // What the failures leave: revision 1's text, and a record saying this
@@ -375,7 +417,7 @@ fn a_run_of_failed_projections_does_not_turn_stale_text_into_an_edit() {
     written.set(Path::new("server.toml"), b"# a\n");
     written.write(&manager.roots.state.path).unwrap();
 
-    manager.recover(200).unwrap();
+    manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(
         std::fs::read_to_string(root.join("server.toml")).unwrap(),
         "# c\n",
@@ -397,14 +439,20 @@ fn the_record_says_what_this_server_wrote() {
     ));
 
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let written = record(&manager.roots.state.path);
     assert!(written.matches(Path::new("server.toml"), Some(b"# first\n")));
     assert!(!written.matches(Path::new("server.toml"), Some(b"# somebody\n")));
 
     manager
-        .submit(command("c2", replace("server.toml", "# second\n")), 200)
+        .submit(
+            command("c2", replace("server.toml", "# second\n")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     assert!(
         record(&manager.roots.state.path).matches(Path::new("server.toml"), Some(b"# second\n"))

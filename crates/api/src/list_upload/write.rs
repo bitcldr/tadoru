@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use axum::http::{HeaderMap, StatusCode};
 use config::{Command, ConfigManager, Payload};
@@ -283,8 +284,12 @@ pub async fn submit(
         #[cfg(test)]
         hooks::reach(hooks::Kind::Write, &key);
         match sent {
-            Sent::Keyed => config.submit_on(command, Revision::new(base), false, now),
-            Sent::Unkeyed => config.submit_without_key(command, Some(Revision::new(base)), now),
+            Sent::Keyed => {
+                config.submit_on(command, Revision::new(base), false, UnixSeconds::new(now))
+            }
+            Sent::Unkeyed => {
+                config.submit_without_key(command, Some(Revision::new(base)), UnixSeconds::new(now))
+            }
         }
     });
     match tokio::time::timeout_at(deadline, writing).await {
@@ -356,7 +361,7 @@ pub async fn refuse<R>(
             against.as_ref(),
             &detail,
             Revision::new(base),
-            now,
+            UnixSeconds::new(now),
         )
     });
     match tokio::time::timeout_at(deadline, recording).await {
@@ -397,7 +402,14 @@ pub async fn confirm(request: &Request<'_>) -> Result<(), Problem> {
     let now = crate::routes::now_seconds();
     let confirming = tokio::task::spawn_blocking(move || {
         let _place = place;
-        config.refuse_on(None, None, against.as_ref(), "", Revision::new(base), now)
+        config.refuse_on(
+            None,
+            None,
+            against.as_ref(),
+            "",
+            Revision::new(base),
+            UnixSeconds::new(now),
+        )
     });
     match tokio::time::timeout_at(deadline, confirming).await {
         Err(_) => Err(crate::routes::out_of_time()),

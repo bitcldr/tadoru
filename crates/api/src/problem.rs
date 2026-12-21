@@ -679,6 +679,7 @@ impl IntoResponse for Problem {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use tadoru_core::UnixSeconds;
 
     /// A change of a frozen zone is a 409 that names the freeze and the directory of the zone,
     /// and a configuration that does not validate stays a 422.
@@ -862,7 +863,7 @@ mod tests {
             ),
         };
         let refused = manager
-            .check(&command, false, 200)
+            .check(&command, false, UnixSeconds::new(200))
             .outcome
             .expect_err("the record does not fit");
         let problem = Problem::from(&refused);

@@ -185,7 +185,7 @@ fn hooked_in(
     let roots = roots_with(dir.path(), &format!("listen = [\"{first}\"]\n"));
     let reload = Arc::new(test_reload(runtime, &roots.config.path));
     let manager = with_hooks(config::ConfigManager::open(&roots).unwrap(), &reload);
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
     (reload, manager, roots, first)
 }
 
@@ -220,8 +220,8 @@ fn refused_on(
     change: &config::Command,
     setting: &str,
 ) -> String {
-    let checked = invalid_of(manager.check(change, true, 200).outcome);
-    let saved = invalid_of(manager.submit(change.clone(), 200));
+    let checked = invalid_of(manager.check(change, true, UnixSeconds::new(200)).outcome);
+    let saved = invalid_of(manager.submit(change.clone(), UnixSeconds::new(200)));
     for invalid in [&checked, &saved] {
         assert_eq!(
             invalid.file,
@@ -276,12 +276,12 @@ fn a_tls_listen_entry_whose_port_is_taken_names_tls_listen() {
             node_naming(first, &chain, &key)
         ),
     );
-    let checked = manager.check(&change, true, 200).outcome;
+    let checked = manager.check(&change, true, UnixSeconds::new(200)).outcome;
     assert!(
         matches!(checked, Ok(config::CheckedChange::Passed { .. })),
         "{checked:?}"
     );
-    let invalid = invalid_of(manager.submit(change, 200));
+    let invalid = invalid_of(manager.submit(change, UnixSeconds::new(200)));
     assert_eq!(
         invalid.file,
         roots.config.path.join("node.toml"),
@@ -364,8 +364,8 @@ fn a_forwarder_that_points_back_at_this_server_still_names_configuration() {
         "server.toml",
         format!("[[forward]]\nsuffix = \"home.lan\"\nto = [\"{first}\"]\n"),
     );
-    let checked = invalid_of(manager.check(&change, true, 200).outcome);
-    let saved = invalid_of(manager.submit(change, 200));
+    let checked = invalid_of(manager.check(&change, true, UnixSeconds::new(200)).outcome);
+    let saved = invalid_of(manager.submit(change, UnixSeconds::new(200)));
     for invalid in [&checked, &saved] {
         assert_eq!(invalid.file, roots.config.path, "{invalid}");
         assert_eq!(

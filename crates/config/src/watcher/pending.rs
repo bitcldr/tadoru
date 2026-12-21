@@ -221,9 +221,12 @@ pub(crate) fn confirm(state_root: &Path) -> Result<(), ConfigError> {
 /// Move the record of `state_root` aside under a name with the time `now`, in seconds since 1970
 /// in UTC, and flush the state root: the way out of a record that does not read. The new name, or
 /// `None` where there is no record.
-pub fn set_aside(state_root: &Path, now: i64) -> Result<Option<PathBuf>, ConfigError> {
+pub fn set_aside(
+    state_root: &Path,
+    now: tadoru_core::UnixSeconds,
+) -> Result<Option<PathBuf>, ConfigError> {
     let path = state_root.join(FILE);
-    let stamp = stamp(now);
+    let stamp = stamp(now.value());
     for at in 0..1000u32 {
         let name = match at {
             0 => format!("{FILE}.set-aside-{stamp}"),

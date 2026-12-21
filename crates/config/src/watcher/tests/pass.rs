@@ -24,7 +24,7 @@ pub(super) fn roots_of(dir: &tempfile::TempDir) -> Roots {
 /// The manager of `dir` opened again and recovered, as a start does before its pass.
 pub(super) fn reopened(dir: &tempfile::TempDir) -> (Arc<ConfigManager>, Reconciler) {
     let manager = Arc::new(ConfigManager::open(&roots_of(dir)).unwrap());
-    manager.recover(900).unwrap();
+    manager.recover(UnixSeconds::new(900)).unwrap();
     let reconciler = Reconciler::new(Arc::clone(&manager));
     (manager, reconciler)
 }
@@ -63,7 +63,9 @@ pub(super) fn crashed_before(at: usize, reconciler: &Reconciler) {
         at,
         || std::panic::panic_any(CRASH),
         || {
-            result = Some(catch_unwind(AssertUnwindSafe(|| reconciler.reconcile(200))));
+            result = Some(catch_unwind(AssertUnwindSafe(|| {
+                reconciler.reconcile(UnixSeconds::new(200))
+            })));
         },
     );
     let error = result.unwrap().expect_err("the pass did not crash");
@@ -73,7 +75,7 @@ pub(super) fn crashed_before(at: usize, reconciler: &Reconciler) {
 /// The rows of the ledger, oldest first: the revision, the state and the summary of each.
 pub(super) fn rows(manager: &ConfigManager) -> Vec<(Option<u64>, CommandState, String)> {
     let mut rows: Vec<_> = manager
-        .audit(0, 100)
+        .audit(UnixSeconds::new(0), 100)
         .unwrap()
         .into_iter()
         .map(|row| (row.revision.map(Revision::value), row.state, row.summary))
@@ -112,7 +114,7 @@ pub(super) fn running_with(
     if let Some(list) = list {
         write(&dir, "blocklists/x.txt", list);
         Reconciler::new(Arc::clone(&manager))
-            .reconcile(160)
+            .reconcile(UnixSeconds::new(160))
             .unwrap();
         assert_eq!(
             running_file(&manager, "blocklists/x.txt").as_deref(),
@@ -152,7 +154,11 @@ fn a_stop_after_the_first_command_keeps_the_list_for_the_start() {
             write(&dir, "blocklists/x.txt", list);
             if !crash {
                 assert_eq!(
-                    reconciler.reconcile(200).unwrap().applied.len(),
+                    reconciler
+                        .reconcile(UnixSeconds::new(200))
+                        .unwrap()
+                        .applied
+                        .len(),
                     2,
                     "{case}"
                 );
@@ -183,9 +189,17 @@ fn a_stop_after_the_first_command_keeps_the_list_for_the_start() {
                 assert!(copies(&dir).is_empty(), "{case}");
                 drop((reconciler, manager));
                 let (manager, reconciler) = reopened(&dir);
-                let done = reconciler.reconcile_at_start(1000).unwrap();
+                let done = reconciler
+                    .reconcile_at_start(UnixSeconds::new(1000))
+                    .unwrap();
                 assert_eq!(done.applied.len(), 1, "{case}: {:?}", done.refused);
-                assert!(reconciler.reconcile(1100).unwrap().applied.is_empty());
+                assert!(
+                    reconciler
+                        .reconcile(UnixSeconds::new(1100))
+                        .unwrap()
+                        .applied
+                        .is_empty()
+                );
                 ends.push(end_of(&manager));
                 assert!(copies(&dir).is_empty(), "{case}");
                 continue;
@@ -237,7 +251,7 @@ fn a_stop_at_each_command_of_a_pass_loses_no_file() {
         let (dir, manager, reconciler) = setup();
         first_revision(&manager);
         write(&dir, "notes/old.md", b"# a note\n");
-        reconciler.reconcile(150).unwrap();
+        reconciler.reconcile(UnixSeconds::new(150)).unwrap();
         let base = current(&manager);
         let ledger = rows(&manager).len();
         let olds: Vec<_> = FIVE
@@ -273,7 +287,9 @@ fn a_stop_at_each_command_of_a_pass_loses_no_file() {
         drop((reconciler, manager));
 
         let (manager, reconciler) = reopened(&dir);
-        let done = reconciler.reconcile_at_start(1000).unwrap();
+        let done = reconciler
+            .reconcile_at_start(UnixSeconds::new(1000))
+            .unwrap();
         assert_eq!(done.applied.len(), FIVE.len() - crash_at, "{crash_at}");
         for (path, bytes) in FIVE {
             assert_eq!(
@@ -283,7 +299,13 @@ fn a_stop_at_each_command_of_a_pass_loses_no_file() {
             );
         }
         assert!(copies(&dir).is_empty(), "{crash_at}");
-        assert!(reconciler.reconcile(1100).unwrap().applied.is_empty());
+        assert!(
+            reconciler
+                .reconcile(UnixSeconds::new(1100))
+                .unwrap()
+                .applied
+                .is_empty()
+        );
     }
 }
 
@@ -296,7 +318,16 @@ fn a_pass_of_two_files_keeps_no_copy() {
     first_revision(&manager);
     write(&dir, "node.toml", b"# two\n");
     write(&dir, "server.toml", b"# one\n");
-    let said = logged(|| assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 2));
+    let said = logged(|| {
+        assert_eq!(
+            reconciler
+                .reconcile(UnixSeconds::new(200))
+                .unwrap()
+                .applied
+                .len(),
+            2
+        )
+    });
     assert!(copies(&dir).is_empty());
     assert!(!said.contains("an edit was overwritten"), "{said}");
 
@@ -316,7 +347,7 @@ fn a_refused_file_beside_an_applied_one_keeps_its_text() {
         let bad = b"listen = \n";
         write(&dir, refused, bad);
         write(&dir, applied, b"# fine\n");
-        let done = reconciler.reconcile(200).unwrap();
+        let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
         assert_eq!(done.applied.len(), 1, "{refused}: {done:?}");
         assert_eq!(done.refused.len(), 1, "{refused}: {done:?}");
         assert_eq!(root(&dir, refused).as_deref(), Some(&bad[..]), "{refused}");
@@ -337,7 +368,7 @@ fn a_refused_deletion_beside_an_applied_edit_comes_back_once() {
     first_revision(&manager);
     std::fs::remove_file(config(&dir).join("server.toml")).unwrap();
     write(&dir, "zz-notes.md", b"# a note\n");
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert_eq!(done.refused.len(), 1, "{done:?}");
     assert_eq!(done.restored, vec![PathBuf::from("server.toml")]);
@@ -367,7 +398,16 @@ fn a_save_before_the_projection_of_its_own_command_is_kept_as_a_copy() {
         before(
             1,
             move || std::fs::write(&later, b"# later\n").unwrap(),
-            || assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 2),
+            || {
+                assert_eq!(
+                    reconciler
+                        .reconcile(UnixSeconds::new(200))
+                        .unwrap()
+                        .applied
+                        .len(),
+                    2
+                )
+            },
         );
     });
     assert_eq!(
@@ -392,7 +432,7 @@ fn a_save_of_an_applied_file_before_a_later_command_waits_for_the_next_pass() {
         let (dir, manager, reconciler) = setup();
         first_revision(&manager);
         write(&dir, "notes/old.md", b"# a note\n");
-        reconciler.reconcile(150).unwrap();
+        reconciler.reconcile(UnixSeconds::new(150)).unwrap();
         match first {
             Some(bytes) => write(&dir, path, bytes),
             None => std::fs::remove_file(config(&dir).join(path)).unwrap(),
@@ -402,12 +442,28 @@ fn a_save_of_an_applied_file_before_a_later_command_waits_for_the_next_pass() {
         before(
             1,
             move || std::fs::write(&again, b"# again\n").unwrap(),
-            || assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 2),
+            || {
+                assert_eq!(
+                    reconciler
+                        .reconcile(UnixSeconds::new(200))
+                        .unwrap()
+                        .applied
+                        .len(),
+                    2
+                )
+            },
         );
         assert_eq!(running_file(&manager, path).as_deref(), first, "{path}");
         assert_eq!(root(&dir, path).as_deref(), Some(&b"# again\n"[..]));
         assert!(copies(&dir).is_empty(), "{path}");
-        assert_eq!(reconciler.reconcile(300).unwrap().applied.len(), 1);
+        assert_eq!(
+            reconciler
+                .reconcile(UnixSeconds::new(300))
+                .unwrap()
+                .applied
+                .len(),
+            1
+        );
         assert_eq!(
             running_file(&manager, path).as_deref(),
             Some(&b"# again\n"[..]),
@@ -428,7 +484,7 @@ fn a_list_whose_source_the_save_takes_away_enters_in_the_order_of_the_paths() {
     let (dir, manager, reconciler) = setup();
     first_revision(&manager);
     write(&dir, "a-note.txt", b"# a note\n");
-    reconciler.reconcile(120).unwrap();
+    reconciler.reconcile(UnixSeconds::new(120)).unwrap();
     let source = source("blocklists/x.txt");
     api_blocking(&manager, &source);
     let base = current(&manager);
@@ -436,7 +492,7 @@ fn a_list_whose_source_the_save_takes_away_enters_in_the_order_of_the_paths() {
     std::fs::remove_file(config(&dir).join("a-note.txt")).unwrap();
     write(&dir, "blocklists/x.txt", LATIN);
     write(&dir, "blocking.toml", b"");
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert!(done.refused.is_empty(), "{:?}", done.refused);
     assert_eq!(done.applied.len(), 3);
     assert_eq!(at(&manager, base + 1, "a-note.txt"), None);
@@ -456,9 +512,16 @@ fn a_list_whose_source_the_save_takes_away_enters_in_the_order_of_the_paths() {
     drop((reconciler, manager));
 
     let (manager, reconciler) = reopened(&dir);
-    let done = reconciler.reconcile_at_start(1000).unwrap();
+    let done = reconciler
+        .reconcile_at_start(UnixSeconds::new(1000))
+        .unwrap();
     assert!(done.is_empty(), "{done:?}");
-    assert!(reconciler.reconcile(1100).unwrap().is_empty());
+    assert!(
+        reconciler
+            .reconcile(UnixSeconds::new(1100))
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         running_file(&manager, "blocklists/x.txt").as_deref(),
         Some(LATIN)
@@ -480,7 +543,7 @@ pub(super) fn api_blocking(manager: &ConfigManager, text: &str) {
             content: text.into(),
         },
     };
-    manager.submit(command, 150).unwrap();
+    manager.submit(command, UnixSeconds::new(150)).unwrap();
 }
 
 /// The running source names an absent `blocklists/X.txt`. One save corrects the path to
@@ -494,7 +557,7 @@ fn a_list_that_only_the_changed_source_names_comes_after_it() {
     let (dir, manager, reconciler) = reading(&source("blocklists/X.txt"));
     write(&dir, "blocking.toml", source("blocklists/x.txt").as_bytes());
     write(&dir, "blocklists/x.txt", LATIN);
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert!(done.refused.is_empty(), "{:?}", done.refused);
     assert_eq!(done.applied.len(), 2);
     assert_eq!(

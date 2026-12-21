@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
+use tadoru_core::UnixSeconds;
 
 use config::{ConfigManager, Payload};
 use dns_proto::{RData, Record, RecordType};
@@ -140,7 +141,10 @@ fn rooted_gated(root: &str, text: &str, server: &str, gate: Arc<ClockGate>) -> R
         },
     ];
     writer
-        .submit(command("local-root", Payload::Batch(files)), NOW)
+        .submit(
+            command("local-root", Payload::Batch(files)),
+            UnixSeconds::new(NOW),
+        )
         .unwrap();
     drop(writer);
     boot_gated(
@@ -187,7 +191,7 @@ fn boot_gated(
         .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager
@@ -268,7 +272,9 @@ impl Rooted {
     fn revise(&self, name: &str, payload: Payload) {
         config::uncheck_hand_edits_for_tests();
         let at = NOW + i64::try_from(self.clock.fetch_add(10, Ordering::SeqCst)).unwrap();
-        self.manager.submit(command(name, payload), at).unwrap();
+        self.manager
+            .submit(command(name, payload), UnixSeconds::new(at))
+            .unwrap();
     }
 
     /// A revision of `server.toml` to `text`.

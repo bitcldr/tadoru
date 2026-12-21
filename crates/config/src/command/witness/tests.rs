@@ -76,7 +76,7 @@ fn started(dir: &tempfile::TempDir, now: i64, before: impl FnOnce(&ConfigManager
         .unwrap()
         .with_live(Arc::clone(&live));
     let witness = manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     before(&manager);
     let replayed = replay(&manager, &live, true);
     (manager, live, witness, replayed)
@@ -87,7 +87,7 @@ fn started(dir: &tempfile::TempDir, now: i64, before: impl FnOnce(&ConfigManager
 /// start meets what `write` left, and its serve gate judges it.
 fn offline(dir: &tempfile::TempDir, now: i64, write: impl FnOnce(&ConfigManager)) {
     let manager = ConfigManager::open(&roots_of(dir)).unwrap();
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     write(&manager);
 }
 
@@ -403,7 +403,7 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
             .unwrap()
             .with_live(Arc::clone(&live));
         manager.witness().open_witness(NOW).unwrap();
-        manager.recover(NOW).unwrap();
+        manager.recover(UnixSeconds::new(NOW)).unwrap();
         match fault {
             Fault::AfterTheOpen => {}
             Fault::SeedFails => {

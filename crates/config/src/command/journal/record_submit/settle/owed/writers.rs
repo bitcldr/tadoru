@@ -66,7 +66,7 @@ fn owing(stops: bool) -> Owing {
                     content: node.into(),
                 },
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
     manager
@@ -495,12 +495,20 @@ fn generation(manager: &ConfigManager, way: &str, path: &str) {
         )
     };
     match way {
-        "submit" => drop(manager.submit(note(), 130).unwrap()),
+        "submit" => drop(manager.submit(note(), UnixSeconds::new(130)).unwrap()),
         "submit_on" => {
             let base = manager.generations.current().unwrap().unwrap();
-            drop(manager.submit_on(note(), base, false, 130).unwrap());
+            drop(
+                manager
+                    .submit_on(note(), base, false, UnixSeconds::new(130))
+                    .unwrap(),
+            );
         }
-        "submit_if_changed" => drop(manager.submit_if_changed(note(), 130).unwrap()),
+        "submit_if_changed" => drop(
+            manager
+                .submit_if_changed(note(), UnixSeconds::new(130))
+                .unwrap(),
+        ),
         "apply_all" => {
             let (outcomes, ()) = manager.apply_all(|_| Ok((vec![note()], ())), 130).unwrap();
             assert!(
@@ -553,7 +561,10 @@ fn a_generation_goes_on_while_a_zone_still_owes() {
         LEDGER_FAILS.with(|fails| fails.set(2));
         owing
             .manager
-            .submit(crate::command::tests::command(name, payload), 130)
+            .submit(
+                crate::command::tests::command(name, payload),
+                UnixSeconds::new(130),
+            )
             .unwrap();
         LEDGER_FAILS.with(|fails| fails.set(0));
         assert!(owing.owed(), "{name}");
@@ -652,7 +663,7 @@ fn a_generation_whose_try_crashes_after_the_ledger() {
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         owing.manager.submit(
             crate::command::tests::command("note", crate::command::journal::updates::tests::note()),
-            130,
+            UnixSeconds::new(130),
         )
     }));
     super::CRASH_UNWINDS.with(|unwinds| unwinds.set(false));
@@ -666,7 +677,13 @@ fn a_generation_whose_try_crashes_after_the_ledger() {
     } = owing;
     drop(manager);
     let (manager, _live, _) = crate::command::journal::updates::tests::restarted(&dir);
-    assert!(manager.recover(195).unwrap().owed_records.is_empty());
+    assert!(
+        manager
+            .recover(UnixSeconds::new(195))
+            .unwrap()
+            .owed_records
+            .is_empty()
+    );
     assert!(manager.owed_barrier(&example()).is_none());
     assert!(
         matches!(

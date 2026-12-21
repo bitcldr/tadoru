@@ -545,7 +545,7 @@ fn owing_example_cut(cut: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>,
         let manager = ConfigManager::open(&roots_of(&dir))
             .unwrap()
             .with_live(Arc::new(Live::starting()));
-        manager.recover(NOW + 50).unwrap();
+        manager.recover(UnixSeconds::new(NOW + 50)).unwrap();
         manager
             .stopped()
             .checkpoint_with_server_stopped(

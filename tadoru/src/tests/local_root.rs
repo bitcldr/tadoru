@@ -231,7 +231,7 @@ impl Rig {
         writer
             .submit(
                 command("local-root", config::Payload::Batch(files)),
-                unix_now(),
+                UnixSeconds::new(unix_now()),
             )
             .unwrap();
         drop(writer);
@@ -252,7 +252,7 @@ impl Rig {
             .unwrap()
             .with_live(Arc::clone(&live));
         manager.witness().open_witness(unix_now()).unwrap();
-        manager.recover(unix_now()).unwrap();
+        manager.recover(UnixSeconds::new(unix_now())).unwrap();
         let running = manager.verified_current().unwrap().unwrap();
         let snapshot = manager.snapshot_of(running).unwrap();
         manager
@@ -372,7 +372,9 @@ impl Rig {
     fn revise(&self, name: &str, payload: config::Payload) {
         config::uncheck_hand_edits_for_tests();
         let at = unix_now() + i64::try_from(self.commands.fetch_add(1, Ordering::SeqCst)).unwrap();
-        self.manager.submit(command(name, payload), at).unwrap();
+        self.manager
+            .submit(command(name, payload), UnixSeconds::new(at))
+            .unwrap();
     }
 
     /// The roots of the directory of this server.

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Path as Route, State};
@@ -208,7 +209,10 @@ fn text_of(manager: &config::ConfigManager, file: SettingsFile) -> Option<String
 
 /// What a request that records nothing must leave: the rows of the ledger and the revision.
 fn seen(manager: &config::ConfigManager) -> (usize, u64) {
-    (manager.audit(0, 10_000).unwrap().len(), running(manager))
+    (
+        manager.audit(UnixSeconds::new(0), 10_000).unwrap().len(),
+        running(manager),
+    )
 }
 
 fn submit(manager: &config::ConfigManager, id: &str, payload: config::Payload) -> u64 {
@@ -220,7 +224,7 @@ fn submit(manager: &config::ConfigManager, id: &str, payload: config::Payload) -
                 revision: None,
                 payload,
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap()
         .revision)

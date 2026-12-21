@@ -115,7 +115,7 @@ fn each_pair_with_a_secondary_converts_at_its_id() {
         let checked = manager.check(
             &crate::command::tests::command("convert", payload.clone()),
             false,
-            200,
+            UnixSeconds::new(200),
         );
         let Ok(crate::CheckedChange::Passed { convert, .. }) = checked.outcome else {
             panic!("{kind:?} to {target:?}: {:?}", checked.outcome);
@@ -358,7 +358,7 @@ fn a_secondary_with_no_copy_is_not_promoted() {
     let checked = manager.check(
         &crate::command::tests::command("check", payload.clone()),
         false,
-        200,
+        UnixSeconds::new(200),
     );
     let checked = checked.outcome.map(|_| Revision::new(0));
     assert_eq!(rule_of(&checked), (Some(Rule::ZoneUnloaded), None));
@@ -470,7 +470,7 @@ fn a_member_of_a_produced_catalog_is_made_a_secondary_and_keeps_its_label() {
             let checked = manager.check(
                 &crate::command::tests::command("convert", payload.clone()),
                 false,
-                200,
+                UnixSeconds::new(200),
             );
             let Ok(crate::CheckedChange::Passed { convert, .. }) = checked.outcome else {
                 panic!("{keys} {to:?}: {:?}", checked.outcome);
@@ -512,7 +512,7 @@ fn a_member_of_a_produced_catalog_is_not_made_a_stub() {
         let checked = manager.check(
             &crate::command::tests::command("check", payload.clone()),
             false,
-            200,
+            UnixSeconds::new(200),
         );
         let checked = checked.outcome.map(|_| Revision::new(0));
         assert_eq!(
@@ -586,7 +586,7 @@ fn a_secondary_with_zonemd_converts_to_each_stub_without_it() {
         let checked = manager.check(
             &crate::command::tests::command("check", payload.clone()),
             false,
-            200,
+            UnixSeconds::new(200),
         );
         let Ok(crate::CheckedChange::Passed {
             convert: Some(lists),

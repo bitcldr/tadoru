@@ -284,6 +284,7 @@ pub(crate) async fn read_forwarder_catalog(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::path::PathBuf;
+    use tadoru_core::UnixSeconds;
 
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
@@ -338,7 +339,7 @@ mod tests {
                         content: content.to_owned(),
                     },
                 },
-                200,
+                UnixSeconds::new(200),
             )
             .unwrap();
     }
@@ -672,7 +673,7 @@ mod tests {
                         content: content.to_owned(),
                     },
                 },
-                200,
+                UnixSeconds::new(200),
             )
             .map(|_| ())
     }

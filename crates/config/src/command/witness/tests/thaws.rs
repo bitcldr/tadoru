@@ -424,7 +424,7 @@ fn a_thaw_sent_around_the_command_is_refused_by_the_gate() {
                     thaw,
                 },
             },
-            NOW + 120,
+            UnixSeconds::new(NOW + 120),
         );
         match behind {
             true => {

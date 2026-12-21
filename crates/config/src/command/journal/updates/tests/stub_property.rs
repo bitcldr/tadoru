@@ -224,7 +224,7 @@ fn one_sequence(seed: u64, seen: &mut std::collections::BTreeMap<(&'static str, 
             drop(manager.take());
             let roots = crate::command::tests::roots_of(&dir);
             let opened = ConfigManager::open(&roots).unwrap();
-            opened.recover(190).unwrap();
+            opened.recover(UnixSeconds::new(190)).unwrap();
             manager = Some(opened);
             before_replay = true;
             log.push(format!("{step}: restart, before the replay"));

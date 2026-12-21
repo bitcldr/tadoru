@@ -270,7 +270,10 @@ fn a_hand_edit_at_the_serial_of_the_journal_is_refused() {
         if marked {
             generation(&manager, "note", note(), 250);
             let error = manager
-                .submit(crate::command::tests::command("edit", edit()), 300)
+                .submit(
+                    crate::command::tests::command("edit", edit()),
+                    UnixSeconds::new(300),
+                )
                 .expect_err("the journal does not replay onto the edit");
             assert!(error.to_string().contains("would stop it"), "{error}");
             // An earlier build checked the edit against its files alone, and the marks moved.

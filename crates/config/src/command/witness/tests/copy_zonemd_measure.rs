@@ -73,7 +73,7 @@ fn made(at: &Path, copies: &[Copy], zonemd: &str) {
     let roots = crate::command::tests::roots_of_path(at);
     crate::prepare(&roots).unwrap();
     let writer = ConfigManager::open(&roots).unwrap();
-    writer.recover(NOW).unwrap();
+    writer.recover(UnixSeconds::new(NOW)).unwrap();
     let files = (0..ZONES)
         .map(|n| Payload::CreateFile {
             path: std::path::PathBuf::from(format!("zones/copy{n}-test/zone.toml")),
@@ -110,7 +110,7 @@ fn started_over(at: &Path) -> (ConfigManager, Arc<Live>) {
         .with_difference_lists(crate::command::witness::lists::DifferenceLists::Kept);
     manager.set_wall_clock_for_tests(wall);
     manager.witness().open_witness(wall()).unwrap();
-    manager.recover(wall()).unwrap();
+    manager.recover(UnixSeconds::new(wall())).unwrap();
     replay(&manager, &live, true).unwrap();
     (manager, live)
 }

@@ -233,7 +233,12 @@ fn a_panic_after_the_commit_keeps_the_count_of_the_ledger() {
             }
         }));
     });
-    let rounds = manager.prune_rounds(&|| NOW, &|| false, &|| past_hold(start), 0);
+    let rounds = manager.prune_rounds(
+        &|| UnixSeconds::new(NOW),
+        &|| false,
+        &|| past_hold(start),
+        0,
+    );
     LEDGER_HOOK.with(|hook| hook.set(None));
     FAKE_ARMS.with(|fake| fake.set(None));
     assert_eq!(rounds.events, [ledger(4, 0)]);
@@ -273,7 +278,12 @@ fn a_batch_that_panics_before_its_store_has_the_phase_at_its_end() {
             }
         }));
     });
-    let rounds = manager.prune_rounds(&|| NOW, &|| false, &|| past_hold(start), 0);
+    let rounds = manager.prune_rounds(
+        &|| UnixSeconds::new(NOW),
+        &|| false,
+        &|| past_hold(start),
+        0,
+    );
     LEDGER_HOOK.with(|hook| hook.set(None));
     assert_eq!(rounds.events, [panicked(HoldPhase::Open)]);
 

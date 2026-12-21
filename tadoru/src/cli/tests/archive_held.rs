@@ -216,7 +216,10 @@ fn a_backup_reads_whole_the_installation_of_a_restore_before_its_share() {
         runtime: fresh("run"),
     };
     restore(&other, &archive, None, true, "0.1.0").unwrap();
-    let history = open(&other).unwrap().audit(0, 100).unwrap();
+    let history = open(&other)
+        .unwrap()
+        .audit(UnixSeconds::new(0), 100)
+        .unwrap();
     let row = history
         .iter()
         .find(|row| row.revision == Some(running))

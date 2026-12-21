@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::time::{Duration, Instant};
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Name;
 use tadoru_core::acme::{AcmeOutcome, acme_id};
@@ -54,7 +55,7 @@ fn thirty_days_of_renewals_keep_the_rows_of_the_last_7_days_and_1_hour() {
             renewals.push((seconds / DAY, add, removal));
         }
         let at = start + Duration::from_secs((seconds + 120).unsigned_abs());
-        manager.prune_rounds(&|| wall + 120, &|| false, &|| at, 0);
+        manager.prune_rounds(&|| UnixSeconds::new(wall + 120), &|| false, &|| at, 0);
         seconds += 3 * 3_600;
     }
     // A tick half an hour later, at 30 days and 1,920 s of frame time, inside the hour that the
@@ -62,7 +63,7 @@ fn thirty_days_of_renewals_keep_the_rows_of_the_last_7_days_and_1_hour() {
     // for them, takes them. The rows of day d have the stamp of d days and 120 s.
     for last in [30 * DAY + 1_920, 30 * DAY + 3_721] {
         let at = start + Duration::from_secs(last.unsigned_abs());
-        manager.prune_rounds(&|| WALL + last, &|| false, &|| at, 0);
+        manager.prune_rounds(&|| UnixSeconds::new(WALL + last), &|| false, &|| at, 0);
         let cutoff = last - 120 - HOLD;
         for (day, add, removal) in &renewals {
             let stays = day * DAY >= cutoff;

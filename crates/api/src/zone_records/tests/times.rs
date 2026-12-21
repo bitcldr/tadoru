@@ -229,7 +229,7 @@ async fn an_aname_line_takes_the_time_of_its_generation() {
                     content: text.into(),
                 },
             },
-            400,
+            UnixSeconds::new(400),
         )
         .unwrap();
     let router = bare(state);
@@ -263,7 +263,7 @@ fn hand_edit(manager: &config::ConfigManager, name: &str, text: &str, at: i64) {
                     content: text.into(),
                 },
             },
-            at,
+            UnixSeconds::new(at),
         )
         .unwrap();
 }

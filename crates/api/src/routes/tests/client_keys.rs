@@ -20,7 +20,7 @@ fn trust_the_test_peer(manager: &config::ConfigManager) {
                     content: format!("api_trust = [\"192.0.2.0/24\"]\n{text}"),
                 },
             },
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
 }
@@ -131,7 +131,7 @@ fn trust_list(manager: &config::ConfigManager, id: &str, list: &str) {
                     content: format!("api_trust = {list}\n{kept}"),
                 },
             },
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
 }

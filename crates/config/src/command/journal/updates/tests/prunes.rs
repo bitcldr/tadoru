@@ -82,7 +82,7 @@ fn the_recovery_reads_a_file_that_a_prune_raised() {
         noted: Vec::new(),
     })
     .unwrap();
-    let recovered = manager.recover(500).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(500)).unwrap();
     assert_eq!(recovered.journaled, [id("u5")]);
     assert_eq!(
         manager.control.places_of(&id("u5")).unwrap(),
@@ -174,7 +174,7 @@ fn a_rollback_to_the_oldest_kept_revision_works_after_a_prune() {
     manager
         .submit(
             crate::command::tests::command("back", Payload::Rollback { to: oldest }),
-            700,
+            UnixSeconds::new(700),
         )
         .unwrap();
     // The records of the oldest kept revision, and not the update after it.

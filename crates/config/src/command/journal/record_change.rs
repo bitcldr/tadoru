@@ -591,6 +591,7 @@ mod tests {
     use super::*;
     use dns_proto::{Name, RData, RecordType, Ttl};
     use tadoru_core::Revision;
+    use tadoru_core::UnixSeconds;
 
     // The known answers come from Python's hashlib, built apart from this code:
     //
@@ -1311,7 +1312,7 @@ mod tests {
                         content: String::from("# a revision to run\n"),
                     },
                 ),
-                50,
+                UnixSeconds::new(50),
             )
             .unwrap();
         let before = manager.generations.current().unwrap();
@@ -1343,14 +1344,17 @@ mod tests {
         for (at, payload) in payloads.into_iter().enumerate() {
             let id = format!("c{at}");
             let refused = manager
-                .submit(command(&id, payload.clone()), 100)
+                .submit(command(&id, payload.clone()), UnixSeconds::new(100))
                 .expect_err("no revision takes it");
             assert!(
                 refused.to_string().contains("submit_record_change"),
                 "{refused}"
             );
             let refused = manager
-                .submit_if_changed(command(&format!("i{at}"), payload.clone()), 100)
+                .submit_if_changed(
+                    command(&format!("i{at}"), payload.clone()),
+                    UnixSeconds::new(100),
+                )
                 .expect_err("not already applied");
             assert!(
                 refused.to_string().contains("submit_record_change"),
@@ -1363,7 +1367,7 @@ mod tests {
                     None,
                     "refused",
                     before.unwrap_or_default(),
-                    100,
+                    UnixSeconds::new(100),
                 )
                 .expect_err("no refusal row of it");
             assert!(
@@ -1384,7 +1388,7 @@ mod tests {
                         command(&format!("o{at}"), payload.clone()),
                         base,
                         if_changed,
-                        100,
+                        UnixSeconds::new(100),
                     )
                     .expect_err("no revision takes it");
                 assert!(

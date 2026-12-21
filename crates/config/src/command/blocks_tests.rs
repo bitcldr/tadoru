@@ -2,6 +2,7 @@
 //! the check refuses changes nothing.
 
 use std::path::Path;
+use tadoru_core::UnixSeconds;
 
 use super::CommandError;
 use super::tests::{command, manager};
@@ -32,12 +33,14 @@ fn a_source_that_the_check_refuses_changes_nothing() {
         value: value.into(),
     };
     let good = r#"[{ id = "ads", url = "https://lists.example/ads.txt" }]"#;
-    let applied = manager.submit(command("good", set(good)), 100).unwrap();
+    let applied = manager
+        .submit(command("good", set(good)), UnixSeconds::new(100))
+        .unwrap();
     let on_disk = manager.roots.config.path.join("blocking.toml");
     let before = std::fs::read_to_string(&on_disk).unwrap();
     assert!(before.contains("[[source]]\nid = \"ads\"\n"), "{before}");
     let bad = r#"[{ id = "Bad Id", url = "https://lists.example/ads.txt" }]"#;
-    let answer = manager.submit(command("bad", set(bad)), 200);
+    let answer = manager.submit(command("bad", set(bad)), UnixSeconds::new(200));
     let Err(CommandError::Invalid(error)) = answer else {
         panic!("{answer:?}");
     };
@@ -72,7 +75,9 @@ fn an_allow_source_with_exceptions_is_refused_whatever_the_file_held() {
             path: path(),
             content: file.to_owned(),
         };
-        let applied = manager.submit(command("file", written), 100).unwrap();
+        let applied = manager
+            .submit(command("file", written), UnixSeconds::new(100))
+            .unwrap();
         let on_disk = manager.roots.config.path.join("blocking.toml");
         for (at, word) in ["source", "global"].into_iter().enumerate() {
             let sent = format!(
@@ -83,7 +88,7 @@ fn an_allow_source_with_exceptions_is_refused_whatever_the_file_held() {
                 setting: "source".into(),
                 value: sent,
             };
-            let answer = manager.submit(command(&format!("bad-{at}"), set), 200);
+            let answer = manager.submit(command(&format!("bad-{at}"), set), UnixSeconds::new(200));
             let Err(CommandError::Invalid(error)) = answer else {
                 panic!("{file:?} {word}: {answer:?}");
             };
@@ -119,12 +124,14 @@ fn a_client_that_the_check_refuses_changes_nothing() {
         value: value.into(),
     };
     let good = r#"[{ name = "tv", addresses = ["192.168.1.20"] }]"#;
-    let applied = manager.submit(command("good", set(good)), 100).unwrap();
+    let applied = manager
+        .submit(command("good", set(good)), UnixSeconds::new(100))
+        .unwrap();
     let on_disk = manager.roots.config.path.join("clients.toml");
     let before = std::fs::read_to_string(&on_disk).unwrap();
     assert!(before.contains("[[client]]\nname = \"tv\"\n"), "{before}");
     let bad = r#"[{ name = "default", addresses = ["192.168.1.20"] }]"#;
-    let answer = manager.submit(command("bad", set(bad)), 200);
+    let answer = manager.submit(command("bad", set(bad)), UnixSeconds::new(200));
     let Err(CommandError::Invalid(error)) = answer else {
         panic!("{answer:?}");
     };

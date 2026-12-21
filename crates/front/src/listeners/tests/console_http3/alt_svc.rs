@@ -435,7 +435,7 @@ async fn the_patch_of_console_http3_answers_with_no_alt_svc() {
                 committing.commit(snapshot, &service);
             })),
     );
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
 
     let (_state_dir, mut state) = api_state();
     let by = state::Actor::nobody("test");

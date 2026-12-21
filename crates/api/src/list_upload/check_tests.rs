@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tadoru_core::UnixSeconds;
 
 use blocklist::gate::Refusal;
 use blocklist::{Action, Compiled, Compiler, Sources};
@@ -422,7 +423,7 @@ fn revise(manager: &config::ConfigManager, command: &str, id: &str, text: &str, 
         revision: None,
         payload: config::Payload::Batch(payloads),
     };
-    manager.submit(command, 200).unwrap();
+    manager.submit(command, UnixSeconds::new(200)).unwrap();
 }
 
 /// A running server whose blocklists a real `Refresher` keeps.

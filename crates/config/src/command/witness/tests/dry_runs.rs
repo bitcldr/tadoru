@@ -544,10 +544,10 @@ fn start_serves(dir: &tempfile::TempDir, now: i64, wall: fn() -> i64) -> u32 {
     );
     manager.set_wall_clock_for_tests(wall);
     manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
-    manager.adopt(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
+    manager.adopt(UnixSeconds::new(now)).unwrap();
     crate::watcher::Reconciler::new(Arc::clone(&manager))
-        .reconcile_at_start(now)
+        .reconcile_at_start(UnixSeconds::new(now))
         .unwrap();
     replay(&manager, &live, true).unwrap();
     manager.witness().run_serial_moves(now);

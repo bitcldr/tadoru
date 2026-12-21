@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::path::{Path, PathBuf};
+use tadoru_core::UnixSeconds;
 
 use super::*;
 use config::{Decided, Roots, Source};
@@ -29,7 +30,7 @@ fn server() -> (tempfile::TempDir, PathBuf, ConfigManager) {
     config::prepare(&roots).unwrap();
     state::state_file::testing::state_file(&roots.state.path).unwrap();
     let manager = ConfigManager::open(&roots).unwrap();
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
     let root = roots.state.path.clone();
     (dir, root, manager)
 }
@@ -91,7 +92,7 @@ fn stamped(side: &state::ControlStore, tag: &str) -> i64 {
 /// One tick of the real rounds at the instant `at`, reported to `warnings` at `at`: the warnings
 /// of the ledger that are due.
 fn tick(manager: &ConfigManager, warnings: &mut Warnings, at: Instant) -> Vec<String> {
-    let rounds = manager.prune_rounds(&|| WALL, &|| false, &|| at, 0);
+    let rounds = manager.prune_rounds(&|| UnixSeconds::new(WALL), &|| false, &|| at, 0);
     assert!(
         rounds
             .events
@@ -191,7 +192,7 @@ fn a_failing_ledger_warns_once_an_hour_and_again_after_a_commit_of_no_rows() {
     // The row that failed goes by hand, so the next batch commits with no row to stamp.
     on_the_side(&side, "DELETE FROM commands WHERE id GLOB '*:a*'");
     failing(&side, false);
-    let rounds = manager.prune_rounds(&|| WALL, &|| false, &|| at(3_700), 0);
+    let rounds = manager.prune_rounds(&|| UnixSeconds::new(WALL), &|| false, &|| at(3_700), 0);
     let ledger: Vec<_> = rounds
         .events
         .iter()
@@ -257,7 +258,7 @@ fn the_start_sets_the_gauge_before_its_first_batch() {
             if first.get().is_none() {
                 first.set(Some(gauge()));
             }
-            WALL
+            tadoru_core::UnixSeconds::new(WALL)
         });
     });
     assert_eq!(

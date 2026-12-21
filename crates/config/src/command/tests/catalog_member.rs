@@ -40,12 +40,12 @@ fn a_check_logs_no_salt_and_its_save_does() {
     let manager = running(dir.path());
     let change = writing("add-catalog", &met_at(0), Vec::new());
     let logged = crate::testing::logged(|| {
-        let checked = manager.check(&change, false, NOW + 1);
+        let checked = manager.check(&change, false, UnixSeconds::new(NOW + 1));
         assert!(checked.outcome.is_ok(), "{:?}", checked.outcome);
     });
     assert_eq!(salt_lines(&logged), 0, "{logged}");
     let logged = crate::testing::logged(|| {
-        manager.submit(change, NOW + 2).unwrap();
+        manager.submit(change, UnixSeconds::new(NOW + 2)).unwrap();
     });
     assert_eq!(salt_lines(&logged), 1, "{logged}");
 }
@@ -64,12 +64,14 @@ fn the_grants_of_a_change_log_no_salt_and_its_save_does() {
     };
     let change = writing("add-catalog", &met_at(0), vec![blocking]);
     let logged = crate::testing::logged(|| {
-        let granting = manager.grants_of(&change, true, NOW + 1).unwrap();
+        let granting = manager
+            .grants_of(&change, true, UnixSeconds::new(NOW + 1))
+            .unwrap();
         assert!(!granting.grants.is_empty(), "the judge ran");
     });
     assert_eq!(salt_lines(&logged), 0, "{logged}");
     let logged = crate::testing::logged(|| {
-        manager.submit(change, NOW + 2).unwrap();
+        manager.submit(change, UnixSeconds::new(NOW + 2)).unwrap();
     });
     assert_eq!(salt_lines(&logged), 1, "{logged}");
 }
@@ -82,7 +84,10 @@ fn a_refused_save_logs_no_salt() {
     let dir = tempfile::tempdir().unwrap();
     let manager = running(dir.path());
     manager
-        .submit(writing("add-catalog", &met_at(0), Vec::new()), NOW + 1)
+        .submit(
+            writing("add-catalog", &met_at(0), Vec::new()),
+            UnixSeconds::new(NOW + 1),
+        )
         .unwrap();
     let place = dir.path().join("state").join(DIR).join("catalog");
     std::fs::create_dir_all(&place).unwrap();
@@ -99,7 +104,7 @@ fn a_refused_save_logs_no_salt() {
     by_hand(dir.path(), &meta, &text);
     let logged = crate::testing::logged(|| {
         let done = crate::watcher::Reconciler::new(Arc::clone(&manager))
-            .reconcile(NOW + 2)
+            .reconcile(UnixSeconds::new(NOW + 2))
             .unwrap();
         assert!(
             done.refused.iter().any(|(_, why)| why.contains("journal")),
@@ -124,7 +129,7 @@ fn a_rename_warns_while_the_server_runs_and_not_after_a_stop() {
     };
     {
         let (_live, manager) = started(dir.path(), NOW);
-        manager.adopt(NOW).unwrap();
+        manager.adopt(UnixSeconds::new(NOW)).unwrap();
         at("catalog.invalid");
         reconciled(&manager, NOW + 1);
         at("catalog2.invalid");
@@ -141,7 +146,7 @@ fn a_rename_warns_while_the_server_runs_and_not_after_a_stop() {
     let logged = crate::testing::logged(|| {
         let (live, manager) = started(dir.path(), NOW + 10);
         let done = crate::watcher::Reconciler::new(Arc::clone(&manager))
-            .reconcile_at_start(NOW + 11)
+            .reconcile_at_start(UnixSeconds::new(NOW + 11))
             .unwrap();
         assert!(done.refused.is_empty(), "{:?}", done.refused);
         let revision = manager.verified_current().unwrap().unwrap();
@@ -185,14 +190,14 @@ pub(super) fn started(dir: &Path, now: i64) -> (Arc<settings::Live>, Arc<crate::
         .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     (live, Arc::new(manager))
 }
 
 /// A pass over the config root of `manager`, as the watcher makes, which takes every edit.
 fn reconciled(manager: &Arc<crate::ConfigManager>, now: i64) {
     let done = crate::watcher::Reconciler::new(Arc::clone(manager))
-        .reconcile(now)
+        .reconcile(UnixSeconds::new(now))
         .unwrap();
     assert!(done.refused.is_empty(), "{:?}", done.refused);
 }
@@ -225,7 +230,7 @@ pub(super) fn writing(
 fn running(dir: &Path) -> Arc<crate::ConfigManager> {
     crate::prepare(&roots_in(dir)).unwrap();
     let (_live, manager) = started(dir, NOW);
-    manager.adopt(NOW).unwrap();
+    manager.adopt(UnixSeconds::new(NOW)).unwrap();
     manager
 }
 

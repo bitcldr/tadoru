@@ -291,7 +291,7 @@ mod tests {
         config::prepare(&roots).unwrap();
         state::state_file::testing::state_file(&roots.state.path).unwrap();
         let manager = ConfigManager::open(&roots).unwrap();
-        manager.adopt(100).unwrap();
+        manager.adopt(UnixSeconds::new(100)).unwrap();
         let file = |path: &str, content: String| Payload::CreateFile {
             path: std::path::PathBuf::from(path),
             content,
@@ -330,7 +330,10 @@ mod tests {
             revision: None,
             payload: Payload::Batch(files),
         };
-        let revision = manager.submit(command, 150).unwrap().revision;
+        let revision = manager
+            .submit(command, UnixSeconds::new(150))
+            .unwrap()
+            .revision;
         let snapshot = manager.snapshot_of(revision).unwrap();
         (roots, snapshot)
     }

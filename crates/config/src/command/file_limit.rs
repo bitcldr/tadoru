@@ -62,7 +62,7 @@ fn older_set_of(manager: &ConfigManager, total: usize, prefix: &str) -> u64 {
         manager
             .submit(
                 command(&format!("{prefix}-first"), notes(prefix, 0, 1)),
-                100,
+                UnixSeconds::new(100),
             )
             .unwrap();
     }
@@ -73,7 +73,7 @@ fn older_set_of(manager: &ConfigManager, total: usize, prefix: &str) -> u64 {
                 &format!("{prefix}-older"),
                 notes(prefix, 1, 1 + total - have),
             ),
-            110,
+            UnixSeconds::new(110),
         )
         .unwrap();
     admit_any_count_for_tests(false);
@@ -418,7 +418,7 @@ fn an_older_set_past_the_count_still_starts() {
         .expect("the start reads it");
     drop(manager);
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-    manager.recover(200).unwrap();
+    manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(revision))
@@ -437,7 +437,10 @@ fn an_older_staged_record_past_the_count_is_finished() {
     admit_any_count_for_tests(true);
     CRASH_BEFORE.with(|crash| crash.set(Some(CrashBefore::Flip)));
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.submit(command("r-crash", notes("r", 1_000, 2_500)), 120)
+        manager.submit(
+            command("r-crash", notes("r", 1_000, 2_500)),
+            UnixSeconds::new(120),
+        )
     }));
     CRASH_BEFORE.with(|crash| crash.set(None));
     admit_any_count_for_tests(false);
@@ -445,7 +448,7 @@ fn an_older_staged_record_past_the_count_is_finished() {
     drop(manager);
 
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.finished.len(), 1, "{recovered:?}");
     assert_eq!(running_count(&manager), 2_500);
 }
@@ -455,19 +458,25 @@ fn an_older_staged_record_past_the_count_is_finished() {
 fn a_new_set_holds_the_count_and_no_more() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("first", notes("a", 0, 1)), 100)
+        .submit(command("first", notes("a", 0, 1)), UnixSeconds::new(100))
         .unwrap();
     let have = running_count(&manager);
     manager
-        .submit(command("full", notes("a", 1, 1 + MAX_FILES - have)), 110)
+        .submit(
+            command("full", notes("a", 1, 1 + MAX_FILES - have)),
+            UnixSeconds::new(110),
+        )
         .unwrap();
     assert_eq!(running_count(&manager), MAX_FILES);
 
     let one_more = command("one-more", notes("b", 0, 1));
     let words = "would hold 2001 files, and a configuration holds 2000 at most";
-    let checked = manager.check(&one_more, false, 120).outcome.unwrap_err();
+    let checked = manager
+        .check(&one_more, false, UnixSeconds::new(120))
+        .outcome
+        .unwrap_err();
     assert!(invalid(checked).ends_with(words));
-    let saved = manager.submit(one_more, 120).unwrap_err();
+    let saved = manager.submit(one_more, UnixSeconds::new(120)).unwrap_err();
     assert!(invalid(saved).ends_with(words));
     assert_eq!(running_count(&manager), MAX_FILES);
 }
@@ -493,7 +502,7 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
                 "edit",
                 super::tests::replace("blocklists/k00001.txt", "y\n"),
             ),
-            200,
+            UnixSeconds::new(200),
         )
         .expect("an edit keeps the count");
     manager
@@ -517,7 +526,7 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
     assert_eq!(running_count(&manager), 125);
 
     let grown = manager
-        .submit(command("grow", notes("g", 0, 1)), 230)
+        .submit(command("grow", notes("g", 0, 1)), UnixSeconds::new(230))
         .unwrap_err();
     assert!(invalid(grown).ends_with(
         "would hold 126 files, and a configuration holds 100 at most. The 125 files that run \
@@ -530,7 +539,7 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
     }
     let manager = Arc::new(manager);
     let reconciled = crate::watcher::Reconciler::new(Arc::clone(&manager))
-        .reconcile(300)
+        .reconcile(UnixSeconds::new(300))
         .unwrap();
     assert!(reconciled.refused.is_empty(), "{:?}", reconciled.refused);
     assert_eq!(reconciled.applied.len(), 5, "a command for each deletion");
@@ -542,10 +551,12 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
             })
             .collect(),
     );
-    let down = manager.submit(command("down", rest), 310).unwrap();
+    let down = manager
+        .submit(command("down", rest), UnixSeconds::new(310))
+        .unwrap();
     assert_eq!(running_count(&manager), SMALL);
     let again = manager
-        .submit(command("again", notes("g", 0, 1)), 320)
+        .submit(command("again", notes("g", 0, 1)), UnixSeconds::new(320))
         .unwrap_err();
     assert!(
         invalid(again).ends_with("would hold 101 files, and a configuration holds 100 at most")
@@ -599,7 +610,7 @@ fn a_rollback_keeps_the_room_of_a_command_and_never_grows() {
                     to: Revision::new(target),
                 },
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .expect("a rollback that shrinks the set");
     assert_eq!(running_count(&manager), 125);
@@ -611,7 +622,9 @@ fn a_rollback_keeps_the_room_of_a_command_and_never_grows() {
             })
             .collect(),
     );
-    manager.submit(command("down", down), 310).unwrap();
+    manager
+        .submit(command("down", down), UnixSeconds::new(310))
+        .unwrap();
     assert_eq!(running_count(&manager), 50);
     let refused = manager
         .submit(
@@ -621,7 +634,7 @@ fn a_rollback_keeps_the_room_of_a_command_and_never_grows() {
                     to: Revision::new(target),
                 },
             ),
-            320,
+            UnixSeconds::new(320),
         )
         .unwrap_err();
     assert!(invalid(refused).ends_with(&format!(
@@ -647,7 +660,7 @@ fn a_rollback_is_the_way_out_of_a_damaged_set_past_the_count() {
                 "edit",
                 super::tests::replace("blocklists/d00001.txt", "y\n"),
             ),
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap()
         .revision;
@@ -663,7 +676,7 @@ fn a_rollback_is_the_way_out_of_a_damaged_set_past_the_count() {
                 "refused",
                 super::tests::replace("blocklists/d00002.txt", "z\n"),
             ),
-            210,
+            UnixSeconds::new(210),
         )
         .expect_err("an edit over a damaged generation");
 
@@ -675,14 +688,14 @@ fn a_rollback_is_the_way_out_of_a_damaged_set_past_the_count() {
                     to: Revision::new(target),
                 },
             ),
-            220,
+            UnixSeconds::new(220),
         )
         .expect("the way out")
         .revision;
     assert_eq!(running_count(&manager), 125);
     drop(manager);
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-    manager.recover(300).unwrap();
+    manager.recover(UnixSeconds::new(300)).unwrap();
     assert_eq!(manager.generations.current().unwrap(), Some(back));
     manager.snapshot_of(back).expect("the start reads it");
 }
@@ -744,7 +757,7 @@ fn bound_of(manager: &ConfigManager, files: &FileSet, deletions: &[PathBuf]) -> 
 fn a_record_past_the_bound_is_refused_by_a_dry_run_and_a_save_alike() {
     let (dir, manager) = manager();
     manager
-        .submit(command("first", notes("a", 0, 1)), 100)
+        .submit(command("first", notes("a", 0, 1)), UnixSeconds::new(100))
         .unwrap();
     let before = manager.generations.current().unwrap();
     let payload = Payload::Batch(
@@ -765,7 +778,11 @@ fn a_record_past_the_bound_is_refused_by_a_dry_run_and_a_save_alike() {
     let words = "would need a record of up to";
     let rows = manager.control.revisions(None, 100).unwrap().len();
     let checked = manager
-        .check(&command("long", payload.clone()), false, 110)
+        .check(
+            &command("long", payload.clone()),
+            false,
+            UnixSeconds::new(110),
+        )
         .outcome
         .unwrap_err();
     let checked = invalid(checked);
@@ -773,7 +790,11 @@ fn a_record_past_the_bound_is_refused_by_a_dry_run_and_a_save_alike() {
     assert_eq!(manager.control.revisions(None, 100).unwrap().len(), rows);
     assert!(!roots_of(&dir).config.path.join(escaped_path(0)).exists());
 
-    let saved = invalid(manager.submit(command("long", payload), 120).unwrap_err());
+    let saved = invalid(
+        manager
+            .submit(command("long", payload), UnixSeconds::new(120))
+            .unwrap_err(),
+    );
     assert_eq!(saved, checked, "the same words");
     assert_eq!(manager.generations.current().unwrap(), before);
     let generations = roots_of(&dir).state.path.join(crate::generation::DIRECTORY);
@@ -824,7 +845,7 @@ fn the_deletions_of_a_step_down_count_in_the_record() {
                     .collect(),
             ),
         ),
-        100,
+        UnixSeconds::new(100),
     );
     admit_any_count_for_tests(false);
     let running = manager.files_of(staged.unwrap().revision).unwrap();
@@ -852,12 +873,17 @@ fn the_deletions_of_a_step_down_count_in_the_record() {
         content: "x\n".into(),
     }));
     let step = command("step", Payload::Batch(step));
-    let checked = invalid(manager.check(&step, false, 110).outcome.unwrap_err());
+    let checked = invalid(
+        manager
+            .check(&step, false, UnixSeconds::new(110))
+            .outcome
+            .unwrap_err(),
+    );
     assert!(
         checked.contains("would need a record of up to"),
         "{checked}"
     );
-    let refused = invalid(manager.submit(step, 110).unwrap_err());
+    let refused = invalid(manager.submit(step, UnixSeconds::new(110)).unwrap_err());
     assert_eq!(refused, checked);
 }
 
@@ -867,7 +893,7 @@ fn the_deletions_of_a_step_down_count_in_the_record() {
 fn a_stage_refuses_a_record_past_the_bound() {
     let (dir, manager) = manager();
     manager
-        .submit(command("first", notes("a", 0, 1)), 100)
+        .submit(command("first", notes("a", 0, 1)), UnixSeconds::new(100))
         .unwrap();
     let current = manager.generations.current().unwrap();
     let mut files = manager.files_of(current.unwrap()).unwrap();

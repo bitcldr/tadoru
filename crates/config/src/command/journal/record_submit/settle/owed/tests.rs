@@ -53,7 +53,10 @@ pub(super) fn held_generation(
 ) {
     LEDGER_FAILS.with(|fails| fails.set(2));
     manager
-        .submit(crate::command::tests::command(name, payload), now)
+        .submit(
+            crate::command::tests::command(name, payload),
+            UnixSeconds::new(now),
+        )
         .unwrap();
     LEDGER_FAILS.with(|fails| fails.set(0));
     // The warning of that try is one for the entry, and a test of a later warning counts from
@@ -460,9 +463,12 @@ fn a_try_after_the_prunes_took_the_row() {
         })
         .unwrap();
     let far = 125 + 10 * 365 * 24 * 3600;
-    let rounds = row
-        .manager
-        .prune_rounds(&|| far, &|| false, &std::time::Instant::now, 0);
+    let rounds = row.manager.prune_rounds(
+        &|| UnixSeconds::new(far),
+        &|| false,
+        &std::time::Instant::now,
+        0,
+    );
     assert!(
         row.manager
             .control
@@ -956,7 +962,13 @@ fn a_try_that_crashes_finishes_after() {
     } = row;
     drop(manager);
     let (manager, live, _) = crate::command::journal::updates::tests::restarted(&dir);
-    assert!(manager.recover(195).unwrap().owed_records.is_empty());
+    assert!(
+        manager
+            .recover(UnixSeconds::new(195))
+            .unwrap()
+            .owed_records
+            .is_empty()
+    );
     let id = zone::ZoneId::new("example-test").unwrap();
     assert!(manager.owed_barrier(&id).is_none());
     assert!(

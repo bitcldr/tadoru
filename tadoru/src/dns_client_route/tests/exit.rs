@@ -8,6 +8,7 @@
 use super::lookups::echo_over_tcp;
 use super::route::{Rig, rig_with};
 use super::*;
+use tadoru_core::UnixSeconds;
 
 use resolver::testing::Peer;
 
@@ -300,7 +301,7 @@ fn exit_zone(state: &api::ApiState) {
                 revision: None,
                 payload: config::Payload::Batch(files),
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
 }

@@ -149,7 +149,7 @@ pub(super) fn opened_with(
     START_WALL.with(|wall| wall.set(now));
     manager.set_wall_clock_for_tests(start_wall);
     manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     (manager, live)
 }
 
@@ -159,7 +159,7 @@ pub(super) fn secondary() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, _live) = serving();
     drop(manager);
     let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
-    writer.recover(NOW).unwrap();
+    writer.recover(UnixSeconds::new(NOW)).unwrap();
     generation(&writer, "secondary", copy_meta(&["192.0.2.53"]), NOW + 10);
     drop(writer);
     let (manager, live) = start(&dir, NOW + 100);

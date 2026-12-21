@@ -6,6 +6,7 @@
 use axum::Router;
 use serde_json::Value;
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 use utoipa::OpenApi as _;
 
 use super::tests::{call, get};
@@ -38,7 +39,7 @@ fn served(stubs: &[(&str, &str)]) -> (tempfile::TempDir, Router) {
                 revision: None,
                 payload: config::Payload::Batch(batch),
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     (dir, crate::router(state, crate::Door::Socket))

@@ -5,6 +5,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tadoru_core::Revision;
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 
 use crate::zones::tests::{call, four_zones_as, get};
 
@@ -85,7 +86,7 @@ async fn a_frozen_zone_is_a_conflict_and_stays() {
 async fn a_missing_zone_is_a_404_and_a_repeat_answers_once() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
     let before = manager.generations().current().unwrap().unwrap();
-    let rows = || manager.audit(0, 1000).unwrap().len();
+    let rows = || manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
     let recorded = rows();
     let (status, _, body) = call(&router, send("DELETE", "/api/zones/nothing-here", &[], "")).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
@@ -188,7 +189,7 @@ pub(super) fn with_defaults(manager: &config::ConfigManager, scheme: &str) {
                         ),
                     },
                 },
-                250,
+                UnixSeconds::new(250),
             )
             .unwrap();
 }
@@ -332,7 +333,7 @@ async fn a_keyed_refusal_takes_a_place_and_answers_by_its_deadline() {
     let (_dir, router, manager, writing, hold, entered, _writer) = holding();
     let _release = Release(std::sync::Arc::clone(&hold));
     let before = manager.generations().current().unwrap();
-    let rows = manager.audit(0, 1000).unwrap().len();
+    let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
     hold.held.store(true, SeqCst);
     let held = spawned(
         &router,
@@ -374,7 +375,10 @@ async fn a_keyed_refusal_takes_a_place_and_answers_by_its_deadline() {
     hold.held.store(false, SeqCst);
     until(|| writing.available_permits() == crate::WRITING_AT_ONCE).await;
     assert_ne!(manager.generations().current().unwrap(), before);
-    assert_eq!(manager.audit(0, 1000).unwrap().len(), rows + 1);
+    assert_eq!(
+        manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
+        rows + 1
+    );
 }
 
 /// A refusal with no key is answered once the applier decided it: with the lock held, a stale
@@ -410,7 +414,7 @@ async fn an_undecided_refusal_is_not_answered_as_one() {
 async fn a_try_with_no_time_left_records_nothing() {
     let (_dir, state, manager, _) = crate::testing::served_as(Role::Operator);
     let before = manager.generations().current().unwrap();
-    let rows = manager.audit(0, 1000).unwrap().len();
+    let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
     let caller = crate::auth::Caller {
         id: String::from("test"),
         name: String::from("test"),
@@ -445,7 +449,10 @@ async fn a_try_with_no_time_left_records_nothing() {
         .unwrap();
     assert!(String::from_utf8_lossy(&body).contains("out-of-time"));
     assert_eq!(manager.generations().current().unwrap(), before);
-    assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
+    assert_eq!(
+        manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
+        rows
+    );
 }
 
 /// A zone made from a name alone gets the SOA and the NS set of the defaults, in one revision
@@ -517,7 +524,7 @@ async fn an_existing_id_is_a_conflict_and_a_bad_body_is_refused() {
     with_defaults(&manager, "increment");
     let before = manager.generations().current().unwrap();
     let body = r#"{"id": "static-zone", "name": "other.test"}"#;
-    let rows = || manager.audit(0, 1000).unwrap().len();
+    let rows = || manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
     let recorded = rows();
     for (headers, more) in [(&[][..], 0), (&[("idempotency-key", "again")][..], 1)] {
         let (status, _, answer) = call(&router, post(body, headers)).await;
@@ -700,7 +707,7 @@ async fn a_static_stub_takes_ns_ttl_for_its_ns_set() {
                     content: format!("{text}\n[zones]\nns_ttl = 86400\n"),
                 },
             },
-            250,
+            UnixSeconds::new(250),
         )
         .unwrap();
     let body = r#"{"id": "corp-example", "name": "corp.example", "kind": "stub",
@@ -1186,7 +1193,7 @@ async fn a_primary_cannot_write_a_key_of_zone_toml() {
 async fn a_stub_needs_a_writer_and_a_refusal_writes_nothing() {
     let (_dir, viewer, manager) = four_zones_as(Role::Viewer);
     let before = manager.generations().current().unwrap();
-    let rows = manager.audit(0, 1000).unwrap().len();
+    let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
     for body in [
         r#"{"id": "corp", "name": "corp.example", "kind": "stub", "primaries": ["10.0.0.53"]}"#,
         r#"{"id": "corp", "name": "corp.example", "kind": "stub", "servers": [{"name": "ns.example.net"}]}"#,
@@ -1206,7 +1213,10 @@ async fn a_stub_needs_a_writer_and_a_refusal_writes_nothing() {
     }
     assert_eq!(files_of(&manager, "corp"), (None, None));
     assert_eq!(manager.generations().current().unwrap(), before);
-    assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
+    assert_eq!(
+        manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
+        rows
+    );
 }
 
 /// The command of a primary is named by the text it had before stubs, with `kind` or without
@@ -1329,7 +1339,7 @@ async fn the_socket_proves_an_operator_for_a_stub_and_a_tcp_door_does_not() {
         assert_eq!(status, StatusCode::OK, "{body}: {answer}");
     }
     let actors: Vec<String> = manager
-        .audit(0, 2)
+        .audit(UnixSeconds::new(0), 2)
         .unwrap()
         .into_iter()
         .map(|row| row.origin.to_string())
@@ -1397,7 +1407,7 @@ pub(super) fn written(manager: &config::ConfigManager, id: &str, path: &str, con
                     content: content.to_string(),
                 },
             },
-            400,
+            UnixSeconds::new(400),
         )
         .unwrap();
 }
@@ -1674,7 +1684,7 @@ fn with_stub(manager: &config::ConfigManager) {
                         ),
                     ]),
                 },
-                260,
+                UnixSeconds::new(260),
             )
             .unwrap();
 }
@@ -1753,7 +1763,7 @@ async fn a_stub_deletion_needs_a_writer_and_a_refusal_writes_nothing() {
     let (_dir, viewer, manager) = four_zones_as(Role::Viewer);
     with_stub(&manager);
     let before = manager.generations().current().unwrap();
-    let rows = manager.audit(0, 1000).unwrap().len();
+    let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
     for headers in [&[][..], &[("idempotency-key", "drop-lab")][..]] {
         let (status, _, answer) =
             call(&viewer, send("DELETE", "/api/zones/lab", headers, "")).await;
@@ -1768,7 +1778,10 @@ async fn a_stub_deletion_needs_a_writer_and_a_refusal_writes_nothing() {
     assert!(holds_stub(&manager));
     assert!(files_of(&manager, "lab").1.is_some());
     assert_eq!(manager.generations().current().unwrap(), before);
-    assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
+    assert_eq!(
+        manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
+        rows
+    );
 }
 
 /// The key of a deletion answers its first deletion when the id names a zone of another kind
@@ -1854,7 +1867,9 @@ async fn the_socket_deletes_a_stub_and_a_tcp_door_does_not() {
     let (status, _, answer) = call(&router, from_socket("DELETE", "/api/zones/lab", &[], "")).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert!(!holds_stub(&manager));
-    let actor = manager.audit(0, 1).unwrap()[0].origin.to_string();
+    let actor = manager.audit(UnixSeconds::new(0), 1).unwrap()[0]
+        .origin
+        .to_string();
     assert!(actor.contains("uid:998"), "{actor}");
 }
 
@@ -1882,7 +1897,7 @@ async fn a_repeat_of_a_deletion_does_not_delete_a_zone_made_again() {
                     revision: None,
                     payload,
                 },
-                270,
+                UnixSeconds::new(270),
             )
             .unwrap();
     };
@@ -1980,7 +1995,7 @@ async fn a_repeat_of_a_creation_gets_its_first_answer_after_the_defaults_moved()
                     content: text.replace("name_server = \"ns1.example.net\"\n", ""),
                 },
             },
-            400,
+            UnixSeconds::new(400),
         )
         .unwrap();
     let (status, _, again) = call(&router, post(body, &keyed)).await;
@@ -2168,7 +2183,7 @@ async fn the_socket_proves_an_operator_on_the_zone_writes() {
         assert_eq!(status, StatusCode::OK, "{method} {path}: {answer}");
     }
     let actors: Vec<String> = manager
-        .audit(0, 3)
+        .audit(UnixSeconds::new(0), 3)
         .unwrap()
         .into_iter()
         .map(|row| row.origin.to_string())
@@ -2325,7 +2340,7 @@ fn turn_into_a_stub(manager: &config::ConfigManager) {
                     },
                 ]),
             },
-            280,
+            UnixSeconds::new(280),
         )
         .unwrap();
 }
@@ -2398,7 +2413,7 @@ async fn a_change_tries_again_where_the_revision_moved() {
         call(&router, send("DELETE", "/api/zones/static-zone", &[], "")).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let revision = manager.generations().current().unwrap();
-    let rows = manager.audit(0, 10_000).unwrap().len();
+    let rows = manager.audit(UnixSeconds::new(0), 10_000).unwrap().len();
     stale_view(&manager, &before);
     VIEW_READS.with(|reads| reads.set(0));
     let (status, _, answer) = call(
@@ -2416,7 +2431,10 @@ async fn a_change_tries_again_where_the_revision_moved() {
     assert_eq!(problem["detail"], "no zone static-zone", "{answer}");
     assert_eq!(VIEW_READS.with(std::cell::Cell::get), 2);
     assert_eq!(manager.generations().current().unwrap(), revision);
-    assert_eq!(manager.audit(0, 10_000).unwrap().len(), rows);
+    assert_eq!(
+        manager.audit(UnixSeconds::new(0), 10_000).unwrap().len(),
+        rows
+    );
     assert_eq!(files_of(&manager, "static-zone"), (None, None));
 }
 
@@ -2532,7 +2550,7 @@ async fn a_deletion_whose_files_cannot_be_listed_submits_nothing() {
             None,
         ),
     );
-    let rows = manager.audit(0, 1000).unwrap().len();
+    let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
     let revision = manager.generations().current().unwrap();
     for headers in [&[][..], &[("idempotency-key", "drop-unlisted")][..]] {
         let (status, _, body) = call(
@@ -2546,7 +2564,10 @@ async fn a_deletion_whose_files_cannot_be_listed_submits_nothing() {
             "{headers:?}: {body}"
         );
     }
-    assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
+    assert_eq!(
+        manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
+        rows
+    );
     assert_eq!(manager.generations().current().unwrap(), revision);
     assert!(ids(&router).await.contains(&String::from("static-zone")));
 }
@@ -2556,7 +2577,7 @@ async fn a_deletion_whose_files_cannot_be_listed_submits_nothing() {
 #[tokio::test]
 async fn a_bare_session_cookie_is_a_credential_on_the_socket() {
     let (_dir, router, manager) = four_zones_as(Role::Viewer);
-    let rows = manager.audit(0, 1000).unwrap().len();
+    let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
     let revision = manager.generations().current().unwrap();
     let request = from_socket(
         "PATCH",
@@ -2569,7 +2590,10 @@ async fn a_bare_session_cookie_is_a_credential_on_the_socket() {
     );
     let (status, _, body) = call(&router, request).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-    assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
+    assert_eq!(
+        manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
+        rows
+    );
     assert_eq!(manager.generations().current().unwrap(), revision);
 }
 
@@ -2593,7 +2617,7 @@ pub(crate) fn open_transfers(manager: &config::ConfigManager) {
                     ),
                 },
             },
-            280,
+            UnixSeconds::new(280),
         )
         .unwrap();
 }

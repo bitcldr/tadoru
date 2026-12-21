@@ -7,6 +7,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 
 use crate::zone_changes::tests::send;
 use crate::zones::tests::{call, four_zones_as, get};
@@ -90,7 +91,7 @@ fn refusal(problem: &Value) -> Value {
 async fn a_body_that_patch_takes_passes_and_writes_nothing() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
     let revision = manager.generations().current().unwrap().unwrap();
-    let rows = manager.audit(0, 10_000).unwrap().len();
+    let rows = manager.audit(UnixSeconds::new(0), 10_000).unwrap().len();
     let body = r#"{"enabled": false}"#;
     let (status, check) = ask(
         &router,
@@ -105,7 +106,10 @@ async fn a_body_that_patch_takes_passes_and_writes_nothing() {
     assert_eq!(check["unchanged"], false, "{check}");
     assert_eq!(check["waits_for_restart"], json!([]), "{check}");
     assert_eq!(manager.generations().current().unwrap(), Some(revision));
-    assert_eq!(manager.audit(0, 10_000).unwrap().len(), rows);
+    assert_eq!(
+        manager.audit(UnixSeconds::new(0), 10_000).unwrap().len(),
+        rows
+    );
     let (status, _, read) = call(&router, get("/api/zones/static-zone")).await;
     assert_eq!(status, StatusCode::OK, "{read}");
     let read: Value = serde_json::from_str(&read).unwrap();
@@ -137,7 +141,7 @@ async fn a_body_that_patch_refuses_gets_the_same_refusal() {
 #[tokio::test]
 async fn a_member_or_a_setting_named_twice_gets_the_400_of_patch() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
-    let rows = manager.audit(0, 10_000).unwrap().len();
+    let rows = manager.audit(UnixSeconds::new(0), 10_000).unwrap().len();
     for (body, words) in [
         (
             r#"{"default_ttl": 600, "default_ttl": 900}"#,
@@ -155,7 +159,10 @@ async fn a_member_or_a_setting_named_twice_gets_the_400_of_patch() {
         assert_eq!(refusal(&check), refusal(&patch));
         assert!(check["detail"].as_str().unwrap().contains(words), "{check}");
     }
-    assert_eq!(manager.audit(0, 10_000).unwrap().len(), rows);
+    assert_eq!(
+        manager.audit(UnixSeconds::new(0), 10_000).unwrap().len(),
+        rows
+    );
     let (status, check) = ask(
         &router,
         "POST",
@@ -342,7 +349,7 @@ async fn a_keyed_refusal_between_two_tries_answers_at_the_second() {
                     None,
                     "refused by another try",
                     base,
-                    1000,
+                    UnixSeconds::new(1000),
                 )
                 .unwrap();
         }));

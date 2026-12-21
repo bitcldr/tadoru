@@ -5,6 +5,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
+use tadoru_core::UnixSeconds;
 use tadoru_core::{ChangeOrigin, Role};
 
 use super::read_tests::{CATALOG, member};
@@ -442,7 +443,7 @@ fn submit(manager: &config::ConfigManager, name: &str, payloads: Vec<config::Pay
                 revision: None,
                 payload: config::Payload::Batch(payloads),
             },
-            now,
+            UnixSeconds::new(now),
         )
         .expect("the change of the other writer");
 }

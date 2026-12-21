@@ -48,7 +48,10 @@ pub(super) fn submitted(
     now: i64,
 ) -> Result<Revision, CommandError> {
     manager
-        .submit(crate::command::tests::command(name, payload), now)
+        .submit(
+            crate::command::tests::command(name, payload),
+            UnixSeconds::new(now),
+        )
         .map(|applied| applied.revision)
 }
 
@@ -729,8 +732,8 @@ fn an_equal_change_of_a_stub_meets_the_traces_of_a_journal() {
                     change.clone(),
                 );
                 let answer = match keyed {
-                    true => manager.submit(command, 110 + step),
-                    false => manager.submit_if_changed(command, 110 + step),
+                    true => manager.submit(command, UnixSeconds::new(110 + step)),
+                    false => manager.submit_if_changed(command, UnixSeconds::new(110 + step)),
                 };
                 match trace {
                     None if keyed => assert!(answer.is_ok(), "{answer:?}"),
@@ -855,7 +858,10 @@ fn a_stub_held_frozen_by_the_process_alone_takes_no_change() {
         .enumerate()
     {
         let command = crate::command::tests::command(&format!("held-{step}"), change);
-        let answer = manager.submit_if_changed(command, 300 + i64::try_from(step).unwrap());
+        let answer = manager.submit_if_changed(
+            command,
+            UnixSeconds::new(300 + i64::try_from(step).unwrap()),
+        );
         let Err(CommandError::Invalid(refused)) = &answer else {
             panic!("{step}: {answer:?}");
         };

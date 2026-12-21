@@ -138,7 +138,7 @@ async fn a_deletion_that_a_new_member_meets_reads_again() {
                     content: String::from("name = \"lone.test\"\ncatalog = \"empty\"\n"),
                 },
             },
-            1_791_374_400,
+            tadoru_core::UnixSeconds::new(1_791_374_400),
         )
         .unwrap();
     publish(&manager, (*before.snapshot).clone(), &before);

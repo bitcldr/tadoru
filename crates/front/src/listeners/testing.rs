@@ -151,7 +151,7 @@ pub fn api_state() -> (tempfile::TempDir, api::ApiState) {
             .unwrap()
             .with_live(Arc::clone(&live)),
     );
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
     let auth = state::state_file::open_at_start(&roots.state.path, &mut |_| {})
         .and_then(|mut opened| Ok(opened.auth()?))
         .unwrap();

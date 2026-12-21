@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use tadoru_core::{Again, ChangeOrigin, CommandId};
 use zone::ZoneId;
@@ -236,8 +237,8 @@ impl Reconciler {
     ///
     /// A zone is the exception, because a zone is several files and half of one
     /// is refused. [`grouped`] says why.
-    pub fn reconcile(&self, now: i64) -> Result<Reconciled, CommandError> {
-        self.reconcile_with(Again::Never, now)
+    pub fn reconcile(&self, now: UnixSeconds) -> Result<Reconciled, CommandError> {
+        self.reconcile_with(Again::Never, now.value())
     }
 
     /// [`Reconciler::reconcile`] for the pass of a start, before anything reads the
@@ -246,8 +247,8 @@ impl Reconciler {
     /// have come from the machine, the build or a stop of the last run, which a start can have
     /// changed. Every later pass answers with the newest refusal, so no pass records a row of its
     /// own for an edit that stays refused.
-    pub fn reconcile_at_start(&self, now: i64) -> Result<Reconciled, CommandError> {
-        self.reconcile_with(Again::Below(START_ATTEMPTS), now)
+    pub fn reconcile_at_start(&self, now: UnixSeconds) -> Result<Reconciled, CommandError> {
+        self.reconcile_with(Again::Below(START_ATTEMPTS), now.value())
     }
 
     /// A pass, where `again` says what an edit whose newest attempt was refused gets.
@@ -1231,7 +1232,25 @@ impl Watcher {
     /// still catches everything, more slowly. That is the same fallback a
     /// filesystem which delivers no events gets, and most network filesystems
     /// are one.
-    pub fn start(manager: Arc<ConfigManager>, clock: fn() -> i64) -> Self {
+    ///
+    /// The clock gives a time of the wall clock, not a bare number:
+    ///
+    /// ```compile_fail
+    /// fn watch(manager: std::sync::Arc<config::ConfigManager>) {
+    ///     let _ = config::watcher::Watcher::start(manager, || 1_700_000_000_i64);
+    /// }
+    /// ```
+    ///
+    /// The same lines with a time build:
+    ///
+    /// ```
+    /// fn watch(manager: std::sync::Arc<config::ConfigManager>) {
+    ///     let _ = config::watcher::Watcher::start(manager, || {
+    ///         tadoru_core::UnixSeconds::new(1_700_000_000)
+    ///     });
+    /// }
+    /// ```
+    pub fn start(manager: Arc<ConfigManager>, clock: fn() -> UnixSeconds) -> Self {
         let (stop, stopped) = std::sync::mpsc::channel();
         let root = manager.roots().config.path.clone();
 
@@ -1264,7 +1283,7 @@ fn run(
     manager: &Arc<ConfigManager>,
     root: &Path,
     stopped: &std::sync::mpsc::Receiver<()>,
-    clock: fn() -> i64,
+    clock: fn() -> UnixSeconds,
 ) {
     use notify::Watcher as _;
 
@@ -1328,7 +1347,7 @@ fn run(
     }
 }
 
-fn reconcile_once(reconciler: &Reconciler, clock: fn() -> i64) {
+fn reconcile_once(reconciler: &Reconciler, clock: fn() -> UnixSeconds) {
     match reconciler.reconcile(clock()) {
         Ok(done) if !done.is_empty() => tracing::info!(
             applied = done.applied.len(),

@@ -43,7 +43,7 @@ pub(super) fn submitted_as(roots: &Roots, name: &str, payload: config::Payload) 
                 revision: None,
                 payload,
             },
-            state::backup::now().value(),
+            state::backup::now(),
         )
         .unwrap_or_else(|error| panic!("{name}: {error}"));
 }

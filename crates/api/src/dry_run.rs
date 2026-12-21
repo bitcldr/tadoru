@@ -22,6 +22,7 @@
 //! the places at most, and the saves keep the rest.
 
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use axum::Json;
 use axum::extract::rejection::PathRejection;
@@ -228,8 +229,8 @@ pub(crate) async fn check_file(
         let _keep = keep;
         // Without a key, as the save: a repeat of a refused change is checked again.
         match keyed {
-            true => config.check(&command, false, now),
-            false => config.check_without_key(&command, now),
+            true => config.check(&command, false, UnixSeconds::new(now)),
+            false => config.check_without_key(&command, UnixSeconds::new(now)),
         }
     });
     // The check goes on to its end on its blocking thread, and writes nothing.
@@ -372,7 +373,7 @@ pub(crate) async fn judged_in_view(state: &ApiState, judging: Judging, problem: 
             against.as_ref(),
             &detail,
             Revision::new(base),
-            now,
+            UnixSeconds::new(now),
         )
     });
     match tokio::time::timeout_at(deadline, judging).await {
@@ -733,8 +734,8 @@ pub(crate) async fn check_zone(
             let _held = held;
             let _keep = held_keep;
             let dry = match is_keyed {
-                true => config.check(&command, false, now),
-                false => config.check_without_key(&command, now),
+                true => config.check(&command, false, UnixSeconds::new(now)),
+                false => config.check_without_key(&command, UnixSeconds::new(now)),
             };
             // The revision that runs after the dry run, for a refusal, which names none.
             let after = config.generations().current().ok().flatten();

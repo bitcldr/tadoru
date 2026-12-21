@@ -25,7 +25,10 @@ fn a_replayed_set_that_breaks_a_rule_of_zones_refuses_the_generation() {
     let records = format!("{ZONE_RECORDS}@ IN MX 10 host.other.test.\n");
     let edit = crate::command::tests::replace("zones/example-test/records.zone", &records);
     let error = manager
-        .submit(crate::command::tests::command("mx", edit), 300)
+        .submit(
+            crate::command::tests::command("mx", edit),
+            UnixSeconds::new(300),
+        )
         .expect_err("the MX names an alias of the replayed zone");
     assert!(error.to_string().contains("set of zones"), "{error}");
 }
@@ -43,7 +46,7 @@ fn the_recovery_of_a_staged_revision_past_the_room_warns_and_activates() {
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         manager.submit(
             crate::command::tests::command("big", sized_note("big", 4000)),
-            210,
+            UnixSeconds::new(210),
         )
     }));
     assert!(crashed.is_err(), "the crash came");
@@ -53,7 +56,7 @@ fn the_recovery_of_a_staged_revision_past_the_room_warns_and_activates() {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
     manager.set_room_for_tests(u64::MAX, 1);
     let warned = room_warnings();
-    manager.recover(300).unwrap();
+    manager.recover(UnixSeconds::new(300)).unwrap();
     assert_ne!(manager.generations.current().unwrap(), staged, "activated");
     assert_eq!(room_warnings(), warned + 1, "one warning");
 }
@@ -113,7 +116,10 @@ fn a_link_that_only_the_header_claims_keeps_the_wait() {
     let manager = stopped(&dir);
     assert!(manager.zones().waiting_thaw().unwrap().is_some());
     let error = manager
-        .submit(crate::command::tests::command("later", note()), 600)
+        .submit(
+            crate::command::tests::command("later", note()),
+            UnixSeconds::new(600),
+        )
         .expect_err("a header alone keeps the wait");
     assert!(error.to_string().contains("waits for the start"), "{error}");
 }
@@ -587,7 +593,10 @@ fn an_update_passes_where_a_held_replay_alone_breaks_the_set() {
     let stopped: Vec<_> = replayed.stopped.iter().map(|(id, _)| id.clone()).collect();
     assert_eq!(stopped, [other_test()]);
     manager
-        .submit(crate::command::tests::command("note", note()), 400)
+        .submit(
+            crate::command::tests::command("note", note()),
+            UnixSeconds::new(400),
+        )
         .expect_err("the replay of other.test breaks the forward");
     let outcome = manager
         .zones()
@@ -804,7 +813,7 @@ fn the_recovery_checks_a_staged_generation_with_its_own_marks() {
         let bytes = staged.generation().to_bytes().unwrap();
         drop(staged);
         manager.control.stage_again_for_tests(&id("staged"), &bytes);
-        let recovered = manager.recover(310).unwrap();
+        let recovered = manager.recover(UnixSeconds::new(310)).unwrap();
         let current = manager.generations.current().unwrap();
         if marked {
             assert_eq!(recovered.finished, [id("staged")]);
@@ -845,7 +854,7 @@ fn the_recovery_refuses_a_staged_set_that_breaks_a_rule_at_its_files() {
         );
         drop(manager);
         let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
-        let recovered = manager.recover(310).unwrap();
+        let recovered = manager.recover(UnixSeconds::new(310)).unwrap();
         let current = manager.generations.current().unwrap();
         if refused {
             assert_eq!(recovered.unfinishable.len(), 1, "{recovered:?}");
@@ -913,7 +922,7 @@ fn the_recovery_refuses_a_staged_change_of_a_zone_whose_journal_stops() {
         journal_bytes[at] ^= 0x01;
         std::fs::write(journal(&dir), &journal_bytes).unwrap();
         let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
-        let recovered = manager.recover(310).unwrap();
+        let recovered = manager.recover(UnixSeconds::new(310)).unwrap();
         let current = manager.generations.current().unwrap();
         if edits_records {
             assert_eq!(recovered.unfinishable.len(), 1, "{recovered:?}");
@@ -949,7 +958,7 @@ fn an_update_waits_for_the_replay_of_the_start() {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
         .unwrap()
         .with_live(Arc::clone(&live));
-    manager.recover(190).unwrap();
+    manager.recover(UnixSeconds::new(190)).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     let (sent, done) = std::sync::mpsc::channel();
@@ -1049,7 +1058,7 @@ fn a_stopped_zone_loses_the_head_of_an_update_before_the_replay() {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
         .unwrap()
         .with_live(Arc::clone(&live));
-    manager.recover(190).unwrap();
+    manager.recover(UnixSeconds::new(190)).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     live.publish(crate::command::tests::served_of(&manager, running.value()));
     let snapshot = manager.snapshot_of(running).unwrap();
@@ -1280,7 +1289,10 @@ fn a_replay_that_breaks_a_check_across_files_stops_the_zone() {
         )
     };
     let error = manager
-        .submit(crate::command::tests::command("forward", forward()), 260)
+        .submit(
+            crate::command::tests::command("forward", forward()),
+            UnixSeconds::new(260),
+        )
         .expect_err("the replayed zone answers the name of the forward");
     assert!(error.to_string().contains("forward"), "{error}");
     let toml = crate::command::tests::replace("server.toml", "# a change\n");
@@ -1300,7 +1312,7 @@ fn a_replay_that_breaks_a_check_across_files_stops_the_zone() {
     let error = manager
         .submit(
             crate::command::tests::command("unrelated", note_at("unrelated")),
-            290,
+            UnixSeconds::new(290),
         )
         .expect_err("the next start would refuse the set");
     assert!(error.to_string().contains("forward"), "{error}");
@@ -1326,7 +1338,10 @@ fn a_replay_that_breaks_a_check_across_files_stops_the_zone() {
     let at_two = delegated.replace("( 1 3600", "( 2 3600");
     let edit = crate::command::tests::replace("zones/example-test/records.zone", &at_two);
     let error = manager
-        .submit(crate::command::tests::command("edit", edit), 300)
+        .submit(
+            crate::command::tests::command("edit", edit),
+            UnixSeconds::new(300),
+        )
         .expect_err("the journal does not replay onto the edit");
     assert!(error.to_string().contains("would stop it"), "{error}");
 }
@@ -1506,7 +1521,7 @@ fn a_command_in_the_journal_is_finished_by_the_recovery() {
         )
         .unwrap();
     let place = journal_naming(&dir, "u1");
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.journaled, [id("u1")]);
     assert!(recovered.discarded.is_empty());
     let row = manager.control.get(&id("u1")).unwrap().unwrap();
@@ -1539,7 +1554,7 @@ fn a_command_not_in_the_journal_is_discarded() {
         .control
         .record(&id("c1"), &origin(), "a change", UnixSeconds::new(110))
         .unwrap();
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert!(recovered.journaled.is_empty());
     assert_eq!(recovered.discarded.len(), 2);
     let update = manager.control.get(&id("u1")).unwrap().unwrap();
@@ -1586,7 +1601,7 @@ fn a_place_held_by_another_command_is_written_off() {
             UnixSeconds::new(100),
         )
         .unwrap();
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.unfinishable.len(), 1);
     assert!(
         recovered.unfinishable[0].1.contains("u0"),
@@ -1709,7 +1724,7 @@ fn a_command_whose_journal_cannot_be_read_waits() {
     let bytes = std::fs::read(journal(&dir)).unwrap();
     std::fs::remove_file(journal(&dir)).unwrap();
     std::fs::create_dir_all(journal(&dir)).unwrap();
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.waiting, [id("u1")]);
     assert!(!recovered.is_empty());
     let row = manager.control.get(&id("u1")).unwrap().unwrap();
@@ -1717,7 +1732,7 @@ fn a_command_whose_journal_cannot_be_read_waits() {
 
     std::fs::remove_dir(journal(&dir)).unwrap();
     std::fs::write(journal(&dir), &bytes).unwrap();
-    let recovered = manager.recover(300).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(300)).unwrap();
     assert_eq!(recovered.journaled, [id("u1")]);
 
     let (dir, manager) = crate::command::tests::manager();
@@ -1734,7 +1749,7 @@ fn a_command_whose_journal_cannot_be_read_waits() {
     let zones = dir.path().join("state").join(crate::ZONES_DIR);
     let _ = std::fs::remove_dir_all(&zones);
     std::fs::write(&zones, b"not a directory").unwrap();
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.waiting, [id("u2")]);
 }
 
@@ -1831,14 +1846,14 @@ fn a_command_that_names_no_zone_waits_for_every_zone() {
     let bytes = std::fs::read(&second_path).unwrap();
     std::fs::remove_file(&second_path).unwrap();
     std::fs::create_dir_all(&second_path).unwrap();
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.waiting, [id("u1")]);
     assert_eq!(recovered.discarded, [id("c1")]);
     assert!(manager.control.places_of(&id("u1")).unwrap().is_empty());
 
     std::fs::remove_dir(&second_path).unwrap();
     std::fs::write(&second_path, &bytes).unwrap();
-    let recovered = manager.recover(300).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(300)).unwrap();
     assert_eq!(recovered.journaled, [id("u1")]);
     let mut places = manager.control.places_of(&id("u1")).unwrap();
     places.sort_by_key(|place| (place.journal, place.sequence));
@@ -1896,7 +1911,7 @@ fn a_journal_behind_the_ledger_makes_the_command_wait() {
             UnixSeconds::new(100),
         )
         .unwrap();
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.waiting, [id("u1")]);
     assert_eq!(
         manager.control.get(&id("u1")).unwrap().unwrap().state,
@@ -1952,7 +1967,7 @@ fn a_link_to_nothing_and_a_sequence_too_high_make_the_command_wait() {
             .unwrap();
         std::fs::create_dir_all(zones_of(&dir)).unwrap();
         make(&dir, zones_of(&dir), nowhere(&dir));
-        let recovered = manager.recover(200).unwrap();
+        let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
         assert_eq!(recovered.waiting, [id("u1")], "{name}");
     }
 }
@@ -2002,7 +2017,7 @@ fn a_command_of_another_zone_is_decided() {
     // A link to nothing in place of a zone keeps only that zone undecided.
     #[cfg(unix)]
     std::os::unix::fs::symlink(dir.path().join("nowhere"), zones.join("dangling-zone")).unwrap();
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.journaled, [id("u1")]);
     assert!(recovered.waiting.is_empty(), "{:?}", recovered.waiting);
     assert_eq!(manager.control.places_of(&id("u1")).unwrap(), [first]);
@@ -2117,7 +2132,7 @@ fn a_waiting_update_of_a_lost_zone_waits() {
                 UnixSeconds::new(101),
             )
             .unwrap();
-        let recovered = manager.recover(200).unwrap();
+        let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
         if waits {
             assert_eq!(recovered.waiting, [id("u1")], "{case}");
             assert_eq!(recovered.discarded, [id("u2")], "{case}");
@@ -2169,7 +2184,7 @@ fn a_ledger_that_cannot_answer_the_judge_keeps_the_update_waiting() {
             .lock_for_tests()
             .execute_batch(&format!("ALTER TABLE {table} RENAME TO {table}_gone"))
             .unwrap();
-        let recovered = manager.recover(200).unwrap();
+        let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
         assert_eq!(recovered.waiting, [id("u1")], "{case}");
     }
 }
@@ -2218,7 +2233,7 @@ fn a_command_in_two_journals_gets_both_places() {
         journal: header.id.octets(),
         sequence: 5,
     };
-    manager.recover(200).unwrap();
+    manager.recover(UnixSeconds::new(200)).unwrap();
     let mut places = manager.control.places_of(&id("u1")).unwrap();
     places.sort_by_key(|place| (place.journal, place.sequence));
     let mut expected = vec![first, second];
@@ -2261,7 +2276,7 @@ fn a_mixed_recovery_decides_each_command() {
         )
         .unwrap();
     journal_naming(&dir, "u1");
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.journaled, [id("u1")]);
     assert_eq!(recovered.discarded, [id("c1"), id("u2")]);
     assert!(recovered.waiting.is_empty());
@@ -2303,7 +2318,7 @@ fn an_update_whose_publish_panicked_is_finished_at_the_next_start() {
     );
     drop(manager);
     let restarted = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
-    let recovered = restarted.recover(300).unwrap();
+    let recovered = restarted.recover(UnixSeconds::new(300)).unwrap();
     assert_eq!(recovered.journaled, [id("u1")]);
     let places = restarted.control.places_of(&id("u1")).unwrap();
     assert_eq!(places.len(), 1);
@@ -2370,11 +2385,11 @@ fn the_marks_alone_keep_a_command_waiting() {
         let whole = std::fs::read(journal(&dir)).unwrap();
         let (_, header) = Header::read(&whole).unwrap();
         damage(&journal(&dir), &whole, header);
-        let recovered = manager.recover(200).unwrap();
+        let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
         assert_eq!(recovered.waiting, [id("u2")], "{name}");
         std::fs::create_dir_all(journal(&dir).parent().unwrap()).unwrap();
         std::fs::write(journal(&dir), &whole).unwrap();
-        let recovered = manager.recover(300).unwrap();
+        let recovered = manager.recover(UnixSeconds::new(300)).unwrap();
         assert_eq!(
             recovered.journaled,
             [id("u2")],
@@ -2404,7 +2419,7 @@ fn the_marks_alone_keep_a_command_waiting() {
             pointer,
         )
         .unwrap();
-        let recovered = manager.recover(200);
+        let recovered = manager.recover(UnixSeconds::new(200));
         assert_eq!(recovered.is_ok(), starts, "{pointer}");
         if let Ok(recovered) = recovered {
             assert_eq!(recovered.waiting, [id("u2")], "{pointer}");
@@ -2450,7 +2465,7 @@ fn a_missing_journal_of_a_listed_zone_keeps_the_command_waiting() {
         )
         .unwrap();
     std::fs::remove_file(journal(&dir)).unwrap();
-    let recovered = manager.recover(400).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(400)).unwrap();
     assert_eq!(recovered.waiting, [id("u2")]);
 }
 
@@ -2519,11 +2534,11 @@ fn the_scan_reads_the_marks_of_the_generation_the_recovery_activates() {
     let (_, header) = Header::read(&whole).unwrap();
     std::fs::write(journal(&dir), &whole[..header]).unwrap();
 
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.finished, [id("c2")]);
     assert_eq!(recovered.waiting, [id("u2")]);
     std::fs::write(journal(&dir), &whole).unwrap();
-    let recovered = manager.recover(300).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(300)).unwrap();
     assert_eq!(recovered.journaled, [id("u2")]);
     assert_eq!(manager.control.places_of(&id("u2")).unwrap(), [place]);
 }
@@ -2546,7 +2561,7 @@ fn a_lost_pointer_keeps_the_update_waiting() {
         )
         .unwrap();
     std::fs::remove_file(dir.path().join("state").join("generations").join("current")).unwrap();
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.waiting, [id("u2")]);
 }
 
@@ -2572,11 +2587,11 @@ fn a_store_that_is_a_link_to_nothing_keeps_the_update_waiting() {
     let moved = dir.path().join("state").join("generations.moved");
     std::fs::rename(&store, &moved).unwrap();
     std::os::unix::fs::symlink(dir.path().join("nowhere"), &store).unwrap();
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.waiting, [id("u2")]);
     std::fs::remove_file(&store).unwrap();
     std::fs::rename(&moved, &store).unwrap();
-    let recovered = manager.recover(300).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(300)).unwrap();
     assert_eq!(recovered.journaled, [id("u2")]);
 }
 
@@ -2602,11 +2617,11 @@ fn a_state_root_that_is_gone_keeps_the_update_waiting() {
     let moved = dir.path().join("state.moved");
     std::fs::rename(&state, &moved).unwrap();
     std::os::unix::fs::symlink(dir.path().join("nowhere"), &state).unwrap();
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.waiting, [id("u2")]);
     std::fs::remove_file(&state).unwrap();
     std::fs::rename(&moved, &state).unwrap();
-    let recovered = manager.recover(300).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(300)).unwrap();
     assert_eq!(recovered.journaled, [id("u2")]);
 }
 
@@ -2618,7 +2633,7 @@ fn a_raised_file_that_lacks_its_floor_leaves_the_command_waiting() {
     let (dir, _journal) = checkpointed_at_three();
     pruned_by_hand(&dir, 4);
     let manager = waiting_at_five(&dir);
-    let recovered = manager.recover(500).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(500)).unwrap();
     assert!(recovered.journaled.is_empty(), "{recovered:?}");
     assert_eq!(
         manager.control.get(&id("u5")).unwrap().unwrap().state,
@@ -2673,7 +2688,7 @@ fn a_raised_file_with_another_head_leaves_the_command_waiting() {
     }
     std::fs::write(journal(&dir), changed).unwrap();
     let manager = waiting_at_five(&dir);
-    let recovered = manager.recover(500).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(500)).unwrap();
     assert!(recovered.journaled.is_empty(), "{recovered:?}");
     assert_eq!(
         manager.control.get(&id("u5")).unwrap().unwrap().state,

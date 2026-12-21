@@ -31,7 +31,7 @@ fn adopted(roots: &Roots) -> Arc<config::ConfigManager> {
     state::testing::state_file(&roots.state.path).expect("the state file is made");
     let manager = config::ConfigManager::open(roots).expect("the manager opens");
     manager
-        .adopt(100)
+        .adopt(UnixSeconds::new(100))
         .expect("the adoption")
         .expect("a first revision");
     Arc::new(manager)
@@ -47,7 +47,7 @@ fn running(roots: &Roots) -> (Arc<Live>, Arc<config::ConfigManager>) {
         .expect("the manager opens")
         .with_live(Arc::clone(&live));
     manager
-        .adopt(100)
+        .adopt(UnixSeconds::new(100))
         .expect("the adoption")
         .expect("a first revision");
     (live, Arc::new(manager))
@@ -66,7 +66,10 @@ fn submitted(
         revision: None,
         payload,
     };
-    let revision = manager.submit(command, 200).expect("the revision").revision;
+    let revision = manager
+        .submit(command, UnixSeconds::new(200))
+        .expect("the revision")
+        .revision;
     let blocking = manager
         .snapshot_of(revision)
         .expect("the snapshot of the revision")

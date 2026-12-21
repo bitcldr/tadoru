@@ -42,7 +42,7 @@ fn a_refusal_says_that_the_room_of_a_frozen_zone_waits_for_its_thaw() {
     manager.set_room_for_tests(u64::MAX, running_room(&manager, &live) + 100);
     let refused = manager.submit(
         crate::command::tests::command("big", sized_note("big", 1000)),
-        400,
+        UnixSeconds::new(400),
     );
     let Err(CommandError::Invalid(error)) = refused else {
         panic!("the edit is refused: {refused:?}");
@@ -338,7 +338,10 @@ fn the_applier_holds_a_thaw_to_its_journal_and_its_files() {
     let revision = manager.generations.current().unwrap();
     for (number, (thaw, records, says)) in wrong.into_iter().enumerate() {
         let error = manager
-            .submit(thaw_command(&format!("thaw-{number}"), records, thaw), 400)
+            .submit(
+                thaw_command(&format!("thaw-{number}"), records, thaw),
+                UnixSeconds::new(400),
+            )
             .expect_err(says);
         assert!(error.to_string().contains(says), "{says}: {error}");
         assert_eq!(manager.generations.current().unwrap(), revision, "{says}");
@@ -348,7 +351,7 @@ fn the_applier_holds_a_thaw_to_its_journal_and_its_files() {
     let applied = manager
         .submit(
             thaw_command("thaw-right", edit(), thaw_of(frozen, next.value())),
-            410,
+            UnixSeconds::new(410),
         )
         .unwrap();
     assert!(holds_new(&live), "the edit serves");
@@ -382,7 +385,7 @@ fn a_thaw_is_appended_after_its_flip() {
                 records_at(next.value(), "new IN A 192.0.2.9\n"),
                 thaw_of(frozen, next.value()),
             ),
-            410,
+            UnixSeconds::new(410),
         )
         .unwrap();
     assert_eq!(
@@ -430,7 +433,7 @@ fn a_record_turned_off_is_a_change_for_the_serial() {
                 turned(frozen.serial.value()),
                 thaw_of(frozen, frozen.serial.value()),
             ),
-            400,
+            UnixSeconds::new(400),
         )
         .expect_err("turned off at the serial of the freeze");
     assert!(
@@ -444,7 +447,7 @@ fn a_record_turned_off_is_a_change_for_the_serial() {
                 turned(frozen.serial.plus(1).value()),
                 thaw_of(frozen, frozen.serial.plus(1).value()),
             ),
-            410,
+            UnixSeconds::new(410),
         )
         .expect("turned off at a serial ahead");
     assert!(
@@ -478,7 +481,7 @@ fn a_record_turned_off_is_a_change_for_the_serial() {
     let error = manager
         .submit(
             thaw_command("thaw-max", turned(u32::MAX), thaw_of(frozen, u32::MAX)),
-            300,
+            UnixSeconds::new(300),
         )
         .expect_err("turned off at the highest serial again");
     assert!(
@@ -488,7 +491,7 @@ fn a_record_turned_off_is_a_change_for_the_serial() {
     manager
         .submit(
             thaw_command("thaw-wrap", turned(0), thaw_of(frozen, 0)),
-            310,
+            UnixSeconds::new(310),
         )
         .expect("0 is ahead of the highest serial");
     assert_eq!(example_served(&live).frozen(), None);
@@ -511,7 +514,7 @@ fn the_applier_refuses_a_thaw_of_a_stopped_zone() {
                 records_at(frozen.serial.plus(1).value(), ""),
                 thaw_of(frozen, frozen.serial.plus(1).value()),
             ),
-            400,
+            UnixSeconds::new(400),
         )
         .expect_err("a stopped zone");
     assert!(error.to_string().contains("is stopped"), "{error}");
@@ -531,7 +534,7 @@ fn a_journal_put_in_place_before_the_append_takes_no_thaw() {
                 records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
                 thaw_of(frozen, frozen.serial.plus(1).value()),
             ),
-            400,
+            UnixSeconds::new(400),
         )
         .unwrap();
     let reading = zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
@@ -560,7 +563,7 @@ fn a_thaw_in_a_batch_is_refused() {
                 payload: Payload::Batch(vec![thaw.payload]),
                 ..thaw_command("batch", String::new(), thaw_of(frozen, 0))
             },
-            400,
+            UnixSeconds::new(400),
         )
         .expect_err("no thaw in a batch");
     assert!(
@@ -732,7 +735,7 @@ fn assert_bumped_after_start(dir: &tempfile::TempDir, bumped: &str, serial: u32)
     let running = manager.generations.current().unwrap();
     let manager = Arc::new(manager);
     let done = crate::watcher::Reconciler::new(Arc::clone(&manager))
-        .reconcile(500)
+        .reconcile(UnixSeconds::new(500))
         .unwrap();
     assert!(
         done.applied.is_empty(),
@@ -814,7 +817,7 @@ fn a_bumped_thaw_keeps_no_copy_of_the_edit_that_it_took() {
     std::fs::write(root_records(&dir), &later).unwrap();
     let manager = Arc::new(manager);
     let done = crate::watcher::Reconciler::new(Arc::clone(&manager))
-        .reconcile(500)
+        .reconcile(UnixSeconds::new(500))
         .unwrap();
     assert_eq!(done.refused.len(), 1, "{done:?}");
     assert!(
@@ -913,7 +916,7 @@ fn quiet_pass(manager: ConfigManager) -> Arc<ConfigManager> {
     let manager = Arc::new(manager);
     let running = manager.generations.current().unwrap();
     let done = crate::watcher::Reconciler::new(Arc::clone(&manager))
-        .reconcile(500)
+        .reconcile(UnixSeconds::new(500))
         .unwrap();
     assert!(
         done.applied.is_empty(),
@@ -1052,7 +1055,10 @@ fn the_applier_holds_the_bump_of_a_thaw_to_the_text_it_replaced() {
     .enumerate()
     {
         let error = manager
-            .submit(thaw_command(&format!("thaw-{number}"), records, thaw), 400)
+            .submit(
+                thaw_command(&format!("thaw-{number}"), records, thaw),
+                UnixSeconds::new(400),
+            )
             .expect_err(says);
         assert!(error.to_string().contains(says), "{says}: {error}");
         assert_eq!(manager.generations.current().unwrap(), revision, "{says}");
@@ -1061,7 +1067,7 @@ fn the_applier_holds_the_bump_of_a_thaw_to_the_text_it_replaced() {
     manager
         .submit(
             thaw_command("thaw-right", bumped, bound(digest(&edit))),
-            410,
+            UnixSeconds::new(410),
         )
         .unwrap();
     assert!(example_served(&live).frozen().is_none());
@@ -1563,7 +1569,7 @@ fn a_thaw_that_cannot_be_appended_stops_the_zone_and_holds_back_generations() {
                 records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
                 thaw_of(frozen, frozen.serial.plus(1).value()),
             ),
-            400,
+            UnixSeconds::new(400),
         )
         .unwrap();
     assert_eq!(
@@ -1584,7 +1590,7 @@ fn a_thaw_that_cannot_be_appended_stops_the_zone_and_holds_back_generations() {
                 revision: None,
                 payload: note(),
             },
-            500,
+            UnixSeconds::new(500),
         )
         .expect_err("no generation after it");
     assert!(
@@ -1707,7 +1713,10 @@ fn a_thaw_that_waits_holds_back_every_change_in_every_process() {
     let (dir, _frozen) = thaw_not_appended();
     let held_back = |manager: &ConfigManager, now: i64| {
         let error = manager
-            .submit(crate::command::tests::command("later", note()), now)
+            .submit(
+                crate::command::tests::command("later", note()),
+                UnixSeconds::new(now),
+            )
             .expect_err("a thaw waits");
         assert!(error.to_string().contains("waits for the start"), "{error}");
     };
@@ -1736,7 +1745,13 @@ fn a_thaw_that_waits_holds_back_every_change_in_every_process() {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
     crate::command::zone_files::thaw::FAIL_RUNNING_THAWS.with(|fail| fail.set(true));
     crate::command::zone_files::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
-    assert!(manager.recover(530).unwrap().thawed.is_empty());
+    assert!(
+        manager
+            .recover(UnixSeconds::new(530))
+            .unwrap()
+            .thawed
+            .is_empty()
+    );
     held_back(&manager, 540);
     drop(manager);
 
@@ -1744,7 +1759,10 @@ fn a_thaw_that_waits_holds_back_every_change_in_every_process() {
     assert_eq!(recovered.thawed, [example_test()]);
     assert!(holds_new(&live));
     manager
-        .submit(crate::command::tests::command("later", note()), 600)
+        .submit(
+            crate::command::tests::command("later", note()),
+            UnixSeconds::new(600),
+        )
         .expect("the thaw is in the journal");
 }
 
@@ -1767,7 +1785,7 @@ fn the_recovery_appends_a_waiting_thaw_before_it_scans() {
             UnixSeconds::new(450),
         )
         .unwrap();
-    let recovered = manager.recover(500).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(500)).unwrap();
     assert_eq!(recovered.thawed, [example_test()]);
     assert!(recovered.waiting.is_empty(), "{recovered:?}");
     assert_eq!(recovered.discarded, [id("u1")]);
@@ -1798,7 +1816,7 @@ fn a_failed_read_before_the_scan_does_not_skip_the_thaw() {
         )
         .unwrap();
     crate::command::zone_files::thaw::FAIL_RUNNING_THAWS.with(|fail| fail.set(true));
-    let recovered = manager.recover(500).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(500)).unwrap();
     crate::command::zone_files::thaw::FAIL_RUNNING_THAWS.with(|fail| fail.set(false));
     assert_eq!(recovered.thawed, [example_test()], "{recovered:?}");
     assert_eq!(recovered.waiting, [id("u1")]);
@@ -1824,7 +1842,7 @@ fn a_thaw_left_staged_is_appended_before_the_scan() {
                 records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
                 thaw_of(frozen, frozen.serial.plus(1).value()),
             ),
-            400,
+            UnixSeconds::new(400),
         )
     }));
     crate::command::CRASH_BEFORE.with(|crash| crash.set(None));
@@ -1843,7 +1861,7 @@ fn a_thaw_left_staged_is_appended_before_the_scan() {
             UnixSeconds::new(450),
         )
         .unwrap();
-    let recovered = manager.recover(500).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(500)).unwrap();
     assert_eq!(recovered.finished, [id("thaw-1")], "{recovered:?}");
     assert_eq!(recovered.thawed, [example_test()]);
     assert!(recovered.waiting.is_empty(), "{recovered:?}");

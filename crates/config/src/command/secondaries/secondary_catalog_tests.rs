@@ -6,6 +6,7 @@
 #[cfg(debug_assertions)]
 use std::sync::Arc;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use tadoru_core::ChangeOrigin;
 
@@ -50,7 +51,9 @@ fn write(
             content: content.into(),
         },
     };
-    manager.submit(command, NOW).map(|done| done.revision)
+    manager
+        .submit(command, UnixSeconds::new(NOW))
+        .map(|done| done.revision)
 }
 
 /// The refusal of the configuration in `answer`.
@@ -158,7 +161,10 @@ fn the_witness_commands_list_the_copy_of_a_secondary_catalog() {
         },
     ]);
     manager
-        .submit(crate::command::tests::command("primary", primary), NOW)
+        .submit(
+            crate::command::tests::command("primary", primary),
+            UnixSeconds::new(NOW),
+        )
         .unwrap();
     write(&manager, "catalog", api(), CATALOG).expect("a secondary catalog zone");
     drop(manager);
@@ -168,7 +174,7 @@ fn the_witness_commands_list_the_copy_of_a_secondary_catalog() {
         .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(NOW + 10).unwrap();
-    manager.recover(NOW + 10).unwrap();
+    manager.recover(UnixSeconds::new(NOW + 10)).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager
@@ -266,7 +272,7 @@ fn with_members(manager: &ConfigManager) -> u64 {
         ),
     ]);
     (manager
-        .submit(from("members", api(), batch), NOW)
+        .submit(from("members", api(), batch), UnixSeconds::new(NOW))
         .expect("a catalog and its members")
         .revision)
         .value()
@@ -282,7 +288,10 @@ fn a_hand_edit_that_deletes_a_catalog_and_leaves_its_members_is_refused() {
     let before = with_members(&manager);
     let edit = Payload::Batch(vec![gone("zones/catalog/zone.toml")]);
     let answer = manager
-        .submit(from("edit", ChangeOrigin::Filesystem, edit), NOW + 10)
+        .submit(
+            from("edit", ChangeOrigin::Filesystem, edit),
+            UnixSeconds::new(NOW + 10),
+        )
         .map(|done| done.revision);
     let refused = refusal(answer);
     assert_eq!(refused.setting.as_deref(), Some("member_of"), "{refused}");
@@ -302,7 +311,10 @@ fn a_hand_edit_that_deletes_a_catalog_and_leaves_its_members_is_refused() {
         gone("zones/shop-b/zone.toml"),
     ]);
     let landed = manager
-        .submit(from("all", ChangeOrigin::Filesystem, edit), NOW + 20)
+        .submit(
+            from("all", ChangeOrigin::Filesystem, edit),
+            UnixSeconds::new(NOW + 20),
+        )
         .expect("the catalog with its members");
     assert_ne!(landed.revision, before);
 }
@@ -385,7 +397,7 @@ fn a_change_of_member_in_the_catalog_changes_its_members() {
         content: changed,
     };
     manager
-        .submit(from("member", api(), payload), NOW + 10)
+        .submit(from("member", api(), payload), UnixSeconds::new(NOW + 10))
         .expect("a change of [member]");
     let snapshot = live.snapshot();
     let zone = snapshot

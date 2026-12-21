@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use tadoru_core::{ChangeOrigin, CommandState};
@@ -740,7 +741,7 @@ fn the_catalog_record_counts_in_the_bound_of_the_record() {
     let command = crate::command::tests::command("long", payload.clone());
     let checked = invalid(
         manager
-            .check(&command, false, server.now())
+            .check(&command, false, UnixSeconds::new(server.now()))
             .outcome
             .unwrap_err(),
     );

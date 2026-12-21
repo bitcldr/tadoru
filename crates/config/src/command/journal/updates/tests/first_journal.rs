@@ -22,7 +22,7 @@ fn a_lost_journal_is_not_started_over() {
                     content: "x\n".into(),
                 },
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     let journal = dir

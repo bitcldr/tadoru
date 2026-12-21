@@ -2,6 +2,7 @@
 
 use axum::http::StatusCode;
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 
 use super::{bare, json, post, records};
 use crate::zones::tests::call;
@@ -43,7 +44,7 @@ fn noted() -> (tempfile::TempDir, crate::ApiState) {
                 revision: None,
                 payload: config::Payload::Batch(files),
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     (dir, state)

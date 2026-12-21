@@ -14,6 +14,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
+use tadoru_core::UnixSeconds;
 
 use config::{AskHolds, ConfigManager, CopyTransfer, Payload, RootLoad, RootLoaded};
 use dns_proto::transfer::{Pack, TRANSFER_MESSAGE, Transferred};
@@ -261,7 +262,10 @@ impl Server {
             },
         ];
         writer
-            .submit(command("local-root", Payload::Batch(files)), now)
+            .submit(
+                command("local-root", Payload::Batch(files)),
+                UnixSeconds::new(now),
+            )
             .expect("the local root is made");
         drop(writer);
         let live = Arc::new(Live::starting());
@@ -269,7 +273,9 @@ impl Server {
             .expect("the manager")
             .with_live(Arc::clone(&live));
         manager.witness().open_witness(now).expect("the witness");
-        manager.recover(now).expect("the recovery");
+        manager
+            .recover(UnixSeconds::new(now))
+            .expect("the recovery");
         let running = manager
             .verified_current()
             .expect("the generation")

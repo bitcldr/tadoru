@@ -1486,6 +1486,7 @@ fn refused(manager: &ConfigManager, id: &zone::ZoneId, problem: &str) -> ConfigE
 mod held_tests {
     use super::super::tests::manager;
     use tadoru_core::Revision;
+    use tadoru_core::UnixSeconds;
 
     /// A pipe in the directory of a zone does not hold the look at whether a person moved a zone
     /// there: it is no file this server wrote, so the answer is no, at once. The read by path
@@ -1493,7 +1494,10 @@ mod held_tests {
     #[test]
     fn a_pipe_in_a_zone_directory_does_not_hold_the_look_at_it() {
         let (dir, manager) = manager();
-        assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
+        assert_eq!(
+            manager.adopt(UnixSeconds::new(100)).unwrap(),
+            Some(Revision::new(1))
+        );
         // The look reads the files only where a record is there to compare them with.
         assert!(
             crate::projected::Record::read(&dir.path().join("state"))
@@ -1534,7 +1538,10 @@ mod held_tests {
         use crate::command::Payload;
         use crate::command::tests::command;
         let (dir, manager) = manager();
-        assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
+        assert_eq!(
+            manager.adopt(UnixSeconds::new(100)).unwrap(),
+            Some(Revision::new(1))
+        );
         let create = |path: &str, content: &str| Payload::CreateFile {
             path: std::path::PathBuf::from(path),
             content: content.into(),
@@ -1552,7 +1559,7 @@ mod held_tests {
                         ),
                     ]),
                 ),
-                200,
+                UnixSeconds::new(200),
             )
             .unwrap();
         let id = zone::ZoneId::new("lab-arpa").unwrap();

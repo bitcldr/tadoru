@@ -908,7 +908,7 @@ async fn health_names_a_zone_that_the_start_stopped() {
             ),
         ]),
     };
-    manager.submit(add, 200).unwrap();
+    manager.submit(add, UnixSeconds::new(200)).unwrap();
     let journal = dir.path().join("state/zones/lab-test/updates.jnl");
     std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
     std::fs::write(&journal, [0xaa; 200]).unwrap();

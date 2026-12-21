@@ -185,7 +185,7 @@ fn timed_start(dir: &tempfile::TempDir, now: i64) -> [Duration; 5] {
     let opened = began.elapsed();
     let witness = manager.witness().open_witness(now).unwrap();
     let witnessed = began.elapsed();
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     let recovered = began.elapsed();
     replay(&manager, &live, true).unwrap();
     let replayed = began.elapsed();

@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -133,7 +134,10 @@ async fn a_list_that_is_not_utf8_reads_byte_for_byte_as_bytes() {
             content: bytes.clone(),
         },
     };
-    server.manager.submit(command, 300).unwrap();
+    server
+        .manager
+        .submit(command, UnixSeconds::new(300))
+        .unwrap();
     let (status, headers, read) = fetched(&server, get(&list("read-bytes"))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(read, bytes);

@@ -159,7 +159,10 @@ fn a_rule_that_the_files_break_and_a_journal_mends_refuses_nothing() {
         }
         let records = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
         let edit = crate::command::tests::replace("zones/example-test/records.zone", &records);
-        let outcome = manager.submit(crate::command::tests::command("mx", edit), 300);
+        let outcome = manager.submit(
+            crate::command::tests::command("mx", edit),
+            UnixSeconds::new(300),
+        );
         if !mended {
             let error = outcome.expect_err("the MX names an alias");
             assert!(error.to_string().contains("is an alias"), "{error}");
@@ -206,7 +209,7 @@ fn the_start_refuses_a_set_at_its_files_that_breaks_a_rule() {
         let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
             .unwrap()
             .with_live(Arc::clone(&live));
-        manager.recover(250).unwrap();
+        manager.recover(UnixSeconds::new(250)).unwrap();
         let running = manager.generations.current().unwrap().unwrap();
         let mut unserved = manager.snapshot_of(running).unwrap();
         if broken {
@@ -499,7 +502,7 @@ fn a_listed_zone_keeps_the_rule_of_the_base() {
     })
     .unwrap();
     drop(file);
-    let recovered = manager.recover(500).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(500)).unwrap();
     assert!(recovered.journaled.is_empty(), "{recovered:?}");
     assert_eq!(
         manager.control.get(&id("u3")).unwrap().unwrap().state,

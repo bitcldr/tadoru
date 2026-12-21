@@ -392,16 +392,16 @@ fn an_archive_at_12_comes_in_and_the_ticks_take_its_old_rows_after_the_hold() {
     );
 
     let manager = ConfigManager::open(&roots).unwrap();
-    manager.recover(WALL).unwrap();
+    manager.recover(UnixSeconds::new(WALL)).unwrap();
     let start = Instant::now();
     let at = |seconds: u64| start + Duration::from_secs(seconds);
     let tick = |seconds: u64| {
         let wall = WALL + i64::try_from(seconds).unwrap();
-        manager.prune_rounds(&|| wall, &|| false, &|| at(seconds), 0)
+        manager.prune_rounds(&|| UnixSeconds::new(wall), &|| false, &|| at(seconds), 0)
     };
     use config::command::HoldPhase::{Held, Open};
     assert_eq!(
-        ledger_of(&manager.prune_at_start(&|| WALL)),
+        ledger_of(&manager.prune_at_start(&|| UnixSeconds::new(WALL))),
         (0, 1_000, vec![Some(Held)])
     );
     assert_eq!(ledger_of(&tick(60)), (0, 506, vec![Some(Held)]));

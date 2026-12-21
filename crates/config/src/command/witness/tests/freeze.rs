@@ -22,7 +22,7 @@ fn started_without_witness(dir: &tempfile::TempDir, now: i64) -> (ConfigManager,
     let manager = ConfigManager::open(&roots_of(dir))
         .unwrap()
         .with_live(Arc::clone(&live));
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     replay(&manager, &live, true).unwrap();
     (manager, live)
 }
@@ -241,7 +241,7 @@ fn a_generation_keeps_the_stop_of_an_uncertain_freeze() {
                     },
                 ]),
             ),
-            NOW + 120,
+            UnixSeconds::new(NOW + 120),
         )
         .unwrap_err()
         .to_string();
@@ -1123,7 +1123,10 @@ fn a_zone_made_again_turned_off_keeps_its_doubt_once_it_is_on() {
             continue;
         }
         let refused = manager
-            .submit(crate::command::tests::command("on", on.clone()), NOW + 120)
+            .submit(
+                crate::command::tests::command("on", on.clone()),
+                UnixSeconds::new(NOW + 120),
+            )
             .unwrap_err()
             .to_string();
         assert!(

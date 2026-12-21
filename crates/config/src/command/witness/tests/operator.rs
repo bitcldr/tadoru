@@ -243,7 +243,7 @@ fn a_write_that_fails_after_its_commit_warns_once_for_the_row_that_it_left() {
         seen(|| {
             let refused = manager.submit(
                 crate::command::tests::command(id, replaced(records_at("lab.test", line + 1, 7))),
-                now,
+                UnixSeconds::new(now),
             );
             assert!(refused.is_err(), "{refused:?}");
         })
@@ -377,7 +377,7 @@ fn the_gauges_reach_a_recorder_that_comes_after_the_witness_is_read() {
         .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(NOW + 10).unwrap();
-    manager.recover(NOW + 10).unwrap();
+    manager.recover(UnixSeconds::new(NOW + 10)).unwrap();
     let (_, metrics) = seen(|| {
         replay(&manager, &live, true).unwrap();
     });

@@ -4,6 +4,7 @@
 //! runs.
 
 mod accounts;
+use tadoru_core::UnixSeconds;
 use tasks::{aname, anchors, auth_log};
 mod cache_routes;
 mod challenges;
@@ -1440,7 +1441,7 @@ fn recover_last_run(
             );
         }
     }
-    let recovered = manager.recover(unix_time())?;
+    let recovered = manager.recover(UnixSeconds::new(unix_time()))?;
     // The recovery settled what the last run left, so the batch of the prune of the ledger below
     // stamps a command that it finished. The line of the step names what the recovery gave, so it
     // cannot move above the recovery.
@@ -1482,7 +1483,7 @@ fn adopt_files(manager: &config::ConfigManager) -> Result<(), Box<dyn std::error
     // A refusal is judged again at the next start, so the message says so: the cause can be the
     // build or the machine rather than the files.
     if let Some(revision) = manager
-        .adopt(unix_time())
+        .adopt(UnixSeconds::new(unix_time()))
         .map_err(|error| refuse_adoption(&error))?
     {
         tracing::info!(
@@ -1503,7 +1504,7 @@ fn reconcile_files(manager: &Arc<config::ConfigManager>) {
     let reconciler = config::watcher::Reconciler::new(Arc::clone(manager));
     // An edit that a refusal left is judged again here, once for each start, because the refusal
     // can have come from the machine, the build or a stop of the last run.
-    match reconciler.reconcile_at_start(unix_time()) {
+    match reconciler.reconcile_at_start(UnixSeconds::new(unix_time())) {
         // The pass judged nothing, so an edit made while the server was stopped
         // is not a revision, and what `load` reads below is whatever the config
         // root holds. The server still starts: refusing to answer over this
@@ -1751,7 +1752,9 @@ fn serve_and_stop(
     // From here on an edit to a config file becomes a command, so the promise
     // that these are text files you edit is one the server keeps while it runs
     // rather than only when it starts.
-    let watcher = config::watcher::Watcher::start(Arc::clone(&manager), unix_time);
+    let watcher = config::watcher::Watcher::start(Arc::clone(&manager), || {
+        tadoru_core::UnixSeconds::new(unix_time())
+    });
 
     // The snapshots and the watcher run from here, so a failure from here on goes to the stop below
     // rather than returning past it.

@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -116,7 +117,7 @@ pub(crate) fn revise(
         revision: None,
         payload: config::Payload::Batch(payloads),
     };
-    manager.submit(command, 200).unwrap();
+    manager.submit(command, UnixSeconds::new(200)).unwrap();
 }
 
 /// The answer of `request`, with its body as JSON, or as a string where it is not JSON.

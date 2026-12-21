@@ -115,7 +115,7 @@ fn the_start_finishes_a_new_journal_of_a_zone_with_a_row() {
             .unwrap();
         drop(manager);
         let before = file_journal(&dir);
-        reopened(&dir).recover(190).unwrap();
+        reopened(&dir).recover(UnixSeconds::new(190)).unwrap();
         // The new journal is not the current one of the chain, so the finish moves it aside, as
         // the next writer would.
         let named = |suffix: &str| journal(&dir).with_file_name(format!("updates.jnl.{suffix}"));
@@ -1078,7 +1078,7 @@ fn the_start_checks_a_full_window() {
     assert_eq!(placed.len(), usize::try_from(rows + 1).unwrap());
     assert!(placed.iter().all(Result::is_ok));
     let recovering = std::time::Instant::now();
-    let recovered = manager.recover(190).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(190)).unwrap();
     let recovering = recovering.elapsed();
     assert!(recovered.stopped.is_empty(), "{:?}", recovered.stopped);
     assert!(recovered.stopped_every.is_none());

@@ -445,7 +445,7 @@ fn reported() -> (tempfile::TempDir, crate::ApiState, String) {
                 revision: None,
                 payload: config::Payload::Batch(files),
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     let version = manager

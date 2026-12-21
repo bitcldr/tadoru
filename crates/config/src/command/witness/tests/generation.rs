@@ -172,7 +172,7 @@ fn an_edit_past_the_bound_is_refused_with_a_serial_to_write() {
     );
     let past = manager.submit(
         crate::command::tests::command("past", replaced(records_at("lab.test", (1 << 31) + 1, 8))),
-        NOW + 10,
+        UnixSeconds::new(NOW + 10),
     );
     let refusal = past.unwrap_err().to_string();
     assert!(
@@ -214,7 +214,10 @@ pub(super) fn crashed_at(
 ) {
     crate::command::CRASH_BEFORE.with(|crash| crash.set(Some(at)));
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.submit(crate::command::tests::command(name, payload), NOW + 10)
+        manager.submit(
+            crate::command::tests::command(name, payload),
+            UnixSeconds::new(NOW + 10),
+        )
     }));
     crate::command::CRASH_BEFORE.with(|crash| crash.set(None));
     assert!(crashed.is_err(), "the crash came at {at:?}");
@@ -270,7 +273,7 @@ fn a_failed_write_of_the_rows_refuses_the_generation() {
         .fail_next_write();
     let refused = manager.submit(
         crate::command::tests::command("edit", replaced(records_at("lab.test", 5, 9))),
-        NOW + 10,
+        UnixSeconds::new(NOW + 10),
     );
     assert!(refused.is_err(), "{refused:?}");
     let recorded = manager
@@ -307,7 +310,7 @@ fn a_write_that_fails_after_its_commit_reads_its_rows_back() {
         .fail_next_write_after_commit();
     let refused = manager.submit(
         crate::command::tests::command("edit", replaced(records_at("lab.test", 5, 9))),
-        NOW + 10,
+        UnixSeconds::new(NOW + 10),
     );
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(
@@ -516,7 +519,7 @@ fn a_change_that_does_not_name_a_zone_stops_it_at_the_bound() {
                     content: String::from("a note\n"),
                 },
             ),
-            NOW + 10,
+            UnixSeconds::new(NOW + 10),
         ));
     });
     replayed.unwrap();
@@ -529,7 +532,7 @@ fn a_change_that_does_not_name_a_zone_stops_it_at_the_bound() {
     );
     let refused = manager.submit(
         crate::command::tests::command("edit", replaced(records_at("lab.test", (1 << 31) + 2, 9))),
-        NOW + 20,
+        UnixSeconds::new(NOW + 20),
     );
     assert!(refused.is_err(), "{refused:?}");
 }
@@ -889,7 +892,10 @@ fn a_hand_edit_that_cannot_take_its_serial_is_refused_with_the_serial_to_write()
         content: format!("{}$INCLUDE hosts.zone\n", records_at("lab.test", serial, 9)),
     };
     let refused = manager
-        .submit(crate::command::tests::command("kept", edit(5)), NOW + 10)
+        .submit(
+            crate::command::tests::command("kept", edit(5)),
+            UnixSeconds::new(NOW + 10),
+        )
         .unwrap_err()
         .to_string();
     assert!(
@@ -953,7 +959,7 @@ fn an_adoption_writes_a_text_whole_where_it_cannot_take_its_serial() {
         }
         let logged = crate::testing::logged(|| {
             assert_eq!(
-                manager.adopt(NOW).unwrap(),
+                manager.adopt(UnixSeconds::new(NOW)).unwrap(),
                 Some(Revision::new(1)),
                 "split {split}"
             );
@@ -1079,7 +1085,10 @@ fn a_move_past_a_bound_refuses_an_edit_and_stops_a_rollback() {
         ),
     ] {
         let refused = lowered(bounds, || {
-            manager.submit(crate::command::tests::command(name, edit()), NOW + 10)
+            manager.submit(
+                crate::command::tests::command(name, edit()),
+                UnixSeconds::new(NOW + 10),
+            )
         });
         let refusal = refused.unwrap_err().to_string();
         assert!(
@@ -1158,7 +1167,10 @@ fn the_bound_of_the_set_credits_a_move_that_shrinks_its_text() {
         + length(records_at("a.test", 6, 7))
         + length(records_at("lab.test", 10, 8));
     let refused = lowered((None, Some(after - 1)), || {
-        manager.submit(crate::command::tests::command("short", edit()), NOW + 10)
+        manager.submit(
+            crate::command::tests::command("short", edit()),
+            UnixSeconds::new(NOW + 10),
+        )
     });
     let refusal = refused.unwrap_err().to_string();
     assert!(refusal.contains("octets in total"), "{refusal}");
@@ -1206,7 +1218,7 @@ fn a_bystander_that_cannot_take_its_serial_waits() {
                     content: String::from("a note\n"),
                 },
             ),
-            NOW + 10,
+            UnixSeconds::new(NOW + 10),
         ));
     });
     replayed.unwrap();
@@ -1328,7 +1340,7 @@ fn the_start_finishes_the_projection_of_a_moved_text() {
         let revision = manager.generations.current().unwrap();
         let manager = Arc::new(manager);
         let reconciled = crate::watcher::Reconciler::new(Arc::clone(&manager))
-            .reconcile(NOW + 110)
+            .reconcile(UnixSeconds::new(NOW + 110))
             .unwrap();
         assert!(
             reconciled.applied.is_empty(),
@@ -1353,7 +1365,7 @@ fn a_reconcile_after_a_failed_projection_takes_the_moved_edit_as_the_servers() {
     let revision = manager.generations.current().unwrap();
     let manager = Arc::new(manager);
     let reconciler = crate::watcher::Reconciler::new(Arc::clone(&manager));
-    let reconciled = reconciler.reconcile(NOW + 20).unwrap();
+    let reconciled = reconciler.reconcile(UnixSeconds::new(NOW + 20)).unwrap();
     assert!(reconciled.applied.is_empty(), "{reconciled:?}");
     assert_eq!(manager.generations.current().unwrap(), revision);
     assert_eq!(served(&live, "lab-test").0, 2);
@@ -1362,7 +1374,7 @@ fn a_reconcile_after_a_failed_projection_takes_the_moved_edit_as_the_servers() {
         records_at("lab.test", 7, 8),
     )
     .unwrap();
-    let reconciled = reconciler.reconcile(NOW + 30).unwrap();
+    let reconciled = reconciler.reconcile(UnixSeconds::new(NOW + 30)).unwrap();
     assert_eq!(reconciled.applied.len(), 1, "{reconciled:?}");
     assert_eq!(served(&live, "lab-test").0, 7);
 }
@@ -1400,7 +1412,7 @@ fn an_unrelated_generation_keeps_the_binding_of_a_moved_edit() {
     assert_eq!(carried.len(), 1, "{carried:?}");
     let manager = Arc::new(manager);
     let reconciled = crate::watcher::Reconciler::new(Arc::clone(&manager))
-        .reconcile(NOW + 30)
+        .reconcile(UnixSeconds::new(NOW + 30))
         .unwrap();
     assert!(reconciled.applied.is_empty(), "{reconciled:?}");
     assert_eq!(manager.generations.current().unwrap(), revision);
@@ -1442,7 +1454,7 @@ fn a_zone_moved_again_keeps_the_binding_of_its_first_edit() {
     assert_eq!(carried, [(2, 3), (1, 2)]);
     let manager = Arc::new(manager);
     let reconciled = crate::watcher::Reconciler::new(Arc::clone(&manager))
-        .reconcile(NOW + 30)
+        .reconcile(UnixSeconds::new(NOW + 30))
         .unwrap();
     assert!(reconciled.applied.is_empty(), "{reconciled:?}");
     assert_eq!(manager.generations.current().unwrap(), revision);
@@ -1519,7 +1531,7 @@ fn an_import_over_a_kept_frozen_journal_checks_the_bound_from_its_head() {
         }
         let made = manager.submit(
             crate::command::tests::command("import", zone_files("new-test", "new.test", H, 9)),
-            NOW + 10,
+            UnixSeconds::new(NOW + 10),
         );
         match lands {
             false => {

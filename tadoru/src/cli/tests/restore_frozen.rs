@@ -535,7 +535,7 @@ pub(super) fn orphan_or_waiting(kind: Kind, at: ArchiveAt) -> (tempfile::TempDir
                     file("records.zone", ZONE),
                 ]),
             },
-            150,
+            UnixSeconds::new(150),
         )
         .unwrap();
     super::witness_commands::a_start(&roots);
@@ -677,7 +677,7 @@ fn started(roots: &Roots) -> (ConfigManager, std::sync::Arc<settings::Live>) {
         .unwrap()
         .with_live(std::sync::Arc::clone(&live));
     manager.witness().open_witness(now.value()).unwrap();
-    manager.recover(now.value()).unwrap();
+    manager.recover(now).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager
@@ -749,7 +749,7 @@ fn a_change(roots: &Roots, id: &str) {
                     content: "# a note\n".into(),
                 },
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
 }
@@ -1016,7 +1016,7 @@ fn a_thaw_after_marks_out_of_order_still_says_to_start_first() {
                     file("records.zone", ZONE),
                 ]),
             },
-            150,
+            UnixSeconds::new(150),
         )
         .unwrap();
     super::witness_commands::a_start(&roots);

@@ -47,7 +47,7 @@ fn door() -> (tempfile::TempDir, axum::Router, crate::ApiState, String) {
                     content: format!("api_trust = [\"192.0.2.0/24\"]\n{text}"),
                 },
             },
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     let tester = state.auth.account_named("tester").unwrap().unwrap();

@@ -2,6 +2,7 @@
 //! check, with a listed entry under `onion`.
 
 use std::path::{Path, PathBuf};
+use tadoru_core::UnixSeconds;
 
 use tadoru_core::{Addresses, Bypass, Forwarder, Proxy, ProxyKind, RequestKind, Routes};
 
@@ -55,7 +56,10 @@ fn the_history_keeps_a_listed_entry_under_onion() {
     let manager = crate::ConfigManager::open(&roots).unwrap();
     let before = manager.generations().current().unwrap();
     let refused = manager
-        .submit(command("onion", replace("server.toml", LISTED_ONION)), 100)
+        .submit(
+            command("onion", replace("server.toml", LISTED_ONION)),
+            UnixSeconds::new(100),
+        )
         .expect_err("submit refuses it");
     assert!(
         refused.to_string().contains("under onion with addresses"),
@@ -98,7 +102,10 @@ fn submit_and_snapshot_of_route_by_the_node_of_the_set() {
             replace("server.toml", server),
         ]);
         manager
-            .submit(command(&format!("{name}-socks"), both), 100)
+            .submit(
+                command(&format!("{name}-socks"), both),
+                UnixSeconds::new(100),
+            )
             .unwrap();
         let current = manager
             .generations()
@@ -112,7 +119,7 @@ fn submit_and_snapshot_of_route_by_the_node_of_the_set() {
         let refused = {
             manager.submit(
                 command(&format!("{name}-direct"), replace("node.toml", "")),
-                200,
+                UnixSeconds::new(200),
             )
         }
         .expect_err(server);
@@ -135,7 +142,10 @@ fn a_running_generation_with_a_listed_onion_entry_starts_with_a_warning() {
     crate::prepare(&roots).unwrap();
     let manager = crate::ConfigManager::open(&roots).unwrap();
     crate::testing::as_older_build(|| {
-        manager.submit(command("older", replace("server.toml", LISTED_ONION)), 100)
+        manager.submit(
+            command("older", replace("server.toml", LISTED_ONION)),
+            UnixSeconds::new(100),
+        )
     })
     .unwrap();
     let running = manager
@@ -164,7 +174,7 @@ fn a_running_generation_with_a_listed_onion_entry_starts_with_a_warning() {
     let kept = manager
         .submit(
             command("kept", replace("node.toml", "name = \"dns1\"\n")),
-            200,
+            UnixSeconds::new(200),
         )
         .expect_err("a change that keeps the entry");
     assert!(
@@ -174,13 +184,16 @@ fn a_running_generation_with_a_listed_onion_entry_starts_with_a_warning() {
     assert_eq!(manager.generations().current().unwrap(), Some(running));
     // The way out: the entry taken out.
     manager
-        .submit(command("out", replace("server.toml", "")), 300)
+        .submit(
+            command("out", replace("server.toml", "")),
+            UnixSeconds::new(300),
+        )
         .unwrap();
     // A rollback to the generation that held it is refused.
     let back = manager
         .submit(
             command("back", crate::command::Payload::Rollback { to: running }),
-            400,
+            UnixSeconds::new(400),
         )
         .expect_err("a rollback to the entry");
     assert!(
@@ -215,7 +228,7 @@ fn the_running_anchors_keep_a_named_and_a_kept_entry() {
         )
         .unwrap();
         let manager = crate::ConfigManager::open(&roots).unwrap();
-        let adopted = crate::testing::as_older_build(|| manager.adopt(now));
+        let adopted = crate::testing::as_older_build(|| manager.adopt(UnixSeconds::new(now)));
         assert!(adopted.unwrap().is_some(), "{name}: a start takes it");
         // The named entry stays, and the listed onion entry is taken out, which a change must do.
         let kept = match name {
@@ -223,7 +236,10 @@ fn the_running_anchors_keep_a_named_and_a_kept_entry() {
             _ => format!("max_retries = 7\n{ended}"),
         };
         manager
-            .submit(command(name, replace("server.toml", &kept)), now)
+            .submit(
+                command(name, replace("server.toml", &kept)),
+                UnixSeconds::new(now),
+            )
             .unwrap_or_else(|error| panic!("{name}: an entry that ended and stays: {error}"));
     }
 }
@@ -242,7 +258,9 @@ fn a_change_that_takes_the_socks5_route_from_a_named_entry_is_refused() {
         replace("node.toml", NODE_SOCKS),
         replace("server.toml", SERVER_NAMED),
     ]);
-    manager.submit(command("socks", both), 100).unwrap();
+    manager
+        .submit(command("socks", both), UnixSeconds::new(100))
+        .unwrap();
     let running = manager.generations().current().unwrap();
     let proxy = "outbound_proxy = \"socks5://127.0.0.1:9050\"\n";
     for (name, node) in [
@@ -264,7 +282,10 @@ fn a_change_that_takes_the_socks5_route_from_a_named_entry_is_refused() {
         ),
     ] {
         let refused = manager
-            .submit(command(name, replace("node.toml", &node)), 200)
+            .submit(
+                command(name, replace("node.toml", &node)),
+                UnixSeconds::new(200),
+            )
             .expect_err(name);
         let words = refused.to_string();
         assert!(words.contains(NO_LIST), "{name}: {words}");
@@ -285,7 +306,10 @@ fn an_unchanged_check_of_a_listed_onion_entry_logs_no_warning() {
     crate::prepare(&roots).unwrap();
     let manager = crate::ConfigManager::open(&roots).unwrap();
     crate::testing::as_older_build(|| {
-        manager.submit(command("older", replace("server.toml", LISTED_ONION)), 100)
+        manager.submit(
+            command("older", replace("server.toml", LISTED_ONION)),
+            UnixSeconds::new(100),
+        )
     })
     .unwrap();
     let running = manager.generations().current().unwrap();
@@ -296,7 +320,7 @@ fn an_unchanged_check_of_a_listed_onion_entry_logs_no_warning() {
                 .check(
                     &command("again", replace("server.toml", LISTED_ONION)),
                     true,
-                    200,
+                    UnixSeconds::new(200),
                 )
                 .outcome,
         );

@@ -3,6 +3,7 @@
 
 use tadoru_core::ChangeOrigin;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use crate::command::tests::{id, manager};
 use crate::command::{Command, CommandError, ConfigManager, Payload};
@@ -27,7 +28,9 @@ fn write(
             content: content.into(),
         },
     };
-    manager.submit(command, NOW).map(|done| done.revision)
+    manager
+        .submit(command, UnixSeconds::new(NOW))
+        .map(|done| done.revision)
 }
 
 /// The refusal of the configuration in `answer`.
@@ -75,7 +78,10 @@ fn the_first_start_adopts_a_local_root() {
     let place = dir.path().join("config").join("zones").join("root");
     std::fs::create_dir_all(&place).unwrap();
     std::fs::write(place.join("zone.toml"), LOCAL_ROOT).unwrap();
-    let revision = manager.adopt(NOW).unwrap().expect("a first revision");
+    let revision = manager
+        .adopt(UnixSeconds::new(NOW))
+        .unwrap()
+        .expect("a first revision");
     assert_eq!(
         root_of(&manager, revision.value()),
         (Some(String::from("root")), true)
@@ -88,13 +94,16 @@ fn the_first_start_adopts_a_local_root() {
 #[test]
 fn the_watcher_takes_a_local_root_by_a_hand_edit() {
     let (dir, manager) = manager();
-    let first = manager.adopt(NOW).unwrap().expect("a first revision");
+    let first = manager
+        .adopt(UnixSeconds::new(NOW))
+        .unwrap()
+        .expect("a first revision");
     let manager = std::sync::Arc::new(manager);
     let place = dir.path().join("config").join("zones").join("root");
     std::fs::create_dir_all(&place).unwrap();
     std::fs::write(place.join("zone.toml"), LOCAL_ROOT).unwrap();
     let reconciler = crate::watcher::Reconciler::new(std::sync::Arc::clone(&manager));
-    let done = reconciler.reconcile(NOW + 10).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(NOW + 10)).unwrap();
     assert!(done.refused.is_empty(), "{done:?}");
     let edited = manager.generations.current().unwrap().unwrap();
     assert_ne!(edited, first, "{done:?}");
@@ -110,7 +119,10 @@ fn the_watcher_takes_a_local_root_by_a_hand_edit() {
 #[test]
 fn the_pass_of_a_start_takes_a_local_root_written_while_stopped() {
     let (dir, manager) = manager();
-    let first = manager.adopt(NOW).unwrap().expect("a first revision");
+    let first = manager
+        .adopt(UnixSeconds::new(NOW))
+        .unwrap()
+        .expect("a first revision");
     drop(manager);
     let place = dir.path().join("config").join("zones").join("root");
     std::fs::create_dir_all(&place).unwrap();
@@ -118,7 +130,7 @@ fn the_pass_of_a_start_takes_a_local_root_written_while_stopped() {
     let stopped =
         std::sync::Arc::new(ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap());
     let done = crate::watcher::Reconciler::new(std::sync::Arc::clone(&stopped))
-        .reconcile_at_start(NOW + 10)
+        .reconcile_at_start(UnixSeconds::new(NOW + 10))
         .unwrap();
     assert!(done.refused.is_empty(), "{done:?}");
     let started = stopped.generations.current().unwrap().unwrap();
@@ -143,7 +155,10 @@ fn a_rollback_to_a_revision_with_a_local_root_lands() {
             path: std::path::PathBuf::from("zones/root/zone.toml"),
         },
     };
-    let without = manager.submit(delete, NOW + 10).unwrap().revision;
+    let without = manager
+        .submit(delete, UnixSeconds::new(NOW + 10))
+        .unwrap()
+        .revision;
     assert_eq!(root_of(&manager, without.value()).0, None);
     let back = Command {
         id: id("back"),
@@ -152,7 +167,7 @@ fn a_rollback_to_a_revision_with_a_local_root_lands() {
         payload: Payload::Rollback { to: with_root },
     };
     let rolled = manager
-        .submit(back, NOW + 20)
+        .submit(back, UnixSeconds::new(NOW + 20))
         .expect("the rollback")
         .revision;
     assert_eq!(manager.generations.current().unwrap(), Some(rolled));
@@ -201,7 +216,9 @@ fn a_change_of_the_settings_of_a_local_root_lands() {
                 value: value.to_string(),
             },
         };
-        manager.submit(command, at).map(|done| done.revision)
+        manager
+            .submit(command, UnixSeconds::new(at))
+            .map(|done| done.revision)
     };
     set("off", false, NOW + 10).expect("a change with no trace");
     let place = dir.path().join("state").join(crate::ZONES_DIR).join("root");
@@ -234,7 +251,9 @@ fn a_local_root_over_a_journal_takes_no_change_of_kind() {
             revision: None,
             payload,
         };
-        manager.submit(command, at).map(|done| done.revision)
+        manager
+            .submit(command, UnixSeconds::new(at))
+            .map(|done| done.revision)
     };
     submit(
         "delete-primary",
@@ -332,7 +351,9 @@ fn a_checkpoint_of_a_local_root_is_refused_before_the_journal() {
             revision: None,
             payload,
         };
-        manager.submit(command, at).map(|done| done.revision)
+        manager
+            .submit(command, UnixSeconds::new(at))
+            .map(|done| done.revision)
     };
     submit(
         "delete-primary",
@@ -418,7 +439,9 @@ fn a_journal_that_does_not_read_holds_no_file_of_a_local_root() {
             revision: None,
             payload,
         };
-        manager.submit(command, at).map(|done| done.revision)
+        manager
+            .submit(command, UnixSeconds::new(at))
+            .map(|done| done.revision)
     };
     submit(
         "off",

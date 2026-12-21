@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -475,7 +476,7 @@ async fn an_absent_file_is_added_and_an_empty_body_empties_it() {
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     assert_eq!(running(&manager), before + 1);
     assert_eq!(stored(&manager), Some((Vec::new(), config::Scope::Shared)));
-    let row = manager.audit(0, 1).unwrap().remove(0);
+    let row = manager.audit(UnixSeconds::new(0), 1).unwrap().remove(0);
     assert_eq!(row.revision, Some(Revision::new(before + 1)));
     assert!(row.summary.contains("blocking.toml"), "{}", row.summary);
 

@@ -365,7 +365,7 @@ fn an_edit_that_raises_the_room_of_the_set_past_the_whole_is_refused() {
                     path: std::path::PathBuf::from("notes/fits.md"),
                 },
             ),
-            160,
+            UnixSeconds::new(160),
         )
         .unwrap();
 
@@ -377,7 +377,7 @@ fn an_edit_that_raises_the_room_of_the_set_past_the_whole_is_refused() {
     let revision = manager.generations.current().unwrap();
     let refused = manager.submit(
         crate::command::tests::command("big", sized_note("big", 1000)),
-        210,
+        UnixSeconds::new(210),
     );
     let Err(CommandError::Invalid(error)) = refused else {
         panic!("the edit is refused: {refused:?}");
@@ -440,9 +440,16 @@ fn a_dry_run_says_what_the_save_says() {
         ("11", "max_retries"),
         ("7", "the certificate does not read"),
     ] {
-        let checked = invalid(manager.check(&set("dry", value), true, 200).outcome);
+        let checked = invalid(
+            manager
+                .check(&set("dry", value), true, UnixSeconds::new(200))
+                .outcome,
+        );
         assert!(checked.contains(says), "{checked}");
-        assert_eq!(invalid(manager.submit(set(value, value), 200)), checked);
+        assert_eq!(
+            invalid(manager.submit(set(value, value), UnixSeconds::new(200))),
+            checked
+        );
     }
 
     // The tag of the running revision with another record, as from before a restore.
@@ -452,8 +459,11 @@ fn a_dry_run_says_what_the_save_says() {
     other.tags[0].record[0] ^= 1;
     stale.revision = Some(other);
     for answer in [
-        manager.check(&stale, true, 210).outcome.map(drop),
-        manager.submit(stale, 210).map(drop),
+        manager
+            .check(&stale, true, UnixSeconds::new(210))
+            .outcome
+            .map(drop),
+        manager.submit(stale, UnixSeconds::new(210)).map(drop),
     ] {
         let said = format!("revision {current}");
         assert!(
@@ -462,7 +472,10 @@ fn a_dry_run_says_what_the_save_says() {
         );
     }
 
-    let checked = manager.check(&set("dry", "4"), true, 220).outcome.unwrap();
+    let checked = manager
+        .check(&set("dry", "4"), true, UnixSeconds::new(220))
+        .outcome
+        .unwrap();
     let crate::CheckedChange::Passed { revision, .. } = checked else {
         panic!("the good change did not pass: {checked:?}");
     };
@@ -473,14 +486,20 @@ fn a_dry_run_says_what_the_save_says() {
         value: "3".into(),
     };
     let checked = manager
-        .check(&crate::command::tests::command("dry", workers), true, 220)
+        .check(
+            &crate::command::tests::command("dry", workers),
+            true,
+            UnixSeconds::new(220),
+        )
         .outcome;
     let Ok(crate::CheckedChange::Passed { node, .. }) = checked else {
         panic!("the change of node.toml did not pass: {checked:?}");
     };
     let three = std::num::NonZeroUsize::new(3).map(settings::node::Workers::Fixed);
     assert_eq!(Some(node.udp_workers()), three, "the node of the change");
-    let applied = manager.submit_if_changed(set("good", "4"), 220).unwrap();
+    let applied = manager
+        .submit_if_changed(set("good", "4"), UnixSeconds::new(220))
+        .unwrap();
     // The three refused saves above spent numbers, so the save is not the revision after the
     // running one. The dry runs of the refusal of the hook and of the good change judged the
     // number that their saves got.
@@ -498,12 +517,15 @@ fn a_dry_run_says_what_the_save_says() {
         manager.generations.current().unwrap(),
         Some(applied.revision)
     );
-    let again = manager.check(&set("dry", "4"), true, 230).outcome.unwrap();
+    let again = manager
+        .check(&set("dry", "4"), true, UnixSeconds::new(230))
+        .outcome
+        .unwrap();
     assert!(
         matches!(again, crate::CheckedChange::Unchanged { revision, .. } if revision == applied.revision),
         "{again:?}"
     );
-    let repeated = manager.submit_if_changed(set("again", "4"), 230);
+    let repeated = manager.submit_if_changed(set("again", "4"), UnixSeconds::new(230));
     assert!(
         matches!(&repeated, Err(CommandError::AlreadyApplied(done)) if done.revision == applied.revision),
         "{repeated:?}"
@@ -528,12 +550,15 @@ fn a_dry_run_says_what_the_save_says() {
             .check(
                 &crate::command::tests::command("dry", forward.clone()),
                 true,
-                260,
+                UnixSeconds::new(260),
             )
             .outcome,
     );
     assert!(checked.contains("forward"), "{checked}");
-    let saved = manager.submit(crate::command::tests::command("forward", forward), 260);
+    let saved = manager.submit(
+        crate::command::tests::command("forward", forward),
+        UnixSeconds::new(260),
+    );
     assert_eq!(invalid(saved), checked);
 
     let head = manager.journal_head(&example_test()).unwrap();
@@ -548,7 +573,11 @@ fn a_dry_run_says_what_the_save_says() {
     ] {
         let refused = invalid(
             manager
-                .check(&crate::command::tests::command("dry", payload), true, 270)
+                .check(
+                    &crate::command::tests::command("dry", payload),
+                    true,
+                    UnixSeconds::new(270),
+                )
                 .outcome,
         );
         assert!(
@@ -559,7 +588,7 @@ fn a_dry_run_says_what_the_save_says() {
     // A payload that makes no revision meets the words of its save.
     let checked = invalid(
         manager
-            .check(&command("u2", add("b", 2)), true, 280)
+            .check(&command("u2", add("b", 2)), true, UnixSeconds::new(280))
             .outcome,
     );
     assert!(
@@ -567,15 +596,20 @@ fn a_dry_run_says_what_the_save_says() {
         "{checked}"
     );
     assert_eq!(
-        invalid(manager.submit(command("u2", add("b", 2)), 280)),
+        invalid(manager.submit(command("u2", add("b", 2)), UnixSeconds::new(280))),
         checked
     );
 
     // A manager that is stopping refuses both.
     manager.close();
     for answer in [
-        manager.check(&set("dry", "5"), true, 290).outcome.map(drop),
-        manager.submit(set("closed", "5"), 290).map(drop),
+        manager
+            .check(&set("dry", "5"), true, UnixSeconds::new(290))
+            .outcome
+            .map(drop),
+        manager
+            .submit(set("closed", "5"), UnixSeconds::new(290))
+            .map(drop),
     ] {
         assert!(matches!(answer, Err(CommandError::Stopping)), "{answer:?}");
     }
@@ -584,7 +618,9 @@ fn a_dry_run_says_what_the_save_says() {
     let (dir, manager, _live, frozen) = frozen_serving();
     // A command in the ledger, whose key the thaw that waits still holds back, as the record
     // of its save comes after the thaw.
-    manager.submit(set("early", "3"), 390).unwrap();
+    manager
+        .submit(set("early", "3"), UnixSeconds::new(390))
+        .unwrap();
     std::fs::write(
         root_records(&dir),
         records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
@@ -601,17 +637,31 @@ fn a_dry_run_says_what_the_save_says() {
             crate::ThawSerial::AsWritten,
         )
         .unwrap();
-    let checked = invalid(manager.check(&set("dry", "5"), true, 410).outcome);
+    let checked = invalid(
+        manager
+            .check(&set("dry", "5"), true, UnixSeconds::new(410))
+            .outcome,
+    );
     assert!(
         checked.contains("a thaw of zone example-test waits for the start to append it"),
         "{checked}"
     );
-    assert_eq!(invalid(manager.submit(set("waiting", "5"), 410)), checked);
     assert_eq!(
-        invalid(manager.check(&set("early", "3"), false, 410).outcome),
+        invalid(manager.submit(set("waiting", "5"), UnixSeconds::new(410))),
         checked
     );
-    assert_eq!(invalid(manager.submit(set("early", "3"), 410)), checked);
+    assert_eq!(
+        invalid(
+            manager
+                .check(&set("early", "3"), false, UnixSeconds::new(410))
+                .outcome
+        ),
+        checked
+    );
+    assert_eq!(
+        invalid(manager.submit(set("early", "3"), UnixSeconds::new(410))),
+        checked
+    );
 }
 
 /// A dry run for a save with a key answers as that save: a key that names a command gets the
@@ -632,8 +682,10 @@ fn a_keyed_dry_run_answers_as_the_keyed_save() {
             },
         )
     };
-    let applied = manager.submit(set("first", "4"), 200).unwrap();
-    let refused = invalid(manager.submit(set("bad", "11"), 210));
+    let applied = manager
+        .submit(set("first", "4"), UnixSeconds::new(200))
+        .unwrap();
+    let refused = invalid(manager.submit(set("bad", "11"), UnixSeconds::new(210)));
     let before = (
         tree(dir.path()),
         ledger(&dir),
@@ -642,10 +694,12 @@ fn a_keyed_dry_run_answers_as_the_keyed_save() {
 
     for answer in [
         manager
-            .check(&set("first", "4"), false, 220)
+            .check(&set("first", "4"), false, UnixSeconds::new(220))
             .outcome
             .map(drop),
-        manager.submit(set("first", "4"), 220).map(drop),
+        manager
+            .submit(set("first", "4"), UnixSeconds::new(220))
+            .map(drop),
     ] {
         assert!(
             matches!(&answer, Err(CommandError::AlreadyApplied(done)) if *done == applied),
@@ -657,15 +711,19 @@ fn a_keyed_dry_run_answers_as_the_keyed_save() {
     // command.
     for answer in [
         manager
-            .check(&set("bad", "11"), false, 220)
+            .check(&set("bad", "11"), false, UnixSeconds::new(220))
             .outcome
             .map(drop),
-        manager.submit(set("bad", "11"), 220).map(drop),
         manager
-            .check(&set("bad", "11"), true, 220)
+            .submit(set("bad", "11"), UnixSeconds::new(220))
+            .map(drop),
+        manager
+            .check(&set("bad", "11"), true, UnixSeconds::new(220))
             .outcome
             .map(drop),
-        manager.submit_if_changed(set("bad", "11"), 220).map(drop),
+        manager
+            .submit_if_changed(set("bad", "11"), UnixSeconds::new(220))
+            .map(drop),
     ] {
         assert!(
             matches!(&answer, Err(CommandError::AlreadyFailed { problem, .. }) if refused.contains(problem.as_str())),
@@ -674,13 +732,13 @@ fn a_keyed_dry_run_answers_as_the_keyed_save() {
     }
     // The same change under a key that names nothing: no shortcut, where the dry run without
     // a key answers unchanged.
-    let unkeyed = manager.check(&set("other", "4"), true, 220);
+    let unkeyed = manager.check(&set("other", "4"), true, UnixSeconds::new(220));
     assert!(
         matches!(unkeyed.outcome, Ok(crate::CheckedChange::Unchanged { revision, .. }) if revision == applied.revision),
         "{unkeyed:?}"
     );
     assert!(!unkeyed.results_owed);
-    let keyed = manager.check(&set("fresh", "4"), false, 220);
+    let keyed = manager.check(&set("fresh", "4"), false, UnixSeconds::new(220));
     assert!(
         matches!(
             keyed.outcome,
@@ -697,7 +755,9 @@ fn a_keyed_dry_run_answers_as_the_keyed_save() {
     );
     assert!(before == after, "a keyed dry run wrote something");
     // The key stayed free: its save makes a revision of the same content.
-    let saved = manager.submit(set("fresh", "4"), 230).unwrap();
+    let saved = manager
+        .submit(set("fresh", "4"), UnixSeconds::new(230))
+        .unwrap();
     assert!(saved.revision > applied.revision, "{saved:?}");
 
     // A stale `If-Match` without a key, refused by its save: its repeat gets that refusal.
@@ -709,14 +769,19 @@ fn a_keyed_dry_run_answers_as_the_keyed_save() {
         stale.revision = Some(other);
         stale
     };
-    let first = manager.submit_if_changed(stale(), 240);
+    let first = manager.submit_if_changed(stale(), UnixSeconds::new(240));
     assert!(
         matches!(first, Err(CommandError::Stale { .. })),
         "{first:?}"
     );
     for answer in [
-        manager.check(&stale(), true, 250).outcome.map(drop),
-        manager.submit_if_changed(stale(), 250).map(drop),
+        manager
+            .check(&stale(), true, UnixSeconds::new(250))
+            .outcome
+            .map(drop),
+        manager
+            .submit_if_changed(stale(), UnixSeconds::new(250))
+            .map(drop),
     ] {
         assert!(
             matches!(&answer, Err(CommandError::AlreadyFailed { .. })),
@@ -739,7 +804,11 @@ fn a_dry_run_says_where_the_try_of_the_save_can_change_it() {
         .unwrap();
     let big = || crate::command::tests::command("big", sized_note("big", 1000));
     let small = || crate::command::tests::command("small", sized_note("small", 10));
-    assert!(!manager.check(&small(), true, 210).results_owed);
+    assert!(
+        !manager
+            .check(&small(), true, UnixSeconds::new(210))
+            .results_owed
+    );
 
     manager.owed.lock().unwrap().insert(
         None,
@@ -747,12 +816,12 @@ fn a_dry_run_says_where_the_try_of_the_save_can_change_it() {
             row: "the test's".into(),
         },
     );
-    let every = manager.check(&small(), true, 210);
+    let every = manager.check(&small(), true, UnixSeconds::new(210));
     assert!(!every.results_owed, "{every:?}");
     manager.owed.lock().unwrap().clear();
 
     let room = "once each zone with updates is checkpointed";
-    let refused = manager.check(&big(), true, 215);
+    let refused = manager.check(&big(), true, UnixSeconds::new(215));
     assert!(
         matches!(&refused.outcome, Err(CommandError::Invalid(error)) if error.to_string().contains(room)),
         "{refused:?}"
@@ -772,7 +841,7 @@ fn a_dry_run_says_where_the_try_of_the_save_can_change_it() {
             value: "11".into(),
         },
     );
-    let refused = manager.check(&out_of_range, true, 220);
+    let refused = manager.check(&out_of_range, true, UnixSeconds::new(220));
     assert!(
         matches!(&refused.outcome, Err(CommandError::Invalid(_))),
         "{refused:?}"
@@ -781,12 +850,12 @@ fn a_dry_run_says_where_the_try_of_the_save_can_change_it() {
         refused.results_owed,
         "a refusal said nothing of the owed result"
     );
-    let passed = manager.check(&big(), true, 220);
+    let passed = manager.check(&big(), true, UnixSeconds::new(220));
     assert!(
         matches!(passed.outcome, Ok(crate::CheckedChange::Passed { .. })) && passed.results_owed,
         "{passed:?}"
     );
-    let saved = invalid(manager.submit(big(), 230));
+    let saved = invalid(manager.submit(big(), UnixSeconds::new(230)));
     assert!(saved.contains(room), "{saved}");
 }
 
@@ -809,7 +878,7 @@ fn a_dry_run_over_a_damaged_journal_says_no_zone_is_stopped() {
     let note = || crate::command::tests::command("note", sized_note("note", 10));
     let mut checked = None;
     let logged = warnings("the zone is stopped", || {
-        checked = Some(manager.check(&note(), true, 210).outcome);
+        checked = Some(manager.check(&note(), true, UnixSeconds::new(210)).outcome);
     });
     assert_eq!(logged, 0, "the dry run logged a stop");
     assert!(
@@ -817,7 +886,7 @@ fn a_dry_run_over_a_damaged_journal_says_no_zone_is_stopped() {
         "{checked:?}"
     );
     let logged = warnings("the zone is stopped", || {
-        manager.submit(note(), 220).unwrap();
+        manager.submit(note(), UnixSeconds::new(220)).unwrap();
     });
     assert_eq!(logged, 1, "the save logged no stop");
 }
@@ -842,12 +911,15 @@ fn a_dry_run_keeps_nothing() {
     );
     let big = || crate::command::tests::command("big", sized_note("big", 1000));
     let small = || crate::command::tests::command("small", sized_note("small", 10));
-    let refused = invalid(manager.check(&big(), true, 210).outcome);
+    let refused = invalid(manager.check(&big(), true, UnixSeconds::new(210)).outcome);
     assert!(
         refused.contains("once each zone with updates is checkpointed"),
         "{refused}"
     );
-    let passed = manager.check(&small(), true, 210).outcome.unwrap();
+    let passed = manager
+        .check(&small(), true, UnixSeconds::new(210))
+        .outcome
+        .unwrap();
     assert!(
         matches!(passed, crate::CheckedChange::Passed { .. }),
         "{passed:?}"
@@ -864,11 +936,14 @@ fn a_dry_run_keeps_nothing() {
         "the dry run kept the bound of a text"
     );
 
-    assert_eq!(invalid(manager.submit(big(), 220)), refused);
+    assert_eq!(
+        invalid(manager.submit(big(), UnixSeconds::new(220))),
+        refused
+    );
     assert!(due(&manager), "the save noted the zone due for room");
     manager.checkpoints.lock().unwrap().due.clear();
     manager.checkpoints.lock().unwrap().texts.clear();
-    manager.submit(small(), 230).unwrap();
+    manager.submit(small(), UnixSeconds::new(230)).unwrap();
     assert!(
         !manager.checkpoints.lock().unwrap().texts.is_empty(),
         "the save kept no bound"
@@ -889,7 +964,7 @@ fn an_edit_that_lowers_the_room_of_the_set_passes_past_the_whole() {
     manager.set_room_for_tests(u64::MAX, before - 3000);
     let refused = manager.submit(
         crate::command::tests::command("more", sized_note("more", 1)),
-        210,
+        UnixSeconds::new(210),
     );
     assert!(
         matches!(refused, Err(CommandError::Invalid(_))),
@@ -903,7 +978,7 @@ fn an_edit_that_lowers_the_room_of_the_set_passes_past_the_whole() {
                     path: std::path::PathBuf::from("notes/old.md"),
                 },
             ),
-            220,
+            UnixSeconds::new(220),
         )
         .unwrap();
 }
@@ -925,7 +1000,7 @@ fn a_zone_held_stopped_counts_a_whole_file_in_the_room_of_a_generation() {
     });
     let refused = manager.submit(
         crate::command::tests::command("n1", sized_note("n1", 100)),
-        200,
+        UnixSeconds::new(200),
     );
     assert!(
         matches!(refused, Err(CommandError::Invalid(_))),
@@ -962,7 +1037,7 @@ fn a_zone_listed_unmarked_counts_a_whole_file_in_the_room_of_a_generation() {
     manager.set_room_for_tests(4000, real + 1000);
     let refused = manager.submit(
         crate::command::tests::command("n1", sized_note("n1", 100)),
-        400,
+        UnixSeconds::new(400),
     );
     let Err(CommandError::Invalid(error)) = refused else {
         panic!("the edit is refused: {refused:?}");
@@ -994,7 +1069,7 @@ fn with_no_live_snapshot_an_edit_that_lowers_the_room_still_passes() {
         manager.live = starting.then(|| Arc::new(Live::starting()));
         let refused = manager.submit(
             crate::command::tests::command("more", sized_note("more", 10)),
-            210,
+            UnixSeconds::new(210),
         );
         assert!(
             matches!(refused, Err(CommandError::Invalid(_))),
@@ -1008,7 +1083,7 @@ fn with_no_live_snapshot_an_edit_that_lowers_the_room_still_passes() {
                         path: std::path::PathBuf::from("notes/old.md"),
                     },
                 ),
-                220,
+                UnixSeconds::new(220),
             )
             .unwrap_or_else(|error| panic!("starting {starting}: {error}"));
     }
@@ -1044,7 +1119,7 @@ fn with_no_live_snapshot_a_stopped_zone_counts_in_the_bound_of_the_running_room(
                         path: std::path::PathBuf::from("notes/old.md"),
                     },
                 ),
-                220,
+                UnixSeconds::new(220),
             )
             .unwrap_or_else(|error| panic!("starting {starting}: {error}"));
     }
@@ -1071,7 +1146,7 @@ fn a_rollback_past_the_room_of_the_set_warns_and_activates() {
                     path: std::path::PathBuf::from("notes/big.md"),
                 },
             ),
-            210,
+            UnixSeconds::new(210),
         )
         .unwrap();
     manager.set_room_for_tests(4000, running_room(&manager, &live) + 100);
@@ -1110,13 +1185,13 @@ fn a_sequence_of_edits_past_the_whole_cannot_climb_back() {
                     path: std::path::PathBuf::from("notes/old.md"),
                 },
             ),
-            210,
+            UnixSeconds::new(210),
         )
         .unwrap();
     // Below the count before the first edit, and above the count after it.
     let refused = manager.submit(
         crate::command::tests::command("back", sized_note("back", 2000)),
-        220,
+        UnixSeconds::new(220),
     );
     assert!(
         matches!(refused, Err(CommandError::Invalid(_))),
@@ -1157,7 +1232,10 @@ fn an_adoption_past_the_room_of_the_set_warns_and_activates() {
     let warned = room_warnings();
     let before = manager.generations.current().unwrap();
     manager
-        .submit(crate::command::tests::command("adopt", Payload::Adopt), 300)
+        .submit(
+            crate::command::tests::command("adopt", Payload::Adopt),
+            UnixSeconds::new(300),
+        )
         .unwrap();
     assert_ne!(manager.generations.current().unwrap(), before, "activated");
     assert_eq!(room_warnings(), warned + 1, "one warning");

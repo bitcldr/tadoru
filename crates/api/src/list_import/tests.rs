@@ -101,12 +101,18 @@ fn text_at(server: &Server, revision: u64) -> String {
 }
 
 fn rows(server: &Server) -> usize {
-    server.manager.audit(0, 10_000).unwrap().len()
+    server
+        .manager
+        .audit(UnixSeconds::new(0), 10_000)
+        .unwrap()
+        .len()
 }
 
 /// Who the newest row of the ledger names.
 fn newest_actor(server: &Server) -> String {
-    server.manager.audit(0, 1).unwrap()[0].origin.to_string()
+    server.manager.audit(UnixSeconds::new(0), 1).unwrap()[0]
+        .origin
+        .to_string()
 }
 
 /// The tag of the revision that runs, as a read gives it.
@@ -1072,7 +1078,11 @@ async fn a_keyed_refusal_names_the_import_in_its_row() {
         "{}",
         answer.body
     );
-    let row = server.manager.audit(0, 1).unwrap().remove(0);
+    let row = server
+        .manager
+        .audit(UnixSeconds::new(0), 1)
+        .unwrap()
+        .remove(0);
     assert_eq!(row.summary, "import into the allow list of blocking.toml");
     assert_eq!(row.problem.as_deref(), answer.body["detail"].as_str());
 }

@@ -388,7 +388,7 @@ pub(super) fn adopted() -> (tempfile::TempDir, Roots) {
     drop(crate::cli::tests::owned(&roots.state.path));
     state::testing::state_file(&roots.state.path).unwrap();
     let manager = ConfigManager::open(&roots).unwrap();
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
     (dir, roots)
 }
 
@@ -403,7 +403,11 @@ pub(super) fn blocking_revision(manager: &ConfigManager, id: &str, enabled: bool
             content: format!("enabled = {enabled}\n"),
         },
     };
-    (manager.submit(command, at).unwrap().revision).value()
+    (manager
+        .submit(command, UnixSeconds::new(at))
+        .unwrap()
+        .revision)
+        .value()
 }
 
 /// The preflight of the command line refuses an encrypted primary that names no pin where the trust
@@ -665,7 +669,10 @@ pub(super) fn adopted_with_zone(records: &str) -> (tempfile::TempDir, Roots) {
     )
     .unwrap();
     std::fs::write(zone.join("records.zone"), records).unwrap();
-    let adopted = ConfigManager::open(&roots).unwrap().adopt(100).unwrap();
+    let adopted = ConfigManager::open(&roots)
+        .unwrap()
+        .adopt(UnixSeconds::new(100))
+        .unwrap();
     assert_eq!(
         adopted,
         Some(Revision::new(1)),
@@ -712,7 +719,7 @@ pub(super) fn journaled(roots: &Roots, id: &str, name: &str) {
                     files("records.zone", ZONE),
                 ]),
             },
-            150,
+            UnixSeconds::new(150),
         )
         .unwrap();
     let mut wire = Vec::new();

@@ -176,7 +176,7 @@ fn each_pair_converts_at_its_id_with_no_trace() {
         let checked = manager.check(
             &crate::command::tests::command("convert", payload.clone()),
             false,
-            200,
+            UnixSeconds::new(200),
         );
         let Ok(crate::CheckedChange::Passed { convert, .. }) = checked.outcome else {
             panic!("{kind:?} to {target:?}: {:?}", checked.outcome);
@@ -228,7 +228,10 @@ fn each_pair_converts_at_its_id_with_no_trace() {
         if kind == Was::Primary {
             assert!(files["zone.toml"].contains("# the lifetime of a new record"));
         }
-        let again = manager.submit(crate::command::tests::command("convert", payload), 210);
+        let again = manager.submit(
+            crate::command::tests::command("convert", payload),
+            UnixSeconds::new(210),
+        );
         assert!(
             matches!(&again, Err(CommandError::AlreadyApplied(applied)) if applied.revision == 2),
             "{again:?}"
@@ -621,7 +624,7 @@ fn a_convert_on_a_moved_base_goes_back_and_one_on_the_running_base_lands() {
         crate::command::tests::command("convert", payload.clone()),
         Revision::new(base),
         false,
-        200,
+        UnixSeconds::new(200),
     );
     assert!(
         matches!(moved, Err(CommandError::Moved { .. })),
@@ -634,7 +637,7 @@ fn a_convert_on_a_moved_base_goes_back_and_one_on_the_running_base_lands() {
             crate::command::tests::command("convert", payload),
             Revision::new(running_base),
             false,
-            210,
+            UnixSeconds::new(210),
         )
         .unwrap();
     drop(manager);
@@ -707,17 +710,20 @@ fn a_dry_run_of_a_convert_judges_what_its_save_judges() {
     leave(Trace::Ledger, &dir, &manager);
     let at_id = crate::command::tests::command("same", convert_of(&manager, primary(), None));
     let checked = manager
-        .check(&at_id, false, 200)
+        .check(&at_id, false, UnixSeconds::new(200))
         .outcome
         .unwrap_err()
         .to_string();
-    let saved = manager.submit(at_id, 200).unwrap_err().to_string();
+    let saved = manager
+        .submit(at_id, UnixSeconds::new(200))
+        .unwrap_err()
+        .to_string();
     assert_eq!(checked, saved);
     let moved = crate::command::tests::command(
         "moved",
         convert_of(&manager, primary(), Some("example-two")),
     );
-    let checked = manager.check(&moved, false, 210);
+    let checked = manager.check(&moved, false, UnixSeconds::new(210));
     assert!(
         matches!(
             &checked.outcome,
@@ -730,7 +736,7 @@ fn a_dry_run_of_a_convert_judges_what_its_save_judges() {
         checked.outcome
     );
     assert!(manager.control.get(&id("moved")).unwrap().is_none());
-    manager.submit(moved, 210).unwrap();
+    manager.submit(moved, UnixSeconds::new(210)).unwrap();
 }
 
 /// A write of the lists that fails fails the convert before its stage: no revision is published,

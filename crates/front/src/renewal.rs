@@ -364,6 +364,7 @@ mod tests {
     use acme::run::{Dns01Place as _, Dns01Submit as _};
     use config::{ChangeOrigin, Command, CommandId, Decided, Payload, Roots, Source};
     use settings::Live;
+    use tadoru_core::UnixSeconds;
 
     /// A value of a challenge, 43 base64url characters.
     const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
@@ -387,7 +388,7 @@ mod tests {
         let manager = ConfigManager::open(&roots)
             .unwrap()
             .with_live(Arc::clone(&live));
-        manager.adopt(100).unwrap();
+        manager.adopt(UnixSeconds::new(100)).unwrap();
         let file = |path: &str, content: &str| Payload::CreateFile {
             path: std::path::PathBuf::from(path),
             content: content.into(),
@@ -421,7 +422,7 @@ mod tests {
                 revision: None,
                 payload,
             };
-            manager.submit(command, 150).unwrap();
+            manager.submit(command, UnixSeconds::new(150)).unwrap();
         }
         (dir, Arc::new(manager), live)
     }
@@ -625,7 +626,7 @@ mod tests {
                 content: node.into(),
             },
         };
-        manager.submit(command, 300).unwrap();
+        manager.submit(command, UnixSeconds::new(300)).unwrap();
         let outcome = channel.submit(request).await;
         assert!(matches!(outcome, AcmeOutcome::Unsettled(_)), "{outcome:?}");
     }
@@ -680,7 +681,7 @@ mod tests {
                 revision: None,
                 payload,
             };
-            manager.submit(command, 300).unwrap();
+            manager.submit(command, UnixSeconds::new(300)).unwrap();
             placed.push(place.place("example.test", VALUE).unwrap());
         }
         assert_eq!(
@@ -857,7 +858,7 @@ mod tests {
         assert!(store.challenges().unwrap().is_empty());
         assert_eq!(serial(&live), before + 2);
         let acme_rows = manager
-            .audit(0, 100)
+            .audit(UnixSeconds::new(0), 100)
             .unwrap()
             .into_iter()
             .filter(|row| matches!(row.origin, ChangeOrigin::Acme { .. }))
@@ -921,7 +922,7 @@ mod tests {
                 delete("zones/example-test/records.zone"),
             ]),
         };
-        manager.submit(command, 300).unwrap();
+        manager.submit(command, UnixSeconds::new(300)).unwrap();
         let sinks = sinks_of(&manager, &live);
         assert_eq!(sweep(&store, &sinks).await, 0);
         assert!(store.challenges().unwrap().is_empty());

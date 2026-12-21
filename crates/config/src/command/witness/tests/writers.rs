@@ -944,7 +944,7 @@ fn a_generation_whose_rows_do_not_read_back_stops_its_zones() {
     }
     let refused = manager.submit(
         crate::command::tests::command("edit", replaced(records_at("lab.test", 5, 9))),
-        NOW + 10,
+        UnixSeconds::new(NOW + 10),
     );
     assert!(refused.is_err(), "{refused:?}");
     let reason = stop_in(&live, "lab-test").flatten().unwrap();

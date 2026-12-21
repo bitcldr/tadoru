@@ -168,7 +168,7 @@ pub(in crate::command) fn serving_with(
                     files("records.zone", ZONE_RECORDS),
                 ]),
             },
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
     (dir, manager, live)
@@ -222,7 +222,10 @@ pub(in crate::command) fn generation(
     now: i64,
 ) {
     manager
-        .submit(crate::command::tests::command(name, payload), now)
+        .submit(
+            crate::command::tests::command(name, payload),
+            UnixSeconds::new(now),
+        )
         .unwrap();
 }
 
@@ -667,7 +670,10 @@ fn thaw_crashing(manager: ConfigManager, at: crate::command::CrashBefore) {
 fn refused_edit(manager: &ConfigManager, name: &str, payload: Payload) -> String {
     let revision = manager.generations.current().unwrap();
     let error = manager
-        .submit(crate::command::tests::command(name, payload), 400)
+        .submit(
+            crate::command::tests::command(name, payload),
+            UnixSeconds::new(400),
+        )
         .expect_err("the hand edit is refused");
     assert_eq!(manager.generations.current().unwrap(), revision, "{name}");
     error.to_string()
@@ -745,7 +751,7 @@ fn started(dir: &tempfile::TempDir) -> (ConfigManager, Arc<Live>, crate::command
     let manager = ConfigManager::open(&crate::command::tests::roots_of(dir))
         .unwrap()
         .with_live(Arc::clone(&live));
-    let recovered = manager.recover(190).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(190)).unwrap();
     replay_start(&manager, &live);
     (manager, live, recovered)
 }
@@ -762,7 +768,7 @@ pub(in crate::command) fn thaw_not_appended() -> (tempfile::TempDir, zone::journ
                 records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
                 thaw_of(frozen, frozen.serial.plus(1).value()),
             ),
-            400,
+            UnixSeconds::new(400),
         )
         .unwrap();
     assert_eq!(
@@ -854,7 +860,7 @@ pub(in crate::command) fn restarted_with(
     let manager = ConfigManager::open(&crate::command::tests::roots_of(dir))
         .unwrap()
         .with_live(Arc::clone(&live));
-    manager.recover(190).unwrap();
+    manager.recover(UnixSeconds::new(190)).unwrap();
     before(&manager);
     let replayed = replay_start(&manager, &live);
     (manager, live, replayed)
@@ -886,7 +892,7 @@ pub(in crate::command) fn restarted_recovered(
     let manager = ConfigManager::open(&crate::command::tests::roots_of(dir))
         .unwrap()
         .with_live(Arc::clone(&live));
-    let recovered = manager.recover(190).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(190)).unwrap();
     let replayed = replay_start(&manager, &live);
     (manager, live, replayed, recovered)
 }
@@ -1215,7 +1221,7 @@ fn cut_rows(dir: &tempfile::TempDir) -> i64 {
 
 /// `recovered` runs the recovery of a start over the state root of `dir`, with no server.
 fn recovered(dir: &tempfile::TempDir) -> crate::command::Recovered {
-    stopped(dir).recover(190).unwrap()
+    stopped(dir).recover(UnixSeconds::new(190)).unwrap()
 }
 
 /// The update `rest` at `owner` in the zone `apex`, both in wire form, `owner` relative.
@@ -1485,7 +1491,7 @@ fn started_with_server(
     let manager = ConfigManager::open(&crate::command::tests::roots_of(dir))
         .unwrap()
         .with_live(Arc::clone(&live));
-    manager.recover(190).unwrap();
+    manager.recover(UnixSeconds::new(190)).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     let mut snapshot = manager.snapshot_of(running).unwrap();
     let raw: settings::raw::Server = toml::from_str(server).unwrap();
@@ -1861,7 +1867,7 @@ impl Million {
                     revision: None,
                     payload: Payload::Batch(files),
                 },
-                100,
+                UnixSeconds::new(100),
             )
             .expect("the generation of one million records");
         let held: usize = live

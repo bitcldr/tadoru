@@ -12,6 +12,7 @@ mod common;
 mod witness;
 
 use std::path::Path;
+use tadoru_core::UnixSeconds;
 
 #[cfg(debug_assertions)]
 use dns_proto::Serial;
@@ -110,7 +111,7 @@ fn a_restore_onto_an_empty_root_stops_each_zone_until_accept() {
     state::testing::state_file(&roots.state.path).expect("the state file");
     let adopted = config::ConfigManager::open(&roots)
         .expect("the manager opens")
-        .adopt(100)
+        .adopt(UnixSeconds::new(100))
         .expect("the first boot adopts")
         .expect("a revision");
     let archive = old.path().join("older.tar.gz");

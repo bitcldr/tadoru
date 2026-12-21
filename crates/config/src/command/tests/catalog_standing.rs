@@ -63,7 +63,7 @@ fn submitted(
         revision: None,
         payload,
     };
-    manager.submit(command, now)
+    manager.submit(command, UnixSeconds::new(now))
 }
 
 /// The secondary catalog zone `catalog` at catalog.partner.example.

@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use axum::Router;
 use axum::body::Body;
@@ -53,7 +54,7 @@ pub(super) fn submit(manager: &config::ConfigManager, name: &str, files: Vec<con
                 revision: None,
                 payload: config::Payload::Batch(files),
             },
-            1_791_374_400,
+            UnixSeconds::new(1_791_374_400),
         )
         .unwrap();
 }
@@ -250,7 +251,7 @@ async fn a_member_whose_label_meets_another_takes_a_salt() {
                         ),
                     },
                 },
-                1_791_374_400,
+                UnixSeconds::new(1_791_374_400),
             )
             .unwrap();
     }

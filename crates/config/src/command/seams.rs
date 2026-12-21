@@ -178,6 +178,7 @@ mod tests {
     use super::{MachineRefusal, SettingRefusal};
     use crate::command::CommandError;
     use crate::command::tests::{command, id, manager, replace};
+    use tadoru_core::UnixSeconds;
 
     /// How a stage makes its refusal from its words.
     type Stage = fn(String) -> MachineRefusal;
@@ -225,11 +226,11 @@ mod tests {
                         _ => Ok(()),
                     },
                 ));
-            manager.adopt(100).unwrap();
+            manager.adopt(UnixSeconds::new(100)).unwrap();
             let error = manager
                 .submit(
                     command("refused", replace("server.toml", "max_retries = 7\n")),
-                    200,
+                    UnixSeconds::new(200),
                 )
                 .expect_err("the preflight refuses it");
             assert!(
@@ -264,15 +265,18 @@ mod tests {
             let manager = manager
                 .with_preflight(Box::new(refuses))
                 .with_check(Box::new(refuses));
-            manager.adopt(100).unwrap();
+            manager.adopt(UnixSeconds::new(100)).unwrap();
             let root = manager.roots().config.path.clone();
             let (file, named) = match setting {
                 Some(setting) => (root.join(settings::node::FILE), setting),
                 None => (root, "configuration"),
             };
             let change = command("refused", replace("server.toml", "max_retries = 7\n"));
-            let checked = manager.check(&change, true, 200).outcome.map(drop);
-            let saved = manager.submit(change, 200).map(drop);
+            let checked = manager
+                .check(&change, true, UnixSeconds::new(200))
+                .outcome
+                .map(drop);
+            let saved = manager.submit(change, UnixSeconds::new(200)).map(drop);
             for answer in [checked, saved] {
                 let Err(CommandError::Invalid(invalid)) = answer else {
                     panic!("not a refusal of the configuration: {answer:?}");

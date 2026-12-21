@@ -5,6 +5,7 @@
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+use tadoru_core::UnixSeconds;
 
 use axum::Router;
 use axum::body::Body;
@@ -98,7 +99,7 @@ fn state_as(
                     ),
                 ]),
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     (dir, state)

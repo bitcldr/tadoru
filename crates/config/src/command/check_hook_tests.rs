@@ -42,7 +42,9 @@ fn a_check_hook_sees_the_judged_set_and_a_save_never_calls_it() {
         setting: "max_retries".into(),
         value: value.into(),
     };
-    manager.submit(command("c1", set("4")), 100).unwrap();
+    manager
+        .submit(command("c1", set("4")), UnixSeconds::new(100))
+        .unwrap();
     assert_eq!(
         preflights.load(std::sync::atomic::Ordering::SeqCst),
         1,
@@ -97,6 +99,8 @@ fn a_check_hook_sees_the_judged_set_and_a_save_never_calls_it() {
         other => panic!("not a refusal of the configuration: {other:?}"),
     }
     // The next revision is still 2: the steps took no number.
-    let applied = manager.submit(command("c3", set("6")), 300).unwrap();
+    let applied = manager
+        .submit(command("c3", set("6")), UnixSeconds::new(300))
+        .unwrap();
     assert_eq!(applied.revision, 2);
 }

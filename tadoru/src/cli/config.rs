@@ -19,6 +19,7 @@ use super::{
 };
 use std::io::Read as _;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 /// What `tadoru config` can do.
 #[derive(Debug, Clone, Subcommand)]
@@ -153,7 +154,7 @@ fn recover_pending(roots: &Roots) -> Result<(), String> {
 /// What [`recover_pending`] prints, at the time `now`.
 pub(super) fn recovered_pending(roots: &Roots, now: i64) -> Result<String, String> {
     let _claim = claim(roots, RESTORE_WAY_OUT)?;
-    match config::watcher::pending::set_aside(&roots.state.path, now) {
+    match config::watcher::pending::set_aside(&roots.state.path, UnixSeconds::new(now)) {
         Ok(Some(aside)) => Ok(format!(
             "set the record of owed lists aside as {}\na list that it named enters once a path \
              source names it, and a change that writes over it keeps its bytes in \
@@ -716,7 +717,7 @@ pub(super) fn rolled_back_offline(roots: &Roots, revision: u64) -> Result<String
         revision: None,
         payload,
     };
-    let applied = match manager.submit(command, unix_time()) {
+    let applied = match manager.submit(command, UnixSeconds::new(unix_time())) {
         Ok(applied) => applied.revision,
         Err(config::CommandError::AlreadyApplied(applied)) => applied.revision,
         Err(error) => return Err(error.to_string()),
@@ -964,7 +965,7 @@ pub(super) fn submit_payload(
         payload,
     };
 
-    match manager.submit(command, unix_time()) {
+    match manager.submit(command, UnixSeconds::new(unix_time())) {
         Ok(applied) => Ok(applied.revision.value()),
         Err(config::CommandError::AlreadyApplied(applied)) => Ok(applied.revision.value()),
         Err(error) => Err(error.to_string()),

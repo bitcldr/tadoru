@@ -171,7 +171,7 @@ mod tests {
         let pinned = kept(&manager, 1, (journal, 1));
         let loose = kept(&manager, 2, ([7; 16], 2));
         let start = Instant::now();
-        let rounds = manager.prune_rounds(&|| OLD, &|| false, &|| start, 0);
+        let rounds = manager.prune_rounds(&|| UnixSeconds::new(OLD), &|| false, &|| start, 0);
         assert_eq!(
             of_kind(&rounds.events, PruneKind::Audit),
             [PruneEvent {
@@ -239,7 +239,7 @@ mod tests {
         }
         BASES_BUILT.with(|built| built.set(0));
         let start = Instant::now();
-        let rounds = manager.prune_rounds(&|| OLD, &|| false, &|| start, 0);
+        let rounds = manager.prune_rounds(&|| UnixSeconds::new(OLD), &|| false, &|| start, 0);
         assert_eq!(
             of_kind(&rounds.events, PruneKind::Audit),
             [PruneEvent {
@@ -298,7 +298,7 @@ mod tests {
         manager
             .submit(
                 crate::command::tests::command("adopt", crate::Payload::Adopt),
-                300,
+                UnixSeconds::new(300),
             )
             .unwrap();
         let revision = manager.live.as_ref().unwrap().snapshot().revision;
@@ -330,7 +330,7 @@ mod tests {
         settled(&manager, 1, OLD - 2 * DAY);
         std::fs::write(journal(&dir), b"not a journal").unwrap();
         let start = Instant::now();
-        let rounds = manager.prune_rounds(&|| OLD, &|| false, &|| start, 0);
+        let rounds = manager.prune_rounds(&|| UnixSeconds::new(OLD), &|| false, &|| start, 0);
         let audit = of_kind(&rounds.events, PruneKind::Audit);
         assert!(
             matches!(
@@ -376,7 +376,7 @@ mod tests {
         let loose = kept(&manager, 2, ([7; 16], 2));
         AROUND_DELETE.with(|hook| hook.set(Some(|_: &ConfigManager| panic!("a test"))));
         let start = Instant::now();
-        let rounds = manager.prune_rounds(&|| OLD, &|| false, &|| start, 1);
+        let rounds = manager.prune_rounds(&|| UnixSeconds::new(OLD), &|| false, &|| start, 1);
         AROUND_DELETE.with(|hook| hook.set(None));
         assert_eq!(
             rounds.events,
@@ -413,7 +413,7 @@ mod tests {
         drop(manager);
         let early = RefCell::new(None);
         let (manager, _live, _replayed) = restarted_with(&dir, |manager| {
-            *early.borrow_mut() = Some(manager.prune_at_start(&|| OLD));
+            *early.borrow_mut() = Some(manager.prune_at_start(&|| UnixSeconds::new(OLD)));
             // The early batch of the window went; the next start finds a row again.
             settled(manager, 4, OLD - 2 * DAY);
         });
@@ -433,7 +433,7 @@ mod tests {
             held(&manager, &loose),
             "nothing of the audit before the replay"
         );
-        let rounds = manager.prune_at_start(&|| OLD);
+        let rounds = manager.prune_at_start(&|| UnixSeconds::new(OLD));
         let event = |kind, outcome| PruneEvent {
             kind,
             outcome,
@@ -485,7 +485,7 @@ mod tests {
         });
         let start = Instant::now();
         // The turn puts the audit first.
-        let rounds = manager.prune_rounds(&|| OLD, &|| false, &|| start, 1);
+        let rounds = manager.prune_rounds(&|| UnixSeconds::new(OLD), &|| false, &|| start, 1);
         AROUND_DELETE.with(|hook| hook.set(None));
         assert_eq!(
             rounds.events,

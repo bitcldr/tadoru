@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use tadoru_core::CommandState;
 
@@ -43,7 +44,10 @@ fn refusing_manager() -> (tempfile::TempDir, ConfigManager, Arc<AtomicBool>) {
                 )),
             )
         }));
-    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
+    assert_eq!(
+        manager.adopt(UnixSeconds::new(100)).unwrap(),
+        Some(Revision::new(1))
+    );
     (dir, manager, refusing)
 }
 
@@ -73,26 +77,37 @@ fn a_refused_change_is_judged_again_on_request() {
     let change = || command("api:aa01", replace("server.toml", "max_retries = 7\n"));
 
     refusing.store(true, Ordering::SeqCst);
-    let first = manager.submit_without_key(change(), None, 200).unwrap_err();
+    let first = manager
+        .submit_without_key(change(), None, UnixSeconds::new(200))
+        .unwrap_err();
     // The refusal of another change leaves this one alone: each is judged by its own attempts.
     let other = command("api:aa09", replace("server.toml", "max_retries = 8\n"));
-    assert_eq!(manager.submit_without_key(other, None, 205).ok(), None);
+    assert_eq!(
+        manager
+            .submit_without_key(other, None, UnixSeconds::new(205))
+            .ok(),
+        None
+    );
     assert!(first.to_string().contains("port is in use"), "{first}");
     assert!(
         matches!(
-            manager.submit(change(), 210),
+            manager.submit(change(), UnixSeconds::new(210)),
             Err(CommandError::AlreadyFailed { .. })
         ),
         "a submitter that asks for no new attempt gets the refusal"
     );
-    let second = manager.submit_without_key(change(), None, 220).unwrap_err();
+    let second = manager
+        .submit_without_key(change(), None, UnixSeconds::new(220))
+        .unwrap_err();
     assert!(
         !matches!(second, CommandError::AlreadyFailed { .. }),
         "{second}"
     );
 
     refusing.store(false, Ordering::SeqCst);
-    let landed = manager.submit_without_key(change(), None, 230).unwrap();
+    let landed = manager
+        .submit_without_key(change(), None, UnixSeconds::new(230))
+        .unwrap();
     assert_eq!(
         landed,
         Applied {
@@ -129,25 +144,43 @@ fn a_landed_change_replays_whatever_ran_since() {
     ] {
         let (_dir, manager, refusing) = refusing_manager();
         manager
-            .submit(command("c2", replace("server.toml", "# two\n")), 150)
+            .submit(
+                command("c2", replace("server.toml", "# two\n")),
+                UnixSeconds::new(150),
+            )
             .unwrap();
         let first = manager
-            .submit_without_key(command("api:bb02", payload.clone()), None, 200)
+            .submit_without_key(
+                command("api:bb02", payload.clone()),
+                None,
+                UnixSeconds::new(200),
+            )
             .unwrap();
         assert_eq!(first.revision, 3);
 
         // Another change is refused, and another lands.
         refusing.store(true, Ordering::SeqCst);
         manager
-            .submit_without_key(command("api:cc03", replace("node.toml", "")), None, 210)
+            .submit_without_key(
+                command("api:cc03", replace("node.toml", "")),
+                None,
+                UnixSeconds::new(210),
+            )
             .unwrap_err();
         refusing.store(false, Ordering::SeqCst);
         manager
-            .submit(command("c5", replace("server.toml", "# five\n")), 220)
+            .submit(
+                command("c5", replace("server.toml", "# five\n")),
+                UnixSeconds::new(220),
+            )
             .unwrap();
         let before = history(&manager);
 
-        let again = manager.submit_without_key(command("api:bb02", payload.clone()), None, 230);
+        let again = manager.submit_without_key(
+            command("api:bb02", payload.clone()),
+            None,
+            UnixSeconds::new(230),
+        );
         assert!(
             matches!(&again, Err(CommandError::AlreadyApplied(applied)) if *applied == first),
             "{payload:?}: {again:?}"
@@ -157,7 +190,8 @@ fn a_landed_change_replays_whatever_ran_since() {
         if matches!(payload, Payload::Rollback { .. }) {
             continue;
         }
-        let checked = manager.check_without_key(&command("api:bb02", payload.clone()), 240);
+        let checked =
+            manager.check_without_key(&command("api:bb02", payload.clone()), UnixSeconds::new(240));
         assert!(
             matches!(
                 checked.outcome,
@@ -177,13 +211,13 @@ fn a_repeat_in_flight_joins() {
     let change = || command("api:dd04", replace("server.toml", "max_retries = 3\n"));
     super::CRASH_BEFORE.with(|crash| crash.set(Some(super::CrashBefore::Judge)));
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.submit_without_key(change(), None, 200)
+        manager.submit_without_key(change(), None, UnixSeconds::new(200))
     }));
     super::CRASH_BEFORE.with(|crash| crash.set(None));
     assert!(crashed.is_err(), "the crash came");
     let before = history(&manager);
 
-    let again = manager.submit_without_key(change(), None, 210);
+    let again = manager.submit_without_key(change(), None, UnixSeconds::new(210));
     assert!(
         matches!(
             again,
@@ -208,14 +242,18 @@ fn the_dry_run_reads_the_newest_attempt() {
     let (_dir, manager, refusing) = refusing_manager();
     let change = || command("api:ee05", replace("server.toml", "max_retries = 4\n"));
     refusing.store(true, Ordering::SeqCst);
-    manager.submit_without_key(change(), None, 200).unwrap_err();
+    manager
+        .submit_without_key(change(), None, UnixSeconds::new(200))
+        .unwrap_err();
 
     assert!(matches!(
-        manager.check(&change(), true, 210).outcome,
+        manager
+            .check(&change(), true, UnixSeconds::new(210))
+            .outcome,
         Err(CommandError::AlreadyFailed { .. })
     ));
     let checked = manager
-        .check_without_key(&change(), 220)
+        .check_without_key(&change(), UnixSeconds::new(220))
         .outcome
         .unwrap_err();
     assert!(
@@ -227,14 +265,18 @@ fn the_dry_run_reads_the_newest_attempt() {
     );
     refusing.store(false, Ordering::SeqCst);
     assert!(matches!(
-        manager.check_without_key(&change(), 230).outcome,
+        manager
+            .check_without_key(&change(), UnixSeconds::new(230))
+            .outcome,
         Ok(CheckedChange::Passed { .. })
     ));
     assert_eq!(history(&manager).len(), 2, "a dry run recorded a row");
 
-    let landed = manager.submit_without_key(change(), None, 240).unwrap();
+    let landed = manager
+        .submit_without_key(change(), None, UnixSeconds::new(240))
+        .unwrap();
     assert!(matches!(
-        manager.check_without_key(&change(), 250).outcome,
+        manager.check_without_key(&change(), UnixSeconds::new(250)).outcome,
         Ok(CheckedChange::Unchanged { revision, .. }) if revision == landed.revision
     ));
 }

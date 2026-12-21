@@ -43,7 +43,7 @@ fn admin_state(dir: &Path, control: SecretControl) -> (api::ApiState, String) {
             .unwrap()
             .with_live(Arc::clone(&live)),
     );
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
     let auth = state::testing::auth_store(&roots.state.path).unwrap();
     let by = state::Actor::nobody("test");
     let account = auth

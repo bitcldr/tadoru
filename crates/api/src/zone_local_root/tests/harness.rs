@@ -4,6 +4,7 @@
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -122,14 +123,14 @@ pub(crate) fn rooted_with(role: Role, meta: Option<&str>, server: &str) -> Roote
                 revision: None,
                 payload: config::Payload::Batch(files),
             },
-            now - 100,
+            UnixSeconds::new(now - 100),
         )
         .unwrap();
     drop(writer);
     let live = Arc::new(settings::Live::starting());
     let manager = open().with_live(Arc::clone(&live));
     manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager
@@ -417,7 +418,7 @@ impl Rooted {
                     revision: None,
                     payload,
                 },
-                now,
+                UnixSeconds::new(now),
             )
             .unwrap();
     }

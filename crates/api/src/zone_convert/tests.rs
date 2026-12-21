@@ -5,6 +5,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 
 use crate::zones::tests::{call, four_zones_as, get};
 
@@ -79,7 +80,7 @@ pub(crate) fn add_stubs(manager: &config::ConfigManager) {
                     file("zones/corp/zone.toml", CORP),
                 ]),
             },
-            260,
+            UnixSeconds::new(260),
         )
         .unwrap();
 }
@@ -597,7 +598,7 @@ async fn a_keyed_repeat_answers_the_first_answer() {
     assert_eq!(status, StatusCode::CONFLICT, "{again}");
     assert_eq!(again["type"], "/problems/already-refused", "{again}");
     assert_eq!(again["detail"], refused["detail"]);
-    let rows = manager.audit(0, 20).unwrap();
+    let rows = manager.audit(UnixSeconds::new(0), 20).unwrap();
     let row = rows
         .iter()
         .find(|row| row.state == tadoru_core::CommandState::Failed)
@@ -803,7 +804,7 @@ async fn the_applier_refuses_in_the_words_of_the_route() {
                     },
                 ]),
             },
-            270,
+            UnixSeconds::new(270),
         )
         .unwrap();
     view_at_running(&manager, &view);
@@ -952,7 +953,7 @@ async fn a_convert_that_settles_near_its_deadline_answers_its_lists() {
                     },
                 ]),
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     let entered = hold.entered.load(SeqCst);
@@ -1020,7 +1021,7 @@ pub(super) fn exposed(manager: &config::ConfigManager) {
                     set("allow_recursion", format!("[{}]", ranges.join(", "))),
                 ]),
             },
-            270,
+            UnixSeconds::new(270),
         )
         .unwrap();
     let live = manager.live().expect("a live pointer");

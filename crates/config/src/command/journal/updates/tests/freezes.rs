@@ -575,7 +575,9 @@ fn a_pass_does_not_wait_on_a_pipe_for_the_zone_toml_of_a_frozen_zone() {
         let (sent, got) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let reconciler = crate::watcher::Reconciler::new(Arc::new(manager));
-            let done = reconciler.reconcile(500).map_err(|error| error.to_string());
+            let done = reconciler
+                .reconcile(UnixSeconds::new(500))
+                .map_err(|error| error.to_string());
             let _ = sent.send(done);
             drop(dir);
         });
@@ -732,7 +734,10 @@ fn a_change_of_a_frozen_zone_is_a_conflict_and_other_refusals_stay_invalid() {
         &format!("{ZONE_RECORDS}other IN A 192.0.2.86\n"),
     );
     let error = manager
-        .submit(crate::command::tests::command("dynamic", dynamic), 315)
+        .submit(
+            crate::command::tests::command("dynamic", dynamic),
+            UnixSeconds::new(315),
+        )
         .expect_err("a hand edit of a dynamic zone");
     assert!(matches!(error, CommandError::Invalid(_)), "{error}");
     let id = zone::ZoneId::new("static-test").unwrap();
@@ -775,7 +780,10 @@ fn a_change_of_a_frozen_zone_is_a_conflict_and_other_refusals_stay_invalid() {
         ("unwritable", unwritable),
     ] {
         let error = manager
-            .submit(crate::command::tests::command(name, payload), 330)
+            .submit(
+                crate::command::tests::command(name, payload),
+                UnixSeconds::new(330),
+            )
             .expect_err("a change of a frozen zone");
         assert!(matches!(error, CommandError::Frozen(_)), "{name}: {error}");
         assert!(error.to_string().contains("frozen"), "{name}: {error}");
@@ -815,7 +823,10 @@ fn an_unset_of_a_frozen_zone_meets_the_freeze_as_a_set_does() {
         ("batch", Payload::Batch(vec![unset("kind")])),
     ] {
         let error = manager
-            .submit(crate::command::tests::command(name, payload), 330)
+            .submit(
+                crate::command::tests::command(name, payload),
+                UnixSeconds::new(330),
+            )
             .expect_err("a change of a frozen zone");
         assert!(matches!(error, CommandError::Frozen(_)), "{name}: {error}");
         assert_eq!(manager.generations.current().unwrap(), revision, "{name}");
@@ -1003,7 +1014,7 @@ fn a_rollback_past_an_edit_of_a_frozen_zone_is_refused() {
                     to: Revision::new(made),
                 },
             ),
-            400,
+            UnixSeconds::new(400),
         )
         .expect_err("a blind rollback over a frozen zone");
     assert!(error.to_string().contains("nothing proves"), "{error}");
@@ -1030,7 +1041,7 @@ fn a_rollback_past_an_edit_of_a_frozen_zone_is_refused() {
                     to: Revision::new(made),
                 },
             ),
-            410,
+            UnixSeconds::new(410),
         )
         .expect_err("a rollback over a frozen zone with a record that does not read");
     assert!(matches!(error, CommandError::Frozen(_)), "{error}");
@@ -1155,7 +1166,7 @@ fn a_blind_rollback_is_refused_where_the_running_zones_do_not_list() {
     }
     let result = manager.submit(
         crate::command::tests::command("blind", Payload::Rollback { to: before }),
-        400,
+        UnixSeconds::new(400),
     );
     std::fs::set_permissions(&zones, mode(0o755)).unwrap();
     let error = result.expect_err("nothing proves the rollback leaves the frozen zone");
@@ -1881,7 +1892,10 @@ fn lands_frozen(
     let before = manager.generations.current().unwrap();
     let bytes = std::fs::read(journal(dir)).unwrap();
     manager
-        .submit(crate::command::tests::command(name, payload), 300)
+        .submit(
+            crate::command::tests::command(name, payload),
+            UnixSeconds::new(300),
+        )
         .unwrap_or_else(|error| panic!("{case}: {error}"));
     assert_ne!(manager.generations.current().unwrap(), before, "{case}");
     assert_eq!(std::fs::read(journal(dir)).unwrap(), bytes, "{case}");
@@ -1991,7 +2005,7 @@ fn a_rollback_over_a_frozen_zone_that_runs_is_refused_in_each_timing() {
                             to: Revision::new(to),
                         },
                     ),
-                    400,
+                    UnixSeconds::new(400),
                 )
                 .unwrap_err();
             assert!(

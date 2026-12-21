@@ -4,6 +4,7 @@
 //! writes no row and leaves the file as it was.
 
 use std::path::{Path, PathBuf};
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::{HeaderValue, Request, StatusCode};
@@ -40,7 +41,7 @@ fn problem(answer: &Answer) -> serde_json::Value {
 /// What a check must leave as it was: the rows of the ledger, the revision and the file.
 fn seen(manager: &config::ConfigManager) -> (usize, u64, Option<String>) {
     (
-        manager.audit(0, 10_000).unwrap().len(),
+        manager.audit(UnixSeconds::new(0), 10_000).unwrap().len(),
         running(manager),
         text(manager),
     )

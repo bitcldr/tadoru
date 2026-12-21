@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::time::Duration;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -884,7 +885,10 @@ async fn a_url_source_is_refused_without_its_path_or_query() {
     let (status, retry) = call(&server.router, put("web", "", &key, TWO)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{retry}");
     assert_eq!(retry["type"], "/problems/already-refused");
-    let rows = format!("{:?}", server.manager.audit(0, 20).unwrap());
+    let rows = format!(
+        "{:?}",
+        server.manager.audit(UnixSeconds::new(0), 20).unwrap()
+    );
     for marker in ["p-marker-path", "q-marker-query"] {
         assert!(!first.to_string().contains(marker), "{first}");
         assert!(!retry.to_string().contains(marker), "{retry}");

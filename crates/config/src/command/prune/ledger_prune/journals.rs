@@ -129,7 +129,7 @@ pub(super) fn acme_serving() -> (
             revision: None,
             payload,
         };
-        manager.submit(command, 150).unwrap();
+        manager.submit(command, UnixSeconds::new(150)).unwrap();
     };
     change(
         "add-zone",

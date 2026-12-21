@@ -4,6 +4,7 @@
 
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::Path;
+use tadoru_core::UnixSeconds;
 
 use super::*;
 use crate::cli::secret::value::{Unread, read_value};
@@ -475,7 +476,7 @@ fn active(state: &Path, node: &str) {
     state::testing::state_file(&roots.state.path).unwrap();
     std::fs::write(roots.config.path.join("node.toml"), node).unwrap();
     let manager = config::ConfigManager::open(&roots).unwrap();
-    assert!(manager.adopt(100).unwrap().is_some());
+    assert!(manager.adopt(UnixSeconds::new(100)).unwrap().is_some());
     drop(manager);
     drop(crate::cli::tests::owned(state));
 }

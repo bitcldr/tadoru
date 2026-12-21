@@ -127,7 +127,7 @@ fn the_start_holds_the_edit_of_a_zone_whose_freeze_a_remake_dropped() {
         let stop = stop.unwrap();
         assert!(stop.starts_with(STOP_FREEZE_UNCERTAIN), "{stop}");
         crate::watcher::Reconciler::new(Arc::clone(&manager))
-            .reconcile(NOW + 120)
+            .reconcile(UnixSeconds::new(NOW + 120))
             .unwrap();
         assert!(!edit_running(&manager), "the watcher holds the edit too");
         assert!(edit_waits(&dir));
@@ -171,7 +171,7 @@ fn a_statement_ends_the_hold_of_the_edit() {
         // The pass of the start holds every zone with a journal until its replay, and the pass of
         // the watcher after it takes the edit of a zone that the replay found certain.
         crate::watcher::Reconciler::new(Arc::clone(&manager))
-            .reconcile(NOW + 210)
+            .reconcile(UnixSeconds::new(NOW + 210))
             .unwrap();
         assert_eq!(edit_running(&manager), stated, "stated: {stated}");
         let stop = stop_in(&live, "lab-test").unwrap();
@@ -217,10 +217,10 @@ fn a_start_with_no_witness_takes_the_edit() {
             .unwrap()
             .with_live(Arc::clone(&live)),
     );
-    manager.recover(NOW + 100).unwrap();
-    manager.adopt(NOW + 100).unwrap();
+    manager.recover(UnixSeconds::new(NOW + 100)).unwrap();
+    manager.adopt(UnixSeconds::new(NOW + 100)).unwrap();
     crate::watcher::Reconciler::new(Arc::clone(&manager))
-        .reconcile_at_start(NOW + 100)
+        .reconcile_at_start(UnixSeconds::new(NOW + 100))
         .unwrap();
     assert!(
         edit_running(&manager),
@@ -280,7 +280,7 @@ fn the_start_holds_each_edit_of_a_zone_with_a_journal_until_its_replay() {
         let (dispatch, logs) = crate::testing::capture();
         tracing::dispatcher::with_default(&dispatch, || {
             crate::watcher::Reconciler::new(Arc::clone(&manager))
-                .reconcile(NOW + 120)
+                .reconcile(UnixSeconds::new(NOW + 120))
                 .unwrap()
         });
         let stop = stop_in(&live, "lab-test").unwrap();
@@ -377,7 +377,10 @@ fn a_command_is_refused_for_a_zone_whose_freeze_state_is_in_doubt() {
         ]);
         for (name, payload) in [("edit-lab", edit), ("delete-lab", delete)] {
             let before = manager.generations.current().unwrap();
-            let answered = manager.submit(crate::command::tests::command(name, payload), NOW + 110);
+            let answered = manager.submit(
+                crate::command::tests::command(name, payload),
+                UnixSeconds::new(NOW + 110),
+            );
             match stated {
                 true => {
                     answered.unwrap();
@@ -419,7 +422,7 @@ fn the_line_of_a_doubt_logs_once_after_the_wait_for_the_replay() {
     tracing::dispatcher::with_default(&dispatch, || {
         for now in [NOW + 120, NOW + 130] {
             crate::watcher::Reconciler::new(Arc::clone(&manager))
-                .reconcile(now)
+                .reconcile(UnixSeconds::new(now))
                 .unwrap();
         }
     });
@@ -514,14 +517,17 @@ fn each_writer_of_the_files_waits_for_the_replay_of_the_start() {
             let refused = manager
                 .submit(
                     crate::command::tests::command("early", payload.clone()),
-                    NOW + 100,
+                    UnixSeconds::new(NOW + 100),
                 )
                 .unwrap_err()
                 .to_string();
             assert!(refused.contains(waits), "{writer:?}: {refused}");
         });
         replayed.unwrap();
-        let answered = manager.submit(crate::command::tests::command("late", payload), NOW + 110);
+        let answered = manager.submit(
+            crate::command::tests::command("late", payload),
+            UnixSeconds::new(NOW + 110),
+        );
         match writer {
             Writer::Touched => {
                 let error = answered.unwrap_err().to_string();
@@ -566,7 +572,7 @@ fn a_moved_zone_in_doubt_names_the_statement_and_no_thaw() {
         let (dispatch, logs) = crate::testing::capture();
         tracing::dispatcher::with_default(&dispatch, || {
             crate::watcher::Reconciler::new(Arc::clone(&manager))
-                .reconcile(NOW + 120)
+                .reconcile(UnixSeconds::new(NOW + 120))
                 .unwrap()
         });
         let logs = logs();

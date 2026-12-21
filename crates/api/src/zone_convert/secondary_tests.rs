@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use tadoru_core::UnixSeconds;
 
 /// The text that the read of the old `zone.toml` of a convert gives for an id, in place of the
 /// record: a kind that no revision of a test can hold, such as a secondary catalog or the local
@@ -401,13 +402,15 @@ fn with_members() -> Served {
                     content: format!("name = \"plain.test\"\nkind = \"primary\"\n{MEMBER_KEYS}"),
                 },
             },
-            i64::try_from(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_secs(),
-            )
-            .unwrap(),
+            UnixSeconds::new(
+                i64::try_from(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs(),
+                )
+                .unwrap(),
+            ),
         )
         .unwrap();
     served

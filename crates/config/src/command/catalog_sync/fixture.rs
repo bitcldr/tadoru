@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Name;
 use tadoru_core::{ChangeOrigin, CommandId};
@@ -146,7 +147,7 @@ impl Server {
                         content: format!("{CATALOG_META}{lines}"),
                     },
                 },
-                NOW - 100,
+                UnixSeconds::new(NOW - 100),
             )
             .unwrap();
         drop(writer);
@@ -204,7 +205,7 @@ impl Server {
         };
         let now = self.now();
         self.manager()
-            .submit(command, now)
+            .submit(command, UnixSeconds::new(now))
             .map(|done| done.revision)
     }
 
@@ -507,7 +508,7 @@ pub(super) fn start(
     WALL.with(|clock| clock.set(now));
     manager.set_wall_clock_for_tests(wall);
     manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager

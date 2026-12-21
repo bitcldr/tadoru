@@ -200,7 +200,10 @@ fn a_cut_that_keeps_the_thaw_ends_the_wait() {
     let manager = stopped(&dir);
     assert_eq!(manager.zones().waiting_thaw().unwrap(), None);
     manager
-        .submit(crate::command::tests::command("later", note()), 600)
+        .submit(
+            crate::command::tests::command("later", note()),
+            UnixSeconds::new(600),
+        )
         .expect("the wait ends");
 }
 
@@ -1844,7 +1847,10 @@ fn a_forward_at_a_cut_that_an_update_added_passes() {
     FILES_ALONE.with(|files_alone| files_alone.set(true));
     let forward = crate::command::tests::replace("server.toml", FORWARD);
     let error = manager
-        .submit(crate::command::tests::command("files", forward), 150)
+        .submit(
+            crate::command::tests::command("files", forward),
+            UnixSeconds::new(150),
+        )
         .expect_err("the files hold no cut at iot");
     assert!(error.to_string().contains("forward[0].suffix"), "{error}");
     forward_at_added_cut(&manager);
@@ -1887,7 +1893,7 @@ fn a_stub_at_a_cut_that_an_update_added_passes() {
     let error = manager
         .submit(
             crate::command::tests::command("files", stub_at_iot("example.test")),
-            150,
+            UnixSeconds::new(150),
         )
         .expect_err("the files hold no cut at iot");
     assert!(error.to_string().contains("inside the zone"), "{error}");
@@ -2311,7 +2317,7 @@ fn a_pair_through_a_cut_keeps_an_update_of_a_zone_with_no_anchor() {
                 UnixSeconds::new(100),
             )
             .unwrap();
-        let recovered = manager.recover(200).unwrap();
+        let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
         if waits {
             assert_eq!(
                 recovered.waiting,
@@ -2365,7 +2371,7 @@ fn a_journal_cut_under_a_new_id_is_read() {
             UnixSeconds::new(160),
         )
         .unwrap();
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.discarded, [id("u1")]);
     assert!(recovered.waiting.is_empty());
 }

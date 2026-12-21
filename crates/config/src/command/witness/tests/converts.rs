@@ -62,7 +62,7 @@ fn a_primary_in_doubt_takes_no_convert() {
                     "convert",
                     convert_of(&manager, "example-test", learned(), to),
                 ),
-                NOW + 110,
+                UnixSeconds::new(NOW + 110),
             )
             .unwrap_err();
         let words = refused.to_string();
@@ -91,7 +91,7 @@ fn a_primary_not_read_yet_takes_no_convert_before_the_replay() {
                         "convert",
                         convert_of(manager, "example-test", learned(), to),
                     ),
-                    NOW + 110,
+                    UnixSeconds::new(NOW + 110),
                 )
                 .unwrap_err()
                 .to_string();
@@ -122,7 +122,10 @@ fn the_row_of_the_apex_stays_and_a_primary_made_meets_the_gate() {
         Some("example-two"),
     );
     manager
-        .submit(crate::command::tests::command("moved", moved), NOW + 110)
+        .submit(
+            crate::command::tests::command("moved", moved),
+            UnixSeconds::new(NOW + 110),
+        )
         .unwrap();
     assert_eq!(
         row(&rows_of(&dir), "example.test"),
@@ -136,7 +139,10 @@ fn the_row_of_the_apex_stays_and_a_primary_made_meets_the_gate() {
     ] {
         let payload = convert_of(&manager, "lab-test", target, None);
         manager
-            .submit(crate::command::tests::command(name, payload), NOW + 120)
+            .submit(
+                crate::command::tests::command(name, payload),
+                UnixSeconds::new(NOW + 120),
+            )
             .unwrap_or_else(|error| panic!("{name}: {error}"));
     }
     assert_eq!(stop_in(&live, "lab-test"), Some(None));
@@ -218,7 +224,10 @@ fn a_primary_that_a_convert_makes_meets_the_bound_as_a_new_zone_does() {
     replayed.unwrap();
     let stub = convert_of(&manager, "lab-test", Target::StaticStub, None);
     manager
-        .submit(crate::command::tests::command("stub", stub), NOW + 110)
+        .submit(
+            crate::command::tests::command("stub", stub),
+            UnixSeconds::new(NOW + 110),
+        )
         .unwrap();
     drop(manager);
     lab_row_at(&dir, (1 << 31) - 1);
@@ -226,7 +235,10 @@ fn a_primary_that_a_convert_makes_meets_the_bound_as_a_new_zone_does() {
     replayed.unwrap();
     let refused_at_bound = |name: &str, payload: Payload| {
         let before = manager.generations.current().unwrap();
-        let refused = manager.submit(crate::command::tests::command(name, payload), NOW + 210);
+        let refused = manager.submit(
+            crate::command::tests::command(name, payload),
+            UnixSeconds::new(NOW + 210),
+        );
         let Err(CommandError::Invalid(error)) = &refused else {
             panic!("{name}: {refused:?}");
         };
@@ -238,13 +250,16 @@ fn a_primary_that_a_convert_makes_meets_the_bound_as_a_new_zone_does() {
     refused_at_bound("convert", primary);
     let gone = lab_gone(&manager);
     manager
-        .submit(crate::command::tests::command("gone", gone), NOW + 220)
+        .submit(
+            crate::command::tests::command("gone", gone),
+            UnixSeconds::new(NOW + 220),
+        )
         .unwrap();
     refused_at_bound("made", new_lab());
     manager
         .submit(
             crate::command::tests::command("again", lab_stub()),
-            NOW + 230,
+            UnixSeconds::new(NOW + 230),
         )
         .unwrap();
     drop(manager);
@@ -260,18 +275,21 @@ fn a_primary_that_a_convert_makes_meets_the_bound_as_a_new_zone_does() {
     manager
         .submit(
             crate::command::tests::command("convert-past", primary),
-            NOW + 310,
+            UnixSeconds::new(NOW + 310),
         )
         .unwrap();
     assert!(bound(&live), "{:?}", stop_in(&live, "lab-test"));
     let gone = lab_gone(&manager);
     manager
-        .submit(crate::command::tests::command("gone-past", gone), NOW + 320)
+        .submit(
+            crate::command::tests::command("gone-past", gone),
+            UnixSeconds::new(NOW + 320),
+        )
         .unwrap();
     manager
         .submit(
             crate::command::tests::command("made-past", new_lab()),
-            NOW + 330,
+            UnixSeconds::new(NOW + 330),
         )
         .unwrap();
     assert!(bound(&live), "{:?}", stop_in(&live, "lab-test"));

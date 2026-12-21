@@ -113,7 +113,7 @@ pub(super) fn submit(manager: &config::ConfigManager, id: &str, payload: config:
                 revision: None,
                 payload,
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
 }
@@ -129,7 +129,7 @@ pub(super) fn replaced(manager: &config::ConfigManager, content: &str) {
 /// Who each row of the ledger names, newest first.
 pub(super) fn actors(manager: &config::ConfigManager) -> Vec<String> {
     manager
-        .audit(0, 100)
+        .audit(UnixSeconds::new(0), 100)
         .unwrap()
         .into_iter()
         .map(|row| row.origin.to_string())

@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::atomic::AtomicBool;
+use tadoru_core::UnixSeconds;
 
 use super::*;
 use crate::command::journal::updates::tests::{add, command, restarted, sent_by, stranger};
@@ -44,7 +45,7 @@ fn set_retries(name: &str, value: &str) -> Command {
 fn serving() -> (tempfile::TempDir, ConfigManager) {
     let (dir, manager) = manager();
     let manager = manager.with_live(Arc::new(Live::starting()));
-    manager.submit(add_zone(), 100).unwrap();
+    manager.submit(add_zone(), UnixSeconds::new(100)).unwrap();
     (dir, manager)
 }
 
@@ -132,7 +133,9 @@ fn the_version_moves_with_a_change_of_its_zone_alone() {
         version
     };
     let start = note(&manager);
-    manager.submit(set_retries("r1", "4"), 200).unwrap();
+    manager
+        .submit(set_retries("r1", "4"), UnixSeconds::new(200))
+        .unwrap();
     assert_eq!(note(&manager), start, "another file");
     manager
         .zones()
@@ -157,7 +160,9 @@ fn the_version_moves_with_a_change_of_its_zone_alone() {
     assert_ne!(updated, start, "an update of the zone");
     // The first journal of the zone is not in the marks of the running revision. The next
     // revision marks it at the base of its header, and the version stays.
-    manager.submit(set_retries("r2", "5"), 240).unwrap();
+    manager
+        .submit(set_retries("r2", "5"), UnixSeconds::new(240))
+        .unwrap();
     assert_eq!(
         note(&manager),
         updated,
@@ -180,7 +185,7 @@ fn the_version_moves_with_a_change_of_its_zone_alone() {
                     content: format!("{ZONE_META}# a comment\n"),
                 },
             },
-            260,
+            UnixSeconds::new(260),
         )
         .unwrap();
     assert_ne!(
@@ -268,7 +273,7 @@ fn a_zone_turned_off_and_stopped_has_no_version() {
             content: meta_of(true, 0),
         },
     };
-    manager.submit(off, 300).unwrap();
+    manager.submit(off, UnixSeconds::new(300)).unwrap();
     let state = |manager: &ConfigManager| {
         manager.view.store(None);
         manager.locked_for_tests(|locked| locked.publish_view());
@@ -363,7 +368,9 @@ fn a_rollback_to_the_files_gives_the_version_of_the_files() {
         .unwrap();
     let updated = read_now(&manager).expect("a version");
     assert_ne!(updated, at_files);
-    manager.submit(set_retries("r1", "4"), 210).unwrap();
+    manager
+        .submit(set_retries("r1", "4"), UnixSeconds::new(210))
+        .unwrap();
     assert_eq!(
         read_now(&manager).unwrap(),
         updated,
@@ -379,7 +386,7 @@ fn a_rollback_to_the_files_gives_the_version_of_the_files() {
                     to: Revision::new(1),
                 },
             },
-            220,
+            UnixSeconds::new(220),
         )
         .unwrap();
     let rolled = read_now(&manager).expect("a version");
@@ -447,7 +454,9 @@ fn each_part_of_a_head_moves_the_version() {
         .zones()
         .submit_update(command("u1", add("h1", 1)), 200)
         .unwrap();
-    manager.submit(set_retries("r1", "4"), 210).unwrap();
+    manager
+        .submit(set_retries("r1", "4"), UnixSeconds::new(210))
+        .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
     let Some(
         head @ Head::At {
@@ -511,7 +520,9 @@ fn a_journal_that_goes_missing_keeps_the_version_of_its_head() {
         .zones()
         .submit_update(command("u1", add("h1", 1)), 200)
         .unwrap();
-    manager.submit(set_retries("r1", "4"), 210).unwrap();
+    manager
+        .submit(set_retries("r1", "4"), UnixSeconds::new(210))
+        .unwrap();
     let before = read_now(&manager).expect("a version");
     assert!(before.1.contains("h1"), "{}", before.1);
     std::fs::remove_file(updates_tests::journal(&dir)).unwrap();
@@ -620,7 +631,10 @@ fn one_version_names_one_set_of_records() {
                     running.zones().submit_update(other, now).is_ok()
                 }
                 2 => running
-                    .submit(set_retries(&name("r"), &step.to_string()), now)
+                    .submit(
+                        set_retries(&name("r"), &step.to_string()),
+                        UnixSeconds::new(now),
+                    )
                     .is_ok(),
                 3 | 7 => {
                     let (now_off, now_edits) = match kind {
@@ -636,7 +650,7 @@ fn one_version_names_one_set_of_records() {
                             content: meta_of(now_off, now_edits),
                         },
                     };
-                    let done = running.submit(meta, now).is_ok();
+                    let done = running.submit(meta, UnixSeconds::new(now)).is_ok();
                     if done {
                         (off, edits) = (now_off, now_edits);
                     }
@@ -661,7 +675,7 @@ fn one_version_names_one_set_of_records() {
                             to: Revision::new(to),
                         },
                     };
-                    let done = running.submit(back, now).is_ok();
+                    let done = running.submit(back, UnixSeconds::new(now)).is_ok();
                     if done {
                         // The zone.toml put back is not known here, so the next edit of it
                         // writes the whole text again.
@@ -981,7 +995,7 @@ fn a_reader_gets_the_view_before_or_after_a_writer_whole() {
                 let stall = Arc::clone(&stall);
                 move |_: &Arc<zone::Zones>| stall.hold()
             }));
-        manager.submit(add_zone(), 100).unwrap();
+        manager.submit(add_zone(), UnixSeconds::new(100)).unwrap();
         let before = manager.zones().zone_view().unwrap();
         stall.armed.store(true, Ordering::SeqCst);
         let done = AtomicBool::new(false);
@@ -994,7 +1008,9 @@ fn a_reader_gets_the_view_before_or_after_a_writer_whole() {
                         .unwrap();
                 }
                 false => {
-                    manager.submit(set_retries("set", "4"), 200).unwrap();
+                    manager
+                        .submit(set_retries("set", "4"), UnixSeconds::new(200))
+                        .unwrap();
                 }
             });
             // Each view that the reader loads, kept once while the pointer holds it.
@@ -1052,7 +1068,7 @@ fn a_writer_that_panics_leaves_a_view_that_does_not_read() {
         .with_zones_commit(Box::new(|_: &std::sync::Arc<zone::Zones>| {
             panic!("a zones hook that fails")
         }));
-    manager.submit(add_zone(), 100).unwrap();
+    manager.submit(add_zone(), UnixSeconds::new(100)).unwrap();
     assert!(manager.zones().zone_view().unwrap().zones().is_ok());
     let update = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         manager
@@ -1061,7 +1077,9 @@ fn a_writer_that_panics_leaves_a_view_that_does_not_read() {
     }));
     assert!(update.is_err());
     assert!(manager.zones().zone_view().unwrap().zones().is_err());
-    manager.submit(set_retries("set", "4"), 300).unwrap();
+    manager
+        .submit(set_retries("set", "4"), UnixSeconds::new(300))
+        .unwrap();
     let view = manager.zones().zone_view().unwrap();
     let status = &view.zones().unwrap()[&example_test()];
     assert_eq!(status.head, ZoneHead::Unsettled);
@@ -1092,7 +1110,9 @@ fn a_reader_of_the_view_holds_no_lock() {
     let (_dir, manager) = serving();
     let held = manager.zones().zone_view().unwrap();
     let before = held.snapshot.revision;
-    manager.submit(set_retries("set", "4"), 200).unwrap();
+    manager
+        .submit(set_retries("set", "4"), UnixSeconds::new(200))
+        .unwrap();
     assert_eq!(held.snapshot.revision, before);
     assert!(manager.zones().zone_view().unwrap().snapshot.revision > before);
 }

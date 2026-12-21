@@ -5,6 +5,7 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 
 use crate::zone_local_root::tests::harness::{RECURSE, ROOT_META, Rooted, rooted, rooted_with};
 
@@ -260,14 +261,25 @@ async fn an_import_at_the_id_of_the_local_root_is_refused() {
             "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\nns IN A 192.0.2.7\n",
         ))
         .unwrap();
-    let rows = rooted.manager.audit(0, 1000).unwrap().len();
+    let rows = rooted
+        .manager
+        .audit(UnixSeconds::new(0), 1000)
+        .unwrap()
+        .len();
     let (status, _, body) = crate::zones::tests::call(&rooted.router(), request).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     let answer: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(answer["type"], "/problems/zone-exists", "{answer}");
     // The route refuses it before the applier, which would refuse the file that exists too, and
     // record the refused command.
-    assert_eq!(rooted.manager.audit(0, 1000).unwrap().len(), rows);
+    assert_eq!(
+        rooted
+            .manager
+            .audit(UnixSeconds::new(0), 1000)
+            .unwrap()
+            .len(),
+        rows
+    );
 }
 
 /// A convert into a local root is `409 zone-kind` with `setting` `kind`, on both routes, before

@@ -7,6 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use tadoru_core::UnixSeconds;
 
 use axum::Router;
 use axum::body::Body;
@@ -34,7 +35,11 @@ fn submit(manager: &ConfigManager, name: &str, payload: Payload) -> u64 {
         revision: None,
         payload,
     };
-    (manager.submit(command, now).unwrap().revision).value()
+    (manager
+        .submit(command, UnixSeconds::new(now))
+        .unwrap()
+        .revision)
+        .value()
 }
 
 fn replace(path: &str, content: &str) -> Payload {
@@ -234,7 +239,7 @@ async fn each_row_that_a_rollback_refuses_the_difference_refuses() {
             revision: None,
             payload: replace("server.toml", "max_retries = 900\n"),
         },
-        5000,
+        UnixSeconds::new(5000),
     );
     assert!(refused.is_err(), "{refused:?}");
     let failed = manager

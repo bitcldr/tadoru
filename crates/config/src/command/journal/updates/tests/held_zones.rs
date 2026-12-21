@@ -450,7 +450,10 @@ fn every_path_holds_an_aname_behind_a_forward_to_node_toml() {
     };
     refusal(
         manager
-            .submit(crate::command::tests::command("refused", zone()), 120)
+            .submit(
+                crate::command::tests::command("refused", zone()),
+                UnixSeconds::new(120),
+            )
             .expect_err("the default allow_recursion"),
     );
     let open = "allow_recursion = [\"0.0.0.0/0\", \"::/0\"]\n";
@@ -470,7 +473,7 @@ fn every_path_holds_an_aname_behind_a_forward_to_node_toml() {
                     "narrow",
                     crate::command::tests::replace("node.toml", ""),
                 ),
-                150,
+                UnixSeconds::new(150),
             )
             .expect_err("allow_recursion narrowed again"),
     );

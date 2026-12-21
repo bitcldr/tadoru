@@ -425,7 +425,7 @@ fn a_revision_whose_zone_file_names_an_alias_of_a_kept_copy_is_refused() {
     };
     let refused = manager.submit(
         crate::command::tests::command("alias", third("host.copy.test.")),
-        NOW + 210,
+        UnixSeconds::new(NOW + 210),
     );
     let said = refused.unwrap_err().to_string();
     assert!(said.contains("host.copy.test"), "{said}");

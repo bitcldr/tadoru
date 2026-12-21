@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -89,7 +90,7 @@ fn submit(manager: &config::ConfigManager, id: &str, payload: config::Payload) {
                 revision: None,
                 payload,
             },
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
 }

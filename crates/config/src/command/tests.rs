@@ -155,7 +155,7 @@ fn an_applied_command_publishes_what_the_files_say() {
     manager
         .submit(
             command("c1", replace("server.toml", "max_retries = 7\n")),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
 
@@ -184,7 +184,10 @@ fn local_zones_in_a_command_decides_the_published_zone_set() {
     let manager = manager.with_live(Arc::clone(&live));
 
     manager
-        .submit(command("c1", replace("server.toml", "# nothing\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# nothing\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let published = live.snapshot();
     assert!(
@@ -203,7 +206,7 @@ fn local_zones_in_a_command_decides_the_published_zone_set() {
     manager
         .submit(
             command("c2", replace("server.toml", "local_zones = false\n")),
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     let published = live.snapshot();
@@ -251,7 +254,7 @@ fn a_forward_landing_in_a_zone_is_refused_by_the_write_path() {
     };
 
     let refused = manager
-        .submit(command("c1", zone("iot.home.arpa")), 100)
+        .submit(command("c1", zone("iot.home.arpa")), UnixSeconds::new(100))
         .expect_err("the zone holds every name under home.arpa");
     let said = refused.to_string();
     assert!(said.contains("forward[0].suffix"), "{said}");
@@ -264,7 +267,10 @@ fn a_forward_landing_in_a_zone_is_refused_by_the_write_path() {
 
     // The same batch with a suffix the zone says nothing about is applied.
     manager
-        .submit(command("c2", zone("1.168.192.in-addr.arpa")), 200)
+        .submit(
+            command("c2", zone("1.168.192.in-addr.arpa")),
+            UnixSeconds::new(200),
+        )
         .expect("a reverse suffix outside the zone");
     let published = live.snapshot();
     assert_eq!(published.server.forwards().len(), 1);
@@ -286,7 +292,7 @@ fn a_forward_landing_in_a_zone_is_refused_by_the_write_path() {
                     ),
                 ]),
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .expect("a forward at a cut of the zone");
     let published = live.snapshot();
@@ -315,7 +321,7 @@ fn a_learned_stub_is_served_by_the_write_path() {
         ),
     };
     manager
-        .submit(command("c1", stub), 100)
+        .submit(command("c1", stub), UnixSeconds::new(100))
         .expect("a learned stub");
     let published = live.snapshot();
     let primaries: Vec<std::net::SocketAddr> = published
@@ -350,7 +356,7 @@ fn a_static_stub_is_served_by_the_write_path() {
         },
     ]);
     manager
-        .submit(command("c1", stub), 100)
+        .submit(command("c1", stub), UnixSeconds::new(100))
         .expect("a static stub");
     let apex = dns_proto::Name::from_text("lab.example").unwrap();
     let apexes = |snapshot: &Snapshot| -> Vec<dns_proto::Name<'static>> {
@@ -372,7 +378,7 @@ fn a_static_stub_is_served_by_the_write_path() {
         "[[forward]]\nsuffix = \"lab.example\"\nto = [\"192.168.1.1\"]\n",
     );
     let refused = manager
-        .submit(command("c2", forward), 200)
+        .submit(command("c2", forward), UnixSeconds::new(200))
         .expect_err("a forward and a stub for one name");
     assert!(
         refused.to_string().contains("forward[0].suffix"),
@@ -392,7 +398,7 @@ fn a_static_stub_is_served_by_the_write_path() {
         },
     ]);
     let refused = manager
-        .submit(command("c3", zone), 300)
+        .submit(command("c3", zone), UnixSeconds::new(300))
         .expect_err("a zone and a stub for one name");
     assert!(
         refused.to_string().contains("the zone records"),
@@ -426,7 +432,10 @@ fn a_preflight_that_fails_refuses_the_command_before_anything_moves() {
         }));
 
     let error = manager
-        .submit(command("c1", replace("server.toml", "# fine\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# fine\n")),
+            UnixSeconds::new(100),
+        )
         .expect_err("the preflight refused it");
     assert!(
         error.to_string().contains("held by something else"),
@@ -590,11 +599,11 @@ fn a_root_spelled_with_doubled_slashes_comes_out_of_the_stored_words() {
                 false => Ok(()),
             }
         }));
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
     manager
         .submit(
             command("doubled", replace("server.toml", "max_retries = 7\n")),
-            200,
+            UnixSeconds::new(200),
         )
         .expect_err("the check refuses it");
     let Some(CommandError::AlreadyFailed { problem, .. }) =
@@ -661,11 +670,11 @@ fn a_root_spelled_with_a_dot_comes_out_of_the_stored_words() {
                 false => Ok(()),
             }
         }));
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
     manager
         .submit(
             command("dotted", replace("server.toml", "max_retries = 7\n")),
-            200,
+            UnixSeconds::new(200),
         )
         .expect_err("the check refuses it");
     let Some(CommandError::AlreadyFailed { problem, .. }) =
@@ -704,11 +713,11 @@ fn a_root_spelled_with_a_slash_at_its_end_comes_out_of_the_stored_words() {
                 false => Ok(()),
             }
         }));
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
     manager
         .submit(
             command("slashed", replace("server.toml", "max_retries = 7\n")),
-            200,
+            UnixSeconds::new(200),
         )
         .expect_err("the check refuses it");
     let Some(CommandError::AlreadyFailed { problem, .. }) =
@@ -766,17 +775,17 @@ fn the_stored_words_of_a_refusal_name_no_root_after_the_data_moves() {
                     _ => Ok(()),
                 },
             ));
-        manager.adopt(100).unwrap();
+        manager.adopt(UnixSeconds::new(100)).unwrap();
         manager
             .submit(
                 command("checked", replace("server.toml", "max_retries = 7\n")),
-                200,
+                UnixSeconds::new(200),
             )
             .expect_err("the check refuses it");
         manager
             .submit(
                 command("rooted", replace("server.toml", "max_retries = 8\n")),
-                250,
+                UnixSeconds::new(250),
             )
             .expect_err("the check refuses it");
         manager
@@ -788,7 +797,7 @@ fn the_stored_words_of_a_refusal_name_no_root_after_the_data_moves() {
                         "[[group]]\nname = \"kids\"\nsources = [\"nothing\"]\n",
                     ),
                 ),
-                300,
+                UnixSeconds::new(300),
             )
             .expect_err("no source is called nothing");
     }
@@ -851,17 +860,23 @@ fn the_write_path_holds_a_negative_anchor_to_a_week() {
     let trusted = ClockGate::new(UNIX_EPOCH, Instant::now(), Duration::ZERO);
     let manager = manager.with_clock(Arc::new(trusted));
     std::fs::write(manager.roots.config.path.join("server.toml"), &ended).unwrap();
-    assert!(manager.adopt(now).unwrap().is_some(), "a start takes it");
+    assert!(
+        manager.adopt(UnixSeconds::new(now)).unwrap().is_some(),
+        "a start takes it"
+    );
     let other = format!("max_retries = 7\n{ended}");
     manager
-        .submit(command("c1", replace("server.toml", &other)), now)
+        .submit(
+            command("c1", replace("server.toml", &other)),
+            UnixSeconds::new(now),
+        )
         .expect("an entry that ended and did not change refuses nothing");
 
     let running = manager.generations.current().unwrap();
     let error = manager
         .submit(
             command("c2", replace("server.toml", &format!("{ended}{far}"))),
-            now,
+            UnixSeconds::new(now),
         )
         .expect_err("more than a week ahead");
     assert!(error.to_string().contains("at most 7 days"), "{error}");
@@ -870,22 +885,28 @@ fn the_write_path_holds_a_negative_anchor_to_a_week() {
     let with = manager
         .submit(
             command("c3", replace("server.toml", &format!("{ended}{fresh}"))),
-            now,
+            UnixSeconds::new(now),
         )
         .expect("an hour ahead");
     manager
-        .submit(command("c4", replace("server.toml", &ended)), now)
+        .submit(
+            command("c4", replace("server.toml", &ended)),
+            UnixSeconds::new(now),
+        )
         .unwrap();
     let rollback = Payload::Rollback { to: with.revision };
     manager
-        .submit(command("c5", rollback), now + 7_200)
+        .submit(command("c5", rollback), UnixSeconds::new(now + 7_200))
         .expect("a rollback restores an entry that ended");
 
     let (_other, manager) = self::manager();
     let untrusted = ClockGate::new(UNIX_EPOCH, Instant::now(), Duration::from_secs(3_600));
     let manager = manager.with_clock(Arc::new(untrusted));
     let error = manager
-        .submit(command("c1", replace("server.toml", &fresh)), now)
+        .submit(
+            command("c1", replace("server.toml", &fresh)),
+            UnixSeconds::new(now),
+        )
         .expect_err("an untrusted clock");
     assert!(error.to_string().contains("is unconfirmed"), "{error}");
 }
@@ -908,10 +929,16 @@ fn the_preflight_sees_the_snapshot_it_will_serve() {
     }));
 
     manager
-        .submit(command("c1", replace("server.toml", "# one\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# one\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     manager
-        .submit(command("c2", replace("server.toml", "# two\n")), 200)
+        .submit(
+            command("c2", replace("server.toml", "# two\n")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
 
     assert_eq!(*seen.lock().unwrap(), vec![1, 2]);
@@ -925,7 +952,10 @@ fn setting_one_value_keeps_the_rest_of_the_file() {
     let (_dir, manager) = manager();
     let written = "# what this file is for\n\n# max_retries = 2\nlatency_alpha = 20\n";
     manager
-        .submit(command("c1", replace("server.toml", written)), 100)
+        .submit(
+            command("c1", replace("server.toml", written)),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     manager
@@ -938,7 +968,7 @@ fn setting_one_value_keeps_the_rest_of_the_file() {
                     value: "35".into(),
                 },
             ),
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
 
@@ -964,7 +994,7 @@ fn setting_a_value_that_is_not_there_adds_it() {
                     value: "4".into(),
                 },
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
 
@@ -986,7 +1016,7 @@ fn a_value_the_file_cannot_hold_is_refused() {
                     value: value.into(),
                 },
             ),
-            100,
+            UnixSeconds::new(100),
         )
     };
 
@@ -1032,19 +1062,30 @@ fn show_reads_the_wait_and_the_retries_of_a_forwarder_through_their_life() {
         )
     };
     manager
-        .submit(command("c1", replace("server.toml", "# mine\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# mine\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     assert_eq!(shown(&manager), ["2000", "2"]);
     manager
-        .submit(set("c2", "upstream_timeout_ms", "1500"), 200)
+        .submit(
+            set("c2", "upstream_timeout_ms", "1500"),
+            UnixSeconds::new(200),
+        )
         .unwrap();
-    manager.submit(set("c3", "max_retries", "4"), 300).unwrap();
+    manager
+        .submit(set("c3", "max_retries", "4"), UnixSeconds::new(300))
+        .unwrap();
     assert_eq!(shown(&manager), ["1500", "4"]);
     manager
-        .submit(set("c4", "forwarder_timeout_ms", "700"), 400)
+        .submit(
+            set("c4", "forwarder_timeout_ms", "700"),
+            UnixSeconds::new(400),
+        )
         .unwrap();
     manager
-        .submit(set("c5", "forwarder_retries", "0"), 500)
+        .submit(set("c5", "forwarder_retries", "0"), UnixSeconds::new(500))
         .unwrap();
     assert_eq!(shown(&manager), ["700", "0"]);
     for (name, setting) in [("c6", "forwarder_timeout_ms"), ("c7", "forwarder_retries")] {
@@ -1052,7 +1093,9 @@ fn show_reads_the_wait_and_the_retries_of_a_forwarder_through_their_life() {
             path: PathBuf::from("server.toml"),
             setting: setting.into(),
         };
-        manager.submit(command(name, unset), 600).unwrap();
+        manager
+            .submit(command(name, unset), UnixSeconds::new(600))
+            .unwrap();
     }
     let text = running(&manager, "server.toml");
     assert!(!text.contains("forwarder_"), "{text}");
@@ -1067,7 +1110,10 @@ fn a_shorter_deadline_alone_is_refused_for_the_wait_of_a_forwarder() {
     let (_dir, manager) = manager();
     let written = "upstream_timeout_ms = 500\nforwarder_timeout_ms = 2000\n";
     manager
-        .submit(command("c1", replace("server.toml", written)), 100)
+        .submit(
+            command("c1", replace("server.toml", written)),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let deadline = |name: &str| {
         command(
@@ -1079,7 +1125,7 @@ fn a_shorter_deadline_alone_is_refused_for_the_wait_of_a_forwarder() {
             },
         )
     };
-    match manager.submit(deadline("c2"), 200) {
+    match manager.submit(deadline("c2"), UnixSeconds::new(200)) {
         Err(CommandError::Invalid(error)) => {
             assert_eq!(
                 error.setting.as_deref(),
@@ -1101,8 +1147,12 @@ fn a_shorter_deadline_alone_is_refused_for_the_wait_of_a_forwarder() {
         setting: "forwarder_timeout_ms".into(),
         value: "800".into(),
     };
-    manager.submit(command("c3", fits), 300).unwrap();
-    manager.submit(deadline("c4"), 400).unwrap();
+    manager
+        .submit(command("c3", fits), UnixSeconds::new(300))
+        .unwrap();
+    manager
+        .submit(deadline("c4"), UnixSeconds::new(400))
+        .unwrap();
     let text = running(&manager, "server.toml");
     assert!(text.contains("resolution_deadline_ms = 1000"), "{text}");
 }
@@ -1117,7 +1167,10 @@ pub(super) fn running(manager: &ConfigManager, path: &str) -> String {
 fn a_command_becomes_a_revision() {
     let (_dir, manager) = manager();
     let applied = manager
-        .submit(command("c1", replace("server.toml", "# mine\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# mine\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     assert_eq!(applied.revision, 1);
@@ -1141,7 +1194,7 @@ fn commands_apply_in_order_and_the_log_shows_it() {
                     &format!("c{n}"),
                     replace("server.toml", &format!("# {n}\n")),
                 ),
-                100 + n,
+                UnixSeconds::new(100 + n),
             )
             .unwrap();
     }
@@ -1176,7 +1229,7 @@ fn a_damaged_running_generation_stops_the_start() {
                     &format!("c{n}"),
                     replace("server.toml", &format!("# {n}\n")),
                 ),
-                100 + n,
+                UnixSeconds::new(100 + n),
             )
             .unwrap();
     }
@@ -1214,7 +1267,10 @@ fn a_damaged_running_generation_stops_the_start() {
 fn a_file_nobody_recorded_stops_the_start() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# mine\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# mine\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     std::fs::write(
         manager
@@ -1245,7 +1301,7 @@ fn a_record_about_another_revision_says_nothing_about_this_one() {
         manager
             .submit(
                 command(&format!("c{n}"), replace("server.toml", text)),
-                100 + n,
+                UnixSeconds::new(100 + n),
             )
             .unwrap();
     }
@@ -1278,7 +1334,10 @@ fn a_record_about_another_revision_says_nothing_about_this_one() {
 fn a_command_is_refused_on_top_of_a_damaged_generation() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# mine\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# mine\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     std::fs::write(
         manager
@@ -1290,7 +1349,10 @@ fn a_command_is_refused_on_top_of_a_damaged_generation() {
     .unwrap();
 
     let refused = manager
-        .submit(command("c2", replace("server.toml", "# next\n")), 200)
+        .submit(
+            command("c2", replace("server.toml", "# next\n")),
+            UnixSeconds::new(200),
+        )
         .expect_err("the base does not verify");
     assert!(
         refused
@@ -1312,7 +1374,10 @@ fn a_rollback_is_the_way_off_a_damaged_generation() {
     let (_dir, manager) = manager();
     for (id, text) in [("c1", "# the first\n"), ("c2", "# the second\n")] {
         manager
-            .submit(command(id, replace("server.toml", text)), 100)
+            .submit(
+                command(id, replace("server.toml", text)),
+                UnixSeconds::new(100),
+            )
             .unwrap();
     }
     std::fs::write(
@@ -1332,7 +1397,7 @@ fn a_rollback_is_the_way_off_a_damaged_generation() {
                     to: Revision::new(1),
                 },
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .expect("a rollback reads revision 1, which verifies");
     assert_eq!(applied.revision, 3);
@@ -1352,7 +1417,10 @@ fn a_rollback_works_with_the_running_directory_gone() {
     let (_dir, manager) = manager();
     for (id, text) in [("c1", "# the first\n"), ("c2", "# the second\n")] {
         manager
-            .submit(command(id, replace("server.toml", text)), 100)
+            .submit(
+                command(id, replace("server.toml", text)),
+                UnixSeconds::new(100),
+            )
             .unwrap();
     }
     std::fs::remove_dir_all(manager.generations.directory(Revision::new(2))).unwrap();
@@ -1365,7 +1433,7 @@ fn a_rollback_works_with_the_running_directory_gone() {
                     to: Revision::new(1),
                 },
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .expect("a rollback reads revision 1 and its own record");
     assert_eq!(applied.revision, 3);
@@ -1390,7 +1458,10 @@ fn a_rollback_to_a_revision_that_failed_is_refused() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let (dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let store = manager
         .generations
@@ -1415,7 +1486,10 @@ fn a_rollback_to_a_revision_that_failed_is_refused() {
         }));
     armed.store(true, Ordering::SeqCst);
     manager
-        .submit(command("c2", replace("server.toml", "# second\n")), 200)
+        .submit(
+            command("c2", replace("server.toml", "# second\n")),
+            UnixSeconds::new(200),
+        )
         .expect_err("the pointer cannot be written");
     std::fs::remove_dir_all(store.join("current")).unwrap();
     std::fs::write(store.join("current"), "1\n").unwrap();
@@ -1439,7 +1513,7 @@ fn a_rollback_to_a_revision_that_failed_is_refused() {
                     to: Revision::new(2),
                 },
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .expect_err("revision 2 failed");
     let refused = refused_target(error);
@@ -1461,10 +1535,16 @@ fn a_rollback_to_a_revision_that_failed_is_refused() {
 
     // Control: the same content, applied, rolls back.
     let applied = manager
-        .submit(command("c4", replace("server.toml", "# second\n")), 400)
+        .submit(
+            command("c4", replace("server.toml", "# second\n")),
+            UnixSeconds::new(400),
+        )
         .unwrap();
     manager
-        .submit(command("c5", replace("server.toml", "# third\n")), 500)
+        .submit(
+            command("c5", replace("server.toml", "# third\n")),
+            UnixSeconds::new(500),
+        )
         .unwrap();
     manager
         .submit(
@@ -1474,7 +1554,7 @@ fn a_rollback_to_a_revision_that_failed_is_refused() {
                     to: applied.revision,
                 },
             ),
-            600,
+            UnixSeconds::new(600),
         )
         .expect("an applied revision rolls back");
     assert_eq!(running(&manager, "server.toml"), "# second\n");
@@ -1490,7 +1570,10 @@ fn a_rollback_to_a_revision_that_failed_is_refused() {
         )
         .unwrap();
     manager
-        .submit(command("c8", replace("server.toml", "# fourth\n")), 700)
+        .submit(
+            command("c8", replace("server.toml", "# fourth\n")),
+            UnixSeconds::new(700),
+        )
         .unwrap();
     manager
         .submit(
@@ -1500,7 +1583,7 @@ fn a_rollback_to_a_revision_that_failed_is_refused() {
                     to: Revision::new(2),
                 },
             ),
-            800,
+            UnixSeconds::new(800),
         )
         .expect("a row that does not say failed is read as before");
     assert_eq!(running(&manager, "server.toml"), "# second\n");
@@ -1512,10 +1595,16 @@ fn a_rollback_to_a_revision_that_failed_is_refused() {
 fn a_rollback_to_a_change_refused_before_its_stage_says_it_failed() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     manager
-        .submit(command("c2", replace("nothing.toml", "x")), 200)
+        .submit(
+            command("c2", replace("nothing.toml", "x")),
+            UnixSeconds::new(200),
+        )
         .expect_err("there is no such file");
     let row = manager
         .control
@@ -1531,7 +1620,7 @@ fn a_rollback_to_a_change_refused_before_its_stage_says_it_failed() {
                     to: Revision::new(2),
                 },
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .expect_err("revision 2 failed");
     assert_eq!(
@@ -1547,7 +1636,7 @@ fn a_rollback_to_a_change_refused_before_its_stage_says_it_failed() {
                     to: Revision::new(9),
                 },
             ),
-            400,
+            UnixSeconds::new(400),
         )
         .expect_err("there is no revision 9");
     assert!(
@@ -1602,7 +1691,7 @@ fn ran_and_refused(refusals: usize) -> (tempfile::TempDir, ConfigManager) {
                     &format!("c{n}"),
                     replace("server.toml", &format!("# {n}\n")),
                 ),
-                100 + n,
+                UnixSeconds::new(100 + n),
             )
             .unwrap();
     }
@@ -1624,7 +1713,10 @@ fn pruning_keeps_the_generations_the_server_ran() {
 
     // The fourth change that is applied, which is what prunes.
     let applied = manager
-        .submit(command("c4", replace("server.toml", "# 4\n")), 200)
+        .submit(
+            command("c4", replace("server.toml", "# 4\n")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     assert_eq!(
         applied.revision, 16,
@@ -1654,7 +1746,7 @@ fn pruning_keeps_the_generations_the_server_ran() {
                     to: Revision::new(1),
                 },
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .expect("revision 1 is still on disk and still verifies");
     assert_eq!(running(&manager, "server.toml"), "# 1\n");
@@ -1675,7 +1767,7 @@ fn pruning_bounds_the_store_at_eleven_generations() {
                     &format!("c{n}"),
                     replace("server.toml", &format!("# {n}\n")),
                 ),
-                100 + n,
+                UnixSeconds::new(100 + n),
             )
             .unwrap();
     }
@@ -1718,7 +1810,10 @@ fn a_broken_parent_chain_stops_pruning() {
             .stage_again_for_tests(&id("c2"), &broken.to_bytes().unwrap());
 
         manager
-            .submit(command("c4", replace("server.toml", "# 4\n")), 200)
+            .submit(
+                command("c4", replace("server.toml", "# 4\n")),
+                UnixSeconds::new(200),
+            )
             .unwrap();
 
         assert!(
@@ -1748,7 +1843,7 @@ fn a_rollback_to_content_that_is_gone_names_the_directory() {
                     &format!("c{n}"),
                     replace("server.toml", &format!("# {n}\n")),
                 ),
-                100 + n,
+                UnixSeconds::new(100 + n),
             )
             .unwrap();
     }
@@ -1763,7 +1858,7 @@ fn a_rollback_to_content_that_is_gone_names_the_directory() {
                     to: Revision::new(1),
                 },
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .expect_err("revision 1's content is gone");
     let text = error.to_string();
@@ -1780,11 +1875,17 @@ fn a_rollback_to_content_that_is_gone_names_the_directory() {
 fn a_repeated_identifier_applies_once() {
     let (_dir, manager) = manager();
     let first = manager
-        .submit(command("c1", replace("server.toml", "# once\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# once\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let again = manager
-        .submit(command("c1", replace("server.toml", "# twice\n")), 200)
+        .submit(
+            command("c1", replace("server.toml", "# twice\n")),
+            UnixSeconds::new(200),
+        )
         .expect_err("the same identifier");
     match again {
         CommandError::AlreadyApplied(applied) => assert_eq!(applied, first),
@@ -1804,12 +1905,17 @@ fn a_repeated_identifier_applies_once() {
 fn a_stale_revision_is_refused_and_names_the_current_one() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let mut stale = command("c2", replace("server.toml", "# stale\n"));
     stale.revision = Some(against(&manager, 99));
-    let error = manager.submit(stale, 200).expect_err("99 is not current");
+    let error = manager
+        .submit(stale, UnixSeconds::new(200))
+        .expect_err("99 is not current");
     let text = error.to_string();
     assert!(text.contains("99"), "{text}");
     assert!(text.contains('1'), "{text}");
@@ -1843,7 +1949,10 @@ pub(crate) fn against(manager: &ConfigManager, revision: u64) -> Against {
 fn a_tag_of_another_record_is_stale_under_the_lock() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let mut other = against(&manager, 1);
     other.tags[0].record[0] ^= 1;
@@ -1855,7 +1964,9 @@ fn a_tag_of_another_record_is_stale_under_the_lock() {
     for (name, sent) in [("c2", other.clone()), ("c3", none)] {
         let mut stale = command(name, replace("server.toml", "# stale\n"));
         stale.revision = Some(sent);
-        let error = manager.submit(stale, 200).expect_err("another record");
+        let error = manager
+            .submit(stale, UnixSeconds::new(200))
+            .expect_err("another record");
         assert!(matches!(error, CommandError::Stale { .. }), "{error}");
         let row = manager.control.get(&id(name)).unwrap().unwrap();
         assert_eq!(row.state, CommandState::Failed, "{name}");
@@ -1863,7 +1974,14 @@ fn a_tag_of_another_record_is_stale_under_the_lock() {
     assert_eq!(running(&manager, "server.toml"), "# first\n");
 
     let refused = manager
-        .refuse_on(None, None, Some(&other), "no zone x", Revision::new(1), 300)
+        .refuse_on(
+            None,
+            None,
+            Some(&other),
+            "no zone x",
+            Revision::new(1),
+            UnixSeconds::new(300),
+        )
         .expect_err("another record");
     assert!(matches!(refused, CommandError::Stale { .. }), "{refused}");
     let keyed = command("c4", replace("server.toml", "# keyed\n"));
@@ -1874,7 +1992,7 @@ fn a_tag_of_another_record_is_stale_under_the_lock() {
             Some(&other),
             "no zone x",
             Revision::new(1),
-            310,
+            UnixSeconds::new(310),
         )
         .expect_err("another record, with a key");
     assert!(matches!(refused, CommandError::Stale { .. }), "{refused}");
@@ -1886,9 +2004,13 @@ fn a_tag_of_another_record_is_stale_under_the_lock() {
     // A key that applied gets its first answer, whatever tag its repeat sends.
     let mut right = command("c5", replace("server.toml", "# right\n"));
     right.revision = Some(against(&manager, 1));
-    let applied = manager.submit(right.clone(), 400).unwrap();
+    let applied = manager
+        .submit(right.clone(), UnixSeconds::new(400))
+        .unwrap();
     right.revision = Some(other);
-    let again = manager.submit(right, 410).expect_err("a repeat");
+    let again = manager
+        .submit(right, UnixSeconds::new(410))
+        .expect_err("a repeat");
     assert!(
         matches!(&again, CommandError::AlreadyApplied(first) if *first == applied),
         "{again}"
@@ -1902,7 +2024,10 @@ fn a_tag_of_another_record_is_stale_under_the_lock() {
 fn a_record_that_does_not_read_is_no_stale_tag() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let sent = against(&manager, 1);
     manager
@@ -1916,11 +2041,18 @@ fn a_record_that_does_not_read_is_no_stale_tag() {
     let mut change = command("c2", replace("server.toml", "# second\n"));
     change.revision = Some(sent.clone());
     let error = manager
-        .submit(change, 200)
+        .submit(change, UnixSeconds::new(200))
         .expect_err("a record that does not read");
     assert!(!matches!(error, CommandError::Stale { .. }), "{error}");
     let error = manager
-        .refuse_on(None, None, Some(&sent), "no zone x", Revision::new(1), 300)
+        .refuse_on(
+            None,
+            None,
+            Some(&sent),
+            "no zone x",
+            Revision::new(1),
+            UnixSeconds::new(300),
+        )
         .expect_err("a record that does not read");
     assert!(matches!(error, CommandError::Storage(_)), "{error}");
 }
@@ -1938,7 +2070,10 @@ fn a_running_revision_with_no_record_is_no_stale_tag() {
     for case in cases {
         let (_dir, manager) = manager();
         manager
-            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .submit(
+                command("c1", replace("server.toml", "# first\n")),
+                UnixSeconds::new(100),
+            )
             .unwrap();
         let sent = against(&manager, 1);
         if case.is_empty() {
@@ -1955,7 +2090,14 @@ fn a_running_revision_with_no_record_is_no_stale_tag() {
             manager.control.lock_for_tests().execute(case, []).unwrap();
         }
         let error = manager
-            .refuse_on(None, None, Some(&sent), "no zone x", Revision::new(1), 300)
+            .refuse_on(
+                None,
+                None,
+                Some(&sent),
+                "no zone x",
+                Revision::new(1),
+                UnixSeconds::new(300),
+            )
             .expect_err("a record that does not name the running revision");
         assert!(
             matches!(error, CommandError::Storage(_)),
@@ -1970,7 +2112,10 @@ fn a_running_revision_with_no_record_is_no_stale_tag() {
 fn a_refused_row_has_no_tag() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let row = manager
         .control
@@ -2002,13 +2147,16 @@ fn a_refused_row_has_no_tag() {
 fn no_revision_means_whatever_is_current() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     // No revision, against a current one that has moved on.
     let mut second = command("c2", replace("server.toml", "# second\n"));
     second.revision = None;
-    manager.submit(second, 200).unwrap();
+    manager.submit(second, UnixSeconds::new(200)).unwrap();
     assert_eq!(running(&manager, "server.toml"), "# second\n");
 
     // And naming the revision that is current is accepted too, which is
@@ -2017,7 +2165,7 @@ fn no_revision_means_whatever_is_current() {
     // Found by review.
     let mut third = command("c3", replace("server.toml", "# third\n"));
     third.revision = Some(against(&manager, 2));
-    manager.submit(third, 300).unwrap();
+    manager.submit(third, UnixSeconds::new(300)).unwrap();
     assert_eq!(running(&manager, "server.toml"), "# third\n");
 }
 
@@ -2027,7 +2175,10 @@ fn no_revision_means_whatever_is_current() {
 fn a_refusal_is_recorded_with_its_reason() {
     let (_dir, manager) = manager();
     let error = manager
-        .submit(command("c1", replace("nothing.toml", "x")), 100)
+        .submit(
+            command("c1", replace("nothing.toml", "x")),
+            UnixSeconds::new(100),
+        )
         .expect_err("there is no such file");
 
     let row = manager.control.get(&id("c1")).unwrap().unwrap();
@@ -2047,9 +2198,12 @@ fn a_hand_edit_and_an_api_edit_differ_only_in_origin() {
     let (_dir, manager) = manager();
     let mut by_hand = command("by-hand", replace("server.toml", "# typed\n"));
     by_hand.origin = ChangeOrigin::Filesystem;
-    manager.submit(by_hand, 100).unwrap();
+    manager.submit(by_hand, UnixSeconds::new(100)).unwrap();
     manager
-        .submit(command("by-api", replace("server.toml", "# posted\n")), 101)
+        .submit(
+            command("by-api", replace("server.toml", "# posted\n")),
+            UnixSeconds::new(101),
+        )
         .unwrap();
 
     let hand = manager.control.get(&id("by-hand")).unwrap().unwrap();
@@ -2073,7 +2227,7 @@ fn creating_and_deleting_a_file_each_make_one_revision() {
                     content: "# a note\n".into(),
                 },
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
     assert_eq!(running(&manager, "notes/example.md"), "# a note\n");
@@ -2086,7 +2240,7 @@ fn creating_and_deleting_a_file_each_make_one_revision() {
                     path: PathBuf::from("notes/example.md"),
                 },
             ),
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
 
@@ -2125,7 +2279,7 @@ fn a_batch_is_one_revision() {
                     },
                 ]),
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
 
@@ -2209,11 +2363,11 @@ fn a_generation_records_the_marks_of_each_journal() {
 
     let (dir, manager) = manager();
     manager
-        .submit(command("add-zone", zone_files()), 100)
+        .submit(command("add-zone", zone_files()), UnixSeconds::new(100))
         .unwrap();
     let head = write_journal(&manager, &dir.path().join("state"));
     manager
-        .submit(command("first", note("first")), 200)
+        .submit(command("first", note("first")), UnixSeconds::new(200))
         .unwrap();
     let second = manager
         .recorded_generation(Revision::new(2))
@@ -2242,7 +2396,7 @@ fn a_generation_records_the_marks_of_each_journal() {
                     to: Revision::new(1),
                 },
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     let third = manager
@@ -2252,7 +2406,7 @@ fn a_generation_records_the_marks_of_each_journal() {
     assert!(third.journals.is_empty());
     assert_eq!(third.unmarked, ["example-test"], "a rollback marks nothing");
     manager
-        .submit(command("after", note("after")), 400)
+        .submit(command("after", note("after")), UnixSeconds::new(400))
         .unwrap();
     let fourth = manager
         .recorded_generation(Revision::new(4))
@@ -2264,12 +2418,15 @@ fn a_generation_records_the_marks_of_each_journal() {
     let after = |edits: Vec<Payload>| {
         let (dir, manager) = super::tests::manager();
         manager
-            .submit(command("add-zone", zone_files()), 100)
+            .submit(command("add-zone", zone_files()), UnixSeconds::new(100))
             .unwrap();
         write_journal(&manager, &dir.path().join("state"));
         for (at, edit) in edits.into_iter().enumerate() {
             manager
-                .submit(command(&format!("edit-{at}"), edit), 200 + at as i64)
+                .submit(
+                    command(&format!("edit-{at}"), edit),
+                    UnixSeconds::new(200 + at as i64),
+                )
                 .unwrap();
         }
         let current = manager.generations.current().unwrap().unwrap();
@@ -2330,10 +2487,10 @@ fn a_generation_records_the_marks_of_each_journal() {
     // can be the old journal cut short.
     let (dir, manager) = super::tests::manager();
     manager
-        .submit(command("add-zone", zone_files()), 100)
+        .submit(command("add-zone", zone_files()), UnixSeconds::new(100))
         .unwrap();
     manager
-        .submit(command("first", note("first")), 200)
+        .submit(command("first", note("first")), UnixSeconds::new(200))
         .unwrap();
     let header = Header {
         zone: zone::ZoneId::new("example-test").unwrap(),
@@ -2359,7 +2516,7 @@ fn a_generation_records_the_marks_of_each_journal() {
                     to: Revision::new(1),
                 },
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     let generation = manager
@@ -2377,10 +2534,10 @@ fn a_generation_records_the_marks_of_each_journal() {
     // did not mark: it replays nothing.
     let (dir, manager) = super::tests::manager();
     manager
-        .submit(command("add-zone", zone_files()), 100)
+        .submit(command("add-zone", zone_files()), UnixSeconds::new(100))
         .unwrap();
     manager
-        .submit(command("first", note("first")), 200)
+        .submit(command("first", note("first")), UnixSeconds::new(200))
         .unwrap();
     Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager
@@ -2391,7 +2548,7 @@ fn a_generation_records_the_marks_of_each_journal() {
                     to: Revision::new(1),
                 },
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     let generation = manager
@@ -2415,7 +2572,7 @@ fn a_generation_records_the_marks_of_each_journal() {
     // apex when the watcher sends the edit, so a read of the root would see no change.
     let (dir, manager) = super::tests::manager();
     manager
-        .submit(command("add-zone", zone_files()), 100)
+        .submit(command("add-zone", zone_files()), UnixSeconds::new(100))
         .unwrap();
     write_journal(&manager, &dir.path().join("state"));
     let renamed = ZONE_META.replace("example.test", "other.test");
@@ -2429,7 +2586,7 @@ fn a_generation_records_the_marks_of_each_journal() {
     )
     .unwrap();
     manager
-        .submit(command("rename", meta(renamed)), 200)
+        .submit(command("rename", meta(renamed)), UnixSeconds::new(200))
         .unwrap();
     let generation = manager
         .recorded_generation(Revision::new(2))
@@ -2454,7 +2611,10 @@ fn a_long_batch_names_a_few_members_and_counts_the_rest() {
         })
         .collect();
     manager
-        .submit(command("many-notes", Payload::Batch(members)), 100)
+        .submit(
+            command("many-notes", Payload::Batch(members)),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let audit = manager.control.audit(UnixSeconds::new(0), 10).unwrap();
@@ -2488,7 +2648,10 @@ fn a_batch_of_long_paths_is_cut_by_length_rather_than_by_count() {
         })
         .collect();
     manager
-        .submit(command("long-notes", Payload::Batch(members)), 100)
+        .submit(
+            command("long-notes", Payload::Batch(members)),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let audit = manager.control.audit(UnixSeconds::new(0), 10).unwrap();
@@ -2517,7 +2680,7 @@ fn one_file_of_a_zone_is_not_a_revision() {
                     content: ZONE_META.into(),
                 },
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .expect_err("a zone with no records");
     assert!(error.to_string().contains("records.zone"), "{error}");
@@ -2543,7 +2706,7 @@ fn a_zone_whose_records_do_not_read_is_refused() {
                     },
                 ]),
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .expect_err("an address that is not one");
     assert!(error.to_string().contains("line 5"), "{error}");
@@ -2567,7 +2730,7 @@ fn a_file_under_zones_that_is_not_a_zone_file_is_refused() {
                     content: "# not a zone\n".into(),
                 },
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .expect_err("a file no zone reads");
     assert!(error.to_string().contains("notes.md"), "{error}");
@@ -2600,7 +2763,7 @@ fn a_batch_whose_last_member_fails_changes_nothing() {
                     },
                 ]),
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .expect_err("the last member names no file");
     assert!(error.to_string().contains("nothing.toml"), "{error}");
@@ -2624,7 +2787,10 @@ fn a_batch_whose_last_member_fails_changes_nothing() {
 fn a_batch_with_nothing_in_it_is_refused() {
     let (_dir, manager) = manager();
     let error = manager
-        .submit(command("empty", Payload::Batch(Vec::new())), 100)
+        .submit(
+            command("empty", Payload::Batch(Vec::new())),
+            UnixSeconds::new(100),
+        )
         .expect_err("a batch of nothing");
     assert!(error.to_string().contains("changes nothing"), "{error}");
 }
@@ -2642,7 +2808,7 @@ fn creating_a_file_that_exists_is_refused() {
                     content: "# mine\n".into(),
                 },
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .expect_err("server.toml is already there");
     assert!(error.to_string().contains("already exists"), "{error}");
@@ -2653,7 +2819,10 @@ fn creating_a_file_that_exists_is_refused() {
 fn node_toml_is_local_and_everything_else_is_shared() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# mine\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# mine\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let staged = manager.control.get(&id("c1")).unwrap().unwrap();
@@ -2675,7 +2844,10 @@ fn node_toml_is_local_and_everything_else_is_shared() {
 fn a_command_left_staged_is_finished_at_startup() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     // What a crash between step 3 and step 4 leaves: staged, recorded as
@@ -2711,7 +2883,7 @@ fn a_command_left_staged_is_finished_at_startup() {
         "the setup activated it, so this would prove nothing"
     );
 
-    let recovered = manager.recover(300).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(300)).unwrap();
     assert_eq!(recovered.finished, vec![id("c2")]);
     assert!(recovered.discarded.is_empty());
 
@@ -2726,7 +2898,7 @@ fn a_command_left_staged_is_finished_at_startup() {
     );
     // Running it again is nothing to do, which is what makes recovery safe
     // to repeat.
-    assert!(manager.recover(400).unwrap().is_empty());
+    assert!(manager.recover(UnixSeconds::new(400)).unwrap().is_empty());
 }
 
 /// A crash between the flip and the record leaves the command staged with its revision
@@ -2738,7 +2910,10 @@ fn a_command_left_staged_is_finished_at_startup() {
 fn a_command_staged_after_its_flip_skips_the_preflight() {
     let (dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let mut files = manager.current_files(Some(Revision::new(1))).unwrap();
     files.insert(
@@ -2770,7 +2945,7 @@ fn a_command_staged_after_its_flip_skips_the_preflight() {
                 crate::command::SettingRefusal::new("listen", "the port is taken"),
             ))
         }));
-    let recovered = manager.recover(300).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(300)).unwrap();
     assert_eq!(recovered.finished, vec![id("c2")]);
     assert!(recovered.unfinishable.is_empty(), "{recovered:?}");
     assert_eq!(
@@ -2799,7 +2974,9 @@ fn a_rewritten_zone_toml_of_the_parent_is_held_to_its_manifest() {
         create("zone.toml", ZONE_META),
         create("records.zone", ZONE_RECORDS),
     ]);
-    manager.submit(command("zone", zone_files), 100).unwrap();
+    manager
+        .submit(command("zone", zone_files), UnixSeconds::new(100))
+        .unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     let parent = manager.recorded_generation(running).unwrap().unwrap();
     let mut files = manager.current_files(Some(running)).unwrap();
@@ -2864,7 +3041,7 @@ fn an_identifier_without_a_revision_is_refused_for_a_change() {
         let error = manager
             .submit(
                 command("u1", replace("server.toml", &format!("# {at}\n"))),
-                120,
+                UnixSeconds::new(120),
             )
             .expect_err("the identifier names an update");
         assert!(
@@ -2890,7 +3067,7 @@ fn a_command_left_received_is_discarded_and_its_number_is_spent() {
         )
         .unwrap();
 
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.discarded, vec![id("c1")]);
 
     let row = manager.control.get(&id("c1")).unwrap().unwrap();
@@ -2899,7 +3076,10 @@ fn a_command_left_received_is_discarded_and_its_number_is_spent() {
 
     // The next command gets 2, not 1.
     let applied = manager
-        .submit(command("c2", replace("server.toml", "# next\n")), 300)
+        .submit(
+            command("c2", replace("server.toml", "# next\n")),
+            UnixSeconds::new(300),
+        )
         .unwrap();
     assert_eq!(applied.revision, 2, "a spent revision was handed out again");
 }
@@ -2945,7 +3125,7 @@ fn a_staged_command_that_cannot_be_finished_is_failed_and_does_not_block() {
         .control
         .stage_again_for_tests(&id("good"), &generation.to_bytes().unwrap());
 
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.unfinishable.len(), 1);
     assert_eq!(recovered.unfinishable[0].0, id("broken"));
     assert_eq!(
@@ -2980,7 +3160,7 @@ fn two_commands_at_once_produce_two_revisions() {
                             &format!("c{n}"),
                             replace("server.toml", &format!("# {n}\n")),
                         ),
-                        100,
+                        UnixSeconds::new(100),
                     )
                     .expect("a command failed under contention");
             });
@@ -3010,11 +3190,17 @@ fn two_commands_at_once_produce_two_revisions() {
 fn a_retry_of_a_refused_command_is_still_a_refusal() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("c1", replace("nothing.toml", "x")), 100)
+        .submit(
+            command("c1", replace("nothing.toml", "x")),
+            UnixSeconds::new(100),
+        )
         .expect_err("there is no such file");
 
     let again = manager
-        .submit(command("c1", replace("server.toml", "# valid now\n")), 200)
+        .submit(
+            command("c1", replace("server.toml", "# valid now\n")),
+            UnixSeconds::new(200),
+        )
         .expect_err("the same identifier");
     match again {
         CommandError::AlreadyFailed { id, problem } => {
@@ -3042,7 +3228,10 @@ fn a_retry_before_recovery_says_the_command_is_unsettled() {
         .unwrap();
 
     let error = manager
-        .submit(command("c1", replace("server.toml", "# again\n")), 200)
+        .submit(
+            command("c1", replace("server.toml", "# again\n")),
+            UnixSeconds::new(200),
+        )
         .expect_err("it has not finished");
     match error {
         CommandError::Unfinished { state, .. } => {
@@ -3069,7 +3258,10 @@ fn a_change_that_would_not_parse_is_refused_before_it_is_staged() {
         ("unknown-key", "forwardrs = []\n", "forwardrs"),
     ] {
         let error = manager
-            .submit(command(name, replace("server.toml", content)), 100)
+            .submit(
+                command(name, replace("server.toml", content)),
+                UnixSeconds::new(100),
+            )
             .err()
             .unwrap_or_else(|| panic!("{name} was accepted"));
         assert!(
@@ -3100,7 +3292,7 @@ fn a_rollback_inside_a_batch_is_refused_rather_than_panicking() {
                     },
                 ]),
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .expect_err("a rollback is not a member of a batch");
     assert!(error.to_string().contains("command on its own"), "{error}");
@@ -3119,7 +3311,10 @@ fn a_configuration_deeper_than_the_limit_is_refused() {
     std::fs::write(deep.join("a.toml"), "x").unwrap();
 
     let error = manager
-        .submit(command("c1", replace("server.toml", "# mine\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# mine\n")),
+            UnixSeconds::new(100),
+        )
         .expect_err("the tree is too deep");
     assert!(error.to_string().contains("deep"), "{error}");
 }
@@ -3139,7 +3334,10 @@ fn a_link_in_the_config_root_is_refused() {
     .unwrap();
 
     let error = manager
-        .submit(command("c1", replace("server.toml", "# mine\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# mine\n")),
+            UnixSeconds::new(100),
+        )
         .expect_err("there is a link in the config root");
     assert!(error.to_string().contains("symbolic link"), "{error}");
 }
@@ -3172,7 +3370,7 @@ fn commands_are_applied_one_at_a_time_and_none_is_lost() {
                                 content: format!("# {n}\n"),
                             },
                         ),
-                        100,
+                        UnixSeconds::new(100),
                     );
                     if outcome.is_ok() {
                         return;
@@ -3208,7 +3406,10 @@ fn commands_are_applied_one_at_a_time_and_none_is_lost() {
 fn recovery_does_not_put_an_overtaken_command_back() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("a", replace("server.toml", "# from a\n")), 100)
+        .submit(
+            command("a", replace("server.toml", "# from a\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     // What A's step-5 failure leaves: revision 1 is running and its row
@@ -3224,14 +3425,17 @@ fn recovery_does_not_put_an_overtaken_command_back() {
 
     // B lands on top of it.
     manager
-        .submit(command("b", replace("server.toml", "# from b\n")), 200)
+        .submit(
+            command("b", replace("server.toml", "# from b\n")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(2))
     );
 
-    let recovered = manager.recover(300).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(300)).unwrap();
     assert_eq!(recovered.superseded, vec![id("a")]);
     assert!(recovered.finished.is_empty());
 
@@ -3264,7 +3468,7 @@ fn deleting_a_file_the_server_needs_is_refused() {
                         path: PathBuf::from(required),
                     },
                 ),
-                100,
+                UnixSeconds::new(100),
             )
             .err()
             .unwrap_or_else(|| panic!("{required} was deleted"));
@@ -3297,7 +3501,7 @@ fn a_command_cannot_write_what_the_next_one_could_not_read() {
                     content: "# far down\n".into(),
                 },
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .expect_err("that is deeper than the reader goes");
     assert!(error.to_string().contains("deep"), "{error}");
@@ -3313,7 +3517,7 @@ fn a_command_cannot_write_what_the_next_one_could_not_read() {
                     content: "x".repeat(settings::MAX_FILE_BYTES as usize + 1),
                 },
             ),
-            200,
+            UnixSeconds::new(200),
         )
         .expect_err("that is larger than one file holds");
     assert!(
@@ -3356,7 +3560,7 @@ fn a_generation_at_its_bound_commits_and_one_byte_more_does_not() {
     }
 
     let revision = manager
-        .adopt(100)
+        .adopt(UnixSeconds::new(100))
         .expect("a generation at its bound")
         .expect("it was adopted");
     let generation = manager.recorded_generation(revision).unwrap().unwrap();
@@ -3368,7 +3572,7 @@ fn a_generation_at_its_bound_commits_and_one_byte_more_does_not() {
         content: "#".into(),
     };
     let error = manager
-        .submit(command("one-more", one_more), 200)
+        .submit(command("one-more", one_more), UnixSeconds::new(200))
         .expect_err("one byte past the bound");
     assert!(
         error
@@ -3398,11 +3602,14 @@ fn a_zone_file_at_its_bound_commits_and_one_past_it_does_not() {
         ])
     };
     let error = manager
-        .submit(command("over", zone(format!("{at_bound};"))), 100)
+        .submit(
+            command("over", zone(format!("{at_bound};"))),
+            UnixSeconds::new(100),
+        )
         .expect_err("one byte past the bound of a master file");
     assert!(error.to_string().contains("one zone file holds"), "{error}");
     manager
-        .submit(command("at", zone(at_bound.clone())), 200)
+        .submit(command("at", zone(at_bound.clone())), UnixSeconds::new(200))
         .expect("a master file at its bound");
     let read = read_set(&dir.path().join("config")).expect("the config root");
     assert_eq!(
@@ -3425,7 +3632,10 @@ fn a_list_file_at_its_bound_commits_and_an_edit_of_the_checkout_reaches_no_gener
         content,
     };
     let error = manager
-        .submit(command("over", create(format!("{list}#"))), 100)
+        .submit(
+            command("over", create(format!("{list}#"))),
+            UnixSeconds::new(100),
+        )
         .expect_err("one byte past the bound of a list file");
     let limit = settings::MAX_LIST_FILE_BYTES;
     assert!(
@@ -3435,14 +3645,17 @@ fn a_list_file_at_its_bound_commits_and_an_edit_of_the_checkout_reaches_no_gener
         "{error}"
     );
     let first = manager
-        .submit(command("at", create(list.clone())), 200)
+        .submit(command("at", create(list.clone())), UnixSeconds::new(200))
         .expect("a list file at its bound")
         .revision;
     let checkout = dir.path().join("config/blocklists/ours.txt");
     assert_eq!(std::fs::read(&checkout).unwrap(), list.as_bytes());
 
     let second = manager
-        .submit(command("server", replace("server.toml", "# two\n")), 300)
+        .submit(
+            command("server", replace("server.toml", "# two\n")),
+            UnixSeconds::new(300),
+        )
         .expect("a change beside the list")
         .revision;
     {
@@ -3729,11 +3942,14 @@ fn a_generation_file_is_read_only_as_it_was_recorded() {
 fn a_command_that_changes_nothing_is_found_running_and_a_change_is_not() {
     let (_dir, manager) = manager();
     let first = manager
-        .submit(command("c1", replace("server.toml", "# one\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# one\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let unchanged = |name: &str, payload: Payload| match manager
-        .submit_if_changed(command(name, payload), 200)
+        .submit_if_changed(command(name, payload), UnixSeconds::new(200))
     {
         Err(CommandError::AlreadyApplied(applied)) => {
             assert_eq!(applied.revision, first.revision, "{name}");
@@ -3754,14 +3970,20 @@ fn a_command_that_changes_nothing_is_found_running_and_a_change_is_not() {
     );
 
     let missing = manager
-        .submit_if_changed(command("missing", Payload::DeleteFile { path: note }), 300)
+        .submit_if_changed(
+            command("missing", Payload::DeleteFile { path: note }),
+            UnixSeconds::new(300),
+        )
         .expect_err("there is no such file");
     assert!(
         !matches!(missing, CommandError::AlreadyApplied(_)),
         "{missing:?}"
     );
     let changed = manager
-        .submit_if_changed(command("c2", replace("server.toml", "# two\n")), 400)
+        .submit_if_changed(
+            command("c2", replace("server.toml", "# two\n")),
+            UnixSeconds::new(400),
+        )
         .expect("a change");
     // A refused command spends a number too, so the change is past it.
     assert!(changed.revision > first.revision, "{changed:?}");
@@ -3782,7 +4004,7 @@ fn the_check_of_touched_files_answers_as_the_whole_set_does() {
     manager
         .submit(
             command("c1", replace("server.toml", "max_retries = 2\n")),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
     manager
@@ -3791,7 +4013,7 @@ fn the_check_of_touched_files_answers_as_the_whole_set_does() {
                 "c2",
                 replace("node.toml", "listen = [\"127.0.0.1:5353\"]\n"),
             ),
-            110,
+            UnixSeconds::new(110),
         )
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
@@ -3916,7 +4138,10 @@ fn close_waits_for_the_writer_that_holds_the_lock() {
 
     let writing = Arc::clone(&manager);
     let writer = std::thread::spawn(move || {
-        writing.submit(command("held", replace("server.toml", "# held\n")), 100)
+        writing.submit(
+            command("held", replace("server.toml", "# held\n")),
+            UnixSeconds::new(100),
+        )
     });
     inside
         .recv_timeout(std::time::Duration::from_secs(10))
@@ -3946,7 +4171,10 @@ fn close_waits_for_the_writer_that_holds_the_lock() {
         Some(applied.revision)
     );
     let refused = manager
-        .submit(command("after", replace("server.toml", "# after\n")), 200)
+        .submit(
+            command("after", replace("server.toml", "# after\n")),
+            UnixSeconds::new(200),
+        )
         .expect_err("a command after the close");
     assert!(matches!(refused, CommandError::Stopping), "{refused:?}");
 }
@@ -3975,7 +4203,12 @@ fn a_writer_queued_before_the_close_refuses() {
     );
     let submit = |name: &'static str, text: &'static str| {
         let writing = Arc::clone(&manager);
-        std::thread::spawn(move || writing.submit(command(name, replace("server.toml", text)), 100))
+        std::thread::spawn(move || {
+            writing.submit(
+                command(name, replace("server.toml", text)),
+                UnixSeconds::new(100),
+            )
+        })
     };
 
     let a = submit("a", "# a\n");
@@ -4009,7 +4242,10 @@ fn close_is_idempotent_and_stays_closed() {
     manager.close();
     manager.close();
     let refused = manager
-        .submit(command("c1", replace("server.toml", "# one\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# one\n")),
+            UnixSeconds::new(100),
+        )
         .expect_err("a closed applier");
     assert!(matches!(refused, CommandError::Stopping), "{refused:?}");
     assert_eq!(manager.generations.current().unwrap(), None);
@@ -4021,7 +4257,7 @@ fn close_is_idempotent_and_stays_closed() {
 #[test]
 fn a_file_of_a_revision_is_none_where_the_walk_skips_its_name() {
     let (_dir, manager) = manager();
-    let revision = manager.adopt(100).unwrap().unwrap();
+    let revision = manager.adopt(UnixSeconds::new(100)).unwrap().unwrap();
     let draft = PathBuf::from("draft.md~");
     let there = manager.generations.directory(revision).join(&draft);
     let directory = manager.generations.directory(revision);
@@ -4043,7 +4279,10 @@ fn a_file_of_a_revision_is_none_where_the_walk_skips_its_name() {
 fn a_file_of_a_revision_is_read_alone_as_recorded() {
     let (_dir, manager) = manager();
     let applied = manager
-        .submit(command("c1", replace("server.toml", "# one\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# one\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let revision = applied.revision;
     let server = Path::new("server.toml");
@@ -4138,7 +4377,7 @@ fn the_files_of_a_zone_are_those_of_the_whole_set() {
                     },
                 ]),
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
@@ -4178,7 +4417,10 @@ fn a_damaged_file_keeps_a_lost_record_from_being_rebuilt() {
     let root = dir.path().join("config");
     let state = dir.path().join("state");
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
     let generation = manager.recorded_generation(revision).unwrap().unwrap();
@@ -4212,7 +4454,7 @@ fn the_config_root_follows_the_generation() {
     manager
         .submit(
             command("c1", replace("server.toml", "# from a command\n")),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
 
@@ -4244,7 +4486,7 @@ fn a_deleted_file_leaves_the_config_root() {
                     content: "# a note\n".into(),
                 },
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
     assert!(root.join("notes/example.md").is_file());
@@ -4257,7 +4499,7 @@ fn a_deleted_file_leaves_the_config_root() {
                     path: PathBuf::from("notes/example.md"),
                 },
             ),
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     assert!(!root.join("notes/example.md").exists());
@@ -4269,7 +4511,10 @@ fn a_deleted_file_leaves_the_config_root() {
 /// on the first.
 fn refused_and_not_written(dir: &tempfile::TempDir, manager: &ConfigManager) -> (u64, u64) {
     let first = manager
-        .submit(command("one", replace("server.toml", "# one\n")), 100)
+        .submit(
+            command("one", replace("server.toml", "# one\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap()
         .revision;
     let pointer = dir.path().join("state/generations/current");
@@ -4290,7 +4535,10 @@ fn refused_and_not_written(dir: &tempfile::TempDir, manager: &ConfigManager) -> 
             [],
         )
         .unwrap();
-    let refused = manager.submit(command("two", replace("server.toml", "# two\n")), 110);
+    let refused = manager.submit(
+        command("two", replace("server.toml", "# two\n")),
+        UnixSeconds::new(110),
+    );
     crate::generation::BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
     manager
         .control
@@ -4350,7 +4598,7 @@ fn a_refusal_that_was_not_written_leaves_nothing_to_finish() {
                 to: Revision::new(refused),
             },
         ),
-        200,
+        UnixSeconds::new(200),
     );
     assert!(back.is_err(), "{back:?}");
     assert_eq!(
@@ -4358,7 +4606,7 @@ fn a_refusal_that_was_not_written_leaves_nothing_to_finish() {
         Some(Revision::new(first))
     );
 
-    reopened.recover(300).unwrap();
+    reopened.recover(UnixSeconds::new(300)).unwrap();
     let row = reopened
         .control
         .by_revision(Revision::new(refused))
@@ -4398,7 +4646,7 @@ fn a_discard_left_half_done_is_swept_at_the_next_start() {
 
     let reopened = ConfigManager::open(&roots_of(&dir)).unwrap();
     assert!(!aside.exists(), "the start deletes it");
-    reopened.recover(300).unwrap();
+    reopened.recover(UnixSeconds::new(300)).unwrap();
     let row = reopened
         .control
         .by_revision(Revision::new(refused))
@@ -4436,7 +4684,7 @@ fn a_refusal_whose_generation_stays_is_refused_by_the_process() {
                 to: Revision::new(refused),
             },
         ),
-        200,
+        UnixSeconds::new(200),
     );
     let Err(CommandError::Invalid(error)) = back else {
         panic!("the rollback is refused: {back:?}");
@@ -4460,7 +4708,10 @@ fn kept_is_an_error_where_the_store_does_not_list() {
         .enumerate()
         .map(|(at, text)| {
             let id = format!("k{at}");
-            let applied = manager.submit(command(&id, replace("server.toml", text)), 100);
+            let applied = manager.submit(
+                command(&id, replace("server.toml", text)),
+                UnixSeconds::new(100),
+            );
             applied.unwrap().revision
         })
         .collect();
@@ -4516,7 +4767,10 @@ fn an_unreadable_file_is_an_error_rather_than_an_absent_one() {
     let (dir, manager) = manager();
     let root = dir.path().join("config");
     manager
-        .submit(command("c1", replace("server.toml", "# running\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# running\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let target = root.join("server.toml");
@@ -4555,7 +4809,10 @@ fn projecting_does_not_widen_a_file_somebody_made_stricter() {
     let (dir, manager) = manager();
     let root = dir.path().join("config");
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     std::fs::set_permissions(
@@ -4565,7 +4822,10 @@ fn projecting_does_not_widen_a_file_somebody_made_stricter() {
     .unwrap();
 
     manager
-        .submit(command("c2", replace("server.toml", "# second\n")), 200)
+        .submit(
+            command("c2", replace("server.toml", "# second\n")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
 
     let mode = std::fs::metadata(root.join("server.toml"))
@@ -4595,13 +4855,13 @@ fn a_file_deleted_while_stopped_stays_deleted_until_the_reconcile() {
                     content: "# a note\n".into(),
                 },
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
 
     std::fs::remove_file(root.join("notes/example.md")).unwrap();
 
-    manager.recover(200).unwrap();
+    manager.recover(UnixSeconds::new(200)).unwrap();
     assert!(
         !root.join("notes/example.md").exists(),
         "startup put back a file somebody deleted"
@@ -4627,7 +4887,7 @@ fn a_half_written_projection_is_recorded_file_by_file() {
                     replace("node.toml", "# node\n"),
                 ]),
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
 
@@ -4640,7 +4900,7 @@ fn a_half_written_projection_is_recorded_file_by_file() {
     written.set(Path::new("node.toml"), b"# an older node\n");
     written.write(&manager.roots.state.path).unwrap();
 
-    manager.recover(200).unwrap();
+    manager.recover(UnixSeconds::new(200)).unwrap();
 
     assert_eq!(
         std::fs::read_to_string(root.join("node.toml")).unwrap(),
@@ -4680,7 +4940,10 @@ fn a_file_that_needed_no_write_is_still_recorded_as_ours() {
     let root = dir.path().join("config");
 
     manager
-        .submit(command("c1", replace("server.toml", "# A\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# A\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     // Somebody saves B, and the watcher turns it into a command. The
@@ -4689,7 +4952,7 @@ fn a_file_that_needed_no_write_is_still_recorded_as_ours() {
     std::fs::write(root.join("server.toml"), "# B\n").unwrap();
     let mut edit = command("c2", replace("server.toml", "# B\n"));
     edit.origin = ChangeOrigin::Filesystem;
-    manager.submit(edit, 200).unwrap();
+    manager.submit(edit, UnixSeconds::new(200)).unwrap();
     assert_eq!(
         std::fs::read_to_string(root.join("server.toml")).unwrap(),
         "# B\n"
@@ -4702,7 +4965,7 @@ fn a_file_that_needed_no_write_is_still_recorded_as_ours() {
     // Now somebody puts A back while the server is stopped. That is a save,
     // and the next start must leave it for the reconcile.
     std::fs::write(root.join("server.toml"), "# A\n").unwrap();
-    manager.recover(300).unwrap();
+    manager.recover(UnixSeconds::new(300)).unwrap();
     assert_eq!(
         std::fs::read_to_string(root.join("server.toml")).unwrap(),
         "# A\n",
@@ -4721,7 +4984,7 @@ fn the_config_root_becomes_the_first_generation() {
     let (dir, manager) = manager();
     assert_eq!(manager.generations.current().unwrap(), None);
 
-    let revision = manager.adopt(100).unwrap();
+    let revision = manager.adopt(UnixSeconds::new(100)).unwrap();
     assert_eq!(revision, Some(Revision::new(1)));
     assert_eq!(
         manager.generations.current().unwrap(),
@@ -4744,9 +5007,12 @@ fn the_config_root_becomes_the_first_generation() {
 #[test]
 fn adopting_twice_makes_one_generation() {
     let (_dir, manager) = manager();
-    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
-    assert_eq!(manager.adopt(200).unwrap(), None);
-    assert_eq!(manager.adopt(300).unwrap(), None);
+    assert_eq!(
+        manager.adopt(UnixSeconds::new(100)).unwrap(),
+        Some(Revision::new(1))
+    );
+    assert_eq!(manager.adopt(UnixSeconds::new(200)).unwrap(), None);
+    assert_eq!(manager.adopt(UnixSeconds::new(300)).unwrap(), None);
     assert_eq!(manager.generations.revisions(), vec![1]);
 }
 
@@ -4757,13 +5023,18 @@ fn a_config_root_that_does_not_validate_is_not_adopted() {
     let (dir, manager) = manager();
     std::fs::write(dir.path().join("config/server.toml"), "forwarders = ").unwrap();
 
-    let error = manager.adopt(100).expect_err("it does not parse");
+    let error = manager
+        .adopt(UnixSeconds::new(100))
+        .expect_err("it does not parse");
     assert!(error.to_string().contains("server.toml"), "{error}");
     assert_eq!(manager.generations.current().unwrap(), None);
 
     // Put right, the same root is adopted, as the revision after the refused one.
     std::fs::write(dir.path().join("config/server.toml"), "max_retries = 3\n").unwrap();
-    assert_eq!(manager.adopt(200).unwrap(), Some(Revision::new(2)));
+    assert_eq!(
+        manager.adopt(UnixSeconds::new(200)).unwrap(),
+        Some(Revision::new(2))
+    );
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(2))
@@ -4801,7 +5072,9 @@ fn a_refused_adoption_is_judged_again_at_the_next_adopt() {
             },
         ));
 
-    let refused = manager.adopt(100).expect_err("the preflight refuses");
+    let refused = manager
+        .adopt(UnixSeconds::new(100))
+        .expect_err("the preflight refuses");
     assert!(
         refused.to_string().contains("holds no console"),
         "{refused}"
@@ -4814,7 +5087,10 @@ fn a_refused_adoption_is_judged_again_at_the_next_adopt() {
 
     // The same files, and a build or a machine that takes them.
     refusing.store(false, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(manager.adopt(200).unwrap(), Some(Revision::new(2)));
+    assert_eq!(
+        manager.adopt(UnixSeconds::new(200)).unwrap(),
+        Some(Revision::new(2))
+    );
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(2))
@@ -4839,7 +5115,7 @@ fn a_refused_adoption_is_judged_again_at_the_next_adopt() {
         "{:?}",
         rows[1].problem
     );
-    assert_eq!(manager.adopt(300).unwrap(), None);
+    assert_eq!(manager.adopt(UnixSeconds::new(300)).unwrap(), None);
 }
 
 /// An adoption that the last run left part way is written off by the recovery, and the next
@@ -4849,17 +5125,22 @@ fn a_refused_adoption_is_judged_again_at_the_next_adopt() {
 fn an_adoption_the_last_run_did_not_finish_is_tried_again() {
     let (dir, manager) = manager();
     CRASH_BEFORE.with(|crash| crash.set(Some(CrashBefore::Judge)));
-    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| manager.adopt(100)));
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        manager.adopt(UnixSeconds::new(100))
+    }));
     CRASH_BEFORE.with(|crash| crash.set(None));
     assert!(crashed.is_err(), "the crash came");
     drop(manager);
 
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.discarded.len(), 1, "{recovered:?}");
     assert_eq!(manager.generations.current().unwrap(), None);
 
-    assert_eq!(manager.adopt(300).unwrap(), Some(Revision::new(2)));
+    assert_eq!(
+        manager.adopt(UnixSeconds::new(300)).unwrap(),
+        Some(Revision::new(2))
+    );
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(2))
@@ -4914,7 +5195,10 @@ fn a_ledger_with_a_refusal_of_an_older_build_adopts() {
         )
         .unwrap();
 
-    assert_eq!(manager.adopt(200).unwrap(), Some(Revision::new(2)));
+    assert_eq!(
+        manager.adopt(UnixSeconds::new(200)).unwrap(),
+        Some(Revision::new(2))
+    );
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(2))
@@ -4947,7 +5231,9 @@ fn a_row_of_the_name_of_an_adoption_reports_no_success() {
         )
         .unwrap();
 
-    let refused = manager.adopt(200).expect_err("no revision runs");
+    let refused = manager
+        .adopt(UnixSeconds::new(200))
+        .expect_err("no revision runs");
     assert!(refused.to_string().contains(id.as_str()), "{refused}");
     assert_eq!(manager.generations.current().unwrap(), None);
     assert!(manager.generations.revisions().is_empty());
@@ -4957,7 +5243,9 @@ fn a_row_of_the_name_of_an_adoption_reports_no_success() {
 fn after_a_first_crash(at: CrashBefore) -> (tempfile::TempDir, ConfigManager) {
     let (dir, manager) = manager();
     CRASH_BEFORE.with(|crash| crash.set(Some(at)));
-    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| manager.adopt(100)));
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        manager.adopt(UnixSeconds::new(100))
+    }));
     CRASH_BEFORE.with(|crash| crash.set(None));
     assert!(crashed.is_err(), "the crash came");
     drop(manager);
@@ -4977,13 +5265,13 @@ fn a_first_start_that_stopped_before_its_flip_is_finished() {
     let (_dir, manager) = after_a_first_crash(CrashBefore::Flip);
     assert!(manager.first_start_unfinished().unwrap());
 
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.finished.len(), 1, "{recovered:?}");
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(1))
     );
-    assert_eq!(manager.adopt(300).unwrap(), None);
+    assert_eq!(manager.adopt(UnixSeconds::new(300)).unwrap(), None);
     let (states, _) = adoption_rows(&manager);
     assert_eq!(states, vec![(Some(1), CommandState::Activated)]);
     assert!(!manager.first_start_unfinished().unwrap());
@@ -4996,13 +5284,16 @@ fn a_first_start_that_stopped_before_its_mark_is_tried_again() {
     let (_dir, manager) = after_a_first_crash(CrashBefore::Mark);
     assert!(manager.first_start_unfinished().unwrap());
 
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.discarded.len(), 1, "{recovered:?}");
     assert!(
         manager.first_start_unfinished().unwrap(),
         "a failed row is still an attempt"
     );
-    assert_eq!(manager.adopt(300).unwrap(), Some(Revision::new(2)));
+    assert_eq!(
+        manager.adopt(UnixSeconds::new(300)).unwrap(),
+        Some(Revision::new(2))
+    );
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(2))
@@ -5023,7 +5314,7 @@ fn a_first_start_that_stopped_before_its_mark_is_tried_again() {
 #[test]
 fn a_revision_with_a_failed_row_and_no_pointer_is_a_first_start() {
     let (dir, manager) = after_a_first_crash(CrashBefore::Mark);
-    manager.recover(200).unwrap();
+    manager.recover(UnixSeconds::new(200)).unwrap();
     drop(manager);
 
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
@@ -5031,8 +5322,11 @@ fn a_revision_with_a_failed_row_and_no_pointer_is_a_first_start() {
     assert_eq!(states, vec![(Some(1), CommandState::Failed)]);
     assert!(manager.generations.directory(Revision::new(1)).is_dir());
     assert!(manager.first_start_unfinished().unwrap());
-    assert!(manager.recover(300).unwrap().is_empty());
-    assert_eq!(manager.adopt(400).unwrap(), Some(Revision::new(2)));
+    assert!(manager.recover(UnixSeconds::new(300)).unwrap().is_empty());
+    assert_eq!(
+        manager.adopt(UnixSeconds::new(400)).unwrap(),
+        Some(Revision::new(2))
+    );
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(2))
@@ -5080,7 +5374,10 @@ fn a_lost_pointer_is_no_unfinished_first_start() {
     );
     std::fs::remove_dir_all(manager.generations.directory(Revision::new(7))).unwrap();
 
-    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
+    assert_eq!(
+        manager.adopt(UnixSeconds::new(100)).unwrap(),
+        Some(Revision::new(1))
+    );
     assert!(!manager.first_start_unfinished().unwrap(), "a pointer");
     drop(manager);
     std::fs::remove_file(dir.path().join("state/generations/current")).unwrap();
@@ -5128,10 +5425,10 @@ fn two_adopts_at_once_make_one_generation() {
                 std::thread::yield_now();
             }
             called.store(true, Ordering::SeqCst);
-            manager.adopt(200)
+            manager.adopt(UnixSeconds::new(200))
         })
     };
-    let first = manager.adopt(100).unwrap();
+    let first = manager.adopt(UnixSeconds::new(100)).unwrap();
     let second = second.join().unwrap().unwrap();
 
     assert!(called.load(Ordering::SeqCst), "the second never called");
@@ -5152,10 +5449,16 @@ fn two_adopts_at_once_make_one_generation() {
 fn a_rollback_is_a_new_revision_with_the_old_content() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# the first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# the first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     manager
-        .submit(command("c2", replace("server.toml", "# the second\n")), 200)
+        .submit(
+            command("c2", replace("server.toml", "# the second\n")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
 
     let applied = manager
@@ -5166,7 +5469,7 @@ fn a_rollback_is_a_new_revision_with_the_old_content() {
                     to: Revision::new(1),
                 },
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .expect("revision 1 is in the log");
 
@@ -5189,7 +5492,10 @@ fn a_rollback_is_a_new_revision_with_the_old_content() {
 fn a_rollback_to_a_revision_that_was_never_recorded_is_refused() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# the first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# the first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let error = manager
@@ -5200,7 +5506,7 @@ fn a_rollback_to_a_revision_that_was_never_recorded_is_refused() {
                     to: Revision::new(7),
                 },
             ),
-            200,
+            UnixSeconds::new(200),
         )
         .expect_err("there is no revision 7");
     assert!(
@@ -5216,10 +5522,16 @@ fn a_rollback_to_a_revision_that_was_never_recorded_is_refused() {
 fn a_rollback_refuses_a_generation_that_was_changed_on_disk() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# the first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# the first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     manager
-        .submit(command("c2", replace("server.toml", "# the second\n")), 200)
+        .submit(
+            command("c2", replace("server.toml", "# the second\n")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
 
     std::fs::write(
@@ -5239,7 +5551,7 @@ fn a_rollback_refuses_a_generation_that_was_changed_on_disk() {
                     to: Revision::new(1),
                 },
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .expect_err("that generation is not what it was");
     assert!(error.to_string().contains("recorded as holding"), "{error}");
@@ -5258,10 +5570,16 @@ fn a_rollback_refuses_a_generation_that_was_changed_on_disk() {
 fn a_rollback_refuses_a_generation_that_grew_a_file() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# the first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# the first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     manager
-        .submit(command("c2", replace("server.toml", "# the second\n")), 200)
+        .submit(
+            command("c2", replace("server.toml", "# the second\n")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
 
     std::fs::write(
@@ -5281,7 +5599,7 @@ fn a_rollback_refuses_a_generation_that_grew_a_file() {
                     to: Revision::new(1),
                 },
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .expect_err("that generation holds more than it was recorded as holding");
     assert!(error.to_string().contains("blocking.toml"), "{error}");
@@ -5337,7 +5655,7 @@ fn clients_toml_can_be_absent_then_added_then_deleted() {
     manager
         .submit(
             command("c1", Payload::DeleteFile { path: file.clone() }),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
     assert!(
@@ -5368,7 +5686,7 @@ fn clients_toml_can_be_absent_then_added_then_deleted() {
                         .to_string(),
                 },
             ),
-            200,
+            UnixSeconds::new(200),
         )
         .unwrap();
     assert_eq!(
@@ -5382,7 +5700,7 @@ fn clients_toml_can_be_absent_then_added_then_deleted() {
     manager
         .submit(
             command("c3", Payload::DeleteFile { path: file.clone() }),
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     assert_eq!(who(3), "default", "the client outlived its own file");
@@ -5405,7 +5723,7 @@ fn a_group_naming_a_source_that_is_not_defined_is_refused() {
                     "[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n",
                 ),
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .expect("one source is a valid file");
 
@@ -5418,7 +5736,7 @@ fn a_group_naming_a_source_that_is_not_defined_is_refused() {
                     "[[group]]\nname = \"kids\"\nsources = [\"add\"]\n",
                 ),
             ),
-            200,
+            UnixSeconds::new(200),
         )
         .expect_err("no source is called `add`");
 
@@ -5456,7 +5774,7 @@ fn renaming_a_source_in_one_batch_is_accepted() {
                     ),
                 ]),
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .expect("both files agree");
 
@@ -5474,7 +5792,7 @@ fn renaming_a_source_in_one_batch_is_accepted() {
                 ),
             ]),
         ),
-        200,
+        UnixSeconds::new(200),
     );
     assert!(
         renamed.is_ok(),
@@ -5492,7 +5810,7 @@ fn renaming_a_source_in_one_batch_is_accepted() {
                     "[[source]]\nid = \"ads\"\nurl = \"https://example.com/l\"\n",
                 ),
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .expect_err("the group still names `adverts`");
     assert!(half.to_string().contains("adverts"), "{half}");
@@ -5521,7 +5839,7 @@ fn deleting_blocking_toml_under_a_group_that_names_a_source_is_refused() {
                     ),
                 ]),
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .expect("both files agree");
 
@@ -5533,7 +5851,7 @@ fn deleting_blocking_toml_under_a_group_that_names_a_source_is_refused() {
                     path: PathBuf::from(settings::blocking::FILE),
                 },
             ),
-            200,
+            UnixSeconds::new(200),
         )
         .expect_err("the group names a source nothing defines any more");
     let said = gone.to_string();
@@ -5559,7 +5877,7 @@ fn deleting_blocking_toml_under_a_group_that_names_a_source_is_refused() {
                     },
                 ]),
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .expect("nothing left to disagree");
 }
@@ -5662,13 +5980,15 @@ fn an_unset_through_a_command_puts_the_default_back() {
         value: "4".into(),
     };
     let shipped = std::fs::read_to_string(manager.roots.config.path.join("server.toml")).unwrap();
-    manager.submit(command("set", set), 100).unwrap();
+    manager
+        .submit(command("set", set), UnixSeconds::new(100))
+        .unwrap();
     let unset = Payload::Unset {
         path: PathBuf::from("server.toml"),
         setting: "max_retries".into(),
     };
     let applied = manager
-        .submit(command("unset", unset.clone()), 110)
+        .submit(command("unset", unset.clone()), UnixSeconds::new(110))
         .unwrap();
     let text = running(&manager, "server.toml");
     // The documented line is back where the setting was, so the file is the one that shipped.
@@ -5676,7 +5996,7 @@ fn an_unset_through_a_command_puts_the_default_back() {
     let snapshot = manager.snapshot_of(applied.revision).unwrap();
     assert_eq!(snapshot.server.max_retries(), 2);
     let again = manager
-        .submit_if_changed(command("again", unset), 120)
+        .submit_if_changed(command("again", unset), UnixSeconds::new(120))
         .expect_err("nothing to take out");
     assert!(
         matches!(&again, CommandError::AlreadyApplied(at) if at.revision == applied.revision),
@@ -5702,12 +6022,17 @@ fn an_unset_beside_comments_that_do_not_read_activates() {
         format!("max_retries = 3\n{comments}"),
     )
     .unwrap();
-    let adopted = manager.adopt(100).unwrap().expect("a revision");
+    let adopted = manager
+        .adopt(UnixSeconds::new(100))
+        .unwrap()
+        .expect("a revision");
     let unset = Payload::Unset {
         path: PathBuf::from("server.toml"),
         setting: "max_retries".into(),
     };
-    let applied = manager.submit(command("unset", unset), 110).unwrap();
+    let applied = manager
+        .submit(command("unset", unset), UnixSeconds::new(110))
+        .unwrap();
     assert_eq!(applied.revision, adopted.value() + 1);
     assert_eq!(running(&manager, "server.toml"), comments);
     let row = manager
@@ -5729,7 +6054,9 @@ fn an_unset_beside_comments_that_do_not_read_activates() {
         setting: "max_retries".into(),
         value: "4".into(),
     };
-    let next = manager.submit(command("set", set), 120).unwrap();
+    let next = manager
+        .submit(command("set", set), UnixSeconds::new(120))
+        .unwrap();
     assert_eq!(
         running(&manager, "server.toml"),
         "max_retries = 4\n# max_retries.a = 1\n"
@@ -5744,7 +6071,10 @@ fn an_unset_beside_comments_that_do_not_read_activates() {
 #[test]
 fn a_broken_text_in_a_command_is_a_failed_row_and_the_next_command_lands() {
     let (_dir, manager) = manager();
-    let running_before = manager.adopt(100).unwrap().expect("a revision");
+    let running_before = manager
+        .adopt(UnixSeconds::new(100))
+        .unwrap()
+        .expect("a revision");
     let set = |value: &str| Payload::Set {
         path: PathBuf::from("server.toml"),
         setting: "max_retries".into(),
@@ -5760,7 +6090,7 @@ fn a_broken_text_in_a_command_is_a_failed_row_and_the_next_command_lands() {
     ];
     for (name, payload, field) in cases {
         let refused = manager
-            .submit(command(name, payload), 110)
+            .submit(command(name, payload), UnixSeconds::new(110))
             .expect_err("a broken text");
         match &refused {
             CommandError::Invalid(error) => {
@@ -5772,7 +6102,9 @@ fn a_broken_text_in_a_command_is_a_failed_row_and_the_next_command_lands() {
         assert_eq!(row.state, CommandState::Failed, "{name}");
         assert_eq!(manager.generations.current().unwrap(), Some(running_before));
     }
-    let next = manager.submit(command("next", set("4")), 120).unwrap();
+    let next = manager
+        .submit(command("next", set("4")), UnixSeconds::new(120))
+        .unwrap();
     assert_eq!(manager.generations.current().unwrap(), Some(next.revision));
     assert!(running(&manager, "server.toml").contains("\nmax_retries = 4\n"));
 }
@@ -5791,13 +6123,18 @@ fn an_unset_reaches_a_key_of_a_table_and_refuses_an_unknown_key() {
         setting: "zones.retry".into(),
         value: "60".into(),
     };
-    manager.submit(command("set", set), 100).unwrap();
+    manager
+        .submit(command("set", set), UnixSeconds::new(100))
+        .unwrap();
     let unset = |setting: &str| Payload::Unset {
         path: path.clone(),
         setting: setting.into(),
     };
     let applied = manager
-        .submit(command("unset", unset("zones.retry")), 110)
+        .submit(
+            command("unset", unset("zones.retry")),
+            UnixSeconds::new(110),
+        )
         .unwrap();
     let text = running(&manager, "server.toml");
     assert!(text.contains("\n[zones]\n"), "{text}");
@@ -5807,7 +6144,7 @@ fn an_unset_reaches_a_key_of_a_table_and_refuses_an_unknown_key() {
     assert_eq!(snapshot.server.zone_defaults().soa_times()[2], 900);
     for setting in ["nosuch", "zones.nosuch"] {
         let error = manager
-            .submit_if_changed(command(setting, unset(setting)), 120)
+            .submit_if_changed(command(setting, unset(setting)), UnixSeconds::new(120))
             .expect_err("not a setting of server.toml");
         assert!(matches!(&error, CommandError::Invalid(_)), "{error}");
         assert!(error.to_string().contains("unknown field"), "{error}");
@@ -5815,12 +6152,12 @@ fn an_unset_reaches_a_key_of_a_table_and_refuses_an_unknown_key() {
     // A table of the file, held or not, is refused whole. An array of tables that the file
     // does not hold has no block to take out.
     let error = manager
-        .submit_if_changed(command("zones", unset("zones")), 125)
+        .submit_if_changed(command("zones", unset("zones")), UnixSeconds::new(125))
         .expect_err("a table of server.toml");
     assert!(error.to_string().contains("is a table"), "{error}");
     for setting in ["forward", "negative_trust_anchor"] {
         let error = manager
-            .submit_if_changed(command(setting, unset(setting)), 125)
+            .submit_if_changed(command(setting, unset(setting)), UnixSeconds::new(125))
             .expect_err("no block to take out");
         assert!(
             matches!(error, CommandError::AlreadyApplied(_)),
@@ -5828,7 +6165,10 @@ fn an_unset_reaches_a_key_of_a_table_and_refuses_an_unknown_key() {
         );
     }
     let again = manager
-        .submit_if_changed(command("again", unset("zones.expire")), 130)
+        .submit_if_changed(
+            command("again", unset("zones.expire")),
+            UnixSeconds::new(130),
+        )
         .expect_err("nothing to take out");
     assert!(
         matches!(again, CommandError::AlreadyApplied(_)),
@@ -5848,7 +6188,10 @@ fn an_unset_in_a_batch_is_one_revision_with_the_rest() {
         value: value.into(),
     };
     manager
-        .submit(command("ttl", set("minimum_ttl", "60")), 100)
+        .submit(
+            command("ttl", set("minimum_ttl", "60")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let unset = Payload::Unset {
         path: PathBuf::from("server.toml"),
@@ -5858,11 +6201,13 @@ fn an_unset_in_a_batch_is_one_revision_with_the_rest() {
     assert!(before.contains("\nminimum_ttl = 60\n"), "{before}");
     let refused = Payload::Batch(vec![set("max_retries", "99"), unset.clone()]);
     manager
-        .submit(command("refused", refused), 110)
+        .submit(command("refused", refused), UnixSeconds::new(110))
         .expect_err("max_retries is out of its range");
     assert_eq!(running(&manager, "server.toml"), before);
     let batch = Payload::Batch(vec![set("max_retries", "4"), unset]);
-    let applied = manager.submit(command("batch", batch), 120).unwrap();
+    let applied = manager
+        .submit(command("batch", batch), UnixSeconds::new(120))
+        .unwrap();
     let text = running(&manager, "server.toml");
     assert!(text.contains("\nmax_retries = 4\n"), "{text}");
     assert!(!text.contains("\nminimum_ttl = "), "{text}");
@@ -5884,7 +6229,10 @@ fn a_list_of_tables_replaces_the_blocks_through_a_command() {
     let text = "max_retries = 4\n\n# home\n[[forward]]\nsuffix = \"a.lan\"\n\
                 to = [\"192.0.2.1\"]\n";
     manager
-        .submit(command("file", replace("server.toml", text)), 100)
+        .submit(
+            command("file", replace("server.toml", text)),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let set = |value: &str| Payload::Set {
         path: PathBuf::from("server.toml"),
@@ -5901,12 +6249,14 @@ fn a_list_of_tables_replaces_the_blocks_through_a_command() {
     let held = running(&manager, "server.toml");
     let refused = Payload::Batch(vec![scalar.clone(), set(bad)]);
     let error = manager
-        .submit(command("bad", refused), 110)
+        .submit(command("bad", refused), UnixSeconds::new(110))
         .expect_err("an unknown key of a forward");
     assert!(error.to_string().contains("nosuch"), "{error}");
     assert_eq!(running(&manager, "server.toml"), held);
     let batch = Payload::Batch(vec![scalar, set(two)]);
-    let applied = manager.submit(command("two", batch), 120).unwrap();
+    let applied = manager
+        .submit(command("two", batch), UnixSeconds::new(120))
+        .unwrap();
     assert_eq!(
         running(&manager, "server.toml"),
         "max_retries = 5\n\n# home\n[[forward]]\nsuffix = \"b.lan\"\nto = [\"192.0.2.2\"]\n\n\
@@ -5922,7 +6272,7 @@ fn a_list_of_tables_replaces_the_blocks_through_a_command() {
     assert_eq!(suffixes, ["b.lan.", "c.lan."]);
     let same = r#"[{ suffix = "b.lan", to = ["192.0.2.2:53"] }, { suffix = "c.lan", to = ["192.0.2.3"], rebind_protection = false, dnssec = "validate" }]"#;
     let again = manager
-        .submit_if_changed(command("same", set(same)), 130)
+        .submit_if_changed(command("same", set(same)), UnixSeconds::new(130))
         .expect_err("the list of the file");
     assert!(
         matches!(again, CommandError::AlreadyApplied(_)),
@@ -5932,7 +6282,9 @@ fn a_list_of_tables_replaces_the_blocks_through_a_command() {
         path: PathBuf::from("server.toml"),
         setting: "forward".into(),
     };
-    let gone = manager.submit(command("unset", unset), 140).unwrap();
+    let gone = manager
+        .submit(command("unset", unset), UnixSeconds::new(140))
+        .unwrap();
     assert_eq!(
         running(&manager, "server.toml"),
         "max_retries = 5\n\n# home\n"
@@ -5960,9 +6312,12 @@ fn the_commit_runs_before_the_snapshot_is_published() {
         })
     });
 
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
     manager
-        .submit(command("c1", replace("server.toml", "# a change\n")), 200)
+        .submit(
+            command("c1", replace("server.toml", "# a change\n")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
 
     let seen = seen
@@ -5988,7 +6343,10 @@ fn the_commit_runs_before_the_snapshot_is_published() {
 fn a_staged_generation_this_machine_cannot_serve_is_written_off() {
     let (_dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# first\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# first\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     // Staged, recorded as staged, and the pointer not moved: what a crash
@@ -6024,7 +6382,7 @@ fn a_staged_generation_this_machine_cannot_serve_is_written_off() {
             crate::command::SettingRefusal::new("listen", "127.0.0.1:5300 is already in use"),
         ))
     }));
-    let recovered = manager.recover(300).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(300)).unwrap();
 
     assert_eq!(recovered.unfinishable.len(), 1, "{recovered:?}");
     assert!(
@@ -6037,7 +6395,7 @@ fn a_staged_generation_this_machine_cannot_serve_is_written_off() {
         "the pointer moved to a generation nothing can serve"
     );
     let row = manager
-        .audit(0, 10)
+        .audit(UnixSeconds::new(0), 10)
         .unwrap()
         .into_iter()
         .find(|row| row.id == id("c2"))

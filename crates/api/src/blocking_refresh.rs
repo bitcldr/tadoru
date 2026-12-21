@@ -240,7 +240,7 @@ mod tests {
             revision: None,
             payload: config::Payload::Batch(payloads),
         };
-        manager.submit(command, 200).unwrap();
+        manager.submit(command, UnixSeconds::new(200)).unwrap();
     }
 
     /// The state of a running server whose blocklists a real `Refresher` keeps, with the guard of

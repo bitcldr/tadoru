@@ -152,7 +152,7 @@ fn a_hand_edit_that_marks_every_ns_of_the_apex_is_refused() {
     assert_eq!(servers(&served(&live)), two_ns());
     refusal(manager.submit(
         crate::command::tests::command("both", edited(&both_marked())),
-        110,
+        UnixSeconds::new(110),
     ));
     assert_eq!(
         servers(&served(&live)),
@@ -197,7 +197,7 @@ fn a_turn_on_over_files_that_mark_every_ns_is_refused() {
             value: String::from("true"),
         },
     );
-    refusal(manager.submit(turn, 110));
+    refusal(manager.submit(turn, UnixSeconds::new(110)));
     assert!(!served(&live).record_expiry());
 }
 
@@ -216,7 +216,7 @@ fn a_turn_off_over_files_that_mark_every_ns_is_expiry_held() {
             edited(&both_marked()),
         ]),
     );
-    match manager.submit(off, 110) {
+    match manager.submit(off, UnixSeconds::new(110)) {
         Err(CommandError::Invalid(error)) => {
             assert_eq!(error.rule, Some(Rule::ExpiryHeld), "{error}");
             assert_eq!(error.setting.as_deref(), Some("record_expiry"), "{error}");
@@ -256,7 +256,7 @@ fn a_rollback_to_a_revision_that_breaks_the_rule_is_refused() {
     });
     assert_eq!(servers(&served(&live)), two_ns());
     let back = crate::command::tests::command("back", Payload::Rollback { to: old });
-    refusal(manager.submit(back, 120));
+    refusal(manager.submit(back, UnixSeconds::new(120)));
     assert_eq!(servers(&served(&live)), two_ns());
 }
 
@@ -416,12 +416,12 @@ fn a_start_over_files_that_break_the_rule_fails_until_a_rollback_mends_them() {
     )
     .unwrap();
     crate::watcher::Reconciler::new(Arc::clone(&manager))
-        .reconcile_at_start(300)
+        .reconcile_at_start(UnixSeconds::new(300))
         .unwrap();
     start_fails(&manager);
 
     let back = crate::command::tests::command("back", Payload::Rollback { to: good });
-    manager.submit(back, 310).unwrap();
+    manager.submit(back, UnixSeconds::new(310)).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).expect("the start reads");
     let zone = snapshot

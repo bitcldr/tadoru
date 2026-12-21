@@ -538,7 +538,7 @@ fn a_zone_made_over_a_frozen_journal_with_no_room_lands_by_its_way_out() {
         let refusal = manager
             .submit(
                 crate::command::tests::command("new", zone_files("new-test", "new.test", H, 9)),
-                NOW + 10,
+                UnixSeconds::new(NOW + 10),
             )
             .unwrap_err()
             .to_string();

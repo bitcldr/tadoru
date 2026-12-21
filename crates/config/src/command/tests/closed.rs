@@ -8,11 +8,14 @@ use super::*;
 fn a_closed_manager_writes_nothing() {
     let (dir, manager) = manager();
     manager
-        .submit(command("c1", replace("server.toml", "# one\n")), 100)
+        .submit(
+            command("c1", replace("server.toml", "# one\n")),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let revision = manager.generations.current().unwrap();
     let unserved = manager.snapshot_of(revision.unwrap()).unwrap();
-    let rows = manager.audit(0, 1_000).unwrap().len();
+    let rows = manager.audit(UnixSeconds::new(0), 1_000).unwrap().len();
     let root = dir.path().join("config/server.toml");
     let text = std::fs::read(&root).unwrap();
     let state = dir.path().join("state").join(crate::projected::FILE);
@@ -29,13 +32,19 @@ fn a_closed_manager_writes_nothing() {
     stopping(
         "submit",
         manager
-            .submit(command("s", replace("server.toml", "# s\n")), 200)
+            .submit(
+                command("s", replace("server.toml", "# s\n")),
+                UnixSeconds::new(200),
+            )
             .map(drop),
     );
     stopping(
         "submit_if_changed",
         manager
-            .submit_if_changed(command("i", replace("server.toml", "# i\n")), 200)
+            .submit_if_changed(
+                command("i", replace("server.toml", "# i\n")),
+                UnixSeconds::new(200),
+            )
             .map(drop),
     );
     stopping(
@@ -56,7 +65,7 @@ fn a_closed_manager_writes_nothing() {
             .restore_missing(&[PathBuf::from("server.toml")])
             .map(drop),
     );
-    stopping("recover", manager.recover(200).map(drop));
+    stopping("recover", manager.recover(UnixSeconds::new(200)).map(drop));
     stopping(
         "checkpoint",
         manager.zones().checkpoint(&zone, by_hand(), 200).map(drop),
@@ -90,7 +99,7 @@ fn a_closed_manager_writes_nothing() {
     );
 
     assert_eq!(
-        manager.audit(0, 1_000).unwrap().len(),
+        manager.audit(UnixSeconds::new(0), 1_000).unwrap().len(),
         rows,
         "a row was written"
     );

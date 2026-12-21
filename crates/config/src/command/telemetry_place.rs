@@ -7,6 +7,7 @@
 
 use tadoru_core::CommandState;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 use tadoru_core::query_log_settings::{Room, Storage};
 
 use super::tests::{command, id, manager, replace};
@@ -36,7 +37,10 @@ fn asked(text: &[u8]) -> Option<(Storage, Room)> {
 fn adopted() -> (tempfile::TempDir, ConfigManager) {
     let (dir, manager) = manager();
     manager.places_for_tests(asked);
-    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
+    assert_eq!(
+        manager.adopt(UnixSeconds::new(100)).unwrap(),
+        Some(Revision::new(1))
+    );
     (dir, manager)
 }
 
@@ -45,13 +49,16 @@ fn adopted_with(text: &str) -> (tempfile::TempDir, ConfigManager) {
     let (dir, manager) = manager();
     manager.places_for_tests(asked);
     std::fs::write(manager.roots.config.path.join(settings::node::FILE), text).unwrap();
-    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
+    assert_eq!(
+        manager.adopt(UnixSeconds::new(100)).unwrap(),
+        Some(Revision::new(1))
+    );
     (dir, manager)
 }
 
 fn save(manager: &ConfigManager, name: &str, payload: Payload) -> Result<Revision, CommandError> {
     manager
-        .submit(command(name, payload), 200)
+        .submit(command(name, payload), UnixSeconds::new(200))
         .map(|applied| applied.revision)
 }
 
@@ -161,13 +168,20 @@ fn the_days_of_the_counts_take_any_room() {
 fn a_dry_run_under_the_least_room_is_refused() {
     let (_dir, manager) = adopted();
     let dry = command("api:d1", replace("node.toml", "# telemetry: disk 64\n"));
-    let refused = manager.check(&dry, false, 200).outcome.unwrap_err();
+    let refused = manager
+        .check(&dry, false, UnixSeconds::new(200))
+        .outcome
+        .unwrap_err();
     assert_eq!(setting_of(refused), "telemetry_memory_mib");
     assert!(manager.command_of(&id("api:d1")).unwrap().is_none());
     assert_eq!(running(&manager), Some(1));
 
     let dry = command("api:d2", replace("node.toml", "# telemetry: memory 128\n"));
-    match manager.check(&dry, false, 200).outcome.unwrap() {
+    match manager
+        .check(&dry, false, UnixSeconds::new(200))
+        .outcome
+        .unwrap()
+    {
         CheckedChange::Passed { node, .. } => {
             assert_eq!(node.telemetry_storage(), Storage::Memory);
             assert_eq!(node.telemetry_memory_mib(), Room::new(128).unwrap());
@@ -322,7 +336,11 @@ fn a_dry_run_carries_the_server_that_it_judged() {
         "api:j1",
         replace("server.toml", "retention_days = 7\nretention_mib = 2048\n"),
     );
-    match manager.check(&dry, false, 200).outcome.unwrap() {
+    match manager
+        .check(&dry, false, UnixSeconds::new(200))
+        .outcome
+        .unwrap()
+    {
         CheckedChange::Passed { server, .. } => {
             assert_eq!((server.retention_days(), server.retention_mib()), (7, 2048));
         }
@@ -340,7 +358,11 @@ fn an_unchanged_check_carries_the_settings_of_its_revision() {
     let change = || replace("server.toml", "retention_days = 7\n");
     assert_eq!(save(&manager, "api:v1", change()).unwrap(), 2);
     let dry = command("api:v2", change());
-    match manager.check(&dry, true, 200).outcome.unwrap() {
+    match manager
+        .check(&dry, true, UnixSeconds::new(200))
+        .outcome
+        .unwrap()
+    {
         CheckedChange::Unchanged {
             revision,
             settings: Some(settings),

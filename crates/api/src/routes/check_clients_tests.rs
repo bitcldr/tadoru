@@ -5,6 +5,7 @@
 //! a save.
 
 use std::path::PathBuf;
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::{HeaderValue, Request, StatusCode};
@@ -57,7 +58,7 @@ fn problem(answer: &Answer) -> serde_json::Value {
 /// the file.
 fn seen(manager: &config::ConfigManager) -> (usize, u64, usize, Option<String>) {
     (
-        manager.audit(0, 10_000).unwrap().len(),
+        manager.audit(UnixSeconds::new(0), 10_000).unwrap().len(),
         running(manager),
         generations(manager),
         text(manager),

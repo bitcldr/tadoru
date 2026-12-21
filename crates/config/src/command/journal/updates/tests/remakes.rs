@@ -69,7 +69,10 @@ fn a_remake_of_a_swapped_journal_ends_the_wait() {
     assert!(recovered.thawed.is_empty());
     assert!(example_served(&live).stopped().is_some());
     let error = manager
-        .submit(crate::command::tests::command("later", note()), 500)
+        .submit(
+            crate::command::tests::command("later", note()),
+            UnixSeconds::new(500),
+        )
         .expect_err("a swap alone keeps the wait");
     assert!(error.to_string().contains("waits for the start"), "{error}");
     drop(manager);
@@ -91,7 +94,10 @@ fn a_remake_of_a_swapped_journal_ends_the_wait() {
     manager.stopped().make_remake(remake, &command).unwrap();
     assert_eq!(manager.zones().waiting_thaw().unwrap(), None);
     manager
-        .submit(crate::command::tests::command("later", note()), 600)
+        .submit(
+            crate::command::tests::command("later", note()),
+            UnixSeconds::new(600),
+        )
         .expect("the remake ends the wait");
 }
 

@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Name;
 
@@ -66,7 +67,9 @@ fn the_snapshot_and_the_generation_give_the_same_places() {
              [[zones.transfer.allow]]\nfrom = [\"192.0.2.2\"]\nkey = [\"xfr.example\"]\n",
         ),
     ]);
-    let applied = manager.submit(command("uses", batch), 100).unwrap();
+    let applied = manager
+        .submit(command("uses", batch), UnixSeconds::new(100))
+        .unwrap();
     let of_snapshot = KeyUses::of(&live.snapshot());
     let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
     assert_eq!(of_snapshot, of_files);
@@ -96,7 +99,7 @@ fn a_generation_whose_rules_do_not_read_is_an_error() {
                 "server",
                 super::tests::replace("server.toml", "max_retries = 3\n"),
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
     // The generation as its record names it reads. The same rules through the reader, written
@@ -126,7 +129,9 @@ fn the_rules_of_updates_name_their_keys_in_both_reads() {
         ),
         created("zones/zeta/records.zone", &records()),
     ]);
-    let applied = manager.submit(command("updates", batch), 100).unwrap();
+    let applied = manager
+        .submit(command("updates", batch), UnixSeconds::new(100))
+        .unwrap();
     let of_snapshot = KeyUses::of(&live.snapshot());
     let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
     assert_eq!(of_snapshot, of_files);
@@ -159,7 +164,9 @@ fn the_rules_of_a_forward_name_their_keys_in_both_reads() {
          [[update.forward]]\nfrom = [\"192.0.2.0/24\"]\n\n\
          [[update.forward]]\nfrom = [\"192.0.2.0/24\"]\nkey = [\"CLIENT.example\", \"xfr.example\"]\n",
     )]);
-    let applied = manager.submit(command("forwards", batch), 100).unwrap();
+    let applied = manager
+        .submit(command("forwards", batch), UnixSeconds::new(100))
+        .unwrap();
     let of_snapshot = KeyUses::of(&live.snapshot());
     let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
     assert_eq!(of_snapshot, of_files);
@@ -234,7 +241,9 @@ fn the_key_of_a_notify_is_named_in_both_reads() {
              key = [\"notify.example\"]\n",
         ),
     ]);
-    let applied = manager.submit(command("notify", batch), 100).unwrap();
+    let applied = manager
+        .submit(command("notify", batch), UnixSeconds::new(100))
+        .unwrap();
     let of_snapshot = KeyUses::of(&live.snapshot());
     let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
     assert_eq!(of_snapshot, of_files);
@@ -288,7 +297,9 @@ fn the_key_of_the_primaries_is_named_in_both_reads() {
              notify_key = \"both.example\"\nprimary_key = \"both.example\"\n",
         ),
     ]);
-    let applied = manager.submit(command("primaries", batch), 100).unwrap();
+    let applied = manager
+        .submit(command("primaries", batch), UnixSeconds::new(100))
+        .unwrap();
     let of_snapshot = KeyUses::of(&live.snapshot());
     let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
     assert_eq!(of_snapshot, of_files);
@@ -344,7 +355,9 @@ fn the_keys_of_the_tables_of_a_catalog_are_named_in_both_reads() {
             &member("own", "primary_key = \"xfr.example\"\n"),
         ),
     ]);
-    let applied = manager.submit(command("uses", batch), 100).unwrap();
+    let applied = manager
+        .submit(command("uses", batch), UnixSeconds::new(100))
+        .unwrap();
     let of_snapshot = KeyUses::of(&live.snapshot());
     let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
     assert_eq!(of_snapshot, of_files);

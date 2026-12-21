@@ -47,7 +47,7 @@ fn owes(dir: &tempfile::TempDir, path: &str, bytes: &[u8]) -> bool {
 fn stopped(stop: Stop, reconciler: &Reconciler) {
     match stop {
         Stop::None => {
-            reconciler.reconcile(200).unwrap();
+            reconciler.reconcile(UnixSeconds::new(200)).unwrap();
         }
         Stop::Before(at) => crashed_before(at, reconciler),
         Stop::Inside(at, point) => {
@@ -55,7 +55,11 @@ fn stopped(stop: Stop, reconciler: &Reconciler) {
             before(
                 at,
                 move || CRASH_BEFORE.with(|crash| crash.set(Some(point))),
-                || result = Some(catch_unwind(AssertUnwindSafe(|| reconciler.reconcile(200)))),
+                || {
+                    result = Some(catch_unwind(AssertUnwindSafe(|| {
+                        reconciler.reconcile(UnixSeconds::new(200))
+                    })))
+                },
             );
             CRASH_BEFORE.with(|crash| crash.set(None));
             let error = result.unwrap().expect_err("the pass did not stop");
@@ -70,7 +74,9 @@ fn stopped(stop: Stop, reconciler: &Reconciler) {
                     }
                 }))
             });
-            let result = catch_unwind(AssertUnwindSafe(|| reconciler.reconcile(200)));
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                reconciler.reconcile(UnixSeconds::new(200))
+            }));
             AFTER_COMMAND.with(|hook| *hook.borrow_mut() = None);
             assert!(result.is_err(), "the pass did not stop");
         }
@@ -154,9 +160,17 @@ fn run(
     drop((reconciler, manager));
 
     let (manager, reconciler) = reopened(&dir);
-    let done = reconciler.reconcile_at_start(1000).unwrap();
+    let done = reconciler
+        .reconcile_at_start(UnixSeconds::new(1000))
+        .unwrap();
     assert!(done.refused.is_empty(), "{stop:?}: {:?}", done.refused);
-    assert!(reconciler.reconcile(1100).unwrap().is_empty(), "{stop:?}");
+    assert!(
+        reconciler
+            .reconcile(UnixSeconds::new(1100))
+            .unwrap()
+            .is_empty(),
+        "{stop:?}"
+    );
     end(&dir, &manager, &paths)
 }
 
@@ -222,7 +236,7 @@ fn a_deletion_between_the_source_and_the_list_keeps_the_list() {
         let (dir, manager) = running_with(&source(X), Some(OLD));
         write(&dir, "blocklists/a.txt", b"a.example\n");
         Reconciler::new(Arc::clone(&manager))
-            .reconcile(170)
+            .reconcile(UnixSeconds::new(170))
             .unwrap();
         (dir, manager)
     };
@@ -252,7 +266,7 @@ fn the_second_of_two_lists_keeps_its_place_when_only_it_loses_its_source() {
         let (dir, manager) = running_with(&both, Some(OLD));
         write(&dir, "blocklists/y.txt", OLD);
         Reconciler::new(Arc::clone(&manager))
-            .reconcile(170)
+            .reconcile(UnixSeconds::new(170))
             .unwrap();
         (dir, manager)
     };
@@ -304,7 +318,9 @@ fn a_list_that_another_source_names_in_another_case_survives_a_stop() {
     crashed_before(1, &Reconciler::new(Arc::clone(&manager)));
     drop(manager);
     let (manager, reconciler) = reopened(&dir);
-    reconciler.reconcile_at_start(1000).unwrap();
+    reconciler
+        .reconcile_at_start(UnixSeconds::new(1000))
+        .unwrap();
     let revision = current(&manager);
     let paths: Vec<PathBuf> = manager
         .recorded_digests(Revision::new(revision))
@@ -323,7 +339,7 @@ fn a_second_stop_in_the_pass_of_the_start_keeps_the_list() {
     let (dir, manager) = running_with(&source(X), Some(OLD));
     write(&dir, "blocklists/a.txt", b"a.example\n");
     let reconciler = Reconciler::new(Arc::clone(&manager));
-    reconciler.reconcile(170).unwrap();
+    reconciler.reconcile(UnixSeconds::new(170)).unwrap();
     write(&dir, "blocking.toml", b"");
     std::fs::remove_file(config(&dir).join("blocklists/a.txt")).unwrap();
     write(&dir, X, LATIN);
@@ -340,7 +356,11 @@ fn a_second_stop_in_the_pass_of_the_start_keeps_the_list() {
 
     let (manager, reconciler) = reopened(&dir);
     assert_eq!(
-        reconciler.reconcile_at_start(1000).unwrap().applied.len(),
+        reconciler
+            .reconcile_at_start(UnixSeconds::new(1000))
+            .unwrap()
+            .applied
+            .len(),
         1
     );
     assert_eq!(running_file(&manager, X).as_deref(), Some(LATIN));
@@ -369,7 +389,14 @@ fn the_record_is_written_before_the_source_goes_and_only_then() {
             kept.borrow_mut().push((place, owes));
         }))
     });
-    assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 2);
+    assert_eq!(
+        reconciler
+            .reconcile(UnixSeconds::new(200))
+            .unwrap()
+            .applied
+            .len(),
+        2
+    );
     BEFORE_COMMAND.with(|hook| *hook.borrow_mut() = None);
     assert_eq!(*seen.borrow(), [(0, true), (1, true)]);
     assert!(owed(&dir).is_none());
@@ -395,7 +422,7 @@ fn the_record_is_written_before_the_source_goes_and_only_then() {
                 }
             }))
         });
-        reconciler.reconcile(200).unwrap();
+        reconciler.reconcile(UnixSeconds::new(200)).unwrap();
         BEFORE_COMMAND.with(|hook| *hook.borrow_mut() = None);
         let wanted = list == OTHER;
         assert_eq!(found.get(), wanted, "{blocking:?}");
@@ -430,14 +457,16 @@ fn a_refused_list_leaves_the_record_with_its_outcome() {
         match stop {
             true => crashed_before(2, &reconciler),
             false => {
-                let done = reconciler.reconcile(200).unwrap();
+                let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
                 assert_eq!(done.refused.len(), 1, "{done:?}");
             }
         }
         assert!(!owes(&dir, X, LATIN), "{stop}: {:?}", owed(&dir));
         drop((reconciler, manager));
         let (manager, reconciler) = reopened(&dir);
-        reconciler.reconcile_at_start(1000).unwrap();
+        reconciler
+            .reconcile_at_start(UnixSeconds::new(1000))
+            .unwrap();
         let rows = rows(&manager);
         let judged = rows[ledger..]
             .iter()
@@ -479,14 +508,22 @@ fn a_list_changed_or_deleted_after_the_stop_is_owed_no_more() {
         let (manager, reconciler) = reopened(&dir);
         assert!(
             reconciler
-                .reconcile_at_start(1000)
+                .reconcile_at_start(UnixSeconds::new(1000))
                 .unwrap()
                 .applied
                 .is_empty()
         );
         assert!(owed(&dir).is_none(), "{deleted}");
         write(&dir, X, LATIN);
-        let said = logged(|| assert!(reconciler.reconcile(1100).unwrap().applied.is_empty()));
+        let said = logged(|| {
+            assert!(
+                reconciler
+                    .reconcile(UnixSeconds::new(1100))
+                    .unwrap()
+                    .applied
+                    .is_empty()
+            )
+        });
         assert!(said.contains("no path source names it"), "{said}");
         assert_eq!(running_file(&manager, X), None);
     }
@@ -510,7 +547,16 @@ fn a_judged_list_whose_removal_failed_is_not_owed_again() {
             }
         }))
     });
-    let said = logged(|| assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 2));
+    let said = logged(|| {
+        assert_eq!(
+            reconciler
+                .reconcile(UnixSeconds::new(200))
+                .unwrap()
+                .applied
+                .len(),
+            2
+        )
+    });
     AFTER_COMMAND.with(|hook| *hook.borrow_mut() = None);
     assert!(said.contains("takes it as spent"), "{said}");
     assert!(owes(&dir, X, LATIN));
@@ -528,14 +574,20 @@ fn a_judged_list_whose_removal_failed_is_not_owed_again() {
             content: "api.example\n".into(),
         },
     };
-    manager.submit(command, 300).unwrap();
+    manager.submit(command, UnixSeconds::new(300)).unwrap();
     // The record still names the list, and the ledger spends it: a process with no spent set, as
     // after a restart, owes it no more either.
     assert!(owes(&dir, X, LATIN));
     drop((reconciler, manager));
     let (manager, reconciler) = reopened(&dir);
     write(&dir, X, LATIN);
-    assert!(reconciler.reconcile(400).unwrap().applied.is_empty());
+    assert!(
+        reconciler
+            .reconcile(UnixSeconds::new(400))
+            .unwrap()
+            .applied
+            .is_empty()
+    );
     assert_eq!(
         running_file(&manager, X).as_deref(),
         Some(&b"api.example\n"[..])
@@ -554,11 +606,16 @@ fn a_judged_list_whose_removal_failed_is_not_owed_again() {
             }
         }))
     });
-    reconciler.reconcile(200).unwrap();
+    reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     AFTER_COMMAND.with(|hook| *hook.borrow_mut() = None);
     assert!(owes(&dir, X, LATIN));
     let ledger = rows(&manager).len();
-    assert!(reconciler.reconcile(300).unwrap().is_empty());
+    assert!(
+        reconciler
+            .reconcile(UnixSeconds::new(300))
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(rows(&manager).len(), ledger);
     assert!(owed(&dir).is_none());
     assert!(!manager.list_spent(Path::new(X), &digest_of(LATIN)));
@@ -586,19 +643,26 @@ fn a_refused_list_whose_removal_failed_is_not_judged_again() {
             }
         }))
     });
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     AFTER_COMMAND.with(|hook| *hook.borrow_mut() = None);
     assert_eq!(done.refused.len(), 1, "{done:?}");
     assert!(owes(&dir, X, LATIN));
     let ledger = rows(&manager).len();
     // The revision is the same, so a judged list made again would be answered by the ledger:
     // `Again::Below` of a start is what would judge it again.
-    let done = reconciler.reconcile_at_start(300).unwrap();
+    let done = reconciler
+        .reconcile_at_start(UnixSeconds::new(300))
+        .unwrap();
     assert!(done.refused.is_empty(), "{done:?}");
     assert_eq!(rows(&manager).len(), ledger);
     assert!(owed(&dir).is_none());
     assert!(!manager.list_spent(Path::new(X), &digest_of(LATIN)));
-    assert!(reconciler.reconcile(400).unwrap().is_empty());
+    assert!(
+        reconciler
+            .reconcile(UnixSeconds::new(400))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// The record cannot be written before the first command, or its flush fails after its rename: the
@@ -626,7 +690,9 @@ fn a_record_that_does_not_last_starts_no_command() {
             true => pending::FAIL_NEXT_FLUSH.with(|fail| fail.set(true)),
             false => pending::FAIL_NEXT_PUBLISH.with(|fail| fail.set(true)),
         }
-        let error = reconciler.reconcile(200).expect_err("the pass went on");
+        let error = reconciler
+            .reconcile(UnixSeconds::new(200))
+            .expect_err("the pass went on");
         assert!(error.to_string().contains(pending::FILE), "{error}");
         nothing_ran(&manager, "first");
         // A flush that failed after the rename published the record, so what readers see owes it.
@@ -634,7 +700,9 @@ fn a_record_that_does_not_last_starts_no_command() {
         if flush {
             // The record on disk is the one the pass wants, and its flush fails again.
             pending::FAIL_NEXT_FLUSH.with(|fail| fail.set(true));
-            let error = reconciler.reconcile(250).expect_err("the pass went on");
+            let error = reconciler
+                .reconcile(UnixSeconds::new(250))
+                .expect_err("the pass went on");
             assert!(error.to_string().contains(pending::FILE), "{error}");
             nothing_ran(&manager, "second");
         }
@@ -651,7 +719,7 @@ fn a_record_that_does_not_last_starts_no_command() {
                 }
             }))
         });
-        let done = reconciler.reconcile(300).unwrap();
+        let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
         BEFORE_COMMAND.with(|hook| *hook.borrow_mut() = None);
         assert_eq!(done.applied.len(), 2, "{flush}");
         assert!(
@@ -740,7 +808,9 @@ fn a_record_that_does_not_read_holds_every_file() {
         let base = current(&manager);
         let ledger = rows(&manager).len();
         let said = logged(|| {
-            let done = reconciler.reconcile_at_start(1000).unwrap();
+            let done = reconciler
+                .reconcile_at_start(UnixSeconds::new(1000))
+                .unwrap();
             assert!(done.applied.is_empty(), "{name}: {done:?}");
             assert!(
                 matches!(done.unjudged, Some(Unjudged::PendingUnusable(_))),
@@ -763,17 +833,23 @@ fn a_record_that_does_not_read_holds_every_file() {
             "{name}"
         );
         assert!(
-            reconciler.reconcile(1100).unwrap().applied.is_empty(),
+            reconciler
+                .reconcile(UnixSeconds::new(1100))
+                .unwrap()
+                .applied
+                .is_empty(),
             "{name}"
         );
 
-        let aside = pending::set_aside(&state, 1_700_000_000).unwrap().unwrap();
+        let aside = pending::set_aside(&state, UnixSeconds::new(1_700_000_000))
+            .unwrap()
+            .unwrap();
         assert!(
             aside.ends_with(format!("{}.set-aside-20231114T221320Z", pending::FILE)),
             "{aside:?}"
         );
         let said = logged(|| {
-            let done = reconciler.reconcile(1200).unwrap();
+            let done = reconciler.reconcile(UnixSeconds::new(1200)).unwrap();
             assert_eq!(done.applied.len(), 1, "{name}: {done:?}");
         });
         assert!(said.contains("no path source names it"), "{name}: {said}");
@@ -827,7 +903,7 @@ fn a_list_near_the_bound_of_the_set_survives_a_stop() {
             left -= size;
         }
         Reconciler::new(Arc::clone(&manager))
-            .reconcile(170)
+            .reconcile(UnixSeconds::new(170))
             .unwrap();
         (dir, manager)
     };
@@ -907,7 +983,7 @@ fn a_rename_in_case_while_stopped_inherits_nothing() {
     let said = logged(|| {
         assert!(
             reconciler
-                .reconcile_at_start(1000)
+                .reconcile_at_start(UnixSeconds::new(1000))
                 .unwrap()
                 .applied
                 .is_empty()
@@ -948,14 +1024,18 @@ fn a_change_of_the_api_that_recovery_finishes_spends_the_owed_list() {
             },
         };
         CRASH_BEFORE.with(|crash| crash.set(Some(point)));
-        let result = catch_unwind(AssertUnwindSafe(|| manager.submit(command, 950)));
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            manager.submit(command, UnixSeconds::new(950))
+        }));
         CRASH_BEFORE.with(|crash| crash.set(None));
         assert!(result.is_err(), "{point:?}: the change did not stop");
         assert!(owes(&dir, X, LATIN), "{point:?}");
         drop((reconciler, manager));
 
         let (manager, reconciler) = reopened(&dir);
-        reconciler.reconcile_at_start(1000).unwrap();
+        reconciler
+            .reconcile_at_start(UnixSeconds::new(1000))
+            .unwrap();
         assert_eq!(
             running_file(&manager, X).as_deref(),
             Some(&b"api.example\n"[..]),
@@ -963,7 +1043,11 @@ fn a_change_of_the_api_that_recovery_finishes_spends_the_owed_list() {
         );
         assert!(owed(&dir).is_none(), "{point:?}");
         assert!(
-            reconciler.reconcile(1100).unwrap().applied.is_empty(),
+            reconciler
+                .reconcile(UnixSeconds::new(1100))
+                .unwrap()
+                .applied
+                .is_empty(),
             "{point:?}"
         );
     }
@@ -1000,7 +1084,9 @@ fn a_copy_of_the_data_directory_keeps_the_owed_list() {
     copied(dir.path(), copy.path());
 
     let (manager, reconciler) = reopened(&copy);
-    let done = reconciler.reconcile_at_start(1000).unwrap();
+    let done = reconciler
+        .reconcile_at_start(UnixSeconds::new(1000))
+        .unwrap();
     assert_eq!(done.applied.len(), 1, "{done:?}");
     assert_eq!(running_file(&manager, X).as_deref(), Some(LATIN));
     assert!(owed(&copy).is_none());
@@ -1024,14 +1110,21 @@ fn a_record_that_cannot_be_read_now_starts_no_command() {
     let said = logged(|| {
         pending::FAIL_NEXT_READ.with(|fail| fail.set(true));
         let error = reconciler
-            .reconcile_at_start(1000)
+            .reconcile_at_start(UnixSeconds::new(1000))
             .expect_err("the pass went on");
         assert!(error.to_string().contains(pending::FILE), "{error}");
     });
     assert!(!said.contains("recover-pending"), "{said}");
     assert_eq!(current(&manager), base);
     assert!(owes(&dir, X, LATIN));
-    assert_eq!(reconciler.reconcile(1100).unwrap().applied.len(), 1);
+    assert_eq!(
+        reconciler
+            .reconcile(UnixSeconds::new(1100))
+            .unwrap()
+            .applied
+            .len(),
+        1
+    );
     assert_eq!(running_file(&manager, X).as_deref(), Some(LATIN));
 }
 
@@ -1055,7 +1148,9 @@ fn a_stale_owed_list_is_not_said_to_enter() {
         }
         write(&dir, "notes/other.bin", OTHER);
         let said = logged(|| {
-            reconciler.reconcile_at_start(1000).unwrap();
+            reconciler
+                .reconcile_at_start(UnixSeconds::new(1000))
+                .unwrap();
         });
         assert_eq!(
             said.contains("a list file that is not text enters"),

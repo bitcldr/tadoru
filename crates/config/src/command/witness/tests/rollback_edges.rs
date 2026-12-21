@@ -184,7 +184,7 @@ fn crashed_back(manager: ConfigManager, at: CrashBefore, to: u64) {
                     to: Revision::new(to),
                 },
             ),
-            NOW + 20,
+            UnixSeconds::new(NOW + 20),
         )
     }));
     crate::command::CRASH_BEFORE.with(|crash| crash.set(None));
@@ -282,7 +282,7 @@ fn a_failed_write_of_the_rows_of_a_rollback_refuses_it_and_stops_nothing() {
                     to: Revision::new(at_one),
                 },
             ),
-            NOW + 20,
+            UnixSeconds::new(NOW + 20),
         );
         assert!(refused.is_err(), "{refused:?}");
         assert_eq!(running_revision(&manager), revision, "{after_commit}");

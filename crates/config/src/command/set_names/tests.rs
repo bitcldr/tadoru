@@ -107,7 +107,10 @@ fn one_spelling_as_a_file_and_a_directory_is_refused_at_the_stage() {
     let (_dir, manager) = adopted();
     lands(&manager, "file", create("notes"));
     let error = manager
-        .submit(command("below", create("notes/a.md")), 200)
+        .submit(
+            command("below", create("notes/a.md")),
+            UnixSeconds::new(200),
+        )
         .expect_err("refused");
     assert!(!error.to_string().contains("case alone"), "{error}");
 }
@@ -136,7 +139,10 @@ fn a_held_pair_in_another_case_stays() {
 /// A manager with revision 1 adopted.
 fn adopted() -> (tempfile::TempDir, ConfigManager) {
     let (dir, manager) = manager();
-    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
+    assert_eq!(
+        manager.adopt(UnixSeconds::new(100)).unwrap(),
+        Some(Revision::new(1))
+    );
     (dir, manager)
 }
 
@@ -166,7 +172,7 @@ fn generation_dirs(manager: &ConfigManager) -> Vec<String> {
 /// The revision that `payload` makes, under the name `name`.
 fn lands(manager: &ConfigManager, name: &str, payload: Payload) -> u64 {
     (manager
-        .submit(command(name, payload), 200)
+        .submit(command(name, payload), UnixSeconds::new(200))
         .unwrap_or_else(|error| panic!("{name}: {error}"))
         .revision)
         .value()
@@ -179,7 +185,7 @@ fn refusal(manager: &ConfigManager, name: &str, payload: Payload) -> settings::C
         manager.generations.current().unwrap(),
         generation_dirs(manager),
     );
-    let error = match manager.submit(command(name, payload), 200) {
+    let error = match manager.submit(command(name, payload), UnixSeconds::new(200)) {
         Err(CommandError::Invalid(error)) => error,
         other => panic!("{name}: {other:?}"),
     };
@@ -295,7 +301,7 @@ fn a_rename_by_hand_that_changes_the_case_alone_lands() {
     std::fs::create_dir_all(root.join("docs")).unwrap();
     std::fs::write(root.join("docs/a.md"), "# a\n").unwrap();
     std::fs::write(root.join("docs/b.md"), "# b\n").unwrap();
-    let passed = reconciler.reconcile(300).unwrap();
+    let passed = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert!(passed.refused.is_empty(), "{passed:?}");
     for (from, to) in [
         ("notes.md", "Notes.md"),
@@ -303,7 +309,7 @@ fn a_rename_by_hand_that_changes_the_case_alone_lands() {
         ("docs", "Docs"),
     ] {
         std::fs::rename(root.join(from), root.join(to)).unwrap();
-        let passed = reconciler.reconcile(400).unwrap();
+        let passed = reconciler.reconcile(UnixSeconds::new(400)).unwrap();
         assert!(passed.refused.is_empty(), "{from} -> {to}: {passed:?}");
         assert_eq!(passed.applied.len(), 1, "{from} -> {to}: {passed:?}");
         let files = manager.files_of(passed.applied[0].1).unwrap();
@@ -340,7 +346,7 @@ fn a_refused_rename_by_hand_holds_up_no_other() {
         std::fs::write(root.join(name), "# a note\n").unwrap();
     }
     crate::older_build_for_tests(&manager, true);
-    let passed = reconciler.reconcile(300).unwrap();
+    let passed = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     crate::older_build_for_tests(&manager, false);
     assert!(passed.refused.is_empty(), "{passed:?}");
     for (from, to) in [
@@ -350,7 +356,7 @@ fn a_refused_rename_by_hand_holds_up_no_other() {
     ] {
         std::fs::rename(root.join(from), root.join(to)).unwrap();
     }
-    let passed = reconciler.reconcile(400).unwrap();
+    let passed = reconciler.reconcile(UnixSeconds::new(400)).unwrap();
     assert_eq!(passed.refused.len(), 1, "{passed:?}");
     assert!(passed.refused[0].1.contains("NOTES.md"), "{passed:?}");
     assert_eq!(passed.applied.len(), 2, "{passed:?}");
@@ -386,8 +392,8 @@ fn a_hand_edit_with_a_new_name_outside_ascii_is_refused() {
     std::fs::write(manager.roots.config.path.join("ſ.md"), "# a note\n").unwrap();
     for at_start in [true, false] {
         let passed = match at_start {
-            true => reconciler.reconcile_at_start(300),
-            false => reconciler.reconcile(400),
+            true => reconciler.reconcile_at_start(UnixSeconds::new(300)),
+            false => reconciler.reconcile(UnixSeconds::new(400)),
         }
         .unwrap();
         assert!(passed.applied.is_empty(), "{at_start}: {passed:?}");
@@ -402,7 +408,7 @@ fn a_hand_edit_with_a_new_name_outside_ascii_is_refused() {
     }
     std::fs::remove_file(manager.roots.config.path.join("ſ.md")).unwrap();
     std::fs::write(manager.roots.config.path.join("t.md"), "# a note\n").unwrap();
-    let passed = reconciler.reconcile(500).unwrap();
+    let passed = reconciler.reconcile(UnixSeconds::new(500)).unwrap();
     assert_eq!(passed.applied.len(), 1, "{passed:?}");
 }
 
@@ -414,7 +420,7 @@ fn a_first_boot_refuses_a_name_outside_ascii() {
     for name in ["ſ.md", "s.md"] {
         let (_dir, manager) = manager();
         std::fs::write(manager.roots.config.path.join(name), "# a note\n").unwrap();
-        let adopted = manager.adopt(100);
+        let adopted = manager.adopt(UnixSeconds::new(100));
         match name {
             "ſ.md" => {
                 let error = adopted.expect_err("refused");

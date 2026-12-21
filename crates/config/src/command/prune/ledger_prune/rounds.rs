@@ -93,7 +93,7 @@ fn framed(manager: &ConfigManager, start: Instant) {
 /// The rounds of one tick with the real arms, at `NOW` and at the instant `at`, with a budget
 /// that never runs out of time.
 fn tick(manager: &ConfigManager, at: Instant) -> Rounds {
-    manager.prune_rounds(&|| NOW, &|| false, &|| at, 0)
+    manager.prune_rounds(&|| UnixSeconds::new(NOW), &|| false, &|| at, 0)
 }
 
 fn events(given: &[(PruneKind, usize)]) -> Vec<PruneEvent> {
@@ -176,7 +176,7 @@ fn the_ledger_takes_more_once_the_others_are_out() {
 fn the_start_stamps_one_batch_of_the_ledger_and_deletes_nothing() {
     use PruneKind::{Audit, Ledger, Window};
     let (_dir, manager) = backlog(0, 0, 4_500, None);
-    let rounds = manager.prune_at_start(&|| NOW);
+    let rounds = manager.prune_at_start(&|| UnixSeconds::new(NOW));
     let mut expected = events(&[(Window, 0), (Audit, 0), (Ledger, 0)]);
     expected[2].marked.stamped = state::LEDGER_BATCH;
     expected[2].marked.hold = Some(HoldPhase::Held);

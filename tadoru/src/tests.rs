@@ -705,7 +705,7 @@ fn preflighted() -> (tempfile::TempDir, config::ConfigManager) {
             )
             .map_err(config::MachineRefusal::Node)
         }));
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
     (dir, manager)
 }
 
@@ -784,7 +784,7 @@ fn the_preflight_takes_dns01_and_keeps_its_refusals() {
                 },
             ]),
         };
-        let outcome = manager.submit(command, 150);
+        let outcome = manager.submit(command, UnixSeconds::new(150));
         match refusal {
             None => {
                 outcome.unwrap_or_else(|error| panic!("{case}: {error}"));
@@ -841,7 +841,7 @@ fn the_stop_lets_a_held_change_land_and_refuses_the_next() {
     };
     let writing = Arc::clone(&manager);
     let held = command("held", "# held\n");
-    let writer = std::thread::spawn(move || writing.submit(held, 100));
+    let writer = std::thread::spawn(move || writing.submit(held, UnixSeconds::new(100)));
     inside.recv_timeout(Duration::from_secs(10)).unwrap();
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -849,7 +849,7 @@ fn the_stop_lets_a_held_change_land_and_refuses_the_next() {
     let checkpoints = runtime.spawn(async move {
         let _ = stopped.changed().await;
     });
-    let watcher = config::watcher::Watcher::start(Arc::clone(&manager), || 100);
+    let watcher = config::watcher::Watcher::start(Arc::clone(&manager), || UnixSeconds::new(100));
     let releaser = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(200));
         let _ = release.send(());
@@ -863,7 +863,7 @@ fn the_stop_lets_a_held_change_land_and_refuses_the_next() {
         Some(landed.revision)
     );
     let refused = manager
-        .submit(command("after", "# after\n"), 200)
+        .submit(command("after", "# after\n"), UnixSeconds::new(200))
         .expect_err("a change after the stop");
     assert!(
         matches!(refused, config::CommandError::Stopping),
@@ -3481,7 +3481,7 @@ fn a_save_runs_the_check_half_once_and_binds_after_it() {
     let roots = roots_with(dir.path(), &format!("listen = [\"{first}\"]\n"));
     let reload = Arc::new(test_reload(&runtime, &roots.config.path));
     let manager = with_hooks(config::ConfigManager::open(&roots).unwrap(), &reload);
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
     let checks = || CHECKS.with(std::cell::Cell::get);
     let node = |id: &str, content: String| config::Command {
         id: config::CommandId::new(id).unwrap(),
@@ -3498,7 +3498,10 @@ fn a_save_runs_the_check_half_once_and_binds_after_it() {
     assert!(!held(saved));
     let before = checks();
     manager
-        .submit(node("saved", format!("listen = [\"{saved}\"]\n")), 200)
+        .submit(
+            node("saved", format!("listen = [\"{saved}\"]\n")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     assert_eq!(checks(), before + 1, "the checks of one save");
     assert!(held(saved), "the save did not bind its listener");
@@ -3521,7 +3524,7 @@ fn a_save_runs_the_check_half_once_and_binds_after_it() {
     let refused = manager
         .submit(
             node("refused", node_naming(second, &missing, &missing)),
-            300,
+            UnixSeconds::new(300),
         )
         .expect_err("a certificate file that does not read")
         .to_string();
@@ -3546,7 +3549,7 @@ fn a_dry_run_checks_what_a_save_checks_and_binds_nothing() {
     let roots = roots_with(dir.path(), &format!("listen = [\"{first}\"]\n"));
     let reload = Arc::new(test_reload(&runtime, &roots.config.path));
     let manager = with_hooks(config::ConfigManager::open(&roots).unwrap(), &reload);
-    manager.adopt(100).unwrap();
+    manager.adopt(UnixSeconds::new(100)).unwrap();
     let node = |id: &str, content: String| config::Command {
         id: config::CommandId::new(id).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
@@ -3560,12 +3563,14 @@ fn a_dry_run_checks_what_a_save_checks_and_binds_nothing() {
     let missing = dir.path().join("missing.pem");
     let unreadable = || node("certificate", node_naming(first, &missing, &missing));
     let checked = manager
-        .check(&unreadable(), true, 200)
+        .check(&unreadable(), true, UnixSeconds::new(200))
         .outcome
         .expect_err("a certificate file that does not read")
         .to_string();
     assert!(checked.contains("tls_certificate_file"), "{checked}");
-    let saved = manager.submit(unreadable(), 200).expect_err("the save");
+    let saved = manager
+        .submit(unreadable(), UnixSeconds::new(200))
+        .expect_err("the save");
     assert_eq!(saved.to_string(), checked);
 
     // `console_listen` on a network address, which a build without the console refuses, in
@@ -3581,8 +3586,10 @@ fn a_dry_run_checks_what_a_save_checks_and_binds_nothing() {
         );
         node("console", text)
     };
-    let checked = manager.check(&with_console(), true, 250).outcome;
-    let saved = manager.submit(with_console(), 250);
+    let checked = manager
+        .check(&with_console(), true, UnixSeconds::new(250))
+        .outcome;
+    let saved = manager.submit(with_console(), UnixSeconds::new(250));
     #[cfg(not(feature = "console"))]
     {
         let checked = checked.expect_err("no console in this build").to_string();
@@ -3611,13 +3618,15 @@ fn a_dry_run_checks_what_a_save_checks_and_binds_nothing() {
     let udp_holder = std::net::UdpSocket::bind(held_port).unwrap();
     let listening = || node("held", format!("listen = [\"{first}\", \"{held_port}\"]\n"));
     // A bind of the held port would refuse, so a pass is a dry run that bound nothing.
-    let checked = manager.check(&listening(), true, 300).outcome;
+    let checked = manager
+        .check(&listening(), true, UnixSeconds::new(300))
+        .outcome;
     assert!(
         matches!(checked, Ok(config::CheckedChange::Passed { .. })),
         "{checked:?}"
     );
     let saved = manager
-        .submit(listening(), 300)
+        .submit(listening(), UnixSeconds::new(300))
         .expect_err("the port is the test's")
         .to_string();
     assert!(saved.contains("cannot listen on"), "{saved}");
@@ -3639,7 +3648,7 @@ fn the_recovery_writes_off_a_staged_revision_whose_certificate_does_not_read() {
         let address = listeners::testing::free_address();
         let roots = roots_with(dir.path(), &format!("listen = [\"{address}\"]\n"));
         let manager = config::ConfigManager::open(&roots).unwrap();
-        manager.adopt(100).unwrap();
+        manager.adopt(UnixSeconds::new(100)).unwrap();
         let fixture = certificates::testing::fixture;
         let placed = certificates::testing::placed;
         let chain = match unreadable {
@@ -3679,7 +3688,7 @@ fn the_recovery_writes_off_a_staged_revision_whose_certificate_does_not_read() {
         let reload = Arc::new(test_reload(&runtime, &roots.config.path));
         let manager = with_hooks(config::ConfigManager::open(&roots).unwrap(), &reload);
         let before = CHECKS.with(std::cell::Cell::get);
-        let recovered = manager.recover(300).unwrap();
+        let recovered = manager.recover(UnixSeconds::new(300)).unwrap();
         assert_eq!(CHECKS.with(std::cell::Cell::get), before + 1);
         let row = control.get(&id).unwrap().unwrap();
         if !unreadable {

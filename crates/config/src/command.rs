@@ -1187,9 +1187,9 @@ impl ConfigManager {
         command: Command,
         base: Revision,
         if_changed: bool,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Applied, CommandError> {
-        self.submit_on_with(command, base.value(), if_changed, Again::Never, now)
+        self.submit_on_with(command, base.value(), if_changed, Again::Never, now.value())
     }
 
     /// Apply `command`, a change of an API request sent with no key, where its id is derived from
@@ -1204,11 +1204,13 @@ impl ConfigManager {
         &self,
         command: Command,
         base: Option<Revision>,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Applied, CommandError> {
         match base {
-            Some(base) => self.submit_on_with(command, base.value(), true, Again::Always, now),
-            None => self.submit_if_changed_with(command, Again::Always, now),
+            Some(base) => {
+                self.submit_on_with(command, base.value(), true, Again::Always, now.value())
+            }
+            None => self.submit_if_changed_with(command, Again::Always, now.value()),
         }
     }
 
@@ -1264,7 +1266,7 @@ impl ConfigManager {
         against: Option<&Against>,
         problem: &str,
         base: Revision,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<(), CommandError> {
         // A change of the records of a zone keeps its own row, which no refusal of this path
         // writes.
@@ -1297,19 +1299,13 @@ impl ConfigManager {
         // The words of the audit row: those of the caller where it names the change, such as a
         // freeze, whose payload here only names the command.
         let summary = summary.map_or_else(|| summarize(&command.payload), str::to_owned);
-        match self.control.record(
-            &command.id,
-            &command.origin,
-            &summary,
-            UnixSeconds::new(now),
-        )? {
+        match self
+            .control
+            .record(&command.id, &command.origin, &summary, now)?
+        {
             state::Outcome::Recorded(_) => {
-                self.control.set_state(
-                    &command.id,
-                    CommandState::Failed,
-                    Some(&problem),
-                    UnixSeconds::new(now),
-                )?;
+                self.control
+                    .set_state(&command.id, CommandState::Failed, Some(&problem), now)?;
                 stale.map_or(Ok(()), Err)
             }
             state::Outcome::AlreadyRecorded(recorded) => Err(repeat_answer(recorded)),
@@ -1328,10 +1324,8 @@ impl ConfigManager {
     /// A read, not the store. Handing out `&ControlStore` would hand out its
     /// write methods with it, and the single-writer rule would then rest on
     /// everybody choosing not to call them. Found by review.
-    pub fn audit(&self, since: i64, limit: usize) -> Result<Vec<Recorded>, CommandError> {
-        self.control
-            .audit(UnixSeconds::new(since), limit)
-            .map_err(CommandError::from)
+    pub fn audit(&self, since: UnixSeconds, limit: usize) -> Result<Vec<Recorded>, CommandError> {
+        self.control.audit(since, limit).map_err(CommandError::from)
     }
 
     /// Every command that made a revision, newest first, one page below `before`, as
@@ -1581,7 +1575,7 @@ impl ConfigManager {
     ///
     /// What keeps the adoption once-only is the test of the pointer, under the lock of the
     /// applier with the read of the number, and not the name.
-    pub fn adopt(&self, now: i64) -> Result<Option<Revision>, CommandError> {
+    pub fn adopt(&self, now: UnixSeconds) -> Result<Option<Revision>, CommandError> {
         let mut tried = self.hold_applying_tried()?;
         if self
             .generations
@@ -1610,7 +1604,7 @@ impl ConfigManager {
         // No repeat is an answer here. The name holds a number past every row, so a row of that
         // name is one that somebody wrote by hand, and its answer would say that a revision runs
         // where none does, or replay a refusal.
-        self.apply_locked(tried.generation(), command, Again::Never, now)
+        self.apply_locked(tried.generation(), command, Again::Never, now.value())
             .map(|applied| Some(applied.revision))
     }
 
@@ -1663,10 +1657,26 @@ impl ConfigManager {
     /// order below. Applying a command is **not** one transaction and cannot
     /// be: a SQLite transaction, a directory of files and a pointer rename are
     /// three durability domains. So each step writes where it got to.
-    pub fn submit(&self, command: Command, now: i64) -> Result<Applied, CommandError> {
+    ///
+    /// The time is a time of the wall clock, not a bare number:
+    ///
+    /// ```compile_fail
+    /// fn save(manager: &config::ConfigManager, command: config::Command) {
+    ///     let _ = manager.submit(command, 1_700_000_000_i64);
+    /// }
+    /// ```
+    ///
+    /// The same lines with a time build:
+    ///
+    /// ```
+    /// fn save(manager: &config::ConfigManager, command: config::Command) {
+    ///     let _ = manager.submit(command, tadoru_core::UnixSeconds::new(1_700_000_000));
+    /// }
+    /// ```
+    pub fn submit(&self, command: Command, now: UnixSeconds) -> Result<Applied, CommandError> {
         // Held for the whole command, which is what makes the ordering true.
         let mut tried = self.hold_applying_tried()?;
-        self.apply_locked(tried.generation(), command, Again::Never, now)
+        self.apply_locked(tried.generation(), command, Again::Never, now.value())
     }
 
     /// Apply this command unless what it would write is already running.
@@ -1688,8 +1698,12 @@ impl ConfigManager {
     /// and it is the way out of a running generation this must not read. `Adopt` does
     /// work even when the content matches, because its work is to make the config root
     /// and the generation agree. All three were found by review or by a test.
-    pub fn submit_if_changed(&self, command: Command, now: i64) -> Result<Applied, CommandError> {
-        self.submit_if_changed_with(command, Again::Never, now)
+    pub fn submit_if_changed(
+        &self,
+        command: Command,
+        now: UnixSeconds,
+    ) -> Result<Applied, CommandError> {
+        self.submit_if_changed_with(command, Again::Never, now.value())
     }
 
     /// [`ConfigManager::submit_if_changed`], with what a refused newest attempt of the id means.
@@ -1737,15 +1751,15 @@ impl ConfigManager {
     /// the record of the save meets its repeat: the repeat of a change that a save without a key
     /// refused gets that refusal again, as its save does. The check records nothing, so a key
     /// stays free for the save.
-    pub fn check(&self, command: &Command, if_changed: bool, now: i64) -> DryRun {
-        self.check_with(command, if_changed, Again::Never, now)
+    pub fn check(&self, command: &Command, if_changed: bool, now: UnixSeconds) -> DryRun {
+        self.check_with(command, if_changed, Again::Never, now.value())
     }
 
     /// [`ConfigManager::check`] of a change sent with no key, as
     /// [`ConfigManager::submit_without_key`] saves it: a repeat of a change that was refused is
     /// checked again, and a repeat of one that landed or has not settled gets its first answer.
-    pub fn check_without_key(&self, command: &Command, now: i64) -> DryRun {
-        self.check_with(command, true, Again::Always, now)
+    pub fn check_without_key(&self, command: &Command, now: UnixSeconds) -> DryRun {
+        self.check_with(command, true, Again::Always, now.value())
     }
 
     /// [`ConfigManager::check`], with what a refused newest attempt of the id means.
@@ -1856,7 +1870,7 @@ impl ConfigManager {
         &self,
         command: &Command,
         keyed: bool,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Granting, CommandError> {
         if !may_grant(&command.payload) {
             return Ok(Granting::default());
@@ -1885,14 +1899,14 @@ impl ConfigManager {
         // command, so a retry of the key answers `already-refused` and the row says `failed`.
         // The refusal is dropped here: the save gives
         // its own.
-        let Ok(mut next) = applying.locked().next_set(command, current, now) else {
+        let Ok(mut next) = applying.locked().next_set(command, current, now.value()) else {
             return Ok(nothing);
         };
         let revision = self.control.next_revision()?;
         let Ok(judged) =
             applying
                 .locked()
-                .judge(command, revision, current, &mut next, now, Run::Dry)
+                .judge(command, revision, current, &mut next, now.value(), Run::Dry)
         else {
             return Ok(nothing);
         };
@@ -5079,7 +5093,7 @@ impl ConfigManager {
     /// `received` for a later start. A command of another zone is decided. Where its transaction is
     /// in a journal, the append was its commit, and it finishes `activated` with its places. Where
     /// no journal holds it, it is discarded.
-    pub fn recover(&self, now: i64) -> Result<Recovered, CommandError> {
+    pub fn recover(&self, now: UnixSeconds) -> Result<Recovered, CommandError> {
         let applying = self.hold_applying()?;
 
         let mut recovered = Recovered::default();
@@ -5135,7 +5149,7 @@ impl ConfigManager {
         )> = None;
         for command in unfinished {
             if command.revision.is_none() && between.is_none() {
-                between = Some(applying.locked().between_passes(now, decides));
+                between = Some(applying.locked().between_passes(now.value(), decides));
             }
             match command.state {
                 CommandState::Staged => match applying.locked().finish(&command) {
@@ -5144,7 +5158,7 @@ impl ConfigManager {
                             &command.id,
                             CommandState::Activated,
                             catalog_sync::recovered(&command.origin),
-                            UnixSeconds::new(now),
+                            now,
                         )?;
                         tracing::warn!(
                             command = %command.id,
@@ -5161,7 +5175,7 @@ impl ConfigManager {
                             &command.id,
                             CommandState::Failed,
                             Some(&problem),
-                            UnixSeconds::new(now),
+                            now,
                         )?;
                         // The problem of the preflight can quote a value of a file, so the
                         // line names the command, and the ledger keeps the problem.
@@ -5181,7 +5195,7 @@ impl ConfigManager {
                             &command.id,
                             CommandState::Failed,
                             Some(catalog_sync::OVERTAKEN),
-                            UnixSeconds::new(now),
+                            now,
                         )?;
                         tracing::warn!(
                             command = %command.id,
@@ -5200,7 +5214,7 @@ impl ConfigManager {
                             &command.id,
                             CommandState::Failed,
                             Some(&reason),
-                            UnixSeconds::new(now),
+                            now,
                         )?;
                         tracing::error!(
                             command = %command.id,
@@ -5310,7 +5324,7 @@ impl ConfigManager {
                             &command.id,
                             CommandState::Activated,
                             None,
-                            UnixSeconds::new(now),
+                            now,
                             places,
                         ) {
                             Ok(()) => {
@@ -5330,7 +5344,7 @@ impl ConfigManager {
                                     &command.id,
                                     CommandState::Failed,
                                     Some(&reason),
-                                    UnixSeconds::new(now),
+                                    now,
                                 )?;
                                 tracing::error!(
                                     command = %command.id,
@@ -5358,8 +5372,7 @@ impl ConfigManager {
                             );
                         }
                         // It wrote nothing, so the add of a challenge lets itself go.
-                        self.control
-                            .fail_unwritten(&command.id, reason, UnixSeconds::new(now))?;
+                        self.control.fail_unwritten(&command.id, reason, now)?;
                         tracing::warn!(
                             command = %command.id,
                             reason,
@@ -5370,12 +5383,8 @@ impl ConfigManager {
                 }
                 CommandState::Received => {
                     let reason = "the server stopped before this was staged";
-                    self.control.set_state(
-                        &command.id,
-                        CommandState::Failed,
-                        Some(reason),
-                        UnixSeconds::new(now),
-                    )?;
+                    self.control
+                        .set_state(&command.id, CommandState::Failed, Some(reason), now)?;
                     tracing::warn!(
                         command = %command.id,
                         revision = command.revision.map(Revision::value),
@@ -5398,7 +5407,7 @@ impl ConfigManager {
 
         let (thawed, rows) = match between {
             Some(between) => between,
-            None => applying.locked().between_passes(now, decides),
+            None => applying.locked().between_passes(now.value(), decides),
         };
         recovered.thawed = thawed;
         recovered.repaired = rows.repaired;

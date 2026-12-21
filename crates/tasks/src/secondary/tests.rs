@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
+use tadoru_core::UnixSeconds;
 
 use config::{ConfigManager, Payload};
 use dns_proto::RecordType;
@@ -157,7 +158,10 @@ fn started_keyed_with(
         })
         .collect();
     writer
-        .submit(command("secondaries", Payload::Batch(files)), NOW)
+        .submit(
+            command("secondaries", Payload::Batch(files)),
+            UnixSeconds::new(NOW),
+        )
         .unwrap();
     drop(writer);
     boot_keyed(dir, NOW + 10, before, keys)
@@ -190,7 +194,7 @@ fn boot_keyed(
         .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager
@@ -305,7 +309,9 @@ impl Running {
     /// A revision of `payload`, as an edit of the configuration root makes it.
     fn revise(&self, name: &str, payload: Payload) {
         let at = NOW + i64::try_from(self.clock.fetch_add(10, Ordering::SeqCst)).unwrap();
-        self.manager.submit(command(name, payload), at).unwrap();
+        self.manager
+            .submit(command(name, payload), UnixSeconds::new(at))
+            .unwrap();
     }
 
     fn ended(&self) -> usize {

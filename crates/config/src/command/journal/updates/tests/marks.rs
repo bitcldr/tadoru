@@ -253,7 +253,7 @@ fn a_journal_made_after_a_publish_that_did_not_return_is_not_marked() {
                 "edit",
                 crate::command::tests::replace("zones/example-test/records.zone", &at_two),
             ),
-            150,
+            UnixSeconds::new(150),
         )
     }));
     assert!(edited.is_err());
@@ -1082,7 +1082,7 @@ fn an_unsettled_zone_stopped_for_its_journal_counts_by_its_name() {
         .unwrap()
         .with_live(Arc::clone(&live))
         .with_zones_commit(hook);
-    manager.recover(190).unwrap();
+    manager.recover(UnixSeconds::new(190)).unwrap();
     let replayed = replay_start(&manager, &live);
     let stopped: Vec<_> = replayed.stopped.iter().map(|(id, _)| id.clone()).collect();
     assert_eq!(stopped, [other_test()]);
@@ -1806,7 +1806,7 @@ fn a_short_header_in_an_unmarked_zone_holds_nothing() {
             UnixSeconds::new(100),
         )
         .unwrap();
-    let recovered = manager.recover(200).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.discarded, [id("u1")]);
 }
 
@@ -1882,7 +1882,7 @@ fn a_zone_with_no_anchor_keeps_the_rule_of_the_base() {
     let (mut file, _) = Journal::open(&zones, &example_test()).unwrap();
     file.append(&frame(2, "u3")).unwrap();
     drop(file);
-    let recovered = manager.recover(500).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(500)).unwrap();
     assert!(recovered.journaled.is_empty(), "{recovered:?}");
     assert_eq!(
         manager.control.get(&id("u3")).unwrap().unwrap().state,

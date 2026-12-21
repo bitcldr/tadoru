@@ -5,6 +5,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tadoru_core::Revision;
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 
 use crate::zones::tests::{call, four_zones_as};
 
@@ -98,7 +99,7 @@ fn with_scheme(manager: &config::ConfigManager, scheme: &str) {
             content: format!("{text}\n[zones]\nserial = \"{scheme}\"\n"),
         },
     };
-    manager.submit(command, 250).unwrap();
+    manager.submit(command, UnixSeconds::new(250)).unwrap();
 }
 
 /// The seconds since 1970 now.
@@ -288,7 +289,7 @@ async fn an_import_with_no_name_replaces_the_records() {
                 revision: None,
                 payload: split,
             },
-            400,
+            UnixSeconds::new(400),
         )
         .unwrap();
     let before = manager.generations().current().unwrap().unwrap();
@@ -305,14 +306,18 @@ async fn an_import_with_no_name_replaces_the_records() {
     );
     assert_eq!(file_of(&manager, "split-zone", "hosts.zone"), None);
 
-    let rows = manager.audit(0, 1000).unwrap().len();
+    let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
     let (status, _, body) = call(&router, put("split-zone", "", &[], whole)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         manager.generations().current().unwrap(),
         Some(Revision::new(before.value() + 1))
     );
-    assert_eq!(manager.audit(0, 1000).unwrap().len(), rows, "no row");
+    assert_eq!(
+        manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
+        rows,
+        "no row"
+    );
 
     let (status, _, body) =
         call(&router, put("nothing-here", "", &[], text("x.test", 1, ""))).await;
@@ -641,7 +646,9 @@ async fn the_socket_proves_an_operator() {
             .insert(crate::Local { uid, pid: None });
         let (status, _, body) = call(&router, local).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        let actor = manager.audit(0, 1).unwrap()[0].origin.to_string();
+        let actor = manager.audit(UnixSeconds::new(0), 1).unwrap()[0]
+            .origin
+            .to_string();
         assert!(actor.contains(&format!("uid:{uid}")), "{actor}");
     }
 }
@@ -783,7 +790,7 @@ async fn an_import_does_not_touch_a_stub() {
                         .into(),
                 },
             },
-            400,
+            UnixSeconds::new(400),
         )
         .unwrap();
     let before = manager.generations().current().unwrap();
@@ -922,7 +929,7 @@ async fn a_pruned_generation_is_a_revision_that_moved() {
                         content: records,
                     },
                 },
-                400,
+                UnixSeconds::new(400),
             )
             .unwrap();
     }
@@ -1009,7 +1016,7 @@ async fn a_base_pruned_after_the_import_took_it_checks_again() {
                         content: text("static.test", 100 + u32::try_from(serial).unwrap(), ""),
                     },
                 },
-                400,
+                UnixSeconds::new(400),
             )
             .unwrap();
     }
@@ -1050,7 +1057,9 @@ async fn a_tcp_door_takes_an_account_alone() {
     account.extensions_mut().insert(remote);
     let (status, _, body) = call(&router, account).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let actor = manager.audit(0, 1).unwrap()[0].origin.to_string();
+    let actor = manager.audit(UnixSeconds::new(0), 1).unwrap()[0]
+        .origin
+        .to_string();
     assert!(!actor.contains("uid:"), "{actor}");
 }
 

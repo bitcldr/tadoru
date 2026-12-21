@@ -7,6 +7,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use base64::Engine as _;
 use config::{Decided, Source as RootSource};
@@ -848,7 +849,7 @@ fn adopted_naming(roots: &Roots) -> u64 {
                     ),
                 ]),
             },
-            400,
+            UnixSeconds::new(400),
         )
         .unwrap();
     applied.revision.value()

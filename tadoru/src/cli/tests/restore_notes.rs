@@ -34,7 +34,7 @@ fn started(roots: &Roots) -> (ConfigManager, Arc<settings::Live>) {
         .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(now.value()).unwrap();
-    manager.recover(now.value()).unwrap();
+    manager.recover(now).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager
@@ -66,7 +66,7 @@ fn noted_node() -> (tempfile::TempDir, Roots) {
                     value: "true".into(),
                 },
             },
-            state::backup::now().value(),
+            state::backup::now(),
         )
         .unwrap();
     (dir, roots)

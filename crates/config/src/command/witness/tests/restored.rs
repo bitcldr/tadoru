@@ -133,7 +133,7 @@ fn restored(
         revision: None,
         payload: Payload::Adopt,
     };
-    let revision = match manager.submit(command, now) {
+    let revision = match manager.submit(command, UnixSeconds::new(now)) {
         Ok(applied) => Some(applied.revision),
         Err(CommandError::AlreadyApplied(_)) => None,
         Err(error) => panic!("{error}"),

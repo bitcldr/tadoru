@@ -189,14 +189,16 @@ fn started(
         path: std::path::PathBuf::from("zones/copy-test/zone.toml"),
         content: meta,
     };
-    writer.submit(command("secondary", file), NOW).unwrap();
+    writer
+        .submit(command("secondary", file), UnixSeconds::new(NOW))
+        .unwrap();
     drop(writer);
     let live = Arc::new(settings::Live::starting());
     let manager = config::ConfigManager::open(&roots)
         .unwrap()
         .with_live(Arc::clone(&live));
     manager.witness().open_witness(NOW + 10).unwrap();
-    manager.recover(NOW + 10).unwrap();
+    manager.recover(UnixSeconds::new(NOW + 10)).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager

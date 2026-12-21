@@ -150,7 +150,7 @@ fn start(directory: &std::path::Path) -> (ConfigManager, Replayed) {
     let manager = ConfigManager::open(&crate::command::tests::roots_of_path(directory))
         .unwrap()
         .with_live(Arc::clone(&live));
-    manager.recover(190).unwrap();
+    manager.recover(UnixSeconds::new(190)).unwrap();
     let replayed = replay_start(&manager, &live);
     (manager, replayed)
 }

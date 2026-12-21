@@ -1330,7 +1330,7 @@ fn revision_recorded(
         revision: None,
         payload: Payload::Adopt,
     };
-    let revision = match manager.submit(command, now.value()) {
+    let revision = match manager.submit(command, now) {
         Ok(applied) => {
             println!(
                 "the restored configuration is revision {}, recorded as {id}",

@@ -86,7 +86,7 @@ fn restores_with_its_warning(witnessed: bool) {
                     content: String::from(LISTED_ONION),
                 },
             },
-            150,
+            UnixSeconds::new(150),
         );
         settings::take_onion_as_an_older_build_for_tests(false);
         applied.expect("an older build took it");
@@ -143,7 +143,7 @@ fn restores_with_its_warning(witnessed: bool) {
                     content: String::from("name = \"dns1\"\n"),
                 },
             },
-            300,
+            UnixSeconds::new(300),
         )
         .expect_err("a change that keeps the entry");
     assert!(

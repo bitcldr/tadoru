@@ -1,6 +1,7 @@
 use super::*;
 use crate::command::tests::{ZONE_RECORDS, id, manager};
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 use tadoru_core::acme::acme_id;
 
 /// A value of a challenge.
@@ -61,7 +62,7 @@ fn change(manager: &ConfigManager, name: &str, payload: Payload) {
                 revision: None,
                 payload,
             },
-            150,
+            UnixSeconds::new(150),
         )
         .unwrap();
 }
@@ -161,7 +162,7 @@ fn a_request_comes_from_a_name_of_acme_names_or_from_its_line() {
         payload: Payload::AcmeRecord(record),
     };
     assert!(manager.zones().submit_update(command.clone(), 200).is_err());
-    assert!(manager.submit(command, 200).is_err());
+    assert!(manager.submit(command, UnixSeconds::new(200)).is_err());
     assert!(txt(&live).is_empty(), "nothing went in");
 }
 
@@ -679,7 +680,7 @@ fn the_recovery_finds_a_record_by_its_id_and_its_content() {
         drop(ledger);
         drop(manager);
         let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
-        manager.recover(400).unwrap();
+        manager.recover(UnixSeconds::new(400)).unwrap();
         let state = manager.control.get(&add).unwrap().unwrap().state;
         let expected = match tampered {
             true => CommandState::Failed,
@@ -717,7 +718,7 @@ fn an_add_whose_place_another_command_holds_stays_held() {
     drop(ledger);
     drop(manager);
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
-    let recovered = manager.recover(400).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(400)).unwrap();
     assert_eq!(recovered.unfinishable.len(), 1, "{recovered:?}");
     let state = manager.control.get(&add).unwrap().unwrap().state;
     assert_eq!(state, CommandState::Failed);
@@ -747,7 +748,7 @@ fn a_challenge_record_without_its_entry_refuses_the_start() {
     drop(ledger);
     drop(manager);
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
-    let refused = manager.recover(400).unwrap_err();
+    let refused = manager.recover(UnixSeconds::new(400)).unwrap_err();
     let said = refused.to_string();
     assert!(said.contains("no entry in acme_records"), "{said}");
     assert!(

@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
+use tadoru_core::UnixSeconds;
 
 use axum::Router;
 use axum::body::Body;
@@ -262,7 +263,7 @@ fn served() -> Served {
         revision: None,
         payload: setup,
     };
-    manager.submit(command, 200).unwrap();
+    manager.submit(command, UnixSeconds::new(200)).unwrap();
     Served {
         _dir: dir,
         _writer: writer,
@@ -313,7 +314,7 @@ async fn keeps_its_charge_past_its_answer(case: &Case) {
                 revision: None,
                 payload: note,
             };
-            manager.submit(command, 210)
+            manager.submit(command, UnixSeconds::new(210))
         })
     };
     until(&name, || served.hold.entered.load(SeqCst) == entered + 1).await;

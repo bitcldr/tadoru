@@ -177,7 +177,7 @@ fn the_key_turned_on_over_a_mark_that_has_passed_is_refused() {
         "without the key, the mark is the text of a comment"
     );
     let refused = refusal(
-        manager.submit(turn("on-at-the-time", "true"), NOW),
+        manager.submit(turn("on-at-the-time", "true"), UnixSeconds::new(NOW)),
         Some(Rule::ExpiryPastOn),
     );
     assert!(
@@ -194,7 +194,10 @@ fn the_key_turned_on_over_a_mark_that_has_passed_is_refused() {
 
     let logged = crate::testing::logged(|| {
         manager
-            .submit(turn("on-a-second-before", "true"), NOW - 1)
+            .submit(
+                turn("on-a-second-before", "true"),
+                UnixSeconds::new(NOW - 1),
+            )
             .unwrap();
     });
     assert!(served(&live).record_expiry());
@@ -230,7 +233,7 @@ fn a_new_zone_with_the_key_over_a_mark_that_has_passed_is_refused() {
                         files("records.zone", &records("2026-01-01T00:00:00Z")),
                     ]),
                 ),
-                NOW,
+                UnixSeconds::new(NOW),
             )
         };
         let refused = refusal(made("with-the-key", &meta(true)), Some(Rule::ExpiryPastOn));
@@ -291,7 +294,7 @@ fn a_rollback_that_turns_the_key_on_over_a_time_that_has_passed_is_refused() {
                     to: Revision::new(keyed),
                 },
             ),
-            now,
+            UnixSeconds::new(now),
         )
     };
     let refused = refusal(back("back-at-the-time", NOW), Some(Rule::ExpiryPastOn));
@@ -323,8 +326,11 @@ fn a_turn_off_over_a_time_of_the_journal_leaves_no_time_in_a_zone_without_the_ke
         },
     );
     for (refused, what) in [
-        (manager.submit(turn("off", "false"), NOW), "false"),
-        (manager.submit(unset, NOW), "null"),
+        (
+            manager.submit(turn("off", "false"), UnixSeconds::new(NOW)),
+            "false",
+        ),
+        (manager.submit(unset, UnixSeconds::new(NOW)), "null"),
     ] {
         match refused {
             Err(CommandError::Invalid(error)) => {
@@ -424,7 +430,7 @@ fn the_key_turned_on_over_an_expiry_time_of_the_journal_is_refused() {
     );
     let (manager, live, _) = restarted(&dir);
     let refused = refusal(
-        manager.submit(turn("on", "true"), NOW),
+        manager.submit(turn("on", "true"), UnixSeconds::new(NOW)),
         Some(Rule::ExpiryPastOn),
     );
     assert!(
@@ -442,7 +448,9 @@ fn the_key_turned_on_over_an_expiry_time_of_the_journal_is_refused() {
         false,
     );
     let (manager, live, _) = restarted(&dir);
-    manager.submit(turn("on", "true"), NOW).unwrap();
+    manager
+        .submit(turn("on", "true"), UnixSeconds::new(NOW))
+        .unwrap();
     assert!(served(&live).record_expiry());
     assert_eq!(www_in(&live).0, Some(1_900_000_000));
 }
@@ -462,7 +470,10 @@ fn a_turn_on_over_a_zone_stopped_for_its_journal_is_refused() {
     );
     let (manager, live, replayed) = restarted(&dir);
     assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
-    let refused = refusal(manager.submit(turn("on", "true"), NOW), None);
+    let refused = refusal(
+        manager.submit(turn("on", "true"), UnixSeconds::new(NOW)),
+        None,
+    );
     assert!(refused.contains("is stopped for its journal"), "{refused}");
     assert!(!served(&live).record_expiry());
 }
@@ -491,8 +502,14 @@ fn a_turn_on_waits_for_a_clock_that_the_gate_trusts() {
         )
     };
     for (refused, what) in [
-        (manager.submit(turn("on", "true"), NOW), "a PATCH"),
-        (manager.submit(back("back-held"), NOW), "a rollback"),
+        (
+            manager.submit(turn("on", "true"), UnixSeconds::new(NOW)),
+            "a PATCH",
+        ),
+        (
+            manager.submit(back("back-held"), UnixSeconds::new(NOW)),
+            "a rollback",
+        ),
     ] {
         let refused = refusal(refused, None);
         assert!(
@@ -502,7 +519,7 @@ fn a_turn_on_waits_for_a_clock_that_the_gate_trusts() {
     }
     assert!(!served(&live).record_expiry());
     gate.witness();
-    manager.submit(back("back"), NOW).unwrap();
+    manager.submit(back("back"), UnixSeconds::new(NOW)).unwrap();
     assert!(served(&live).record_expiry());
 }
 
@@ -520,7 +537,7 @@ fn the_key_turned_off_over_an_expiry_time_of_the_journal_is_refused() {
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     assert_eq!(www_in(&live).0, Some(1_900_000_000));
     let refused = refusal(
-        manager.submit(turn("off", "false"), NOW),
+        manager.submit(turn("off", "false"), UnixSeconds::new(NOW)),
         Some(Rule::ExpiryHeld),
     );
     assert!(
@@ -540,14 +557,19 @@ fn the_key_turned_off_over_an_expiry_time_of_the_journal_is_refused() {
         },
     );
     assert!(
-        refusal(manager.submit(unset, NOW), Some(Rule::ExpiryHeld))
-            .contains("still holds an expiry time")
+        refusal(
+            manager.submit(unset, UnixSeconds::new(NOW)),
+            Some(Rule::ExpiryHeld)
+        )
+        .contains("still holds an expiry time")
     );
     drop(manager);
 
     let dir = noted_zone(&plain, notes("set by the journal", None), false);
     let (manager, live, _) = restarted(&dir);
-    manager.submit(turn("off", "false"), NOW).unwrap();
+    manager
+        .submit(turn("off", "false"), UnixSeconds::new(NOW))
+        .unwrap();
     assert!(!served(&live).record_expiry());
     assert_eq!(
         www_in(&live),
@@ -577,7 +599,7 @@ fn the_key_turned_off_judges_a_mark_of_the_files_as_the_journal_left_it() {
     );
     assert_eq!(www_in(&live).0, Some(1_893_456_000));
     let refused = refusal(
-        manager.submit(turn("off", "false"), NOW),
+        manager.submit(turn("off", "false"), UnixSeconds::new(NOW)),
         Some(Rule::ExpiryHeld),
     );
     assert!(
@@ -598,7 +620,7 @@ fn the_key_turned_off_judges_a_mark_of_the_files_as_the_journal_left_it() {
                     crate::command::tests::replace("zones/example-test/records.zone", &cleared),
                 ]),
             ),
-            NOW,
+            UnixSeconds::new(NOW),
         )
         .unwrap();
     assert_eq!(www_in(&live), (None, Some(String::from("the web"))));
@@ -607,7 +629,9 @@ fn the_key_turned_off_judges_a_mark_of_the_files_as_the_journal_left_it() {
     let dir = noted_zone(&marked, notes("the web", None), false);
     let (manager, live, _) = restarted(&dir);
     assert_eq!(www_in(&live), (None, Some(String::from("the web"))));
-    manager.submit(turn("off", "false"), NOW).unwrap();
+    manager
+        .submit(turn("off", "false"), UnixSeconds::new(NOW))
+        .unwrap();
     assert!(!served(&live).record_expiry());
     assert_eq!(www_in(&live), (None, Some(String::from("the web"))));
 }
@@ -622,7 +646,10 @@ fn a_turn_of_the_key_over_a_zone_stopped_for_its_journal_is_refused() {
     let dir = noted_zone(&plain, notes("the web", Some(1_900_000_000)), true);
     let (manager, live, replayed) = restarted(&dir);
     assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
-    let refused = refusal(manager.submit(turn("off", "false"), NOW), None);
+    let refused = refusal(
+        manager.submit(turn("off", "false"), UnixSeconds::new(NOW)),
+        None,
+    );
     assert!(refused.contains("is stopped for its journal"), "{refused}");
     assert!(served(&live).record_expiry());
 }
@@ -647,7 +674,9 @@ fn a_rollback_that_turns_the_key_off_clears_every_expiry_time() {
         100,
     );
     let plain = manager.generations.current().unwrap().unwrap();
-    manager.submit(turn("on", "true"), 150).unwrap();
+    manager
+        .submit(turn("on", "true"), UnixSeconds::new(150))
+        .unwrap();
     assert_eq!(www_in(&live).0, Some(1_893_456_000));
     manager
         .zones()
@@ -699,7 +728,9 @@ fn the_key_turned_off_after_a_note_that_reads_as_the_old_mark_is_taken() {
     let dir = noted_zone(&marked, notes(text, None), false);
     let (manager, live, _) = restarted(&dir);
     assert_eq!(www_in(&live), (None, Some(String::from(text))));
-    manager.submit(turn("off", "false"), NOW).unwrap();
+    manager
+        .submit(turn("off", "false"), UnixSeconds::new(NOW))
+        .unwrap();
     assert!(!served(&live).record_expiry());
     assert_eq!(www_in(&live), (None, Some(String::from(text))));
     drop(manager);
@@ -714,7 +745,7 @@ fn the_key_turned_off_after_a_note_that_reads_as_the_old_mark_is_taken() {
     let (manager, live, _) = restarted(&dir);
     assert_eq!(www_in(&live).0, Some(1_893_456_000));
     let refused = refusal(
-        manager.submit(turn("off", "false"), NOW),
+        manager.submit(turn("off", "false"), UnixSeconds::new(NOW)),
         Some(Rule::ExpiryHeld),
     );
     assert!(
@@ -755,7 +786,7 @@ fn the_key_turned_off_over_a_mark_that_does_not_read_with_the_key_is_refused() {
                     crate::command::tests::replace("zones/example-test/records.zone", &bad),
                 ]),
             ),
-            NOW,
+            UnixSeconds::new(NOW),
         ),
         None,
     );
@@ -812,7 +843,9 @@ fn turn_on(name: &str) -> crate::command::Command {
 fn rooms() -> (u64, u64) {
     let (_dir, manager, live) = ten_marks();
     let before = running_room(&manager, &live);
-    manager.submit(turn_on("on"), 300).unwrap();
+    manager
+        .submit(turn_on("on"), UnixSeconds::new(300))
+        .unwrap();
     (before, running_room(&manager, &live))
 }
 
@@ -830,14 +863,16 @@ fn the_room_of_a_turn_of_the_key_counts_the_head_with_the_key() {
     assert_eq!(after, before + 29);
     let (_dir, manager, live) = ten_marks();
     manager.set_room_for_tests(u64::MAX, after - 1);
-    let refused = invalid(manager.submit(turn_on("on-short"), 300));
+    let refused = invalid(manager.submit(turn_on("on-short"), UnixSeconds::new(300)));
     assert!(
         refused.contains("once each zone with updates is checkpointed"),
         "{refused}"
     );
     assert!(!served(&live).record_expiry());
     manager.set_room_for_tests(u64::MAX, after);
-    manager.submit(turn_on("on"), 310).unwrap();
+    manager
+        .submit(turn_on("on"), UnixSeconds::new(310))
+        .unwrap();
     assert!(serves(&live, "x"), "the journal still replays");
     let h10 = host("h10", 10, 60);
     assert_eq!(
@@ -859,15 +894,17 @@ fn the_room_of_a_turn_of_the_key_with_no_bound_kept_leaves_the_zone_out_of_the_f
     drop(manager);
     let mut manager = stopped(&dir);
     manager.live = None;
-    manager.recover(250).unwrap();
+    manager.recover(UnixSeconds::new(250)).unwrap();
     manager.set_room_for_tests(u64::MAX, after - 1);
-    let refused = invalid(manager.submit(turn_on("on-short"), 300));
+    let refused = invalid(manager.submit(turn_on("on-short"), UnixSeconds::new(300)));
     assert!(
         refused.contains("once each zone with updates is checkpointed"),
         "{refused}"
     );
     manager.set_room_for_tests(u64::MAX, after);
-    manager.submit(turn_on("on"), 310).unwrap();
+    manager
+        .submit(turn_on("on"), UnixSeconds::new(310))
+        .unwrap();
     drop(manager);
     let (_manager, live, replayed) = restarted(&dir);
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
@@ -952,7 +989,7 @@ fn a_note_of_the_route_holds_the_key_on() {
     );
     assert_eq!(www_in(&live).0, Some(1_900_000_000));
     let refused = refusal(
-        manager.submit(turn("off", "false"), NOW),
+        manager.submit(turn("off", "false"), UnixSeconds::new(NOW)),
         Some(Rule::ExpiryHeld),
     );
     assert!(refused.contains("still holds an expiry time"), "{refused}");
@@ -960,7 +997,9 @@ fn a_note_of_the_route_holds_the_key_on() {
     assert_eq!(www_in(&live).0, Some(1_900_000_000));
 
     let (_dir, manager, live) = keyed_zone();
-    manager.submit(turn("off", "false"), NOW).unwrap();
+    manager
+        .submit(turn("off", "false"), UnixSeconds::new(NOW))
+        .unwrap();
     assert!(!served(&live).record_expiry());
 }
 
@@ -976,9 +1015,13 @@ fn a_cleared_time_lets_the_key_turn_off_and_on_and_nothing_goes() {
     landed(&manager, &www_note("k1", zone::NoteField::Set(past)), NOW);
     landed(&manager, &www_note("k2", zone::NoteField::Clear), NOW);
     assert_eq!(www_in(&live).0, None);
-    manager.submit(turn("off", "false"), NOW).unwrap();
+    manager
+        .submit(turn("off", "false"), UnixSeconds::new(NOW))
+        .unwrap();
     assert!(!served(&live).record_expiry());
-    manager.submit(turn("on", "true"), late).unwrap();
+    manager
+        .submit(turn("on", "true"), UnixSeconds::new(late))
+        .unwrap();
     assert!(served(&live).record_expiry());
     let zone = served(&live);
     let limit = zone::Expiry::new(u64::try_from(late).unwrap()).unwrap();
@@ -997,7 +1040,7 @@ fn a_cleared_time_lets_the_key_turn_off_and_on_and_nothing_goes() {
     let (_dir, manager, live) = keyed_zone();
     landed(&manager, &www_note("k1", zone::NoteField::Set(past)), NOW);
     refusal(
-        manager.submit(turn("off", "false"), NOW),
+        manager.submit(turn("off", "false"), UnixSeconds::new(NOW)),
         Some(Rule::ExpiryHeld),
     );
     let zone = served(&live);

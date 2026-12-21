@@ -173,12 +173,17 @@ fn count(event: &PruneEvent) {
 /// the start of the process, so a start batch that panics or finds the applier closed still shows
 /// it.
 pub fn at_start(manager: &ConfigManager) -> Warnings {
-    at_start_with(manager, &crate::unix_time)
+    at_start_with(manager, &|| {
+        tadoru_core::UnixSeconds::new(crate::unix_time())
+    })
 }
 
 /// [`at_start`] with the wall clock `clock`, which a test reads the gauge in, as the first batch
 /// reads its clock.
-fn at_start_with(manager: &ConfigManager, clock: &dyn Fn() -> i64) -> Warnings {
+fn at_start_with(
+    manager: &ConfigManager,
+    clock: &dyn Fn() -> tadoru_core::UnixSeconds,
+) -> Warnings {
     gauge!(telemetry::LEDGER_PRUNE_START_HOLD).set(1.0);
     let rounds = manager.prune_at_start(clock);
     let mut warnings = Warnings::default();

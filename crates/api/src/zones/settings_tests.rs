@@ -6,6 +6,7 @@
 use axum::Router;
 use serde_json::{Value, json};
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 use utoipa::OpenApi as _;
 
 use super::tests::{call, four_zones_as, get};
@@ -25,7 +26,7 @@ fn write(manager: &config::ConfigManager, id: &str, path: &str, content: &str) {
                     content: content.to_owned(),
                 },
             },
-            500,
+            UnixSeconds::new(500),
         )
         .unwrap();
 }
@@ -313,7 +314,7 @@ async fn the_list_and_the_zones_that_are_not_primary_carry_none() {
                 revision: None,
                 payload: config::Payload::Batch(files),
             },
-            600,
+            UnixSeconds::new(600),
         )
         .unwrap();
     for zone in ["cat", "corp-stub"] {

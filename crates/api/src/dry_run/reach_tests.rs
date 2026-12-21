@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -80,7 +81,7 @@ fn zones(manager: &config::ConfigManager, name: &str, ids: &[String], extra: &st
                 revision: None,
                 payload: config::Payload::Batch(files),
             },
-            1000,
+            UnixSeconds::new(1000),
         )
         .unwrap();
 }

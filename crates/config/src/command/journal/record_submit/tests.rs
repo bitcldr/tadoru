@@ -2888,7 +2888,7 @@ fn started(
     crate::command::Recovered,
 ) {
     let (manager, live, _replayed) = crate::command::journal::updates::tests::restarted(dir);
-    let recovered = manager.recover(195).unwrap();
+    let recovered = manager.recover(UnixSeconds::new(195)).unwrap();
     (manager, live, recovered)
 }
 

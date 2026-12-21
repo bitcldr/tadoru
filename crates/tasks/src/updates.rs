@@ -146,7 +146,7 @@ async fn checkpoints_every(
         turn = turn.wrapping_add(1);
         let pruned = tokio::task::spawn_blocking(move || {
             pruning.prune_rounds(
-                &crate::unix_time,
+                &|| tadoru_core::UnixSeconds::new(crate::unix_time()),
                 &|| waits(),
                 &std::time::Instant::now,
                 this_turn,
@@ -321,6 +321,7 @@ mod tests {
     use config::{Decided, Roots, Source, UpdatesWaiting};
     use dns_proto::Update;
     use settings::Live;
+    use tadoru_core::UnixSeconds;
     use tokio::sync::oneshot;
 
     const APEX: &[u8] = b"\x04home\x04arpa\x00";
@@ -400,7 +401,7 @@ mod tests {
                 std::time::Duration::from_millis(500),
             )));
         }
-        manager.adopt(100).unwrap();
+        manager.adopt(UnixSeconds::new(100)).unwrap();
         let files = |file: &str, content: &str| config::Payload::CreateFile {
             path: std::path::PathBuf::from(format!("zones/home-arpa/{file}")),
             content: content.into(),
@@ -418,7 +419,7 @@ mod tests {
                 files("records.zone", records),
             ]),
         };
-        manager.submit(add_zone, 150).unwrap();
+        manager.submit(add_zone, UnixSeconds::new(150)).unwrap();
         (dir, Arc::new(manager), live)
     }
 
@@ -918,7 +919,7 @@ mod tests {
             .unwrap()
             .with_live(Arc::clone(&live));
         manager.witness().open_witness(now).unwrap();
-        manager.recover(now).unwrap();
+        manager.recover(UnixSeconds::new(now)).unwrap();
         let running = manager.verified_current().unwrap().unwrap();
         let snapshot = manager.snapshot_of(running).unwrap();
         manager
@@ -1186,7 +1187,7 @@ mod tests {
                 ),
             },
         };
-        manager.submit(command, at).unwrap();
+        manager.submit(command, UnixSeconds::new(at)).unwrap();
     }
 
     /// A rule of the key `up.home.arpa` alone for the A records below the apex, with the default

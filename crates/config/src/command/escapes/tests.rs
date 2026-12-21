@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use super::super::tests::{command, manager, replace, roots_of};
 use super::super::{
@@ -80,7 +81,7 @@ fn adopted(files: &[(&str, &str)]) -> (tempfile::TempDir, ConfigManager) {
         std::fs::write(zone.join(name), content).unwrap();
     }
     assert_eq!(
-        manager.adopt(100).unwrap(),
+        manager.adopt(UnixSeconds::new(100)).unwrap(),
         Some(Revision::new(1)),
         "the adoption takes it"
     );
@@ -137,7 +138,10 @@ fn a_written_zone_file_that_ends_in_a_lone_backslash_is_refused() {
             create("records.zone", text),
         ])
     };
-    let refused = manager.submit(command("made", made(&records("note IN TXT a\\"))), 100);
+    let refused = manager.submit(
+        command("made", made(&records("note IN TXT a\\"))),
+        UnixSeconds::new(100),
+    );
     refused_at(&manager, refused, "records.zone", 5);
     assert_eq!(
         manager.generations.current().unwrap(),
@@ -145,11 +149,17 @@ fn a_written_zone_file_that_ends_in_a_lone_backslash_is_refused() {
         "nothing applied"
     );
     manager
-        .submit(command("made-2", made(&records("note IN TXT a\\\\"))), 110)
+        .submit(
+            command("made-2", made(&records("note IN TXT a\\\\"))),
+            UnixSeconds::new(110),
+        )
         .expect("an escaped backslash");
 
     let spare = |name: &str, text: &str| command(name, create("spare.zone", text));
-    let unread = manager.submit(spare("spare", "spare IN A 192.0.2.8\\"), 120);
+    let unread = manager.submit(
+        spare("spare", "spare IN A 192.0.2.8\\"),
+        UnixSeconds::new(120),
+    );
     refused_at(&manager, unread, "spare.zone", 1);
     // An error before the end hides nothing, on the same line or on a line above it.
     for (name, text, line) in [
@@ -160,11 +170,14 @@ fn a_written_zone_file_that_ends_in_a_lone_backslash_is_refused() {
             2,
         ),
     ] {
-        let refused = manager.submit(spare(name, text), 125);
+        let refused = manager.submit(spare(name, text), UnixSeconds::new(125));
         refused_at(&manager, refused, "spare.zone", line);
     }
     manager
-        .submit(spare("spare-2", "spare IN A 192.0.2.8\n"), 130)
+        .submit(
+            spare("spare-2", "spare IN A 192.0.2.8\n"),
+            UnixSeconds::new(130),
+        )
         .expect("a file that no line reads, with no backslash at its end");
 }
 
@@ -178,7 +191,7 @@ fn the_watcher_refuses_such_a_file_of_the_config_root() {
     let reconciler = crate::watcher::Reconciler::new(std::sync::Arc::clone(&manager));
     let spare = manager.roots.config.path.join(zone_file("spare.zone"));
     std::fs::write(&spare, "bad IN TXT \"open\nspare IN A 192.0.2.8\\").unwrap();
-    let done = reconciler.reconcile(200).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
     assert_eq!(done.refused.len(), 1, "{done:?}");
     let said = format!("{}, line 2: {REFUSAL}", spare.display());
     assert_eq!(done.refused[0].1, said, "{done:?}");
@@ -187,7 +200,7 @@ fn the_watcher_refuses_such_a_file_of_the_config_root() {
         Some(Revision::new(1))
     );
     std::fs::write(&spare, "spare IN A 192.0.2.8\n").unwrap();
-    let done = reconciler.reconcile(210).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(210)).unwrap();
     assert!(done.refused.is_empty(), "{done:?}");
     assert_eq!(done.applied.len(), 1, "the mended file: {done:?}");
 }
@@ -202,13 +215,22 @@ fn the_same_text_again_is_refused_and_not_unchanged() {
     assert_eq!(warned(&manager, 1), [(String::from("records.zone"), 5)]);
     let same = |name: &str| command(name, replace(&zone_file("records.zone"), &ended));
 
-    let saved = manager.submit_if_changed(same("same-1"), 200);
+    let saved = manager.submit_if_changed(same("same-1"), UnixSeconds::new(200));
     refused_at(&manager, saved, "records.zone", 5);
-    let based = manager.submit_on(same("same-2"), Revision::new(1), true, 200);
+    let based = manager.submit_on(
+        same("same-2"),
+        Revision::new(1),
+        true,
+        UnixSeconds::new(200),
+    );
     refused_at(&manager, based, "records.zone", 5);
-    let dry = manager.check(&same("same-3"), true, 200).outcome;
+    let dry = manager
+        .check(&same("same-3"), true, UnixSeconds::new(200))
+        .outcome;
     refused_at(&manager, dry, "records.zone", 5);
-    let keyed = manager.check(&same("same-4"), false, 200).outcome;
+    let keyed = manager
+        .check(&same("same-4"), false, UnixSeconds::new(200))
+        .outcome;
     refused_at(&manager, keyed, "records.zone", 5);
     assert_eq!(
         manager.generations.current().unwrap(),
@@ -217,11 +239,11 @@ fn the_same_text_again_is_refused_and_not_unchanged() {
 
     let meta = |name: &str| command(name, replace(&zone_file("zone.toml"), META));
     assert!(matches!(
-        manager.submit_if_changed(meta("meta-1"), 210),
+        manager.submit_if_changed(meta("meta-1"), UnixSeconds::new(210)),
         Err(CommandError::AlreadyApplied(applied)) if applied.revision == 1
     ));
     assert!(matches!(
-        manager.check(&meta("meta-2"), true, 210).outcome,
+        manager.check(&meta("meta-2"), true, UnixSeconds::new(210)).outcome,
         Ok(CheckedChange::Unchanged { revision, .. }) if revision == 1
     ));
 }
@@ -241,7 +263,7 @@ fn an_edit_of_a_zone_keeps_the_warning_of_a_file_that_it_does_not_write() {
         &records("$INCLUDE a.zone\nwww IN A 192.0.2.9\n"),
     );
     let edited = manager
-        .submit(command("edit", edit), 200)
+        .submit(command("edit", edit), UnixSeconds::new(200))
         .expect("an edit of another file of the zone");
     assert_eq!(
         warned(&manager, edited.revision.value()),
@@ -251,7 +273,7 @@ fn an_edit_of_a_zone_keeps_the_warning_of_a_file_that_it_does_not_write() {
     let edited = manager
         .submit(
             command("meta", replace(&zone_file("zone.toml"), &meta)),
-            210,
+            UnixSeconds::new(210),
         )
         .expect("an edit of zone.toml");
     assert_eq!(
@@ -264,7 +286,7 @@ fn an_edit_of_a_zone_keeps_the_warning_of_a_file_that_it_does_not_write() {
         value: "5".into(),
     };
     let edited = manager
-        .submit(command("set", set), 220)
+        .submit(command("set", set), UnixSeconds::new(220))
         .expect("an edit of server.toml");
     assert_eq!(
         warned(&manager, edited.revision.value()),
@@ -272,7 +294,10 @@ fn an_edit_of_a_zone_keeps_the_warning_of_a_file_that_it_does_not_write() {
     );
 
     let kept = format!("www2 IN A 192.0.2.10\n{ended}");
-    let refused = manager.submit(command("kept", replace(&zone_file("a.zone"), &kept)), 230);
+    let refused = manager.submit(
+        command("kept", replace(&zone_file("a.zone"), &kept)),
+        UnixSeconds::new(230),
+    );
     refused_at(&manager, refused, "a.zone", 3);
 }
 
@@ -287,10 +312,14 @@ fn a_file_that_an_edit_makes_the_zone_read_is_refused() {
     ]);
     assert_eq!(warned(&manager, 1), [], "no line reads a.zone yet");
     let included = || replace(&zone_file("records.zone"), &records("$INCLUDE a.zone\n"));
-    let refused = manager.submit(command("include", included()), 200);
+    let refused = manager.submit(command("include", included()), UnixSeconds::new(200));
     refused_at(&manager, refused, "a.zone", 1);
     let dry = manager
-        .check(&command("include-dry", included()), true, 200)
+        .check(
+            &command("include-dry", included()),
+            true,
+            UnixSeconds::new(200),
+        )
         .outcome;
     refused_at(&manager, dry, "a.zone", 1);
     let mended = Payload::Batch(vec![
@@ -298,7 +327,7 @@ fn a_file_that_an_edit_makes_the_zone_read_is_refused() {
         replace(&zone_file("a.zone"), "note IN TXT a\n"),
     ]);
     manager
-        .submit(command("mended", mended), 210)
+        .submit(command("mended", mended), UnixSeconds::new(210))
         .expect("the include with the file mended");
 }
 
@@ -324,13 +353,15 @@ fn an_edit_reads_the_running_zone_once_and_logs_nothing_of_it() {
 
     uncheck_escapes();
     let unchecked = crate::testing::logged(|| {
-        manager.submit(edit("edit-1", "www"), 200).expect("an edit");
+        manager
+            .submit(edit("edit-1", "www"), UnixSeconds::new(200))
+            .expect("an edit");
     });
     check_escapes_again();
     let before = reads();
     let checked = crate::testing::logged(|| {
         manager
-            .submit(edit("edit-2", "www2"), 210)
+            .submit(edit("edit-2", "www2"), UnixSeconds::new(210))
             .expect("an edit");
     });
     assert_eq!(reads() - before, 1, "one read of the running zone");
@@ -350,7 +381,7 @@ fn an_edit_reads_the_running_zone_once_and_logs_nothing_of_it() {
         value: "5".into(),
     };
     manager
-        .submit(command("set", set), 220)
+        .submit(command("set", set), UnixSeconds::new(220))
         .expect("an edit of server.toml");
     assert_eq!(reads() - before, 1, "no read for an edit of no .zone file");
 }
@@ -372,7 +403,10 @@ fn a_new_text_of_a_static_stub_is_refused() {
         ])
     };
     let text = "lab.example. 300 IN NS ns.lab.example.\nns.lab.example. 300 IN A 192.0.2.9";
-    let refused = manager.submit(command("stub", stub(format!("{text}\\"))), 100);
+    let refused = manager.submit(
+        command("stub", stub(format!("{text}\\"))),
+        UnixSeconds::new(100),
+    );
     let Err(CommandError::Invalid(error)) = refused else {
         panic!("a refusal of the stub: {refused:?}");
     };
@@ -380,7 +414,10 @@ fn a_new_text_of_a_static_stub_is_refused() {
     assert_eq!(error.file, path);
     assert_eq!((error.line, error.problem.as_str()), (Some(2), REFUSAL));
     manager
-        .submit(command("stub-2", stub(format!("{text}\n"))), 110)
+        .submit(
+            command("stub-2", stub(format!("{text}\n"))),
+            UnixSeconds::new(110),
+        )
         .expect("a stub with a line end");
 }
 
@@ -394,7 +431,7 @@ fn a_staged_generation_of_an_older_build_activates_with_the_warning() {
     CRASH_BEFORE.with(|crash| crash.set(Some(CrashBefore::Flip)));
     let ended = replace(&zone_file("records.zone"), &records("note IN TXT a\\"));
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.submit(command("older", ended), 200)
+        manager.submit(command("older", ended), UnixSeconds::new(200))
     }));
     CRASH_BEFORE.with(|crash| crash.set(None));
     check_escapes_again();
@@ -407,7 +444,7 @@ fn a_staged_generation_of_an_older_build_activates_with_the_warning() {
     drop(manager);
 
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-    manager.recover(300).unwrap();
+    manager.recover(UnixSeconds::new(300)).unwrap();
     let active = manager.generations.current().unwrap().expect("a revision");
     assert_ne!(active, 1, "the recovery activated the staged revision");
     assert_eq!(
@@ -443,7 +480,7 @@ fn a_rollback_to_such_a_file_is_taken() {
     let (_dir, manager) = adopted(&[("records.zone", &ended)]);
     let mend = replace(&zone_file("records.zone"), &records("note IN TXT a\n"));
     manager
-        .submit(command("mend", mend), 200)
+        .submit(command("mend", mend), UnixSeconds::new(200))
         .expect("the mended file");
     let back = manager
         .submit(
@@ -453,7 +490,7 @@ fn a_rollback_to_such_a_file_is_taken() {
                     to: Revision::new(1),
                 },
             ),
-            210,
+            UnixSeconds::new(210),
         )
         .expect("a rollback to the first revision");
     assert_eq!(
@@ -491,7 +528,7 @@ fn a_freeze_writes_a_backslash_before_a_crlf_line_end_only_where_it_checkpoints(
             },
         ]);
         uncheck_escapes();
-        let made = manager.submit(command("add-zone", made), 100);
+        let made = manager.submit(command("add-zone", made), UnixSeconds::new(100));
         check_escapes_again();
         made.expect("the zone, as an older build made it");
         if updated {
@@ -658,18 +695,18 @@ fn a_written_zone_file_with_a_backslash_before_a_crlf_line_end_is_refused() {
         ])
     };
     let text = records("note IN TXT a\\\r\nmore IN TXT b\\\r\n");
-    let refused = manager.submit(command("made", made(&text)), 100);
+    let refused = manager.submit(command("made", made(&text)), UnixSeconds::new(100));
     refused_with(&manager, refused, ("records.zone", 5), CRLF_REFUSAL);
     // A file that the zone reads, with the CRLF case on line 5 and an LF case on line 6. The reader
     // takes line 5 with a warning and refuses line 6, so the check comes first and names line 5.
     let both = records("note IN TXT a\\\r\nmore IN TXT b\\\n");
-    let refused = manager.submit(command("made-both", made(&both)), 105);
+    let refused = manager.submit(command("made-both", made(&both)), UnixSeconds::new(105));
     refused_with(&manager, refused, ("records.zone", 5), CRLF_REFUSAL);
     assert_eq!(manager.generations.current().unwrap(), None);
     manager
         .submit(
             command("made-2", made(&records("note IN TXT a\\\\\r\n"))),
-            110,
+            UnixSeconds::new(110),
         )
         .expect("an escaped backslash");
 
@@ -691,11 +728,14 @@ fn a_written_zone_file_with_a_backslash_before_a_crlf_line_end_is_refused() {
         ),
         ("spare-both-2", "spare IN TXT a\\\r\nmore IN TXT b\\\n", 1),
     ] {
-        let refused = manager.submit(spare(name, text), 120);
+        let refused = manager.submit(spare(name, text), UnixSeconds::new(120));
         refused_with(&manager, refused, ("spare.zone", line), CRLF_REFUSAL);
     }
     manager
-        .submit(spare("spare-2", "spare IN TXT a\\013\r\n"), 130)
+        .submit(
+            spare("spare-2", "spare IN TXT a\\013\r\n"),
+            UnixSeconds::new(130),
+        )
         .expect("the CR written as a decimal escape");
 }
 
@@ -712,13 +752,22 @@ fn the_same_text_with_a_backslash_before_a_crlf_line_end_is_refused_again() {
     );
     let same = |name: &str| command(name, replace(&zone_file("records.zone"), &escaped));
     let at = ("records.zone", 5);
-    let saved = manager.submit_if_changed(same("same-1"), 200);
+    let saved = manager.submit_if_changed(same("same-1"), UnixSeconds::new(200));
     refused_with(&manager, saved, at, CRLF_REFUSAL);
-    let based = manager.submit_on(same("same-2"), Revision::new(1), true, 200);
+    let based = manager.submit_on(
+        same("same-2"),
+        Revision::new(1),
+        true,
+        UnixSeconds::new(200),
+    );
     refused_with(&manager, based, at, CRLF_REFUSAL);
-    let dry = manager.check(&same("same-3"), true, 200).outcome;
+    let dry = manager
+        .check(&same("same-3"), true, UnixSeconds::new(200))
+        .outcome;
     refused_with(&manager, dry, at, CRLF_REFUSAL);
-    let keyed = manager.check(&same("same-4"), false, 200).outcome;
+    let keyed = manager
+        .check(&same("same-4"), false, UnixSeconds::new(200))
+        .outcome;
     refused_with(&manager, keyed, at, CRLF_REFUSAL);
     assert_eq!(
         manager.generations.current().unwrap(),
@@ -744,14 +793,17 @@ fn a_file_with_a_backslash_before_a_crlf_line_end_is_old_where_it_runs_and_new_w
         &records("$INCLUDE a.zone\nwww IN A 192.0.2.9\n"),
     );
     let edited = manager
-        .submit(command("edit", edit), 200)
+        .submit(command("edit", edit), UnixSeconds::new(200))
         .expect("an edit of another file of the zone");
     assert_eq!(
         warned_crlf(&manager, edited.revision.value()),
         [(String::from("a.zone"), 2, 1)]
     );
     let kept = format!("www2 IN A 192.0.2.10\r\n{escaped}");
-    let refused = manager.submit(command("kept", replace(&zone_file("a.zone"), &kept)), 210);
+    let refused = manager.submit(
+        command("kept", replace(&zone_file("a.zone"), &kept)),
+        UnixSeconds::new(210),
+    );
     refused_with(&manager, refused, ("a.zone", 3), CRLF_REFUSAL);
 
     let included = || {
@@ -760,10 +812,14 @@ fn a_file_with_a_backslash_before_a_crlf_line_end_is_old_where_it_runs_and_new_w
             &records("$INCLUDE a.zone\n$INCLUDE b.zone\n"),
         )
     };
-    let refused = manager.submit(command("include", included()), 220);
+    let refused = manager.submit(command("include", included()), UnixSeconds::new(220));
     refused_with(&manager, refused, ("b.zone", 1), CRLF_REFUSAL);
     let dry = manager
-        .check(&command("include-dry", included()), true, 220)
+        .check(
+            &command("include-dry", included()),
+            true,
+            UnixSeconds::new(220),
+        )
         .outcome;
     refused_with(&manager, dry, ("b.zone", 1), CRLF_REFUSAL);
     let mended = Payload::Batch(vec![
@@ -771,7 +827,7 @@ fn a_file_with_a_backslash_before_a_crlf_line_end_is_old_where_it_runs_and_new_w
         replace(&zone_file("b.zone"), "spare IN TXT b\\013\r\n"),
     ]);
     manager
-        .submit(command("mended", mended), 230)
+        .submit(command("mended", mended), UnixSeconds::new(230))
         .expect("the include with the file mended");
 }
 
@@ -786,14 +842,14 @@ fn a_file_with_a_backslash_before_a_crlf_line_end_loads_where_it_runs() {
     CRASH_BEFORE.with(|crash| crash.set(Some(CrashBefore::Flip)));
     let older = replace(&zone_file("records.zone"), &escaped);
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.submit(command("older", older), 200)
+        manager.submit(command("older", older), UnixSeconds::new(200))
     }));
     CRASH_BEFORE.with(|crash| crash.set(None));
     check_escapes_again();
     assert!(crashed.is_err(), "the crash came");
     drop(manager);
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-    manager.recover(300).unwrap();
+    manager.recover(UnixSeconds::new(300)).unwrap();
     let active = manager.generations.current().unwrap().expect("a revision");
     assert_ne!(active, 1, "the recovery activated the staged revision");
     assert_eq!(
@@ -805,10 +861,13 @@ fn a_file_with_a_backslash_before_a_crlf_line_end_loads_where_it_runs() {
         &records("note IN TXT a\\013\r\n"),
     );
     manager
-        .submit(command("mend", mend), 400)
+        .submit(command("mend", mend), UnixSeconds::new(400))
         .expect("the mended file");
     let back = manager
-        .submit(command("back", Payload::Rollback { to: active }), 410)
+        .submit(
+            command("back", Payload::Rollback { to: active }),
+            UnixSeconds::new(410),
+        )
         .expect("a rollback to such a file");
     assert_eq!(
         warned_crlf(&manager, back.revision.value()),

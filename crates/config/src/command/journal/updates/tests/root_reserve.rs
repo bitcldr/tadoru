@@ -36,7 +36,10 @@ fn a_revision_past_the_combined_budget_is_refused() {
     let (_dir, manager, live) = full();
     let before = live.revision();
     let refused = manager
-        .submit(crate::command::tests::command("second", second_zone()), 200)
+        .submit(
+            crate::command::tests::command("second", second_zone()),
+            UnixSeconds::new(200),
+        )
         .unwrap_err();
     assert!(refused.to_string().contains(WORDS), "{refused}");
     assert_eq!(live.revision(), before);

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -84,7 +85,7 @@ async fn seen(
     assert_eq!(status, StatusCode::OK, "{revisions}");
     (
         revisions,
-        manager.audit(0, 10_000).unwrap().len(),
+        manager.audit(UnixSeconds::new(0), 10_000).unwrap().len(),
         manager
             .generations()
             .current()
@@ -547,7 +548,7 @@ async fn the_dry_run_and_the_save_agree_after_a_refusal() {
             seen(&router, &manager).await == before,
             "the check recorded something"
         );
-        let rows = manager.audit(0, 10_000).unwrap().len();
+        let rows = manager.audit(UnixSeconds::new(0), 10_000).unwrap().len();
         let (saved, save) = call(&router, request("PATCH", "/api/server", &headers, body)).await;
         assert_eq!(checked, first, "{check}");
         assert!(!check.contains("already-refused"), "{check}");
@@ -556,7 +557,11 @@ async fn the_dry_run_and_the_save_agree_after_a_refusal() {
             (saved, problem(&save)),
             "{body}"
         );
-        assert_eq!(manager.audit(0, 10_000).unwrap().len(), rows + 1, "{body}");
+        assert_eq!(
+            manager.audit(UnixSeconds::new(0), 10_000).unwrap().len(),
+            rows + 1,
+            "{body}"
+        );
     }
 }
 
@@ -667,7 +672,7 @@ async fn a_repeated_stale_if_match_is_judged_each_time() {
             .await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         }
-        let rows = manager.audit(0, 10_000).unwrap().len();
+        let rows = manager.audit(UnixSeconds::new(0), 10_000).unwrap().len();
         let (status, answer) = call(&router, send()).await;
         assert_eq!(status, StatusCode::CONFLICT, "{round}: {answer}");
         assert_eq!(
@@ -675,7 +680,11 @@ async fn a_repeated_stale_if_match_is_judged_each_time() {
             "/problems/stale-revision",
             "{answer}"
         );
-        assert_eq!(manager.audit(0, 10_000).unwrap().len(), rows + 1, "{round}");
+        assert_eq!(
+            manager.audit(UnixSeconds::new(0), 10_000).unwrap().len(),
+            rows + 1,
+            "{round}"
+        );
     }
 }
 
@@ -800,7 +809,7 @@ async fn two_keyless_writers_with_one_refused() {
     assert_eq!(other.await.unwrap().0, StatusCode::OK);
 
     hold.refusing.store(false, SeqCst);
-    let before = manager.audit(0, 10_000).unwrap().len();
+    let before = manager.audit(UnixSeconds::new(0), 10_000).unwrap().len();
     hold.held.store(true, SeqCst);
     let one = patch(r#"{"max_retries": 7}"#);
     let two = patch(r#"{"max_retries": 7}"#);
@@ -816,7 +825,7 @@ async fn two_keyless_writers_with_one_refused() {
     );
     assert_eq!(json(&one.1)["revision"], json(&two.1)["revision"]);
     assert_eq!(
-        manager.audit(0, 10_000).unwrap().len(),
+        manager.audit(UnixSeconds::new(0), 10_000).unwrap().len(),
         before + 1,
         "two attempts"
     );
@@ -921,7 +930,7 @@ async fn a_held_write_path_answers_still_checking() {
         hold.entered.load(SeqCst) > entered,
         "the save never held the write path"
     );
-    let rows = manager.audit(0, 10_000).unwrap().len();
+    let rows = manager.audit(UnixSeconds::new(0), 10_000).unwrap().len();
     let check = {
         let router = router.clone();
         tokio::spawn(async move {
@@ -973,7 +982,7 @@ async fn a_held_write_path_answers_still_checking() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert!(body.contains("too-many-changes"), "{body}");
     // The save's own row, and none of a check.
-    assert!(manager.audit(0, 10_000).unwrap().len() <= rows + 1);
+    assert!(manager.audit(UnixSeconds::new(0), 10_000).unwrap().len() <= rows + 1);
 }
 
 /// The admission of a check: four checks are admitted, each with a place of the checks and a

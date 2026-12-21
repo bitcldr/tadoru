@@ -685,12 +685,12 @@ fn the_reconciler_holds_a_hand_edit_of_a_frozen_stub_until_the_start() {
     drop(manager);
     let roots = crate::command::tests::roots_of(&dir);
     let manager = Arc::new(ConfigManager::open(&roots).unwrap());
-    manager.recover(190).unwrap();
+    manager.recover(UnixSeconds::new(190)).unwrap();
     let file = dir.path().join("config/zones/example-test/zone.toml");
     std::fs::write(&file, format!("{LEARNED}enabled = false\n")).unwrap();
     let reconciler = crate::watcher::Reconciler::new(Arc::clone(&manager));
     let before = running(&manager);
-    let done = reconciler.reconcile(300).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
     assert_eq!(done.waiting, [example_test()], "{done:?}");
     assert!(
         done.applied.is_empty() && done.refused.is_empty(),
@@ -706,7 +706,7 @@ fn the_reconciler_holds_a_hand_edit_of_a_frozen_stub_until_the_start() {
     let (manager, _live, _replayed) = restarted(&dir);
     let manager = Arc::new(manager);
     let reconciler = crate::watcher::Reconciler::new(Arc::clone(&manager));
-    let done = reconciler.reconcile(400).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(400)).unwrap();
     let refused: Vec<&String> = done.refused.iter().map(|(_, why)| why).collect();
     assert!(
         refused

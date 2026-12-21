@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -80,7 +81,7 @@ fn zones(manager: &config::ConfigManager, name: &str, ids: &[String]) {
                 revision: None,
                 payload: config::Payload::Batch(files),
             },
-            1000,
+            UnixSeconds::new(1000),
         )
         .unwrap();
 }
@@ -149,7 +150,7 @@ async fn a_check_answers_the_warning_of_a_catalog_zone() {
                     content: String::from("name = \"catalog.invalid\"\nkind = \"catalog\"\n"),
                 },
             },
-            1000,
+            UnixSeconds::new(1000),
         )
         .unwrap();
     let (status, check) = call(

@@ -315,7 +315,7 @@ mod tests {
                         value: String::from("4"),
                     },
                 },
-                200,
+                tadoru_core::UnixSeconds::new(200),
             )
             .unwrap();
         let record: String = b"revision = \"hunter2-revision\"\n"

@@ -191,7 +191,7 @@ pub(in crate::command) mod tests {
         settled(&manager, 2, now - 10);
         pending(&manager, 3, now - 2 * DAY);
         let start = Instant::now();
-        let rounds = manager.prune_rounds(&|| now, &|| false, &|| start, 0);
+        let rounds = manager.prune_rounds(&|| UnixSeconds::new(now), &|| false, &|| start, 0);
         assert_eq!(
             of_kind(&rounds.events, PruneKind::Window),
             [PruneEvent {
@@ -208,7 +208,7 @@ pub(in crate::command) mod tests {
             let key = u8::try_from(octet % 250).unwrap();
             settled(&manager, key, now - 2 * DAY - i64::from(octet));
         }
-        let rounds = manager.prune_rounds(&|| now, &|| false, &|| start, 0);
+        let rounds = manager.prune_rounds(&|| UnixSeconds::new(now), &|| false, &|| start, 0);
         let rows: Vec<_> = of_kind(&rounds.events, PruneKind::Window)
             .iter()
             .map(|event| event.outcome.clone())
@@ -364,7 +364,7 @@ pub(in crate::command) mod tests {
                 .is_none()
         );
         let start = Instant::now();
-        let rounds = manager.prune_rounds(&|| 10 * DAY, &|| false, &|| start, 0);
+        let rounds = manager.prune_rounds(&|| UnixSeconds::new(10 * DAY), &|| false, &|| start, 0);
         assert!(rounds.events.is_empty());
         assert_eq!(
             rounds.end,
@@ -396,7 +396,7 @@ pub(in crate::command) mod tests {
             key[..8].copy_from_slice(&at.to_be_bytes());
             settled_key(&manager, key, now);
             let turn = usize::try_from(at).unwrap();
-            manager.prune_rounds(&|| now, &|| false, &|| start, turn);
+            manager.prune_rounds(&|| UnixSeconds::new(now), &|| false, &|| start, turn);
         }
         // The rows of the last day, its edge included, and no more.
         assert!((24..=25).contains(&rows(&manager)), "{}", rows(&manager));

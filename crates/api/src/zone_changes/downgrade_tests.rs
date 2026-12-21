@@ -6,6 +6,7 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use tadoru_core::Role;
+use tadoru_core::UnixSeconds;
 
 use super::tests::{patch, send};
 use crate::zone_secondary::tests::{Served, served_with};
@@ -28,7 +29,11 @@ fn pinned() -> Served {
 
 /// The rows of the ledger and the running revision.
 fn ledger(served: &Served) -> (usize, u64) {
-    let rows = served.manager.audit(0, 10_000).unwrap().len();
+    let rows = served
+        .manager
+        .audit(UnixSeconds::new(0), 10_000)
+        .unwrap()
+        .len();
     let current = served.manager.generations().current().unwrap().unwrap();
     (rows, current.value())
 }

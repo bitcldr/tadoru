@@ -117,7 +117,7 @@ fn a_rollback_before_the_replay_meets_the_journal_of_each_zone_that_it_makes() {
                             to: Revision::new(to),
                         },
                     ),
-                    NOW + 100,
+                    UnixSeconds::new(NOW + 100),
                 )
                 .unwrap_err();
             assert!(
@@ -196,7 +196,7 @@ fn a_rollback_over_a_doubt_cached_before_the_deletion_is_refused() {
                     to: Revision::new(with_example),
                 },
             ),
-            NOW + 120,
+            UnixSeconds::new(NOW + 120),
         )
         .unwrap_err();
     assert!(

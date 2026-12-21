@@ -44,7 +44,7 @@ fn without(name: &str) -> (tempfile::TempDir, ConfigManager, u64) {
                     path: PathBuf::from(name),
                 },
             ),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
     assert!(!holds(&manager, applied.revision.value(), name));
@@ -78,7 +78,9 @@ fn a_set_or_a_replace_of_an_absent_blocking_or_clients_file_creates_it() {
     for name in NAMES {
         let (_dir, manager, before) = without(name);
         let (set, written) = set_of(name);
-        let applied = manager.submit(command("set", set), 200).unwrap();
+        let applied = manager
+            .submit(command("set", set), UnixSeconds::new(200))
+            .unwrap();
         assert_eq!(applied.revision, before + 1, "{name}");
         assert_eq!(
             text_of(&manager, name),
@@ -89,7 +91,10 @@ fn a_set_or_a_replace_of_an_absent_blocking_or_clients_file_creates_it() {
         let (_dir, manager, before) = without(name);
         let content = "# written whole\n";
         let applied = manager
-            .submit(command("put", replace(name, content)), 200)
+            .submit(
+                command("put", replace(name, content)),
+                UnixSeconds::new(200),
+            )
             .unwrap();
         assert_eq!(applied.revision, before + 1, "{name}");
         assert_eq!(
@@ -113,11 +118,13 @@ fn an_unset_of_an_absent_file_is_no_change() {
             path: PathBuf::from(name),
             setting: setting.into(),
         };
-        match manager.submit_if_changed(command("unset", unset.clone()), 200) {
+        match manager.submit_if_changed(command("unset", unset.clone()), UnixSeconds::new(200)) {
             Err(CommandError::AlreadyApplied(applied)) => assert_eq!(applied.revision, before),
             other => panic!("{name}: {other:?}"),
         }
-        let applied = manager.submit(command("unset-key", unset), 200).unwrap();
+        let applied = manager
+            .submit(command("unset-key", unset), UnixSeconds::new(200))
+            .unwrap();
         assert!(!holds(&manager, applied.revision.value(), name), "{name}");
     }
 }
@@ -138,11 +145,13 @@ fn a_set_that_leaves_an_absent_file_empty_is_no_change() {
             setting: setting.into(),
             value: "[]".into(),
         };
-        match manager.submit_if_changed(command("empty-list", set.clone()), 200) {
+        match manager.submit_if_changed(command("empty-list", set.clone()), UnixSeconds::new(200)) {
             Err(CommandError::AlreadyApplied(applied)) => assert_eq!(applied.revision, before),
             other => panic!("{name}: {other:?}"),
         }
-        let applied = manager.submit(command("empty-key", set), 200).unwrap();
+        let applied = manager
+            .submit(command("empty-key", set), UnixSeconds::new(200))
+            .unwrap();
         assert!(!holds(&manager, applied.revision.value(), name), "{name}");
         assert!(!manager.roots.config.path.join(name).exists(), "{name}");
     }
@@ -170,23 +179,36 @@ fn refused_present_and_absent(name: &str) {
     let (_dir, present) = manager();
     let (_dir, absent, before) = without(name);
     for (at, setting) in settings.into_iter().enumerate() {
-        let refused = present.submit(command(&format!("c{at}"), unset(setting)), 100);
+        let refused = present.submit(
+            command(&format!("c{at}"), unset(setting)),
+            UnixSeconds::new(100),
+        );
         assert!(
             matches!(refused, Err(CommandError::Invalid(_))),
             "{setting}: {refused:?}"
         );
 
-        let saved = absent.submit(command(&format!("k{at}"), unset(setting)), 200);
+        let saved = absent.submit(
+            command(&format!("k{at}"), unset(setting)),
+            UnixSeconds::new(200),
+        );
         assert!(
             matches!(saved, Err(CommandError::Invalid(_))),
             "{setting}: {saved:?}"
         );
-        let saved = absent.submit_if_changed(command(&format!("n{at}"), unset(setting)), 200);
+        let saved = absent.submit_if_changed(
+            command(&format!("n{at}"), unset(setting)),
+            UnixSeconds::new(200),
+        );
         assert!(
             matches!(saved, Err(CommandError::Invalid(_))),
             "{setting}: {saved:?}"
         );
-        let checked = absent.check(&command(&format!("d{at}"), unset(setting)), true, 200);
+        let checked = absent.check(
+            &command(&format!("d{at}"), unset(setting)),
+            true,
+            UnixSeconds::new(200),
+        );
         assert!(
             matches!(checked.outcome, Err(CommandError::Invalid(_))),
             "{setting}: {:?}",
@@ -203,14 +225,17 @@ fn an_empty_replace_of_an_absent_file_adds_an_empty_file() {
     let name = settings::clients::FILE;
     let (_dir, manager, before) = without(name);
     let applied = manager
-        .submit_if_changed(command("empty", replace(name, "")), 200)
+        .submit_if_changed(command("empty", replace(name, "")), UnixSeconds::new(200))
         .unwrap();
     assert_eq!(applied.revision, before + 1);
     assert_eq!(text_of(&manager, name).0, "");
 
     let (_dir, manager, before) = without(name);
     let applied = manager
-        .submit(command("empty-key", replace(name, "")), 200)
+        .submit(
+            command("empty-key", replace(name, "")),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     assert_eq!(applied.revision, before + 1);
     assert_eq!(text_of(&manager, name).0, "");
@@ -246,7 +271,10 @@ fn an_absent_zone_or_other_path_is_still_refused() {
             },
         ];
         for (kind, payload) in payloads.into_iter().enumerate() {
-            let refused = manager.submit(command(&format!("p{at}-{kind}"), payload), 200);
+            let refused = manager.submit(
+                command(&format!("p{at}-{kind}"), payload),
+                UnixSeconds::new(200),
+            );
             assert!(
                 matches!(refused, Err(CommandError::Invalid(_))),
                 "{path} {kind}: {refused:?}"
@@ -271,7 +299,7 @@ fn a_path_that_is_not_text_is_still_refused() {
                 content: "refresh_hours = 12\n".into(),
             },
         ),
-        200,
+        UnixSeconds::new(200),
     );
     assert!(
         matches!(refused, Err(CommandError::Invalid(_))),
@@ -288,7 +316,7 @@ fn create_and_delete_keep_their_rules() {
     let delete = Payload::DeleteFile {
         path: PathBuf::from(name),
     };
-    let refused = manager.submit(command("delete", delete), 200);
+    let refused = manager.submit(command("delete", delete), UnixSeconds::new(200));
     assert!(
         matches!(refused, Err(CommandError::Missing(_))),
         "{refused:?}"
@@ -297,8 +325,10 @@ fn create_and_delete_keep_their_rules() {
         path: PathBuf::from(name),
         content: content.into(),
     };
-    manager.submit(command("create", create("")), 200).unwrap();
-    let refused = manager.submit(command("again", create("")), 300);
+    manager
+        .submit(command("create", create("")), UnixSeconds::new(200))
+        .unwrap();
+    let refused = manager.submit(command("again", create("")), UnixSeconds::new(300));
     assert!(
         matches!(refused, Err(CommandError::Exists(_))),
         "{refused:?}"
@@ -319,7 +349,7 @@ fn an_invalid_change_of_an_absent_file_creates_nothing() {
         replace(name, "refresh_hours = \n"),
     ];
     for (at, payload) in refused.into_iter().enumerate() {
-        let answer = manager.submit(command(&format!("bad{at}"), payload), 200);
+        let answer = manager.submit(command(&format!("bad{at}"), payload), UnixSeconds::new(200));
         assert!(
             matches!(answer, Err(CommandError::Invalid(_))),
             "{answer:?}"
@@ -339,7 +369,7 @@ fn a_batch_creates_both_absent_files_or_neither() {
     let before = manager
         .submit(
             command("gone", Payload::Batch(NAMES.map(gone).to_vec())),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap()
         .revision;
@@ -349,7 +379,7 @@ fn a_batch_creates_both_absent_files_or_neither() {
         set_of(settings::clients::FILE).0,
         replace(settings::blocking::FILE, "refresh_hours = \n"),
     ]);
-    let refused = manager.submit(command("broken", broken), 200);
+    let refused = manager.submit(command("broken", broken), UnixSeconds::new(200));
     assert!(
         matches!(refused, Err(CommandError::Invalid(_))),
         "{refused:?}"
@@ -362,7 +392,9 @@ fn a_batch_creates_both_absent_files_or_neither() {
     }
 
     let both = Payload::Batch(NAMES.map(|name| set_of(name).0).to_vec());
-    let applied = manager.submit(command("both", both), 300).unwrap();
+    let applied = manager
+        .submit(command("both", both), UnixSeconds::new(300))
+        .unwrap();
     // The refusal spent its number, and made no generation of it.
     assert_eq!(applied.revision, before.value() + 2);
     for name in NAMES {
@@ -405,7 +437,7 @@ fn a_dry_run_of_an_absent_file_passes_and_keeps_nothing() {
     let (_dir, manager, before) = without(name);
     let mut change = command("dry", set_of(name).0);
     change.revision = Some(against(&manager, before));
-    match manager.check(&change, true, 200).outcome {
+    match manager.check(&change, true, UnixSeconds::new(200)).outcome {
         Ok(CheckedChange::Passed { revision, .. }) => {
             assert_eq!(revision, Some(Revision::new(before)))
         }
@@ -416,7 +448,9 @@ fn a_dry_run_of_an_absent_file_passes_and_keeps_nothing() {
     assert!(!holds(&manager, before, name));
     assert!(!manager.roots.config.path.join(name).exists());
 
-    let applied = manager.submit_if_changed(change, 300).unwrap();
+    let applied = manager
+        .submit_if_changed(change, UnixSeconds::new(300))
+        .unwrap();
     assert_eq!(applied.revision, before + 1);
 }
 
@@ -441,8 +475,8 @@ fn the_write_path_applies_two_writers_of_an_absent_file_in_order() {
                         barrier.wait();
                         let change = command(&format!("w{round}-{at}"), replace(name, text));
                         match at {
-                            0 => manager.submit(change, 200),
-                            _ => manager.submit_if_changed(change, 200),
+                            0 => manager.submit(change, UnixSeconds::new(200)),
+                            _ => manager.submit_if_changed(change, UnixSeconds::new(200)),
                         }
                     })
                 })
@@ -478,7 +512,10 @@ fn the_write_path_applies_two_writers_of_an_absent_file_in_order() {
             let manager = &manager;
             scope.spawn(move || {
                 manager
-                    .submit(command(&format!("s{at}"), set(setting, value)), 200)
+                    .submit(
+                        command(&format!("s{at}"), set(setting, value)),
+                        UnixSeconds::new(200),
+                    )
                     .expect("a writer was refused");
             });
         }
@@ -499,8 +536,10 @@ fn two_writers_with_one_revision_see_one_stale() {
         change.revision = Some(against(&manager, before));
         change
     };
-    manager.submit(against("first", "# first\n"), 200).unwrap();
-    match manager.submit(against("second", "# second\n"), 200) {
+    manager
+        .submit(against("first", "# first\n"), UnixSeconds::new(200))
+        .unwrap();
+    match manager.submit(against("second", "# second\n"), UnixSeconds::new(200)) {
         Err(CommandError::Stale { current, .. }) => {
             assert_eq!(current, (before + 1).to_string());
         }
@@ -516,7 +555,9 @@ fn a_rollback_takes_a_created_file_away_and_a_set_brings_it_back() {
     let name = settings::clients::FILE;
     let (_dir, manager, before) = without(name);
     let (set, written) = set_of(name);
-    manager.submit(command("set", set.clone()), 200).unwrap();
+    manager
+        .submit(command("set", set.clone()), UnixSeconds::new(200))
+        .unwrap();
     assert_eq!(text_of(&manager, name).0, written);
 
     manager
@@ -527,13 +568,15 @@ fn a_rollback_takes_a_created_file_away_and_a_set_brings_it_back() {
                     to: Revision::new(before),
                 },
             ),
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
     assert!(!holds(&manager, running(&manager), name));
     assert!(!manager.roots.config.path.join(name).exists());
 
-    manager.submit(command("again", set), 400).unwrap();
+    manager
+        .submit(command("again", set), UnixSeconds::new(400))
+        .unwrap();
     assert_eq!(
         text_of(&manager, name),
         (written.to_string(), Scope::Shared, written.to_string())
@@ -552,22 +595,24 @@ fn a_created_file_whose_projection_did_not_land_is_written_at_the_next_pass() {
         if crash {
             CRASH_BEFORE.with(|at| at.set(Some(CrashBefore::Projection)));
             let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                manager.submit(command("set", set), 200)
+                manager.submit(command("set", set), UnixSeconds::new(200))
             }));
             assert!(crashed.is_err());
             CRASH_BEFORE.with(|at| at.set(None));
         } else {
             FAIL_NEXT_PROJECTION.with(|fail| fail.set(true));
-            manager.submit(command("set", set), 200).unwrap();
+            manager
+                .submit(command("set", set), UnixSeconds::new(200))
+                .unwrap();
         }
         assert!(!manager.roots.config.path.join(name).exists(), "{crash}");
         drop(manager);
 
         let manager = Arc::new(ConfigManager::open(&roots_of(&dir)).unwrap());
-        manager.recover(300).unwrap();
+        manager.recover(UnixSeconds::new(300)).unwrap();
         assert_eq!(running(&manager), before + 1, "{crash}");
         let done = crate::watcher::Reconciler::new(Arc::clone(&manager))
-            .reconcile(400)
+            .reconcile(UnixSeconds::new(400))
             .unwrap();
         assert!(done.applied.is_empty(), "{crash}: {done:?}");
         assert!(done.refused.is_empty(), "{crash}: {done:?}");

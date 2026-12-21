@@ -27,6 +27,7 @@
 
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use axum::Json;
 use axum::extract::rejection::PathRejection;
@@ -382,8 +383,8 @@ pub async fn check(
             let _held = held;
             let _keep = keep;
             let dry = match keyed {
-                true => config.check(&command, false, now),
-                false => config.check_without_key(&command, now),
+                true => config.check(&command, false, UnixSeconds::new(now)),
+                false => config.check_without_key(&command, UnixSeconds::new(now)),
             };
             // The revision that the dry run judged against, read after it. A change that lands
             // between the two moves it too, and the check then checks again, which is safe.

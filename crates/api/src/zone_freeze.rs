@@ -830,22 +830,28 @@ mod tests {
         let listed = row(&router, "static-zone").await;
         assert_eq!(listed["state"], "frozen", "{listed}");
         assert_eq!(listed["frozen_since"], frozen["since"]);
-        let rows = manager.audit(0, 1000).unwrap().len();
+        let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
         let (status, _, body) = call(&router, post("/api/zones/static-zone/freeze", &[], "")).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert!(body.contains("/problems/zone-frozen"), "{body}");
-        assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
+        assert_eq!(
+            manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
+            rows
+        );
         let before = manager.generations().current().unwrap().unwrap();
         let (status, _, body) = call(&router, post("/api/zones/static-zone/thaw", &[], "")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let thawed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(thawed["revision"], before.value() + 1, "{body}");
         assert_eq!(row(&router, "static-zone").await["state"], "static");
-        let rows = manager.audit(0, 1000).unwrap().len();
+        let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
         let (status, _, body) = call(&router, post("/api/zones/static-zone/thaw", &[], "")).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert!(body.contains("/problems/zone-not-frozen"), "{body}");
-        assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
+        assert_eq!(
+            manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
+            rows
+        );
     }
 
     /// An edit in the configuration root that keeps the serial is refused by a thaw, and the zone
@@ -897,7 +903,7 @@ mod tests {
     #[tokio::test]
     async fn the_refusals_before_the_manager_record_nothing() {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
-        let rows = manager.audit(0, 1000).unwrap().len();
+        let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
         for verb in ["freeze", "thaw"] {
             let path = format!("/api/zones/nothing-here/{verb}");
             let (status, _, body) = call(&router, post(&path, &[], "")).await;
@@ -906,7 +912,10 @@ mod tests {
             let (status, _, body) = call(&router, post(&path, &[("if-match", "\"3\"")], "")).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{verb}: {body}");
         }
-        assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
+        assert_eq!(
+            manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
+            rows
+        );
         assert_eq!(row(&router, "static-zone").await["state"], "static");
     }
 
@@ -938,7 +947,9 @@ mod tests {
             let (status, _, body) = call(&router, local).await;
             assert_eq!(status, StatusCode::OK, "{verb}: {body}");
         }
-        let actor = manager.audit(0, 1).unwrap()[0].origin.to_string();
+        let actor = manager.audit(UnixSeconds::new(0), 1).unwrap()[0]
+            .origin
+            .to_string();
         assert!(actor.contains("uid:998"), "{actor}");
     }
 
