@@ -837,3 +837,37 @@ async fn an_operator_can_roll_back_and_a_viewer_cannot() {
     assert_eq!(refused, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(manager.generations().current().unwrap(), Some(1));
 }
+
+/// Each row of the history writes its revision and its time as plain JSON numbers, in the text of
+/// the body: `"revision":2`, not `"revision":"2"`. Break: a revision that serde writes as text.
+#[tokio::test]
+async fn the_history_writes_its_numbers_as_numbers() {
+    let (_dir, router, manager) = served();
+    call(&router, patch(r#"{"max_retries":3}"#)).await;
+    let revision = manager.generations().current().unwrap().unwrap();
+
+    let (status, body) = call(&router, get("/api/revisions")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.contains(&format!("\"revision\":{revision},")),
+        "{body}"
+    );
+    let history: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+    assert!(
+        history
+            .iter()
+            .all(|row| row["revision"].is_u64() && row["at"].is_i64()),
+        "{body}"
+    );
+}
+
+/// The strong entity tag of a revision and its record is the number of the revision, a dot and
+/// 32 lowercase digits of the record, in quotes. Break: the revision written with a leading zero.
+#[test]
+fn the_entity_tag_of_a_revision_is_the_same() {
+    let identity: [u8; 32] = core::array::from_fn(|at| u8::try_from(at).unwrap());
+    assert_eq!(
+        crate::entity_tag::header(&config::RecordTag::of(12, &identity)),
+        "\"12.000102030405060708090a0b0c0d0e0f\""
+    );
+}

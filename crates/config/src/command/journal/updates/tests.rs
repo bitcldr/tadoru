@@ -20,6 +20,7 @@ mod identifiers;
 mod journal_places;
 mod journal_readers;
 mod keys;
+mod log_fields;
 mod marks;
 mod notes_chains;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
