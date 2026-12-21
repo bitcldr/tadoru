@@ -173,8 +173,8 @@ if [ -x /usr/bin/tadoru ] && [ -d /var/lib/tadoru ]; then
 	# The config root, as the files on disk. The archive above can rebuild it, and this copy also
 	# holds bootstrap.toml, which no archive carries.
 	tar -czf "$BACKUP_DIR/$name.config.tar.gz" -C / etc/tadoru
-	# The binary that runs now. An older build is the only one that restores its own archive, and a
-	# pre-release can be gone from GitHub by the time you need it.
+	# The binary that runs now. An older build is the way back from a newer one, and its release
+	# can be gone from GitHub by the time you need it.
 	install -m 0700 /usr/bin/tadoru "$BACKUP_DIR/$name.bin"
 	chown tadoru:tadoru "$BACKUP_DIR/$name.config.tar.gz" "$BACKUP_DIR/$name.bin"
 	chmod 0600 "$BACKUP_DIR/$name.config.tar.gz"
@@ -286,11 +286,11 @@ wait_for_health() {
 	done
 }
 
-# Name each damaged query log that the server set aside since the restart. A rename keeps the time
-# of the last write of a file, so `find` reads the time of its change. The side files and a
-# recovered copy are left out.
+# Name each damaged file of the query log that the server set aside since the restart. A rename keeps
+# the time of the last write of a file, so `find` reads the time of its change. The name ends in the
+# time of the move, or in that and a number.
 name_kept() {
-	find "$TADORU_STATE" -maxdepth 1 -name 'telemetry.sqlite.damaged-*' -cnewer "$STATE_DIR/restarted" 2>/dev/null |
+	find "$TADORU_STATE/telemetry/set-aside" -maxdepth 1 -name '*.damaged-*' -cnewer "$STATE_DIR/restarted" 2>/dev/null |
 		while read -r kept; do
 			case "$kept" in
 			*Z) ;;
@@ -301,7 +301,7 @@ name_kept() {
 				;;
 			*) continue ;;
 			esac
-			log "the query log was damaged, and the server set it aside as $kept. The steps to get its rows back are in the troubleshooting page of the manual"
+			log "a file of the query log was damaged, and the server set it aside as $kept. The query log page of the manual says what that means"
 		done
 }
 # wait-for-health: end
