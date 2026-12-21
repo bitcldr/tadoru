@@ -554,12 +554,7 @@ fn a_rollback_past_the_bound_lands_with_its_zone_stopped() {
         assert_eq!(served(&live, "lab-test").0, last);
         let (dispatch, logs) = crate::testing::capture();
         tracing::dispatcher::with_default(&dispatch, || {
-            generation(
-                &manager,
-                "back",
-                Payload::Rollback { to: before.value() },
-                NOW + 20,
-            );
+            generation(&manager, "back", Payload::Rollback { to: before }, NOW + 20);
         });
         let lines = super::bound_lines(&logs());
         assert_eq!(lines.len(), usize::from(stops), "{lines:?}");
@@ -957,7 +952,11 @@ fn an_adoption_writes_a_text_whole_where_it_cannot_take_its_serial() {
             held.seed_owed = false;
         }
         let logged = crate::testing::logged(|| {
-            assert_eq!(manager.adopt(NOW).unwrap(), Some(1), "split {split}");
+            assert_eq!(
+                manager.adopt(NOW).unwrap(),
+                Some(Revision::new(1)),
+                "split {split}"
+            );
         });
         let staged = String::from_utf8(
             manager.files_of(1).unwrap()[std::path::Path::new("zones/lab-test/records.zone")]
@@ -1109,12 +1108,7 @@ fn a_move_past_a_bound_refuses_an_edit_and_stops_a_rollback() {
         held.rows.insert(ahead.apex.clone(), ahead);
     }
     lowered((None, Some(1)), || {
-        generation(
-            &manager,
-            "back",
-            Payload::Rollback { to: before.value() },
-            NOW + 40,
-        );
+        generation(&manager, "back", Payload::Rollback { to: before }, NOW + 40);
     });
     let stop = stop_in(&live, "lab-test").unwrap();
     assert!(
@@ -1673,12 +1667,7 @@ fn a_rollback_over_a_kept_frozen_journal_past_the_bound_stops_the_zone() {
         .join("zones/new-test")
         .join(zone_store::journal::FILE);
     let bytes = std::fs::read(&journal).unwrap();
-    generation(
-        &manager,
-        "back",
-        Payload::Rollback { to: made.value() },
-        NOW + 30,
-    );
+    generation(&manager, "back", Payload::Rollback { to: made }, NOW + 30);
     let stop = stop_in(&live, "new-test").unwrap();
     assert!(
         stop.as_deref()

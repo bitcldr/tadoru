@@ -2245,14 +2245,7 @@ fn a_remake_of_a_zone_with_no_anchor_is_checked_too() {
             .unwrap();
     }
     generation(&manager, "note", note(), 210);
-    generation(
-        &manager,
-        "back",
-        Payload::Rollback {
-            to: listed_from.value(),
-        },
-        220,
-    );
+    generation(&manager, "back", Payload::Rollback { to: listed_from }, 220);
     let running = manager.generations.current().unwrap().unwrap();
     let record = manager.recorded_generation(running).unwrap().unwrap();
     assert_eq!(record.unmarked, ["other-test"]);

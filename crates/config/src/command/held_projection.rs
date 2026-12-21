@@ -46,7 +46,7 @@ fn outside_names(dir: &tempfile::TempDir) -> Vec<std::ffi::OsString> {
 #[test]
 fn a_projection_writes_nothing_through_a_directory_swapped_for_a_link() {
     let (dir, manager) = manager();
-    assert_eq!(manager.adopt(100).unwrap(), Some(1));
+    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
     std::fs::create_dir(dir.path().join("config/notes")).unwrap();
     std::fs::create_dir(dir.path().join("outside")).unwrap();
 
@@ -86,7 +86,7 @@ fn a_projection_writes_nothing_through_a_directory_swapped_for_a_link() {
 #[test]
 fn a_file_put_back_is_not_written_through_a_directory_swapped_for_a_link() {
     let (dir, manager) = manager();
-    assert_eq!(manager.adopt(100).unwrap(), Some(1));
+    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
     manager
         .submit(
             command(
@@ -122,7 +122,7 @@ fn a_file_put_back_is_not_written_through_a_directory_swapped_for_a_link() {
 #[test]
 fn a_projection_refuses_a_pipe_without_waiting() {
     let (dir, manager) = manager();
-    assert_eq!(manager.adopt(100).unwrap(), Some(1));
+    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
     let pipe = dir.path().join("config/server.toml");
     std::fs::remove_file(&pipe).unwrap();
     let made = std::process::Command::new("mkfifo")

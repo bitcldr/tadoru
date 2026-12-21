@@ -173,7 +173,7 @@ fn a_rollback_to_the_oldest_kept_revision_works_after_a_prune() {
     let oldest = manager.generations.revisions()[0];
     manager
         .submit(
-            crate::command::tests::command("back", Payload::Rollback { to: oldest.value() }),
+            crate::command::tests::command("back", Payload::Rollback { to: oldest }),
             700,
         )
         .unwrap();

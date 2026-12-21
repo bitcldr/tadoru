@@ -47,14 +47,14 @@ pub struct Command {
 /// has another nonce, so the record tells the two apart where the number does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RecordTag {
-    pub revision: u64,
+    pub revision: Revision,
     /// The first 16 bytes of the identity of the record ([`ConfigGeneration::identity`]).
     pub record: [u8; 16],
 }
 
 impl RecordTag {
     /// The tag of `revision`, whose record has the identity `identity`.
-    pub fn of(revision: u64, identity: &[u8; 32]) -> Self {
+    pub fn of(revision: Revision, identity: &[u8; 32]) -> Self {
         let mut record = [0; 16];
         record.copy_from_slice(&identity[..16]);
         Self { revision, record }
@@ -74,8 +74,7 @@ pub fn record_tag_of(row: &Recorded) -> Option<RecordTag> {
     let revision = row.revision?;
     let bytes = row.generation.as_ref()?;
     let generation = ConfigGeneration::from_bytes(bytes).ok()?;
-    (generation.revision == revision)
-        .then(|| RecordTag::of(revision.value(), &generation.identity(bytes)))
+    (generation.revision == revision).then(|| RecordTag::of(revision, &generation.identity(bytes)))
 }
 
 /// The refusal of a rollback to the revision that `generation` records, where its record names a
@@ -135,7 +134,7 @@ pub struct Against {
 
 impl Against {
     /// The revision that the first tag names, for the identifier of a command without a key.
-    pub fn revision(&self) -> Option<u64> {
+    pub fn revision(&self) -> Option<Revision> {
         self.tags.first().map(|tag| tag.revision)
     }
 }
@@ -144,7 +143,7 @@ impl Against {
 /// ([`ConfigManager::skipped_in_current`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedFiles {
-    pub revision: u64,
+    pub revision: Revision,
     /// Each path, from the config root, in the order of the record.
     pub paths: Vec<PathBuf>,
 }
@@ -169,7 +168,7 @@ pub enum CommandOutcome {
 pub struct Applied {
     pub id: CommandId,
     /// The revision it produced.
-    pub revision: u64,
+    pub revision: Revision,
 }
 
 /// What a dry run of a change found ([`ConfigManager::check`]).
@@ -180,7 +179,7 @@ pub enum CheckedChange {
     /// so what waits for a restart is judged on the revision that the check found, and not on one
     /// that a later save made. `None` where either does not read.
     Unchanged {
-        revision: u64,
+        revision: Revision,
         settings: Option<Box<(settings::Node, settings::Server)>>,
         /// The warnings of the revision that runs, read under the same lock
         /// ([`Live::warnings`]).
@@ -190,7 +189,7 @@ pub enum CheckedChange {
     /// `revision`, which is `None` where none runs. `node` and `server` are the `node.toml` and
     /// the `server.toml` that it would run, as the same check judged them.
     Passed {
-        revision: Option<u64>,
+        revision: Option<Revision>,
         node: Box<settings::Node>,
         server: Box<settings::Server>,
         /// What the change gives that only an admin may give, judged against `revision` under the
@@ -213,7 +212,7 @@ pub enum CheckedChange {
 /// nothing, and then nothing pins the save.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Granting {
-    pub revision: Option<u64>,
+    pub revision: Option<Revision>,
     pub grants: settings::grants::Grants,
 }
 
@@ -259,7 +258,7 @@ pub enum CommandError {
         "the configuration moved past revision {base} while the change was checked, and nothing \
          was recorded. Send it again"
     )]
-    Moved { base: u64 },
+    Moved { base: Revision },
 
     /// The change creates a file that the configuration holds already. A route that makes a whole
     /// zone answers it as a zone that exists.
@@ -481,7 +480,7 @@ pub use hooks::{
 };
 use ids::adopt_id;
 pub(crate) use ids::summarize;
-pub use ids::{command_id, command_id_against, command_id_for_key};
+pub use ids::{command_id, command_id_against, command_id_for_key, command_id_salted};
 pub use payload::Payload;
 pub use prune::audit_prune::AUDIT_BATCH;
 pub use prune::journal_prune::Pruned;
@@ -986,10 +985,7 @@ impl ConfigManager {
             .filter(|entry| crate::watcher::skipped(&entry.path).is_some())
             .map(|entry| entry.path.clone())
             .collect();
-        Ok((!paths.is_empty()).then_some(SkippedFiles {
-            revision: revision.value(),
-            paths,
-        }))
+        Ok((!paths.is_empty()).then_some(SkippedFiles { revision, paths }))
     }
 
     /// The refusal of a rollback to `revision` where its record names a file under a name that
@@ -1193,11 +1189,11 @@ impl ConfigManager {
     pub fn submit_on(
         &self,
         command: Command,
-        base: u64,
+        base: Revision,
         if_changed: bool,
         now: i64,
     ) -> Result<Applied, CommandError> {
-        self.submit_on_with(command, base, if_changed, Again::Never, now)
+        self.submit_on_with(command, base.value(), if_changed, Again::Never, now)
     }
 
     /// Apply `command`, a change of an API request sent with no key, where its id is derived from
@@ -1211,11 +1207,11 @@ impl ConfigManager {
     pub fn submit_without_key(
         &self,
         command: Command,
-        base: Option<u64>,
+        base: Option<Revision>,
         now: i64,
     ) -> Result<Applied, CommandError> {
         match base {
-            Some(base) => self.submit_on_with(command, base, true, Again::Always, now),
+            Some(base) => self.submit_on_with(command, base.value(), true, Again::Always, now),
             None => self.submit_if_changed_with(command, Again::Always, now),
         }
     }
@@ -1237,7 +1233,9 @@ impl ConfigManager {
             return Err(repeat_answer(recorded));
         }
         if self.generations.current().map_err(CommandError::Invalid)? != Some(Revision::new(base)) {
-            return Err(CommandError::Moved { base });
+            return Err(CommandError::Moved {
+                base: Revision::new(base),
+            });
         }
         if if_changed && let Some(applied) = self.already_running(&command)? {
             return Err(CommandError::AlreadyApplied(applied));
@@ -1269,7 +1267,7 @@ impl ConfigManager {
         summary: Option<&str>,
         against: Option<&Against>,
         problem: &str,
-        base: u64,
+        base: Revision,
         now: i64,
     ) -> Result<(), CommandError> {
         // A change of the records of a zone keeps its own row, which no refusal of this path
@@ -1287,7 +1285,7 @@ impl ConfigManager {
             return Err(repeat_answer(recorded));
         }
         let current = self.generations.current().map_err(CommandError::Invalid)?;
-        if current != Some(Revision::new(base)) {
+        if current != Some(base) {
             return Err(CommandError::Moved { base });
         }
         let stale = match against {
@@ -1344,11 +1342,11 @@ impl ConfigManager {
     /// [`ControlStore::revisions`] reads them.
     pub fn revisions(
         &self,
-        before: Option<u64>,
+        before: Option<Revision>,
         limit: usize,
     ) -> Result<Vec<Recorded>, CommandError> {
         self.control
-            .revisions(before.map(Revision::new), limit)
+            .revisions(before, limit)
             .map_err(CommandError::from)
     }
 
@@ -1357,10 +1355,9 @@ impl ConfigManager {
     /// fails is an error, not an empty list, so damage does not read as "nothing kept". It reads
     /// no file of a generation, and a prune can delete one right after, so it is a fact of the
     /// moment of the read: a rollback still checks the directory against its record.
-    pub fn kept(&self) -> Result<Vec<u64>, CommandError> {
+    pub fn kept(&self) -> Result<Vec<Revision>, CommandError> {
         self.generations
             .try_revisions()
-            .map(|kept| kept.into_iter().map(Revision::value).collect())
             .map_err(CommandError::Invalid)
     }
 
@@ -1588,7 +1585,7 @@ impl ConfigManager {
     ///
     /// What keeps the adoption once-only is the test of the pointer, under the lock of the
     /// applier with the read of the number, and not the name.
-    pub fn adopt(&self, now: i64) -> Result<Option<u64>, CommandError> {
+    pub fn adopt(&self, now: i64) -> Result<Option<Revision>, CommandError> {
         let mut tried = self.hold_applying_tried()?;
         if self
             .generations
@@ -1787,7 +1784,7 @@ impl ConfigManager {
         if if_changed && let Some(applied) = self.already_running(command)? {
             return Ok(CheckedChange::Unchanged {
                 revision: applied.revision,
-                settings: self.settings_of(applied.revision).map(Box::new),
+                settings: self.settings_of(applied.revision.value()).map(Box::new),
                 warnings: self.running_warnings(),
             });
         }
@@ -1830,7 +1827,7 @@ impl ConfigManager {
             keys.as_deref(),
         );
         Ok(CheckedChange::Passed {
-            revision: current.map(Revision::value),
+            revision: current,
             node: Box::new(judged.snapshot.node),
             server: Box::new(judged.snapshot.server),
             grants,
@@ -1875,7 +1872,7 @@ impl ConfigManager {
         let applying = self.hold_applying()?;
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         let nothing = Granting {
-            revision: current.map(Revision::value),
+            revision: current,
             grants: settings::grants::Grants::default(),
         };
         if self.control.answer_of(&command.id, again)?.is_some() {
@@ -1904,7 +1901,7 @@ impl ConfigManager {
             return Ok(nothing);
         };
         Ok(Granting {
-            revision: current.map(Revision::value),
+            revision: current,
             grants: self.grants_between(current, &judged.snapshot.blocking, &judged.snapshot.node),
         })
     }
@@ -2017,7 +2014,7 @@ impl ConfigManager {
         }
         Ok(Some(Applied {
             id: command.id.clone(),
-            revision: revision.value(),
+            revision,
         }))
     }
 
@@ -2320,7 +2317,7 @@ impl ConfigManager {
                 self.prune(generation.revision);
                 Ok(Applied {
                     id: command.id.clone(),
-                    revision: revision.value(),
+                    revision,
                 })
             }
         }
@@ -2903,7 +2900,7 @@ impl ConfigManager {
                         ),
                     })
                 })?;
-                Some(RecordTag::of(revision.value(), &identity))
+                Some(RecordTag::of(revision, &identity))
             }
             _ => None,
         };
@@ -2932,14 +2929,14 @@ impl ConfigManager {
             // Read from that generation's directory and checked against what the
             // command log recorded for it, so a directory somebody edited by hand
             // cannot become the configuration by being rolled back to.
-            if Some(to) == current.map(Revision::value) {
+            if Some(to) == current {
                 return Err(CommandError::Invalid(ConfigError::invalid(
                     &self.roots.config.path,
                     "payload",
                     format!("revision {to} is already running"),
                 )));
             }
-            let generation = self.rollback_target(to)?;
+            let generation = self.rollback_target(to.value())?;
             // A name the walk skips, which a build before the write path refused one could write,
             // before the directory is read or held to the record. The rollback is refused whatever
             // the directory holds, so it says this first, as the difference of the revision does,
@@ -2947,15 +2944,11 @@ impl ConfigManager {
             if let Some(refused) = skipped_in_record(&generation) {
                 return Err(CommandError::Invalid(refused));
             }
-            let files = self.files_of(to)?;
-            verify_against(
-                &generation,
-                &files,
-                &self.generations.directory(Revision::new(to)),
-            )?;
+            let files = self.files_of(to.value())?;
+            verify_against(&generation, &files, &self.generations.directory(to))?;
             // A source whose `path` the walk skips, which a build before this one took. Its file is
             // in no revision, so the words say to choose another revision rather than to rename.
-            if let Some(refused) = settings::blocking::rollback_refusal(&files, to) {
+            if let Some(refused) = settings::blocking::rollback_refusal(&files, to.value()) {
                 return Err(CommandError::Invalid(refused));
             }
             // The serial of each zone goes forward from the serials that it served, so a secondary
@@ -4617,7 +4610,7 @@ fn repeat_answer(recorded: Recorded) -> CommandError {
     match recorded.state {
         CommandState::Activated => CommandError::AlreadyApplied(Applied {
             id: recorded.id,
-            revision: revision.value(),
+            revision,
         }),
         CommandState::Failed => CommandError::AlreadyFailed {
             id: recorded.id,
@@ -5511,12 +5504,12 @@ impl ConfigManager {
     ///
     /// `Ok(None)` means there is no pointer at all, which is a state root nothing has
     /// adopted yet.
-    pub fn verified_current(&self) -> Result<Option<u64>, CommandError> {
+    pub fn verified_current(&self) -> Result<Option<Revision>, CommandError> {
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
             return Ok(None);
         };
         self.verified_base(revision)?;
-        Ok(Some(revision.value()))
+        Ok(Some(revision))
     }
 
     /// Every revision on disk whose content is what was recorded for it.
@@ -5532,14 +5525,14 @@ impl ConfigManager {
     /// under a name the walk of the config root skips verifies and is carried with its
     /// history, and a rollback to it is still refused ([`ConfigManager::skipped_refusal`]),
     /// so the caller says that of it too.
-    pub fn verified_revisions(&self) -> Result<Vec<u64>, CommandError> {
+    pub fn verified_revisions(&self) -> Result<Vec<Revision>, CommandError> {
         let mut carried = Vec::new();
         for revision in self.generations.revisions() {
             let Some(recorded) = self.recorded_generation(revision)? else {
                 continue;
             };
             if self.generations.verify(&recorded).is_ok() {
-                carried.push(revision.value());
+                carried.push(revision);
             }
         }
         Ok(carried)
@@ -5638,7 +5631,9 @@ impl ConfigManager {
         };
         let row = self.control.by_revision(Revision::new(to))?;
         if row.as_ref().is_some_and(|row| self.row_failed(row)) {
-            return Err(CommandError::Invalid(Self::failed_refusal(to)));
+            return Err(CommandError::Invalid(Self::failed_refusal(Revision::new(
+                to,
+            ))));
         }
         let record = match row {
             Some(row) => Self::record_in(Revision::new(to), row)?,
@@ -5671,7 +5666,7 @@ impl ConfigManager {
     /// Its
     /// `file` is the directory of the revision relative to the state root, `generations/<to>`,
     /// so a reader of any role never learns where the state root is.
-    pub fn failed_refusal(to: u64) -> ConfigError {
+    pub fn failed_refusal(to: Revision) -> ConfigError {
         ConfigError::invalid(
             &Path::new(crate::generation::DIRECTORY).join(to.to_string()),
             "payload",

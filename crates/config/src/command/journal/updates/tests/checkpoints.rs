@@ -23,12 +23,12 @@ fn a_checkpoint_moves_the_base_to_the_head() {
         crate::command::tests::by_hand(),
         300,
     ));
-    let (marks, listed) = marks_at(&manager, applied.revision);
+    let (marks, listed) = marks_at(&manager, applied.revision.value());
     let marks = marks.expect("the checkpoint marks the zone");
     assert!(!listed);
     assert_eq!((marks.base, marks.base.sequence), (marks.head, 2));
     assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
-    let files = manager.files_of(applied.revision).unwrap();
+    let files = manager.files_of(applied.revision.value()).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     let text = String::from_utf8_lossy(text);
     assert!(
@@ -43,7 +43,7 @@ fn a_checkpoint_moves_the_base_to_the_head() {
             .checkpoint(&example_test(), crate::command::tests::by_hand(), 310)
             .unwrap(),
         crate::command::Checkpointed::Already {
-            revision: applied.revision
+            revision: applied.revision.value()
         }
     );
     assert_eq!(
@@ -55,7 +55,7 @@ fn a_checkpoint_moves_the_base_to_the_head() {
     assert!(
         audit
             .iter()
-            .any(|row| row.revision == Some(Revision::new(applied.revision))),
+            .any(|row| row.revision == Some(applied.revision)),
         "{audit:?}"
     );
 
@@ -190,7 +190,7 @@ fn a_checkpoint_keeps_its_layout_where_it_fits_and_writes_the_export_past_the_se
             crate::command::tests::by_hand(),
             300,
         ));
-        let files = manager.files_of(applied.revision).unwrap();
+        let files = manager.files_of(applied.revision.value()).unwrap();
         let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
         assert!(serves(&live, "h1"));
         let text = String::from_utf8_lossy(text).into_owned();
@@ -233,7 +233,7 @@ fn a_checkpoint_of_a_zone_over_the_cap_writes_no_layout_past_it() {
         crate::command::tests::by_hand(),
         300,
     ));
-    let files = manager.files_of(applied.revision).unwrap();
+    let files = manager.files_of(applied.revision.value()).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     assert!(text.len() <= 2000, "{}", String::from_utf8_lossy(text));
 }
@@ -515,12 +515,7 @@ fn a_checkpoint_after_a_rollback_binds_the_files_put_back() {
             .zones()
             .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
     );
-    generation(
-        &manager,
-        "back",
-        Payload::Rollback { to: before.value() },
-        310,
-    );
+    generation(&manager, "back", Payload::Rollback { to: before }, 310);
     let running = manager.generations.current().unwrap().unwrap();
     assert!(
         marks_at(&manager, running.value()).1,
@@ -532,7 +527,7 @@ fn a_checkpoint_after_a_rollback_binds_the_files_put_back() {
         crate::command::tests::by_hand(),
         320,
     ));
-    let (marks, listed) = marks_at(&manager, applied.revision);
+    let (marks, listed) = marks_at(&manager, applied.revision.value());
     assert!(!listed);
     assert_eq!(marks.expect("marked").base.sequence, 1);
     assert!(
@@ -600,7 +595,9 @@ fn a_checkpoint_finishes_a_journal_that_a_writer_left() {
             crate::command::tests::by_hand(),
             300,
         ));
-        let marks = marks_at(&manager, applied.revision).0.expect("marked");
+        let marks = marks_at(&manager, applied.revision.value())
+            .0
+            .expect("marked");
         let current = if step == "written" {
             old
         } else {
@@ -646,7 +643,7 @@ fn a_checkpoint_binds_a_listed_zone() {
         300,
     ));
     assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
-    let (marks, listed) = marks_at(&manager, applied.revision);
+    let (marks, listed) = marks_at(&manager, applied.revision.value());
     assert!(!listed);
     let marks = marks.expect("the checkpoint marks the zone");
     assert_eq!(marks.base.journal, header.id.octets());
@@ -785,7 +782,7 @@ fn a_checkpoint_with_the_server_stopped_keeps_its_layout_once_the_revision_serve
         };
         let row = manager.control.get(&applied.id).unwrap().unwrap();
         assert_eq!(row.origin, crate::command::tests::by_hand());
-        let files = manager.files_of(applied.revision).unwrap();
+        let files = manager.files_of(applied.revision.value()).unwrap();
         let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
         let text = String::from_utf8_lossy(text).into_owned();
         assert!(text.contains("h1"), "the update: {text}");
@@ -830,7 +827,7 @@ fn a_checkpoint_with_the_server_stopped_binds_a_listed_zone() {
         "{frozen}"
     );
     let applied = made(Ok(stopped_checkpoint(&manager, 300).unwrap().checkpointed));
-    let (marks, listed) = marks_at(&manager, applied.revision);
+    let (marks, listed) = marks_at(&manager, applied.revision.value());
     assert!(!listed);
     assert_eq!(
         marks.expect("the checkpoint marks the zone").base.journal,
@@ -1864,7 +1861,7 @@ fn a_record_turned_off_in_the_journal_is_off_after_the_checkpoint() {
         crate::command::tests::by_hand(),
         300,
     ));
-    let files = manager.files_of(applied.revision).unwrap();
+    let files = manager.files_of(applied.revision.value()).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     let text = String::from_utf8_lossy(text);
     assert!(text.contains(";off h0 "), "{text}");
@@ -1884,7 +1881,7 @@ fn a_record_turned_off_in_the_journal_is_off_after_the_checkpoint() {
         crate::command::tests::by_hand(),
         320,
     ));
-    let files = manager.files_of(applied.revision).unwrap();
+    let files = manager.files_of(applied.revision.value()).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     let text = String::from_utf8_lossy(text);
     assert!(!text.contains(";off"), "{text}");

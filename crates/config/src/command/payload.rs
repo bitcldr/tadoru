@@ -63,7 +63,7 @@ pub enum Payload {
     /// `records.zone` appear together or not at all.
     Batch(Vec<Payload>),
     /// Restore the content of an earlier revision, as a new revision.
-    Rollback { to: u64 },
+    Rollback { to: tadoru_core::Revision },
     /// Write the zone at `head` of its journal into its `records.zone`, and make `head` both the
     /// base and the head of the zone. [`crate::ZonesHandle::checkpoint`] makes it, and the
     /// applier builds the file from the journal under its lock.

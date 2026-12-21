@@ -125,7 +125,7 @@ fn rooted(sources: &[&Source]) -> Rooted {
     manager.witness().open_witness(NOW + 10).unwrap();
     manager.recover(NOW + 10).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running).unwrap();
+    let snapshot = manager.snapshot_of(running.value()).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {

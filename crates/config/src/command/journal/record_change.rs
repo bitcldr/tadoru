@@ -1362,7 +1362,7 @@ mod tests {
                     None,
                     None,
                     "refused",
-                    before.unwrap_or_default().value(),
+                    before.unwrap_or_default(),
                     100,
                 )
                 .expect_err("no refusal row of it");
@@ -1382,7 +1382,7 @@ mod tests {
                 let refused = manager
                     .submit_on(
                         command(&format!("o{at}"), payload.clone()),
-                        base.value(),
+                        base,
                         if_changed,
                         100,
                     )

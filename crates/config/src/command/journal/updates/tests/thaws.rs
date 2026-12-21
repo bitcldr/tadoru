@@ -354,7 +354,7 @@ fn the_applier_holds_a_thaw_to_its_journal_and_its_files() {
     assert!(holds_new(&live), "the edit serves");
     assert_eq!(example_served(&live).frozen(), None);
     let record = manager
-        .recorded_generation(Revision::new(applied.revision))
+        .recorded_generation(applied.revision)
         .unwrap()
         .unwrap();
     assert_eq!(record.thaws, [thaw_of(frozen, next.value())]);
@@ -604,7 +604,7 @@ fn a_thaw_with_a_new_record_and_a_larger_serial_serves_it() {
         (frozen.serial, frozen.serial.plus(1))
     );
     let record = manager
-        .recorded_generation(Revision::new(applied.revision))
+        .recorded_generation(applied.revision)
         .unwrap()
         .unwrap();
     assert_eq!(record.thaws.len(), 1);
@@ -711,7 +711,7 @@ fn a_thaw_whose_append_fails_says_that_the_start_finishes_it() {
     };
     assert_eq!(
         manager.generations.current().unwrap(),
-        Some(Revision::new(applied.revision))
+        Some(applied.revision)
     );
     assert!(why.contains("a write that fails, for a test"), "{why}");
     assert!(example_served(&live).stopped().is_some());
@@ -771,7 +771,7 @@ fn a_bumped_thaw_keeps_no_copy_of_the_edit_that_it_took() {
     assert_eq!(std::fs::read_to_string(root_records(&dir)).unwrap(), bumped);
     assert_eq!(rescued(&dir), 0, "no copy of the edit");
     let record = manager
-        .recorded_generation(Revision::new(applied.revision))
+        .recorded_generation(applied.revision)
         .unwrap()
         .unwrap();
     use sha2::Digest as _;
@@ -800,7 +800,7 @@ fn a_bumped_thaw_keeps_no_copy_of_the_edit_that_it_took() {
         panic!("the thaw is made");
     };
     let record = manager_kept
-        .recorded_generation(Revision::new(kept.revision))
+        .recorded_generation(kept.revision)
         .unwrap()
         .unwrap();
     assert_eq!(record.thaws[0].bumped_from, None);
@@ -1011,7 +1011,7 @@ fn the_old_text_after_the_projection_of_a_bumped_thaw_is_an_edit() {
     assert_eq!(std::fs::read_to_string(root_records(&dir)).unwrap(), edit);
     assert_eq!(rescued(&dir), 0);
     let generation = manager
-        .recorded_generation(Revision::new(applied.revision))
+        .recorded_generation(applied.revision)
         .unwrap()
         .unwrap();
     manager
@@ -1155,7 +1155,7 @@ fn a_serial_bump_moves_only_the_serial_of_the_file() {
     let written = std::fs::read_to_string(
         manager
             .generations
-            .directory(Revision::new(applied.revision))
+            .directory(applied.revision)
             .join("zones/example-test/records.zone"),
     )
     .unwrap();
@@ -1568,7 +1568,7 @@ fn a_thaw_that_cannot_be_appended_stops_the_zone_and_holds_back_generations() {
         .unwrap();
     assert_eq!(
         manager.generations.current().unwrap(),
-        Some(Revision::new(applied.revision))
+        Some(applied.revision)
     );
     let reason = example_served(&live).stopped().unwrap().to_string();
     assert!(reason.contains("the next start appends it"), "{reason}");

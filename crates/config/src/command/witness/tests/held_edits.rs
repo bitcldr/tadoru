@@ -10,6 +10,7 @@ use super::thaws::freeze;
 use super::*;
 use crate::command::witness::STOP_FREEZE_UNCERTAIN;
 use crate::command::{Stated, StatementDecision};
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
 /// The record that the edit adds to `lab.test`.
@@ -502,7 +503,9 @@ fn each_writer_of_the_files_waits_for_the_replay_of_the_start() {
                     },
                 ])
             }
-            Writer::Rollback => Payload::Rollback { to: before_lab },
+            Writer::Rollback => Payload::Rollback {
+                to: Revision::new(before_lab),
+            },
         };
         let waits = "before the replay of the start reads its journal";
         let (manager, _live, _witness, replayed) = started(&dir, NOW + 100, |manager| {

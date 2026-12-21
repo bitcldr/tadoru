@@ -181,17 +181,25 @@ pub(super) fn run(
         let mut pace = locked(pace);
         match synced {
             Ok(Synced::Applied { applied, planned }) => {
-                pace.applied(&catalog, applied.revision, planned.new_names(), after);
+                pace.applied(
+                    &catalog,
+                    applied.revision.value(),
+                    planned.new_names(),
+                    after,
+                );
                 let synced = LastSync {
                     at: wall.now(),
                     outcome: SyncOutcome::Applied,
-                    revision: Some(applied.revision),
+                    revision: Some(applied.revision.value()),
                     added: planned.add().len(),
                     removed: planned.remove().len(),
                     changed: planned.change().len(),
                 };
                 let revision = applied.revision;
-                let ran = seen(Done::Applied { planned, revision });
+                let ran = seen(Done::Applied {
+                    planned,
+                    revision: revision.value(),
+                });
                 return (pending, CatalogReleased::Synced(synced), ran);
             }
             Ok(Synced::Ended(SyncEnded::CatalogMoved { .. })) => {

@@ -384,10 +384,10 @@ fn submitted(
         let mut pace = locked(pace);
         match synced {
             Ok(Synced::Applied { applied, planned }) => {
-                pace.applied(id, applied.revision, planned.new_names(), after);
+                pace.applied(id, applied.revision.value(), planned.new_names(), after);
                 return Some(Done::Applied {
                     planned,
-                    revision: applied.revision,
+                    revision: applied.revision.value(),
                 });
             }
             Ok(Synced::Ended(ended)) => return Some(Done::Ended(ended)),

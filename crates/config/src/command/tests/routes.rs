@@ -2,7 +2,6 @@
 //! check, with a listed entry under `onion`.
 
 use std::path::{Path, PathBuf};
-use tadoru_core::Revision;
 
 use tadoru_core::{Addresses, Bypass, Forwarder, Proxy, ProxyKind, RequestKind, Routes};
 
@@ -180,12 +179,7 @@ fn a_running_generation_with_a_listed_onion_entry_starts_with_a_warning() {
     // A rollback to the generation that held it is refused.
     let back = manager
         .submit(
-            command(
-                "back",
-                crate::command::Payload::Rollback {
-                    to: running.value(),
-                },
-            ),
+            command("back", crate::command::Payload::Rollback { to: running }),
             400,
         )
         .expect_err("a rollback to the entry");
@@ -312,7 +306,7 @@ fn an_unchanged_check_of_a_listed_onion_entry_logs_no_warning() {
             revision,
             settings: Some(_),
             ..
-        }) => assert_eq!(Some(revision), running.map(Revision::value)),
+        }) => assert_eq!(Some(revision), running),
         other => panic!("{other:?}"),
     }
     assert!(!logged.contains("served as before"), "{logged}");

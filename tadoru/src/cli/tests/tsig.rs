@@ -851,7 +851,7 @@ fn adopted_naming(roots: &Roots) -> u64 {
             400,
         )
         .unwrap();
-    applied.revision
+    applied.revision.value()
 }
 
 /// With the server stopped, the list names each setting of the active configuration that names a

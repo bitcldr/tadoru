@@ -15,6 +15,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tadoru_core::Revision;
 
 use dns_proto::{
     Class, Message, Name, Opcode, Question, RData, Record, RecordType, Serial, Soa, Ttl,
@@ -135,7 +136,11 @@ fn a_refresh_of_a_secondary_reaches_the_task_of_the_binary() {
         let adopted = manager
             .adopt(i64::try_from(now).expect("a clock before 2262"))
             .expect("the adoption");
-        assert_eq!(adopted, Some(1), "the first revision holds the secondary");
+        assert_eq!(
+            adopted,
+            Some(Revision::new(1)),
+            "the first revision holds the secondary"
+        );
     }
 
     let (server, _) = started_on(dir.path(), 0, Some(&listen));
@@ -606,7 +611,11 @@ fn a_start_that_fails_asks_no_primary() {
         let adopted = manager
             .adopt(i64::try_from(wall()).expect("a clock before 2262"))
             .expect("the adoption");
-        assert_eq!(adopted, Some(1), "the first revision holds the secondary");
+        assert_eq!(
+            adopted,
+            Some(Revision::new(1)),
+            "the first revision holds the secondary"
+        );
     }
     let token = roots.state.path.join("setup-token");
     std::fs::create_dir_all(&token).expect("a directory where the token goes");

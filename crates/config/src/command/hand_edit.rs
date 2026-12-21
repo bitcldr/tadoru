@@ -175,16 +175,20 @@ impl ConfigManager {
     /// answers as no change before it makes either check: the import of the same text into a
     /// zone. Review found such an import of a frozen zone, and of a zone that takes
     /// updates, answered 200 rather than refused.
-    pub fn check_zone_edit_on(&self, payload: &Payload, base: u64) -> Result<(), CommandError> {
+    pub fn check_zone_edit_on(
+        &self,
+        payload: &Payload,
+        base: Revision,
+    ) -> Result<(), CommandError> {
         let applying = self.hold_applying()?;
         let current = self.generations.current().map_err(CommandError::Invalid)?;
-        if current != Some(Revision::new(base)) {
+        if current != Some(base) {
             return Err(CommandError::Moved { base });
         }
-        let mut files = self.files_of(base)?;
+        let mut files = self.files_of(base.value())?;
         super::apply_payload(payload, &mut files, &self.roots)?;
         self.check_frozen(payload, current, &files)?;
-        let parent = self.recorded_generation(Revision::new(base))?;
+        let parent = self.recorded_generation(base)?;
         applying
             .locked()
             .check_hand_edit(payload, parent.as_ref(), &files)
@@ -1481,6 +1485,7 @@ fn refused(manager: &ConfigManager, id: &zone::ZoneId, problem: &str) -> ConfigE
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod held_tests {
     use super::super::tests::manager;
+    use tadoru_core::Revision;
 
     /// A pipe in the directory of a zone does not hold the look at whether a person moved a zone
     /// there: it is no file this server wrote, so the answer is no, at once. The read by path
@@ -1488,7 +1493,7 @@ mod held_tests {
     #[test]
     fn a_pipe_in_a_zone_directory_does_not_hold_the_look_at_it() {
         let (dir, manager) = manager();
-        assert_eq!(manager.adopt(100).unwrap(), Some(1));
+        assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
         // The look reads the files only where a record is there to compare them with.
         assert!(
             crate::projected::Record::read(&dir.path().join("state"))
@@ -1529,7 +1534,7 @@ mod held_tests {
         use crate::command::Payload;
         use crate::command::tests::command;
         let (dir, manager) = manager();
-        assert_eq!(manager.adopt(100).unwrap(), Some(1));
+        assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
         let create = |path: &str, content: &str| Payload::CreateFile {
             path: std::path::PathBuf::from(path),
             content: content.into(),

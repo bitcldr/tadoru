@@ -11,7 +11,7 @@ use super::*;
 /// that revision.
 fn with_a_note_and_a_zone() -> (tempfile::TempDir, ConfigManager, u64) {
     let (dir, manager) = manager();
-    assert_eq!(manager.adopt(100).unwrap(), Some(1));
+    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
     let create = |path: &str, content: &str| Payload::CreateFile {
         path: PathBuf::from(path),
         content: content.into(),
@@ -34,7 +34,7 @@ fn with_a_note_and_a_zone() -> (tempfile::TempDir, ConfigManager, u64) {
             200,
         )
         .unwrap();
-    (dir, manager, applied.revision)
+    (dir, manager, applied.revision.value())
 }
 
 /// A file of a generation swapped for a pipe before its read is refused at once. The read by path
@@ -216,7 +216,7 @@ fn the_files_of_a_zone_whose_directory_is_replaced_after_its_open_are_refused() 
 #[test]
 fn a_generation_changed_before_its_skipped_names_are_read_does_not_verify() {
     let (dir, manager) = manager();
-    assert_eq!(manager.adopt(100).unwrap(), Some(1));
+    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
     crate::older_build_for_tests(&manager, true);
     let applied = manager
         .submit(
@@ -232,14 +232,12 @@ fn a_generation_changed_before_its_skipped_names_are_read_does_not_verify() {
         .unwrap();
     crate::older_build_for_tests(&manager, false);
     let generation = manager
-        .recorded_generation(Revision::new(applied.revision))
+        .recorded_generation(applied.revision)
         .unwrap()
         .unwrap();
     manager.generations().verify(&generation).unwrap();
 
-    let directory = manager
-        .generations()
-        .directory(Revision::new(applied.revision));
+    let directory = manager.generations().directory(applied.revision);
     let _hooked = {
         let directory = directory.clone();
         let mut once = true;

@@ -2427,7 +2427,14 @@ fn a_missing_journal_of_a_listed_zone_keeps_the_command_waiting() {
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
-    generation(&manager, "back", Payload::Rollback { to: 1 }, 260);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(1),
+        },
+        260,
+    );
     let running = manager.generations.current().unwrap().unwrap();
     let record = manager.recorded_generation(running).unwrap().unwrap();
     assert_eq!(record.unmarked, ["example-test"]);
@@ -2693,7 +2700,9 @@ fn a_start_that_does_not_publish_keeps_the_base_of_the_ledger() {
     let snapshot = manager.snapshot_of(running.value()).unwrap();
     let failed = manager.zones().replay_and_publish(snapshot, |_| {
         // Any error, for a publish that fails.
-        Err(crate::command::CommandError::Moved { base: 0 })
+        Err(crate::command::CommandError::Moved {
+            base: Revision::new(0),
+        })
     });
     assert!(failed.is_err());
     assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 0);

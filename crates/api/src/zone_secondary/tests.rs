@@ -115,7 +115,7 @@ pub(crate) fn served_with(role: Role, secondaries: &[(&str, &str)]) -> Served {
     manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     let running = manager.verified_current().unwrap().unwrap();
-    let snapshot = manager.snapshot_of(running).unwrap();
+    let snapshot = manager.snapshot_of(running.value()).unwrap();
     manager
         .zones()
         .replay_and_publish(snapshot, |snapshot| {

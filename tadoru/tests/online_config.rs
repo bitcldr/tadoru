@@ -13,6 +13,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use tadoru_core::Revision;
 
 mod common;
 use common::port;
@@ -897,7 +898,14 @@ fn a_rollback_sent_again_with_its_key_makes_one_revision() {
 /// The name that the server gives a rollback to revision `to` with no key, while revision
 /// `running` runs.
 fn unkeyed(to: u64, running: u64) -> String {
-    config::command_id("api", &config::Payload::Rollback { to }, running).to_string()
+    config::command_id(
+        "api",
+        &config::Payload::Rollback {
+            to: Revision::new(to),
+        },
+        Revision::new(running),
+    )
+    .to_string()
 }
 
 /// The address the server in this config root answers queries on.

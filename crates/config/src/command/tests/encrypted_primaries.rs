@@ -1,6 +1,5 @@
 //! The tests of the encrypted primaries of a member that drive a manager.
 
-use tadoru_core::Revision;
 use tadoru_core::zone_folder::DIR;
 
 use settings::zones::META;
@@ -60,7 +59,7 @@ fn each_path_of_a_revision_refuses_a_member_with_its_own_encrypted_list() {
         .unwrap();
     let stored = manager
         .generations()
-        .directory(Revision::new(applied.revision))
+        .directory(applied.revision)
         .join(meta("shop"));
     let mode = std::fs::metadata(&stored).unwrap().permissions();
     let writable = std::os::unix::fs::PermissionsExt::from_mode(0o600);
@@ -68,13 +67,13 @@ fn each_path_of_a_revision_refuses_a_member_with_its_own_encrypted_list() {
     std::fs::write(&stored, &tls).unwrap();
     at_the_member(
         manager
-            .snapshot_of(applied.revision)
+            .snapshot_of(applied.revision.value())
             .unwrap_err()
             .to_string(),
     );
     std::fs::write(&stored, &plain).unwrap();
     std::fs::set_permissions(&stored, mode).unwrap();
-    assert!(manager.snapshot_of(applied.revision).is_ok());
+    assert!(manager.snapshot_of(applied.revision.value()).is_ok());
     // A hand edit of the config root, which the pass of the watcher and of a start reconciles.
     let by_hand = |text: &str| std::fs::write(roots.config.path.join(meta("shop")), text).unwrap();
     by_hand(&tls);
@@ -86,7 +85,7 @@ fn each_path_of_a_revision_refuses_a_member_with_its_own_encrypted_list() {
         panic!("one refusal: {:?}", done.refused);
     };
     at_the_member(said.clone());
-    assert_eq!(current(&manager), Some(Revision::new(applied.revision)));
+    assert_eq!(current(&manager), Some(applied.revision));
     // The root fixed by hand: a start takes it in its pass, and the revision runs.
     by_hand(&format!("# plain again\n{plain}"));
     drop(manager);
@@ -96,6 +95,6 @@ fn each_path_of_a_revision_refuses_a_member_with_its_own_encrypted_list() {
         .unwrap();
     assert!(done.refused.is_empty(), "{:?}", done.refused);
     let running = current(&manager).unwrap();
-    assert!(running > Revision::new(applied.revision));
+    assert!(running > applied.revision);
     assert!(manager.snapshot_of(running.value()).is_ok());
 }

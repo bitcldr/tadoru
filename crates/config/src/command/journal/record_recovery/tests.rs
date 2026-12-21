@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::Arc;
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
@@ -229,7 +230,14 @@ fn the_start_reads_the_journal_of_a_zone_by_its_rules() {
             .submit_update(update("u2", add("b", 2)), 110)
             .unwrap();
         if case == "listed" {
-            generation(&manager, "back", crate::Payload::Rollback { to: 1 }, 150);
+            generation(
+                &manager,
+                "back",
+                crate::Payload::Rollback {
+                    to: Revision::new(1),
+                },
+                150,
+            );
         }
         drop(manager);
         let path = journal(&dir);
@@ -621,7 +629,14 @@ fn a_failed_row_whose_frame_waits_in_an_unread_journal_stops_its_zone() {
     let (key, command) = crashed_after_its_frame(&manager, "k1");
     let failed = super::decide::not_in_journal(&command, "a test").unwrap();
     settled_by_another(&manager, &key, &command, failed);
-    generation(&manager, "back", crate::Payload::Rollback { to: 1 }, 250);
+    generation(
+        &manager,
+        "back",
+        crate::Payload::Rollback {
+            to: Revision::new(1),
+        },
+        250,
+    );
     drop(manager);
     let (manager, live, _replayed, recovered) = restarted_recovered(&dir);
     let reason = stop_of(&live, &id()).expect("stopped");

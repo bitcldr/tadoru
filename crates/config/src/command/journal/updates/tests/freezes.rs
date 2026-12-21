@@ -758,7 +758,9 @@ fn a_change_of_a_frozen_zone_is_a_conflict_and_other_refusals_stay_invalid() {
             path: zone_file("static-test", "records.zone"),
         },
     ]);
-    let back = Payload::Rollback { to: made };
+    let back = Payload::Rollback {
+        to: Revision::new(made),
+    };
     // A key that the file cannot hold: its files do not build, and the freeze still comes
     // first.
     let unwritable = Payload::Set {
@@ -964,7 +966,13 @@ fn a_rollback_past_an_edit_of_a_frozen_zone_is_refused() {
             320,
         )
         .unwrap();
-    let text = refused_edit(&manager, "back", Payload::Rollback { to: made });
+    let text = refused_edit(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(made),
+        },
+    );
     assert!(
         text.contains("zone static-test is frozen, and this rollback changes its files"),
         "{text}"
@@ -973,7 +981,7 @@ fn a_rollback_past_an_edit_of_a_frozen_zone_is_refused() {
         &manager,
         "back-note",
         Payload::Rollback {
-            to: edited.value() - 1,
+            to: Revision::new(edited.value() - 1),
         },
         330,
     );
@@ -989,7 +997,12 @@ fn a_rollback_past_an_edit_of_a_frozen_zone_is_refused() {
     );
     let error = manager
         .submit(
-            crate::command::tests::command("blind", Payload::Rollback { to: made }),
+            crate::command::tests::command(
+                "blind",
+                Payload::Rollback {
+                    to: Revision::new(made),
+                },
+            ),
             400,
         )
         .expect_err("a blind rollback over a frozen zone");
@@ -1011,7 +1024,12 @@ fn a_rollback_past_an_edit_of_a_frozen_zone_is_refused() {
         .unwrap();
     let error = manager
         .submit(
-            crate::command::tests::command("blind-bytes", Payload::Rollback { to: made }),
+            crate::command::tests::command(
+                "blind-bytes",
+                Payload::Rollback {
+                    to: Revision::new(made),
+                },
+            ),
             410,
         )
         .expect_err("a rollback over a frozen zone with a record that does not read");
@@ -1041,7 +1059,13 @@ fn a_rollback_leaves_a_frozen_zone_frozen() {
     let frozen = || matches!(manager.files_held(&id), crate::command::Held::Frozen(_));
     assert!(frozen());
 
-    let text = refused_edit(&manager, "back", Payload::Rollback { to: made });
+    let text = refused_edit(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(made),
+        },
+    );
     assert!(text.contains("is frozen"), "{text}");
     assert!(frozen(), "a refused rollback thawed the zone");
     assert_eq!(std::fs::read(manager.journal_path(&id)).unwrap(), journal);
@@ -1050,7 +1074,7 @@ fn a_rollback_leaves_a_frozen_zone_frozen() {
         &manager,
         "back-note",
         Payload::Rollback {
-            to: edited.value() - 1,
+            to: Revision::new(edited.value() - 1),
         },
         330,
     );
@@ -1130,7 +1154,7 @@ fn a_blind_rollback_is_refused_where_the_running_zones_do_not_list() {
         return;
     }
     let result = manager.submit(
-        crate::command::tests::command("blind", Payload::Rollback { to: before.value() }),
+        crate::command::tests::command("blind", Payload::Rollback { to: before }),
         400,
     );
     std::fs::set_permissions(&zones, mode(0o755)).unwrap();
@@ -1185,12 +1209,7 @@ fn a_blind_rollback_passes_a_frozen_journal_of_no_zone_that_runs() {
         manager.files_held(&id),
         crate::command::Held::Frozen(_)
     ));
-    generation(
-        &manager,
-        "blind",
-        Payload::Rollback { to: before.value() },
-        400,
-    );
+    generation(&manager, "blind", Payload::Rollback { to: before }, 400);
 }
 
 /// A freeze after updates checkpoints the zone, so its files hold the updates, then appends a
@@ -1832,7 +1851,12 @@ fn makes_example() -> [(&'static str, Payload); 2] {
         content: content.into(),
     };
     [
-        ("back", Payload::Rollback { to: 1 }),
+        (
+            "back",
+            Payload::Rollback {
+                to: Revision::new(1),
+            },
+        ),
         (
             "make",
             Payload::Batch(vec![
@@ -1963,7 +1987,9 @@ fn a_rollback_over_a_frozen_zone_that_runs_is_refused_in_each_timing() {
                 .submit(
                     crate::command::tests::command(
                         &format!("{name}-{case}"),
-                        Payload::Rollback { to },
+                        Payload::Rollback {
+                            to: Revision::new(to),
+                        },
                     ),
                     400,
                 )

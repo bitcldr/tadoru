@@ -228,7 +228,7 @@ fn answer(id: &zone::ZoneId, done: &config::HandCheckpoint) -> Checkpointed {
         config::Checkpointed::Made(applied) => Checkpointed {
             zone: id.to_string(),
             result: CheckpointResult::Made,
-            revision: Revision::new(applied.revision),
+            revision: applied.revision,
             command: Some(applied.id.to_string()),
             text,
         },

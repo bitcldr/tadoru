@@ -1371,12 +1371,12 @@ fn revision_recorded(
         }
     };
 
-    for line in skipped_names_at_restore(skipped.as_ref(), revision) {
+    for line in skipped_names_at_restore(skipped.as_ref(), revision.value()) {
         writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))?;
     }
 
     restore_step("after the adoption")?;
-    Ok(revision)
+    Ok(revision.value())
 }
 
 /// The DNS-01 challenges and the held adds of the ledger reconciled with the restored revision,

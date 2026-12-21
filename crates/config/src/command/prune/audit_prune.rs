@@ -258,7 +258,14 @@ mod tests {
         use crate::command::journal::updates::tests::{generation, note};
         let (_dir, manager, journal) = serving_a_journal();
         generation(&manager, "note", note(), 250);
-        generation(&manager, "back", crate::Payload::Rollback { to: 1 }, 300);
+        generation(
+            &manager,
+            "back",
+            crate::Payload::Rollback {
+                to: Revision::new(1),
+            },
+            300,
+        );
         let revision = manager.live.as_ref().unwrap().snapshot().revision;
         let record = manager
             .recorded_generation(Revision::new(revision))
@@ -508,7 +515,14 @@ mod tests {
         use crate::command::journal::updates::tests::{generation, note};
         let (_dir, manager, journal) = serving_a_journal();
         generation(&manager, "note", note(), 250);
-        generation(&manager, "back", crate::Payload::Rollback { to: 1 }, 300);
+        generation(
+            &manager,
+            "back",
+            crate::Payload::Rollback {
+                to: Revision::new(1),
+            },
+            300,
+        );
         kept(&manager, 1, (journal, 0));
         let revision = manager.live.as_ref().unwrap().snapshot().revision;
         let bases = manager.journal_bases(revision).unwrap();

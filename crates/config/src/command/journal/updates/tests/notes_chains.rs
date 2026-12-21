@@ -261,7 +261,14 @@ fn a_rollback_takes_the_notes_of_its_files() {
     let (dir, noted) = noted_journal(false);
     let (manager, live, _) = restarted(&dir);
     assert_eq!(notes_in(&live), after(5));
-    generation(&manager, "back", Payload::Rollback { to: noted }, 300);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(noted),
+        },
+        300,
+    );
     assert_eq!(notes_in(&live), after(0));
     drop(manager);
     let (_manager, live, _) = restarted(&dir);

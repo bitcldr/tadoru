@@ -34,7 +34,7 @@ fn submit(manager: &ConfigManager, name: &str, payload: Payload) -> u64 {
         revision: None,
         payload,
     };
-    manager.submit(command, now).unwrap().revision
+    (manager.submit(command, now).unwrap().revision).value()
 }
 
 fn replace(path: &str, content: &str) -> Payload {

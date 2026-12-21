@@ -4,6 +4,7 @@ use super::super::{
 };
 use super::*;
 use crate::command::journal::updates::ZoneState;
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
 /// The kinds that a test owes.
@@ -801,7 +802,13 @@ fn a_change_with_no_version_known_of_a_zone_gone_settles_with_none() {
             ),
             _ => {
                 generation("note", crate::command::journal::updates::tests::note(), 124);
-                generation("back", Payload::Rollback { to: 1 }, 125);
+                generation(
+                    "back",
+                    Payload::Rollback {
+                        to: Revision::new(1),
+                    },
+                    125,
+                );
             }
         }
         assert_eq!(row.manager.head(&row.id), None, "{case}");

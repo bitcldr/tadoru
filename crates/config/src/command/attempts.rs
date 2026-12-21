@@ -43,7 +43,7 @@ fn refusing_manager() -> (tempfile::TempDir, ConfigManager, Arc<AtomicBool>) {
                 )),
             )
         }));
-    assert_eq!(manager.adopt(100).unwrap(), Some(1));
+    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
     (dir, manager, refusing)
 }
 
@@ -97,7 +97,7 @@ fn a_refused_change_is_judged_again_on_request() {
         landed,
         Applied {
             id: id("api:aa01#5"),
-            revision: 5
+            revision: Revision::new(5)
         }
     );
     assert_eq!(
@@ -123,7 +123,9 @@ fn a_refused_change_is_judged_again_on_request() {
 fn a_landed_change_replays_whatever_ran_since() {
     for payload in [
         replace("server.toml", "max_retries = 5\n"),
-        Payload::Rollback { to: 1 },
+        Payload::Rollback {
+            to: Revision::new(1),
+        },
     ] {
         let (_dir, manager, refusing) = refusing_manager();
         manager

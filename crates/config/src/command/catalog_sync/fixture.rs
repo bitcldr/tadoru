@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
+use tadoru_core::Revision;
 
 use dns_proto::Name;
 use tadoru_core::{ChangeOrigin, CommandId};
@@ -194,7 +195,7 @@ impl Server {
     }
 
     /// Submit `payload` as a change of the configuration.
-    pub(super) fn revise(&self, payload: Payload) -> Result<u64, CommandError> {
+    pub(super) fn revise(&self, payload: Payload) -> Result<Revision, CommandError> {
         let command = Command {
             id: id(&self.next("revise")),
             origin: ChangeOrigin::Filesystem,
@@ -293,7 +294,7 @@ impl Server {
     /// Sync the catalog as a new command, and give the revision that it applied.
     pub(super) fn synced(&self) -> u64 {
         match self.sync_as(&self.next("sync")) {
-            Ok(Synced::Applied { applied, .. }) => applied.revision,
+            Ok(Synced::Applied { applied, .. }) => applied.revision.value(),
             other => panic!("the sync did not apply: {other:?}"),
         }
     }

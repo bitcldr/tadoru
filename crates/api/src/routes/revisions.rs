@@ -157,21 +157,23 @@ pub(super) async fn revisions(
     // what a rollback would find.
     let config = std::sync::Arc::clone(&state.config);
     let read = tokio::task::spawn_blocking(move || {
-        let rows = config.revisions(before, limit).map(|rows| {
-            rows.into_iter()
-                // A record that names a file under a name the walk skips is one a rollback
-                // refuses, so the row is not restorable.
-                // A row that failed is read after the rows, so a refusal that this process could
-                // not write before the check reads false. One after it reads true for this answer,
-                // and the rollback, under the lock, refuses it (`ConfigManager::row_failed`).
-                .map(|row| {
-                    let reached = config::holds_record(&row)
-                        && config::skipped_record_refusal(&row).is_none()
-                        && !config.row_failed(&row);
-                    (config::record_tag_of(&row), reached, row)
-                })
-                .collect::<Vec<_>>()
-        });
+        let rows = config
+            .revisions(before.map(Revision::new), limit)
+            .map(|rows| {
+                rows.into_iter()
+                    // A record that names a file under a name the walk skips is one a rollback
+                    // refuses, so the row is not restorable.
+                    // A row that failed is read after the rows, so a refusal that this process could
+                    // not write before the check reads false. One after it reads true for this answer,
+                    // and the rollback, under the lock, refuses it (`ConfigManager::row_failed`).
+                    .map(|row| {
+                        let reached = config::holds_record(&row)
+                            && config::skipped_record_refusal(&row).is_none()
+                            && !config.row_failed(&row);
+                        (config::record_tag_of(&row), reached, row)
+                    })
+                    .collect::<Vec<_>>()
+            });
         rows.map(|rows| (rows, config.kept()))
     })
     .await;
@@ -193,8 +195,9 @@ pub(super) async fn revisions(
                 .into_iter()
                 .filter_map(|(tag, recorded, row)| {
                     let revision = row.revision?.value();
-                    let restorable =
-                        recorded && kept.binary_search(&revision).is_ok() && revision != running;
+                    let restorable = recorded
+                        && kept.binary_search(&Revision::new(revision)).is_ok()
+                        && revision != running;
                     let changed = changed_of(&row);
                     Some(RevisionRow {
                         tag: tag.as_ref().map(crate::entity_tag::header),
@@ -304,7 +307,9 @@ pub(super) async fn rollback(
     // revisions outside the write lock, are both gone.
 
     // The payload is the number in the path, so nothing of the body reaches the write.
-    let payload = Payload::Rollback { to: revision };
+    let payload = Payload::Rollback {
+        to: Revision::new(revision),
+    };
     apply(&state, &headers, payload, &caller, None).await
 }
 

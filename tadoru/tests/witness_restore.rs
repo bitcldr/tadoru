@@ -119,7 +119,7 @@ fn a_restore_onto_an_empty_root_stops_each_zone_until_accept() {
         carry: state::backup::Carry::Everything,
         telemetry: false,
         passphrase: None,
-        revision: tadoru_core::Revision::new(adopted),
+        revision: adopted,
         version: String::from("0.1.0"),
         witness: false,
     };

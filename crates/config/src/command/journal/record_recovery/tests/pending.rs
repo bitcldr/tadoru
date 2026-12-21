@@ -197,7 +197,9 @@ fn each_pending_row_is_decided_from_its_journal() {
                 crate::command::journal::updates::tests::generation(
                     &manager,
                     "back",
-                    crate::Payload::Rollback { to: 1 },
+                    crate::Payload::Rollback {
+                        to: Revision::new(1),
+                    },
                     250,
                 );
                 drop(manager);

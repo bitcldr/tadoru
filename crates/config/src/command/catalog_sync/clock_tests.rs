@@ -77,7 +77,7 @@ fn the_row_of_a_sync_is_stamped_after_the_publish() {
     let row = server
         .manager()
         .control
-        .by_revision(tadoru_core::Revision::new(applied.revision))
+        .by_revision(applied.revision)
         .unwrap()
         .unwrap();
     assert_eq!(row.received_at.value(), loaded + 10);

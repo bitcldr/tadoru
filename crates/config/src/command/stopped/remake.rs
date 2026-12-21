@@ -282,7 +282,7 @@ impl ConfigManager {
         // the rules of a set run on the set that the next start serves after the command
         // ([`ConfigManager::check_after`]), and only for new work: a retry of a command that an
         // earlier run left finishes here first.
-        let unserved = self.snapshot_of(revision)?;
+        let unserved = self.snapshot_of(revision.value())?;
         let Some(served) = unserved
             .zones
             .iter()
@@ -306,18 +306,20 @@ impl ConfigManager {
             })
         };
         let mut placed = None;
-        let finished = self
-            .finish_journal(id, revision)
-            .map_err(|failure| match failure {
-                crate::command::UpdateFailed::Command(error) => JournalCommandError::Failed(error),
-                other => JournalCommandError::Unfinished(other.to_string()),
-            })?;
+        let finished =
+            self.finish_journal(id, revision.value())
+                .map_err(|failure| match failure {
+                    crate::command::UpdateFailed::Command(error) => {
+                        JournalCommandError::Failed(error)
+                    }
+                    other => JournalCommandError::Unfinished(other.to_string()),
+                })?;
         if let Some(journal) = finished
             && is_work(journal)?
         {
             placed = Some(journal);
         }
-        let read = self.journal_read(id, revision, unserved, served)?;
+        let read = self.journal_read(id, revision.value(), unserved, served)?;
         if let Some((chain, journals)) = &read.anchored {
             let current = chain.current();
             let file_holds = start_header(id, read.bytes.as_deref())
@@ -358,7 +360,7 @@ impl ConfigManager {
                 "no revision is running, so no zone is held".to_string(),
             ));
         };
-        let unserved = self.snapshot_of(revision)?;
+        let unserved = self.snapshot_of(revision.value())?;
         let Some(served) = unserved
             .zones
             .iter()
@@ -372,7 +374,7 @@ impl ConfigManager {
         if let Some(kind) = Journalless::in_unserved(&unserved, id) {
             return Err(JournalCommandError::Refused(kind.reason(id)));
         }
-        let read = self.journal_read(id, revision, unserved, served)?;
+        let read = self.journal_read(id, revision.value(), unserved, served)?;
         // Beside a running server, the command that asks is unfinished while it runs, and a start
         // settles every other one before a journal command runs, so no unfinished command refuses
         // this reading.

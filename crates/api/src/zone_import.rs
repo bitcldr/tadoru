@@ -464,7 +464,7 @@ async fn zone_rules(
     let checking = tokio::task::spawn_blocking(move || {
         let _place = place;
         let _charge = charge;
-        let checked = config.check_zone_edit_on(&same, base);
+        let checked = config.check_zone_edit_on(&same, Revision::new(base));
         (checked, same)
     });
     match tokio::time::timeout_at(deadline, checking).await {

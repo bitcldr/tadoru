@@ -10,10 +10,11 @@ const HOUSE: &str =
     "[[source]]\nid = \"house\"\nurl = \"https://nas.example/l.txt\"\nprivate = true\n";
 
 fn write(manager: &ConfigManager, name: &str, text: &str, at: i64) -> u64 {
-    manager
+    (manager
         .submit(command(name, replace("blocking.toml", text)), at)
         .unwrap()
-        .revision
+        .revision)
+        .value()
 }
 
 fn private_ids(grants: &settings::grants::Grants) -> Vec<String> {
@@ -36,7 +37,7 @@ fn the_dry_run_carries_what_a_change_gives() {
         Ok(CheckedChange::Passed {
             revision, grants, ..
         }) => {
-            assert_eq!(revision, Some(plain));
+            assert_eq!(revision, Some(Revision::new(plain)));
             assert_eq!(private_ids(&grants), ["house"]);
         }
         other => panic!("{other:?}"),
@@ -50,7 +51,7 @@ fn the_dry_run_carries_what_a_change_gives() {
         Ok(CheckedChange::Passed {
             revision, grants, ..
         }) => {
-            assert_eq!(revision, Some(marked));
+            assert_eq!(revision, Some(Revision::new(marked)));
             assert!(grants.is_empty(), "{grants:?}");
         }
         other => panic!("{other:?}"),
@@ -66,7 +67,7 @@ fn grants_of_a_hand_edit_name_the_revision_they_were_judged_on() {
     let granting = manager
         .grants_of(&command("mark", replace("blocking.toml", HOUSE)), true, 110)
         .unwrap();
-    assert_eq!(granting.revision, Some(plain));
+    assert_eq!(granting.revision, Some(Revision::new(plain)));
     assert_eq!(private_ids(&granting.grants), ["house"]);
 
     let other = manager
@@ -97,19 +98,33 @@ fn a_rollback_to_a_marked_revision_gives_the_mark() {
     let plain = write(&manager, "plain", PLAIN, 110);
     let back = manager
         .grants_of(
-            &command("back", Payload::Rollback { to: marked }),
+            &command(
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(marked),
+                },
+            ),
             true,
             120,
         )
         .unwrap();
-    assert_eq!(back.revision, Some(plain));
+    assert_eq!(back.revision, Some(Revision::new(plain)));
     assert_eq!(private_ids(&back.grants), ["house"]);
 
     let marked_again = write(&manager, "again", HOUSE, 130);
     let to_plain = manager
-        .grants_of(&command("down", Payload::Rollback { to: plain }), true, 140)
+        .grants_of(
+            &command(
+                "down",
+                Payload::Rollback {
+                    to: Revision::new(plain),
+                },
+            ),
+            true,
+            140,
+        )
         .unwrap();
-    assert_eq!(to_plain.revision, Some(marked_again));
+    assert_eq!(to_plain.revision, Some(Revision::new(marked_again)));
     assert!(to_plain.grants.is_empty());
 }
 
@@ -125,9 +140,9 @@ fn a_change_that_does_not_judge_gives_nothing_pinned() {
         replace("blocking.toml", "[[source]]\nid = \"x\"\n"),
     );
     let granting = manager.grants_of(&broken, true, 110).unwrap();
-    assert_eq!(granting.revision, Some(plain));
+    assert_eq!(granting.revision, Some(Revision::new(plain)));
     assert!(granting.grants.is_empty());
-    let saved = manager.submit_on(broken, plain, false, 120);
+    let saved = manager.submit_on(broken, Revision::new(plain), false, 120);
     assert!(matches!(saved, Err(CommandError::Invalid(_))), "{saved:?}");
 }
 

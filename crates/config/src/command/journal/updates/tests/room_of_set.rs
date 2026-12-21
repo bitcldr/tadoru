@@ -271,7 +271,14 @@ fn a_zone_listed_unmarked_counts_a_whole_file_in_the_room_of_the_set() {
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
-    generation(&manager, "back", Payload::Rollback { to: 1 }, 300);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(1),
+        },
+        300,
+    );
     add_room_zone(&manager);
     let snapshot = live.load();
     let record = manager
@@ -459,7 +466,7 @@ fn a_dry_run_says_what_the_save_says() {
     let crate::CheckedChange::Passed { revision, .. } = checked else {
         panic!("the good change did not pass: {checked:?}");
     };
-    assert_eq!(revision, Some(current.value()));
+    assert_eq!(revision, Some(Revision::new(current.value())));
     let workers = Payload::Set {
         path: std::path::PathBuf::from("node.toml"),
         setting: "udp_workers".into(),
@@ -489,7 +496,7 @@ fn a_dry_run_says_what_the_save_says() {
     );
     assert_eq!(
         manager.generations.current().unwrap(),
-        Some(Revision::new(applied.revision))
+        Some(applied.revision)
     );
     let again = manager.check(&set("dry", "4"), true, 230).outcome.unwrap();
     assert!(
@@ -531,7 +538,9 @@ fn a_dry_run_says_what_the_save_says() {
 
     let head = manager.journal_head(&example_test()).unwrap();
     for payload in [
-        Payload::Rollback { to: 1 },
+        Payload::Rollback {
+            to: Revision::new(1),
+        },
         Payload::Checkpoint {
             zone: example_test(),
             head,
@@ -936,7 +945,14 @@ fn a_zone_listed_unmarked_counts_a_whole_file_in_the_room_of_a_generation() {
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
-    generation(&manager, "back", Payload::Rollback { to: 1 }, 300);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(1),
+        },
+        300,
+    );
     let record = manager
         .recorded_generation(Revision::new(live.load().revision))
         .unwrap()
@@ -1060,14 +1076,7 @@ fn a_rollback_past_the_room_of_the_set_warns_and_activates() {
         .unwrap();
     manager.set_room_for_tests(4000, running_room(&manager, &live) + 100);
     let warned = room_warnings();
-    generation(
-        &manager,
-        "back",
-        Payload::Rollback {
-            to: with_big.value(),
-        },
-        300,
-    );
+    generation(&manager, "back", Payload::Rollback { to: with_big }, 300);
     assert_eq!(room_warnings(), warned + 1, "one warning");
     assert_eq!(
         manager.generations.current().unwrap(),
@@ -1129,12 +1138,7 @@ fn a_rollback_that_lowers_the_room_past_the_whole_still_warns() {
         .unwrap();
     manager.set_room_for_tests(4000, running_room(&manager, &live) - 6000);
     let warned = room_warnings();
-    generation(
-        &manager,
-        "back",
-        Payload::Rollback { to: first.value() },
-        300,
-    );
+    generation(&manager, "back", Payload::Rollback { to: first }, 300);
     assert_eq!(room_warnings(), warned + 1, "one warning");
 }
 

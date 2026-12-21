@@ -254,7 +254,7 @@ impl Rig {
         manager.witness().open_witness(unix_now()).unwrap();
         manager.recover(unix_now()).unwrap();
         let running = manager.verified_current().unwrap().unwrap();
-        let snapshot = manager.snapshot_of(running).unwrap();
+        let snapshot = manager.snapshot_of(running.value()).unwrap();
         manager
             .zones()
             .replay_and_publish(snapshot, |snapshot| {

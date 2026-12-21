@@ -212,7 +212,7 @@ fn seen(manager: &config::ConfigManager) -> (usize, u64) {
 }
 
 fn submit(manager: &config::ConfigManager, id: &str, payload: config::Payload) -> u64 {
-    manager
+    (manager
         .submit(
             config::Command {
                 id: config::CommandId::new(id).unwrap(),
@@ -223,7 +223,8 @@ fn submit(manager: &config::ConfigManager, id: &str, payload: config::Payload) -
             200,
         )
         .unwrap()
-        .revision
+        .revision)
+        .value()
 }
 
 /// Take `file` out of the running generation.

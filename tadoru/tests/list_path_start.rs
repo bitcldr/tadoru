@@ -125,7 +125,10 @@ fn a_start_refuses_a_list_file_that_the_walk_skips_and_serves_it_after_the_way_t
     state::testing::state_file(&roots.state.path).expect("the state file is made");
     let before = {
         let manager = config::ConfigManager::open(&roots).expect("the manager opens");
-        assert_eq!(manager.adopt(100).expect("the adoption"), Some(1));
+        assert_eq!(
+            manager.adopt(100).expect("the adoption"),
+            Some(Revision::new(1))
+        );
         let written = config::Command {
             id: config::CommandId::new("before").expect("an id"),
             origin: config::ChangeOrigin::Filesystem,
@@ -209,7 +212,7 @@ fn a_start_refuses_a_list_file_that_the_walk_skips_and_serves_it_after_the_way_t
         .current()
         .expect("the pointer reads")
         .expect("a revision runs");
-    assert!(running > Revision::new(before), "revision {running}");
+    assert!(running > before, "revision {running}");
     let list = manager
         .file_of(running.value(), Path::new("blocklists/local.txt"))
         .expect("the file reads")

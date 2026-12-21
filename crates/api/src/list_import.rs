@@ -520,7 +520,7 @@ fn answer(landed: Landed, counts: Option<&Counts>) -> Response {
         Landed::Applied(applied) => {
             let (added, already, address) = counted(counts);
             ListImported {
-                revision: Revision::new(applied.revision),
+                revision: applied.revision,
                 command: Some(applied.id.to_string()),
                 added,
                 already,
@@ -532,7 +532,7 @@ fn answer(landed: Landed, counts: Option<&Counts>) -> Response {
         // A repeat says what the ledger keeps, and no count of this request: the counts of the
         // first try are not kept, and this one did not write.
         Landed::Repeat(repeated) => ListImported {
-            revision: Revision::new(repeated.first().revision),
+            revision: repeated.first().revision,
             command: Some(repeated.first().id.to_string()),
             added: None,
             already: None,

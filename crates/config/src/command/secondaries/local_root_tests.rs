@@ -16,7 +16,7 @@ fn write(
     name: &str,
     zone: &str,
     content: &str,
-) -> Result<u64, CommandError> {
+) -> Result<Revision, CommandError> {
     let path = std::path::PathBuf::from(format!("zones/{zone}/zone.toml"));
     let command = Command {
         id: id(name),
@@ -31,7 +31,7 @@ fn write(
 }
 
 /// The refusal of the configuration in `answer`.
-fn refusal(answer: Result<u64, CommandError>) -> settings::error::ConfigError {
+fn refusal(answer: Result<Revision, CommandError>) -> settings::error::ConfigError {
     match answer {
         Err(CommandError::Invalid(error)) => error,
         other => panic!("not a refusal of the configuration: {other:?}"),
@@ -60,12 +60,9 @@ fn root_of(manager: &ConfigManager, revision: u64) -> (Option<String>, bool) {
 fn a_manager_takes_a_local_root_by_a_command() {
     let (_dir, manager) = manager();
     let revision = write(&manager, "add-root", "root", LOCAL_ROOT).expect("the kind is on");
+    assert_eq!(manager.generations.current().unwrap(), Some(revision));
     assert_eq!(
-        manager.generations.current().unwrap(),
-        Some(Revision::new(revision))
-    );
-    assert_eq!(
-        root_of(&manager, revision),
+        root_of(&manager, revision.value()),
         (Some(String::from("root")), true)
     );
 }
@@ -80,7 +77,7 @@ fn the_first_start_adopts_a_local_root() {
     std::fs::write(place.join("zone.toml"), LOCAL_ROOT).unwrap();
     let revision = manager.adopt(NOW).unwrap().expect("a first revision");
     assert_eq!(
-        root_of(&manager, revision),
+        root_of(&manager, revision.value()),
         (Some(String::from("root")), true)
     );
 }
@@ -147,7 +144,7 @@ fn a_rollback_to_a_revision_with_a_local_root_lands() {
         },
     };
     let without = manager.submit(delete, NOW + 10).unwrap().revision;
-    assert_eq!(root_of(&manager, without).0, None);
+    assert_eq!(root_of(&manager, without.value()).0, None);
     let back = Command {
         id: id("back"),
         origin: ChangeOrigin::Filesystem,
@@ -158,12 +155,9 @@ fn a_rollback_to_a_revision_with_a_local_root_lands() {
         .submit(back, NOW + 20)
         .expect("the rollback")
         .revision;
+    assert_eq!(manager.generations.current().unwrap(), Some(rolled));
     assert_eq!(
-        manager.generations.current().unwrap(),
-        Some(Revision::new(rolled))
-    );
-    assert_eq!(
-        root_of(&manager, rolled),
+        root_of(&manager, rolled.value()),
         (Some(String::from("root")), true)
     );
 }
@@ -184,10 +178,7 @@ fn a_manager_refuses_a_second_local_root() {
                 .contains("is \"local_root\" in zone the-root, and zone root is a local root too"),
         "{refused}"
     );
-    assert_eq!(
-        manager.generations.current().unwrap(),
-        Some(Revision::new(first))
-    );
+    assert_eq!(manager.generations.current().unwrap(), Some(first));
 }
 
 /// A change of the settings of a running local root lands through the check of a hand edit, with

@@ -125,7 +125,7 @@ pub async fn stale_for(
         Some(identity)
             if against
                 .tags
-                .contains(&config::RecordTag::of(base, &identity)) =>
+                .contains(&config::RecordTag::of(Revision::new(base), &identity)) =>
         {
             Ok(None)
         }
@@ -253,7 +253,7 @@ pub async fn submit(
         None => (
             match &against {
                 Some(against) => config::command_id_against("api", identity, against),
-                None => config::command_id("api", identity, base),
+                None => config::command_id("api", identity, Revision::new(base)),
             },
             Sent::Unkeyed,
         ),
@@ -280,8 +280,8 @@ pub async fn submit(
         #[cfg(test)]
         hooks::reach(hooks::Kind::Write, &key);
         match sent {
-            Sent::Keyed => config.submit_on(command, base, false, now),
-            Sent::Unkeyed => config.submit_without_key(command, Some(base), now),
+            Sent::Keyed => config.submit_on(command, Revision::new(base), false, now),
+            Sent::Unkeyed => config.submit_without_key(command, Some(Revision::new(base)), now),
         }
     });
     match tokio::time::timeout_at(deadline, writing).await {
@@ -352,7 +352,7 @@ pub async fn refuse<R>(
             summary.as_deref(),
             against.as_ref(),
             &detail,
-            base,
+            Revision::new(base),
             now,
         )
     });
@@ -394,7 +394,7 @@ pub async fn confirm(request: &Request<'_>) -> Result<(), Problem> {
     let now = crate::routes::now_seconds();
     let confirming = tokio::task::spawn_blocking(move || {
         let _place = place;
-        config.refuse_on(None, None, against.as_ref(), "", base, now)
+        config.refuse_on(None, None, against.as_ref(), "", Revision::new(base), now)
     });
     match tokio::time::timeout_at(deadline, confirming).await {
         Err(_) => Err(crate::routes::out_of_time()),

@@ -7,6 +7,7 @@ use super::super::after::AFTER_HEADS;
 use super::pending::{crashed, row};
 #[cfg(debug_assertions)]
 use crate::command::journal::record_submit::tests::DamageLedger as _;
+use tadoru_core::Revision;
 
 use super::{answer, id, stop_of, two_zones};
 use crate::command::ConfigManager;
@@ -85,7 +86,14 @@ fn a_candidate_of_a_zone_that_a_generation_lists_waits() {
     let (key, _command) = crashed(&manager, "k1", LandStep::Append);
     drop(manager);
     let (manager, _live, replayed) = restarted_with(&dir, |manager| {
-        generation(manager, "back", crate::Payload::Rollback { to: 1 }, 250);
+        generation(
+            manager,
+            "back",
+            crate::Payload::Rollback {
+                to: Revision::new(1),
+            },
+            250,
+        );
     });
     assert!(
         replayed.at_files.iter().any(|(zone, _)| *zone == id()),

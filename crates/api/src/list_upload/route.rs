@@ -333,9 +333,16 @@ pub async fn upload(
     // With `accept`, the pass of the source that takes the list, pinned to the revision that runs
     // it: the one that the upload made, or the one that already ran this text. A repeat runs none.
     let accepted = match (&landed, asked.accept) {
-        (Landed::Applied(applied), Some(checksum)) => {
-            Some(accept_pass(&state, &asked.source, applied.revision, checksum, deadline).await)
-        }
+        (Landed::Applied(applied), Some(checksum)) => Some(
+            accept_pass(
+                &state,
+                &asked.source,
+                applied.revision.value(),
+                checksum,
+                deadline,
+            )
+            .await,
+        ),
         (Landed::Unchanged(unchanged), Some(checksum)) => Some(
             accept_pass(
                 &state,
@@ -562,7 +569,7 @@ fn answer(
     };
     let uploaded = match landed {
         Landed::Applied(applied) => ListUploaded {
-            revision: Revision::new(applied.revision),
+            revision: applied.revision,
             command: Some(applied.id.to_string()),
             source,
             created,
@@ -573,7 +580,7 @@ fn answer(
             pass_running,
         },
         Landed::Repeat(repeated) => ListUploaded {
-            revision: Revision::new(repeated.first().revision),
+            revision: repeated.first().revision,
             command: Some(repeated.first().id.to_string()),
             source,
             created: None,

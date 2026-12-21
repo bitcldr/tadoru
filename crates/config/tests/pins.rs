@@ -9,6 +9,7 @@ use tadoru_core::Revision;
 use config::generation::{JournalMark, Scope, ZoneMarks};
 use config::{
     Against, ConfigGeneration, FileEntry, Payload, RecordTag, command_id, command_id_against,
+    command_id_salted,
 };
 use dns_proto::Serial;
 
@@ -26,7 +27,7 @@ fn payload() -> Payload {
 #[test]
 fn the_identifier_of_a_change_at_a_revision_is_the_same() {
     assert_eq!(
-        command_id("file", &payload(), 12).as_str(),
+        command_id("file", &payload(), Revision::new(12)).as_str(),
         "file:a24dc05d3150c0c60014ee18"
     );
 }
@@ -35,7 +36,14 @@ fn the_identifier_of_a_change_at_a_revision_is_the_same() {
 #[test]
 fn the_identifier_of_a_rollback_is_the_same() {
     assert_eq!(
-        command_id("api", &Payload::Rollback { to: 7 }, 12).as_str(),
+        command_id(
+            "api",
+            &Payload::Rollback {
+                to: Revision::new(7)
+            },
+            Revision::new(12)
+        )
+        .as_str(),
         "api:f8b9536023fdc42010a2d0fa"
     );
 }
@@ -45,8 +53,8 @@ fn the_identifier_of_a_rollback_is_the_same() {
 fn the_identifier_of_a_change_against_tags_is_the_same() {
     let against = Against {
         tags: vec![
-            RecordTag::of(12, &[0x5a; 32]),
-            RecordTag::of(13, &[0xa5; 32]),
+            RecordTag::of(Revision::new(12), &[0x5a; 32]),
+            RecordTag::of(Revision::new(13), &[0xa5; 32]),
         ],
         said: String::from("\"12.5a5a\""),
         named_strong: false,
@@ -62,7 +70,7 @@ fn the_identifier_of_a_change_against_tags_is_the_same() {
 #[test]
 fn the_identifier_of_a_salted_change_is_the_same() {
     assert_eq!(
-        command_id("cli", &payload(), 0x0123_4567_89ab_cdef).as_str(),
+        command_id_salted("cli", &payload(), 0x0123_4567_89ab_cdef).as_str(),
         "cli:ff74e9cd220a9b7bc580a59f"
     );
 }

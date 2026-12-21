@@ -370,7 +370,9 @@ fn one_sequence(seed: u64, seen: &mut std::collections::BTreeMap<(&'static str, 
                 (
                     "rollback",
                     both(zone_part, other_part),
-                    Payload::Rollback { to },
+                    Payload::Rollback {
+                        to: Revision::new(to),
+                    },
                 )
             }
             _ => continue,
@@ -395,9 +397,11 @@ fn one_sequence(seed: u64, seen: &mut std::collections::BTreeMap<(&'static str, 
                 assert_eq!(projected, expected_zone, "{case}: the configuration root");
                 model.zone = expected_zone;
                 model.other = expected_other;
-                model
-                    .revisions
-                    .push((*revision, model.zone.clone(), model.other.clone()));
+                model.revisions.push((
+                    (*revision).value(),
+                    model.zone.clone(),
+                    model.other.clone(),
+                ));
             }
             (Expect::Refused | Expect::Either, Err(CommandError::Invalid(_)))
             | (Expect::Either, Err(CommandError::Frozen(_))) => {

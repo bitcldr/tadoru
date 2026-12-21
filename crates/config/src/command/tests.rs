@@ -1180,7 +1180,7 @@ fn a_damaged_running_generation_stops_the_start() {
             )
             .unwrap();
     }
-    assert_eq!(manager.verified_current().unwrap(), Some(2));
+    assert_eq!(manager.verified_current().unwrap(), Some(Revision::new(2)));
 
     // One byte of the running generation, changed behind the server's back.
     let damaged = manager
@@ -1325,13 +1325,21 @@ fn a_rollback_is_the_way_off_a_damaged_generation() {
     .unwrap();
 
     let applied = manager
-        .submit(command("c3", Payload::Rollback { to: 1 }), 300)
+        .submit(
+            command(
+                "c3",
+                Payload::Rollback {
+                    to: Revision::new(1),
+                },
+            ),
+            300,
+        )
         .expect("a rollback reads revision 1, which verifies");
     assert_eq!(applied.revision, 3);
     assert_eq!(running(&manager, "server.toml"), "# the first\n");
     assert_eq!(
         manager.verified_current().unwrap(),
-        Some(3),
+        Some(Revision::new(3)),
         "the rollback left a head that does not verify"
     );
 }
@@ -1350,11 +1358,19 @@ fn a_rollback_works_with_the_running_directory_gone() {
     std::fs::remove_dir_all(manager.generations.directory(Revision::new(2))).unwrap();
 
     let applied = manager
-        .submit(command("c3", Payload::Rollback { to: 1 }), 300)
+        .submit(
+            command(
+                "c3",
+                Payload::Rollback {
+                    to: Revision::new(1),
+                },
+            ),
+            300,
+        )
         .expect("a rollback reads revision 1 and its own record");
     assert_eq!(applied.revision, 3);
     assert_eq!(running(&manager, "server.toml"), "# the first\n");
-    assert_eq!(manager.verified_current().unwrap(), Some(3));
+    assert_eq!(manager.verified_current().unwrap(), Some(Revision::new(3)));
 }
 
 /// The problem of a refused rollback, where it is the refusal of a target.
@@ -1416,7 +1432,15 @@ fn a_rollback_to_a_revision_that_failed_is_refused() {
     );
 
     let error = manager
-        .submit(command("back", Payload::Rollback { to: 2 }), 300)
+        .submit(
+            command(
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(2),
+                },
+            ),
+            300,
+        )
         .expect_err("revision 2 failed");
     let refused = refused_target(error);
     assert_eq!(
@@ -1469,7 +1493,15 @@ fn a_rollback_to_a_revision_that_failed_is_refused() {
         .submit(command("c8", replace("server.toml", "# fourth\n")), 700)
         .unwrap();
     manager
-        .submit(command("back-2", Payload::Rollback { to: 2 }), 800)
+        .submit(
+            command(
+                "back-2",
+                Payload::Rollback {
+                    to: Revision::new(2),
+                },
+            ),
+            800,
+        )
         .expect("a row that does not say failed is read as before");
     assert_eq!(running(&manager, "server.toml"), "# second\n");
 }
@@ -1492,7 +1524,15 @@ fn a_rollback_to_a_change_refused_before_its_stage_says_it_failed() {
         .unwrap();
     assert_eq!((row.state, row.generation), (CommandState::Failed, None));
     let error = manager
-        .submit(command("back", Payload::Rollback { to: 2 }), 300)
+        .submit(
+            command(
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(2),
+                },
+            ),
+            300,
+        )
         .expect_err("revision 2 failed");
     assert_eq!(
         refused_target(error).problem,
@@ -1500,7 +1540,15 @@ fn a_rollback_to_a_change_refused_before_its_stage_says_it_failed() {
     );
     // Control: a revision with no row at all keeps its own words.
     let error = manager
-        .submit(command("back-9", Payload::Rollback { to: 9 }), 400)
+        .submit(
+            command(
+                "back-9",
+                Payload::Rollback {
+                    to: Revision::new(9),
+                },
+            ),
+            400,
+        )
         .expect_err("there is no revision 9");
     assert!(
         refused_target(error)
@@ -1599,7 +1647,15 @@ fn pruning_keeps_the_generations_the_server_ran() {
 
     // Which is the point of keeping them: revision 1 can still be rolled back to.
     manager
-        .submit(command("c5", Payload::Rollback { to: 1 }), 300)
+        .submit(
+            command(
+                "c5",
+                Payload::Rollback {
+                    to: Revision::new(1),
+                },
+            ),
+            300,
+        )
         .expect("revision 1 is still on disk and still verifies");
     assert_eq!(running(&manager, "server.toml"), "# 1\n");
 }
@@ -1700,7 +1756,15 @@ fn a_rollback_to_content_that_is_gone_names_the_directory() {
     std::fs::remove_dir_all(&gone).unwrap();
 
     let error = manager
-        .submit(command("c3", Payload::Rollback { to: 1 }), 300)
+        .submit(
+            command(
+                "c3",
+                Payload::Rollback {
+                    to: Revision::new(1),
+                },
+            ),
+            300,
+        )
         .expect_err("revision 1's content is gone");
     let text = error.to_string();
     assert!(text.contains(&gone.display().to_string()), "{text}");
@@ -1765,7 +1829,7 @@ pub(crate) fn against(manager: &ConfigManager, revision: u64) -> Against {
         .unwrap()
         .unwrap_or([0; 32]);
     Against {
-        tags: vec![RecordTag::of(revision, &identity)],
+        tags: vec![RecordTag::of(Revision::new(revision), &identity)],
         said: format!("revision {revision}"),
         named_strong: true,
     }
@@ -1799,12 +1863,19 @@ fn a_tag_of_another_record_is_stale_under_the_lock() {
     assert_eq!(running(&manager, "server.toml"), "# first\n");
 
     let refused = manager
-        .refuse_on(None, None, Some(&other), "no zone x", 1, 300)
+        .refuse_on(None, None, Some(&other), "no zone x", Revision::new(1), 300)
         .expect_err("another record");
     assert!(matches!(refused, CommandError::Stale { .. }), "{refused}");
     let keyed = command("c4", replace("server.toml", "# keyed\n"));
     let refused = manager
-        .refuse_on(Some(&keyed), None, Some(&other), "no zone x", 1, 310)
+        .refuse_on(
+            Some(&keyed),
+            None,
+            Some(&other),
+            "no zone x",
+            Revision::new(1),
+            310,
+        )
         .expect_err("another record, with a key");
     assert!(matches!(refused, CommandError::Stale { .. }), "{refused}");
     assert_eq!(
@@ -1849,7 +1920,7 @@ fn a_record_that_does_not_read_is_no_stale_tag() {
         .expect_err("a record that does not read");
     assert!(!matches!(error, CommandError::Stale { .. }), "{error}");
     let error = manager
-        .refuse_on(None, None, Some(&sent), "no zone x", 1, 300)
+        .refuse_on(None, None, Some(&sent), "no zone x", Revision::new(1), 300)
         .expect_err("a record that does not read");
     assert!(matches!(error, CommandError::Storage(_)), "{error}");
 }
@@ -1884,7 +1955,7 @@ fn a_running_revision_with_no_record_is_no_stale_tag() {
             manager.control.lock_for_tests().execute(case, []).unwrap();
         }
         let error = manager
-            .refuse_on(None, None, Some(&sent), "no zone x", 1, 300)
+            .refuse_on(None, None, Some(&sent), "no zone x", Revision::new(1), 300)
             .expect_err("a record that does not name the running revision");
         assert!(
             matches!(error, CommandError::Storage(_)),
@@ -2019,9 +2090,7 @@ fn creating_and_deleting_a_file_each_make_one_revision() {
         )
         .unwrap();
 
-    let directory = manager
-        .generations
-        .directory(Revision::new(applied.revision));
+    let directory = manager.generations.directory(applied.revision);
     assert!(!directory.join("notes/example.md").exists());
     // The deletion is recorded, because an absent file is otherwise the
     // same as one that failed to copy.
@@ -2166,7 +2235,15 @@ fn a_generation_records_the_marks_of_each_journal() {
     assert_eq!(second.journals[0].head.checksum, head);
 
     manager
-        .submit(command("back", Payload::Rollback { to: 1 }), 300)
+        .submit(
+            command(
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(1),
+                },
+            ),
+            300,
+        )
         .unwrap();
     let third = manager
         .recorded_generation(Revision::new(3))
@@ -2275,7 +2352,15 @@ fn a_generation_records_the_marks_of_each_journal() {
         .control
         .stage_again_for_tests(&id("first"), &broken.to_bytes().unwrap());
     manager
-        .submit(command("back", Payload::Rollback { to: 1 }), 300)
+        .submit(
+            command(
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(1),
+                },
+            ),
+            300,
+        )
         .unwrap();
     let generation = manager
         .recorded_generation(Revision::new(3))
@@ -2299,7 +2384,15 @@ fn a_generation_records_the_marks_of_each_journal() {
         .unwrap();
     Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     manager
-        .submit(command("back", Payload::Rollback { to: 1 }), 300)
+        .submit(
+            command(
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(1),
+                },
+            ),
+            300,
+        )
         .unwrap();
     let generation = manager
         .recorded_generation(Revision::new(3))
@@ -3002,7 +3095,9 @@ fn a_rollback_inside_a_batch_is_refused_rather_than_panicking() {
                 "nested",
                 Payload::Batch(vec![
                     replace("server.toml", "# changed\n"),
-                    Payload::Rollback { to: 1 },
+                    Payload::Rollback {
+                        to: Revision::new(1),
+                    },
                 ]),
             ),
             100,
@@ -3264,10 +3359,7 @@ fn a_generation_at_its_bound_commits_and_one_byte_more_does_not() {
         .adopt(100)
         .expect("a generation at its bound")
         .expect("it was adopted");
-    let generation = manager
-        .recorded_generation(Revision::new(revision))
-        .unwrap()
-        .unwrap();
+    let generation = manager.recorded_generation(revision).unwrap().unwrap();
     let total: u64 = generation.manifest.iter().map(|entry| entry.bytes).sum();
     assert_eq!(total, MAX_TOTAL_BYTES);
 
@@ -3284,10 +3376,7 @@ fn a_generation_at_its_bound_commits_and_one_byte_more_does_not() {
             .contains(&format!("would be larger than {MAX_TOTAL_BYTES} bytes")),
         "{error}"
     );
-    assert_eq!(
-        manager.generations.current().unwrap(),
-        Some(Revision::new(revision))
-    );
+    assert_eq!(manager.generations.current().unwrap(), Some(revision));
 }
 
 /// A master file of exactly 16 MiB commits through a command and reads back from the config
@@ -3365,14 +3454,11 @@ fn a_list_file_at_its_bound_commits_and_an_edit_of_the_checkout_reaches_no_gener
         file.write_all(b"edited.example\n").unwrap();
     }
     for revision in [first, second] {
-        let generation = manager
-            .recorded_generation(Revision::new(revision))
-            .unwrap()
-            .unwrap();
+        let generation = manager.recorded_generation(revision).unwrap().unwrap();
         manager.generations.verify(&generation).unwrap();
         let kept = manager
             .generations
-            .directory(Revision::new(revision))
+            .directory(revision)
             .join("blocklists/ours.txt");
         assert_eq!(
             std::fs::read(&kept).unwrap(),
@@ -3681,7 +3767,7 @@ fn a_command_that_changes_nothing_is_found_running_and_a_change_is_not() {
     assert!(changed.revision > first.revision, "{changed:?}");
     assert_eq!(
         manager.generations.current().unwrap(),
-        Some(Revision::new(changed.revision))
+        Some(changed.revision)
     );
 }
 
@@ -3759,9 +3845,7 @@ fn the_check_of_touched_files_answers_as_the_whole_set_does() {
         Payload::Batch(vec![set("3"), replace("node.toml", "# changed\n")]),
         Payload::Batch(vec![]),
         Payload::Adopt,
-        Payload::Rollback {
-            to: revision.value(),
-        },
+        Payload::Rollback { to: revision },
         Payload::Batch(vec![
             delete("server.toml"),
             Payload::CreateFile {
@@ -3795,9 +3879,7 @@ fn the_check_of_touched_files_answers_as_the_whole_set_does() {
             "server.toml",
             "max_retries = 2\n",
         )])]),
-        Payload::Batch(vec![Payload::Rollback {
-            to: revision.value(),
-        }]),
+        Payload::Batch(vec![Payload::Rollback { to: revision }]),
     ];
     for (at, payload) in payloads.into_iter().enumerate() {
         let running = manager.files_of(revision.value()).unwrap();
@@ -3861,7 +3943,7 @@ fn close_waits_for_the_writer_that_holds_the_lock() {
         .expect("the command that held the lock landed");
     assert_eq!(
         manager.generations.current().unwrap(),
-        Some(Revision::new(applied.revision))
+        Some(applied.revision)
     );
     let refused = manager
         .submit(command("after", replace("server.toml", "# after\n")), 200)
@@ -3916,7 +3998,7 @@ fn a_writer_queued_before_the_close_refuses() {
     closer.join().unwrap();
     assert_eq!(
         manager.generations.current().unwrap(),
-        Some(Revision::new(landed.revision))
+        Some(landed.revision)
     );
 }
 
@@ -3941,11 +4023,8 @@ fn a_file_of_a_revision_is_none_where_the_walk_skips_its_name() {
     let (_dir, manager) = manager();
     let revision = manager.adopt(100).unwrap().unwrap();
     let draft = PathBuf::from("draft.md~");
-    let there = manager
-        .generations
-        .directory(Revision::new(revision))
-        .join(&draft);
-    let directory = manager.generations.directory(Revision::new(revision));
+    let there = manager.generations.directory(revision).join(&draft);
+    let directory = manager.generations.directory(revision);
     let mode = std::fs::metadata(&directory).unwrap().permissions();
     let mut open = mode.clone();
     #[allow(clippy::permissions_set_readonly_false)]
@@ -3953,8 +4032,13 @@ fn a_file_of_a_revision_is_none_where_the_walk_skips_its_name() {
     std::fs::set_permissions(&directory, open).unwrap();
     std::fs::write(&there, "# left behind\n").unwrap();
     std::fs::set_permissions(&directory, mode).unwrap();
-    assert!(!manager.files_of(revision).unwrap().contains_key(&draft));
-    assert_eq!(manager.file_of(revision, &draft).unwrap(), None);
+    assert!(
+        !manager
+            .files_of(revision.value())
+            .unwrap()
+            .contains_key(&draft)
+    );
+    assert_eq!(manager.file_of(revision.value(), &draft).unwrap(), None);
 }
 
 /// One file of a revision is read alone, as its manifest records it: the bytes of a file the
@@ -3969,14 +4053,19 @@ fn a_file_of_a_revision_is_read_alone_as_recorded() {
     let revision = applied.revision;
     let server = Path::new("server.toml");
     assert_eq!(
-        manager.file_of(revision, server).unwrap().as_deref(),
+        manager
+            .file_of(revision.value(), server)
+            .unwrap()
+            .as_deref(),
         Some(&b"# one\n"[..])
     );
     assert_eq!(
-        manager.file_of(revision, Path::new("absent.toml")).unwrap(),
+        manager
+            .file_of(revision.value(), Path::new("absent.toml"))
+            .unwrap(),
         None
     );
-    let error = manager.file_of(revision + 1, server).unwrap_err();
+    let error = manager.file_of(revision.value() + 1, server).unwrap_err();
     assert!(error.to_string().contains("no record"), "{error}");
     for outside in [
         "../server.toml",
@@ -3985,7 +4074,9 @@ fn a_file_of_a_revision_is_read_alone_as_recorded() {
         "notes/../server.toml",
     ] {
         assert_eq!(
-            manager.file_of(revision, Path::new(outside)).unwrap(),
+            manager
+                .file_of(revision.value(), Path::new(outside))
+                .unwrap(),
             None,
             "{outside:?}"
         );
@@ -3995,11 +4086,11 @@ fn a_file_of_a_revision_is_read_alone_as_recorded() {
     // rather than a file that is not there.
     let unrecorded = manager
         .generations
-        .directory(Revision::new(revision))
+        .directory(revision)
         .join("unrecorded.toml");
     std::fs::write(&unrecorded, "# not recorded\n").unwrap();
     let error = manager
-        .file_of(revision, Path::new("unrecorded.toml"))
+        .file_of(revision.value(), Path::new("unrecorded.toml"))
         .unwrap_err();
     assert!(
         error
@@ -4009,16 +4100,13 @@ fn a_file_of_a_revision_is_read_alone_as_recorded() {
     );
     std::fs::remove_file(&unrecorded).unwrap();
 
-    let copy = manager
-        .generations
-        .directory(Revision::new(revision))
-        .join("server.toml");
+    let copy = manager.generations.directory(revision).join("server.toml");
     let mut permissions = std::fs::metadata(&copy).unwrap().permissions();
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
     std::fs::set_permissions(&copy, permissions).unwrap();
     std::fs::write(&copy, "# damaged on disk\n").unwrap();
-    let error = manager.file_of(revision, server).unwrap_err();
+    let error = manager.file_of(revision.value(), server).unwrap_err();
     assert!(
         error
             .to_string()
@@ -4227,7 +4315,7 @@ fn refused_and_not_written(dir: &tempfile::TempDir, manager: &ConfigManager) -> 
     std::fs::write(&pointer, format!("{first}\n")).unwrap();
     let second = manager
         .control
-        .by_revision(Revision::new(first + 1))
+        .by_revision(Revision::new(first.value() + 1))
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -4236,7 +4324,7 @@ fn refused_and_not_written(dir: &tempfile::TempDir, manager: &ConfigManager) -> 
         "the write of failed failed"
     );
     assert!(second.generation.is_some(), "the stage recorded it");
-    (first, first + 1)
+    (first.value(), first.value() + 1)
 }
 
 #[cfg(debug_assertions)]
@@ -4265,7 +4353,15 @@ fn a_refusal_that_was_not_written_leaves_nothing_to_finish() {
     drop(manager);
 
     let reopened = ConfigManager::open(&roots_of(&dir)).unwrap();
-    let back = reopened.submit(command("back", Payload::Rollback { to: refused }), 200);
+    let back = reopened.submit(
+        command(
+            "back",
+            Payload::Rollback {
+                to: Revision::new(refused),
+            },
+        ),
+        200,
+    );
     assert!(back.is_err(), "{back:?}");
     assert_eq!(
         reopened.generations.current().unwrap(),
@@ -4283,7 +4379,7 @@ fn a_refusal_that_was_not_written_leaves_nothing_to_finish() {
         reopened.generations.current().unwrap(),
         Some(Revision::new(first))
     );
-    assert!(!reopened.kept().unwrap().contains(&refused));
+    assert!(!reopened.kept().unwrap().contains(&Revision::new(refused)));
 }
 
 #[cfg(debug_assertions)]
@@ -4343,7 +4439,15 @@ fn a_refusal_whose_generation_stays_is_refused_by_the_process() {
             .is_dir(),
         "the deletion failed"
     );
-    let back = manager.submit(command("back", Payload::Rollback { to: refused }), 200);
+    let back = manager.submit(
+        command(
+            "back",
+            Payload::Rollback {
+                to: Revision::new(refused),
+            },
+        ),
+        200,
+    );
     let Err(CommandError::Invalid(error)) = back else {
         panic!("the rollback is refused: {back:?}");
     };
@@ -4361,7 +4465,7 @@ fn a_refusal_whose_generation_stays_is_refused_by_the_process() {
 #[test]
 fn kept_is_an_error_where_the_store_does_not_list() {
     let (_dir, manager) = manager();
-    let applied: Vec<u64> = ["# one\n", "# two\n", "# three\n"]
+    let applied: Vec<Revision> = ["# one\n", "# two\n", "# three\n"]
         .iter()
         .enumerate()
         .map(|(at, text)| {
@@ -4371,18 +4475,18 @@ fn kept_is_an_error_where_the_store_does_not_list() {
         })
         .collect();
     assert_eq!(manager.kept().unwrap(), applied);
-    std::fs::remove_dir_all(manager.generations.directory(Revision::new(applied[1]))).unwrap();
+    std::fs::remove_dir_all(manager.generations.directory(applied[1])).unwrap();
     assert_eq!(manager.kept().unwrap(), [applied[0], applied[2]]);
 
     // A directory that a prune deletes between the read of the store and the read of its
     // metadata is not kept, and the listing still reads.
     use crate::generation::{FAIL_LISTING, ListingHook, VANISH_LISTING, VANISH_STORE};
-    let hook = ListingHook::set(&VANISH_LISTING, applied[2]);
+    let hook = ListingHook::set(&VANISH_LISTING, (applied[2]).value());
     let vanished = manager.kept();
     drop(hook);
     assert_eq!(vanished.unwrap(), [applied[0]]);
 
-    let hook = ListingHook::set(&FAIL_LISTING, applied[0]);
+    let hook = ListingHook::set(&FAIL_LISTING, (applied[0]).value());
     let failed = manager.kept();
     drop(hook);
     assert!(
@@ -4392,7 +4496,7 @@ fn kept_is_an_error_where_the_store_does_not_list() {
 
     // A store that goes while it is listed is an error too, not the short list of the entries
     // read before it went.
-    let hook = ListingHook::set(&VANISH_STORE, applied[0]);
+    let hook = ListingHook::set(&VANISH_STORE, (applied[0]).value());
     let gone = manager.kept();
     drop(hook);
     assert!(matches!(gone, Err(CommandError::Invalid(_))), "{gone:?}");
@@ -4628,7 +4732,7 @@ fn the_config_root_becomes_the_first_generation() {
     assert_eq!(manager.generations.current().unwrap(), None);
 
     let revision = manager.adopt(100).unwrap();
-    assert_eq!(revision, Some(1));
+    assert_eq!(revision, Some(Revision::new(1)));
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(1))
@@ -4650,7 +4754,7 @@ fn the_config_root_becomes_the_first_generation() {
 #[test]
 fn adopting_twice_makes_one_generation() {
     let (_dir, manager) = manager();
-    assert_eq!(manager.adopt(100).unwrap(), Some(1));
+    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
     assert_eq!(manager.adopt(200).unwrap(), None);
     assert_eq!(manager.adopt(300).unwrap(), None);
     assert_eq!(manager.generations.revisions(), vec![1]);
@@ -4669,7 +4773,7 @@ fn a_config_root_that_does_not_validate_is_not_adopted() {
 
     // Put right, the same root is adopted, as the revision after the refused one.
     std::fs::write(dir.path().join("config/server.toml"), "max_retries = 3\n").unwrap();
-    assert_eq!(manager.adopt(200).unwrap(), Some(2));
+    assert_eq!(manager.adopt(200).unwrap(), Some(Revision::new(2)));
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(2))
@@ -4720,7 +4824,7 @@ fn a_refused_adoption_is_judged_again_at_the_next_adopt() {
 
     // The same files, and a build or a machine that takes them.
     refusing.store(false, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(manager.adopt(200).unwrap(), Some(2));
+    assert_eq!(manager.adopt(200).unwrap(), Some(Revision::new(2)));
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(2))
@@ -4765,7 +4869,7 @@ fn an_adoption_the_last_run_did_not_finish_is_tried_again() {
     assert_eq!(recovered.discarded.len(), 1, "{recovered:?}");
     assert_eq!(manager.generations.current().unwrap(), None);
 
-    assert_eq!(manager.adopt(300).unwrap(), Some(2));
+    assert_eq!(manager.adopt(300).unwrap(), Some(Revision::new(2)));
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(2))
@@ -4820,7 +4924,7 @@ fn a_ledger_with_a_refusal_of_an_older_build_adopts() {
         )
         .unwrap();
 
-    assert_eq!(manager.adopt(200).unwrap(), Some(2));
+    assert_eq!(manager.adopt(200).unwrap(), Some(Revision::new(2)));
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(2))
@@ -4908,7 +5012,7 @@ fn a_first_start_that_stopped_before_its_mark_is_tried_again() {
         manager.first_start_unfinished().unwrap(),
         "a failed row is still an attempt"
     );
-    assert_eq!(manager.adopt(300).unwrap(), Some(2));
+    assert_eq!(manager.adopt(300).unwrap(), Some(Revision::new(2)));
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(2))
@@ -4938,7 +5042,7 @@ fn a_revision_with_a_failed_row_and_no_pointer_is_a_first_start() {
     assert!(manager.generations.directory(Revision::new(1)).is_dir());
     assert!(manager.first_start_unfinished().unwrap());
     assert!(manager.recover(300).unwrap().is_empty());
-    assert_eq!(manager.adopt(400).unwrap(), Some(2));
+    assert_eq!(manager.adopt(400).unwrap(), Some(Revision::new(2)));
     assert_eq!(
         manager.generations.current().unwrap(),
         Some(Revision::new(2))
@@ -4986,7 +5090,7 @@ fn a_lost_pointer_is_no_unfinished_first_start() {
     );
     std::fs::remove_dir_all(manager.generations.directory(Revision::new(7))).unwrap();
 
-    assert_eq!(manager.adopt(100).unwrap(), Some(1));
+    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
     assert!(!manager.first_start_unfinished().unwrap(), "a pointer");
     drop(manager);
     std::fs::remove_file(dir.path().join("state/generations/current")).unwrap();
@@ -5041,7 +5145,7 @@ fn two_adopts_at_once_make_one_generation() {
     let second = second.join().unwrap().unwrap();
 
     assert!(called.load(Ordering::SeqCst), "the second never called");
-    assert_eq!((first, second), (Some(1), None));
+    assert_eq!((first, second), (Some(Revision::new(1)), None));
     assert_eq!(entered.load(Ordering::SeqCst), 1, "a second adoption ran");
     assert_eq!(
         manager.generations.current().unwrap(),
@@ -5065,7 +5169,15 @@ fn a_rollback_is_a_new_revision_with_the_old_content() {
         .unwrap();
 
     let applied = manager
-        .submit(command("c3", Payload::Rollback { to: 1 }), 300)
+        .submit(
+            command(
+                "c3",
+                Payload::Rollback {
+                    to: Revision::new(1),
+                },
+            ),
+            300,
+        )
         .expect("revision 1 is in the log");
 
     assert_eq!(applied.revision, 3, "a rollback moved a number backwards");
@@ -5091,7 +5203,15 @@ fn a_rollback_to_a_revision_that_was_never_recorded_is_refused() {
         .unwrap();
 
     let error = manager
-        .submit(command("c2", Payload::Rollback { to: 7 }), 200)
+        .submit(
+            command(
+                "c2",
+                Payload::Rollback {
+                    to: Revision::new(7),
+                },
+            ),
+            200,
+        )
         .expect_err("there is no revision 7");
     assert!(
         error.to_string().contains("nothing to roll back to"),
@@ -5122,7 +5242,15 @@ fn a_rollback_refuses_a_generation_that_was_changed_on_disk() {
     .unwrap();
 
     let error = manager
-        .submit(command("c3", Payload::Rollback { to: 1 }), 300)
+        .submit(
+            command(
+                "c3",
+                Payload::Rollback {
+                    to: Revision::new(1),
+                },
+            ),
+            300,
+        )
         .expect_err("that generation is not what it was");
     assert!(error.to_string().contains("recorded as holding"), "{error}");
     // The words that `manual/server/troubleshooting.md` quotes for a rollback to such a directory.
@@ -5156,7 +5284,15 @@ fn a_rollback_refuses_a_generation_that_grew_a_file() {
     .unwrap();
 
     let error = manager
-        .submit(command("c3", Payload::Rollback { to: 1 }), 300)
+        .submit(
+            command(
+                "c3",
+                Payload::Rollback {
+                    to: Revision::new(1),
+                },
+            ),
+            300,
+        )
         .expect_err("that generation holds more than it was recorded as holding");
     assert!(error.to_string().contains("blocking.toml"), "{error}");
     assert_eq!(running(&manager, "server.toml"), "# the second\n");
@@ -5480,7 +5616,7 @@ fn an_unset_is_its_own_command() {
         setting: setting.into(),
     };
     let one = unset("server.toml", "max_retries");
-    let id = |payload: &Payload| command_id("api", payload, 4);
+    let id = |payload: &Payload| command_id("api", payload, Revision::new(4));
     let mut others = vec![
         unset("node.toml", "max_retries"),
         unset("server.toml", "minimum_ttl"),
@@ -5542,7 +5678,7 @@ fn an_unset_through_a_command_puts_the_default_back() {
     let text = running(&manager, "server.toml");
     // The documented line is back where the setting was, so the file is the one that shipped.
     assert_eq!(text, shipped);
-    let snapshot = manager.snapshot_of(applied.revision).unwrap();
+    let snapshot = manager.snapshot_of(applied.revision.value()).unwrap();
     assert_eq!(snapshot.server.max_retries(), 2);
     let again = manager
         .submit_if_changed(command("again", unset), 120)
@@ -5553,7 +5689,7 @@ fn an_unset_through_a_command_puts_the_default_back() {
     );
     assert_eq!(
         manager.generations.current().unwrap(),
-        Some(Revision::new(applied.revision))
+        Some(applied.revision)
     );
 }
 
@@ -5577,17 +5713,17 @@ fn an_unset_beside_comments_that_do_not_read_activates() {
         setting: "max_retries".into(),
     };
     let applied = manager.submit(command("unset", unset), 110).unwrap();
-    assert_eq!(applied.revision, adopted + 1);
+    assert_eq!(applied.revision, adopted.value() + 1);
     assert_eq!(running(&manager, "server.toml"), comments);
     let row = manager
         .control
-        .by_revision(Revision::new(applied.revision))
+        .by_revision(applied.revision)
         .unwrap()
         .unwrap();
     assert_eq!(row.state, CommandState::Activated);
     assert_eq!(
         manager
-            .snapshot_of(applied.revision)
+            .snapshot_of(applied.revision.value())
             .unwrap()
             .server
             .max_retries(),
@@ -5603,10 +5739,7 @@ fn an_unset_beside_comments_that_do_not_read_activates() {
         running(&manager, "server.toml"),
         "max_retries = 4\n# max_retries.a = 1\n"
     );
-    assert_eq!(
-        manager.generations.current().unwrap(),
-        Some(Revision::new(next.revision))
-    );
+    assert_eq!(manager.generations.current().unwrap(), Some(next.revision));
 }
 
 /// A broken text that reaches the edit is refused and recorded as `failed`: a value whose
@@ -5642,16 +5775,10 @@ fn a_broken_text_in_a_command_is_a_failed_row_and_the_next_command_lands() {
         }
         let row = manager.command_of(&id(name)).unwrap().expect("a row");
         assert_eq!(row.state, CommandState::Failed, "{name}");
-        assert_eq!(
-            manager.generations.current().unwrap(),
-            Some(Revision::new(running_before))
-        );
+        assert_eq!(manager.generations.current().unwrap(), Some(running_before));
     }
     let next = manager.submit(command("next", set("4")), 120).unwrap();
-    assert_eq!(
-        manager.generations.current().unwrap(),
-        Some(Revision::new(next.revision))
-    );
+    assert_eq!(manager.generations.current().unwrap(), Some(next.revision));
     assert!(running(&manager, "server.toml").contains("\nmax_retries = 4\n"));
 }
 
@@ -5681,7 +5808,7 @@ fn an_unset_reaches_a_key_of_a_table_and_refuses_an_unknown_key() {
     assert!(text.contains("\n[zones]\n"), "{text}");
     assert!(text.contains("\n# retry = 900\n"), "{text}");
     assert!(!text.contains("\nretry = 60"), "{text}");
-    let snapshot = manager.snapshot_of(applied.revision).unwrap();
+    let snapshot = manager.snapshot_of(applied.revision.value()).unwrap();
     assert_eq!(snapshot.server.zone_defaults().soa_times()[2], 900);
     for setting in ["nosuch", "zones.nosuch"] {
         let error = manager
@@ -5744,11 +5871,11 @@ fn an_unset_in_a_batch_is_one_revision_with_the_rest() {
     let text = running(&manager, "server.toml");
     assert!(text.contains("\nmax_retries = 4\n"), "{text}");
     assert!(!text.contains("\nminimum_ttl = "), "{text}");
-    let snapshot = manager.snapshot_of(applied.revision).unwrap();
+    let snapshot = manager.snapshot_of(applied.revision.value()).unwrap();
     assert_eq!(snapshot.server.max_retries(), 4);
     assert_eq!(
         manager.generations.current().unwrap(),
-        Some(Revision::new(applied.revision))
+        Some(applied.revision)
     );
 }
 
@@ -5790,7 +5917,7 @@ fn a_list_of_tables_replaces_the_blocks_through_a_command() {
         "max_retries = 5\n\n# home\n[[forward]]\nsuffix = \"b.lan\"\nto = [\"192.0.2.2\"]\n\n\
          [[forward]]\nsuffix = \"c.lan\"\nto = [\"192.0.2.3\"]\nrebind_protection = false\n"
     );
-    let snapshot = manager.snapshot_of(applied.revision).unwrap();
+    let snapshot = manager.snapshot_of(applied.revision.value()).unwrap();
     let suffixes: Vec<String> = snapshot
         .server
         .forwards()
@@ -5815,7 +5942,7 @@ fn a_list_of_tables_replaces_the_blocks_through_a_command() {
         running(&manager, "server.toml"),
         "max_retries = 5\n\n# home\n"
     );
-    let snapshot = manager.snapshot_of(gone.revision).unwrap();
+    let snapshot = manager.snapshot_of(gone.revision.value()).unwrap();
     assert!(snapshot.server.forwards().iter().next().is_none());
 }
 
@@ -5955,7 +6082,7 @@ fn a_client_key_is_bound_to_what_it_asked_for() {
     // And a derived identifier is not a chosen one, whatever the revision.
     assert_ne!(
         command_id_for_key("api", "k", &set("4")),
-        command_id("api", &set("4"), 0)
+        command_id("api", &set("4"), Revision::new(0))
     );
 }
 

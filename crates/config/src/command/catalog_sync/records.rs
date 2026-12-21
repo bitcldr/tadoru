@@ -87,7 +87,7 @@ fn parts_now<'a>(
         catalog,
         serial: held.copy().zone().soa().serial,
         copy: held.digest().octets(),
-        base: Some(RecordTag::of(revision, &identity)),
+        base: Some(RecordTag::of(Revision::new(revision), &identity)),
         plan: *plan.as_bytes(),
         release: release.map(|release| *release.as_bytes()),
         attempt,
@@ -142,7 +142,11 @@ fn a_release_after_a_rollback_runs_again_at_the_same_serial() {
     assert_eq!(planned.remove().len(), 3);
     assert!(server.meta(&id_of(TWO)).is_none());
 
-    let back = server.revise(Payload::Rollback { to: before }).unwrap();
+    let back = server
+        .revise(Payload::Rollback {
+            to: Revision::new(before),
+        })
+        .unwrap();
     assert!(
         server.meta(&id_of(TWO)).is_some(),
         "the rollback put it back"
@@ -159,7 +163,7 @@ fn a_release_after_a_rollback_runs_again_at_the_same_serial() {
 
     let (revision, planned) = applied(server.sync_try(Some(plan), 1));
     assert!(
-        revision > back,
+        revision > back.value(),
         "revision {revision} after the rollback {back}"
     );
     assert_ne!(revision, released);
@@ -818,7 +822,7 @@ fn each_part_of_the_id_of_a_try_changes_it_alone() {
         serial: Serial::new(7),
         copy: [1; 32],
         base: Some(RecordTag {
-            revision: 4,
+            revision: Revision::new(4),
             record: [2; 16],
         }),
         plan: [3; 32],
@@ -854,7 +858,7 @@ fn each_part_of_the_id_of_a_try_changes_it_alone() {
             "a new record at the same revision",
             SyncParts {
                 base: Some(RecordTag {
-                    revision: 4,
+                    revision: Revision::new(4),
                     record: [8; 16],
                 }),
                 ..base
@@ -864,7 +868,7 @@ fn each_part_of_the_id_of_a_try_changes_it_alone() {
             "the revision",
             SyncParts {
                 base: Some(RecordTag {
-                    revision: 5,
+                    revision: Revision::new(5),
                     record: [2; 16],
                 }),
                 ..base

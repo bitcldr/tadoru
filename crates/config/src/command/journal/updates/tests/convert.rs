@@ -115,7 +115,7 @@ fn served(live: &Live, id: &str) -> Option<&'static str> {
 }
 
 /// The rule and the setting of a refusal of the configuration, or the words of any other answer.
-pub(super) fn rule_of(answer: &Result<u64, CommandError>) -> (Option<Rule>, Option<String>) {
+pub(super) fn rule_of(answer: &Result<Revision, CommandError>) -> (Option<Rule>, Option<String>) {
     match answer {
         Err(CommandError::Invalid(error)) => (error.rule, error.setting.clone()),
         other => panic!("not a refusal of the configuration: {other:?}"),
@@ -547,7 +547,15 @@ fn after_a_move_the_journal_stays_and_a_rollback_brings_the_zone_back() {
             .any(|journal| journal.row.zone.as_deref() == Some("example-test"))
     );
     assert_eq!(served(&live, "example-two"), Some("stub"));
-    submitted(&manager, "back", Payload::Rollback { to: before }, 210).unwrap();
+    submitted(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(before),
+        },
+        210,
+    )
+    .unwrap();
     assert_eq!(served(&live, "example-test"), Some("primary"));
     assert_eq!(served(&live, "example-two"), None);
     assert_eq!(super::stub_patch::frames(&dir), frames_before);
@@ -611,7 +619,7 @@ fn a_convert_on_a_moved_base_goes_back_and_one_on_the_running_base_lands() {
     generation(&manager, "note", note(), 160);
     let moved = manager.submit_on(
         crate::command::tests::command("convert", payload.clone()),
-        base,
+        Revision::new(base),
         false,
         200,
     );
@@ -624,7 +632,7 @@ fn a_convert_on_a_moved_base_goes_back_and_one_on_the_running_base_lands() {
     manager
         .submit_on(
             crate::command::tests::command("convert", payload),
-            running_base,
+            Revision::new(running_base),
             false,
             210,
         )

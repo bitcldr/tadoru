@@ -48,7 +48,9 @@ fn a_rollback_after_a_delete_moves_past_the_row() {
     generation(
         &manager,
         "back",
-        Payload::Rollback { to: at_forty },
+        Payload::Rollback {
+            to: Revision::new(at_forty),
+        },
         NOW + 30,
     );
     assert_eq!(stop_in(&live, "lab-test"), Some(None));
@@ -77,7 +79,9 @@ fn a_rollback_after_a_delete_moves_past_the_row() {
     generation(
         &manager,
         "back",
-        Payload::Rollback { to: at_forty },
+        Payload::Rollback {
+            to: Revision::new(at_forty),
+        },
         NOW + 30,
     );
     assert!(running_text(&manager, "lab-test").contains("(40 3600"));
@@ -112,7 +116,9 @@ fn a_rollback_that_puts_back_an_apex_counts_from_its_row() {
     generation(
         &manager,
         "back",
-        Payload::Rollback { to: at_forty },
+        Payload::Rollback {
+            to: Revision::new(at_forty),
+        },
         NOW + 30,
     );
     assert_eq!(stop_in(&live, "lab-test"), Some(None));
@@ -135,7 +141,9 @@ fn a_rollback_that_puts_back_an_apex_counts_from_its_row() {
     generation(
         &manager,
         "back",
-        Payload::Rollback { to: at_forty },
+        Payload::Rollback {
+            to: Revision::new(at_forty),
+        },
         NOW + 30,
     );
     assert!(running_text(&manager, "lab-test").contains("(40 3600"));
@@ -222,7 +230,9 @@ fn a_rollback_counts_past_every_zone_that_serves_its_apex() {
         generation(
             &manager,
             "back",
-            Payload::Rollback { to: at_forty_one },
+            Payload::Rollback {
+                to: Revision::new(at_forty_one),
+            },
             NOW + 60,
         );
         assert_eq!(stop_in(&live, "example-test"), None);
@@ -280,7 +290,9 @@ fn a_rollback_of_a_zone_with_a_kept_journal_counts_from_its_row_alone() {
         generation(
             &manager,
             "back",
-            Payload::Rollback { to: with_zone },
+            Payload::Rollback {
+                to: Revision::new(with_zone),
+            },
             NOW + 30,
         );
         let expected = if updated { 3 } else { 1 };
@@ -324,7 +336,12 @@ fn lab_off_at(manager: &ConfigManager, serial: u32, now: i64) {
 /// set, the judgment and the gate of the generation.
 fn dry_stop(manager: &ConfigManager, to: u64, now: i64) -> Option<String> {
     let current = manager.generations.current().unwrap();
-    let rollback = crate::command::tests::command("dry-back", Payload::Rollback { to });
+    let rollback = crate::command::tests::command(
+        "dry-back",
+        Payload::Rollback {
+            to: Revision::new(to),
+        },
+    );
     let mut next =
         manager.locked_for_tests(|locked| locked.next_set(&rollback, current, now).unwrap());
     let revision = manager.control.next_revision().unwrap();
@@ -365,7 +382,9 @@ fn a_rollback_with_no_serial_ahead_of_the_others_stops_its_zone() {
         generation(
             &manager,
             "back",
-            Payload::Rollback { to: at_thousand },
+            Payload::Rollback {
+                to: Revision::new(at_thousand),
+            },
             NOW + 20,
         );
         let stop = stop_in(&live, "lab-test").unwrap();
@@ -416,7 +435,9 @@ fn a_rollback_whose_next_serial_is_not_ahead_of_each_stops_its_zone() {
         generation(
             &manager,
             "back",
-            Payload::Rollback { to: at_thousand },
+            Payload::Rollback {
+                to: Revision::new(at_thousand),
+            },
             NOW + 20,
         );
         crate::command::rollback::LOWERED.with(|bounds| bounds.set(None));
@@ -470,7 +491,9 @@ fn a_stronger_stop_wins_over_the_stop_of_a_rollback() {
     generation(
         &manager,
         "back",
-        Payload::Rollback { to: at_thousand },
+        Payload::Rollback {
+            to: Revision::new(at_thousand),
+        },
         NOW + 20,
     );
     let stop = stop_in(&live, "lab-test").unwrap().unwrap();
@@ -486,7 +509,9 @@ fn a_stronger_stop_wins_over_the_stop_of_a_rollback() {
     generation(
         &manager,
         "back",
-        Payload::Rollback { to: at_thousand },
+        Payload::Rollback {
+            to: Revision::new(at_thousand),
+        },
         NOW + 20,
     );
     let stop = stop_in(&live, "lab-test").unwrap().unwrap();
@@ -525,7 +550,14 @@ fn a_stronger_stop_wins_over_the_stop_of_a_rollback() {
     );
     super::generation::kept_frozen_journal(&dir, "new-test", 5);
     raise_row(&manager, "new.test", 5 + (1 << 31) - 1);
-    generation(&manager, "back", Payload::Rollback { to: made }, NOW + 30);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(made),
+        },
+        NOW + 30,
+    );
     let stop = stop_in(&live, "new-test").unwrap().unwrap();
     assert!(stop.contains("frozen at serial 5"), "{stop}");
 }
@@ -585,7 +617,9 @@ fn a_rollback_stop_leaves_a_wait_for_a_thaw_as_it_is() {
         generation(
             &manager,
             "back",
-            Payload::Rollback { to: before },
+            Payload::Rollback {
+                to: Revision::new(before),
+            },
             NOW + 110,
         );
         let stop = stop_in(&live, "new-test").unwrap().unwrap();
@@ -676,7 +710,14 @@ fn a_rollback_counts_past_the_update_of_a_zone_deleted_since() {
             ]),
             NOW + 40,
         );
-        generation(&manager, "back", Payload::Rollback { to: with_a }, NOW + 50);
+        generation(
+            &manager,
+            "back",
+            Payload::Rollback {
+                to: Revision::new(with_a),
+            },
+            NOW + 50,
+        );
         let expected = if updated { 43 } else { 42 };
         assert_eq!(stop_in(&live, "a-test"), Some(None));
         assert_eq!(served(&live, "a-test").0, expected, "updated: {updated}");
@@ -722,7 +763,14 @@ fn a_rollback_counts_no_serial_of_a_zone_with_no_copy() {
         }),
         NOW + 20,
     );
-    generation(&manager, "back", Payload::Rollback { to: at }, NOW + 30);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(at),
+        },
+        NOW + 30,
+    );
     assert_eq!(stop_in(&live, "lab-test"), Some(None));
     assert_eq!(served(&live, "lab-test").0, 3_000_000_000);
 }
@@ -772,7 +820,14 @@ fn a_rollback_to_a_secondary_puts_back_no_serial() {
         NOW + 40,
     );
     assert!(notes.is_empty() && stops.is_empty(), "{notes:?} {stops:?}");
-    generation(&manager, "back", Payload::Rollback { to: at }, NOW + 40);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(at),
+        },
+        NOW + 40,
+    );
     assert_eq!(
         stop_in(&live, "copy-test"),
         Some(Some(String::from(zone::Zone::UNLOADED)))

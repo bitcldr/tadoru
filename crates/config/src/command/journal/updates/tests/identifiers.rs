@@ -66,18 +66,18 @@ fn submit_on_answers_a_repeat_first_and_records_nothing_where_its_base_moved() {
     let base = manager.generations.current().unwrap().unwrap();
     let command = crate::command::tests::command("on-base", note());
     let error = manager
-        .submit_on(command.clone(), base.value() - 1, false, 300)
+        .submit_on(command.clone(), Revision::new(base.value() - 1), false, 300)
         .expect_err("a base that moved");
     assert!(matches!(error, CommandError::Moved { .. }), "{error}");
     assert!(manager.control.get(&command.id).unwrap().is_none());
     assert_eq!(manager.generations.current().unwrap(), Some(base));
     let applied = manager
-        .submit_on(command.clone(), base.value(), false, 310)
+        .submit_on(command.clone(), base, false, 310)
         .unwrap();
     assert_eq!(applied.revision, base.value() + 1);
     // The base is the old one now, and the repeat still gets its first answer.
     let error = manager
-        .submit_on(command, base.value(), false, 320)
+        .submit_on(command, base, false, 320)
         .expect_err("a repeat");
     assert!(
         matches!(&error, CommandError::AlreadyApplied(again) if again.revision == base.value() + 1),
@@ -104,28 +104,28 @@ fn refuse_on_records_a_refused_key_once_and_it_never_applies() {
             None,
             None,
             "no zone x",
-            base.value() - 1,
+            Revision::new(base.value() - 1),
             300,
         )
         .expect_err("a base that moved");
     assert!(matches!(error, CommandError::Moved { .. }), "{error}");
     assert!(manager.control.get(&command.id).unwrap().is_none());
     manager
-        .refuse_on(Some(&command), None, None, "no zone x", base.value(), 310)
+        .refuse_on(Some(&command), None, None, "no zone x", base, 310)
         .unwrap();
     let row = manager.control.get(&command.id).unwrap().unwrap();
     assert_eq!(row.state, CommandState::Failed);
     assert_eq!(row.problem.as_deref(), Some("no zone x"));
     let recorded = rows();
     let again = manager
-        .refuse_on(Some(&command), None, None, "no zone x", base.value(), 320)
+        .refuse_on(Some(&command), None, None, "no zone x", base, 320)
         .expect_err("a repeat");
     assert!(
         matches!(again, CommandError::AlreadyFailed { .. }),
         "{again}"
     );
     for error in [
-        manager.submit_on(command.clone(), base.value(), false, 330),
+        manager.submit_on(command.clone(), base, false, 330),
         manager.submit(command.clone(), 340),
     ]
     .map(|outcome| outcome.expect_err("the refused key"))
@@ -138,7 +138,7 @@ fn refuse_on_records_a_refused_key_once_and_it_never_applies() {
     assert_eq!(rows(), recorded);
     assert_eq!(manager.generations.current().unwrap(), Some(base));
     manager
-        .refuse_on(None, None, None, "no zone x", base.value(), 350)
+        .refuse_on(None, None, None, "no zone x", base, 350)
         .unwrap();
     assert_eq!(rows(), recorded);
     let stale = manager
@@ -147,7 +147,7 @@ fn refuse_on_records_a_refused_key_once_and_it_never_applies() {
             None,
             Some(&crate::command::tests::against(&manager, base.value() - 1)),
             "no zone x",
-            base.value(),
+            base,
             360,
         )
         .expect_err("a stale If-Match");
@@ -160,7 +160,7 @@ fn refuse_on_records_a_refused_key_once_and_it_never_applies() {
             None,
             Some(&crate::command::tests::against(&manager, base.value() - 1)),
             "no zone x",
-            base.value(),
+            base,
             370,
         )
         .expect_err("a stale If-Match with a key");
@@ -231,7 +231,8 @@ fn the_same_add_sent_twice_applies_once_and_is_never_repeated() {
 #[test]
 fn a_reused_id_is_told_apart_by_its_transport_not_its_sender() {
     let base = command("x", add("a", 1));
-    let derived = |command: &Command| crate::command::command_id("api", &command.payload, 3);
+    let derived =
+        |command: &Command| crate::command::command_id("api", &command.payload, Revision::new(3));
     let other = sent_by(base.clone(), stranger(), Transport::Tcp);
     let tls = sent_by(base.clone(), sender(), Transport::Tls);
     assert_ne!(derived(&base), derived(&other));
@@ -284,15 +285,15 @@ fn two_updates_get_two_identifiers() {
     let one = command("x", add("a", 1)).payload;
     let two = command("x", add("b", 2)).payload;
     assert_ne!(
-        crate::command::command_id("api", &one, 3),
-        crate::command::command_id("api", &two, 3)
+        crate::command::command_id("api", &one, Revision::new(3)),
+        crate::command::command_id("api", &two, Revision::new(3))
     );
     assert_ne!(
         crate::command::command_id_for_key("api", "key", &one),
         crate::command::command_id_for_key("api", "key", &two)
     );
     assert_eq!(
-        crate::command::command_id("api", &one, 3),
-        crate::command::command_id("api", &command("y", add("a", 1)).payload, 3)
+        crate::command::command_id("api", &one, Revision::new(3)),
+        crate::command::command_id("api", &command("y", add("a", 1)).payload, Revision::new(3))
     );
 }

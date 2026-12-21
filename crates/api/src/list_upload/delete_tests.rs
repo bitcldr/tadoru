@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tadoru_core::Revision;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -261,7 +262,9 @@ async fn a_delete_takes_both_in_one_revision_and_a_rollback_brings_both_back() {
         id: config::CommandId::new("test:rollback").unwrap(),
         origin: tadoru_core::ChangeOrigin::Filesystem,
         revision: None,
-        payload: Payload::Rollback { to: before },
+        payload: Payload::Rollback {
+            to: Revision::new(before),
+        },
     };
     server.manager.submit(rollback, 400).unwrap();
     assert_eq!(
@@ -525,7 +528,7 @@ async fn a_task_that_panics_names_the_command_and_not_its_text() {
     let identity = Payload::DeleteFile {
         path: PathBuf::from("blocklists/panics.txt"),
     };
-    let unkeyed = config::command_id("api", &identity, current(&server)).to_string();
+    let unkeyed = config::command_id("api", &identity, Revision::new(current(&server))).to_string();
     write_hooks::on(
         write_hooks::Kind::Write,
         unkeyed.clone(),
@@ -767,7 +770,14 @@ async fn a_stored_refusal_of_the_applier_answers_only_safe_words_on_its_repeat()
         };
         server
             .manager
-            .refuse_on(Some(&command), None, None, recorded, base, 500)
+            .refuse_on(
+                Some(&command),
+                None,
+                None,
+                recorded,
+                Revision::new(base),
+                500,
+            )
             .unwrap();
         let (status, body) = call(
             &server.router,

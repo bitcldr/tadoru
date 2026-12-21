@@ -16,6 +16,7 @@
 
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
+use tadoru_core::Revision;
 
 use axum::http::{HeaderMap, header};
 use config::{Against, RecordTag};
@@ -49,7 +50,7 @@ fn record_tag(opaque: &[u8]) -> Option<RecordTag> {
         *byte = (nibble(*high)? << 4) | nibble(*low)?;
     }
     Some(RecordTag {
-        revision: number,
+        revision: Revision::new(number),
         record: bytes,
     })
 }
@@ -246,7 +247,7 @@ pub(crate) async fn tag_of(state: &ApiState, revision: u64) -> Option<RecordTag>
         }
     };
     match identity {
-        Ok(Some(identity)) => Some(RecordTag::of(revision, &identity)),
+        Ok(Some(identity)) => Some(RecordTag::of(Revision::new(revision), &identity)),
         Ok(None) | Err(_) if UNTAGGED.swap(revision, Ordering::Relaxed) == revision => None,
         Ok(None) => {
             tracing::warn!(
@@ -274,7 +275,7 @@ pub(crate) fn tag_of_for_tests(manager: &config::ConfigManager, revision: u64) -
         .record_identity(revision)
         .unwrap()
         .expect("a record of the revision");
-    header(&RecordTag::of(revision, &identity))
+    header(&RecordTag::of(Revision::new(revision), &identity))
 }
 
 #[cfg(test)]
@@ -377,7 +378,7 @@ mod tests {
     /// strong; a strong tag that names no record taken as none.
     #[test]
     fn a_strong_tag_is_named_apart_from_weak_tags() {
-        let tag = header(&RecordTag::of(12, &identity()));
+        let tag = header(&RecordTag::of(Revision::new(12), &identity()));
         for (lines, strong, tags) in [
             (vec!["W/\"12.00\""], false, 0),
             (vec!["W/\"1\", W/\"2\""], false, 0),
@@ -398,7 +399,7 @@ mod tests {
     #[test]
     fn a_tag_reads_back_as_written() {
         for revision in [0, 1, 12, u64::MAX] {
-            let tag = RecordTag::of(revision, &identity());
+            let tag = RecordTag::of(Revision::new(revision), &identity());
             let text = header(&tag);
             let (number, record) = text.trim_matches('"').split_once('.').unwrap();
             assert_eq!(number, revision.to_string());
@@ -417,7 +418,7 @@ mod tests {
     /// Each of the 32 digits of the record part changed gives another tag.
     #[test]
     fn a_tag_with_one_digit_changed_is_another_tag() {
-        let tag = RecordTag::of(12, &identity());
+        let tag = RecordTag::of(Revision::new(12), &identity());
         let text = header(&tag);
         let start = text.find('.').unwrap() + 1;
         for position in start..start + 32 {
@@ -455,7 +456,7 @@ mod tests {
     /// weak tag, a revision alone and a tag of another server stay in the words and match nothing.
     #[test]
     fn every_line_and_every_tag_of_a_list_counts() {
-        let tag = header(&RecordTag::of(12, &identity()));
+        let tag = header(&RecordTag::of(Revision::new(12), &identity()));
         let listed = format!("\"11\", {tag}");
         let weak_first = format!("W/{tag}, , {tag}");
         for lines in [
@@ -465,7 +466,11 @@ mod tests {
             vec![weak_first.as_str()],
         ] {
             let read = of(&lines).unwrap().unwrap();
-            assert_eq!(read.tags, vec![RecordTag::of(12, &identity())], "{lines:?}");
+            assert_eq!(
+                read.tags,
+                vec![RecordTag::of(Revision::new(12), &identity())],
+                "{lines:?}"
+            );
         }
         let weak = of(&[&format!("W/{tag}")]).unwrap().unwrap();
         assert!(weak.tags.is_empty());
@@ -479,15 +484,21 @@ mod tests {
     /// tag with obs-text matches nothing, and the tag of the record beside it still counts.
     #[test]
     fn a_tab_and_obs_text_are_read_as_bytes() {
-        let tag = header(&RecordTag::of(12, &identity()));
+        let tag = header(&RecordTag::of(Revision::new(12), &identity()));
         let mut tabbed = format!("\t{tag}\t,\t\"x").into_bytes();
         tabbed.extend_from_slice(b"\xc3\"");
         let read = against_of(&[&tabbed]).unwrap().unwrap();
-        assert_eq!(read.tags, vec![RecordTag::of(12, &identity())]);
+        assert_eq!(
+            read.tags,
+            vec![RecordTag::of(Revision::new(12), &identity())]
+        );
         let obs: &[u8] = b"\"\xff\xfe\"";
         for lines in [vec![obs, tag.as_bytes()], vec![tag.as_bytes(), obs]] {
             let read = against_of(&lines).unwrap().unwrap();
-            assert_eq!(read.tags, vec![RecordTag::of(12, &identity())]);
+            assert_eq!(
+                read.tags,
+                vec![RecordTag::of(Revision::new(12), &identity())]
+            );
         }
         let alone = against_of(&[obs]).unwrap().unwrap();
         assert!(alone.tags.is_empty());
@@ -553,10 +564,14 @@ mod tests {
                 "{lines:?}"
             );
         }
-        let tag = header(&RecordTag::of(12, &identity()));
+        let tag = header(&RecordTag::of(Revision::new(12), &identity()));
         for lines in [vec!["", tag.as_str()], vec![tag.as_str(), ", ,"]] {
             let read = of(&lines).unwrap().unwrap();
-            assert_eq!(read.tags, vec![RecordTag::of(12, &identity())], "{lines:?}");
+            assert_eq!(
+                read.tags,
+                vec![RecordTag::of(Revision::new(12), &identity())],
+                "{lines:?}"
+            );
         }
         for refused in [
             vec!["*", ""],
@@ -745,7 +760,7 @@ mod tests {
                 let _ = read(&[&[first, second]]);
             }
         }
-        let tag = header(&RecordTag::of(12, &identity())).into_bytes();
+        let tag = header(&RecordTag::of(Revision::new(12), &identity())).into_bytes();
         let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
         for _ in 0..20_000 {
             seed = seed

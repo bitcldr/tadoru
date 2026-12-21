@@ -47,9 +47,9 @@ fn without(name: &str) -> (tempfile::TempDir, ConfigManager, u64) {
             100,
         )
         .unwrap();
-    assert!(!holds(&manager, applied.revision, name));
+    assert!(!holds(&manager, applied.revision.value(), name));
     assert!(!manager.roots.config.path.join(name).exists());
-    (dir, manager, applied.revision)
+    (dir, manager, applied.revision.value())
 }
 
 fn holds(manager: &ConfigManager, revision: u64, name: &str) -> bool {
@@ -118,7 +118,7 @@ fn an_unset_of_an_absent_file_is_no_change() {
             other => panic!("{name}: {other:?}"),
         }
         let applied = manager.submit(command("unset-key", unset), 200).unwrap();
-        assert!(!holds(&manager, applied.revision, name), "{name}");
+        assert!(!holds(&manager, applied.revision.value(), name), "{name}");
     }
 }
 
@@ -143,7 +143,7 @@ fn a_set_that_leaves_an_absent_file_empty_is_no_change() {
             other => panic!("{name}: {other:?}"),
         }
         let applied = manager.submit(command("empty-key", set), 200).unwrap();
-        assert!(!holds(&manager, applied.revision, name), "{name}");
+        assert!(!holds(&manager, applied.revision.value(), name), "{name}");
         assert!(!manager.roots.config.path.join(name).exists(), "{name}");
     }
 }
@@ -357,14 +357,14 @@ fn a_batch_creates_both_absent_files_or_neither() {
     assert_eq!(running(&manager), before);
     assert_eq!(manager.generations.revisions().len(), generations);
     for name in NAMES {
-        assert!(!holds(&manager, before, name));
+        assert!(!holds(&manager, before.value(), name));
         assert!(!manager.roots.config.path.join(name).exists(), "{name}");
     }
 
     let both = Payload::Batch(NAMES.map(|name| set_of(name).0).to_vec());
     let applied = manager.submit(command("both", both), 300).unwrap();
     // The refusal spent its number, and made no generation of it.
-    assert_eq!(applied.revision, before + 2);
+    assert_eq!(applied.revision, before.value() + 2);
     for name in NAMES {
         assert_eq!(text_of(&manager, name).0, set_of(name).1, "{name}");
     }
@@ -406,7 +406,9 @@ fn a_dry_run_of_an_absent_file_passes_and_keeps_nothing() {
     let mut change = command("dry", set_of(name).0);
     change.revision = Some(against(&manager, before));
     match manager.check(&change, true, 200).outcome {
-        Ok(CheckedChange::Passed { revision, .. }) => assert_eq!(revision, Some(before)),
+        Ok(CheckedChange::Passed { revision, .. }) => {
+            assert_eq!(revision, Some(Revision::new(before)))
+        }
         other => panic!("{other:?}"),
     }
     assert_eq!(manager.control.get(&id("dry")).unwrap(), None);
@@ -450,7 +452,10 @@ fn the_write_path_applies_two_writers_of_an_absent_file_in_order() {
                 .map(|writer| writer.join().unwrap().expect("a writer was refused"))
                 .collect()
         });
-        let mut revisions: Vec<u64> = answers.iter().map(|applied| applied.revision).collect();
+        let mut revisions: Vec<u64> = answers
+            .iter()
+            .map(|applied| applied.revision.value())
+            .collect();
         revisions.sort_unstable();
         assert_eq!(revisions, vec![before + 1, before + 2]);
         let later = usize::from(answers[1].revision > answers[0].revision);
@@ -515,7 +520,15 @@ fn a_rollback_takes_a_created_file_away_and_a_set_brings_it_back() {
     assert_eq!(text_of(&manager, name).0, written);
 
     manager
-        .submit(command("back", Payload::Rollback { to: before }), 300)
+        .submit(
+            command(
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(before),
+                },
+            ),
+            300,
+        )
         .unwrap();
     assert!(!holds(&manager, running(&manager), name));
     assert!(!manager.roots.config.path.join(name).exists());

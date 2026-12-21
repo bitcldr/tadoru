@@ -876,7 +876,7 @@ async fn the_history_writes_its_numbers_as_numbers() {
 fn the_entity_tag_of_a_revision_is_the_same() {
     let identity: [u8; 32] = core::array::from_fn(|at| u8::try_from(at).unwrap());
     assert_eq!(
-        crate::entity_tag::header(&config::RecordTag::of(12, &identity)),
+        crate::entity_tag::header(&config::RecordTag::of(Revision::new(12), &identity)),
         "\"12.000102030405060708090a0b0c0d0e0f\""
     );
 }

@@ -81,7 +81,7 @@ fn adopted(files: &[(&str, &str)]) -> (tempfile::TempDir, ConfigManager) {
     }
     assert_eq!(
         manager.adopt(100).unwrap(),
-        Some(1),
+        Some(Revision::new(1)),
         "the adoption takes it"
     );
     (dir, manager)
@@ -204,7 +204,7 @@ fn the_same_text_again_is_refused_and_not_unchanged() {
 
     let saved = manager.submit_if_changed(same("same-1"), 200);
     refused_at(&manager, saved, "records.zone", 5);
-    let based = manager.submit_on(same("same-2"), 1, true, 200);
+    let based = manager.submit_on(same("same-2"), Revision::new(1), true, 200);
     refused_at(&manager, based, "records.zone", 5);
     let dry = manager.check(&same("same-3"), true, 200).outcome;
     refused_at(&manager, dry, "records.zone", 5);
@@ -222,7 +222,7 @@ fn the_same_text_again_is_refused_and_not_unchanged() {
     ));
     assert!(matches!(
         manager.check(&meta("meta-2"), true, 210).outcome,
-        Ok(CheckedChange::Unchanged { revision: 1, .. })
+        Ok(CheckedChange::Unchanged { revision, .. }) if revision == 1
     ));
 }
 
@@ -244,7 +244,7 @@ fn an_edit_of_a_zone_keeps_the_warning_of_a_file_that_it_does_not_write() {
         .submit(command("edit", edit), 200)
         .expect("an edit of another file of the zone");
     assert_eq!(
-        warned(&manager, edited.revision),
+        warned(&manager, edited.revision.value()),
         [(String::from("a.zone"), 2)]
     );
     let meta = format!("{META}# kept by hand\n");
@@ -255,7 +255,7 @@ fn an_edit_of_a_zone_keeps_the_warning_of_a_file_that_it_does_not_write() {
         )
         .expect("an edit of zone.toml");
     assert_eq!(
-        warned(&manager, edited.revision),
+        warned(&manager, edited.revision.value()),
         [(String::from("a.zone"), 2)]
     );
     let set = Payload::Set {
@@ -267,7 +267,7 @@ fn an_edit_of_a_zone_keeps_the_warning_of_a_file_that_it_does_not_write() {
         .submit(command("set", set), 220)
         .expect("an edit of server.toml");
     assert_eq!(
-        warned(&manager, edited.revision),
+        warned(&manager, edited.revision.value()),
         [(String::from("a.zone"), 2)]
     );
 
@@ -446,13 +446,21 @@ fn a_rollback_to_such_a_file_is_taken() {
         .submit(command("mend", mend), 200)
         .expect("the mended file");
     let back = manager
-        .submit(command("back", Payload::Rollback { to: 1 }), 210)
+        .submit(
+            command(
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(1),
+                },
+            ),
+            210,
+        )
         .expect("a rollback to the first revision");
     assert_eq!(
-        warned(&manager, back.revision),
+        warned(&manager, back.revision.value()),
         [(String::from("records.zone"), 5)]
     );
-    let files = manager.files_of(back.revision).unwrap();
+    let files = manager.files_of(back.revision.value()).unwrap();
     let path = PathBuf::from(zone_file("records.zone"));
     assert_eq!(files[&path].0, ended.as_bytes());
 }
@@ -706,7 +714,7 @@ fn the_same_text_with_a_backslash_before_a_crlf_line_end_is_refused_again() {
     let at = ("records.zone", 5);
     let saved = manager.submit_if_changed(same("same-1"), 200);
     refused_with(&manager, saved, at, CRLF_REFUSAL);
-    let based = manager.submit_on(same("same-2"), 1, true, 200);
+    let based = manager.submit_on(same("same-2"), Revision::new(1), true, 200);
     refused_with(&manager, based, at, CRLF_REFUSAL);
     let dry = manager.check(&same("same-3"), true, 200).outcome;
     refused_with(&manager, dry, at, CRLF_REFUSAL);
@@ -739,7 +747,7 @@ fn a_file_with_a_backslash_before_a_crlf_line_end_is_old_where_it_runs_and_new_w
         .submit(command("edit", edit), 200)
         .expect("an edit of another file of the zone");
     assert_eq!(
-        warned_crlf(&manager, edited.revision),
+        warned_crlf(&manager, edited.revision.value()),
         [(String::from("a.zone"), 2, 1)]
     );
     let kept = format!("www2 IN A 192.0.2.10\r\n{escaped}");
@@ -800,13 +808,10 @@ fn a_file_with_a_backslash_before_a_crlf_line_end_loads_where_it_runs() {
         .submit(command("mend", mend), 400)
         .expect("the mended file");
     let back = manager
-        .submit(
-            command("back", Payload::Rollback { to: active.value() }),
-            410,
-        )
+        .submit(command("back", Payload::Rollback { to: active }), 410)
         .expect("a rollback to such a file");
     assert_eq!(
-        warned_crlf(&manager, back.revision),
+        warned_crlf(&manager, back.revision.value()),
         [(String::from("records.zone"), 5, 1)]
     );
 

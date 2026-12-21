@@ -704,7 +704,7 @@ pub(crate) async fn refuse_keyed_as(
             summary.as_deref(),
             against.as_ref(),
             &detail,
-            base,
+            Revision::new(base),
             now,
         )
     });
@@ -745,7 +745,7 @@ fn refused(
         CommandError::AlreadyApplied(applied) => (
             StatusCode::OK,
             Json(Applied {
-                revision: Revision::new(applied.revision),
+                revision: applied.revision,
                 command: applied.id.to_string(),
                 // A retry is answered with what the first attempt got, and what the
                 // log still carries is a fact about now rather than about then.
@@ -1016,7 +1016,11 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
         Ok(Some(id)) => id,
         Ok(None) => match &against {
             Some(against) => config::command_id_against("api", identity, against),
-            None => config::command_id("api", identity, base.unwrap_or(state.live.revision())),
+            None => config::command_id(
+                "api",
+                identity,
+                Revision::new(base.unwrap_or(state.live.revision())),
+            ),
         },
         Err(problem) => return Step::Answer(problem.into_response()),
     };
@@ -1056,9 +1060,9 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
         // Without a key, a repeat of a refused change is judged again as a new attempt, and a
         // repeat of one that landed or has not settled gets its first answer.
         let save = |command: Command, base: Option<u64>| match (keyed, base) {
-            (true, Some(base)) => config.submit_on(command, base, false, now),
+            (true, Some(base)) => config.submit_on(command, Revision::new(base), false, now),
             (true, None) => config.submit(command, now),
-            (false, base) => config.submit_without_key(command, base, now),
+            (false, base) => config.submit_without_key(command, base.map(Revision::new), now),
         };
         if !limited {
             return Written::Done(save(command, base));
@@ -1079,10 +1083,12 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
             }
             let pinned = match (base, granting.revision) {
                 (Some(base), Some(judged)) if base != judged => {
-                    return Written::Done(Err(CommandError::Moved { base }));
+                    return Written::Done(Err(CommandError::Moved {
+                        base: Revision::new(base),
+                    }));
                 }
                 (Some(base), _) => Some(base),
-                (None, judged) => judged,
+                (None, judged) => judged.map(Revision::value),
             };
             match save(command.clone(), pinned) {
                 Err(CommandError::Moved { .. }) if base.is_none() => continue,
@@ -1090,7 +1096,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
             }
         }
         Written::Done(Err(CommandError::Moved {
-            base: base.unwrap_or_default(),
+            base: Revision::new(base.unwrap_or_default()),
         }))
     });
 
@@ -1122,7 +1128,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
         Ok(Ok(applied)) => (
             StatusCode::OK,
             Json(Applied {
-                revision: Revision::new(applied.revision),
+                revision: applied.revision,
                 command: applied.id.to_string(),
                 // After the change, so a row written between the request and the
                 // change is counted.

@@ -1132,7 +1132,14 @@ fn a_listed_zone_pins_the_journal_of_its_header() {
         crate::command::journal::updates::tests::note(),
         250,
     );
-    generation(&manager, "back", crate::Payload::Rollback { to: 1 }, 300);
+    generation(
+        &manager,
+        "back",
+        crate::Payload::Rollback {
+            to: Revision::new(1),
+        },
+        300,
+    );
     let revision = manager.live.as_ref().unwrap().snapshot().revision;
     let record = manager
         .recorded_generation(Revision::new(revision))
@@ -1182,7 +1189,14 @@ fn a_listed_zone_pins_its_journals_from_zero() {
         crate::command::journal::updates::tests::note(),
         250,
     );
-    generation(&manager, "back", crate::Payload::Rollback { to: 1 }, 300);
+    generation(
+        &manager,
+        "back",
+        crate::Payload::Rollback {
+            to: Revision::new(1),
+        },
+        300,
+    );
     let revision = manager.live.as_ref().unwrap().snapshot().revision;
     let record = manager
         .recorded_generation(Revision::new(revision))
@@ -1606,7 +1620,14 @@ fn a_listed_zone_and_a_lost_journal_are_stored() {
         crate::command::journal::updates::tests::note(),
         250,
     );
-    generation(&manager, "back", Payload::Rollback { to: 1 }, 300);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(1),
+        },
+        300,
+    );
     let listed = stored(answer(
         &manager,
         &submission("example-test", "k1", None, "op"),
@@ -1723,7 +1744,14 @@ fn the_gates_answer_in_their_order() {
         .submit_update(update("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
-    generation(&manager, "back", Payload::Rollback { to: 1 }, 300);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(1),
+        },
+        300,
+    );
     assert_eq!(rule(&manager, "k3"), "version-moved");
     assert_eq!(
         rule_of(&stored(answer(
@@ -2516,12 +2544,7 @@ fn an_ns_add_takes_the_most_specific_key() {
     // A rollback lists a zone whose journal holds changes past the files that it puts back,
     // so a change waits for its checkpoint. The settings that the next change of the zone
     // plans with are those of the revision of both keys again.
-    generation(
-        &manager,
-        "back",
-        Payload::Rollback { to: both.value() },
-        440,
-    );
+    generation(&manager, "back", Payload::Rollback { to: both }, 440);
     let snapshot = live.snapshot();
     let zone = snapshot
         .zones

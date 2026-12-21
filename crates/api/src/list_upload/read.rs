@@ -281,7 +281,7 @@ fn answer(
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
     match identity {
         Some(identity) => {
-            let tag = config::RecordTag::of(revision, &identity);
+            let tag = config::RecordTag::of(Revision::new(revision), &identity);
             if let Ok(value) = HeaderValue::from_str(&crate::entity_tag::header(&tag)) {
                 response.headers_mut().insert(header::ETAG, value);
             }

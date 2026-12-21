@@ -167,7 +167,7 @@ fn a_carried_time_holds_over_a_crash_after_the_append_and_after_the_publication(
 
 /// The text of `records.zone` of the revision of `applied`.
 fn records_of(manager: &ConfigManager, applied: &crate::Applied) -> String {
-    let files = manager.files_of(applied.revision).unwrap();
+    let files = manager.files_of(applied.revision.value()).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     String::from_utf8_lossy(text).into_owned()
 }

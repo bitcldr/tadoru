@@ -328,7 +328,7 @@ async fn delete_of_a_catalog_takes_its_members() {
     let before = served.manager.verified_current().unwrap().unwrap();
     let (status, answer) = json_of(&served, send("DELETE", "/api/zones/catalog", "")).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(answer["revision"], before + 1, "one revision");
+    assert_eq!(answer["revision"], before.value() + 1, "one revision");
     for id in ["catalog", "shop-a", "shop-b"] {
         assert!(meta_of(&served, id).is_none(), "{id}");
     }

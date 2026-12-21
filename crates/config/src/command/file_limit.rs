@@ -78,7 +78,7 @@ fn older_set_of(manager: &ConfigManager, total: usize, prefix: &str) -> u64 {
         .unwrap();
     admit_any_count_for_tests(false);
     assert_eq!(running_count(manager), total);
-    applied.revision
+    applied.revision.value()
 }
 
 /// The count of a new set that a test of the room of a larger set gives, in place of
@@ -553,7 +553,7 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
     for revision in steps.chain([&down.revision]) {
         let row = rows
             .iter()
-            .find(|row| row.revision == Some(Revision::new(*revision)))
+            .find(|row| row.revision == Some(*revision))
             .expect("the row of each step");
         let stored = row.generation.as_ref().expect("a record");
         let record = ConfigGeneration::from_bytes(stored).unwrap();
@@ -590,7 +590,15 @@ fn a_rollback_keeps_the_room_of_a_command_and_never_grows() {
     let target = older_set_of(&manager, 125, "o");
     older_set_of(&manager, 130, "p");
     manager
-        .submit(command("back", Payload::Rollback { to: target }), 300)
+        .submit(
+            command(
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(target),
+                },
+            ),
+            300,
+        )
         .expect("a rollback that shrinks the set");
     assert_eq!(running_count(&manager), 125);
 
@@ -604,7 +612,15 @@ fn a_rollback_keeps_the_room_of_a_command_and_never_grows() {
     manager.submit(command("down", down), 310).unwrap();
     assert_eq!(running_count(&manager), 50);
     let refused = manager
-        .submit(command("grow", Payload::Rollback { to: target }), 320)
+        .submit(
+            command(
+                "grow",
+                Payload::Rollback {
+                    to: Revision::new(target),
+                },
+            ),
+            320,
+        )
         .unwrap_err();
     assert!(invalid(refused).ends_with(&format!(
         "revision {target} holds 125 files, more than the files that run now, and a \
@@ -650,18 +666,25 @@ fn a_rollback_is_the_way_out_of_a_damaged_set_past_the_count() {
         .expect_err("an edit over a damaged generation");
 
     let back = manager
-        .submit(command("back", Payload::Rollback { to: target }), 220)
+        .submit(
+            command(
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(target),
+                },
+            ),
+            220,
+        )
         .expect("the way out")
         .revision;
     assert_eq!(running_count(&manager), 125);
     drop(manager);
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
     manager.recover(300).unwrap();
-    assert_eq!(
-        manager.generations.current().unwrap(),
-        Some(Revision::new(back))
-    );
-    manager.snapshot_of(back).expect("the start reads it");
+    assert_eq!(manager.generations.current().unwrap(), Some(back));
+    manager
+        .snapshot_of(back.value())
+        .expect("the start reads it");
 }
 
 /// The ledger's bound holds a record of exactly its size, and refuses one byte more. Break: `>=` in
@@ -804,7 +827,9 @@ fn the_deletions_of_a_step_down_count_in_the_record() {
         100,
     );
     admit_any_count_for_tests(false);
-    let running = manager.files_of(staged.unwrap().revision).unwrap();
+    let running = manager
+        .files_of((staged.unwrap().revision).value())
+        .unwrap();
     assert_eq!(running.len(), base + 125, "the old set staged whole");
     assert!((0..125).all(|at| running.contains_key(&old(at))));
     let olds: BTreeSet<PathBuf> = (0..125).map(old).collect();

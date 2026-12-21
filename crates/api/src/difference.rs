@@ -256,7 +256,7 @@ fn compare(
     limit: usize,
 ) -> Result<Vec<u8>, Problem> {
     let row = config
-        .revisions(target.checked_add(1), 1)
+        .revisions(target.checked_add(1).map(Revision::new), 1)
         .map_err(|error| Problem::storage("The history could not be read", error))?
         .into_iter()
         .find(|row| row.revision == Some(Revision::new(target)));
@@ -266,7 +266,7 @@ fn compare(
     // (`ConfigManager::row_failed`).
     if row.as_ref().is_some_and(|row| config.row_failed(row)) {
         return Err(Problem::invalid(&config::ConfigManager::failed_refusal(
-            target,
+            Revision::new(target),
         )));
     }
     if !row.as_ref().is_some_and(config::holds_record) {
@@ -298,9 +298,9 @@ fn compare(
         Ok(None) => return Err(unread(None)),
         Err(error) => return Err(unread(Some(error))),
     };
-    let tag = crate::entity_tag::header(&config::RecordTag::of(running, &identity));
+    let tag = crate::entity_tag::header(&config::RecordTag::of(Revision::new(running), &identity));
     let kept = config.kept().map_err(|error| listing(&error))?;
-    if target != running && kept.binary_search(&target).is_err() {
+    if target != running && kept.binary_search(&Revision::new(target)).is_err() {
         return Err(not_kept());
     }
     let written =
@@ -366,10 +366,10 @@ fn after_a_failed_read(config: &config::ConfigManager, pair: &Pair, failed: Unre
         Ok(kept) => kept,
         Err(error) => return listing(&error),
     };
-    if kept.binary_search(&pair.target).is_err() {
+    if kept.binary_search(&Revision::new(pair.target)).is_err() {
         return Problem::not_found(format!("revision {} is not kept", pair.target));
     }
-    if kept.binary_search(&pair.running).is_err() {
+    if kept.binary_search(&Revision::new(pair.running)).is_err() {
         return Problem::unavailable(format!(
             "revision {} stopped running and went while it was read. Read the difference again",
             pair.running

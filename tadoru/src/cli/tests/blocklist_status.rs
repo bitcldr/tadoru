@@ -157,7 +157,7 @@ fn a_start_serves(roots: &Roots) -> Vec<String> {
     }
     let revision = manager.verified_current().unwrap().unwrap();
     drop(manager);
-    load_serves(roots, revision)
+    load_serves(roots, revision.value())
 }
 
 /// The state and the rules of the one row of the status with the server stopped.
@@ -424,7 +424,10 @@ fn the_status_and_a_start_judge_a_damaged_list_file_alike() {
     // The check of the revision, then another inode in place of its file, so no linked copy
     // changes.
     let manager = open(&roots).unwrap();
-    assert_eq!(manager.verified_current().unwrap(), Some(revision));
+    assert_eq!(
+        manager.verified_current().unwrap(),
+        Some(Revision::new(revision))
+    );
     let file = manager
         .generations()
         .directory(Revision::new(revision))

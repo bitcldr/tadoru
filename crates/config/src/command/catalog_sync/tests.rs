@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use tadoru_core::Revision;
 
 use tadoru_core::{ChangeOrigin, CommandState};
 use zone::ZoneId;
@@ -72,7 +73,7 @@ pub(super) fn meta_path(id: &ZoneId) -> PathBuf {
 /// The revision and the plan of a sync that applied.
 pub(super) fn applied(synced: Result<Synced, CommandError>) -> (u64, Planned) {
     match synced {
-        Ok(Synced::Applied { applied, planned }) => (applied.revision, planned),
+        Ok(Synced::Applied { applied, planned }) => (applied.revision.value(), planned),
         other => panic!("the sync did not apply: {other:?}"),
     }
 }
@@ -1183,10 +1184,14 @@ fn a_sync_goes_through_its_own_entry_alone() {
     }
     let keyed = server.sync_command("keyed", None);
     let now = server.now();
-    let refused =
-        server
-            .manager()
-            .refuse_on(Some(&keyed), None, None, "a refusal of a test", base, now);
+    let refused = server.manager().refuse_on(
+        Some(&keyed),
+        None,
+        None,
+        "a refusal of a test",
+        Revision::new(base),
+        now,
+    );
     assert!(
         matches!(refused, Err(CommandError::Invalid(_))),
         "{refused:?}"

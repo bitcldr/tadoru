@@ -46,7 +46,7 @@ fn listed(server: &Server, serial: u32, count: usize, name: &str) -> Result<u64,
         .load(&catalog_id(), catalog_copy(serial, &members))
         .unwrap();
     match server.sync_as(name) {
-        Ok(super::Synced::Applied { applied, .. }) => Ok(applied.revision),
+        Ok(super::Synced::Applied { applied, .. }) => Ok(applied.revision.value()),
         Ok(other) => Err(format!("{other:?}")),
         Err(error) => Err(error.to_string()),
     }
@@ -80,7 +80,7 @@ fn an_activated_sync_counts_by_its_finish_inside_the_window() {
             ),
         })
         .unwrap();
-    assert!(row(&since(&server, 0), operator).is_none());
+    assert!(row(&since(&server, 0), operator.value()).is_none());
 }
 
 /// A sync that a check refused writes a `failed` row, which never counts. The read above a

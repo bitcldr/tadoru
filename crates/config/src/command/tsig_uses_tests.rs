@@ -68,7 +68,7 @@ fn the_snapshot_and_the_generation_give_the_same_places() {
     ]);
     let applied = manager.submit(command("uses", batch), 100).unwrap();
     let of_snapshot = KeyUses::of(&live.snapshot());
-    let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
+    let of_files = KeyUses::of_generation(&manager, applied.revision.value()).unwrap();
     assert_eq!(of_snapshot, of_files);
     assert_eq!(
         of_files.of_key(&named("Xfr.Example")),
@@ -101,7 +101,7 @@ fn a_generation_whose_rules_do_not_read_is_an_error() {
         .unwrap();
     // The generation as its record names it reads. The same rules through the reader, written
     // wrong, refuse.
-    assert!(KeyUses::of_generation(&manager, applied.revision).is_ok());
+    assert!(KeyUses::of_generation(&manager, applied.revision.value()).is_ok());
     let table: toml::Table = toml::from_str("[transfer]\nallow = [{ key = [] }]\n").unwrap();
     let read = super::super::tsig_uses::testing::rules_for_tests(table.get("transfer"));
     assert!(read.is_err(), "{read:?}");
@@ -128,7 +128,7 @@ fn the_rules_of_updates_name_their_keys_in_both_reads() {
     ]);
     let applied = manager.submit(command("updates", batch), 100).unwrap();
     let of_snapshot = KeyUses::of(&live.snapshot());
-    let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
+    let of_files = KeyUses::of_generation(&manager, applied.revision.value()).unwrap();
     assert_eq!(of_snapshot, of_files);
     assert_eq!(
         of_files.of_key(&named("xfr.example")),
@@ -161,7 +161,7 @@ fn the_rules_of_a_forward_name_their_keys_in_both_reads() {
     )]);
     let applied = manager.submit(command("forwards", batch), 100).unwrap();
     let of_snapshot = KeyUses::of(&live.snapshot());
-    let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
+    let of_files = KeyUses::of_generation(&manager, applied.revision.value()).unwrap();
     assert_eq!(of_snapshot, of_files);
     let places = of_files.of_key(&named("xfr.example"));
     assert_eq!(
@@ -236,7 +236,7 @@ fn the_key_of_a_notify_is_named_in_both_reads() {
     ]);
     let applied = manager.submit(command("notify", batch), 100).unwrap();
     let of_snapshot = KeyUses::of(&live.snapshot());
-    let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
+    let of_files = KeyUses::of_generation(&manager, applied.revision.value()).unwrap();
     assert_eq!(of_snapshot, of_files);
     let places = of_files.of_key(&named("notify.example"));
     assert_eq!(
@@ -290,7 +290,7 @@ fn the_key_of_the_primaries_is_named_in_both_reads() {
     ]);
     let applied = manager.submit(command("primaries", batch), 100).unwrap();
     let of_snapshot = KeyUses::of(&live.snapshot());
-    let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
+    let of_files = KeyUses::of_generation(&manager, applied.revision.value()).unwrap();
     assert_eq!(of_snapshot, of_files);
     assert_eq!(
         of_files.of_key(&named("shop.key")),
@@ -346,7 +346,7 @@ fn the_keys_of_the_tables_of_a_catalog_are_named_in_both_reads() {
     ]);
     let applied = manager.submit(command("uses", batch), 100).unwrap();
     let of_snapshot = KeyUses::of(&live.snapshot());
-    let of_files = KeyUses::of_generation(&manager, applied.revision).unwrap();
+    let of_files = KeyUses::of_generation(&manager, applied.revision.value()).unwrap();
     assert_eq!(of_snapshot, of_files);
     let places = of_files.of_key(&named("xfr.example"));
     assert_eq!(

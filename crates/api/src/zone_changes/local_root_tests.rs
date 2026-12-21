@@ -20,7 +20,7 @@ fn problem(answer: &Value) -> (String, Option<String>, String) {
 /// The `zone.toml` of zone `id` in the revision that runs, or `None`.
 fn meta_of(rooted: &Rooted, id: &str) -> Option<String> {
     let revision = rooted.manager.verified_current().unwrap().unwrap();
-    let files = rooted.manager.files_of(revision).unwrap();
+    let files = rooted.manager.files_of(revision.value()).unwrap();
     files
         .get(std::path::Path::new(&format!("zones/{id}/zone.toml")))
         .map(|(bytes, _)| String::from_utf8(bytes.clone()).unwrap())

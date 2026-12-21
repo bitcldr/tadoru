@@ -136,7 +136,7 @@ fn a_held_pair_in_another_case_stays() {
 /// A manager with revision 1 adopted.
 fn adopted() -> (tempfile::TempDir, ConfigManager) {
     let (dir, manager) = manager();
-    assert_eq!(manager.adopt(100).unwrap(), Some(1));
+    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
     (dir, manager)
 }
 
@@ -165,10 +165,11 @@ fn generation_dirs(manager: &ConfigManager) -> Vec<String> {
 
 /// The revision that `payload` makes, under the name `name`.
 fn lands(manager: &ConfigManager, name: &str, payload: Payload) -> u64 {
-    manager
+    (manager
         .submit(command(name, payload), 200)
         .unwrap_or_else(|error| panic!("{name}: {error}"))
-        .revision
+        .revision)
+        .value()
 }
 
 /// The refusal of `payload` under the name `name`, which leaves a failed row, the pointer where it
@@ -232,7 +233,13 @@ fn the_write_path_keeps_the_names_of_the_running_revision() {
     let error = refusal(&manager, "rename", rename);
     assert_eq!(error.file, manager.roots.config.path.join("notes-è.md"));
     lands(&manager, "delete", delete("notes-é.md"));
-    lands(&manager, "back", Payload::Rollback { to: held });
+    lands(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(held),
+        },
+    );
 }
 
 /// `notes.md` beside a held `Notes.md` is refused through the write path, and a rename that
@@ -299,7 +306,7 @@ fn a_rename_by_hand_that_changes_the_case_alone_lands() {
         let passed = reconciler.reconcile(400).unwrap();
         assert!(passed.refused.is_empty(), "{from} -> {to}: {passed:?}");
         assert_eq!(passed.applied.len(), 1, "{from} -> {to}: {passed:?}");
-        let files = manager.files_of(passed.applied[0].1).unwrap();
+        let files = manager.files_of((passed.applied[0].1).value()).unwrap();
         assert!(
             files.keys().any(|path| path.starts_with(to)),
             "{from} -> {to}"
@@ -414,7 +421,7 @@ fn a_first_boot_refuses_a_name_outside_ascii() {
                 assert!(error.to_string().contains(OUTSIDE), "{error}");
                 assert_eq!(manager.generations.current().unwrap(), None);
             }
-            _ => assert_eq!(adopted.unwrap(), Some(1)),
+            _ => assert_eq!(adopted.unwrap(), Some(Revision::new(1))),
         }
     }
 }

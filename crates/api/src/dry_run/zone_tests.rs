@@ -341,7 +341,7 @@ async fn a_keyed_refusal_between_two_tries_answers_at_the_second() {
                     None,
                     None,
                     "refused by another try",
-                    base.value(),
+                    base,
                     1000,
                 )
                 .unwrap();

@@ -558,7 +558,7 @@ fn a_restore_takes_wide_load_balancers_in_the_history_alone() {
     };
     let named_value: toml::Value = toml::from_str(&format!("v = {named}")).unwrap();
     assert_eq!(running(&roots).as_ref(), named_value.get("v"));
-    let refused = rollback(&roots, earlier).expect_err("the rollback of the wide list");
+    let refused = rollback(&roots, earlier.value()).expect_err("the rollback of the wide list");
     assert!(
         refused.contains("proxy_protocol_from") && refused.contains("2000::/4"),
         "{refused}"
@@ -622,7 +622,7 @@ fn a_restore_takes_a_skipped_list_path_in_the_history_alone() {
     std::fs::remove_dir_all(&roots.config.path).unwrap();
     std::fs::remove_dir_all(&roots.state.path).unwrap();
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
-    let refused = rollback(&roots, earlier).expect_err("the rollback to the skipped path");
+    let refused = rollback(&roots, earlier.value()).expect_err("the rollback to the skipped path");
     assert!(
         refused.contains("source home names .local-list"),
         "{refused}"
@@ -737,7 +737,7 @@ fn a_restore_refuses_a_list_path_in_another_case_where_it_runs_alone() {
     std::fs::remove_dir_all(&roots.config.path).unwrap();
     std::fs::remove_dir_all(&roots.state.path).unwrap();
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
-    let refused = rollback(&roots, earlier).expect_err("the rollback to the alias");
+    let refused = rollback(&roots, earlier.value()).expect_err("the rollback to the alias");
     assert!(
         refused.contains(&format!(
             "Revision {earlier} cannot run again. Choose another revision, or change path to \
@@ -815,8 +815,8 @@ fn older_set_of(roots: &Roots, total: usize, prefix: &str) -> u64 {
     );
     config::admit_any_count_for_tests(false);
     let revision = applied.unwrap().revision;
-    assert_eq!(manager.files_of(revision).unwrap().len(), total);
-    revision
+    assert_eq!(manager.files_of(revision.value()).unwrap().len(), total);
+    revision.value()
 }
 
 /// An archive of `roots` with no ledger, as `restore_era::archive_with_no_ledger` makes one, at
@@ -1129,7 +1129,7 @@ fn a_restore_refuses_the_record_of_another_revision_under_its_pointer() {
             .lock_for_tests()
             .execute(
                 "UPDATE commands SET generation = ?1 WHERE revision = ?2",
-                (other.as_slice(), i64::try_from(second).unwrap()),
+                (other.as_slice(), i64::try_from(second.value()).unwrap()),
             )
             .unwrap();
         assert_eq!(written, 1);
@@ -1140,7 +1140,7 @@ fn a_restore_refuses_the_record_of_another_revision_under_its_pointer() {
         state_root: carried.clone(),
         telemetry: false,
         passphrase: None,
-        revision: Revision::new(second),
+        revision: second,
         version: String::from("0.1.0"),
         witness: false,
     };
@@ -1195,7 +1195,10 @@ fn a_restore_takes_a_history_past_the_count_and_refuses_its_rollback() {
                 200,
             )
             .unwrap();
-        assert_eq!(manager.files_of(applied.revision).unwrap().len(), 95);
+        assert_eq!(
+            manager.files_of(applied.revision.value()).unwrap().len(),
+            95
+        );
     }
     backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
     std::fs::remove_dir_all(&roots.config.path).unwrap();
@@ -1302,7 +1305,7 @@ fn a_restore_takes_an_earlier_generation_that_trusts_a_whole_family() {
     std::fs::remove_dir_all(&roots.config.path).unwrap();
     std::fs::remove_dir_all(&roots.state.path).unwrap();
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
-    let refused = rollback(&roots, wide).expect_err("the rollback of a whole family");
+    let refused = rollback(&roots, wide.value()).expect_err("the rollback of a whole family");
     assert!(
         refused.contains("http_trust")
             && refused.contains("the allow entries together hold every public IPv4 address"),
@@ -1431,7 +1434,7 @@ fn a_restore_takes_a_stub_at_a_cut_that_an_update_added() {
         .with_live(std::sync::Arc::clone(&live));
     manager.recover(500).unwrap();
     let revision = manager.verified_current().unwrap().unwrap();
-    let held = manager.snapshot_of(revision).unwrap();
+    let held = manager.snapshot_of(revision.value()).unwrap();
     manager
         .zones()
         .replay_and_publish(held, |snapshot| {

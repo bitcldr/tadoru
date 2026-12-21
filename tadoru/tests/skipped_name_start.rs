@@ -14,6 +14,7 @@ mod common;
 use std::io::BufRead as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use tadoru_core::Revision;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
@@ -42,7 +43,10 @@ fn a_start_says_once_that_the_running_revision_records_a_skipped_name() {
     state::testing::state_file(&roots.state.path).expect("the state file is made");
     {
         let manager = config::ConfigManager::open(&roots).expect("the manager opens");
-        assert_eq!(manager.adopt(100).expect("the adoption"), Some(1));
+        assert_eq!(
+            manager.adopt(100).expect("the adoption"),
+            Some(Revision::new(1))
+        );
         config::older_build_for_tests(&manager, true);
         let created = config::Command {
             id: config::CommandId::new("older-build").expect("an id"),

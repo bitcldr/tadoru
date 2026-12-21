@@ -68,10 +68,10 @@ fn submitted(
     };
     let revision = manager.submit(command, 200).expect("the revision").revision;
     let blocking = manager
-        .snapshot_of(revision)
+        .snapshot_of(revision.value())
         .expect("the snapshot of the revision")
         .blocking;
-    (revision, blocking)
+    (revision.value(), blocking)
 }
 
 /// Each file with its text in one new revision, made or replaced, and the revision with its
@@ -909,7 +909,12 @@ async fn a_start_serves_no_stored_set_of_another_list_file() {
     let outcome = passed(&manager, &upload).await;
     assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
     assert_eq!(served(&manager, uploaded, &upload).await, ["ours"]);
-    let (rolled, back) = submitted(&manager, config::Payload::Rollback { to: 1 });
+    let (rolled, back) = submitted(
+        &manager,
+        config::Payload::Rollback {
+            to: Revision::new(1),
+        },
+    );
     assert_eq!(
         served(&manager, rolled, &back).await,
         Vec::<String>::new(),
@@ -1015,7 +1020,10 @@ async fn a_list_file_replaced_after_the_check_of_the_revision_does_not_serve() {
     let outcome = stored_from_checkout(&manager, &first, &four("e")).await;
     assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
 
-    assert_eq!(manager.verified_current().expect("the check"), Some(1));
+    assert_eq!(
+        manager.verified_current().expect("the check"),
+        Some(Revision::new(1))
+    );
     let file = manager
         .generations()
         .directory(Revision::new(1))
@@ -4062,7 +4070,12 @@ async fn a_rollback_that_mends_a_damaged_file_is_read_at_once() {
     std::fs::write(&file, b"not the recorded bytes\n").unwrap();
     let (unread, sweeping) = swept_to_its_interval(&bench, "mended").await;
     assert_eq!(unread.state, record::State::Unreachable, "{unread:?}");
-    submitted(&bench.manager, config::Payload::Rollback { to: healthy });
+    submitted(
+        &bench.manager,
+        config::Payload::Rollback {
+            to: Revision::new(healthy),
+        },
+    );
     bench
         .until(|bench| {
             bench

@@ -32,10 +32,11 @@ fn revision(manager: &ConfigManager, name: &str, path: &str, list: Option<(&str,
         });
     }
     let at = 100 + i64::try_from(manager.generations.revisions().len()).unwrap();
-    manager
+    (manager
         .submit(command(name, Payload::Batch(batch)), at)
         .unwrap()
-        .revision
+        .revision)
+        .value()
 }
 
 /// The one source of the snapshot of `revision`.
@@ -141,7 +142,7 @@ fn a_change_of_the_list_file_alone_changes_the_snapshot() {
         .revision;
     let (before, after) = (
         manager.snapshot_of(first).unwrap(),
-        manager.snapshot_of(second).unwrap(),
+        manager.snapshot_of(second.value()).unwrap(),
     );
     assert_eq!(
         before.blocking.sources()[0].origin(),
@@ -234,7 +235,7 @@ fn one_file_read_twice_and_a_file_in_another_case() {
         },
     ]);
     let revision = manager.submit(command("two", batch), 100).unwrap().revision;
-    let snapshot = manager.snapshot_of(revision).unwrap();
+    let snapshot = manager.snapshot_of(revision.value()).unwrap();
     let digests: Vec<_> = snapshot
         .blocking
         .sources()
@@ -281,7 +282,7 @@ fn a_revision_of_the_build_before_is_refused_and_the_way_through_is_taken() {
     .unwrap()
     .revision;
     let said = manager
-        .snapshot_of(before)
+        .snapshot_of(before.value())
         .expect_err("the revision of the build before")
         .to_string();
     assert!(
@@ -303,7 +304,7 @@ fn a_revision_of_the_build_before_is_refused_and_the_way_through_is_taken() {
         )
         .expect("the change of path")
         .revision;
-    assert_eq!(source_of(&manager, edited).list_digest(), None);
+    assert_eq!(source_of(&manager, edited.value()).list_digest(), None);
     let root = dir.path().join("config");
     std::fs::create_dir_all(root.join("blocklists")).unwrap();
     std::fs::write(root.join("blocklists/local.txt"), "ads.example\n").unwrap();
@@ -312,7 +313,7 @@ fn a_revision_of_the_build_before_is_refused_and_the_way_through_is_taken() {
         .reconcile(300)
         .unwrap();
     let renamed = manager.generations.current().unwrap().unwrap();
-    assert!(renamed > Revision::new(edited));
+    assert!(renamed > edited);
     assert!(source_of(&manager, renamed.value()).list_digest().is_some());
 }
 
@@ -470,7 +471,7 @@ fn the_payloads_of_bytes_write_a_list_and_refuse_a_file_read_as_text() {
         path: PathBuf::from("notes/a.txt"),
         content: "a\n".into(),
     };
-    let id = |payload: &Payload| command_id("t", payload, 1);
+    let id = |payload: &Payload| command_id("t", payload, Revision::new(1));
     let replaced = Payload::ReplaceFile {
         path: PathBuf::from("notes/a.txt"),
         content: "a\n".into(),

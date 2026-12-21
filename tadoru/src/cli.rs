@@ -542,8 +542,8 @@ fn said_of_skipped(
         .paths
         .iter()
         .map(|path| {
-            let line = say(found.revision, path);
-            tracing::warn!(revision = found.revision, path = %path.display(), "{line}");
+            let line = say(found.revision.value(), path);
+            tracing::warn!(revision = found.revision.value(), path = %path.display(), "{line}");
             line
         })
         .collect()

@@ -44,7 +44,7 @@ fn zone_file(name: &str) -> PathBuf {
 }
 
 fn submit(manager: &super::ConfigManager, name: &str, payload: Payload, now: i64) -> u64 {
-    manager
+    (manager
         .submit(
             Command {
                 id: id(name),
@@ -55,7 +55,8 @@ fn submit(manager: &super::ConfigManager, name: &str, payload: Payload, now: i64
             now,
         )
         .unwrap()
-        .revision
+        .revision)
+        .value()
 }
 
 const OLD: &str = "; kept by hand\nold IN A 192.0.2.7\n";
@@ -169,7 +170,14 @@ fn a_rollback_to_a_secondary_notes_no_serial() {
     ]);
     submit(&manager, "primary", primary, 210);
     assert_eq!(notes_of(&manager, made, 300), []);
-    let back = submit(&manager, "back", Payload::Rollback { to: made }, 300);
+    let back = submit(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(made),
+        },
+        300,
+    );
     let files = manager.files_of(back).unwrap();
     assert!(!files.contains_key(&zone_file("records.zone")));
 }
@@ -185,7 +193,14 @@ fn notes_of(manager: &super::ConfigManager, to: u64, now: i64) -> Vec<SerialNote
 
 /// A rollback of `manager` to `to` at 300, and the `records.zone` that it writes.
 fn rolled_back(manager: &super::ConfigManager, to: u64) -> String {
-    let back = submit(manager, "back", Payload::Rollback { to }, 300);
+    let back = submit(
+        manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(to),
+        },
+        300,
+    );
     file_of(manager, back, "records.zone")
 }
 
@@ -217,7 +232,14 @@ fn a_rollback_moves_the_serial_by_the_scheme_of_the_zone() {
     let meta = META.replace("increment", "date");
     let (made, _) = two_revisions(&manager, &meta, (7, OLD), (500, NEW));
     let at = 1_792_454_400; // 2026-10-20 00:00:00 UTC
-    let back = submit(&manager, "back", Payload::Rollback { to: made }, at);
+    let back = submit(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(made),
+        },
+        at,
+    );
     assert_eq!(
         file_of(&manager, back, "records.zone"),
         records_at(2_026_102_000, OLD)
@@ -328,7 +350,7 @@ fn a_rollback_writes_a_text_that_ends_in_a_lone_backslash_whole() {
     std::fs::write(root.join("records.zone"), &ended).unwrap();
     assert_eq!(
         manager.adopt(100).unwrap(),
-        Some(1),
+        Some(Revision::new(1)),
         "a first boot takes it"
     );
     let edited = Payload::ReplaceFile {
@@ -344,7 +366,14 @@ fn a_rollback_writes_a_text_that_ends_in_a_lone_backslash_whole() {
             serial: dns_proto::Serial::new(501)
         }]
     );
-    let back = submit(&manager, "back", Payload::Rollback { to: 1 }, 300);
+    let back = submit(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(1),
+        },
+        300,
+    );
     let written = file_of(&manager, back, "records.zone");
     assert_eq!(
         zone::Zone::check_new_text(&zone, "records.zone", &written),
@@ -378,7 +407,7 @@ fn a_rollback_writes_a_backslash_before_a_crlf_line_end_as_a_decimal_escape() {
     std::fs::write(root.join("records.zone"), &escaped).unwrap();
     assert_eq!(
         manager.adopt(100).unwrap(),
-        Some(1),
+        Some(Revision::new(1)),
         "a first boot takes it"
     );
     let edited = Payload::ReplaceFile {
@@ -387,7 +416,14 @@ fn a_rollback_writes_a_backslash_before_a_crlf_line_end_as_a_decimal_escape() {
     };
     submit(&manager, "edited", edited, 210);
     assert_eq!(notes_of(&manager, 1, 300), []);
-    let back = submit(&manager, "back", Payload::Rollback { to: 1 }, 300);
+    let back = submit(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(1),
+        },
+        300,
+    );
     assert_eq!(
         file_of(&manager, back, "records.zone"),
         records_at(501, "; kept by hand\nnote IN TXT a\\013\r\n")
@@ -440,7 +476,14 @@ fn a_rollback_of_a_split_zone_writes_it_whole() {
         next: dns_proto::Serial::new(501),
     };
     assert_eq!(notes, [unwritten]);
-    let back = submit(&manager, "back", Payload::Rollback { to: made }, 300);
+    let back = submit(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(made),
+        },
+        300,
+    );
     assert!(!file_of(&manager, back, "records.zone").contains("$INCLUDE"));
     let (restored, before) = (
         manager.snapshot_of(back).unwrap(),
@@ -645,7 +688,14 @@ fn serial_back(manager: &super::ConfigManager, to: u64) -> u32 {
 #[test]
 fn a_rollback_of_a_dynamic_zone_goes_past_the_head_of_its_journal() {
     let (_dir, manager, made, _, head) = three_updates();
-    let back = submit(&manager, "back", Payload::Rollback { to: made }, 400);
+    let back = submit(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(made),
+        },
+        400,
+    );
     let restored = example_serial(&manager, &manager.files_of(back).unwrap());
     assert_eq!(restored, head.wrapping_add(1));
 }
@@ -737,7 +787,14 @@ fn a_crash_after_the_flip_keeps_the_warning_of_a_serial() {
         super::super::CRASH_BEFORE
             .with(|crash| crash.set(Some(super::super::CrashBefore::UnmovedWarning)));
         let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            submit(&manager, "back", Payload::Rollback { to: made }, 300)
+            submit(
+                &manager,
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(made),
+                },
+                300,
+            )
         }));
         super::super::CRASH_BEFORE.with(|crash| crash.set(None));
         assert!(crashed.is_err());

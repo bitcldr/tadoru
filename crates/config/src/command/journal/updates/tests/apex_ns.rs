@@ -255,7 +255,7 @@ fn a_rollback_to_a_revision_that_breaks_the_rule_is_refused() {
         old
     });
     assert_eq!(servers(&served(&live)), two_ns());
-    let back = crate::command::tests::command("back", Payload::Rollback { to: old.value() });
+    let back = crate::command::tests::command("back", Payload::Rollback { to: old });
     refusal(manager.submit(back, 120));
     assert_eq!(servers(&served(&live)), two_ns());
 }
@@ -422,7 +422,7 @@ fn a_start_over_files_that_break_the_rule_fails_until_a_rollback_mends_them() {
         .unwrap();
     start_fails(&manager);
 
-    let back = crate::command::tests::command("back", Payload::Rollback { to: good.value() });
+    let back = crate::command::tests::command("back", Payload::Rollback { to: good });
     manager.submit(back, 310).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     let snapshot = manager

@@ -1250,7 +1250,7 @@ async fn an_unchanged_check_names_what_waits_of_its_revision() {
         &caller,
         config::DryRun {
             outcome: Ok(config::CheckedChange::Unchanged {
-                revision: 2,
+                revision: Revision::new(2),
                 settings: Some(Box::new((snapshot.node.clone(), found))),
                 warnings: Vec::new(),
             }),

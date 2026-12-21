@@ -183,7 +183,7 @@ impl ConfigManager {
                 ));
             }
         }
-        let files = self.current_files(Some(Revision::new(revision)))?;
+        let files = self.current_files(Some(revision))?;
         let root = &self.roots.config.path;
         let parts = settings::zones::parts_in_set(root, &files, zone)?;
         if parts.meta.is_none() {
@@ -194,13 +194,13 @@ impl ConfigManager {
             ));
         }
         let at_freeze = settings::zones::one(root, zone, &parts)?;
-        self.finish_journal(zone, revision)
+        self.finish_journal(zone, revision.value())
             .map_err(|failure| match failure {
                 UpdateFailed::Command(error) => error,
                 other => refused(self, zone, &other.to_string()),
             })?;
         let record = self
-            .recorded_generation(Revision::new(revision))?
+            .recorded_generation(revision)?
             .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
         let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let reading = self
@@ -208,7 +208,7 @@ impl ConfigManager {
                 &zones_dir,
                 &at_freeze,
                 ZoneRecord::in_generation(&record, zone),
-                revision,
+                revision.value(),
                 crate::command::journal::updates::ReadFor::Generation,
             )
             .map_err(|stop| {
@@ -250,8 +250,12 @@ impl ConfigManager {
         // The serial witness, before the record of the thaw binds its serial to the mark that the
         // generation commits: the thaw stays one frame from the head, and moves past the row of
         // its apex in that frame.
-        let (judged, candidate) =
-            self.thaw_judgment(zone, &edited, (&at_freeze, frozen.serial), (revision, now));
+        let (judged, candidate) = self.thaw_judgment(
+            zone,
+            &edited,
+            (&at_freeze, frozen.serial),
+            (revision.value(), now),
+        );
         let bump = match (&judged, serial) {
             (ThawJudged::Held { reason }, _) => {
                 return Err(refused(
@@ -295,9 +299,13 @@ impl ConfigManager {
             (&ThawJudged::Move { to, .. }, ThawSerial::Bump) => {
                 self.bumped_to(zone, &edited, to)?
             }
-            (ThawJudged::Unjudged | ThawJudged::AsWritten, ThawSerial::Bump) => {
-                self.bumped_records(zone, &edited, (&at_freeze, frozen.serial), (revision, now))?
-            }
+            (ThawJudged::Unjudged | ThawJudged::AsWritten, ThawSerial::Bump) => self
+                .bumped_records(
+                    zone,
+                    &edited,
+                    (&at_freeze, frozen.serial),
+                    (revision.value(), now),
+                )?,
             (_, ThawSerial::AsWritten) => None,
         };
         let mut bumped_from = None;

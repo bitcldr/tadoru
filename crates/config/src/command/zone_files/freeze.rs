@@ -116,7 +116,14 @@ impl ConfigManager {
         let mut tried = self.hold_applying_tried()?;
         self.owed_refusal(zone)?;
         let answer = tried.locked().refused_at_once(zone).and_then(|revision| {
-            self.freeze_locked(&mut tried, zone, id.clone(), origin.clone(), now, revision)
+            self.freeze_locked(
+                &mut tried,
+                zone,
+                id.clone(),
+                origin.clone(),
+                now,
+                revision.value(),
+            )
         });
         match answer {
             Ok(Freeze::Already(frozen)) if keyed => {
@@ -211,7 +218,7 @@ impl crate::command::Locked<'_> {
     /// The refusals of a freeze that read no journal, under the lock of the applier, and the
     /// revision that runs: a thaw that waits for the start, a stopped or unsettled zone, an
     /// unfinished command, and a live snapshot of another revision.
-    fn refused_at_once(&self, zone: &zone::ZoneId) -> Result<u64, CommandError> {
+    fn refused_at_once(&self, zone: &zone::ZoneId) -> Result<Revision, CommandError> {
         // A freeze after a thaw that waits for the start would follow the freeze before it.
         if let Some((waiting, _)) = self.zones().waiting_thaw()?
             && waiting == *zone
@@ -327,10 +334,10 @@ impl ConfigManager {
             self.verified_current()?
                 .ok_or_else(|| refused(self, zone, "no revision runs after the checkpoint"))?
         } else {
-            revision
+            Revision::new(revision)
         };
         // The zone at its files after the checkpoint is the zone at the head of its journal.
-        let serial = self.served_at_files(zone, revision)?.soa().serial;
+        let serial = self.served_at_files(zone, revision.value())?.soa().serial;
 
         let summary = format!("zone freeze {zone} at serial {serial}");
         match self.control.record_without_revision(
@@ -361,12 +368,12 @@ impl ConfigManager {
             }
         };
         let bound = self
-            .bound(zone, revision)
+            .bound(zone, revision.value())
             .map_err(|failure| fail(failure.to_string()))?;
         let mut journal = match bound {
             Bound::Journal(journal) => journal,
             Bound::None => self
-                .made_journal(zone, revision)
+                .made_journal(zone, revision.value())
                 .map_err(|failure| fail(failure.to_string()))?,
         };
         let held = journal.place();
@@ -421,7 +428,7 @@ impl ConfigManager {
             Head::At {
                 place,
                 history,
-                revision,
+                revision: revision.value(),
                 header_base: journal.header_base(),
             },
         );

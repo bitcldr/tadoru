@@ -8,6 +8,7 @@ use super::waits::lab_transactions;
 use super::*;
 use crate::command::CrashBefore;
 use dns_proto::Serial;
+use tadoru_core::Revision;
 
 /// The path of file `name` of zone `id`.
 fn path_of(id: &str, name: &str) -> std::path::PathBuf {
@@ -69,7 +70,14 @@ fn a_rollback_with_no_witness_held_leaves_the_judgment_to_the_next_start() {
     );
     drop(manager);
     offline(&dir, NOW + 30, |manager| {
-        generation(manager, "back", Payload::Rollback { to: at_one }, NOW + 30);
+        generation(
+            manager,
+            "back",
+            Payload::Rollback {
+                to: Revision::new(at_one),
+            },
+            NOW + 30,
+        );
     });
     assert!(root_records(&dir).contains("(1 3600"));
     let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
@@ -123,7 +131,9 @@ fn a_rollback_past_a_row_near_its_bound_moves_to_the_row_plus_one() {
         generation(
             &manager,
             "back",
-            Payload::Rollback { to: at_date },
+            Payload::Rollback {
+                to: Revision::new(at_date),
+            },
             NOW + 30,
         );
         assert_eq!(stop_in(&live, "lab-test"), Some(None), "{first}");
@@ -166,7 +176,12 @@ fn crashed_back(manager: ConfigManager, at: CrashBefore, to: u64) {
     crate::command::CRASH_BEFORE.with(|crash| crash.set(Some(at)));
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         manager.submit(
-            crate::command::tests::command("back", Payload::Rollback { to }),
+            crate::command::tests::command(
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(to),
+                },
+            ),
             NOW + 20,
         )
     }));
@@ -259,7 +274,12 @@ fn a_failed_write_of_the_rows_of_a_rollback_refuses_it_and_stops_nothing() {
             }
         }
         let refused = manager.submit(
-            crate::command::tests::command("back", Payload::Rollback { to: at_one }),
+            crate::command::tests::command(
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(at_one),
+                },
+            ),
             NOW + 20,
         );
         assert!(refused.is_err(), "{refused:?}");
@@ -275,7 +295,9 @@ fn a_failed_write_of_the_rows_of_a_rollback_refuses_it_and_stops_nothing() {
         generation(
             &manager,
             "again",
-            Payload::Rollback { to: at_one },
+            Payload::Rollback {
+                to: Revision::new(at_one),
+            },
             NOW + 30,
         );
         assert_eq!(served(&live, "lab-test").0, left + 1, "{after_commit}");

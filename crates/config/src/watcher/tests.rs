@@ -1205,7 +1205,7 @@ fn a_rollback_leaves_the_files_of_a_frozen_zone() {
                     user: "test".into(),
                 },
                 revision: None,
-                payload: Payload::Rollback { to: before.value() },
+                payload: Payload::Rollback { to: before },
             },
             300,
         )
@@ -1255,7 +1255,7 @@ fn a_rollback_keeps_the_record_of_a_deleted_file_of_a_frozen_zone() {
                     user: "test".into(),
                 },
                 revision: None,
-                payload: Payload::Rollback { to: before.value() },
+                payload: Payload::Rollback { to: before },
             },
             300,
         )
@@ -1578,9 +1578,7 @@ fn a_rollback_that_makes_a_zone_again_is_refused_only_over_a_directory_of_a_pers
             user: "test".into(),
         },
         revision: None,
-        payload: Payload::Rollback {
-            to: with_lab.value(),
-        },
+        payload: Payload::Rollback { to: with_lab },
     };
     std::fs::create_dir_all(&lab).unwrap();
     std::fs::write(lab.join("zone.toml"), "name = \"lab.arpa\"\n# by hand\n").unwrap();
@@ -1610,7 +1608,9 @@ fn a_rollback_that_deletes_a_zone_removes_its_files_while_a_frozen_directory_is_
             user: "test".into(),
         },
         revision: None,
-        payload: Payload::Rollback { to: alone },
+        payload: Payload::Rollback {
+            to: Revision::new(alone),
+        },
     };
     manager.submit(back, 300).unwrap();
     let lab = config(&dir).join("zones/lab-arpa");
@@ -1959,9 +1959,7 @@ fn an_edit_of_a_static_zone_that_keeps_its_serial_warns() {
                         user: "test".into(),
                     },
                     revision: None,
-                    payload: Payload::Rollback {
-                        to: added_at.value(),
-                    },
+                    payload: Payload::Rollback { to: added_at },
                 },
                 350,
             )
@@ -2674,7 +2672,7 @@ fn adoption_can_be_retried_after_it_was_refused() {
     std::fs::write(config(&dir).join("server.toml"), "# fixed\n").unwrap();
     assert_eq!(
         manager.adopt(200).unwrap(),
-        Some(2),
+        Some(Revision::new(2)),
         "a corrected config root was refused with the first refusal"
     );
 }
@@ -3386,7 +3384,7 @@ fn the_identifier_follows_the_content_and_the_revision() {
         content: content.into(),
     };
     let id = |revision: u64, name: &str, content: &str| {
-        crate::command::command_id("fs", &replace(name, content), revision)
+        crate::command::command_id("fs", &replace(name, content), Revision::new(revision))
     };
 
     assert_eq!(
@@ -3411,8 +3409,8 @@ fn the_identifier_follows_the_content_and_the_revision() {
         "two files share one command"
     );
     assert_ne!(
-        crate::command::command_id("fs", &replace("server.toml", "a"), 1),
-        crate::command::command_id("cli", &replace("server.toml", "a"), 1),
+        crate::command::command_id("fs", &replace("server.toml", "a"), Revision::new(1)),
+        crate::command::command_id("cli", &replace("server.toml", "a"), Revision::new(1)),
         "two submitters share one command"
     );
 }

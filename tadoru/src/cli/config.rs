@@ -18,6 +18,7 @@ use super::{
     revision_of_tag, running_bytes, unix_time, whoami,
 };
 use std::io::Read as _;
+use tadoru_core::Revision;
 
 /// What `tadoru config` can do.
 #[derive(Debug, Clone, Subcommand)]
@@ -706,9 +707,11 @@ pub(super) fn rolled_back_offline(roots: &Roots, revision: u64) -> Result<String
     let claim = claim(roots, CONFIG_WAY_OUT)?;
     let manager = open(roots)?;
 
-    let payload = Payload::Rollback { to: revision };
+    let payload = Payload::Rollback {
+        to: Revision::new(revision),
+    };
     let command = config::Command {
-        id: config::command_id("cli", &payload, attempt_salt(&manager)),
+        id: config::command_id_salted("cli", &payload, attempt_salt(&manager)),
         origin: config::ChangeOrigin::Api { user: whoami() },
         revision: None,
         payload,
@@ -928,7 +931,7 @@ fn read_against(manager: &ConfigManager, revision: u64) -> Result<config::Agains
         .map_err(|error| {
             format!("the record of revision {revision} does not read, so this cannot write against it: {error}")
         })?
-        .map(|identity| config::RecordTag::of(revision, &identity))
+        .map(|identity| config::RecordTag::of(Revision::new(revision), &identity))
         .into_iter()
         .collect();
     // The command line reads the record of the revision itself, as a strong tag names it.
@@ -953,7 +956,7 @@ pub(super) fn submit_payload(
         // applying the same text twice is still one change, because the text is
         // compared with what is running before anything is submitted. Found by
         // review.
-        id: config::command_id("cli", &payload, attempt_salt(manager)),
+        id: config::command_id_salted("cli", &payload, attempt_salt(manager)),
         origin: config::ChangeOrigin::Api { user: whoami() },
         revision: against
             .map(|revision| read_against(manager, revision))
@@ -962,8 +965,8 @@ pub(super) fn submit_payload(
     };
 
     match manager.submit(command, unix_time()) {
-        Ok(applied) => Ok(applied.revision),
-        Err(config::CommandError::AlreadyApplied(applied)) => Ok(applied.revision),
+        Ok(applied) => Ok(applied.revision.value()),
+        Err(config::CommandError::AlreadyApplied(applied)) => Ok(applied.revision.value()),
         Err(error) => Err(error.to_string()),
     }
 }

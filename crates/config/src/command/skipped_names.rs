@@ -15,7 +15,7 @@ const TAIL: &str = ", and the walk of the config root skips such a name, so a co
 /// A manager with revision 1 adopted.
 fn adopted() -> (tempfile::TempDir, ConfigManager) {
     let (dir, manager) = manager();
-    assert_eq!(manager.adopt(100).unwrap(), Some(1));
+    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
     (dir, manager)
 }
 
@@ -233,7 +233,7 @@ fn a_batch_names_its_first_skipped_member() {
 fn a_revision_an_older_build_wrote_with_such_a_file() {
     let (_dir, manager) = manager();
     crate::older_build_for_tests(&manager, true);
-    assert_eq!(manager.adopt(100).unwrap(), Some(1));
+    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
     let legacy = manager
         .submit(command("legacy", create(".notes")), 200)
         .unwrap();
@@ -241,7 +241,7 @@ fn a_revision_an_older_build_wrote_with_such_a_file() {
     assert_eq!(
         manager.skipped_in_current().unwrap(),
         Some(SkippedFiles {
-            revision: 2,
+            revision: Revision::new(2),
             paths: vec![PathBuf::from(".notes")],
         })
     );
@@ -258,7 +258,9 @@ fn a_revision_an_older_build_wrote_with_such_a_file() {
     );
     assert!(manager.roots.config.path.join(".notes").exists());
 
-    let rollback = Payload::Rollback { to: 2 };
+    let rollback = Payload::Rollback {
+        to: Revision::new(2),
+    };
     let error = refusal(&manager, "back", rollback);
     // Under the state root, so the words show no directory of the machine.
     assert_eq!(error.file, PathBuf::from("generations/2/.notes"));

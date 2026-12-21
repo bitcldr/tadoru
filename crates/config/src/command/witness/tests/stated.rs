@@ -253,7 +253,7 @@ fn a_restore_after_a_freeze_does_not_take_a_statement_over_a_journal_that_read()
             &manager,
             "restored",
             Payload::Rollback {
-                to: running.value() - 1,
+                to: Revision::new(running.value() - 1),
             },
             NOW + 120,
         );

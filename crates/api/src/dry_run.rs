@@ -201,7 +201,7 @@ pub(crate) async fn check_file(
         Ok(Some(id)) => id,
         Ok(None) => match &against {
             Some(against) => config::command_id_against("api", &payload, against),
-            None => config::command_id("api", &payload, state.live.revision()),
+            None => config::command_id("api", &payload, Revision::new(state.live.revision())),
         },
         Err(problem) => return problem.into_response(),
     };
@@ -272,7 +272,7 @@ fn answer(
             warnings,
             ..
         }) => CheckedChange {
-            revision: revision.map(Revision::new),
+            revision,
             unchanged: false,
             command: None,
             waits_for_restart: crate::info::waits_for_restart(state, &node, &server),
@@ -286,7 +286,7 @@ fn answer(
             settings,
             warnings,
         }) => CheckedChange {
-            revision: Some(Revision::new(revision)),
+            revision: Some(revision),
             unchanged: true,
             command: None,
             waits_for_restart: match settings.as_deref() {
@@ -298,7 +298,7 @@ fn answer(
         },
         // The answer of the repeat of a command that the ledger holds, as the save gives it again.
         Err(CommandError::AlreadyApplied(applied)) => CheckedChange {
-            revision: Some(Revision::new(applied.revision)),
+            revision: Some(applied.revision),
             unchanged: true,
             command: Some(applied.id.to_string()),
             waits_for_restart: running(),
@@ -366,7 +366,14 @@ pub(crate) async fn judged_in_view(state: &ApiState, judging: Judging, problem: 
     let judging = tokio::task::spawn_blocking(move || {
         let _held = held;
         let _keep = keep;
-        config.refuse_on(None, None, against.as_ref(), &detail, base, now)
+        config.refuse_on(
+            None,
+            None,
+            against.as_ref(),
+            &detail,
+            Revision::new(base),
+            now,
+        )
     });
     match tokio::time::timeout_at(deadline, judging).await {
         Ok(Ok(Ok(()))) => Step::Answer(problem.into_response()),
@@ -707,7 +714,7 @@ pub(crate) async fn check_zone(
         let id = match (&keyed, &against) {
             (Some(named), _) => named.clone(),
             (None, Some(against)) => config::command_id_against("api", &payload, against),
-            (None, None) => config::command_id("api", &payload, base),
+            (None, None) => config::command_id("api", &payload, Revision::new(base)),
         };
         let command = Command {
             id,
@@ -758,7 +765,9 @@ fn judged_elsewhere(
     base: u64,
 ) -> bool {
     match outcome {
-        Ok(config::CheckedChange::Passed { revision, .. }) => *revision != Some(base),
+        Ok(config::CheckedChange::Passed { revision, .. }) => {
+            *revision != Some(Revision::new(base))
+        }
         Ok(config::CheckedChange::Unchanged { revision, .. }) => *revision != base,
         Err(CommandError::AlreadyApplied(_)) => false,
         Err(_) => after.is_some_and(|after| after != base),

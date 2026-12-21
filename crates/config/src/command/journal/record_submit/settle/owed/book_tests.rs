@@ -3,6 +3,7 @@
 use super::super::Served;
 use super::tests::*;
 use super::*;
+use tadoru_core::Revision;
 
 /// A zone that holds a head of another journal before the try, as one made again with
 /// another journal would, is another life of the zone: the try settles the ledger alone and
@@ -70,7 +71,13 @@ fn a_try_of_a_zone_that_a_generation_serves_at_its_files() {
             match case {
                 "rollback" => {
                     generation("note", crate::command::journal::updates::tests::note(), 124);
-                    generation("back", Payload::Rollback { to: 1 }, 125);
+                    generation(
+                        "back",
+                        Payload::Rollback {
+                            to: Revision::new(1),
+                        },
+                        125,
+                    );
                 }
                 _ => {
                     crate::command::hand_edit::uncheck_hand_edits();

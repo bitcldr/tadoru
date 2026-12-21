@@ -5,6 +5,7 @@ use super::freeze::{example_journal, remade, seeded_pair};
 use super::*;
 use crate::command::{JournalCommandError, Stated, StatementDecision};
 use dns_proto::Serial;
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
 /// The time of a statement in these tests.
@@ -419,7 +420,7 @@ fn a_freeze_of_a_zone_that_serves_its_files_is_refused() {
         &manager,
         "back",
         Payload::Rollback {
-            to: running.value() - 1,
+            to: Revision::new(running.value() - 1),
         },
         NOW + 85,
     );

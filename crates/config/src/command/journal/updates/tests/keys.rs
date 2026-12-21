@@ -141,7 +141,7 @@ fn an_unsigned_update_keeps_the_summary_of_before() {
         ),
     ] {
         assert_eq!(crate::command::ids::summarize(&command.payload), summary);
-        let id = crate::command::command_id("api", &command.payload, 3);
+        let id = crate::command::command_id("api", &command.payload, Revision::new(3));
         assert_eq!(id.as_str(), derived);
     }
     let keyed = signed(base.clone(), stream(), Some("k1.test."));

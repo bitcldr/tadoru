@@ -68,7 +68,7 @@ fn unkeyed_id(id: &str, body: &str, base: u64) -> config::CommandId {
         accept: None,
     };
     let identity = identity_of(&asked, &ListText::new(String::from(body)));
-    config::command_id("api", &identity, base)
+    config::command_id("api", &identity, Revision::new(base))
 }
 
 /// Run the runtime until `ready` holds, by a bounded number of turns.

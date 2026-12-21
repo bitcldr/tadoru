@@ -983,12 +983,7 @@ fn a_rollback_adds_one_difference_over_every_owner() {
         "the control"
     );
     let edited = zone_of(&live, "example-test");
-    generation(
-        &manager,
-        "back",
-        Payload::Rollback { to: first.value() },
-        120,
-    );
+    generation(&manager, "back", Payload::Rollback { to: first }, 120);
     let back = zone_of(&live, "example-test");
     assert!(
         back.soa().serial.is_ahead_of(Serial::new(3)),

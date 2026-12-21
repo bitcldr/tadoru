@@ -98,7 +98,14 @@ fn a_rollback_that_changes_a_stub_with_a_trace_is_refused() {
             }
             let before = kept(&dir, &manager);
             let next = manager.control.next_revision().unwrap();
-            let answer = submitted(&manager, "back", Payload::Rollback { to }, 200);
+            let answer = submitted(
+                &manager,
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(to),
+                },
+                200,
+            );
             let case = format!("{target:?} {trace:?}: {answer:?}");
             match trace {
                 None => {
@@ -153,10 +160,24 @@ fn a_rollback_that_drops_or_keeps_a_stub_lands() {
         };
         generation(&manager, "other", other, 150);
         let back = |manager: &ConfigManager| {
-            submitted(manager, "keep", Payload::Rollback { to: 4 }, 300)
-                .unwrap_or_else(|error| panic!("{when:?}: keep: {error}"));
-            submitted(manager, "drop", Payload::Rollback { to: 2 }, 310)
-                .unwrap_or_else(|error| panic!("{when:?}: drop: {error}"));
+            submitted(
+                manager,
+                "keep",
+                Payload::Rollback {
+                    to: Revision::new(4),
+                },
+                300,
+            )
+            .unwrap_or_else(|error| panic!("{when:?}: keep: {error}"));
+            submitted(
+                manager,
+                "drop",
+                Payload::Rollback {
+                    to: Revision::new(2),
+                },
+                310,
+            )
+            .unwrap_or_else(|error| panic!("{when:?}: drop: {error}"));
         };
         match when {
             When::InProcess => back(&manager),
@@ -196,7 +217,15 @@ fn a_rollback_that_drops_or_keeps_a_stub_lands() {
 fn a_rollback_over_a_frozen_stub_needs_its_deletion_first() {
     use crate::command::zone_files::freeze::Held;
     let refused_then_dropped = |manager: &ConfigManager, when: When| {
-        let refused = submitted(manager, "back-3", Payload::Rollback { to: 3 }, 300).unwrap_err();
+        let refused = submitted(
+            manager,
+            "back-3",
+            Payload::Rollback {
+                to: Revision::new(3),
+            },
+            300,
+        )
+        .unwrap_err();
         let CommandError::Invalid(refused) = &refused else {
             panic!("{when:?}: {refused:?}");
         };
@@ -206,8 +235,15 @@ fn a_rollback_over_a_frozen_stub_needs_its_deletion_first() {
         submitted(manager, "drop", delete("zone.toml"), 310).unwrap();
     };
     let back_again = |manager: &ConfigManager, when: When| {
-        submitted(manager, "back-again", Payload::Rollback { to: 3 }, 320)
-            .unwrap_or_else(|error| panic!("{when:?}: {error}"));
+        submitted(
+            manager,
+            "back-again",
+            Payload::Rollback {
+                to: Revision::new(3),
+            },
+            320,
+        )
+        .unwrap_or_else(|error| panic!("{when:?}: {error}"));
     };
     for when in [When::InProcess, When::BeforeReplay, When::AfterReplay] {
         let (dir, manager, _live) = frozen_stub();
@@ -338,7 +374,14 @@ fn a_rollback_over_an_entry_of_the_running_directory_is_refused() {
                 assert!(matches!(held, Held::Frozen(_)), "{case}: {held:?}");
             }
             let before = kept(&dir, manager);
-            let answer = submitted(manager, "back-3", Payload::Rollback { to: 3 }, 300);
+            let answer = submitted(
+                manager,
+                "back-3",
+                Payload::Rollback {
+                    to: Revision::new(3),
+                },
+                300,
+            );
             match entry {
                 Entry::Meta => {
                     let Err(CommandError::Invalid(error)) = &answer else {
@@ -407,7 +450,14 @@ fn a_blind_rollback_over_a_stub_with_a_trace_is_refused() {
                     .unwrap()
                     .is_none()
         );
-        let answer = submitted(&manager, "back", Payload::Rollback { to }, 200);
+        let answer = submitted(
+            &manager,
+            "back",
+            Payload::Rollback {
+                to: Revision::new(to),
+            },
+            200,
+        );
         match trace {
             None => assert!(
                 !answer
@@ -440,12 +490,27 @@ fn a_crash_around_the_refusal_of_a_rollback_changes_no_stub() {
             crate::command::CRASH_BEFORE
                 .with(|at| at.set(Some(crate::command::CrashBefore::Judge)));
             let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                submitted(&manager, "back", Payload::Rollback { to }, 200)
+                submitted(
+                    &manager,
+                    "back",
+                    Payload::Rollback {
+                        to: Revision::new(to),
+                    },
+                    200,
+                )
             }));
             crate::command::CRASH_BEFORE.with(|at| at.set(None));
             assert!(crashed.is_err(), "the crash came");
         } else {
-            submitted(&manager, "back", Payload::Rollback { to }, 200).unwrap_err();
+            submitted(
+                &manager,
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(to),
+                },
+                200,
+            )
+            .unwrap_err();
         }
         drop(manager);
         let (manager, live, _replayed) = restarted(&dir);
@@ -456,9 +521,16 @@ fn a_crash_around_the_refusal_of_a_rollback_changes_no_stub() {
         assert!(!stub_of(&live).unwrap().enabled(), "crash {crash}");
         let row = manager.control.get(&id("back")).unwrap().unwrap();
         assert_ne!(row.state, CommandState::Activated, "crash {crash}");
-        let words = submitted(&manager, "back-again", Payload::Rollback { to }, 300)
-            .unwrap_err()
-            .to_string();
+        let words = submitted(
+            &manager,
+            "back-again",
+            Payload::Rollback {
+                to: Revision::new(to),
+            },
+            300,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(words.contains(ROLLBACK_WORDS), "crash {crash}: {words}");
     }
 }
@@ -479,7 +551,14 @@ fn a_rollback_staged_before_the_rule_finishes_at_the_start() {
                 crate::command::CRASH_BEFORE
                     .with(|at| at.set(Some(crate::command::CrashBefore::Flip)));
                 let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    submitted(&manager, "old-build", Payload::Rollback { to }, 200)
+                    submitted(
+                        &manager,
+                        "old-build",
+                        Payload::Rollback {
+                            to: Revision::new(to),
+                        },
+                        200,
+                    )
                 }));
                 crate::command::CRASH_BEFORE.with(|at| at.set(None));
                 assert!(crashed.is_err(), "the crash came");
@@ -537,7 +616,9 @@ fn a_rollback_over_a_stub_whose_files_do_not_read_is_refused() {
             }
             let payload = match to {
                 0 => Payload::Batch(vec![delete("zone.toml"), delete("records.zone")]),
-                to => Payload::Rollback { to },
+                to => Payload::Rollback {
+                    to: Revision::new(to),
+                },
             };
             let answer = submitted(&manager, &format!("{name}-{damaged}"), payload, 200);
             let case = format!("{damaged} {name}: {answer:?}");
@@ -577,9 +658,16 @@ fn a_blind_rollback_judges_its_zones_one_at_a_time() {
         manager.files_of(2).is_err(),
         "the set of the running directory does not read"
     );
-    let words = submitted(&manager, "back", Payload::Rollback { to }, 200)
-        .unwrap_err()
-        .to_string();
+    let words = submitted(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(to),
+        },
+        200,
+    )
+    .unwrap_err()
+    .to_string();
     assert!(
         words.contains("this stub holds the journal of a primary zone"),
         "{words}"
@@ -645,9 +733,16 @@ fn a_blind_rollback_over_a_zone_with_no_metadata_is_refused() {
             .join("state/generations/2/zones/example-test/zone.toml"),
     )
     .unwrap();
-    let words = submitted(&manager, "back", Payload::Rollback { to }, 200)
-        .unwrap_err()
-        .to_string();
+    let words = submitted(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(to),
+        },
+        200,
+    )
+    .unwrap_err()
+    .to_string();
     assert!(
         words.contains("this stub holds the journal of a primary zone"),
         "{words}"

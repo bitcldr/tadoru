@@ -224,7 +224,7 @@ fn applied_answer(state: &ApiState, applied: &config::Applied) -> Response {
     (
         StatusCode::OK,
         Json(crate::routes::Applied {
-            revision: tadoru_core::Revision::new(applied.revision),
+            revision: applied.revision,
             command: applied.id.to_string(),
             still_stored: Vec::new(),
             waits_for_restart: crate::routes::running_waits(state),

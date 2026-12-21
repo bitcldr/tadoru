@@ -171,7 +171,7 @@ impl ConfigManager {
                 (tadoru_core::CommandState::Activated, Some(revision), _) => Ok(HandCheckpoint {
                     checkpointed: Checkpointed::Made(crate::command::Applied {
                         id: row.id,
-                        revision: revision.value(),
+                        revision,
                     }),
                     layout_kept: None,
                 }),
@@ -202,7 +202,7 @@ impl ConfigManager {
                 tried.generation(),
                 zone,
                 now,
-                current,
+                current.map(Revision::value),
                 Asked::Hand,
                 origin.clone(),
                 id.clone(),
@@ -311,7 +311,7 @@ impl StoppedHandle<'_> {
         };
         let record = self
             .manager
-            .recorded_generation(Revision::new(revision))?
+            .recorded_generation(revision)?
             .ok_or_else(|| refused(self.manager, zone, "the running revision has no record"))?;
         let edits = self.manager.edits_in_root(&record)?;
         if let Some(first) = edits.first() {
@@ -348,7 +348,7 @@ impl StoppedHandle<'_> {
         }
         let unserved = tried
             .locked()
-            .serve_without_writes(live, revision)
+            .serve_without_writes(live, revision.value())
             .err()
             .map(|error| error.to_string());
         // The preflight of this machine runs on the generation after the row of its command, so a
@@ -360,7 +360,7 @@ impl StoppedHandle<'_> {
                 None => live.snapshot(),
                 Some(_) => std::sync::Arc::new(
                     self.manager
-                        .snapshot_of(revision)?
+                        .snapshot_of(revision.value())?
                         .serve(std::sync::Arc::new(zone::Zones::default())),
                 ),
             };
@@ -379,7 +379,7 @@ impl StoppedHandle<'_> {
             tried.generation(),
             zone,
             now,
-            current,
+            current.map(Revision::value),
             Asked::Hand,
             origin,
             None,
@@ -551,7 +551,7 @@ impl ConfigManager {
         if !layout_kept {
             tracing::warn!(
                 zone = %zone,
-                revision = applied.revision,
+                revision = applied.revision.value(),
                 "the checkpoint wrote the zone whole, so the layout of its file was not kept"
             );
         }
@@ -566,7 +566,7 @@ impl ConfigManager {
                         sequence: head.sequence,
                     },
                     history,
-                    revision: applied.revision,
+                    revision: applied.revision.value(),
                     header_base,
                 },
             );
@@ -2107,7 +2107,7 @@ impl ZonesHandle<'_> {
             Ok(made) => {
                 checkpoints.failed.remove(&zone);
                 if let Checkpointed::Made(applied) = made {
-                    tracing::info!(%zone, revision = applied.revision, "checkpointed the zone");
+                    tracing::info!(%zone, revision = applied.revision.value(), "checkpointed the zone");
                 }
             }
             Err(error) => {

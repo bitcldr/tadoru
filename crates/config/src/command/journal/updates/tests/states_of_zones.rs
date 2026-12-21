@@ -413,7 +413,14 @@ fn a_listed_zone_is_named_for_its_listing() {
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
-    generation(&manager, "back", Payload::Rollback { to: 1 }, 300);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(1),
+        },
+        300,
+    );
     let states = manager.zones().zone_states(&live.snapshot());
     assert_eq!(states.len(), 1, "{states:?}");
     assert_eq!(states[0].1, ZoneState::AtFiles);

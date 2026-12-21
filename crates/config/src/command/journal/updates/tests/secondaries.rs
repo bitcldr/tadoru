@@ -27,7 +27,7 @@ pub(super) fn secondary() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
 }
 
 /// The words and the setting of a refusal of the configuration.
-fn refusal(answer: Result<u64, CommandError>) -> (Option<String>, String) {
+fn refusal(answer: Result<Revision, CommandError>) -> (Option<String>, String) {
     match answer {
         Err(CommandError::Invalid(error)) => (error.setting.clone(), error.to_string()),
         other => panic!("not a refusal of the configuration: {other:?}"),

@@ -360,7 +360,7 @@ fn a_secondary_with_no_copy_is_not_promoted() {
         false,
         200,
     );
-    let checked = checked.outcome.map(|_| 0);
+    let checked = checked.outcome.map(|_| Revision::new(0));
     assert_eq!(rule_of(&checked), (Some(Rule::ZoneUnloaded), None));
     let refused = submitted(&manager, "promote", payload, 200);
     assert_eq!(rule_of(&refused), (Some(Rule::ZoneUnloaded), None));
@@ -514,7 +514,7 @@ fn a_member_of_a_produced_catalog_is_not_made_a_stub() {
             false,
             200,
         );
-        let checked = checked.outcome.map(|_| 0);
+        let checked = checked.outcome.map(|_| Revision::new(0));
         assert_eq!(
             rule_of(&checked),
             (Some(Rule::ZoneKind), Some("kind".into())),

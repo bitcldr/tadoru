@@ -2,7 +2,7 @@
 //! log shows for it.
 
 use sha2::Digest as _;
-use tadoru_core::CommandId;
+use tadoru_core::{CommandId, Revision};
 
 use super::{Against, Payload};
 use crate::generation::FileSet;
@@ -22,11 +22,32 @@ use crate::generation::FileSet;
 ///
 /// A refusal of such a command can come from the machine rather than the change, so a submitter
 /// can ask for it to be judged again as an attempt of the same identifier.
-pub fn command_id(prefix: &str, payload: &Payload, revision: u64) -> CommandId {
+///
+/// A bare number is no revision. A salt goes through [`command_id_salted`]:
+///
+/// ```compile_fail
+/// let payload = config::Payload::Rollback { to: tadoru_core::Revision::new(1) };
+/// let _ = config::command_id("api", &payload, 12_u64);
+/// ```
+///
+/// The same lines with a revision build:
+///
+/// ```
+/// let payload = config::Payload::Rollback { to: tadoru_core::Revision::new(1) };
+/// let _ = config::command_id("api", &payload, tadoru_core::Revision::new(12));
+/// ```
+pub fn command_id(prefix: &str, payload: &Payload, revision: Revision) -> CommandId {
+    command_id_salted(prefix, payload, revision.value())
+}
+
+/// The identifier of [`command_id`], with `salt` in place of the revision: the eight bytes of the
+/// salt, little end first, where the revision goes. The command line with the server stopped
+/// puts a salt of its run there, which is no revision, so each run is its own command.
+pub fn command_id_salted(prefix: &str, payload: &Payload, salt: u64) -> CommandId {
     use sha2::Digest as _;
 
     let mut hasher = sha2::Sha256::new();
-    hasher.update(revision.to_le_bytes());
+    hasher.update(salt.to_le_bytes());
     hash_payload(payload, &mut hasher);
     named(prefix, hasher)
 }
@@ -47,7 +68,7 @@ pub fn command_id_against(prefix: &str, payload: &Payload, against: &Against) ->
             .to_le_bytes(),
     );
     for tag in &against.tags {
-        hasher.update(tag.revision.to_le_bytes());
+        hasher.update(tag.revision.value().to_le_bytes());
         hasher.update(tag.record);
     }
     hasher.update(
@@ -99,7 +120,7 @@ pub(crate) fn catalog_sync_id(parts: &SyncParts<'_>) -> CommandId {
     match &parts.base {
         Some(base) => {
             field(b"base", &mut hasher);
-            field(&base.revision.to_le_bytes(), &mut hasher);
+            field(&base.revision.value().to_le_bytes(), &mut hasher);
             field(&base.record, &mut hasher);
         }
         None => field(b"no base", &mut hasher),
@@ -214,7 +235,7 @@ pub(crate) fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
         }
         Payload::Rollback { to } => {
             hasher.update(b"rollback");
-            hasher.update(to.to_le_bytes());
+            hasher.update(to.value().to_le_bytes());
         }
         Payload::Adopt => hasher.update(b"adopt"),
         Payload::Checkpoint { zone, head } => {

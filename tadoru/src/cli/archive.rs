@@ -272,10 +272,9 @@ pub(super) fn backup_reporting(
         let mut wanted = Vec::with_capacity(checked.len());
         for revision in checked {
             let files = manager
-                .recorded_files(revision)
+                .recorded_files(revision.value())
                 .map_err(|error| error.to_string())?;
             if let Some(files) = files {
-                let revision = tadoru_core::Revision::new(revision);
                 wanted.push(state::backup::Wanted { revision, files });
             }
         }
@@ -294,7 +293,7 @@ pub(super) fn backup_reporting(
         carry,
         telemetry,
         passphrase,
-        revision: tadoru_core::Revision::new(revision),
+        revision,
         version: version.to_string(),
         // The copy of the serial witness, the part `serials` alone in `parts/serials.sqlite`,
         // after the generations, which a restore merges into the witness of its node.

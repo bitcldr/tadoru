@@ -485,7 +485,15 @@ mod tests {
         let (_dir, manager) = two_revisions();
         let rollback = |name: &str, to: u64, now: i64| {
             manager
-                .submit(command(name, Payload::Rollback { to }), now)
+                .submit(
+                    command(
+                        name,
+                        Payload::Rollback {
+                            to: Revision::new(to),
+                        },
+                    ),
+                    now,
+                )
                 .unwrap()
         };
         rollback("back", 1, 120);
@@ -532,7 +540,7 @@ mod tests {
         };
         let row = manager
             .control
-            .by_revision(Revision::new(applied.revision))
+            .by_revision(applied.revision)
             .unwrap()
             .unwrap();
         let changes = Changes::from_text(&row.changes.unwrap()).unwrap();
@@ -565,7 +573,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             manager.generations.current().unwrap(),
-            Some(Revision::new(applied.revision))
+            Some(applied.revision)
         );
         assert_eq!(changed(&manager, "c3"), None);
     }

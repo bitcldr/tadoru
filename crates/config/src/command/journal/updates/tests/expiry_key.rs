@@ -269,12 +269,7 @@ fn keyed_then_off(manager: &ConfigManager, marked: &str) -> u64 {
         150,
     );
     let keyed = manager.generations.current().unwrap().unwrap();
-    generation(
-        manager,
-        "back-off",
-        Payload::Rollback { to: off.value() },
-        200,
-    );
+    generation(manager, "back-off", Payload::Rollback { to: off }, 200);
     keyed.value()
 }
 
@@ -290,7 +285,12 @@ fn a_rollback_that_turns_the_key_on_over_a_time_that_has_passed_is_refused() {
     assert!(!served(&live).record_expiry());
     let back = |name: &str, now: i64| {
         manager.submit(
-            crate::command::tests::command(name, Payload::Rollback { to: keyed }),
+            crate::command::tests::command(
+                name,
+                Payload::Rollback {
+                    to: Revision::new(keyed),
+                },
+            ),
             now,
         )
     };
@@ -482,7 +482,14 @@ fn a_turn_on_waits_for_a_clock_that_the_gate_trusts() {
         std::time::Duration::from_secs(3_600),
     ));
     let manager = manager.with_clock(Arc::clone(&gate));
-    let back = |name: &str| crate::command::tests::command(name, Payload::Rollback { to: keyed });
+    let back = |name: &str| {
+        crate::command::tests::command(
+            name,
+            Payload::Rollback {
+                to: Revision::new(keyed),
+            },
+        )
+    };
     for (refused, what) in [
         (manager.submit(turn("on", "true"), NOW), "a PATCH"),
         (manager.submit(back("back-held"), NOW), "a rollback"),
@@ -660,12 +667,7 @@ fn a_rollback_that_turns_the_key_off_clears_every_expiry_time() {
     let (manager, live, _) = restarted(&dir);
     assert_eq!(www_in(&live).0, Some(1_900_000_000));
 
-    generation(
-        &manager,
-        "back",
-        Payload::Rollback { to: plain.value() },
-        300,
-    );
+    generation(&manager, "back", Payload::Rollback { to: plain }, 300);
     let held = (
         None,
         Some(String::from("expires=2030-01-01T00:00:00Z the web")),

@@ -75,7 +75,7 @@ fn made(
         content: meta.to_owned(),
     };
     let applied = manager.submit(command("make", create), 100).unwrap();
-    (dir, manager, applied.revision)
+    (dir, manager, applied.revision.value())
 }
 
 /// The rows of the ledger and the number that the next revision gets.
@@ -248,7 +248,7 @@ fn a_change_with_no_key_meets_the_gate() {
         let checked = manager.check_without_key(&change, 200).outcome;
         assert!(is_downgrade(&checked), "{name}: {checked:?}");
         for base in [None, Some(revision)] {
-            let saved = manager.submit_without_key(change.clone(), base, 200);
+            let saved = manager.submit_without_key(change.clone(), base.map(Revision::new), 200);
             assert!(is_downgrade(&saved), "{name} {base:?}: {saved:?}");
         }
         assert_eq!(ledger(&manager), before, "{name}");
@@ -258,7 +258,7 @@ fn a_change_with_no_key_meets_the_gate() {
             "{name}"
         );
         let applied = manager
-            .submit_without_key(current, Some(revision), 201)
+            .submit_without_key(current, Some(Revision::new(revision)), 201)
             .unwrap();
         assert_eq!(applied.id, change.id, "{name}");
         assert_eq!(applied.revision, before.1, "{name}");
@@ -346,7 +346,7 @@ fn the_staged_set_is_the_set_that_the_gate_checked() {
     overwrite(&server, &good);
     let (probe, held) = damaging();
     let applied = hooks::after_the_gate_for_tests(probe, || manager.submit(change, 200)).unwrap();
-    let staged = manager.files_of(applied.revision).unwrap();
+    let staged = manager.files_of(applied.revision.value()).unwrap();
     assert_eq!(held.borrow().as_ref(), Some(&staged));
     let meta = String::from_utf8(staged[Path::new(META)].0.clone()).unwrap();
     assert!(!meta.contains("tls://"), "{meta}");
@@ -417,7 +417,7 @@ fn a_running_zone_file_that_does_not_read_needs_a_tag() {
         .submit(command("alpha", alpha), 150)
         .unwrap()
         .revision;
-    let corp = generation_file(&manager, revision, META);
+    let corp = generation_file(&manager, revision.value(), META);
     let good = std::fs::read(&corp).unwrap();
     let flaky = || {
         let corp = corp.clone();
@@ -438,7 +438,7 @@ fn a_running_zone_file_that_does_not_read_needs_a_tag() {
         let words = refused.unwrap_err().to_string();
         assert!(words.contains("do not read"), "{words}");
     }
-    let current = Some(against(&manager, revision));
+    let current = Some(against(&manager, revision.value()));
     let (saved, _) = hooks::gate_reads_for_tests(flaky(), || {
         manager.submit(sent("same", set("min_refresh", "600"), current), 201)
     });

@@ -112,35 +112,45 @@ fn a_rollback_and_a_restore_list_a_zone_whose_journal_is_lost() {
     // command waits for the zone, and whether the generation lists the zone.
     let cases = [
         (
-            Payload::Rollback { to: 1 },
+            Payload::Rollback {
+                to: Revision::new(1),
+            },
             true,
             Left::Missing,
             false,
             true,
         ),
         (
-            Payload::Rollback { to: 1 },
+            Payload::Rollback {
+                to: Revision::new(1),
+            },
             false,
             Left::Missing,
             false,
             false,
         ),
         (
-            Payload::Rollback { to: 1 },
+            Payload::Rollback {
+                to: Revision::new(1),
+            },
             false,
             Left::Missing,
             true,
             true,
         ),
         (
-            Payload::Rollback { to: 1 },
+            Payload::Rollback {
+                to: Revision::new(1),
+            },
             true,
             Left::AnotherEmptyJournal,
             false,
             true,
         ),
         (
-            Payload::Rollback { to: 1 },
+            Payload::Rollback {
+                to: Revision::new(1),
+            },
             false,
             Left::HeaderCutShort,
             true,

@@ -507,7 +507,14 @@ fn a_listed_zone_is_refused_whatever_its_journal_holds() {
     };
     Journal::create(&dir.path().join("state").join(crate::ZONES_DIR), &header).unwrap();
     generation(&manager, "note", note(), 150);
-    generation(&manager, "back", Payload::Rollback { to: 1 }, 160);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(1),
+        },
+        160,
+    );
     let running = manager.generations.current().unwrap().unwrap();
     let record = manager.recorded_generation(running).unwrap().unwrap();
     assert_eq!(record.unmarked, ["example-test"]);

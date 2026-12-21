@@ -361,7 +361,7 @@ pub async fn check(
             Ok(Some(named)) => named,
             Ok(None) => match &against {
                 Some(against) => config::command_id_against("api", &identity, against),
-                None => config::command_id("api", &identity, base),
+                None => config::command_id("api", &identity, Revision::new(base)),
             },
             Err(problem) => return problem.into_response(),
         };
@@ -493,7 +493,9 @@ pub(crate) async fn checked_of(
         results_owed,
     } = dry;
     let answer = match outcome {
-        Ok(config::CheckedChange::Passed { revision, .. }) if revision != Some(judged.base) => {
+        Ok(config::CheckedChange::Passed { revision, .. })
+            if revision != Some(Revision::new(judged.base)) =>
+        {
             return Step::Again;
         }
         Err(ref error)
@@ -515,7 +517,7 @@ pub(crate) async fn checked_of(
         }) => (
             StatusCode::OK,
             Json(ConvertChecked {
-                revision: revision.map(Revision::new),
+                revision,
                 unchanged: false,
                 command: None,
                 zone: zone.to_owned(),
@@ -541,7 +543,7 @@ pub(crate) async fn checked_of(
         // The answer of the repeat of a command that the ledger holds, as the save gives it again.
         Err(config::CommandError::AlreadyApplied(applied)) => {
             let landed = Landed {
-                revision: applied.revision,
+                revision: applied.revision.value(),
                 command: applied.id.to_string(),
             };
             unchanged(state, zone, keyed, landed).await

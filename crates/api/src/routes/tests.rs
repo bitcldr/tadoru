@@ -159,7 +159,10 @@ fn an_unsettled_repeat_goes_on_to_the_applier() {
     };
     assert!(super::settled(Some(unfinished)).is_none());
     assert!(super::settled(None).is_none());
-    let applied = CommandError::AlreadyApplied(config::Applied { id, revision: 7 });
+    let applied = CommandError::AlreadyApplied(config::Applied {
+        id,
+        revision: Revision::new(7),
+    });
     assert!(super::settled(Some(applied)).is_some());
 }
 

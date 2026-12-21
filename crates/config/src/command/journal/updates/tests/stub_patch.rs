@@ -46,7 +46,7 @@ pub(super) fn submitted(
     name: &str,
     payload: Payload,
     now: i64,
-) -> Result<u64, CommandError> {
+) -> Result<Revision, CommandError> {
     manager
         .submit(crate::command::tests::command(name, payload), now)
         .map(|applied| applied.revision)
@@ -437,7 +437,15 @@ pub(super) fn frozen_stub() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
         scope
             .spawn(|| {
                 crate::command::hand_edit::uncheck_hand_edits();
-                submitted(&manager, "back", Payload::Rollback { to: 1 }, 140).unwrap()
+                submitted(
+                    &manager,
+                    "back",
+                    Payload::Rollback {
+                        to: Revision::new(1),
+                    },
+                    140,
+                )
+                .unwrap()
             })
             .join()
             .unwrap()
@@ -660,7 +668,15 @@ fn a_rollback_of_a_stub_with_no_journal_lands() {
     generation(&manager, "stub", create("zone.toml", LEARNED), 100);
     submitted(&manager, "off", set("enabled", "false"), 110).unwrap();
     assert!(!stub_of(&live).unwrap().enabled());
-    submitted(&manager, "back-to-1", Payload::Rollback { to: 1 }, 120).unwrap();
+    submitted(
+        &manager,
+        "back-to-1",
+        Payload::Rollback {
+            to: Revision::new(1),
+        },
+        120,
+    )
+    .unwrap();
     assert!(stub_of(&live).unwrap().enabled());
 }
 

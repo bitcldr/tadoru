@@ -403,7 +403,7 @@ pub(super) fn blocking_revision(manager: &ConfigManager, id: &str, enabled: bool
             content: format!("enabled = {enabled}\n"),
         },
     };
-    manager.submit(command, at).unwrap().revision
+    (manager.submit(command, at).unwrap().revision).value()
 }
 
 /// The preflight of the command line refuses an encrypted primary that names no pin where the trust
@@ -666,7 +666,11 @@ pub(super) fn adopted_with_zone(records: &str) -> (tempfile::TempDir, Roots) {
     .unwrap();
     std::fs::write(zone.join("records.zone"), records).unwrap();
     let adopted = ConfigManager::open(&roots).unwrap().adopt(100).unwrap();
-    assert_eq!(adopted, Some(1), "a first boot takes such a file");
+    assert_eq!(
+        adopted,
+        Some(Revision::new(1)),
+        "a first boot takes such a file"
+    );
     (dir, roots)
 }
 

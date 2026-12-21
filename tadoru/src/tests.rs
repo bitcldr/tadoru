@@ -860,7 +860,7 @@ fn the_stop_lets_a_held_change_land_and_refuses_the_next() {
     let landed = writer.join().unwrap().expect("the held change landed");
     assert_eq!(
         manager.generations().current().unwrap(),
-        Some(Revision::new(landed.revision))
+        Some(landed.revision)
     );
     let refused = manager
         .submit(command("after", "# after\n"), 200)

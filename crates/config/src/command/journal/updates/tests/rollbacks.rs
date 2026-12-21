@@ -40,12 +40,7 @@ fn a_rollback_to_the_mx_is_refused_while_it_lists_the_zone() {
     let with_mx = manager.generations.current().unwrap().unwrap();
     generation(&manager, "note", note(), 310);
     let before = manager.generations.current().unwrap().unwrap();
-    let rollback = crate::command::tests::command(
-        "back",
-        Payload::Rollback {
-            to: with_mx.value(),
-        },
-    );
+    let rollback = crate::command::tests::command("back", Payload::Rollback { to: with_mx });
     let error = manager
         .submit(rollback, 320)
         .expect_err("the rollback lists other.test");
@@ -114,7 +109,7 @@ fn a_rollback_off_a_rewritten_zone_toml_activates() {
         let running = manager.generations.current().unwrap().unwrap();
         rewrite_zone_toml(&manager, running.value());
         if live {
-            let back = Payload::Rollback { to: before.value() };
+            let back = Payload::Rollback { to: before };
             manager
                 .submit(crate::command::tests::command("back", back), 160)
                 .unwrap();
@@ -200,7 +195,7 @@ fn a_rollback_that_lists_the_zone_of_such_a_forward_is_refused() {
     generation(&manager, "no-forward", toml, 270);
     let error = manager
         .submit(
-            crate::command::tests::command("back", Payload::Rollback { to: to.value() }),
+            crate::command::tests::command("back", Payload::Rollback { to }),
             280,
         )
         .expect_err("the files of the zone hold no cut");

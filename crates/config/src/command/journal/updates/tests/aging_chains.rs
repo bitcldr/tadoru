@@ -375,7 +375,14 @@ fn a_cut_that_a_crash_stops_keeps_the_times_of_its_point() {
 fn a_rollback_takes_the_times_of_its_files() {
     let (dir, marked) = timed_journal(false);
     let (manager, live, _) = restarted(&dir);
-    generation(&manager, "back", Payload::Rollback { to: marked }, 300);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(marked),
+        },
+        300,
+    );
     assert_eq!(times_in(&live), after(0));
     drop(manager);
     let (manager, live, _) = restarted(&dir);
@@ -405,7 +412,9 @@ fn a_rollback_takes_the_times_of_its_files() {
     generation(
         &manager,
         "back-again",
-        Payload::Rollback { to: marked },
+        Payload::Rollback {
+            to: Revision::new(marked),
+        },
         400,
     );
     assert_eq!(times_in(&live), after(0));
@@ -416,12 +425,7 @@ fn a_rollback_takes_the_times_of_its_files() {
         before,
         "a rollback of marks alone moves no serial"
     );
-    generation(
-        &manager,
-        "forth",
-        Payload::Rollback { to: other.value() },
-        450,
-    );
+    generation(&manager, "forth", Payload::Rollback { to: other }, 450);
     assert_eq!(times_in(&live), [format!("www.example.test. 60 {DAY_4}")]);
     drop(manager);
     let (_manager, live, _) = restarted(&dir);
@@ -538,7 +542,7 @@ fn change_of(
 
 /// The text of `records.zone` of the revision of `applied`.
 pub(super) fn checkpointed_text(manager: &ConfigManager, applied: &crate::Applied) -> String {
-    let files = manager.files_of(applied.revision).unwrap();
+    let files = manager.files_of(applied.revision.value()).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     String::from_utf8_lossy(text).into_owned()
 }

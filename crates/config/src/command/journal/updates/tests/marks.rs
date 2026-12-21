@@ -103,7 +103,14 @@ fn a_rollback_over_a_ledger_that_cannot_answer_lists_a_missing_journal() {
         .execute_batch("ALTER TABLE journal_links RENAME TO journal_links_gone")
         .unwrap();
     // The marks alone: the replay refuses a generation over a ledger that fails.
-    generation_of_files(&manager, "back", Payload::Rollback { to: 1 }, 300);
+    generation_of_files(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(1),
+        },
+        300,
+    );
     let (journals, unmarked) = running_record(&manager);
     assert!(journals.is_empty(), "{journals:?}");
     assert_eq!(unmarked, ["example-test"]);
@@ -119,7 +126,14 @@ fn a_missing_journal_of_an_unmarked_zone_is_lost() {
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
-    generation(&manager, "back", Payload::Rollback { to: 1 }, 300);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback {
+            to: Revision::new(1),
+        },
+        300,
+    );
     let running = manager.generations.current().unwrap().unwrap();
     let record = manager.recorded_generation(running).unwrap().unwrap();
     assert_eq!(record.unmarked, ["example-test"]);
@@ -332,9 +346,7 @@ fn each_mark_rebuilds_one_state() {
     generation(
         &manager,
         "back-to-freeze",
-        Payload::Rollback {
-            to: at_freeze.value(),
-        },
+        Payload::Rollback { to: at_freeze },
         500,
     );
     assert!(!holds_new(&live), "the records before the edit");

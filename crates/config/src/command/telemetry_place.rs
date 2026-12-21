@@ -36,7 +36,7 @@ fn asked(text: &[u8]) -> Option<(Storage, Room)> {
 fn adopted() -> (tempfile::TempDir, ConfigManager) {
     let (dir, manager) = manager();
     manager.places_for_tests(asked);
-    assert_eq!(manager.adopt(100).unwrap(), Some(1));
+    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
     (dir, manager)
 }
 
@@ -45,11 +45,11 @@ fn adopted_with(text: &str) -> (tempfile::TempDir, ConfigManager) {
     let (dir, manager) = manager();
     manager.places_for_tests(asked);
     std::fs::write(manager.roots.config.path.join(settings::node::FILE), text).unwrap();
-    assert_eq!(manager.adopt(100).unwrap(), Some(1));
+    assert_eq!(manager.adopt(100).unwrap(), Some(Revision::new(1)));
     (dir, manager)
 }
 
-fn save(manager: &ConfigManager, name: &str, payload: Payload) -> Result<u64, CommandError> {
+fn save(manager: &ConfigManager, name: &str, payload: Payload) -> Result<Revision, CommandError> {
     manager
         .submit(command(name, payload), 200)
         .map(|applied| applied.revision)
@@ -264,7 +264,14 @@ fn a_rollback_takes_a_room_under_the_least() {
     );
     assert_eq!(setting_of(refused.unwrap_err()), "telemetry_memory_mib");
     assert_eq!(
-        save(&manager, "api:r3", Payload::Rollback { to: 1 }).unwrap(),
+        save(
+            &manager,
+            "api:r3",
+            Payload::Rollback {
+                to: Revision::new(1)
+            }
+        )
+        .unwrap(),
         4
     );
     assert_eq!(running(&manager), Some(4));

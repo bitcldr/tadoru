@@ -375,7 +375,9 @@ fn a_rollback_to_the_files_gives_the_version_of_the_files() {
                 id: id("back"),
                 origin: ChangeOrigin::Filesystem,
                 revision: None,
-                payload: Payload::Rollback { to: 1 },
+                payload: Payload::Rollback {
+                    to: Revision::new(1),
+                },
             },
             220,
         )
@@ -655,7 +657,9 @@ fn one_version_names_one_set_of_records() {
                         id: id(&name("back")),
                         origin: ChangeOrigin::Filesystem,
                         revision: None,
-                        payload: Payload::Rollback { to },
+                        payload: Payload::Rollback {
+                            to: Revision::new(to),
+                        },
                     };
                     let done = running.submit(back, now).is_ok();
                     if done {
@@ -826,7 +830,9 @@ fn states_that_do_not_read_say_their_cause_in_words() {
     );
     let moved = ZonesUnread::Record {
         revision: 3,
-        cause: Arc::new(crate::command::CommandError::Moved { base: 2 }),
+        cause: Arc::new(crate::command::CommandError::Moved {
+            base: Revision::new(2),
+        }),
     };
     assert_eq!(
         moved.to_string(),

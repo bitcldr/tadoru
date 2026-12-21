@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::path::Path;
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
@@ -141,7 +142,7 @@ fn restored(
         Err(CommandError::AlreadyApplied(_)) => None,
         Err(error) => panic!("{error}"),
     };
-    (preflight, revision, judged)
+    (preflight, revision.map(Revision::value), judged)
 }
 
 impl Archive {

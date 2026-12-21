@@ -40,7 +40,7 @@ fn write(
     name: &str,
     origin: ChangeOrigin,
     content: &str,
-) -> Result<u64, CommandError> {
+) -> Result<Revision, CommandError> {
     let command = Command {
         id: id(name),
         origin,
@@ -54,7 +54,7 @@ fn write(
 }
 
 /// The refusal of the configuration in `answer`.
-fn refusal(answer: Result<u64, CommandError>) -> settings::error::ConfigError {
+fn refusal(answer: Result<Revision, CommandError>) -> settings::error::ConfigError {
     match answer {
         Err(CommandError::Invalid(error)) => error,
         other => panic!("not a refusal of the configuration: {other:?}"),
@@ -71,8 +71,8 @@ fn a_revision_takes_a_secondary_catalog() {
         let (_dir, manager) = manager();
         let before = manager.generations.current().unwrap();
         let revision = write(&manager, "add", origin.clone(), CATALOG).expect("the kind is taken");
-        assert_ne!(Some(revision), before.map(Revision::value));
-        let snapshot = manager.snapshot_of(revision).unwrap();
+        assert_ne!(Some(revision), before);
+        let snapshot = manager.snapshot_of(revision.value()).unwrap();
         let zones = snapshot.zones.clone().check().unwrap();
         let zone = zones
             .iter()
@@ -265,10 +265,11 @@ fn with_members(manager: &ConfigManager) -> u64 {
             &member_text("b.partner.example", ""),
         ),
     ]);
-    manager
+    (manager
         .submit(from("members", api(), batch), NOW)
         .expect("a catalog and its members")
-        .revision
+        .revision)
+        .value()
 }
 
 /// Test 30. A hand edit that deletes the `zone.toml` of a catalog and keeps its

@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
 use super::{LEDGER_CALLS, LEDGER_FAILS, TRIED_UNDER_LOCK};
@@ -497,7 +498,7 @@ fn generation(manager: &ConfigManager, way: &str, path: &str) {
         "submit" => drop(manager.submit(note(), 130).unwrap()),
         "submit_on" => {
             let base = manager.generations.current().unwrap().unwrap();
-            drop(manager.submit_on(note(), base.value(), false, 130).unwrap());
+            drop(manager.submit_on(note(), base, false, 130).unwrap());
         }
         "submit_if_changed" => drop(manager.submit_if_changed(note(), 130).unwrap()),
         "apply_all" => {
@@ -542,7 +543,12 @@ fn a_generation_goes_on_while_a_zone_still_owes() {
     let owing = owing(false);
     for (name, payload) in [
         ("note", crate::command::journal::updates::tests::note()),
-        ("back", crate::Payload::Rollback { to: 2 }),
+        (
+            "back",
+            crate::Payload::Rollback {
+                to: Revision::new(2),
+            },
+        ),
     ] {
         LEDGER_FAILS.with(|fails| fails.set(2));
         owing

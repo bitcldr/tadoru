@@ -5,6 +5,7 @@
 //! a secondary keeps its row; and a promotion moves to a new id under a trace of a journal.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+use tadoru_core::Revision;
 use zone::zonemd::HashAlgorithm;
 
 use super::copies::*;
@@ -43,7 +44,7 @@ fn submitted(
     name: &str,
     payload: Payload,
     now: i64,
-) -> Result<u64, CommandError> {
+) -> Result<Revision, CommandError> {
     manager
         .submit(crate::command::tests::command(name, payload), now)
         .map(|applied| applied.revision)

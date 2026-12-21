@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tadoru_core::Revision;
 
 use blocklist::{Action, Exceptions, SourceId};
 use config::Payload;
@@ -426,12 +427,12 @@ async fn each_batch_lands_as_one_revision() {
         let built = planned.batch(list(body), &held);
         let identity = super::super::identity::identity_of(&asked, &list(body));
         let command = config::Command {
-            id: config::command_id("api", &identity, base),
+            id: config::command_id("api", &identity, Revision::new(base)),
             origin: tadoru_core::ChangeOrigin::Filesystem,
             revision: None,
             payload: built.batch,
         };
-        let sent = manager.submit_without_key(command, Some(base), 200);
+        let sent = manager.submit_without_key(command, Some(Revision::new(base)), 200);
         match crate::list_upload::landing::applied(
             crate::list_upload::landing::Sent::Unkeyed,
             sent,
@@ -451,25 +452,25 @@ async fn each_batch_lands_as_one_revision() {
 
     let (made, created) = upload(None, "a.example\n");
     assert!(created);
-    assert_eq!(text_at(made, "blocklists/a.txt"), "a.example\n");
+    assert_eq!(text_at(made.value(), "blocklists/a.txt"), "a.example\n");
     assert_eq!(
-        text_at(made, "blocking.toml"),
+        text_at(made.value(), "blocking.toml"),
         "# our lists\n[[source]]\nid = \"b\"\nurl = \"https://lists.example/b.txt\"\n\
          exceptions = \"global\"\n\n[[source]]\nid = \"a\"\npath = \"blocklists/a.txt\"\n"
     );
 
     let (version, created) = upload(None, "b.example\n");
     assert!(!created);
-    assert_eq!(text_at(version, "blocklists/a.txt"), "b.example\n");
+    assert_eq!(text_at(version.value(), "blocklists/a.txt"), "b.example\n");
     assert_eq!(
-        text_at(version, "blocking.toml"),
-        text_at(made, "blocking.toml")
+        text_at(version.value(), "blocking.toml"),
+        text_at(made.value(), "blocking.toml")
     );
 
     let (turned, created) = upload(Some(Action::Allow), "b.example\n");
     assert!(!created);
     assert_eq!(
-        text_at(turned, "blocking.toml"),
+        text_at(turned.value(), "blocking.toml"),
         "# our lists\n[[source]]\nid = \"b\"\nurl = \"https://lists.example/b.txt\"\n\
          exceptions = \"global\"\n\n[[source]]\nid = \"a\"\npath = \"blocklists/a.txt\"\n\
          action = \"allow\"\n"
@@ -507,12 +508,12 @@ async fn a_change_of_action_through_the_applier_keeps_every_other_source() {
         let built = planned.batch(list("x.example\n"), &held);
         let identity = super::super::identity::identity_of(&asked, &list("x.example\n"));
         let command = config::Command {
-            id: config::command_id("api", &identity, base),
+            id: config::command_id("api", &identity, Revision::new(base)),
             origin: tadoru_core::ChangeOrigin::Filesystem,
             revision: None,
             payload: built.batch,
         };
-        let sent = manager.submit_without_key(command, Some(base), 200);
+        let sent = manager.submit_without_key(command, Some(Revision::new(base)), 200);
         let landed = crate::list_upload::landing::applied(
             crate::list_upload::landing::Sent::Unkeyed,
             sent,

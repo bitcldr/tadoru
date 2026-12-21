@@ -75,7 +75,7 @@ const DIFFERING_SHOWN: usize = 10;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Reconciled {
     /// Edits that became commands, and the revision each produced.
-    pub applied: Vec<(CommandId, u64)>,
+    pub applied: Vec<(CommandId, Revision)>,
     /// Edits that were refused, with the reason. The previous configuration
     /// keeps serving and the operator's next save is another command.
     pub refused: Vec<(CommandId, String)>,
@@ -404,7 +404,7 @@ impl Reconciler {
                 CommandOutcome::Applied(applied) => {
                     tracing::info!(
                         command = %applied.id,
-                        revision = applied.revision,
+                        revision = applied.revision.value(),
                         files = %files_of(&touched, &applied.id),
                         "an edit became a revision"
                     );
@@ -1200,7 +1200,7 @@ fn command_of(mut group: Vec<Change>, revision: u64) -> Command {
         Payload::Batch(group.into_iter().map(Change::into_payload).collect())
     };
     Command {
-        id: crate::command::command_id("fs", &payload, revision),
+        id: crate::command::command_id("fs", &payload, Revision::new(revision)),
         origin: ChangeOrigin::Filesystem,
         // Whatever is current. The person edited a file, not a revision,
         // and there is nothing for them to have been looking at.

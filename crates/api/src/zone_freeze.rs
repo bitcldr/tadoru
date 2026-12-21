@@ -260,13 +260,13 @@ async fn thawed(
         Ok(Ok(config::Thaw::Made(applied))) => {
             return Json(Thawed {
                 zone: id.to_string(),
-                revision: Revision::new(applied.revision),
+                revision: applied.revision,
                 command: applied.id.to_string(),
             })
             .into_response();
         }
         Ok(Ok(config::Thaw::Unfinished { applied, why })) => {
-            return thaw_unfinished(id, applied.revision, &why).into_response();
+            return thaw_unfinished(id, applied.revision.value(), &why).into_response();
         }
         Ok(Ok(config::Thaw::NotFrozen)) => not_frozen(id).into_response(),
         Ok(Err(error)) => Problem::from(&error).into_response(),
@@ -1164,7 +1164,7 @@ mod tests {
             .await
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["revision"], applied.revision, "{body}");
+        assert_eq!(body["revision"], applied.revision.value(), "{body}");
     }
 
     /// A thaw whose revision runs and whose journal did not take it answers a 500

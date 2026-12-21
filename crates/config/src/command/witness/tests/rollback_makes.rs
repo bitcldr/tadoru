@@ -111,7 +111,12 @@ fn a_rollback_before_the_replay_meets_the_journal_of_each_zone_that_it_makes() {
         for (name, to) in [("both", revisions.both), ("example", revisions.example)] {
             let refused = manager
                 .submit(
-                    crate::command::tests::command(name, Payload::Rollback { to }),
+                    crate::command::tests::command(
+                        name,
+                        Payload::Rollback {
+                            to: Revision::new(to),
+                        },
+                    ),
                     NOW + 100,
                 )
                 .unwrap_err();
@@ -134,7 +139,9 @@ fn a_rollback_before_the_replay_meets_the_journal_of_each_zone_that_it_makes() {
         generation(
             manager,
             "back-a",
-            Payload::Rollback { to: revisions.a },
+            Payload::Rollback {
+                to: Revision::new(revisions.a),
+            },
             NOW + 200,
         );
     });
@@ -183,7 +190,12 @@ fn a_rollback_over_a_doubt_cached_before_the_deletion_is_refused() {
     let before = running_revision(&manager);
     let refused = manager
         .submit(
-            crate::command::tests::command("back", Payload::Rollback { to: with_example }),
+            crate::command::tests::command(
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(with_example),
+                },
+            ),
             NOW + 120,
         )
         .unwrap_err();
@@ -251,7 +263,14 @@ fn a_rollback_with_the_server_stopped_meets_the_witness_at_the_start() {
         let bytes = std::fs::read(&journal).unwrap();
         offline(&dir, NOW + 30, |manager| {
             assert!(matches!(held(manager, "new-test"), Held::Frozen(_)));
-            generation(manager, "back", Payload::Rollback { to: made }, NOW + 30);
+            generation(
+                manager,
+                "back",
+                Payload::Rollback {
+                    to: Revision::new(made),
+                },
+                NOW + 30,
+            );
         });
         let root = dir.path().join("config/zones/new-test");
         for name in ["zone.toml", "records.zone"] {

@@ -631,7 +631,7 @@ impl Locked<'_> {
         // of the base. A record that does not decode refuses, and is no hold.
         let (catalogs, base) = match self.recorded_with_bytes(revision)? {
             Some((generation, bytes)) => {
-                let base = RecordTag::of(revision.value(), &generation.identity(&bytes));
+                let base = RecordTag::of(revision, &generation.identity(&bytes));
                 (generation.catalogs, Some(base))
             }
             None => (Catalogs::default(), None),

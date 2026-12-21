@@ -63,7 +63,7 @@ fn other_change(manager: &ConfigManager, name: &str) -> u64 {
         content: String::from("other.example\n"),
     };
     let id = CommandId::new(format!("test:{name}")).unwrap();
-    manager.submit(command(id, payload), 200).unwrap().revision
+    (manager.submit(command(id, payload), 200).unwrap().revision).value()
 }
 
 fn current(manager: &ConfigManager) -> u64 {
@@ -99,7 +99,7 @@ async fn a_landed_upload_answers_its_first_revision_after_others_land() {
     let first = manager
         .submit_on(
             command(id.clone(), list(&manager, "a.example\n")),
-            base,
+            Revision::new(base),
             false,
             200,
         )
@@ -134,7 +134,7 @@ async fn a_refused_upload_under_its_key_answers_already_refused() {
             None,
             None,
             "the list holds no rule",
-            base,
+            Revision::new(base),
             200,
         )
         .unwrap();
@@ -158,7 +158,7 @@ async fn a_deadline_that_passed_answers_ledger_unread() {
     manager
         .submit_on(
             command(id.clone(), list(&manager, "a.example\n")),
-            base,
+            Revision::new(base),
             false,
             200,
         )
@@ -192,9 +192,14 @@ async fn a_repeat_that_lands_between_the_look_and_the_submit_is_a_repeat() {
     let batch = list(&manager, "a.example\n");
     // The first try lands while this one checks its list.
     let first = manager
-        .submit_on(command(id.clone(), batch.clone()), base, false, 200)
+        .submit_on(
+            command(id.clone(), batch.clone()),
+            Revision::new(base),
+            false,
+            200,
+        )
         .unwrap();
-    let this = manager.submit_on(command(id, batch), base, false, 200);
+    let this = manager.submit_on(command(id, batch), Revision::new(base), false, 200);
     assert_eq!(
         landed_of(applied(Sent::Keyed, this, base, Act::Upload)),
         Landed::Repeat(Repeated {
@@ -217,13 +222,20 @@ async fn a_repeat_that_lands_between_the_look_and_the_refusal_is_a_repeat() {
     let first = manager
         .submit_on(
             command(id.clone(), list(&manager, "a.example\n")),
-            base,
+            Revision::new(base),
             false,
             200,
         )
         .unwrap();
     let refusal = command(id, identity("a.example\n"));
-    let recorded = manager.refuse_on(Some(&refusal), None, None, "refused", base, 200);
+    let recorded = manager.refuse_on(
+        Some(&refusal),
+        None,
+        None,
+        "refused",
+        Revision::new(base),
+        200,
+    );
     let unusable = Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "list-unusable", "t", "d");
     match refused(recorded, unusable.clone(), base, Act::Upload) {
         Ok(landed) => assert_eq!(landed, Landed::Repeat(Repeated { first })),
@@ -244,9 +256,12 @@ async fn a_moved_base_is_the_conflict_of_the_upload() {
     let (_dir, _state, manager, _token) = crate::testing::served();
     let base = current(&manager);
     other_change(&manager, "between");
-    let id = config::command_id("api", &identity("a.example\n"), base);
-    let sent =
-        manager.submit_without_key(command(id, list(&manager, "a.example\n")), Some(base), 200);
+    let id = config::command_id("api", &identity("a.example\n"), Revision::new(base));
+    let sent = manager.submit_without_key(
+        command(id, list(&manager, "a.example\n")),
+        Some(Revision::new(base)),
+        200,
+    );
     let problem = problem_of(applied(Sent::Unkeyed, sent, base, Act::Upload));
     assert_eq!(problem.status, 409);
     assert_eq!(problem.kind, "/problems/stale-revision");
@@ -260,7 +275,14 @@ async fn a_moved_base_is_the_conflict_of_the_upload() {
     );
     assert_eq!(current(&manager), base + 1);
     let keyed_refusal = command(keyed(&identity("a.example\n")), identity("a.example\n"));
-    let recorded = manager.refuse_on(Some(&keyed_refusal), None, None, "refused", base, 200);
+    let recorded = manager.refuse_on(
+        Some(&keyed_refusal),
+        None,
+        None,
+        "refused",
+        Revision::new(base),
+        200,
+    );
     let refusal = Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "list-unusable", "t", "d");
     match refused(recorded, refusal, base, Act::Upload) {
         Err(Refusal::Problem(problem)) => assert_eq!(problem.status, 409),
@@ -273,7 +295,7 @@ async fn a_moved_base_is_the_conflict_of_the_upload() {
     let first = manager
         .submit_on(
             command(id.clone(), list(&manager, "c.example\n")),
-            landed_base,
+            Revision::new(landed_base),
             false,
             200,
         )
@@ -281,7 +303,7 @@ async fn a_moved_base_is_the_conflict_of_the_upload() {
     other_change(&manager, "after");
     let again = manager.submit_on(
         command(id, list(&manager, "c.example\n")),
-        landed_base,
+        Revision::new(landed_base),
         false,
         200,
     );
@@ -303,8 +325,8 @@ async fn the_same_text_with_no_key_is_unchanged_under_the_lock() {
         path: PathBuf::from(LIST),
         content: String::from("other.example\n"),
     };
-    let id = config::command_id("api", &identity("other.example\n"), base);
-    let sent = manager.submit_without_key(command(id, same), Some(base), 200);
+    let id = config::command_id("api", &identity("other.example\n"), Revision::new(base));
+    let sent = manager.submit_without_key(command(id, same), Some(Revision::new(base)), 200);
     assert_eq!(
         landed_of(applied(Sent::Unkeyed, sent, base, Act::Upload)),
         Landed::Unchanged(NoChange { revision: base })
@@ -315,8 +337,8 @@ async fn the_same_text_with_no_key_is_unchanged_under_the_lock() {
         path: PathBuf::from(LIST),
         content: String::from("new.example\n"),
     };
-    let id = config::command_id("api", &identity("new.example\n"), base);
-    let sent = manager.submit_without_key(command(id, changed), Some(base), 200);
+    let id = config::command_id("api", &identity("new.example\n"), Revision::new(base));
+    let sent = manager.submit_without_key(command(id, changed), Some(Revision::new(base)), 200);
     match applied(Sent::Unkeyed, sent, base, Act::Upload) {
         Ok(Landed::Applied(applied)) => assert_eq!(applied.revision, base + 1),
         other => panic!("a new revision, and not {other:?}"),
@@ -340,8 +362,8 @@ async fn a_replacement_after_the_snapshot_is_a_conflict_and_not_unchanged() {
         path: PathBuf::from(LIST),
         content: String::from("other.example\n"),
     };
-    let id = config::command_id("api", &identity("other.example\n"), base);
-    let sent = manager.submit_without_key(command(id, same), Some(base), 200);
+    let id = config::command_id("api", &identity("other.example\n"), Revision::new(base));
+    let sent = manager.submit_without_key(command(id, same), Some(Revision::new(base)), 200);
     let problem = problem_of(applied(Sent::Unkeyed, sent, base, Act::Upload));
     assert_eq!(problem.kind, "/problems/stale-revision");
 }
@@ -367,8 +389,8 @@ async fn a_damaged_generation_is_never_unchanged() {
         path: PathBuf::from(LIST),
         content: String::from("other.example\n"),
     };
-    let id = config::command_id("api", &identity("other.example\n"), base);
-    let sent = manager.submit_without_key(command(id, same), Some(base), 200);
+    let id = config::command_id("api", &identity("other.example\n"), Revision::new(base));
+    let sent = manager.submit_without_key(command(id, same), Some(Revision::new(base)), 200);
     let answer = applied(Sent::Unkeyed, sent, base, Act::Upload);
     assert!(!matches!(answer, Ok(Landed::Unchanged(_))), "{answer:?}");
     assert_eq!(current(&manager), base);
@@ -466,31 +488,42 @@ async fn an_unsettled_write_names_its_command_in_its_own_member() {
 async fn an_equal_request_that_landed_first_is_a_conflict_and_not_unchanged() {
     let (_dir, _state, manager, _token) = crate::testing::served();
     let base = current(&manager);
-    let id = config::command_id("api", &identity("a.example\n"), base);
+    let id = config::command_id("api", &identity("a.example\n"), Revision::new(base));
     let batch = list(&manager, "a.example\n");
     let first = manager
-        .submit_without_key(command(id.clone(), batch.clone()), Some(base), 200)
+        .submit_without_key(
+            command(id.clone(), batch.clone()),
+            Some(Revision::new(base)),
+            200,
+        )
         .unwrap();
     assert_eq!(first.revision, base + 1);
 
     // The duplicate with no change in between: the ledger answers the first, which is not the
     // base, so the client reads again.
-    let duplicate = manager.submit_without_key(command(id.clone(), batch.clone()), Some(base), 200);
+    let duplicate = manager.submit_without_key(
+        command(id.clone(), batch.clone()),
+        Some(Revision::new(base)),
+        200,
+    );
     let problem = problem_of(applied(Sent::Unkeyed, duplicate, base, Act::Upload));
     assert_eq!(problem.kind, "/problems/stale-revision");
 
     // Another change after the first: the same answer, and nothing lands.
     other_change(&manager, "after");
-    let again = manager.submit_without_key(command(id, batch), Some(base), 200);
+    let again = manager.submit_without_key(command(id, batch), Some(Revision::new(base)), 200);
     let problem = problem_of(applied(Sent::Unkeyed, again, base, Act::Upload));
     assert_eq!(problem.kind, "/problems/stale-revision");
     assert_eq!(current(&manager), base + 2);
 
     // The control: read again, and the same text against the new base is unchanged.
     let now = current(&manager);
-    let id = config::command_id("api", &identity("a.example\n"), now);
-    let same =
-        manager.submit_without_key(command(id, list(&manager, "a.example\n")), Some(now), 200);
+    let id = config::command_id("api", &identity("a.example\n"), Revision::new(now));
+    let same = manager.submit_without_key(
+        command(id, list(&manager, "a.example\n")),
+        Some(Revision::new(now)),
+        200,
+    );
     let landed = landed_of(applied(Sent::Unkeyed, same, now, Act::Upload));
     let Landed::Unchanged(unchanged) = landed else {
         panic!("unchanged, and not {landed:?}");
@@ -510,7 +543,7 @@ async fn an_unsettled_command_of_the_key_is_no_repeat_for_the_look() {
     let batch = list(&manager, "a.example\n");
     config::crash_next_stage_for_tests(true);
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.submit_on(command(id.clone(), batch), base, false, 200)
+        manager.submit_on(command(id.clone(), batch), Revision::new(base), false, 200)
     }));
     assert!(crashed.is_err());
     assert!(matches!(
@@ -533,7 +566,7 @@ async fn a_repeat_gives_the_revision_and_the_command_of_the_first_try() {
     manager
         .submit_on(
             command(id.clone(), list(&manager, "a.example\n")),
-            base,
+            Revision::new(base),
             false,
             200,
         )
