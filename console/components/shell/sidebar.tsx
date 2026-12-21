@@ -138,8 +138,8 @@ export function ShellSidebar({ session }: { session: Session }) {
         </SidebarGroup>
       </SidebarContent>
       {/* The version of the server comes under the user menu, apart from
-          "Help", and the line of a newer release under it is the last line of
-          the sidebar. The folded rail hides both lines. */}
+          "Help", as the last line of the sidebar, with the badge of a newer
+          release at its end. The folded rail hides the line. */}
       <SidebarFooter>
         <UserMenu session={session} />
         <VersionLine />
