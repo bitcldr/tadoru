@@ -1,11 +1,10 @@
 //! A try over encrypted primaries: an entry that fails moves the try to the next one and never to
 //! plain DNS, no octet of a client shows the zone in clear, a NOTIFY from an encrypted primary
-//! puts its entries first, each reason of a failed link reads in the detail, and a refusal fails
-//! the primary with no AXFR after it.
+//! puts its entries first, and each reason of a failed link reads in the detail.
 
 use std::net::SocketAddrV6;
 
-use dns_proto::{Rcode, RecordType};
+use dns_proto::RecordType;
 use resolver::testing::xot::{CONNECT_WAIT, Clients, Setup, TLS12, self_signed};
 use tadoru_core::EncryptedPrimary;
 use tokio::time::Instant;
@@ -13,15 +12,6 @@ use tokio::time::Instant;
 use super::super::notified::{entries_first, primary_at, sender_first};
 use super::xot::*;
 use super::*;
-
-/// Each connection of `relay` starts with the header of a record of TLS, and none shows the apex.
-fn encrypted_on_the_wire(relay: &TcpRelay) {
-    for accepted in relay.accepted() {
-        let octets = accepted.octets();
-        assert_eq!(octets.get(..2), Some(&[0x16, 0x03][..]), "not TLS");
-        assert!(!shows(&octets, "copy.test"), "the apex in clear");
-    }
-}
 
 /// (The task line, under a paused clock that only the test moves.) Entry A takes the connect and
 /// never ends its handshake. The try fails A with `tls-connect` at the wait of a connect counted
@@ -287,92 +277,6 @@ async fn a_sender_that_waits_keeps_its_place_when_its_port_moves() {
     );
     assert_eq!(b.relay.accepts(), 0);
 }
-
-/// (The task line.) A refusal fails the primary, with no AXFR after it, and B loads. A gave serial
-/// 10 at the first try. Then, each in a try of its own while B holds the serial of A: (a) A
-/// answers the IXFR REFUSED in one whole first frame; (b) A answers an IXFR whose differences do
-/// not apply to the copy; (c) A refuses the SOA query. A's connection of each try saw no AXFR: 2
-/// queries in (a) and (b), and 1 in (c). The detail names the refusal or the fault for A. Break:
-/// let the loop of a plain try ask the AXFR after an answer that gave no copy (in (a) A sees an
-/// AXFR as its third query and loads).
-#[tokio::test(start_paused = true)]
-async fn a_refusal_fails_the_primary_with_no_axfr() {
-    let (authority, clients) = trusted();
-    let (first, second) = (source(10).await, source(10).await);
-    let a = TlsPrimary::start(ip(2), &first, dot(&authority)).await;
-    let b = TlsPrimary::start(ip(3), &second, dot(&authority)).await;
-    let entries = [a.entry(), b.entry()];
-    let _still = Still::hold();
-    let running = started_xot(&[("copy.test", encrypted(&entries, ""))], clients);
-    ended_held(&running, 1).await;
-    assert_eq!(running.last("copy.test").0, CopyOutcome::Loaded);
-    let cases: [Refusal; 3] = [
-        (
-            "answered the IXFR with REFUSED",
-            11,
-            |served| {
-                served.ixfr_code = Some(Rcode::REFUSED);
-            },
-            2,
-        ),
-        (
-            "the differences of an IXFR do not apply to the copy",
-            12,
-            |served| {
-                served.ixfr_code = None;
-                served.ixfr = super::primary::Ixfr::Deleting(5);
-            },
-            2,
-        ),
-        (
-            "refused the SOA query over the link",
-            13,
-            |served| {
-                served.ixfr = super::primary::Ixfr::Whole;
-                served.refused = true;
-            },
-            1,
-        ),
-    ];
-    for (at, (words, serial, change, queries)) in cases.into_iter().enumerate() {
-        first.set("copy.test", |served| {
-            served.serial = serial;
-            change(served);
-        });
-        second.set("copy.test", |served| served.serial = serial);
-        past_the_next_check(&running).await;
-        ended_held(&running, at + 2).await;
-        let (outcome, _, detail, _) = running.last("copy.test");
-        assert_eq!(outcome, CopyOutcome::Loaded, "{words}: {detail}");
-        assert!(
-            detail.starts_with(&b.relay.address.to_string()),
-            "{words}: {detail}"
-        );
-        let failed = format!("{}: {words}", a.relay.address);
-        assert!(detail.contains(&failed), "{detail}");
-        assert_eq!(a.relay.accepts(), at + 2, "{words}");
-        soon("the end of A's connection", || {
-            a.fake.seen_now().len() == at + 2
-        })
-        .await;
-        let seen = a.fake.seen_now();
-        assert_eq!(seen[at + 1].queries.len(), queries, "{words}");
-        assert_eq!(running.served("copy.test"), (Some(serial), None));
-    }
-    let asked = first.asked_of("copy.test");
-    assert_eq!(
-        asked
-            .iter()
-            .filter(|(_, qtype)| *qtype == RecordType::AXFR)
-            .count(),
-        1,
-        "A was asked an AXFR after its first: {asked:?}"
-    );
-}
-
-/// A refusal of A: its words, the serial of both primaries, the change of A, and the queries
-/// that A's connection saw.
-type Refusal = (&'static str, u32, fn(&mut Served), usize);
 
 /// An entry as the zone writes it, read.
 fn entry_of(text: &str) -> EncryptedPrimary {

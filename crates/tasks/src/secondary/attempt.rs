@@ -173,6 +173,11 @@ pub(super) enum Why {
     /// The link to an encrypted primary failed: the reason of the try, such as `tls-pin`, and the
     /// words without the primary.
     Tls { reason: &'static str, words: String },
+    /// A refusal that the try passed by, in its words without the primary: a refused SOA query or
+    /// an IXFR refused in one whole first frame over TLS or QUIC, after which the try asked again
+    /// on the same link, or a copy of an IXFR that this side refused, after which it asked the AXFR
+    /// on one new link. A primary that loads after it still shows it in the detail.
+    Passed(String),
     /// Any other failure, in the words that a viewer of the zone reads.
     Other(String),
 }
@@ -199,7 +204,7 @@ impl fmt::Display for Why {
                  copy over TLS or QUIC yet, so the try sent nothing",
             ),
             Self::Tls { reason, words } => write!(out, "{reason}, {words}"),
-            Self::Other(words) => out.write_str(words),
+            Self::Passed(words) | Self::Other(words) => out.write_str(words),
         }
     }
 }
@@ -478,26 +483,43 @@ pub(super) fn failure_class(failed: &TransferFailed) -> Ended {
         TransferFailed::Stream { .. } | TransferFailed::Tsig { .. } => Ended::Stream,
         TransferFailed::Withdrawn { .. } => Ended::Local,
         TransferFailed::Paused { .. } | TransferFailed::Overran { .. } => Ended::Timeout,
-        TransferFailed::Socket(error) => match error {
-            UpstreamError::TimedOut { .. } => Ended::Timeout,
-            UpstreamError::NoSource { .. }
-            | UpstreamError::NoSocketsLeft { .. }
-            | UpstreamError::Unparsable { .. } => Ended::Local,
-            UpstreamError::Socket { source, .. }
-                if matches!(
-                    source.kind(),
-                    std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::AddrInUse
-                ) =>
-            {
-                Ended::Local
-            }
-            _ => Ended::Stream,
-        },
+        TransferFailed::Socket(error) => socket_class(error),
+    }
+}
+
+/// How a transfer ended whose socket failed as `error`, as [`failure_class`] reads it.
+fn socket_class(error: &UpstreamError) -> Ended {
+    match error {
+        UpstreamError::TimedOut { .. } => Ended::Timeout,
+        UpstreamError::NoSource { .. }
+        | UpstreamError::NoSocketsLeft { .. }
+        | UpstreamError::Unparsable { .. } => Ended::Local,
+        UpstreamError::Socket { source, .. }
+            if matches!(
+                source.kind(),
+                std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::AddrInUse
+            ) =>
+        {
+            Ended::Local
+        }
+        _ => Ended::Stream,
+    }
+}
+
+/// How a transfer ended whose link failed as `failed`, at the new link after a copy that this side
+/// refused or on the link itself. A revision is `local`, and a socket of this side counts as the
+/// socket of a plain transfer does ([`failure_class`]), so a full budget is `local`. Every other
+/// failure of the link is `stream`.
+pub(super) fn link_class(failed: &resolver::xot::LinkFailed) -> Ended {
+    match failed {
+        resolver::xot::LinkFailed::Withdrawn { .. } => Ended::Local,
+        resolver::xot::LinkFailed::Socket(error) => socket_class(error),
+        _ => Ended::Stream,
     }
 }
 
 /// What a transfer leaves the try with: its end with this primary, or AXFR from the same primary,
-/// with why the answer gave no copy. A try over TLS or QUIC fails this primary with that reason.
+/// with why the answer gave no copy. A try over TLS or QUIC keeps that reason in its detail.
 enum Turn {
     Done(Result<Done, Stop>),
     Whole(Why),
@@ -660,7 +682,7 @@ pub(super) async fn attempt_linked(
             (None, None) => Over::Plain,
             (Some(prepared), Some(entry)) => {
                 match prepared
-                    .link(&shared, &client, &entry, until, &linked_gate)
+                    .link(&shared, &client, entry, until, &linked_gate)
                     .await
                 {
                     Ok(over) => over,
@@ -696,10 +718,16 @@ pub(super) async fn attempt_linked(
             verification: None,
             refusals: Vec::new(),
             unsupported: Vec::new(),
+            passed: Vec::new(),
             over,
         };
         let asked = with.ask(held.as_ref(), way).await;
         with.release().await;
+        let passed = with.passed.drain(..).map(|words| Failure {
+            primary: Some(primary),
+            why: Why::Passed(words),
+        });
+        tried.failures.extend(passed);
         tried.transfer = with.transfer;
         if let Some(verification) = with.verification.take() {
             tried.verification = Some(verification);
@@ -807,6 +835,8 @@ struct With<'a> {
     refusals: Vec<Refusal>,
     /// The pairs of the last copy that its verification let load with no supported pair.
     unsupported: Vec<(u8, u8)>,
+    /// The words of each refusal of this primary that the try passed by.
+    passed: Vec<String>,
     /// Over plain DNS, or on the link of an encrypted entry.
     over: Over<'a>,
 }
@@ -850,7 +880,12 @@ impl With<'_> {
         }
         let full = way == Way::Marked;
         let checked = match self.over {
-            Over::Linked { .. } => self.linked_check().await?,
+            // A refused SOA query over a link: the transfer goes next on it, and an answer of the
+            // SOA alone to its IXFR is the check.
+            Over::Linked { .. } => match self.linked_check().await? {
+                Some(checked) => checked,
+                None => return self.transfer(held.filter(|_| !full), held, true).await,
+            },
             Over::Plain => self
                 .client
                 .check_soa_while(
@@ -916,11 +951,13 @@ impl With<'_> {
                 false => limits(),
             };
             let (turn, ended) = match self.over {
-                // The link holds its place of the primary from before its dial.
+                // The link holds its place of the primary from before its dial. A new link that
+                // got no place, or that a revision stopped before its place, sent nothing, so it
+                // counts no transfer, as a plain transfer with no place counts none.
                 Over::Linked { .. } => {
                     #[cfg(test)]
                     self.held_before_transfer().await;
-                    self.fetch(limits, incremental, start, copy).await
+                    self.fetch(limits, incremental, start, copy).await?
                 }
                 Over::Plain => {
                     let ask = match incremental {
@@ -976,10 +1013,13 @@ impl With<'_> {
             meters::transferred(kind, ended);
             match turn {
                 Turn::Done(done) => return done,
-                // A try over TLS or QUIC asks no AXFR after an answer that gave no copy: the
-                // primary fails with why.
-                Turn::Whole(why) if self.over.linked() => return Err(Stop::Next(why)),
-                Turn::Whole(_) => incremental = None,
+                // A try over TLS or QUIC keeps why in its detail, also where the AXFR loads.
+                Turn::Whole(why) => {
+                    if self.over.linked() {
+                        self.passed.push(why.to_string());
+                    }
+                    incremental = None;
+                }
             }
         }
     }
@@ -1130,12 +1170,12 @@ impl With<'_> {
                         // A primary whose differences were wrong can still hold the true
                         // zone, so the try asks it for AXFR once.
                         Err(refusal) => {
-                            tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %refusal, "the copy of an IXFR fails its ZONEMD verification, so the try asks for AXFR, or the next primary over TLS or QUIC");
+                            tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %refusal, "the copy of an IXFR fails its ZONEMD verification, so the try asks for AXFR, on a new link over TLS or QUIC");
                             (Turn::Whole(Why::Zonemd(refusal)), Ended::Build)
                         }
                     },
                     Ok(Err(fault)) => {
-                        tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %fault, "the differences of an IXFR do not apply to the copy, so the try asks for AXFR, or the next primary over TLS or QUIC");
+                        tracing::debug!(target: TARGET, zone = %self.id, primary = %self.primary, %fault, "the differences of an IXFR do not apply to the copy, so the try asks for AXFR, on a new link over TLS or QUIC");
                         let why = Why::Other(format!(
                             "the differences of an IXFR do not apply to the copy: {fault}"
                         ));

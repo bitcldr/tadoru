@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dns_proto::{
-    Class, Edns, Expire, Message, Name, RData, Rcode, Record, RecordType, Serial, Soa, Ttl,
+    Class, Edns, Expire, ExtendedError, InfoCode, Message, Name, RData, Rcode, Record, RecordType,
+    Serial, Soa, Ttl,
 };
 use tadoru_core::tsig::{Judged, Replays, Signed, judge};
 use tadoru_core::{Transport, TsigKeys};
@@ -35,6 +36,8 @@ pub(super) enum Ixfr {
     /// One difference from the serial of the query to the serial of the zone, which deletes `www`
     /// at this serial, so it does not apply where the copy holds another.
     Deleting(u32),
+    /// A first message that starts the differences, then a message with REFUSED.
+    RefusedLater,
 }
 
 /// The ZONEMD record at the apex of a zone of the primary.
@@ -65,6 +68,13 @@ pub(super) struct Served {
     pub(super) silent: bool,
     /// REFUSED to each query.
     pub(super) refused: bool,
+    /// REFUSED to the SOA query alone.
+    pub(super) soa_refused: bool,
+    /// The Extended DNS Error of each refusal of the SOA query and of each code of IXFR, with its
+    /// text, where one is set.
+    pub(super) extended: Option<(u16, &'static str)>,
+    /// The connection of a stream other than TCP closes after the answer to a query of this type.
+    pub(super) closes_after: Option<RecordType>,
     /// The code of each answer to IXFR, with no record, where one is set.
     pub(super) ixfr_code: Option<Rcode>,
     /// The ZONEMD record of the apex.
@@ -98,6 +108,9 @@ impl Served {
             ixfr: Ixfr::Whole,
             silent: false,
             refused: false,
+            soa_refused: false,
+            extended: None,
+            closes_after: None,
             ixfr_code: None,
             zonemd: Digest::None,
             www: None,
@@ -526,8 +539,11 @@ impl Primary {
         if served.silent {
             return None;
         }
-        match served.refused {
-            true => reply.set_rcode(Rcode::REFUSED),
+        match served.refused || served.soa_refused {
+            true => {
+                reply.set_rcode(Rcode::REFUSED);
+                extended(&mut reply, served.extended);
+            }
             false => {
                 let serial = served.answers.unwrap_or(served.serial);
                 reply.answers.push(soa(&name(&apex), serial, served.timers));
@@ -575,6 +591,20 @@ impl Primary {
         }
         let _ = stream.shutdown().await;
         self.open.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// Whether the connection of a stream other than TCP closes after its answer to the query
+    /// `wire`.
+    pub(super) fn closes_after(&self, wire: &[u8]) -> bool {
+        let Ok(query) = Message::parse(wire) else {
+            return false;
+        };
+        let Some(question) = query.questions.first() else {
+            return false;
+        };
+        let apex = question.name.to_string().trim_end_matches('.').to_owned();
+        let zones = self.zones.lock().unwrap();
+        zones.get(&apex).and_then(|served| served.closes_after) == Some(question.qtype)
     }
 
     /// The answer to the query `wire` on a stream of `transport`, which the list of the queries
@@ -683,8 +713,23 @@ impl Primary {
                     });
                 match (qtype, &served.ixfr) {
                     (RecordType::IXFR, _) if served.ixfr_code.is_some() => {
-                        reply.edns = None;
+                        match served.extended {
+                            Some(_) => extended(&mut reply, served.extended),
+                            None => reply.edns = None,
+                        }
                         reply.set_rcode(served.ixfr_code.unwrap_or(Rcode::SERVFAIL));
+                    }
+                    (RecordType::IXFR, Ixfr::RefusedLater) => {
+                        let mut first = reply.clone();
+                        first.answers.push(soa(&apex, served.serial, served.timers));
+                        first
+                            .answers
+                            .push(soa(&apex, asked.unwrap_or(0), served.timers));
+                        let mut out = Vec::new();
+                        first.write(&mut out).unwrap();
+                        seal(&mut out);
+                        frames.push(out);
+                        reply.set_rcode(Rcode::REFUSED);
                     }
                     (RecordType::IXFR, Ixfr::Alone(serial)) => {
                         reply.answers.push(soa(&apex, *serial, served.timers));
@@ -718,5 +763,50 @@ impl Primary {
         seal(&mut out);
         frames.push(out);
         Streamed::Frames(frames)
+    }
+}
+
+/// Put the Extended DNS Error `error`, with its text, on `reply` where it has an OPT record. With
+/// no error, the OPT record stays as it is.
+fn extended(reply: &mut Message<'static>, error: Option<(u16, &'static str)>) {
+    let Some((code, text)) = error else {
+        return;
+    };
+    if let Some(edns) = reply.edns.take() {
+        let error = ExtendedError::new(InfoCode::new(code)).with_text(text);
+        reply.edns = Some(edns.with_extended_errors(&[error]));
+    }
+}
+
+/// A REFUSED answer to a SOA query with an OPT record keeps its OPT record, with no Extended DNS
+/// Error where the zone sets none, and with the error where it sets one. Break: the OPT record
+/// taken also with no error (no OPT record in the first answer).
+#[tokio::test]
+async fn a_refused_soa_answer_keeps_its_opt_record() {
+    let primary = Primary::new(&[("copy.test", Served::at(10))]).await;
+    let question = dns_proto::Question {
+        name: name("copy.test"),
+        qtype: RecordType::SOA,
+        qclass: Class::IN,
+    };
+    let mut query = Message::query(7, dns_proto::Opcode::QUERY, question);
+    query.edns = Some(Edns::new(1232));
+    for error in [None, Some((18, "no"))] {
+        primary.set("copy.test", |served| {
+            served.refused = true;
+            served.extended = error;
+        });
+        let wire = primary.soa_answer(&query, "udp").unwrap();
+        let reply = Message::parse(&wire).unwrap();
+        assert_eq!(reply.rcode(), Rcode::REFUSED);
+        let edns = reply.edns.as_ref().expect("an OPT record");
+        let codes: Vec<u16> = edns
+            .extended_errors()
+            .map(|error| error.unwrap().code().value())
+            .collect();
+        assert_eq!(
+            codes,
+            error.map(|(code, _)| code).into_iter().collect::<Vec<_>>()
+        );
     }
 }

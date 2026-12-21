@@ -2523,12 +2523,15 @@ fn logged(id: &ZoneId, followed: &mut Followed, tried: &Tried, detail: &str) {
     if tried.outcome != CopyOutcome::Failed {
         followed.tsig_warned.clear();
     }
-    // A failure of TSIG alone has its own lines, so it warns once.
-    let signatures = !tried.failures.is_empty()
-        && tried
-            .failures
-            .iter()
-            .all(|failure| matches!(failure.why, Why::Tsig(_) | Why::NoKey(_)));
+    // A failure of TSIG alone has its own lines, so it warns once. A refusal that the try passed
+    // by is no failure of its own.
+    let mut failed = tried
+        .failures
+        .iter()
+        .filter(|failure| !matches!(failure.why, Why::Passed(_)))
+        .peekable();
+    let signatures = failed.peek().is_some()
+        && failed.all(|failure| matches!(failure.why, Why::Tsig(_) | Why::NoKey(_)));
     let warned = &mut followed.warned;
     match tried.outcome {
         CopyOutcome::Loaded => {

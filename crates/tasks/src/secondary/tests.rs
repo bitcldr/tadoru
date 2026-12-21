@@ -47,6 +47,7 @@ pub(super) mod tsig;
 #[cfg(debug_assertions)]
 mod waits;
 pub(super) mod xot;
+mod xot_fallback;
 mod xot_held;
 mod xot_link;
 mod xot_try;

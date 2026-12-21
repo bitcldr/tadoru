@@ -1,7 +1,8 @@
 //! One try of a zone whose primaries are encrypted: each entry on one link of its own, the entries
 //! at the host of a NOTIFY first. A link that fails moves the try to the next entry, and no step
-//! of the try asks over plain DNS. A refused SOA query, a refused IXFR and an IXFR whose copy this
-//! side refused each fail the entry, with no AXFR after them.
+//! of the try asks over plain DNS. A refused SOA query asks the transfer next on the same link, and
+//! an IXFR refused in one whole first frame asks the AXFR next on it. An IXFR whose copy this side
+//! refused asks the AXFR on one new link to the same entry, once, with the same gate and policy.
 //!
 //! The link and its place go back before each call of the applier and before the build of each
 //! answer, and a close never runs in the last [`CLOSE_RESERVE`] of the try. The gate of each send
@@ -25,7 +26,7 @@ use tadoru_core::{EncryptedPrimary, PrimaryProtocol};
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::Instant;
 
-use super::{Channel, Ended, Stop, Turn, Why, With, failure_class};
+use super::{Channel, Ended, Stop, Turn, Why, With, failure_class, link_class};
 use crate::secondary::{Definition, Shared, notified};
 
 /// The last part of the time of a try in which a link drops with no close and waits for none,
@@ -74,7 +75,18 @@ pub(super) enum Over<'a> {
         /// The place of the primary, which goes back with the link.
         place: Option<OwnedSemaphorePermit>,
         protocol: PrimaryProtocol,
+        /// The one new link to the same entry that the try can still make, after a copy that
+        /// this side refused. Boxed, since the entry is large and a plain try holds none.
+        again: Option<Box<Again<'a>>>,
     },
+}
+
+/// What a new link to the entry of a try takes: the TLS and the policy of the zone, the entry,
+/// and the gate of the try.
+pub(super) struct Again<'a> {
+    prepared: &'a mut Prepared,
+    entry: EncryptedPrimary,
+    gate: &'a SharedGate,
 }
 
 impl Over<'_> {
@@ -109,42 +121,39 @@ fn link_stop(failed: &LinkFailed) -> Stop {
     }
 }
 
-/// The stop of a transfer of a link that failed as `failed`, and how it ended. A refused IXFR
-/// fails this primary with the words of the refusal.
-fn transfer_stop(failed: XotTransferFailed) -> (Stop, Ended) {
+/// What a transfer of a link that failed as `failed` leaves the try with, and how it ended. An
+/// IXFR refused in one whole first frame asks the AXFR next on the same link, with the words of
+/// the refusal.
+fn transfer_turn(failed: XotTransferFailed) -> (Turn, Ended) {
     let words = failed.to_string();
-    match failed {
-        XotTransferFailed::Link(failed) => match failed {
-            LinkFailed::Withdrawn { .. } => (Stop::End(withdrawn()), Ended::Local),
-            failed => (link_stop(&failed), Ended::Stream),
-        },
+    let (stop, ended) = match failed {
+        XotTransferFailed::Link(failed) => (link_stop(&failed), link_class(&failed)),
         refused @ XotTransferFailed::Refused { .. } => {
             let words = refused.refusal().unwrap_or(words);
-            (Stop::Next(Why::Other(words)), Ended::Refused)
+            return (Turn::Whole(Why::Other(words)), Ended::Refused);
         }
         XotTransferFailed::Transfer { failed, .. } => match *failed {
             TransferFailed::Tsig { fault, .. } => (Stop::Next(Why::Tsig(fault)), Ended::Stream),
             TransferFailed::Withdrawn { .. } => (Stop::End(withdrawn()), Ended::Local),
             failed => (Stop::Next(Why::Other(words)), failure_class(&failed)),
         },
-    }
+    };
+    (Turn::Done(Err(stop)), ended)
 }
 
-/// The stop of an SOA check of a link that failed as `failed`. A refused SOA query fails this
-/// primary with the words of the refusal.
-fn check_stop(failed: XotCheckFailed) -> Stop {
+/// The words of a refused SOA query of a link, after which the transfer goes next on it, or the
+/// stop of a check that failed as `failed` in any other way.
+fn check_stop(failed: XotCheckFailed) -> Result<String, Stop> {
     let words = failed.to_string();
-    match failed {
+    Err(match failed {
         XotCheckFailed::Link(failed) => link_stop(&failed),
-        refused @ XotCheckFailed::Refused { .. } => {
-            Stop::Next(Why::Other(refused.refusal().unwrap_or(words)))
-        }
+        refused @ XotCheckFailed::Refused { .. } => return Ok(refused.refusal().unwrap_or(words)),
         XotCheckFailed::Check { failed, .. } => match *failed {
             CheckFailed::Tsig { fault, .. } => Stop::Next(Why::Tsig(fault)),
             CheckFailed::Withdrawn { .. } => Stop::End(withdrawn()),
             _ => Stop::Next(Why::Other(words)),
         },
-    }
+    })
 }
 
 /// The gate of each send of a try over TLS or QUIC. It holds the cell of the channel and the flag
@@ -211,16 +220,45 @@ impl Prepared {
         self.order.iter().map(target).collect()
     }
 
-    /// A place of the primary of `entry`, then its link within `until`, whose sends ask `gate`. A
-    /// try whose gate fails waits for no place ([`super::Places::take_while`]).
-    pub(super) async fn link<'g>(
+    /// A place of the primary of `entry`, then its link within `until`, whose sends ask `gate`,
+    /// and the one new link to `entry` that the try can still make. A try whose gate fails
+    /// waits for no place ([`super::Places::take_while`]).
+    pub(super) async fn link<'a>(
+        &'a mut self,
+        shared: &Shared,
+        client: &resolver::UpstreamClient,
+        entry: EncryptedPrimary,
+        until: Instant,
+        gate: &'a SharedGate,
+    ) -> Result<Over<'a>, Stop> {
+        // The first link of an entry comes before its check and its transfer, so it counts none.
+        let (link, place) = self
+            .dial(shared, client, &entry, until, gate)
+            .await
+            .map_err(|(stop, _)| stop)?;
+        Ok(Over::Linked {
+            link: Some(link),
+            place: Some(place),
+            protocol: entry.protocol(),
+            again: Some(Box::new(Again {
+                prepared: self,
+                entry,
+                gate,
+            })),
+        })
+    }
+
+    /// A place of the primary of `entry`, then its link within `until`, whose sends ask `gate`.
+    /// Where it fails, how a transfer on it ended, as [`link_class`] reads it, or `None` where it
+    /// got no place, or a revision stopped it before its place: nothing went out then.
+    async fn dial<'g>(
         &mut self,
         shared: &Shared,
         client: &resolver::UpstreamClient,
         entry: &EncryptedPrimary,
         until: Instant,
         gate: &'g SharedGate,
-    ) -> Result<Over<'g>, Stop> {
+    ) -> Result<(Link<'g>, OwnedSemaphorePermit), (Stop, Option<Ended>)> {
         let place = match shared
             .places
             .take_while(*entry.address(), until, &**gate)
@@ -228,11 +266,12 @@ impl Prepared {
         {
             Ok(Some(place)) => place,
             Ok(None) => {
-                return Err(Stop::Next(Why::Other(String::from(
+                let why = Why::Other(String::from(
                     "no place of a transfer from the primary came free in the time of the try",
-                ))));
+                ));
+                return Err((Stop::Next(why), None));
             }
-            Err(_) => return Err(Stop::End(withdrawn())),
+            Err(_) => return Err((Stop::End(withdrawn()), None)),
         };
         let linked = client
             .link(
@@ -246,11 +285,8 @@ impl Prepared {
             .await;
         #[cfg(test)]
         shared.hooks.link_ends.fetch_add(1, Ordering::SeqCst);
-        Ok(Over::Linked {
-            link: Some(linked.map_err(|failed| link_stop(&failed))?),
-            place: Some(place),
-            protocol: entry.protocol(),
-        })
+        let link = linked.map_err(|failed| (link_stop(&failed), Some(link_class(&failed))))?;
+        Ok((link, place))
     }
 
     /// Keep the TLS of the zone in `linked` for the next try.
@@ -260,8 +296,9 @@ impl Prepared {
 }
 
 impl With<'_> {
-    /// The SOA check on the link of this primary.
-    pub(super) async fn linked_check(&mut self) -> Result<Checked, Stop> {
+    /// The SOA check on the link of this primary, or `None` where the primary refused the SOA
+    /// query: the try keeps the words of the refusal, and the transfer goes next on the link.
+    pub(super) async fn linked_check(&mut self) -> Result<Option<Checked>, Stop> {
         let Over::Linked {
             link: Some(link), ..
         } = &mut self.over
@@ -270,21 +307,35 @@ impl With<'_> {
                 "the link of the primary went back before its check",
             ))));
         };
-        link.check_soa(&self.definition.apex, self.key, self.until)
+        match link
+            .check_soa(&self.definition.apex, self.key, self.until)
             .await
-            .map_err(check_stop)
+        {
+            Ok(checked) => Ok(Some(checked)),
+            Err(failed) => {
+                self.passed.push(check_stop(failed)?);
+                Ok(None)
+            }
+        }
     }
 
     /// IXFR from `incremental`, or AXFR where it is `None`, on the link of this primary, under
     /// `limits`, and what it gave, as [`With::turn`] reads it. A whole answer gives the link back
-    /// before its build.
+    /// before its build. Where it went back before a copy that this side refused, the AXFR goes
+    /// on one new link to the same entry. `Err` where that link got no place, or a revision
+    /// stopped it before its place: nothing went out, so no transfer counts.
     pub(super) async fn fetch(
         &mut self,
         limits: Limits,
         incremental: Option<&HeldCopy>,
         start: Option<&HeldCopy>,
         copy: Option<Serial>,
-    ) -> (Turn, Ended) {
+    ) -> Result<(Turn, Ended), Stop> {
+        match self.relink().await {
+            Ok(()) => {}
+            Err((stop, Some(ended))) => return Ok((Turn::Done(Err(stop)), ended)),
+            Err((stop, None)) => return Err(stop),
+        }
         let Over::Linked {
             link: Some(link), ..
         } = &mut self.over
@@ -292,7 +343,7 @@ impl With<'_> {
             let why = Why::Other(String::from(
                 "the link of the primary went back before its transfer",
             ));
-            return (Turn::Done(Err(Stop::Next(why))), Ended::Local);
+            return Ok((Turn::Done(Err(Stop::Next(why))), Ended::Local));
         };
         let ask = match incremental {
             Some(from) => XotAsk::Ixfr(from.copy().zone().soa()),
@@ -301,16 +352,42 @@ impl With<'_> {
         let fetched = link
             .transfer(&self.definition.apex, ask, self.key, limits, self.until)
             .await;
-        match fetched {
+        Ok(match fetched {
             Ok(received) => {
                 self.release().await;
                 self.received(received, incremental, start, copy).await
             }
-            Err(failed) => {
-                let (stop, ended) = transfer_stop(failed);
-                (Turn::Done(Err(stop)), ended)
-            }
-        }
+            Err(failed) => transfer_turn(failed),
+        })
+    }
+
+    /// One new link to the entry of this primary where its link went back, which only a copy
+    /// that this side refused leaves: once in the try of the entry, with the same gate, policy and
+    /// TLS of the zone. A primary with a short idle timeout can close a link that waits through a
+    /// build, so the AXFR does not go on the old one. A failure of the link fails this primary,
+    /// with how its transfer ended where one counts ([`Prepared::dial`]).
+    async fn relink(&mut self) -> Result<(), (Stop, Option<Ended>)> {
+        let (shared, client, until) = (self.shared, self.client, self.until);
+        let Over::Linked {
+            link: link @ None,
+            place,
+            again,
+            ..
+        } = &mut self.over
+        else {
+            return Ok(());
+        };
+        let Some(again) = again.take() else {
+            return Ok(());
+        };
+        let Again {
+            prepared,
+            entry,
+            gate,
+        } = *again;
+        let (dialed, taken) = prepared.dial(shared, client, &entry, until, gate).await?;
+        (*link, *place) = (Some(dialed), Some(taken));
+        Ok(())
     }
 
     /// Give the link and the place of this primary back. An open link closes where the try has

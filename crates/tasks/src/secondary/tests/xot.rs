@@ -16,6 +16,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use super::super::attempt::{Channel, Linked, Tried, Way};
 use super::primary::Streamed;
 use super::*;
 
@@ -124,6 +125,9 @@ pub(super) struct TcpRelay {
     pub(super) address: SocketAddr,
     accepted: Arc<Mutex<Vec<Accepted>>>,
     udp: Arc<AtomicUsize>,
+    /// Whether each later accept closes once its first octets came, as a primary that drops a new
+    /// connection does.
+    cut: Arc<std::sync::atomic::AtomicBool>,
     tasks: [JoinHandle<()>; 2],
 }
 
@@ -142,7 +146,8 @@ impl TcpRelay {
         let address = tcp.local_addr().unwrap();
         let accepted = Arc::new(Mutex::new(Vec::new()));
         let counted = Arc::new(AtomicUsize::new(0));
-        let kept = Arc::clone(&accepted);
+        let cut = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (kept, cutting) = (Arc::clone(&accepted), Arc::clone(&cut));
         let accepting = tokio::spawn(async move {
             while let Ok((client, _)) = tcp.accept().await {
                 let octets = Arc::new(Mutex::new(Vec::new()));
@@ -153,7 +158,11 @@ impl TcpRelay {
                     client: Arc::clone(&octets),
                     nudges: target.is_none().then_some(nudges),
                 });
-                tokio::spawn(relayed(client, target, octets, nudged));
+                if cutting.load(Ordering::SeqCst) {
+                    tokio::spawn(first_then_close(client, octets));
+                } else {
+                    tokio::spawn(relayed(client, target, octets, nudged));
+                }
             }
         });
         let guard = Arc::clone(&counted);
@@ -167,8 +176,14 @@ impl TcpRelay {
             address,
             accepted,
             udp: counted,
+            cut,
             tasks: [accepting, guarding],
         }
+    }
+
+    /// Close each connection that the relay accepts from now on, once its first octets came.
+    pub(super) fn cut(&self) {
+        self.cut.store(true, Ordering::SeqCst);
     }
 
     /// Each connection accepted so far.
@@ -193,6 +208,14 @@ impl TcpRelay {
             self.address.port(),
             self.address.ip()
         )
+    }
+}
+
+/// Keep the first octets of `client`, then close it, so its handshake fails at once.
+async fn first_then_close(mut client: TcpStream, octets: Arc<Mutex<Vec<u8>>>) {
+    let mut buffer = [0u8; 4096];
+    if let Ok(read) = client.read(&mut buffer).await {
+        octets.lock().unwrap().extend_from_slice(&buffer[..read]);
     }
 }
 
@@ -256,6 +279,8 @@ async fn relayed(
 pub(super) struct QuicRelay {
     pub(super) address: SocketAddr,
     datagrams: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// Each address that a datagram of the client came from, in the order of its first.
+    sources: Arc<Mutex<Vec<SocketAddr>>>,
     tcp: Arc<AtomicUsize>,
     tasks: [JoinHandle<()>; 3],
 }
@@ -277,12 +302,14 @@ impl QuicRelay {
         let inner = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
         inner.connect(target).await.unwrap();
         let datagrams = Arc::new(Mutex::new(Vec::new()));
+        let sources = Arc::new(Mutex::new(Vec::new()));
         let client = Arc::new(Mutex::new(None));
         let up = {
-            let (outer, inner, kept, client) = (
+            let (outer, inner, kept, seen, client) = (
                 Arc::clone(&outer),
                 Arc::clone(&inner),
                 Arc::clone(&datagrams),
+                Arc::clone(&sources),
                 Arc::clone(&client),
             );
             tokio::spawn(async move {
@@ -290,6 +317,12 @@ impl QuicRelay {
                 while let Ok((read, from)) = outer.recv_from(&mut buffer).await {
                     let datagram = buffer[..read].to_vec();
                     kept.lock().unwrap().push(datagram);
+                    {
+                        let mut seen = seen.lock().unwrap();
+                        if !seen.contains(&from) {
+                            seen.push(from);
+                        }
+                    }
                     *client.lock().unwrap() = Some(from);
                     let _ = inner.send(&buffer[..read]).await;
                 }
@@ -314,6 +347,7 @@ impl QuicRelay {
         Self {
             address,
             datagrams,
+            sources,
             tcp: counted,
             tasks: [up, down, guarding],
         }
@@ -322,6 +356,11 @@ impl QuicRelay {
     /// Each datagram of the client so far.
     pub(super) fn datagrams(&self) -> Vec<Vec<u8>> {
         self.datagrams.lock().unwrap().clone()
+    }
+
+    /// Each address of the client that sent a datagram so far, one for each socket of a link.
+    pub(super) fn sources(&self) -> Vec<SocketAddr> {
+        self.sources.lock().unwrap().clone()
     }
 
     /// The datagrams of the client so far.
@@ -371,7 +410,7 @@ impl TlsPrimary {
         let source = source.clone();
         setup.answers = Some(Arc::new(move |_, wire: &[u8]| {
             let frames = frames_of(&source, wire, Transport::Tls, "tls");
-            let close = frames.is_empty();
+            let close = frames.is_empty() || source.closes_after(wire);
             Reply {
                 close,
                 ..Reply::of(frames)
@@ -390,7 +429,7 @@ impl TlsPrimary {
 
 /// A fake of QUIC whose answers come from `source`, behind a relay on `ip`.
 pub(super) struct QuicPrimary {
-    _fake: QuicFake,
+    pub(super) fake: QuicFake,
     pub(super) relay: QuicRelay,
 }
 
@@ -403,13 +442,93 @@ impl QuicPrimary {
         });
         let fake = QuicFake::start(setup, answers, None).await;
         let relay = QuicRelay::start(ip, fake.address).await;
-        Self { _fake: fake, relay }
+        Self { fake, relay }
     }
 
     /// The entry of the relay.
     pub(super) fn entry(&self) -> String {
         self.relay.entry()
     }
+}
+
+/// Each connection of `relay` starts with the header of a record of TLS, and none shows the apex.
+pub(super) fn encrypted_on_the_wire(relay: &TcpRelay) {
+    for accepted in relay.accepted() {
+        let octets = accepted.octets();
+        assert_eq!(octets.get(..2), Some(&[0x16, 0x03][..]), "not TLS");
+        assert!(!shows(&octets, "copy.test"), "the apex in clear");
+    }
+}
+
+/// The name of the key of the zones that sign.
+pub(super) const KEY: &str = "xfr.copy.test";
+
+/// A key set that holds the key of [`KEY`].
+pub(super) fn keys() -> tadoru_core::TsigKeys {
+    let mut keys = tadoru_core::TsigKeys::new();
+    let name = dns_proto::Name::from_text(KEY).unwrap();
+    let secret = b"the secret of a test, 32 octets.";
+    let algorithm = tadoru_core::tsig::TsigAlgorithm::HmacSha256;
+    keys.add(tadoru_core::TsigKey::new(&name, algorithm, secret).unwrap())
+        .unwrap();
+    keys
+}
+
+/// One try of `copy.test` of the revision in force, driven directly with `client`, `clients` and
+/// in `way`, beside a task that has no clients, and the TLS that it left.
+pub(super) fn direct(
+    running: &Running,
+    client: resolver::UpstreamClient,
+    clients: XotClients,
+    way: Way,
+) -> tokio::task::JoinHandle<(Tried, Linked)> {
+    let (zone, snapshot) = (zone_id("copy.test"), running.live.snapshot());
+    let secondary = running
+        .manager
+        .zones()
+        .secondaries(&snapshot)
+        .unwrap()
+        .into_iter()
+        .find(|secondary| secondary.id() == &zone)
+        .unwrap();
+    let book = running
+        .manager
+        .zones()
+        .secondary_book(&snapshot, &zone, secondary.channel().encrypted())
+        .unwrap();
+    let channel = Channel {
+        turn: book.channel_turn,
+        cell: book.channel_cell.clone(),
+    };
+    let definition = crate::secondary::Definition::of(&secondary);
+    let shared = Arc::clone(&running.shared);
+    tokio::spawn(async move {
+        let mut linked = Linked {
+            clients: Some(clients),
+            ..Linked::default()
+        };
+        let tried = crate::secondary::attempt::attempt_linked(
+            shared,
+            client,
+            zone,
+            (1, book.generation, book.key_turn, channel),
+            definition,
+            way,
+            Ok(None),
+            &mut linked,
+        )
+        .await;
+        (tried, linked)
+    })
+}
+
+/// The end of a try that [`direct`] drives, waited for at most 20 seconds of real time, so a try
+/// that hangs fails the test in words of its own.
+pub(super) async fn joined(trying: tokio::task::JoinHandle<(Tried, Linked)>) -> (Tried, Linked) {
+    tokio::time::timeout(Duration::from_secs(20), trying)
+        .await
+        .expect("the try ended within 20 seconds")
+        .unwrap()
 }
 
 /// The free places of `primary` in `places`: all of them where the map holds none.

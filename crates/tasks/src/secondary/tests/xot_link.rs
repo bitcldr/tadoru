@@ -7,74 +7,12 @@
 use std::sync::atomic::Ordering;
 
 use resolver::testing::xot::CLOSE_WAIT;
-use resolver::xot::XotClients;
 use tokio::time::Instant;
 
-use super::super::attempt::{Channel, Linked, Tried, Way};
+use super::super::attempt::{Channel, Linked, Way};
 use super::primary::{Answer, Tsig};
 use super::xot::*;
 use super::*;
-
-/// The name of the key of the zones that sign.
-const KEY: &str = "xfr.copy.test";
-
-/// A key set that holds the key of [`KEY`].
-fn keys() -> tadoru_core::TsigKeys {
-    let mut keys = tadoru_core::TsigKeys::new();
-    let name = dns_proto::Name::from_text(KEY).unwrap();
-    let secret = b"the secret of a test, 32 octets.";
-    let algorithm = tadoru_core::tsig::TsigAlgorithm::HmacSha256;
-    keys.add(tadoru_core::TsigKey::new(&name, algorithm, secret).unwrap())
-        .unwrap();
-    keys
-}
-
-/// One try of `copy.test` of the revision in force, driven directly with `clients` and in
-/// `way`, beside a task that has no clients, and the TLS that it left.
-fn direct(
-    running: &Running,
-    clients: XotClients,
-    way: Way,
-) -> tokio::task::JoinHandle<(Tried, Linked)> {
-    let (zone, snapshot) = (zone_id("copy.test"), running.live.snapshot());
-    let secondary = running
-        .manager
-        .zones()
-        .secondaries(&snapshot)
-        .unwrap()
-        .into_iter()
-        .find(|secondary| secondary.id() == &zone)
-        .unwrap();
-    let book = running
-        .manager
-        .zones()
-        .secondary_book(&snapshot, &zone, secondary.channel().encrypted())
-        .unwrap();
-    let channel = Channel {
-        turn: book.channel_turn,
-        cell: book.channel_cell.clone(),
-    };
-    let definition = crate::secondary::Definition::of(&secondary);
-    let shared = Arc::clone(&running.shared);
-    tokio::spawn(async move {
-        let mut linked = Linked {
-            clients: Some(clients),
-            ..Linked::default()
-        };
-        let tried = crate::secondary::attempt::attempt_linked(
-            shared,
-            resolver::UpstreamClient::new(),
-            zone,
-            (1, book.generation, book.key_turn, channel),
-            definition,
-            way,
-            Ok(None),
-            &mut linked,
-        )
-        .await;
-        (tried, linked)
-    })
-}
 
 /// A zone over one entry of QUIC loads by its link, and the try reads `quic` as its transport.
 /// While the load waits at its call of the applier, both places of the primary are free, though
@@ -98,7 +36,12 @@ async fn a_quic_entry_loads_and_its_place_goes_back_before_the_load() {
         assert!(running.last("copy.test").2.contains("tls-unserved"));
         let held = running.shared.hooks.before_load.lock().unwrap();
         let loads = running.shared.hooks.loads.load(Ordering::SeqCst);
-        let trying = direct(&running, clients.clone(), Way::Checked);
+        let trying = direct(
+            &running,
+            resolver::UpstreamClient::new(),
+            clients.clone(),
+            Way::Checked,
+        );
         until_stopped("the load at its call of the applier", || {
             running.shared.hooks.loads.load(Ordering::SeqCst) == loads + 1
         })
@@ -202,7 +145,14 @@ async fn the_link_goes_back_before_each_call_of_the_applier() {
     assert!(primary.fake.seen_now()[2].clean_close, "no close-notify");
     drop(verifying);
     ended_held(&running, 3).await;
-    assert_eq!(running.last("copy.test").1, CopyTransferKind::Ixfr);
+    // The copy of the IXFR keeps the ZONEMD record of serial 10, so its verification refuses it,
+    // and the AXFR on a new link to the primary loads.
+    let (outcome, transfer, detail, _) = running.last("copy.test");
+    assert_eq!(
+        (outcome, transfer),
+        (CopyOutcome::Loaded, CopyTransferKind::Axfr),
+        "{detail}"
+    );
 }
 
 /// The time of `running` in force for a try that started at `started`: its end.
@@ -549,4 +499,80 @@ async fn an_unread_channel_makes_no_dial() {
         )
     );
     assert_eq!(primary.relay.accepts(), 0, "a dial");
+}
+
+/// Where the socket budget is full at the new link after a refused copy, the new link fails the
+/// primary at once and waits for no place. Over QUIC, `quic://A` alone, with a client whose budget
+/// has one place. The test waits until the socket of the first try gave its place back. A copy of
+/// an IXFR that this side refused, with each transfer held at its call: the second call is the
+/// AXFR, before its new link. Once quinn gave the place of the old socket back, the test takes the
+/// one place itself. The try then fails A with the words of the budget within 5 seconds, and no
+/// datagram came from a new port at the relay. With no place taken, the new link loads from A.
+/// On the real clock, as quinn needs, and each try is bounded. Breaks: a new link that tries again
+/// until the end of the try (no end within 5 seconds); a full budget read as a revision (the words
+/// of a revision); a new link with a client of no budget (a new port at the relay).
+#[tokio::test]
+async fn a_new_link_at_a_full_socket_budget_fails_the_primary_at_once() {
+    let (authority, clients) = trusted();
+    let source = source(10).await;
+    let quic = QuicPrimary::start(ip(2), &source, dot(&authority)).await;
+    let running = started(&[("copy.test", encrypted(&[quic.entry()], ""))]);
+    running.tries_end(1, Duration::from_secs(60)).await;
+    let budget = resolver::SocketBudget::new(1);
+    let client = || resolver::UpstreamClient::new().with_budget(budget.clone());
+    let (tried, _) = joined(direct(&running, client(), clients.clone(), Way::Checked)).await;
+    assert_eq!(tried.outcome, CopyOutcome::Loaded, "{}", tried.detail());
+    soon("the place of the socket of the first try back", || {
+        budget.in_flight() == 0
+    })
+    .await;
+    let hooks = &running.shared.hooks;
+    let address = quic.relay.address;
+    for (serial, full, connections) in [(12, true, 2), (13, false, 4)] {
+        source.set("copy.test", |served| {
+            served.serial = serial;
+            served.ixfr = super::primary::Ixfr::Deleting(5);
+        });
+        let calls = hooks.transfer_calls.load(Ordering::SeqCst);
+        let held = hooks.before_transfer.lock().await;
+        let trying = direct(&running, client(), clients.clone(), Way::Checked);
+        soon("the IXFR at its call", || {
+            hooks.transfer_calls.load(Ordering::SeqCst) == calls + 1
+        })
+        .await;
+        drop(held);
+        let held = hooks.before_transfer.lock().await;
+        soon("the AXFR at its call", || {
+            hooks.transfer_calls.load(Ordering::SeqCst) == calls + 2
+        })
+        .await;
+        soon("the place of the old socket back", || {
+            budget.in_flight() == 0
+        })
+        .await;
+        let place = full.then(|| resolver::testing::xot::hold_place(&budget).expect("a place"));
+        assert_eq!(budget.in_flight(), usize::from(full));
+        drop(held);
+        let ended = tokio::time::timeout(Duration::from_secs(5), trying).await;
+        let (tried, _) = ended.expect("the try waited at a full budget").unwrap();
+        drop(place);
+        let detail = tried.detail();
+        let ports = quic.relay.sources().len();
+        assert_eq!(ports, connections, "the sockets of the links: {detail}");
+        match full {
+            true => {
+                assert_eq!(tried.outcome, CopyOutcome::Failed, "{detail}");
+                let words = format!("{address}: all 1 query sockets are in use");
+                assert!(detail.ends_with(&words), "{detail}");
+            }
+            false => {
+                assert_eq!(
+                    (tried.outcome, tried.transfer, tried.primary),
+                    (CopyOutcome::Loaded, CopyTransferKind::Axfr, Some(address)),
+                    "{detail}"
+                );
+            }
+        }
+        assert_eq!(quic.fake.seen(connections).await.len(), connections);
+    }
 }
