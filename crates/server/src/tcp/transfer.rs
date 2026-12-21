@@ -7,6 +7,12 @@
 //! cancels it, and the writer skips what it still queues, but never cuts a write it began. The
 //! writer checks the deadline of the transfer as it takes each item, so no item goes out past it
 //! where the task has not run yet to cancel the line.
+//!
+//! The write of the last message decides how a transfer ends once the writer took it. A peer that
+//! resets the connection right after the closing SOA cancels the task of the transfer, and the task
+//! can drop before it hears of the write, or while the write still goes on. So the task leaves its
+//! transfer in an [`Orphan`] that it shares with the writer, and the writer ends it as sent once the
+//! message went out whole.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -232,6 +238,39 @@ pub(super) struct Last {
     written: oneshot::Sender<()>,
     /// The connection. The writer never takes the last message once it drains.
     streams: Arc<Streams>,
+    /// The slot that the task of the transfer leaves it in, where the task ends before it hears of
+    /// the write.
+    orphan: Arc<Orphan>,
+}
+
+/// The transfer of a task that ended while the writer held its last message, as a task that the
+/// connection cancels does. The writer ends it as sent once it wrote the message. Where the
+/// message drops unwritten, the drop of the last holder ends it as cut.
+#[derive(Debug)]
+struct Orphan {
+    transfer: std::sync::Mutex<Option<Transfer>>,
+    streams: Arc<Streams>,
+}
+
+impl Orphan {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Transfer>> {
+        self.transfer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Drop for Orphan {
+    fn drop(&mut self) {
+        let left = self
+            .transfer
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(transfer) = left {
+            transfer.end(Ended::Cut(self.streams.reason()));
+        }
+    }
 }
 
 /// What an item of a transfer carries.
@@ -274,16 +313,33 @@ impl Queued {
     /// The writer wrote the item.
     pub(super) fn written(&mut self) {
         if let Some(last) = self.last.take() {
-            let _ = last.written.send(());
+            // Under the lock of the orphan: the task of the transfer hears the word, or it left
+            // its transfer here first, and the writer ends it.
+            let mut orphan = last.orphan.lock();
+            match orphan.take() {
+                Some(transfer) => {
+                    drop(orphan);
+                    transfer.end(Ended::Sent);
+                }
+                None => {
+                    let _ = last.written.send(());
+                }
+            }
         }
     }
 }
 
 /// One transfer in flight on its connection. Dropped with no word, as a task that the connection
-/// cancels is, it cancels its line and ends the transfer as cut.
+/// cancels is, before the writer took the last message, it cancels its line and ends the transfer
+/// as cut. Dropped after the take, it leaves the end to the write of that message: sent where the
+/// message went out whole, and cut where it dropped unwritten.
 struct Streaming {
     transfer: Option<Transfer>,
     line: Arc<Line>,
+    /// Hears that the writer wrote the last message, once it is queued.
+    heard: Option<oneshot::Receiver<()>>,
+    /// Where a drop leaves the transfer while the writer holds its last message.
+    orphan: Arc<Orphan>,
     /// Counts the transfer in flight on its connection, until it drops.
     counted: Counted,
 }
@@ -293,6 +349,11 @@ impl Streaming {
         Self {
             transfer: Some(transfer),
             line: Arc::default(),
+            heard: None,
+            orphan: Arc::new(Orphan {
+                transfer: std::sync::Mutex::new(None),
+                streams: Arc::clone(streams),
+            }),
             counted: Counted::new(streams),
         }
     }
@@ -310,8 +371,24 @@ impl Drop for Streaming {
             // A transfer that ended early keeps its own reason, which its line holds, so a drop
             // during its terminator does not rename it.
             let connection = self.counted.0.reason();
-            let reason = self.line.cancel(connection);
-            transfer.end(Ended::Cut(reason.unwrap_or(connection)));
+            if let Some(reason) = self.line.cancel(connection) {
+                transfer.end(Ended::Cut(reason));
+                return;
+            }
+            // The writer took the last message, so its write decides. Under the lock of the
+            // orphan, as the writer tells the write.
+            let mut orphan = self.orphan.lock();
+            match self.heard.as_mut().map(oneshot::Receiver::try_recv) {
+                Some(Ok(())) => {
+                    drop(orphan);
+                    transfer.end(Ended::Sent);
+                }
+                Some(Err(oneshot::error::TryRecvError::Empty)) => *orphan = Some(transfer),
+                _ => {
+                    drop(orphan);
+                    transfer.end(Ended::Cut(connection));
+                }
+            }
         }
     }
 }
@@ -343,10 +420,13 @@ pub(super) async fn stream(
     streams: Arc<Streams>,
 ) {
     streams.started(transfer.deadline());
-    let streaming = Streaming::new(transfer, &streams);
+    let mut streaming = Streaming::new(transfer, &streams);
     streams.watch(&streaming.line);
     let ended = match &streaming.transfer {
-        Some(transfer) => run(transfer, &streaming.line, slot, &streams).await,
+        Some(transfer) => {
+            let kept = (&streaming.line, &mut streaming.heard, &streaming.orphan);
+            run(transfer, kept, slot, &streams).await
+        }
         None => return,
     };
     streaming.end(ended);
@@ -376,8 +456,9 @@ async fn until<T>(
 
 /// How the messages of a transfer ended.
 enum Queue {
-    /// The last message is queued. The receiver hears when the writer wrote it.
-    Whole(oneshot::Receiver<()>),
+    /// The last message is queued. The receiver that the stream keeps hears when the writer wrote
+    /// it.
+    Whole,
     /// The transfer ends early, for this reason, with a terminator.
     Cut(CutReason),
     /// The writer is gone, so nothing more can go out.
@@ -388,7 +469,7 @@ enum Queue {
 /// early with one terminator or a close.
 async fn run(
     transfer: &Transfer,
-    line: &Arc<Line>,
+    (line, kept, orphan): (&Arc<Line>, &mut Option<oneshot::Receiver<()>>, &Arc<Orphan>),
     slot: mpsc::OwnedPermit<Outgoing>,
     streams: &Arc<Streams>,
 ) -> Ended {
@@ -435,7 +516,13 @@ async fn run(
                 true => {
                     let (written, heard) = oneshot::channel();
                     let streams = Arc::clone(streams);
-                    (Some(Last { written, streams }), Some(heard))
+                    let orphan = Arc::clone(orphan);
+                    let last = Last {
+                        written,
+                        streams,
+                        orphan,
+                    };
+                    (Some(last), Some(heard))
                 }
                 false => (None, None),
             };
@@ -451,7 +538,8 @@ async fn run(
                 seal: transfer.seal().cloned(),
             }));
             if let Some(heard) = heard {
-                break 'queue Queue::Whole(heard);
+                *kept = Some(heard);
+                break 'queue Queue::Whole;
             }
         }
     };
@@ -459,10 +547,13 @@ async fn run(
         // The last message waits behind the answers ahead of it. Until the writer takes it, the
         // deadline and a drain still cut the transfer. Once the writer took it, it goes out whole,
         // or the writer fails: the write timeout bounds that wait.
-        Queue::Whole(mut heard) => {
+        Queue::Whole => {
+            let Some(heard) = kept.as_mut() else {
+                return Ended::Cut(streams.reason());
+            };
             let reason = tokio::select! {
                 biased;
-                written = &mut heard => match (written, line.cancelled()) {
+                written = &mut *heard => match (written, line.cancelled()) {
                     (Ok(()), _) => return Ended::Sent,
                     // The transfer ended first, with the reason its line keeps, and the writer left
                     // the message.

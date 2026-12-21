@@ -441,6 +441,10 @@ async fn the_writer_never_takes_a_last_message_past_its_deadline() {
             last: Some(Last {
                 written,
                 streams: Arc::clone(&streams),
+                orphan: Arc::new(Orphan {
+                    transfer: std::sync::Mutex::new(None),
+                    streams: Arc::clone(&streams),
+                }),
             }),
         };
         match case {
@@ -1873,4 +1877,232 @@ async fn the_listener_of_the_binary_streams_a_transfer_that_the_rules_allow() {
     let answer = Message::parse(&answer).unwrap();
     assert_eq!((answer.id, answer.rcode()), (0x1602, Rcode::NOERROR));
     serving.abort();
+}
+
+/// How the writer meets the last message of a transfer whose task the connection cancels, in
+/// [`the_write_of_the_last_message_decides_a_cancelled_transfer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Meets {
+    /// The writer takes the message and writes it, and then the task drops.
+    WrittenFirst,
+    /// The writer takes the message, the task drops, and then the writer writes it.
+    WrittenAfter,
+    /// The writer takes the message, the connection ends for this reason, the task drops, and the
+    /// writer drops the message unwritten.
+    Dropped(CutReason),
+    /// The task drops before the writer takes the message.
+    DroppedFirst,
+}
+
+/// A task of a transfer that the connection cancels, as a reset after the closing SOA does, and
+/// the writer, both driven by hand in each order. Where the writer took the last message, its
+/// write decides: a message written before the drop of the task, or after it, ends the transfer
+/// as sent. A message that drops unwritten ends it as cut, with the reason of the connection. A
+/// drop before the take cuts it as `peer-closed`, and the writer then skips the message. Each case
+/// logs one line, counts one outcome, and gives back the place of its client: no place while the
+/// write goes on after the drop is given back early.
+///
+/// Breaks: the drop of the task names it cut where the word of the write came; or where the write
+/// still goes on; the drop of an orphan ends it as sent; or with the reason `peer-closed` that
+/// it did not read from the connection.
+#[test]
+fn the_write_of_the_last_message_decides_a_cancelled_transfer() {
+    for meets in [
+        Meets::WrittenFirst,
+        Meets::WrittenAfter,
+        Meets::Dropped(CutReason::PeerClosed),
+        Meets::Dropped(CutReason::PeerStoppedReading),
+        Meets::DroppedFirst,
+    ] {
+        let tally = tallied(true, async {
+            let log = crate::testing::logged();
+            let service = open(&texts(1), &["192.0.2.1"]);
+            let client: std::net::IpAddr = "192.0.2.1".parse().unwrap();
+            let gate = Arc::new(ConnectionGate::default());
+            let streams = Arc::new(Streams::new(
+                Arc::clone(&gate),
+                Arc::new(Notify::new()),
+                crate::tcp::Waits::DEFAULT.write,
+            ));
+            let (sender, mut pending) = mpsc::channel::<Outgoing>(8);
+            let slot = sender.clone().reserve_owned().await.unwrap();
+            drop(sender);
+            let mut streaming = Box::pin(stream(
+                begun(&service, &gate).await,
+                slot,
+                Arc::clone(&streams),
+            ));
+            // The task queues the one message of the zone and waits for its write.
+            assert!(poll_once(&mut streaming).await.is_none(), "{meets:?}");
+            let mut item = pending.try_recv().expect("the message is queued");
+            let queued = item.transfer.as_mut().expect("a message of the transfer");
+            match meets {
+                Meets::WrittenFirst => {
+                    assert!(queued.take(), "{meets:?}");
+                    queued.written();
+                    drop(streaming);
+                }
+                Meets::WrittenAfter => {
+                    assert!(queued.take(), "{meets:?}");
+                    drop(streaming);
+                    // The write goes on: the transfer has not ended, and holds its place.
+                    assert_eq!((log.sent(), log.cuts().len()), (0, 0), "{meets:?}");
+                    assert_eq!(service.transfer_places(client).address, 1, "{meets:?}");
+                    queued.written();
+                }
+                Meets::Dropped(reason) => {
+                    assert!(queued.take(), "{meets:?}");
+                    streams.end_as(reason);
+                    drop(streaming);
+                    assert_eq!((log.sent(), log.cuts().len()), (0, 0), "{meets:?}");
+                }
+                Meets::DroppedFirst => {
+                    drop(streaming);
+                    assert!(!queued.take(), "{meets:?}");
+                }
+            }
+            drop(item);
+            let cut = match meets {
+                Meets::WrittenFirst | Meets::WrittenAfter => None,
+                Meets::Dropped(reason) => Some(reason.label()),
+                Meets::DroppedFirst => Some("peer-closed"),
+            };
+            let ended = (log.sent(), log.cuts());
+            let expected = (
+                usize::from(cut.is_none()),
+                cut.map(str::to_owned).into_iter().collect(),
+            );
+            assert_eq!(ended, expected, "{meets:?}");
+            let places = service.transfer_places(client);
+            assert_eq!((places.address, places.prefix), (0, 0), "{meets:?}");
+        });
+        let sent = matches!(meets, Meets::WrittenFirst | Meets::WrittenAfter);
+        for (outcome, count) in [("sent", u64::from(sent)), ("cut", u64::from(!sent))] {
+            assert_eq!(
+                tally.of(pipeline::telemetry::TRANSFERS, "outcome", outcome),
+                count,
+                "{meets:?} {outcome}"
+            );
+        }
+    }
+}
+
+/// The server side of a stream whose reads fail as a reset once the server wrote anything, and
+/// whose write wakes the reader of the connection before the writer goes on: a client that reads
+/// the closing SOA and drops its connection at once, with no close of its half.
+struct ResetAfterWrite {
+    inner: DuplexStream,
+    wrote: bool,
+    reader: Option<std::task::Waker>,
+}
+
+impl AsyncRead for ResetAfterWrite {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if self.wrote {
+            return std::task::Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into()));
+        }
+        self.reader = Some(cx.waker().clone());
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for ResetAfterWrite {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let written = std::pin::Pin::new(&mut self.inner).poll_write(cx, buf);
+        if matches!(written, std::task::Poll::Ready(Ok(n)) if n > 0) {
+            self.wrote = true;
+            if let Some(reader) = self.reader.take() {
+                reader.wake();
+            }
+        }
+        written
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// A connection whose peer resets it as soon as the server writes, end to end through the loop of
+/// the connection: the reset fails the read, and the loop cancels the task of the transfer. A zone
+/// of one message is sent whole, with one line `sent a zone transfer`, no cut, and the outcome
+/// `sent`, whichever of the reader and the task runs first. The control, a zone of 600 records, is
+/// cut after its first messages as `peer-closed`: the client reads a valid opening of the AXFR,
+/// and the transfer stops `Unfinished`. The orders of the write and of the drop of the task are
+/// forced in [`the_write_of_the_last_message_decides_a_cancelled_transfer`].
+///
+/// Break: the drop of a transfer that the connection cancels names it cut where the writer had
+/// written its last message.
+#[test]
+fn a_reset_after_the_last_message_leaves_the_transfer_sent() {
+    for (texts_of, sent) in [(1, true), (600, false)] {
+        let tally = tallied(false, async {
+            let log = crate::testing::logged();
+            let (mut client, server) = tokio::io::duplex(1 << 20);
+            let server = ResetAfterWrite {
+                inner: server,
+                wrote: false,
+                reader: None,
+            };
+            let task = tokio::spawn(serve_connection(
+                server,
+                crate::testing::peer(PEER),
+                "192.0.2.53:53".parse::<SocketAddr>().unwrap(),
+                open(&texts(texts_of), &["192.0.2.1"]),
+                1232,
+                plain(crate::tcp::Waits::DEFAULT),
+                Relayed::default(),
+            ));
+            write_message(&mut client, &asked(0x1101, RecordType::AXFR))
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .expect("the connection ended")
+                .unwrap();
+            let read = until_closed(&mut client).await;
+            let ended = (log.sent(), log.cuts());
+            match sent {
+                true => {
+                    let records = whole(read_back(0x1101, &read));
+                    assert_eq!(records, Ok(records_of(texts_of)), "{texts_of}");
+                    assert_eq!(ended, (1, Vec::<String>::new()), "{texts_of}");
+                }
+                false => {
+                    // The opening message of the AXFR: its ID, NOERROR, and the SOA first.
+                    let first = read.first().expect("an opening message");
+                    let first = Message::parse(first).unwrap();
+                    assert_eq!((first.id, first.rcode()), (0x1101, Rcode::NOERROR));
+                    let soa = first.answers.first().map(dns_proto::Record::record_type);
+                    assert_eq!(soa, Some(RecordType::SOA));
+                    assert_eq!(read_back(0x1101, &read), Err(TransferError::Unfinished));
+                    assert_eq!(ended, (0, vec!["peer-closed".to_owned()]), "{texts_of}");
+                }
+            }
+        });
+        let outcome = if sent { "sent" } else { "cut" };
+        assert_eq!(
+            tally.of(pipeline::telemetry::TRANSFERS, "outcome", outcome),
+            1,
+            "{texts_of}"
+        );
+    }
 }
