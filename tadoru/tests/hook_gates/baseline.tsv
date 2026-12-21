@@ -1756,6 +1756,8 @@ finding	g	crates/settings/src/node.rs	-	fn without_whole_family_refusal under al
 finding	g	crates/settings/src/node.rs	-	fn without_whole_family_refusal under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 call	crates/config/src/command.rs	admit_files	command::hooks::max_files	-
 call	crates/config/src/command.rs	admit_restored	command::hooks::max_files	-
+call	crates/config/src/command.rs	apply_named	command::hooks::after_the_gate	not(test)
+call	crates/config/src/command.rs	check_held	command::hooks::after_the_gate	not(test)
 call	crates/config/src/command/catalog_sync.rs	fresh_copies_removed	command::catalog_sync::hooks::refused	any(test, all(debug_assertions, feature = "test-support"))
 call	crates/config/src/command/catalog_sync/window.rs	catalog_syncs	command::catalog_sync::hooks::unread	any(test, all(debug_assertions, feature = "test-support"))
 call	crates/config/src/command/catalog_sync/window.rs	catalog_syncs_after	command::catalog_sync::hooks::unread	any(test, all(debug_assertions, feature = "test-support"))
@@ -1777,6 +1779,7 @@ call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copi
 call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::root::load::hooks::fail_at	unknown
 call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::root::load::hooks::fail_at	unknown
 call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::root::load::hooks::fail_at	unknown
+call	crates/config/src/command/downgrade.rs	running_strengths	command::hooks::gate_read	not(test)
 call	crates/state/src/auth.rs	checkpoint	auth::hooks::cut_fails	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/state/src/auth.rs	cut	auth::hooks::stop_before_cut	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/state/src/auth.rs	open_waiting	state_file::hooks::count_a_writer_open	not(test)
@@ -1967,6 +1970,12 @@ gated	crates/config/src/command/copies/start.rs	command::copies::start::refusals
 gated	crates/config/src/command/escapes.rs	command::escapes::check_escapes_again	fn	test
 gated	crates/config/src/command/escapes.rs	command::escapes::uncheck_escapes	fn	test
 gated	crates/config/src/command/hand_edit.rs	command::hand_edit::uncheck_hand_edits	fn	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/config/src/command/hooks.rs	command::hooks::GateProbe	type	test
+gated	crates/config/src/command/hooks.rs	command::hooks::GateReads	struct	test
+gated	crates/config/src/command/hooks.rs	command::hooks::after_the_gate	fn	test
+gated	crates/config/src/command/hooks.rs	command::hooks::after_the_gate_for_tests	fn	test
+gated	crates/config/src/command/hooks.rs	command::hooks::gate_read	fn	test
+gated	crates/config/src/command/hooks.rs	command::hooks::gate_reads_for_tests	fn	test
 gated	crates/config/src/command/journal/acme.rs	command::journal::acme::crate	use	test
 gated	crates/config/src/command/journal/book/times.rs	command::journal::book::times::ModeSeen	enum	test
 gated	crates/config/src/command/journal/book/times.rs	command::journal::book::times::times_changes_for_tests	fn	test
@@ -2188,6 +2197,8 @@ item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hook
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::taken	fn	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::unread	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/config/src/command/hooks.rs	command::hooks::after_the_gate	fn	not(test)
+item	crates/config/src/command/hooks.rs	command::hooks::gate_read	fn	not(test)
 item	crates/config/src/command/hooks.rs	command::hooks::hold_applier_for_tests	fn	all(not(test), not(debug_assertions), feature = "test-support")
 item	crates/config/src/command/hooks.rs	command::hooks::hold_applier_for_tests	fn	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::hold_witness_for_tests	fn	all(not(test), not(debug_assertions), feature = "test-support")

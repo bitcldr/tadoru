@@ -931,9 +931,11 @@ fn read_against(manager: &ConfigManager, revision: u64) -> Result<config::Agains
         .map(|identity| config::RecordTag::of(revision, &identity))
         .into_iter()
         .collect();
+    // The command line reads the record of the revision itself, as a strong tag names it.
     Ok(config::Against {
         tags,
         said: format!("revision {revision}"),
+        named_strong: true,
     })
 }
 

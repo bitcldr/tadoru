@@ -1,6 +1,9 @@
 //! The hooks of the manager that a test of another crate sets. Each is behind debug assertions
 //! and `test-support`, so no release binary holds one, and each has a twin of its name that makes
 //! a release build with the feature fail where its gate is lost.
+//!
+//! The probes of the gate of a weaker channel serve the tests of this crate alone. Each is behind
+//! `test`, and its fallback of the same name does nothing.
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 use super::ConfigManager;
@@ -162,3 +165,87 @@ pub fn uncheck_hand_edits_for_tests() {
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 #[allow(dead_code)]
 fn uncheck_hand_edits_for_tests() {}
+
+#[cfg(test)]
+thread_local! {
+    /// The paths of the running revision that the gate of a weaker channel read on this thread,
+    /// while a test of this crate counts them, and what the test runs after each read.
+    static GATE_READS: std::cell::RefCell<Option<GateReads>> =
+        const { std::cell::RefCell::new(None) };
+    /// What a test of this crate runs on this thread between the gate of a weaker channel and the
+    /// stage or the judge of a dry run, with the build of the gate.
+    static AFTER_THE_GATE: std::cell::RefCell<Option<GateProbe>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// What a test of this crate runs between the gate of a weaker channel and the stage.
+#[cfg(test)]
+type GateProbe = Box<dyn FnMut(&super::downgrade::Built)>;
+
+/// The reads of the gate of a weaker channel that a test of this crate counts on this thread.
+#[cfg(test)]
+struct GateReads {
+    read: Vec<std::path::PathBuf>,
+    after: Box<dyn FnMut(&std::path::Path)>,
+}
+
+/// Note that the gate of a weaker channel read `path` of the running revision, where a test of this
+/// crate counts the reads on this thread, and run what the test runs after a read.
+#[cfg(test)]
+pub(super) fn gate_read(path: &std::path::Path) {
+    let held = GATE_READS.with(|reads| reads.borrow_mut().take());
+    if let Some(mut reads) = held {
+        reads.read.push(path.to_path_buf());
+        (reads.after)(path);
+        GATE_READS.with(|held| *held.borrow_mut() = Some(reads));
+    }
+}
+
+/// A build that is no test of this crate counts no read.
+#[cfg(not(test))]
+pub(super) fn gate_read(_path: &std::path::Path) {}
+
+/// Run `run`, with `after` after each read of a file of the running revision by the gate of a
+/// weaker channel on this thread, and give what it gave with the path of each such read.
+#[cfg(test)]
+pub(super) fn gate_reads_for_tests<T>(
+    after: impl FnMut(&std::path::Path) + 'static,
+    run: impl FnOnce() -> T,
+) -> (T, Vec<std::path::PathBuf>) {
+    let reads = GateReads {
+        read: Vec::new(),
+        after: Box::new(after),
+    };
+    GATE_READS.with(|held| *held.borrow_mut() = Some(reads));
+    let given = run();
+    let read = GATE_READS.with(|held| held.borrow_mut().take().map(|reads| reads.read));
+    (given, read.unwrap_or_default())
+}
+
+/// Run the probe that a test of this crate set on this thread with `built`, the build of the gate
+/// of a weaker channel, between the gate and the stage or the judge of a dry run.
+#[cfg(test)]
+pub(super) fn after_the_gate(built: &super::downgrade::Built) {
+    let probe = AFTER_THE_GATE.with(|probe| probe.borrow_mut().take());
+    if let Some(mut probe) = probe {
+        probe(built);
+        AFTER_THE_GATE.with(|held| *held.borrow_mut() = Some(probe));
+    }
+}
+
+/// A build that is no test of this crate runs no probe.
+#[cfg(not(test))]
+pub(super) fn after_the_gate(_built: &super::downgrade::Built) {}
+
+/// Run `run` with `probe` between the gate of a weaker channel and the stage or the judge of a dry
+/// run on this thread, and give what it gave.
+#[cfg(test)]
+pub(super) fn after_the_gate_for_tests<T>(
+    probe: impl FnMut(&super::downgrade::Built) + 'static,
+    run: impl FnOnce() -> T,
+) -> T {
+    AFTER_THE_GATE.with(|held| *held.borrow_mut() = Some(Box::new(probe)));
+    let given = run();
+    AFTER_THE_GATE.with(|held| *held.borrow_mut() = None);
+    given
+}

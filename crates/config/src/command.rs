@@ -127,6 +127,10 @@ pub fn holds_record(row: &Recorded) -> bool {
 pub struct Against {
     pub tags: Vec<RecordTag>,
     pub said: String,
+    /// Whether the submitter named a strong entity tag, also one that names no record of this
+    /// server and so is not in `tags`. A change that weakens how a secondary asks its primaries
+    /// needs one: a weak tag alone confirms nothing ([`CommandError::Downgrade`]).
+    pub named_strong: bool,
 }
 
 impl Against {
@@ -279,6 +283,16 @@ pub enum CommandError {
     )]
     Stale { submitted: String, current: String },
 
+    /// A change of the API that weakens how a secondary asks its primaries, from TLS or QUIC to
+    /// plain DNS, or from pins to the chain of a certificate, with no strong entity tag of the
+    /// running revision ([`ConfigManager::downgrade_gate`]). Nothing was recorded, so the same
+    /// change with the same key and a current tag is judged again. `what` names the first zone.
+    #[error(
+        "{what}. Such a change needs a strong entity tag of the running revision: send it again \
+         with If-Match of a read of the configuration"
+    )]
+    Downgrade { what: String },
+
     /// Recorded, applied, and already answered.
     ///
     /// Not an error in the usual sense. It is here because the caller has to
@@ -343,6 +357,10 @@ impl CommandError {
             Self::Stale { .. } => settings::error::Logged::new(
                 "the change was made against a revision that is no longer the current one",
             ),
+            Self::Downgrade { .. } => settings::error::Logged::new(
+                "the change weakens how a secondary asks its primaries, and its request named no \
+                 strong entity tag",
+            ),
             Self::AlreadyFailed { id, .. } => {
                 settings::error::Logged::new(format!("command {id} was already refused"))
             }
@@ -383,6 +401,7 @@ pub mod catalog_sync;
 mod check_hook_tests;
 pub mod convert;
 pub mod copies;
+mod downgrade;
 mod escapes;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -1816,8 +1835,14 @@ impl ConfigManager {
             return Err(repeat_answer(recorded));
         }
         *results_owed = self.owes_a_try();
+        // The gate of a weaker channel, before the check of a stale tag, as in a save. Its build,
+        // a refusal included, is the one this judges.
+        let built = self.downgrade_gate(&applying.locked(), command, again, now)?;
+        hooks::after_the_gate(&built);
         let current = self.generations.current().map_err(CommandError::Invalid)?;
-        let mut next = applying.locked().next_set(command, current, now)?;
+        let mut next = applying
+            .locked()
+            .next_set_from(command, current, now, built)?;
         // The number that the save of this change gets, which a refusal before it moved past the
         // number after the running revision.
         let revision = self.control.next_revision()?;
@@ -2099,6 +2124,10 @@ impl ConfigManager {
         // process made the thaw (`command/zone_files/thaw.rs`). The revision of a restore passes one whose
         // zone has no journal here.
         self.no_waiting_thaw_for(&command.payload)?;
+        // The gate of a weaker channel, before the record, so its refusal records nothing. Its
+        // build, a refusal included, is the one the stage takes.
+        let built = self.downgrade_gate(&tried.locked(), &command, again, now)?;
+        hooks::after_the_gate(&built);
         #[cfg(test)]
         crash_point(CrashBefore::Record);
         // 1. Record it and allocate its revision, in one transaction. A
@@ -2133,7 +2162,7 @@ impl ConfigManager {
         // already holds. Found by review.
         match tried
             .locked()
-            .stage_and_flip(&command, revision.value(), now)
+            .stage_and_flip(&command, revision.value(), now, built)
         {
             Err(error) => {
                 let written = self.control.set_state(
@@ -2361,6 +2390,7 @@ impl crate::command::Locked<'_> {
         command: &Command,
         revision: u64,
         now: i64,
+        built: downgrade::Built,
     ) -> Result<Flipped, CommandError> {
         // A sync of a catalog zone is the batch of the files of its members from here on, so each
         // check of a revision reads those files. Its row keeps the summary of the sync.
@@ -2371,7 +2401,10 @@ impl crate::command::Locked<'_> {
         let syncing = lowered.is_some();
         let command = lowered.as_ref().unwrap_or(command);
         let current = self.generations.current().map_err(CommandError::Invalid)?;
-        let mut next = self.next_set(command, current, now)?;
+        // The build of the gate of a weaker channel, where it built one: the set that this stages,
+        // or the refusal that it got. A sync lowered here never meets the gate.
+        let built = built.filter(|_| !syncing);
+        let mut next = self.next_set_from(command, current, now, built)?;
         // What the set changes goes into the row of the command once, after the checks: the set as
         // the serve gate left it, with each serial that it moved, or the set as the command asked
         // for it where a check refuses it, so a refusal keeps it. A dry run never comes here.
@@ -2578,8 +2611,35 @@ impl crate::command::Locked<'_> {
         current: Option<u64>,
         now: i64,
     ) -> Result<NextSet, CommandError> {
-        self.check_not_stale(command, current)?;
+        self.next_set_from(command, current, now, None)
+    }
 
+    /// [`Locked::next_set`], where `built` is what [`Locked::build_set`] gave for the same
+    /// command under the same lock, as the gate of a weaker channel builds it: its set, or its
+    /// refusal. Either is taken as it is, with no second build. The check of a stale tag comes
+    /// first either way.
+    fn next_set_from(
+        &self,
+        command: &Command,
+        current: Option<u64>,
+        now: i64,
+        built: downgrade::Built,
+    ) -> Result<NextSet, CommandError> {
+        self.check_not_stale(command, current)?;
+        match built {
+            Some(built) => built,
+            None => self.build_set(command, current, now),
+        }
+    }
+
+    /// The file set that `command` makes from revision `current`, with what it deletes, with no
+    /// check of its tag. It writes nothing.
+    fn build_set(
+        &self,
+        command: &Command,
+        current: Option<u64>,
+        now: i64,
+    ) -> Result<NextSet, CommandError> {
         // 2. Build the new file set, check that it is a configuration this
         //    server can run on, and stage it.
         //

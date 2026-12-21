@@ -363,6 +363,14 @@ impl From<&CommandError> for Problem {
                      ETag, or send no If-Match to mean whatever is current"
                 ),
             ),
+            // A weaker channel needs the tag of a read: nothing was recorded, so the same change
+            // with the same key and a current tag is judged again.
+            CommandError::Downgrade { .. } => Self::new(
+                StatusCode::PRECONDITION_REQUIRED,
+                "channel-downgrade",
+                "A weaker channel needs the tag of a read",
+                error.to_string(),
+            ),
             // Not an error to the caller: the change they asked for is applied,
             // and this is the same answer their first attempt got.
             CommandError::AlreadyApplied(applied) => Self::new(
@@ -692,6 +700,22 @@ mod tests {
         assert!(frozen.detail.contains("is frozen"), "{}", frozen.detail);
         let invalid = Problem::from(&CommandError::Invalid(refused()));
         assert_eq!(invalid.status, 422);
+    }
+
+    /// A change that weakens how a secondary asks its primaries, with no strong tag, is a 428 of
+    /// its own type, whose words say to send the tag of a read. Break: the refusal mapped to 409.
+    #[test]
+    fn a_weaker_channel_with_no_strong_tag_is_428() {
+        let refused = CommandError::Downgrade {
+            what: String::from(
+                "this change takes zone corp from TLS or QUIC checked by pins to plain DNS",
+            ),
+        };
+        let problem = Problem::from(&refused);
+        assert_eq!(problem.status, 428);
+        assert_eq!(problem.kind, "/problems/channel-downgrade");
+        assert!(problem.detail.contains("zone corp"), "{}", problem.detail);
+        assert!(problem.detail.contains("If-Match"), "{}", problem.detail);
     }
 
     /// The rules of a convert that conflict with the state of the zone are a 409 with their own

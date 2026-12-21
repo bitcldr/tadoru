@@ -1734,6 +1734,7 @@ pub(crate) fn against(manager: &ConfigManager, revision: u64) -> Against {
     Against {
         tags: vec![RecordTag::of(revision, &identity)],
         said: format!("revision {revision}"),
+        named_strong: true,
     }
 }
 
@@ -1752,6 +1753,7 @@ fn a_tag_of_another_record_is_stale_under_the_lock() {
     let none = Against {
         tags: Vec::new(),
         said: String::from("\"1\", a revision and no record"),
+        named_strong: true,
     };
     for (name, sent) in [("c2", other.clone()), ("c3", none)] {
         let mut stale = command(name, replace("server.toml", "# stale\n"));

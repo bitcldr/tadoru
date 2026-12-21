@@ -211,6 +211,9 @@ pub(crate) fn against(headers: &HeaderMap) -> Result<Option<Against>, Problem> {
             Listed::Weak(_) => None,
         })
         .collect();
+    let named_strong = listed
+        .iter()
+        .any(|listed| matches!(listed, Listed::Strong(_)));
     let said = match listed.is_empty() {
         true => String::from("an If-Match that is an empty list, which matches no revision"),
         false => format!(
@@ -218,7 +221,11 @@ pub(crate) fn against(headers: &HeaderMap) -> Result<Option<Against>, Problem> {
             listed.iter().map(said_of).collect::<Vec<_>>().join(", ")
         ),
     };
-    Ok(Some(Against { tags, said }))
+    Ok(Some(Against {
+        tags,
+        said,
+        named_strong,
+    }))
 }
 
 /// The revision whose record last did not read, so the log says it once for each revision.
@@ -356,6 +363,28 @@ mod tests {
     fn of(lines: &[&str]) -> Result<Option<Against>, Problem> {
         let bytes: Vec<&[u8]> = lines.iter().map(|line| line.as_bytes()).collect();
         against_of(&bytes)
+    }
+
+    /// `named_strong` says whether `If-Match` names a strong tag, also one that names no record of
+    /// this server, so the gate of a weaker channel tells it from weak tags alone, which name
+    /// nothing either. `*` and no header are no precondition at all. Breaks: a weak tag counted as
+    /// strong; a strong tag that names no record taken as none.
+    #[test]
+    fn a_strong_tag_is_named_apart_from_weak_tags() {
+        let tag = header(&RecordTag::of(12, &identity()));
+        for (lines, strong, tags) in [
+            (vec!["W/\"12.00\""], false, 0),
+            (vec!["W/\"1\", W/\"2\""], false, 0),
+            (vec!["\"1\""], true, 0),
+            (vec!["W/\"1\", \"2\""], true, 0),
+            (vec![tag.as_str()], true, 1),
+        ] {
+            let read = of(&lines).expect("a list").expect("a precondition");
+            assert_eq!(read.named_strong, strong, "{lines:?}");
+            assert_eq!(read.tags.len(), tags, "{lines:?}");
+        }
+        assert_eq!(of(&["*"]).expect("a field"), None);
+        assert_eq!(of(&[]).expect("no field"), None);
     }
 
     /// A tag reads back as the tag that it was written from, and its form is the revision, a dot
@@ -513,6 +542,7 @@ mod tests {
                     said: String::from(
                         "an If-Match that is an empty list, which matches no revision"
                     ),
+                    named_strong: false,
                 },
                 "{lines:?}"
             );

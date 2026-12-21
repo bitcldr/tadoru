@@ -963,6 +963,24 @@ and `last_try` says `a revision changed the transport of the primaries of the zo
 started, so the try changes nothing: no copy loads and no deadline moves`. A new try starts at once
 under the revision in force.
 
+### A change that weakens the transport of a secondary
+
+`PATCH /api/zones/{id}` and its check, `POST /api/zones/{id}/check`, answer `428` with the type
+`channel-downgrade` where the change takes a secondary from `tls://` or `quic://` primaries to plain
+addresses, or from `primary_pins` to the chain of the certificate, and the request names no strong
+entity tag:
+
+```
+this change takes zone corp from TLS or QUIC checked by pins to plain DNS. Such a change needs a strong entity tag of the running revision: send it again with If-Match of a read of the configuration
+```
+
+Read the zone or the configuration, and send the change again with the `ETag` of that read in
+`If-Match`. A missing `If-Match`, `*` and weak tags alone (`W/"..."`) confirm nothing. The `428` is
+not kept under an `Idempotency-Key`, so the same key works again with the tag. A tag of a revision
+that no longer runs gets the `409` of a stale tag, and a key keeps that refusal: read again, and
+send the change with the new tag and a new key. A hand edit of the files and the commands of the
+command line take no such check.
+
 ### The client identity of transfers
 
 A revision that names `primary_client_certificate = true`, where the revision in force does not,
