@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusRecorder};
 
-use super::testing::{HOUR, NOW, Run, STATS_DAYS, free, put_seal, send, taken, until};
+use super::testing::{HOUR, NOW, Run, STATS_DAYS, free, put_seal, send, step_shown, taken, until};
 use crate::Filter;
 use crate::cursor::{Cursor, Direction, Order, Page, Sort};
 use crate::durable::Tree;
@@ -676,7 +676,7 @@ fn a_month_file_that_a_refresh_reads_again_lists_its_damaged_frame() {
     send(&run, 0, 2, NOW + 1);
     taken(&run);
     run.flush_until("the rows on the disk", |_| run.ids_on_disk().len() == 2);
-    run.step(Duration::from_secs(3_600));
+    step_shown(&run, Duration::from_secs(3_600));
     run.flush_until("the next seal", |_| file_of(&run, MONTH).len() > before);
     let later = NOW + 2 * HOUR;
     until("a read of the stats", || {

@@ -248,6 +248,9 @@ impl Run {
         self.steps_until(what, super::FLUSH_EVERY, 20 * super::FLUSH_EVERY, holds);
     }
 
+    /// Step the clock by `by` until `holds`, for `most` of the clock at most. At the last step the
+    /// clock stands still, and the threads get the rest of [`PATIENCE`] of real time: a slow machine
+    /// then fails no test whose threads act within `most` of the clock.
     fn steps_until(&self, what: &str, by: Duration, most: Duration, holds: impl Fn(&Flow) -> bool) {
         let began = Instant::now();
         let mut stepped = Duration::ZERO;
@@ -259,11 +262,14 @@ impl Run {
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
-            assert!(stepped < most, "{what}: not within {most:?} of the clock");
             assert!(
                 began.elapsed() < PATIENCE,
-                "{what}: not within {PATIENCE:?}"
+                "{what}: not within {PATIENCE:?}, with {stepped:?} of {most:?} of the clock: {:?}",
+                self.flow().health()
             );
+            if stepped >= most {
+                continue;
+            }
             self.step(by);
             stepped += by;
         }
