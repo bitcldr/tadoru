@@ -8,7 +8,8 @@
 //! poll. A gate that fails ends the exchange with [`Withdrawn`].
 //!
 //! A stream asks the gate at each poll of a read too, so a transfer ends at its next message. A read
-//! of a datagram sends nothing, so it asks no gate: the next send asks it.
+//! of a datagram sends nothing, so it asks no gate: the next send asks it. A check over TCP and a
+//! transfer also ask it right before their connect, so a gate that failed makes no TCP connect.
 //!
 //! What stays: the gate and the system call of one poll run one after the other in that poll. A
 //! revision that lands between the two does not stop that one send.
@@ -118,3 +119,8 @@ fn gated<T>(gate: Gate<'_>, poll: impl FnOnce() -> Poll<io::Result<T>>) -> Poll<
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "gate/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "gate/accepts.rs"]
+pub(crate) mod accepts;

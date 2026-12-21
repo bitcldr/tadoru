@@ -403,7 +403,7 @@ fn definition_of(apex: &str, primaries: &[SocketAddr]) -> Definition {
         zonemd: settings::zones::ZonemdPolicy::Off,
         catalog: false,
         key: None,
-        encrypted: false,
+        channel: settings::zones::PrimaryChannel::Plain,
     }
 }
 

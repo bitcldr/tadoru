@@ -21,9 +21,11 @@ fn meta_of(primaries: &str, lines: &str) -> Payload {
 
 /// The turn and the cell that a try of `copy.test` takes now.
 fn turn_of(manager: &ConfigManager, live: &Live) -> (u64, ChannelTurn) {
+    let snapshot = live.snapshot();
+    let asked = snapshot.encrypted_secondaries.get(&copy_id());
     let book = manager
         .zones()
-        .secondary_book(&live.snapshot(), &copy_id())
+        .secondary_book(&snapshot, &copy_id(), asked)
         .unwrap();
     (book.channel_turn, book.channel_cell)
 }
@@ -110,12 +112,13 @@ fn a_zone_that_leaves_and_comes_back_stops_the_tries_before() {
     assert_ne!(now, turn);
 }
 
-/// A try that reads its turn while the revision in force makes the zone encrypted gets a turn that
-/// no cell holds, whatever the revision that it follows, so its gate fails at its first send. The
-/// control: the plain zone gets the turn of its cell. Break: the book gives the turn of the cell to
-/// an encrypted zone.
+/// A plain try of a revision before the one that makes the zone encrypted reads its turn once that
+/// revision is in force. Its channel is not the one noted for the zone, so it gets a turn that no
+/// cell holds, and its gate fails at its first send. The control: before the switch, the plain try
+/// gets the turn of its cell. Break: the book grants the turn of the cell with no compare of the
+/// channel.
 #[test]
-fn an_encrypted_zone_in_force_gets_a_turn_that_no_cell_holds() {
+fn a_plain_try_of_a_zone_made_encrypted_gets_no_turn() {
     let (_dir, manager, live) = secondary();
     let followed = live.snapshot();
     let (turn, cell) = turn_of(&manager, &live);
@@ -128,14 +131,18 @@ fn an_encrypted_zone_in_force_gets_a_turn_that_no_cell_holds() {
     );
     let book = manager
         .zones()
-        .secondary_book(&followed, &copy_id())
+        .secondary_book(
+            &followed,
+            &copy_id(),
+            followed.encrypted_secondaries.get(&copy_id()),
+        )
         .unwrap();
     assert_ne!(book.channel_turn, book.channel_cell.now());
 }
 
 /// The manager over `dir` with a commit hook that panics once each time the flag is set, after the
 /// replay of the start, and that flag.
-fn panicking_commit(
+pub(super) fn panicking_commit(
     dir: &tempfile::TempDir,
 ) -> (ConfigManager, Arc<Live>, Arc<std::sync::atomic::AtomicBool>) {
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -153,7 +160,7 @@ fn panicking_commit(
 }
 
 /// Run the revision `name` that writes `primaries` and `lines` at `now`, which must panic.
-fn unwound(manager: &ConfigManager, name: &str, primaries: &str, lines: &str, now: i64) {
+pub(super) fn unwound(manager: &ConfigManager, name: &str, primaries: &str, lines: &str, now: i64) {
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         generation(manager, name, meta_of(primaries, lines), now);
     }));
@@ -375,7 +382,11 @@ fn a_switch_that_unwinds_after_its_store_stops_the_plain_tries() {
     );
     let book = manager
         .zones()
-        .secondary_book(&followed, &copy_id())
+        .secondary_book(
+            &followed,
+            &copy_id(),
+            followed.encrypted_secondaries.get(&copy_id()),
+        )
         .unwrap();
     assert_ne!(book.channel_turn, book.channel_cell.now());
 }
@@ -404,7 +415,7 @@ fn a_secondary_that_a_publish_adds_before_it_unwinds_can_refresh() {
     assert!(failed.is_err(), "the step after the store did not panic");
     let id = zone::ZoneId::new("new-test").unwrap();
     assert!(live.snapshot().secondaries.contains(&id));
-    let book = manager.zones().secondary_book(&live.snapshot(), &id);
+    let book = manager.zones().secondary_book(&live.snapshot(), &id, None);
     assert!(book.is_some(), "the added secondary has no generation");
     assert!(
         revisions.has_changed().unwrap(),
@@ -416,9 +427,10 @@ fn a_secondary_that_a_publish_adds_before_it_unwinds_can_refresh() {
 /// The book of the secondary `id` as a try of it reads it now: its turn and its cell.
 #[cfg(debug_assertions)]
 fn turn_of_zone(manager: &ConfigManager, live: &Live, id: &zone::ZoneId) -> (u64, ChannelTurn) {
+    let snapshot = live.snapshot();
     let book = manager
         .zones()
-        .secondary_book(&live.snapshot(), id)
+        .secondary_book(&snapshot, id, snapshot.encrypted_secondaries.get(id))
         .unwrap();
     (book.channel_turn, book.channel_cell)
 }

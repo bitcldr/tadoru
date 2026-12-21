@@ -110,9 +110,9 @@ impl ChannelTurn {
     }
 }
 
-/// The turn of a try that the revision in force makes encrypted: no cell ever holds it, so each
-/// send of the try fails its gate.
-pub(in crate::command) const REVOKED: u64 = u64::MAX;
+/// The turn of a try whose channel is not the one noted for its zone, or whose zone is unsettled:
+/// no cell ever holds it, so each send of the try fails its gate.
+const REVOKED: u64 = u64::MAX;
 
 impl Generations {
     /// Note the generation of each secondary zone of `snapshot`: a zone held at the same apex keeps
@@ -562,6 +562,38 @@ impl ZoneBook {
         (cell.now(), cell)
     }
 
+    /// The channel turn that a try of the secondary zone `id` gets, with its cell, where the try
+    /// asks its primaries over `asked`, `None` for plain ones. `published` is the revision in
+    /// force under the lock of the applier, which seeds the notes as
+    /// [`ZoneBook::channel_turn_of`] does. The try gets the turn of the cell only where `asked` is
+    /// the channel noted for the zone and no publish that unwound left the zone unsettled. Else
+    /// it gets a turn that no cell holds, also where the notes hold no channel for the zone, so
+    /// each send of the try fails its gate. The compare and the read of the turn sit in one hold
+    /// of the notes, which each move of a turn holds too, so no move falls between them.
+    pub(in crate::command) fn channel_grant(
+        &self,
+        published: &settings::live::Snapshot,
+        id: &zone::ZoneId,
+        asked: Option<&settings::zones::EncryptedPrimaries>,
+    ) -> (u64, ChannelTurn) {
+        let mut generations = self.generations_held();
+        if !generations.written {
+            generations.note(published);
+        }
+        let cell = generations
+            .channel_turns
+            .entry(id.clone())
+            .or_default()
+            .clone();
+        // An absent note is not a plain one: a zone that no revision noted gets no turn.
+        let noted = generations.channels.get(id).map(Option::as_ref) == Some(asked);
+        let turn = match noted && !generations.unsettled.contains(id) {
+            true => cell.now(),
+            false => REVOKED,
+        };
+        (turn, cell)
+    }
+
     /// Move the channel turn of each secondary zone whose channel `snapshot`, a revision about to
     /// be published, changes, or which it holds no more ([`Generations::revoke_channels`]), before
     /// the query path takes it. The zones moved are unsettled until the note after the publish.
@@ -610,12 +642,6 @@ impl ZoneBook {
             _ if !entered => self.generations_held().restore_channels(moved),
             _ => {}
         }
-    }
-
-    /// Whether a publish that unwound left the secondary zone `id` unsettled
-    /// ([`Generations::unsettled`]).
-    pub(in crate::command) fn channel_unsettled(&self, id: &zone::ZoneId) -> bool {
-        self.generations_held().unsettled.contains(id)
     }
 
     /// Give the secondary zone `id` at `apex` the generation `revision`, a revision just
@@ -860,6 +886,66 @@ mod tests {
                 (id("b-test"), "first".to_owned())
             ]
         );
+    }
+
+    /// The encrypted primaries of a secondary that asks `primaries` with the lines `rest`.
+    fn encrypted(primaries: &str, rest: &str) -> settings::zones::EncryptedPrimaries {
+        let text = format!(
+            "name = \"copy.test\"\nkind = \"secondary\"\nprimaries = [\"{primaries}\"]\n{rest}"
+        );
+        let raw: settings::raw::Zone = toml::from_str(&text).expect("a zone.toml");
+        let meta = settings::zones::validate_meta(&raw, std::path::Path::new("zone.toml"))
+            .expect("a valid zone.toml");
+        let settings::zones::ZoneKind::Secondary(secondary) = meta.kind() else {
+            panic!("a secondary");
+        };
+        secondary.channel().encrypted().expect("encrypted").clone()
+    }
+
+    /// The grant of a channel turn, the fourth form beside the three of a publish: a zone whose
+    /// channel no revision noted gets a turn that no cell holds, for a plain try and for an
+    /// encrypted one. A zone noted plain gives the turn of its cell to a plain try alone, a zone
+    /// noted encrypted to a try of the same entries, pins and flag alone, and an unsettled zone to
+    /// no try. Break: an absent note read as a plain one (`flatten`).
+    #[test]
+    fn a_grant_takes_the_noted_channel_of_a_settled_zone_alone() {
+        let book = ZoneBook::default();
+        let published = settings::Live::starting().snapshot();
+        let tls = encrypted("tls://192.0.2.53", "");
+        let (plain, noted, unnoted) = (id("plain-test"), id("tls-test"), id("none-test"));
+        {
+            let mut generations = book.generations_held();
+            generations.written = true;
+            generations.channels.insert(plain.clone(), None);
+            generations
+                .channels
+                .insert(noted.clone(), Some(tls.clone()));
+        }
+        let granted = |zone: &zone::ZoneId, asked: Option<&settings::zones::EncryptedPrimaries>| {
+            let (turn, cell) = book.channel_grant(&published, zone, asked);
+            turn == cell.now()
+        };
+        assert!(!granted(&unnoted, None), "a plain try of no note");
+        assert!(
+            !granted(&unnoted, Some(&tls)),
+            "an encrypted try of no note"
+        );
+        assert!(granted(&plain, None));
+        assert!(!granted(&plain, Some(&tls)));
+        assert!(granted(&noted, Some(&tls)));
+        assert!(!granted(&noted, None));
+        for other in [
+            encrypted("tls://192.0.2.54", ""),
+            encrypted("tls://192.0.2.53", "primary_client_certificate = true\n"),
+            encrypted(
+                "tls://192.0.2.53",
+                &format!("primary_pins = [\"{}\"]\n", dns_proto::KeyPin::new([1; 32])),
+            ),
+        ] {
+            assert!(!granted(&noted, Some(&other)), "{other:?}");
+        }
+        book.generations_held().unsettled.insert(noted.clone());
+        assert!(!granted(&noted, Some(&tls)), "an unsettled zone");
     }
 
     #[test]

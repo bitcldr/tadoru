@@ -29,7 +29,7 @@ fn published(live: &Live) -> (u32, Option<CopyDeadline>) {
 fn ask_of(manager: &ConfigManager, live: &Live, expire: Option<u32>) -> CopyAsk {
     let generation = manager
         .zones()
-        .secondary_book(&live.snapshot(), &copy_id())
+        .secondary_book(&live.snapshot(), &copy_id(), None)
         .unwrap()
         .generation;
     CopyAsk {

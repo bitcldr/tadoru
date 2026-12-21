@@ -36,10 +36,12 @@ async fn gated_check(
         .await
 }
 
-/// A primary that drops the first datagram sees no send again, one that answers TC sees no query
-/// over TCP, and one that answers FORMERR or NOTIMP to the OPT record sees no query with none. Each
-/// check ends with `Withdrawn`. Breaks: the send again of the loop, the query over TCP and the query
-/// with no OPT record each skip the gate; the query with no OPT record after NOTIMP alone skips it.
+/// A primary that drops the first datagram sees no send again, one that answers TC takes no TCP
+/// connect and sees no query over TCP, and one that answers FORMERR or NOTIMP to the OPT record sees
+/// no query with none. Each check ends with `Withdrawn`, and no primary takes a TCP connect. Breaks:
+/// the send again of the loop, the query over TCP and the query with no OPT record each skip the
+/// gate; the query with no OPT record after NOTIMP alone skips it; no gate check before the TCP
+/// connect, where the primary that answers TC takes one.
 #[tokio::test]
 async fn a_switch_after_the_first_send_stops_every_later_send() {
     let drops = |_: usize, _: &Message<'_>| Vec::new();
@@ -74,6 +76,8 @@ async fn a_switch_after_the_first_send_stops_every_later_send() {
         let heard = primary.heard();
         assert_eq!(heard.len(), 1, "{case}: {heard:?}");
         assert!(!heard[0].tcp, "{case}");
+        let connects = primary.accepts.before_a_control(primary.address).await;
+        assert_eq!(connects, 0, "{case}: a TCP connect went out");
     }
 }
 
@@ -90,4 +94,5 @@ async fn the_open_gate_changes_nothing() {
         .unwrap();
     assert_eq!(checked.serial(), Serial::new(8));
     assert_eq!(primary.heard().len(), 2);
+    assert_eq!(primary.accepts.before_a_control(primary.address).await, 1);
 }

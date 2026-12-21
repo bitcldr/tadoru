@@ -299,7 +299,7 @@ fn definition(apex: &str) -> Definition {
         zonemd: settings::zones::ZonemdPolicy::Off,
         catalog: false,
         key: None,
-        encrypted: false,
+        channel: settings::zones::PrimaryChannel::Plain,
     }
 }
 

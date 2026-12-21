@@ -262,9 +262,11 @@ struct Definition {
     catalog: bool,
     /// The name of the TSIG key that signs each check and each transfer, from `primary_key`.
     key: Option<Name<'static>>,
-    /// Whether the primaries are encrypted, over TLS or QUIC alone. This build takes no copy over
-    /// either yet, so each try of such a zone ends before it sends anything.
-    encrypted: bool,
+    /// How the zone asks its primaries: over plain DNS, or over TLS or QUIC alone with its
+    /// entries, pins and client certificate. This build takes no copy over TLS or QUIC yet, so
+    /// each try of an encrypted zone ends before it sends anything. The book grants a try the
+    /// turn of its channel only where this is the channel noted for the zone.
+    channel: settings::zones::PrimaryChannel,
 }
 
 impl Definition {
@@ -276,7 +278,7 @@ impl Definition {
             zonemd: secondary.zonemd(),
             catalog: secondary.is_catalog(),
             key: secondary.primary_key().cloned(),
-            encrypted: secondary.channel().encrypted().is_some(),
+            channel: secondary.channel().clone(),
         }
     }
 }
@@ -1009,7 +1011,7 @@ impl Followed {
             incarnation,
             generation: 0,
             key_turn: 0,
-            channel: attempt::Channel::default(),
+            channel: attempt::Channel::unread(),
             definition,
             again: worked.is_none() || doubted,
             seen,
@@ -1157,7 +1159,10 @@ async fn read(shared: &Arc<Shared>, snapshot: Arc<settings::Snapshot>) -> Result
         let (mut key_turns, mut channels) = (BTreeMap::new(), BTreeMap::new());
         for secondary in &secondaries {
             let id = secondary.id();
-            let Some(held) = manager.zones().secondary_book(&snapshot, id) else {
+            // The book compares the channel of this zone of `snapshot`, which the definition of
+            // its try keeps, with the channel noted for the zone.
+            let asked = secondary.channel().encrypted();
+            let Some(held) = manager.zones().secondary_book(&snapshot, id, asked) else {
                 continue;
             };
             generations.insert(id.clone(), held.generation);
@@ -1394,7 +1399,11 @@ impl Task {
                     followed.key_turn = key_turn;
                     // A change of the channel starts a try at once too, which meets the channel in
                     // force: the applier moved the turn at each publish.
-                    let channel = read.channels.get(id).cloned().unwrap_or_default();
+                    let channel = read
+                        .channels
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_else(attempt::Channel::unread);
                     if followed.channel.turn != channel.turn {
                         followed.again = true;
                     }
@@ -1423,7 +1432,11 @@ impl Task {
                     );
                     followed.generation = generation;
                     followed.key_turn = read.key_turns.get(id).copied().unwrap_or(0);
-                    followed.channel = read.channels.get(id).cloned().unwrap_or_default();
+                    followed.channel = read
+                        .channels
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_else(attempt::Channel::unread);
                     self.followed.insert(id.clone(), followed);
                 }
             }

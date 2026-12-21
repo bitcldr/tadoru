@@ -213,7 +213,7 @@ fn definition_of(zone: &LocalRootZone) -> Definition {
         catalog: false,
         key: None,
         // A local root asks its sources over plain DNS.
-        encrypted: false,
+        channel: settings::zones::PrimaryChannel::Plain,
     }
 }
 

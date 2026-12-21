@@ -405,11 +405,11 @@ async fn a_read_of_an_older_revision_writes_no_generation() {
     running.tries_end(1, Duration::from_secs(60)).await;
     let (id, zones) = (zone_id("copy.test"), running.manager.zones());
     let r1 = running.live.snapshot();
-    let first = zones.secondary_book(&r1, &id).unwrap().generation;
+    let first = zones.secondary_book(&r1, &id, None).unwrap().generation;
     let path = meta_path("copy.test");
     let text = meta("copy.test", &[primary.address], "");
     running.revise("gone", Payload::DeleteFile { path: path.clone() });
-    assert!(zones.secondary_book(&r1, &id).is_none());
+    assert!(zones.secondary_book(&r1, &id, None).is_none());
     running.revise(
         "again",
         Payload::CreateFile {
@@ -418,7 +418,7 @@ async fn a_read_of_an_older_revision_writes_no_generation() {
         },
     );
     let r3 = running.live.snapshot();
-    let again = zones.secondary_book(&r3, &id).unwrap().generation;
+    let again = zones.secondary_book(&r3, &id, None).unwrap().generation;
     assert_eq!(again, r3.revision);
     assert_ne!(again, first);
     // Another apex at the same id: the read of the revision before gives nothing.
@@ -430,10 +430,10 @@ async fn a_read_of_an_older_revision_writes_no_generation() {
             content: other,
         },
     );
-    assert!(zones.secondary_book(&r3, &id).is_none());
+    assert!(zones.secondary_book(&r3, &id, None).is_none());
     let r4 = running.live.snapshot();
     assert_eq!(
-        zones.secondary_book(&r4, &id).unwrap().generation,
+        zones.secondary_book(&r4, &id, None).unwrap().generation,
         r4.revision
     );
 }

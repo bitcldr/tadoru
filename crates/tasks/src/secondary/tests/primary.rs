@@ -258,6 +258,9 @@ pub(super) struct Primary {
     pub(super) sent: Arc<AtomicUsize>,
     /// The TSIG side, where a test gave the primary keys.
     pub(super) tsig: Arc<Mutex<Option<Tsig>>>,
+    /// The peer of each TCP connection that the primary accepted, a query on it or not, in the
+    /// order of its accepts.
+    accepted: Arc<Mutex<Vec<SocketAddr>>>,
 }
 
 impl Primary {
@@ -289,6 +292,7 @@ impl Primary {
             gate: Arc::new(Semaphore::new(GATE as usize)),
             sent: Arc::default(),
             tsig: Arc::default(),
+            accepted: Arc::default(),
         };
         let answering = primary.clone();
         tokio::spawn(async move {
@@ -313,11 +317,42 @@ impl Primary {
         });
         let transferring = primary.clone();
         tokio::spawn(async move {
-            while let Ok((stream, _)) = tcp.accept().await {
+            while let Ok((stream, peer)) = tcp.accept().await {
+                transferring.accepted.lock().unwrap().push(peer);
                 tokio::spawn(transferring.clone().transfer(stream));
             }
         });
         primary
+    }
+
+    /// The TCP connections that the primary accepted before a control connection that this call
+    /// makes now. The listener takes the connections of its queue in the order that they came, so
+    /// each connect that ended before this call counts, also one that the accept loop had not taken
+    /// yet. The control closes with nothing on it, and its transfer ends at its first read. Its
+    /// connect blocks the thread, so the paused clock of a test does not move while it runs.
+    #[cfg(debug_assertions)]
+    pub(super) async fn accepts_before_a_control(&self) -> usize {
+        let control = std::net::TcpStream::connect(self.address).unwrap();
+        let mine = control.local_addr().unwrap();
+        drop(control);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            if let Some(before) = self
+                .accepted
+                .lock()
+                .unwrap()
+                .iter()
+                .position(|peer| *peer == mine)
+            {
+                return before;
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "the primary took no control connection"
+            );
+            tokio::task::yield_now().await;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     /// Change what the primary serves for `apex`.

@@ -35,7 +35,7 @@ fn keyed(manager: &ConfigManager, now: i64) {
 fn ask(manager: &ConfigManager, live: &Live, key: Option<&str>) -> CopyAsk {
     let book = manager
         .zones()
-        .secondary_book(&live.snapshot(), &copy_id())
+        .secondary_book(&live.snapshot(), &copy_id(), None)
         .unwrap();
     CopyAsk {
         expire: None,

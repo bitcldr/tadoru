@@ -376,10 +376,11 @@ impl Server {
             Some(&name(key)),
         )
         .unwrap();
+        let snapshot = self.live.snapshot();
         let book = self
             .manager()
             .zones()
-            .secondary_book(&self.live.snapshot(), id)
+            .secondary_book(&snapshot, id, snapshot.encrypted_secondaries.get(id))
             .unwrap();
         let ask = CopyAsk {
             expire: None,
@@ -397,9 +398,10 @@ impl Server {
 
     /// The key turn of the secondary `id` in the applier.
     pub(super) fn key_turn(&self, id: &ZoneId) -> u64 {
+        let snapshot = self.live.snapshot();
         self.manager()
             .zones()
-            .secondary_book(&self.live.snapshot(), id)
+            .secondary_book(&snapshot, id, snapshot.encrypted_secondaries.get(id))
             .unwrap()
             .key_turn
     }
@@ -476,7 +478,7 @@ impl Server {
         let snapshot = self.live.snapshot();
         self.manager()
             .zones()
-            .secondary_book(&snapshot, id)
+            .secondary_book(&snapshot, id, snapshot.encrypted_secondaries.get(id))
             .map(|book| (book.generation, book.copy.is_some()))
     }
 }

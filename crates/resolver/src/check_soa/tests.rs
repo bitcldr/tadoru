@@ -114,10 +114,12 @@ impl Heard {
 /// A fake primary on `127.0.0.1`, over UDP and TCP on one port. For its `n`th datagram, from 1,
 /// it sends what `udp` gives. For each query over TCP it sends the message that `tcp` gives, framed
 /// by its length, or closes the connection where it gives none. A primary that holds its streams
-/// reads each query over TCP and keeps the connection open with no answer.
+/// reads each query over TCP and keeps the connection open with no answer. `accepts` logs each
+/// TCP connection that it accepted, a query on it or not.
 struct Primary {
     address: SocketAddr,
     heard: mpsc::UnboundedReceiver<Heard>,
+    accepts: crate::gate::accepts::Accepts,
 }
 
 impl Primary {
@@ -155,6 +157,7 @@ impl Primary {
         let other = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let (seen, heard) = mpsc::unbounded_channel();
         let seen_tcp = seen.clone();
+        let (noted, accepts) = crate::gate::accepts::log();
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             let mut count = 0;
@@ -178,10 +181,16 @@ impl Primary {
         tokio::spawn(async move {
             let mut held = Vec::new();
             while let Ok((mut stream, from)) = listener.accept().await {
+                noted.note(from);
+                // A connection that closes with no whole query on it carries nothing to answer.
                 let mut prefix = [0u8; 2];
-                stream.read_exact(&mut prefix).await.unwrap();
+                if stream.read_exact(&mut prefix).await.is_err() {
+                    continue;
+                }
                 let mut wire = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
-                stream.read_exact(&mut wire).await.unwrap();
+                if stream.read_exact(&mut wire).await.is_err() {
+                    continue;
+                }
                 let query = Message::parse(&wire).expect("a query that reads");
                 let _ = seen_tcp.send(Heard {
                     from,
@@ -199,7 +208,11 @@ impl Primary {
                 }
             }
         });
-        Self { address, heard }
+        Self {
+            address,
+            heard,
+            accepts,
+        }
     }
 
     /// A primary that answers over UDP alone, with what `udp` gives.

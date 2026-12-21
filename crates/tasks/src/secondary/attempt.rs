@@ -465,11 +465,25 @@ impl Turn {
 }
 
 /// The channel turn of a zone that a try read when it started, and its cell, which each later
-/// revision moves.
-#[derive(Debug, Clone, Default)]
+/// revision moves. It has no default: a zone whose channel the task did not read takes
+/// [`Channel::unread`], whose gate never passes.
+#[derive(Debug, Clone)]
 pub(super) struct Channel {
     pub(super) turn: u64,
     pub(super) cell: config::ChannelTurn,
+}
+
+impl Channel {
+    /// The channel of a zone for which the read of the task gave none: a cell of its own, which
+    /// no revision moves, and a turn that no cell holds, since the book counts each turn up from
+    /// 1 and never reaches it. So a try with it sends nothing, plain or encrypted: its gate fails
+    /// before any dial.
+    pub(super) fn unread() -> Self {
+        Self {
+            turn: u64::MAX,
+            cell: config::ChannelTurn::default(),
+        }
+    }
 }
 
 /// One try of the zone `id` of `definition`, with `client`, which asks each primary in the `way`
@@ -495,7 +509,7 @@ pub(super) async fn attempt(
     }
     // Encrypted primaries end the try before anything goes out: a plain exchange in place of one
     // over TLS or QUIC is a downgrade, and this build has no client of either yet.
-    if definition.encrypted {
+    if definition.channel.encrypted().is_some() {
         let mut tried = Tried::failed(vec![Failure {
             primary: None,
             why: Why::Encrypted,
@@ -539,8 +553,9 @@ pub(super) async fn attempt(
     };
     // The gate of each send of the try, one read of its cell: no revision since its start changed
     // how the zone asks its primaries, or took the zone away. The applier moves the turn before
-    // the query path takes such a revision, and over a change and a change back. A try of a zone
-    // that the revision in force makes encrypted holds a turn that no cell holds.
+    // the query path takes such a revision, and over a change and a change back. A try whose
+    // channel is not the one noted for the zone, or whose zone a publish left unsettled, holds a
+    // turn that no cell holds.
     let channel_turn = channel.turn;
     let gate = move || channel.cell.now() == channel.turn;
     let mut tried = Tried::failed(Vec::new());
@@ -550,6 +565,16 @@ pub(super) async fn attempt(
             tried.failures.push(Failure {
                 primary: None,
                 why: Why::Other(String::from("the try ran out of its time")),
+            });
+            break;
+        }
+        // The gate before each primary: a try whose gate failed binds no socket, and its words name
+        // the primary once. The client asks the gate again right before each TCP connect. It comes
+        // after the steps that end an encrypted try with no clients, so such a try still says why.
+        if !gate() {
+            tried.failures.push(Failure {
+                primary: Some(primary),
+                why: Why::Other(resolver::gate::Withdrawn.to_string()),
             });
             break;
         }
@@ -802,17 +827,27 @@ impl With<'_> {
                         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     drop(self.shared.hooks.before_transfer.lock().await);
                 }
-                self.client
-                    .transfer_while(
-                        self.primary,
-                        &self.definition.apex,
-                        ask,
-                        self.key,
-                        limits,
-                        self.until,
-                        self.gate,
-                    )
-                    .await
+                // The try asks the gate before the client, so a try that a revision stopped ends
+                // as revoked, also where the client would fail first for want of a socket and the
+                // try would ask the next primary. The client asks it again before each connect.
+                match (self.gate)() {
+                    true => {
+                        self.client
+                            .transfer_while(
+                                self.primary,
+                                &self.definition.apex,
+                                ask,
+                                self.key,
+                                limits,
+                                self.until,
+                                self.gate,
+                            )
+                            .await
+                    }
+                    false => Err(TransferFailed::Withdrawn {
+                        primary: self.primary,
+                    }),
+                }
             };
             let (turn, ended) = self.turn(transferred, incremental, start, copy).await;
             meters::transferred(kind, ended);

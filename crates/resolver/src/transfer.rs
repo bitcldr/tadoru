@@ -177,8 +177,8 @@ pub enum TransferFailed {
         primary: SocketAddr,
         fault: ReplyFault,
     },
-    /// The gate of the transfer failed at a poll of its stream, so nothing more went to `primary`
-    /// and nothing more of its answer was read ([`crate::gate`]).
+    /// The gate of the transfer failed right before a connect or at a poll of its stream, so
+    /// nothing more went to `primary` and nothing more of its answer was read ([`crate::gate`]).
     #[error("{primary}: {}", crate::gate::Withdrawn)]
     Withdrawn { primary: SocketAddr },
 }
@@ -217,9 +217,10 @@ impl UpstreamClient {
             .await
     }
 
-    /// [`Self::transfer`], where `gate` is asked at each poll of the stream, before anything goes
-    /// out or comes in: the write of the query, each read of a message, and the transfer again
-    /// with no OPT record. A gate that fails ends the transfer with [`TransferFailed::Withdrawn`].
+    /// [`Self::transfer`], where `gate` is asked right before each connect and at each poll of the
+    /// stream, before anything goes out or comes in: the connect and the write of the query, each
+    /// read of a message, and the transfer again with no OPT record. A gate that fails ends the
+    /// transfer with [`TransferFailed::Withdrawn`].
     #[allow(clippy::too_many_arguments)]
     pub async fn transfer_while(
         &self,
@@ -340,6 +341,11 @@ impl UpstreamClient {
             .budget()
             .acquire()
             .map_err(|error| before(TransferFailed::Socket(error)))?;
+        // The gate right before the connect, for the first try and for the retry with no OPT
+        // record, so a transfer whose gate failed makes no TCP connect.
+        if !(signing.gate)() {
+            return Err(before(TransferFailed::Withdrawn { primary }));
+        }
         let stream = connect_exact(primary, self.local(), until)
             .await
             .map_err(|error| before(TransferFailed::Socket(error)))?;

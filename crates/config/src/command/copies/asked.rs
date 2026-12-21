@@ -140,9 +140,9 @@ pub struct SecondaryBook {
     pub key_turn: u64,
     /// The channel turn of the zone: a value that moves at each revision that changes how it asks
     /// its primaries, and 0 where none did since the start. A try carries it in its
-    /// [`CopyAsk::channel_turn`], and a change of it starts a try at once. Where the revision in
-    /// force makes the zone encrypted, a turn that no cell holds, so no send of the try passes its
-    /// gate, whatever the revision that the caller follows.
+    /// [`CopyAsk::channel_turn`], and a change of it starts a try at once. Where the channel that
+    /// the caller asks over is not the one noted for the zone, or a publish that unwound left the
+    /// zone unsettled, a turn that no cell holds, so no send of the try passes its gate.
     pub channel_turn: u64,
     /// The cell of the channel turn, which each later revision moves, for the gate of each send of
     /// a try ([`ChannelTurn::now`]).
@@ -163,28 +163,28 @@ pub struct CheckAsk {
 impl ZonesHandle<'_> {
     /// What the book holds of the secondary zone `id`, read in one hold of the lock of the
     /// applier: its copy, and its generation in the revision in force then. `snapshot` is the
-    /// revision that the caller follows, which can be older. The generation counts only where the
-    /// revision in force holds the zone at the apex that `snapshot` gives it, so a caller never
-    /// takes the generation of a zone at another apex for its own. `None` where the revision in
-    /// force holds no such zone, or the applier is closed. A read writes no generation of the
-    /// snapshot that it is given. Only the seed of the first read after a start, from the
-    /// revision in force, writes.
-    pub fn secondary_book(self, snapshot: &Snapshot, id: &ZoneId) -> Option<SecondaryBook> {
+    /// revision that the caller follows, which can be older, and `asked` the channel that its try
+    /// asks the primaries over, from the same zone of `snapshot`: `None` for plain primaries.
+    /// The generation counts only where the revision in force holds the zone at the apex that
+    /// `snapshot` gives it, so a caller never takes the generation of a zone at another apex for
+    /// its own. The channel turn counts only where `asked` is the channel noted for the zone
+    /// ([`SecondaryBook::channel_turn`]). `None` where the revision in force holds no such zone,
+    /// or the applier is closed. A read writes no generation of the snapshot that it is given.
+    /// Only the seed of the first read after a start, from the revision in force, writes.
+    pub fn secondary_book(
+        self,
+        snapshot: &Snapshot,
+        id: &ZoneId,
+        asked: Option<&settings::zones::EncryptedPrimaries>,
+    ) -> Option<SecondaryBook> {
         let applying = self.manager.hold_applying().ok()?;
         let locked = applying.locked();
         let published = self.manager.live.as_ref()?.snapshot();
         let (apex, generation) = locked.zone_book().generation_of(&published, id)?;
         let followed = super::served_zone(snapshot, id)?.apex();
-        let (turn, channel_cell) = locked.zone_book().channel_turn_of(&published, id);
-        // A zone that the revision in force makes encrypted takes no plain send, whatever the
-        // revision that the caller follows says, and nor does a zone that a publish which
-        // unwound left unsettled: its try gets a turn that no cell holds.
-        let denied = published.encrypted_secondaries.contains(id)
-            || locked.zone_book().channel_unsettled(id);
-        let channel_turn = match denied {
-            true => crate::command::journal::book::REVOKED,
-            false => turn,
-        };
+        // A try whose channel a publish since its snapshot changed, or of a zone that a publish
+        // which unwound left unsettled, gets a turn that no cell holds.
+        let (channel_turn, channel_cell) = locked.zone_book().channel_grant(&published, id, asked);
         if !followed.wire().eq_ignore_ascii_case(apex.wire()) {
             return None;
         }

@@ -184,10 +184,11 @@ impl Query {
 }
 
 /// A fake primary on `127.0.0.1` over UDP and TCP on one port, which records each query as it came
-/// before it answers.
+/// before it answers. `accepts` logs each TCP connection that it accepted, a query on it or not.
 struct Fake {
     address: SocketAddr,
     heard: mpsc::UnboundedReceiver<Query>,
+    accepts: crate::gate::accepts::Accepts,
 }
 
 impl Fake {
@@ -203,6 +204,7 @@ impl Fake {
         let socket = Arc::new(socket);
         let (seen, heard) = mpsc::unbounded_channel();
         let seen_tcp = seen.clone();
+        let (noted, accepts) = crate::gate::accepts::log();
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             let mut count = 0;
@@ -231,7 +233,8 @@ impl Fake {
         });
         tokio::spawn(async move {
             let mut held = Vec::new();
-            while let Ok((mut stream, _)) = listener.accept().await {
+            while let Ok((mut stream, from)) = listener.accept().await {
+                noted.note(from);
                 let mut prefix = [0u8; 2];
                 if stream.read_exact(&mut prefix).await.is_err() {
                     continue;
@@ -255,7 +258,11 @@ impl Fake {
                 }
             }
         });
-        Self { address, heard }
+        Self {
+            address,
+            heard,
+            accepts,
+        }
     }
 
     /// A fake that answers over UDP alone.
@@ -553,10 +560,11 @@ async fn a_cut_reply_asks_over_tcp_and_a_failed_probe_waits_on() {
     assert_eq!(fake.heard().await.iter().filter(|q| !q.tcp).count(), 1);
 }
 
-/// A gate that fails after the first send stops the probe over TCP of a cut reply before its query,
-/// and the check ends with `Withdrawn` at once: the true reply that comes on the socket later does
-/// not give the serial. The control with the open gate takes the probe. Break: the withdrawn probe
-/// lets the socket wait on.
+/// A gate that fails after the first send stops the probe over TCP of a cut reply before its
+/// connect, and the check ends with `Withdrawn` at once: the true reply that comes on the socket
+/// later does not give the serial, and the primary takes no TCP connect. The control with the open
+/// gate takes the probe on one connection. Breaks: the withdrawn probe lets the socket wait on; no
+/// gate check before the TCP connect, where the primary takes one.
 #[tokio::test]
 async fn a_withdrawn_probe_ends_the_check() {
     for close in [false, true] {
@@ -589,6 +597,7 @@ async fn a_withdrawn_probe_ends_the_check() {
             )
             .await;
         let tcp = fake.heard().await.into_iter().filter(|q| q.tcp).count();
+        let connects = fake.accepts.before_a_control(fake.address).await;
         match close {
             true => {
                 assert!(
@@ -596,10 +605,11 @@ async fn a_withdrawn_probe_ends_the_check() {
                     "{checked:?}"
                 );
                 assert_eq!(tcp, 0, "the probe asked over TCP");
+                assert_eq!(connects, 0, "the probe made a TCP connect");
             }
             false => {
                 assert_eq!(checked.unwrap().serial(), Serial::new(9));
-                assert_eq!(tcp, 1);
+                assert_eq!((tcp, connects), (1, 1));
             }
         }
     }

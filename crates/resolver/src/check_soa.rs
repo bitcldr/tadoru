@@ -143,8 +143,8 @@ pub enum CheckFailed {
         primary: SocketAddr,
         fault: ReplyFault,
     },
-    /// The gate of the check failed at a poll of a socket, so nothing more went to `primary`
-    /// ([`crate::gate`]).
+    /// The gate of the check failed right before a TCP connect or at a poll of a socket, so
+    /// nothing more went to `primary` ([`crate::gate`]).
     #[error("{primary}: {}", crate::gate::Withdrawn)]
     Withdrawn { primary: SocketAddr },
 }
@@ -281,9 +281,10 @@ impl UpstreamClient {
     }
 
     /// [`Self::check_soa`], where `gate` is asked at each poll of each socket of the check, before
-    /// anything goes out or comes in. A gate that fails ends the check with
-    /// [`CheckFailed::Withdrawn`]: the first datagram, each send again, the query over TCP after TC
-    /// or a reply cut inside a record, and the query with no OPT record each pass it.
+    /// anything goes out or comes in, and right before each TCP connect. A gate that fails ends the
+    /// check with [`CheckFailed::Withdrawn`]: the first datagram, each send again, the connect and
+    /// the query over TCP after TC or a reply cut inside a record, and the query with no OPT record
+    /// each pass it.
     pub async fn check_soa_while(
         &self,
         primary: SocketAddr,
@@ -619,6 +620,11 @@ impl UpstreamClient {
             ));
         };
         let _place = self.budget().acquire().map_err(CheckFailed::Socket)?;
+        // The gate right before the connect, so a check whose gate failed during its part over
+        // UDP makes no TCP connect: the retry after TC and the probe of a cut reply both come here.
+        if !(signing.gate)() {
+            return Err(CheckFailed::Withdrawn { primary });
+        }
         let stream = connect_exact(primary, self.local(), until)
             .await
             .map_err(CheckFailed::Socket)?;
