@@ -9,6 +9,7 @@ import {
   healthLevel,
   healthProblems,
   lineProblems,
+  listedProblems,
   needsClock,
   problemHelp,
   problemLink,
@@ -521,7 +522,7 @@ test("discovery that is not ok is degraded and links to the node settings", () =
   ])
 })
 
-test("each zone gives its name and reason as a degraded problem with no link", () => {
+test("a zone gives its name and reason as a degraded problem that links to it, and a zone turned off gives none", () => {
   const zones: Health["zones"] = [
     { zone: "home.arpa", reason: "The journal is stopped.", state: "stopped" },
     { zone: "lab.example", reason: "zone.toml turns it off.", state: "off" },
@@ -531,13 +532,8 @@ test("each zone gives its name and reason as a degraded problem with no link", (
       key: "overview.health.zone",
       level: "degraded",
       values: { zone: "home.arpa", reason: "The journal is stopped." },
+      zone: "home.arpa",
       help: { key: "overview.health.help.zone.stopped", values: {} },
-    },
-    {
-      key: "overview.health.zone",
-      level: "degraded",
-      values: { zone: "lab.example", reason: "zone.toml turns it off." },
-      help: { key: "overview.health.help.zone.off", values: {} },
     },
   ])
 })
@@ -598,12 +594,11 @@ test("the line of help of a problem keeps its name and its values", () => {
 })
 
 // A zone that takes no update gets the line of help of its state, because a stopped zone answers
-// SERVFAIL, a zone turned off answers no name, and the others still answer. A state that a newer
+// SERVFAIL, and the others still answer. A state that a newer
 // server gives gets the line of other.
 test("the line of help of a zone follows its state", () => {
   type ZoneState = NonNullable<Health["zones"]>[number]["state"]
   const cases: [ZoneState, string][] = [
-    ["off", "off"],
     ["stopped", "stopped"],
     ["at_files", "at_files"],
     ["unsettled", "unsettled"],
@@ -1346,4 +1341,32 @@ test("a local root out of use for a fault gives one degraded problem with the wo
 
 test("a local root in use, or out of use for a choice or a moment, gives no problem", () => {
   assert.deepEqual(healthProblems({ ...BASE, local_root: { zone: "root" } }, NOW, null), [])
+})
+
+test("a secondary zone with no copy fails, because it answers no name", () => {
+  for (const state of ["unloaded", "expired"] as const) {
+    const health: Health = { ...BASE, zones: [{ zone: "partner", state, reason: "a reason" }] }
+    const [problem] = healthProblems(health, NOW, null)
+    assert.ok(problem, state)
+    assert.equal(problem.key, `overview.health.zoneCopy.${state}`)
+    assert.equal(problem.level, "failing")
+    assert.equal(problem.zone, "partner")
+    assert.equal(problemHelp(problem).key, "overview.health.help.zoneCopy")
+  }
+})
+
+test("the box lists what fails first, and no more than four problems", () => {
+  const problem = (key: string, level: "failing" | "degraded") => ({ key, level, values: {} })
+  const all = [problem("a", "degraded"), problem("b", "failing"), problem("c", "degraded")]
+  assert.deepEqual(
+    listedProblems(all).shown.map(({ key }) => key),
+    ["b", "a", "c"],
+  )
+  assert.equal(listedProblems(all).more, 0)
+  const many = [...all, problem("d", "degraded"), problem("e", "failing"), problem("f", "degraded")]
+  assert.deepEqual(
+    listedProblems(many).shown.map(({ key }) => key),
+    ["b", "e", "a", "c"],
+  )
+  assert.equal(listedProblems(many).more, 2)
 })

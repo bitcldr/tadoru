@@ -29,6 +29,12 @@ The icon beside the title "Overview" tells you the health of the server:
 - An orange warning sign means that the server works, but a part needs your attention.
 - A red cross means that a part of the server fails.
 
+While the server has a problem, a box above the cards says it in words. Its title counts the
+problems, for example "2 parts of the server fail". Under the title, each problem has a line with a
+link to the page that fixes it. What fails comes first. The box shows at most four problems. Click
+"Details" to read what each problem means and what to do. With more than four problems, the button
+says "Show all" and their count. On a normal day, there is no box.
+
 To read more, put the pointer on the icon. On a phone, tap the icon. With the keyboard, move to
 the icon with the Tab key and press Enter. A small panel opens. Its title says "All systems
 normal", "2 problems need your attention" or "1 part of the server fails". The last line says since
@@ -43,37 +49,39 @@ When the server has a problem, the panel names each problem on its own row. A pr
 page of the console fixes is a link to that page. For example, "DNSSEC validation fails" is
 failing, and "Blocking is off until 21:40" needs your attention.
 
-| Problem                                                    | What it means                                                                                                                  |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| "2 of 3 blocklists serve no rules"                         | Some blocklists have no rules, so they block nothing                                                                           |
-| "Blocking is off until 21:40"                              | Someone turned blocking off for a time                                                                                         |
-| "Blocking is off"                                          | Someone turned blocking off, with no end time                                                                                  |
-| "Blocking is off in blocking.toml"                         | The setting Blocking turns blocking off for every device, until it turns on again                                              |
-| "Blocking is in the state paused"                          | A newer server reports a state that the console does not know. Blocking may not work                                           |
-| "The certificate cert.pem expires in 6 days"               | Renew the TLS certificate soon                                                                                                 |
-| "The certificate cert.pem has expired"                     | Encrypted DNS clients refuse the server now                                                                                    |
-| "The certificate cert.pem could not be read"               | The last read was refused, or a new password waits. Any older certificate serves                                               |
-| "The certificate cert.pem could not be renewed"            | The automatic renewal failed                                                                                                   |
-| "The certificate cert.pem waits for its first ACME order"  | The server waits for its first certificate                                                                                     |
-| "The certificate server.p12 waits for its first read"      | The server waits to read the PKCS #12 file, so no certificate serves yet                                                       |
-| "The certificate cert.pem is in the state revoked"         | A newer server reports a state that the console does not know                                                                  |
-| "DNSSEC validation fails"                                  | The server cannot check the signatures of DNS answers                                                                          |
-| "The clock of the server is wrong"                         | Signatures and certificates cannot be checked                                                                                  |
-| "Encrypted DNS is not advertised"                          | Devices cannot find the encrypted DNS of the server                                                                            |
-| "The zone home.example takes no update: the file is wrong" | The server refuses changes to this zone                                                                                        |
-| "The resolver does not use its local copy of the root ..." | The copy of the root zone is out of use for more than 15 minutes for a fault, so the resolver asks the root servers            |
-| "A change was refused"                                     | The server refused the last change of its settings                                                                             |
-| "The query log is off: the runtime root is not on a tmpfs" | The server answers DNS, but it records no query and no statistic                                                               |
-| "The query log in memory records nothing now: ..."         | An earlier server: the query log in memory has no room for now, and drops each new row                                         |
-| "The query log has no room now"                            | The query log is at its room, and drops new questions until there is room                                                      |
-| "The query log records nothing until a restart ..."        | A step of the query log failed, and only a restart takes rows again                                                            |
-| "2 files of the query log are damaged"                     | A part of these files does not read, so its rows are missing                                                                   |
-| "A clear in the query log stopped until a restart ..."     | The query log page and the statistics answer that a clear runs, until a restart                                                |
-| "The query log in memory started empty: ..."               | An earlier server: the rows and the statistics of before are gone                                                              |
-| "An old copy of the query log stays at its old place"      | A change of place left the old files, which the server never deletes                                                           |
-| "The query log moves to memory at the next restart ..."    | A change of "Where the query log lives" waits for a restart of the server                                                      |
-| "The device of the listener 192.0.2.1:53@wg0 ... is gone"  | The sockets of the listener lost their device, so they take no query                                                           |
-| "1 saved setting waits for a restart of the server"        | A change on the This node page or of the retention of the query log on the DNS page applies only after a restart of the server |
+| Problem                                                     | What it means                                                                                                                  |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| "2 of 3 blocklists serve no rules"                          | Some blocklists have no rules, so they block nothing                                                                           |
+| "Blocking is off until 21:40"                               | Someone turned blocking off for a time                                                                                         |
+| "Blocking is off"                                           | Someone turned blocking off, with no end time                                                                                  |
+| "Blocking is off in blocking.toml"                          | The setting Blocking turns blocking off for every device, until it turns on again                                              |
+| "Blocking is in the state paused"                           | A newer server reports a state that the console does not know. Blocking may not work                                           |
+| "The certificate cert.pem expires in 6 days"                | Renew the TLS certificate soon                                                                                                 |
+| "The certificate cert.pem has expired"                      | Encrypted DNS clients refuse the server now                                                                                    |
+| "The certificate cert.pem could not be read"                | The last read was refused, or a new password waits. Any older certificate serves                                               |
+| "The certificate cert.pem could not be renewed"             | The automatic renewal failed                                                                                                   |
+| "The certificate cert.pem waits for its first ACME order"   | The server waits for its first certificate                                                                                     |
+| "The certificate server.p12 waits for its first read"       | The server waits to read the PKCS #12 file, so no certificate serves yet                                                       |
+| "The certificate cert.pem is in the state revoked"          | A newer server reports a state that the console does not know                                                                  |
+| "DNSSEC validation fails"                                   | The server cannot check the signatures of DNS answers                                                                          |
+| "The clock of the server is wrong"                          | Signatures and certificates cannot be checked                                                                                  |
+| "Encrypted DNS is not advertised"                           | Devices cannot find the encrypted DNS of the server                                                                            |
+| "The zone home.example takes no update: the file is wrong"  | The server refuses changes to this zone                                                                                        |
+| "The resolver does not use its local copy of the root ..."  | The copy of the root zone is out of use for more than 15 minutes for a fault, so the resolver asks the root servers            |
+| "The zone partner has no copy yet, so it cannot answer"     | A secondary zone waits for its first copy from its primaries                                                                   |
+| "The copy of the zone partner expired, so it cannot answer" | No primary answered for too long, so the old copy no longer serves                                                             |
+| "A change was refused"                                      | The server refused the last change of its settings                                                                             |
+| "The query log is off: the runtime root is not on a tmpfs"  | The server answers DNS, but it records no query and no statistic                                                               |
+| "The query log in memory records nothing now: ..."          | An earlier server: the query log in memory has no room for now, and drops each new row                                         |
+| "The query log has no room now"                             | The query log is at its room, and drops new questions until there is room                                                      |
+| "The query log records nothing until a restart ..."         | A step of the query log failed, and only a restart takes rows again                                                            |
+| "2 files of the query log are damaged"                      | A part of these files does not read, so its rows are missing                                                                   |
+| "A clear in the query log stopped until a restart ..."      | The query log page and the statistics answer that a clear runs, until a restart                                                |
+| "The query log in memory started empty: ..."                | An earlier server: the rows and the statistics of before are gone                                                              |
+| "An old copy of the query log stays at its old place"       | A change of place left the old files, which the server never deletes                                                           |
+| "The query log moves to memory at the next restart ..."     | A change of "Where the query log lives" waits for a restart of the server                                                      |
+| "The device of the listener 192.0.2.1:53@wg0 ... is gone"   | The sockets of the listener lost their device, so they take no query                                                           |
+| "1 saved setting waits for a restart of the server"         | A change on the This node page or of the retention of the query log on the DNS page applies only after a restart of the server |
 
 The problems of blocking follow the blocking switch in the top bar at once. For example, click
 "Turn off for 5 minutes" in the top bar. The icon and its panel then say "Blocking is off until
@@ -93,7 +101,8 @@ Under each problem, a gray line says what it means for the devices of your netwo
 do. For example, under "DNSSEC validation fails", it says that DNSSEC is the check of the
 signatures that prove that an answer is real, and that names with signatures can fail with
 SERVFAIL. Under a zone that takes no update, the line follows the state of the zone: a stopped
-zone answers SERVFAIL for every name in it, and a zone turned off answers none. Under the
+zone answers SERVFAIL for every name in it. A zone that somebody turned off is not a problem, so it
+does not show here. Under the
 local root, the words of the server say why the resolver does not read the copy.
 
 When the server says why a certificate failed, its words show in gray right under the problem,

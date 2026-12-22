@@ -535,9 +535,13 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
     'Some devices ask this server for its encrypted addresses, and then move to encrypted DNS by themselves. This server does not name all of them now, for example because no certificate serves yet. Check "Server name" in This node, and that a certificate serves.',
   ],
   [
-    "overview.health.help.zone.off",
-    "The zone is turned off, so it answers no name of its own. Its names go to the zone above it or to an upstream server. Turn it on again on the Zones page.",
+    "overview.health.help.zoneCopy",
+    "Each name of the zone gets an error until a copy from its primaries loads. Make sure that a primary runs, and that it allows this server to transfer the zone.",
   ],
+  ["overview.health.details", "Details"],
+  ["overview.health.showAll", "Show all {{total, number}}"],
+  ["overview.health.zoneCopy.unloaded", "The zone {{zone}} has no copy yet, so it cannot answer"],
+  ["overview.health.zoneCopy.expired", "The copy of the zone {{zone}} expired, so it cannot answer"],
   [
     "overview.health.help.zone.stopped",
     "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. For example, its journal, the file of its dynamic updates, does not read or does not match its files. The words after the colon say why.",
