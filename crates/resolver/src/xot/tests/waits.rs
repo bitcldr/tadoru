@@ -14,7 +14,7 @@ use super::fake::{Fake, Reply, Setup, self_signed};
 use super::{NAME, UNTIL, by_name, open, zone_policy};
 use crate::check_soa::CheckFailed;
 use crate::transfer::TransferFailed;
-use crate::xot::hooks::{BEFORE_FRAME, BEFORE_RESULT, HOLDS, Holds};
+use crate::xot::hooks::{BEFORE_FRAME, BEFORE_GIVEN, BEFORE_RESULT, HOLDS, Holds};
 use crate::xot::{
     LinkFailed, SharedGate, XotAsk, XotCheckFailed, XotClients, XotTransferFailed, ZoneTls,
 };
@@ -42,9 +42,9 @@ async fn a_wait_that_passed_before_the_dial_connects_nowhere() {
     fake.none_accepted().await;
 }
 
-/// A handshake that ends after the wait gives no link, though each of its polls was ready. The
-/// gate holds each poll of the stream past the wait, after the ask at admission, so the stream
-/// never answers `Pending` once the wait passed and the timer never fires.
+/// A link whose handshake ended after its wait gives no link. The hook before the link is given
+/// holds the link, its handshake done, until the wait passed, so only the last read of the wait
+/// can refuse it.
 ///
 /// Break: no read of the wait before the link is given.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -55,23 +55,32 @@ async fn a_handshake_that_ends_past_the_wait_gives_no_link() {
     let policy = zone_policy(&entry, &[leaf.pin()], false);
     let clients = XotClients::new(Arc::new(RootCertStore::empty()));
     let mut zone = ZoneTls::new(&clients, policy.clone()).unwrap();
-    let asks = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&asks);
-    let gate: SharedGate = Arc::new(move || {
-        if counted.fetch_add(1, Ordering::SeqCst) > 0 {
-            std::thread::sleep(Duration::from_millis(150));
-        }
-        true
+    let until = Instant::now() + Duration::from_secs(2);
+    let given = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&given);
+    let held: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let left = until.saturating_duration_since(Instant::now());
+        std::thread::sleep(left + Duration::from_millis(20));
     });
-    let until = Instant::now() + Duration::from_millis(100);
-    let failed = UpstreamClient::new()
-        .link(&clients, &mut zone, &policy, &entry, until, &gate)
+    let gate = open();
+    let failed = BEFORE_GIVEN
+        .scope(
+            held,
+            UpstreamClient::new().link(&clients, &mut zone, &policy, &entry, until, &gate),
+        )
         .await;
+    assert_eq!(
+        given.load(Ordering::SeqCst),
+        1,
+        "the handshake did not end within its wait"
+    );
     assert!(
         matches!(failed, Err(LinkFailed::Connect { .. })),
         "{failed:?}"
     );
-    assert!(asks.load(Ordering::SeqCst) > 2, "the handshake did not run");
+    let seen = fake.seen(1).await;
+    assert!(seen[0].kind.is_some(), "the handshake did not end");
 }
 
 /// A query whose wait passed sends nothing, though the stream could take it at once.

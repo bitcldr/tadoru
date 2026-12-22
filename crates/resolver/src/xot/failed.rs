@@ -21,45 +21,45 @@ const CERTIFICATE_ALERTS: [u8; 8] = [42, 43, 44, 45, 46, 48, 49, 116];
 const NO_APPLICATION_PROTOCOL: u8 = 120;
 
 /// Why a link to an encrypted primary gave no connection that a query can use.
+///
+/// The display of a failure with a [`LinkFailed::reason`] is the primary and then its
+/// [`LinkFailed::words`].
 #[derive(Debug, thiserror::Error)]
 pub enum LinkFailed {
     /// The connect and the handshake did not end within the wait of a connect.
-    #[error("{primary}: the connect and the handshake of TLS did not end in time")]
+    #[error("{primary}: {}", self.said())]
     Connect { primary: SocketAddr },
     /// The primary refused or reset the connect, as a closed port does.
-    #[error("{primary}: the primary refused the connection")]
+    #[error("{primary}: {}", self.said())]
     Refused { primary: SocketAddr },
     /// A failure of TLS in the handshake, in the fixed words of its kind.
-    #[error("{primary}: the handshake of TLS failed: {category}")]
+    #[error("{primary}: {}", self.said())]
     Handshake {
         primary: SocketAddr,
         category: String,
     },
     /// The chain, the name, the address or the dates of the certificate did not check.
-    #[error("{primary}: the certificate of the primary was refused: {category}")]
+    #[error("{primary}: {}", self.said())]
     Certificate {
         primary: SocketAddr,
         category: &'static str,
     },
     /// No pin of the zone is the pin of the key of the primary.
-    #[error("{primary}: the key of the primary matches no pin of primary_pins")]
+    #[error("{primary}: {}", self.said())]
     Pin { primary: SocketAddr },
     /// The primary agreed no ALPN, or another one than the transport needs.
-    #[error("{primary}: the primary agreed no ALPN {alpn}")]
+    #[error("{primary}: {}", self.said())]
     Alpn {
         primary: SocketAddr,
         alpn: &'static str,
     },
     /// The primary refused the client certificate of this node, or asked for one that the zone
     /// does not show.
-    #[error("{primary}: the primary refused the client certificate, with the alert {alert}")]
+    #[error("{primary}: {}", self.said())]
     ClientCertificate { primary: SocketAddr, alert: u8 },
     /// The zone shows a client certificate, and the node has no client identity that reads, so
     /// nothing went out.
-    #[error(
-        "{primary}: the zone shows the client identity of this node, and it has none that reads, \
-         so nothing went out"
-    )]
+    #[error("{primary}: {}", self.said())]
     NoIdentity { primary: SocketAddr },
     /// The entry is not one of the zone of the configuration, so nothing went out.
     #[error("{primary} is not a primary of the zone, so nothing went out")]
@@ -80,13 +80,13 @@ pub enum LinkFailed {
     /// A message of an answer over DoQ broke RFC 9250 section 4.3.3: an ID that is not 0, the
     /// option edns-tcp-keepalive, a frame cut by the end of its stream, or octets after the
     /// answer. The connection closed with `DOQ_PROTOCOL_ERROR`.
-    #[error("{primary} broke DNS over QUIC: {reason}")]
+    #[error("{primary} {}", self.said())]
     QuicProtocol {
         primary: SocketAddr,
         reason: &'static str,
     },
     /// The configuration of the zone could not be built again.
-    #[error("{primary}: {source}")]
+    #[error("{primary}: {}", self.said())]
     Unbuilt {
         primary: SocketAddr,
         source: super::ZoneTlsError,
@@ -116,6 +116,46 @@ impl LinkFailed {
             | Self::Broken { .. }
             | Self::Stray { .. }
             | Self::Socket(_) => None,
+        }
+    }
+
+    /// The words of a failure of TLS or QUIC without the primary, which a try writes after the
+    /// primary and the [`LinkFailed::reason`]. `None` where the failure has no reason. They are the
+    /// fixed words of the kind and its code, never octets that the peer chose.
+    pub fn words(&self) -> Option<String> {
+        self.reason().map(|_| self.said())
+    }
+
+    /// The words of a failure with a reason, and none for the others, whose display holds the
+    /// primary inside its words.
+    fn said(&self) -> String {
+        match self {
+            Self::Connect { .. } => {
+                String::from("the connect and the handshake of TLS did not end in time")
+            }
+            Self::Refused { .. } => String::from("the primary refused the connection"),
+            Self::Handshake { category, .. } => format!("the handshake of TLS failed: {category}"),
+            Self::Certificate { category, .. } => {
+                format!("the certificate of the primary was refused: {category}")
+            }
+            Self::Pin { .. } => {
+                String::from("the key of the primary matches no pin of primary_pins")
+            }
+            Self::Alpn { alpn, .. } => format!("the primary agreed no ALPN {alpn}"),
+            Self::ClientCertificate { alert, .. } => {
+                format!("the primary refused the client certificate, with the alert {alert}")
+            }
+            Self::NoIdentity { .. } => String::from(
+                "the zone shows the client identity of this node, and it has none that reads, so \
+                 nothing went out",
+            ),
+            Self::QuicProtocol { reason, .. } => format!("broke DNS over QUIC: {reason}"),
+            Self::Unbuilt { source, .. } => source.to_string(),
+            Self::NotOfZone { .. }
+            | Self::Withdrawn { .. }
+            | Self::Broken { .. }
+            | Self::Stray { .. }
+            | Self::Socket(_) => String::new(),
         }
     }
 

@@ -1,7 +1,8 @@
-//! What the tests of other crates borrow from this one: the signed tree of the chase, and a
-//! resolver on loopback that answers over DNS over TLS, DNS over HTTPS on HTTP/2 or HTTP/3, or DNS
-//! over QUIC, and the fake proxies of the outbound proxy. The `test-signing` feature lends them.
-//! Nothing here is on a production path, and no production code calls it.
+//! What the tests of other crates borrow from this one: the signed tree of the chase, a resolver on
+//! loopback that answers over DNS over TLS, DNS over HTTPS on HTTP/2 or HTTP/3, or DNS over QUIC,
+//! the fake proxies of the outbound proxy, and the fake primaries of a transfer over TLS and QUIC.
+//! The `test-signing` feature lends them. Nothing here is on a production path, and no production
+//! code calls it.
 //!
 //! The servers of the tests of `dot.rs`, `doh.rs` and `doq.rs` stay there, because each test of a
 //! transport serves its connections by hand. A server here answers each query with what a function
@@ -26,6 +27,9 @@ pub use crate::chase::testing::{NOW, Signed};
 /// A fake SOCKS5 proxy and a fake HTTP proxy on loopback, which tunnel every destination to one
 /// origin and record what they were asked.
 pub use crate::proxy::fake as proxy;
+
+pub mod xot;
+pub mod xot_quic;
 
 /// The answer to each query: the bytes of the query in, the bytes of the reply out.
 type Answer = Arc<dyn Fn(&[u8]) -> Vec<u8> + Send + Sync>;

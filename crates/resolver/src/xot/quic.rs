@@ -30,12 +30,11 @@ use tadoru_core::{Destination, EncryptedPrimary, PeerName};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Instant;
 
-use super::socket::GatedSocket;
-use super::{ALPN_DOQ, LinkFailed, SharedGate, ZoneTls};
+use super::socket::{GatedSocket, LinkUdp};
+use super::{ALPN_DOQ, LinkFailed, SharedGate, XotClients, ZoneTls};
 use crate::budget::Permit;
 use crate::client::{UpstreamClient, bind_exact, socket_error};
 use crate::gate::{Gate, Withdrawn};
-use crate::quic::BudgetSocket;
 
 /// The code of a close or a reset with no error (RFC 9250 section 4.3).
 pub(crate) const DOQ_NO_ERROR: VarInt = VarInt::from_u32(0x0);
@@ -196,9 +195,10 @@ fn quinn_name(name: &PeerName) -> String {
 }
 
 /// A connection to `primary` over the DoQ configuration of `zone`, from a socket of the source rule
-/// that holds `place`, with the handshake within `deadline`.
+/// that holds `place` and that the fence of `clients` covers, with the handshake within `deadline`.
 pub(super) async fn connect(
     client: &UpstreamClient,
+    clients: &XotClients,
     zone: &ZoneTls,
     primary: &EncryptedPrimary,
     deadline: Instant,
@@ -207,16 +207,17 @@ pub(super) async fn connect(
 ) -> Result<QuicLink, LinkFailed> {
     let address = *primary.address();
     let peer = Destination::Address(address);
+    super::hooks::before_bind();
     let socket = bind_exact(address, client.local())
         .await
         .map_err(LinkFailed::Socket)?
         .into_std()
         .map_err(|error| LinkFailed::Socket(socket_error(&peer, error)))?;
-    let socket = BudgetSocket::new(socket, place)
+    let socket = LinkUdp::new(socket, place)
         .map_err(|error| LinkFailed::Socket(socket_error(&peer, error)))?;
     let socket: Arc<dyn quinn::AsyncUdpSocket> = Arc::new(socket);
     let socket = super::hooks::under_gate(socket);
-    let gated = Arc::new(GatedSocket::new(socket, Arc::clone(gate)));
+    let gated = Arc::new(GatedSocket::new(socket, Arc::clone(gate), clients.sends()));
     super::hooks::made_socket(&gated);
     let endpoint = Endpoint::new_with_abstract_socket(
         EndpointConfig::default(),

@@ -30,7 +30,7 @@ impl Step {
         Arc::new(step)
     }
 
-    fn reach(&self) {
+    pub(crate) fn reach(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.0 = true;
         self.changed.notify_all();
@@ -51,6 +51,16 @@ impl Step {
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    /// Wait until a call reached the step, at most `cap`. `false` where none reached it in time.
+    pub(crate) fn wait_reached_for(&self, cap: std::time::Duration) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, cap, |state| !state.0)
+            .unwrap_or_else(PoisonError::into_inner);
+        state.0
     }
 
     /// Let the call that reached the step go on.
@@ -245,6 +255,11 @@ tokio::task_local! {
     /// Called after the setup of the endpoint of a link over QUIC, before its connect, in a test
     /// that sets it.
     pub(crate) static BEFORE_CONNECT: Arc<dyn Fn() + Send + Sync>;
+    /// Called right before the bind of the socket of a link over QUIC, in a test that sets it.
+    pub(crate) static BEFORE_BIND: Arc<dyn Fn() + Send + Sync>;
+    /// Called once the connection of a link is up, before the last read of its wait, in a test
+    /// that sets it.
+    pub(crate) static BEFORE_GIVEN: Arc<dyn Fn() + Send + Sync>;
     /// The holds of the writes of the streams over QUIC of the links that a test uses in this
     /// scope.
     pub(crate) static STREAM_WRITES: Arc<Holds>;
@@ -270,6 +285,16 @@ pub(crate) fn stream_write(cx: &mut Context<'_>, buf: &[u8]) -> Poll<()> {
 /// Call the hook of the scope before a connect over QUIC.
 pub(crate) fn before_connect() {
     let _ = BEFORE_CONNECT.try_with(|hook| hook());
+}
+
+/// Call the hook of the scope before the bind of a link over QUIC.
+pub(crate) fn before_bind() {
+    let _ = BEFORE_BIND.try_with(|hook| hook());
+}
+
+/// Call the hook of the scope before a link is given.
+pub(crate) fn before_given() {
+    let _ = BEFORE_GIVEN.try_with(|hook| hook());
 }
 
 /// Call the hook of the scope once a stream of a query over QUIC is open.
@@ -427,6 +452,29 @@ pub(crate) fn show_before_lock(pauses: &ShowPauses) {
 /// The pause of a show between the take of its turn and its store.
 pub(crate) fn show_inside_lock(pauses: &ShowPauses) {
     pauses.inside_lock();
+}
+
+/// The step that a fence of a test reaches where its first try of the lock found a send in
+/// flight, before it waits for the lock.
+#[derive(Debug, Default)]
+pub(crate) struct FencePause {
+    contended: Mutex<Option<Arc<Step>>>,
+}
+
+impl FencePause {
+    /// Give the next fence that finds a send in flight `step`.
+    pub(crate) fn plan(&self, step: Arc<Step>) {
+        *held(&self.contended) = Some(step);
+    }
+}
+
+/// The pause of a fence that found a send in flight.
+pub(crate) fn fence_contended(pause: &FencePause) {
+    // The step is taken first, so the lock of the plan is gone before the fence waits.
+    let step = held(&pause.contended).take();
+    if let Some(step) = step {
+        step.reach();
+    }
 }
 
 /// The stream under TLS of a link in a test.

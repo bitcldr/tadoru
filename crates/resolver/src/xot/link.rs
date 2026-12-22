@@ -22,7 +22,7 @@ use crate::gate::Gated;
 
 /// The longest wait of a close: the close-notify of this side, and the read of the close-notify
 /// of the primary, which carries the tickets of TLS 1.3 that came after the handshake.
-const CLOSE_WAIT: Duration = Duration::from_secs(1);
+pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(1);
 
 /// The most octets that a close reads while it waits for the close-notify of the primary.
 const CLOSE_READ: usize = 64 * 1024;
@@ -96,7 +96,8 @@ impl UpstreamClient {
     /// A connection to `primary`, an entry of `policy`, the policy that the try holds, over the
     /// TLS of `zone`.
     ///
-    /// Before anything goes out, in this order: the gate, the entry, the policy and the identity.
+    /// Before anything goes out, in this order: the gate, the entry, the policy, the identity, the
+    /// place of the budget of the sockets, and the gate again right before the dial.
     /// Where other clients built `zone`, or it holds another policy, or the zone shows a
     /// certificate and the identity of `clients` moved since its build, `zone` is built again with
     /// empty stores of sessions. So a session of other roots, other pins, other entries or another
@@ -141,12 +142,18 @@ impl UpstreamClient {
         if Instant::now() >= deadline {
             return Err(LinkFailed::Connect { primary: address });
         }
+        // The gate again, as the last step before the dial: a revision in the steps above makes
+        // no TCP connect and binds no socket. No await runs from here to the dial.
+        if !gate() {
+            return Err(LinkFailed::Withdrawn { primary: address });
+        }
         let carrier = match primary.protocol() {
             PrimaryProtocol::Tls => self.over_tls(zone, primary, deadline, gate, place).await?,
             PrimaryProtocol::Quic => Carrier::Quic(
-                super::quic::connect(self, zone, primary, deadline, gate, place).await?,
+                super::quic::connect(self, clients, zone, primary, deadline, gate, place).await?,
             ),
         };
+        super::hooks::before_given();
         if Instant::now() >= deadline {
             return Err(LinkFailed::Connect { primary: address });
         }
@@ -243,8 +250,10 @@ impl Link<'_> {
 
     /// End the link. An open link sends its close-notify, then reads the stream up to the
     /// close-notify of the primary, so the client takes the tickets that came after the
-    /// handshake, both within [`CLOSE_WAIT`] and never past `until`. A broken link drops its
-    /// connection with no close-notify. The gate of the try still holds for each write.
+    /// handshake, both within [`CLOSE_WAIT`] and never past `until`. The wait is read before each
+    /// poll, so a close whose write comes ready only after its wait writes nothing more. A broken
+    /// link drops its connection with no close-notify. The gate of the try still holds for each
+    /// write.
     ///
     /// Over QUIC, an open link closes its connection with `DOQ_NO_ERROR` and waits, within the same
     /// bound, for the endpoint to be idle, so the close goes out. A broken link closes with the code
@@ -256,7 +265,7 @@ impl Link<'_> {
         let deadline = until.min(Instant::now() + CLOSE_WAIT);
         match &mut self.carrier {
             Carrier::Tls { stream, .. } => {
-                let _ = tokio::time::timeout_at(deadline, async {
+                let _ = within(deadline, async {
                     if stream.shutdown().await.is_err() {
                         return;
                     }

@@ -1,13 +1,16 @@
-//! A fake encrypted primary on loopback, over tokio-rustls, and the certificates of the tests.
+//! The fake encrypted primaries of the tests of a transfer over TLS and over QUIC, on loopback over
+//! tokio-rustls, and the certificates of those tests. The tests of `xot` use them, and the tests of
+//! the crates that drive a try over TLS or QUIC borrow them through `test-signing`.
 //!
 //! A test sets the versions of TLS, the ALPN, the certified key that the fake shows, which can
 //! pair a leaf with a key that is not its own, and whether it asks for a client certificate. The
 //! fake records, for each connection, the source, the server name, the kind of the handshake, the
-//! pin of the client leaf and the plaintext octets that it read.
+//! pin of the client leaf and the plaintext octets that it read. A test can hold back the
+//! close-notify of the fake until it lets it go.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use dns_proto::KeyPin;
@@ -25,28 +28,57 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
+use crate::SocketBudget;
+use crate::budget::Permit;
 use crate::xot::pin_of;
 
+/// The longest wait of the connect and the handshake of a link. A link whose connect and handshake
+/// did not end within it fails with `tls-connect`.
+pub const CONNECT_WAIT: Duration = crate::connect_exact::CONNECT_WAIT;
+
+/// The longest wait of the close of a link: its close-notify, and the read of the close-notify of
+/// the primary.
+pub const CLOSE_WAIT: Duration = crate::xot::link::CLOSE_WAIT;
+
+/// A place of a socket budget that a test holds. It goes back when the hold drops.
+#[derive(Debug)]
+pub struct PlaceHold {
+    _place: Permit,
+}
+
+/// One place of `budget`, taken as a socket takes it, or `None` where every place is taken.
+pub fn hold_place(budget: &SocketBudget) -> Option<PlaceHold> {
+    budget
+        .acquire()
+        .ok()
+        .map(|place| PlaceHold { _place: place })
+}
+
+/// The lock of `mutex`, also where a test that held it panicked.
+pub(super) fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A leaf and its key, in DER.
-pub(crate) struct Cert {
-    pub(crate) chain: Vec<CertificateDer<'static>>,
-    pub(crate) key: PrivateKeyDer<'static>,
+pub struct Cert {
+    pub chain: Vec<CertificateDer<'static>>,
+    pub key: PrivateKeyDer<'static>,
 }
 
 impl Cert {
     /// The pin of the leaf.
-    pub(crate) fn pin(&self) -> KeyPin {
+    pub fn pin(&self) -> KeyPin {
         pin_of(&self.chain[0]).expect("a leaf that reads")
     }
 
     /// The certified key of the leaf with its own key.
-    pub(crate) fn certified(&self) -> Arc<CertifiedKey> {
+    pub fn certified(&self) -> Arc<CertifiedKey> {
         self.with_key_of(self)
     }
 
     /// The certified key of this chain with the key of `other`, which rustls does not check, so the
     /// fake signs the handshake with a key that is not the one of its leaf.
-    pub(crate) fn with_key_of(&self, other: &Cert) -> Arc<CertifiedKey> {
+    pub fn with_key_of(&self, other: &Cert) -> Arc<CertifiedKey> {
         let key = crate::crypto::tls_provider()
             .key_provider
             .load_private_key(other.key.clone_key())
@@ -56,7 +88,7 @@ impl Cert {
 }
 
 /// A leaf that signs itself, for `names`: host names or IP addresses.
-pub(crate) fn self_signed(names: &[&str]) -> Cert {
+pub fn self_signed(names: &[&str]) -> Cert {
     let key = rcgen::KeyPair::generate().expect("a key");
     let params = rcgen::CertificateParams::new(owned(names)).expect("names of a test");
     let certificate = params.self_signed(&key).expect("a certificate");
@@ -71,14 +103,21 @@ fn owned(names: &[&str]) -> Vec<String> {
 }
 
 /// An authority of the tests, which issues leaves under it.
-pub(crate) struct Authority {
+pub struct Authority {
     params: rcgen::CertificateParams,
     key: rcgen::KeyPair,
     der: CertificateDer<'static>,
 }
 
+impl Default for Authority {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Authority {
-    pub(crate) fn new() -> Self {
+    /// An authority with a name of its own.
+    pub fn new() -> Self {
         let key = rcgen::KeyPair::generate().expect("a key");
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("no names");
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -100,7 +139,7 @@ impl Authority {
     }
 
     /// A leaf for `names`, with the authority after it in its chain.
-    pub(crate) fn issue(&self, names: &[&str]) -> Cert {
+    pub fn issue(&self, names: &[&str]) -> Cert {
         let key = rcgen::KeyPair::generate().expect("a key");
         let params = rcgen::CertificateParams::new(owned(names)).expect("names of a test");
         let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
@@ -112,12 +151,12 @@ impl Authority {
     }
 
     /// The pin of the key of the authority.
-    pub(crate) fn pin(&self) -> KeyPin {
+    pub fn pin(&self) -> KeyPin {
         pin_of(&self.der).expect("an authority that reads")
     }
 
     /// A store of roots that holds this authority alone.
-    pub(crate) fn roots(&self) -> Arc<RootCertStore> {
+    pub fn roots(&self) -> Arc<RootCertStore> {
         let mut roots = RootCertStore::empty();
         roots.add(self.der.clone()).expect("a root");
         Arc::new(roots)
@@ -126,7 +165,7 @@ impl Authority {
 
 /// Whether the fake asks for a client certificate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Clients {
+pub enum Clients {
     /// It asks for none.
     Off,
     /// It asks, and takes a client with none.
@@ -136,29 +175,29 @@ pub(crate) enum Clients {
 }
 
 /// TLS 1.3 alone.
-pub(crate) const TLS13: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13];
+pub const TLS13: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13];
 
 /// TLS 1.2 alone.
-pub(crate) const TLS12: &[&SupportedProtocolVersion] = &[&rustls::version::TLS12];
+pub const TLS12: &[&SupportedProtocolVersion] = &[&rustls::version::TLS12];
 
 /// What the fake sends for one query: its frames, each with its length, and how.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Reply {
+pub struct Reply {
     /// The messages, each sent after its length of two octets.
-    pub(crate) frames: Vec<Vec<u8>>,
+    pub frames: Vec<Vec<u8>>,
     /// Octets after the frames, as they are, such as a frame cut short.
-    pub(crate) raw: Vec<u8>,
+    pub raw: Vec<u8>,
     /// Whether every frame goes in one write, so the frames share one record of TLS.
-    pub(crate) together: bool,
+    pub together: bool,
     /// Whether the fake closes the connection after the reply.
-    pub(crate) close: bool,
+    pub close: bool,
     /// Whether that close is of TCP alone, with no close-notify.
-    pub(crate) abrupt: bool,
+    pub abrupt: bool,
 }
 
 impl Reply {
     /// `frames`, one write each.
-    pub(crate) fn of(frames: Vec<Vec<u8>>) -> Self {
+    pub fn of(frames: Vec<Vec<u8>>) -> Self {
         Self {
             frames,
             ..Self::default()
@@ -167,49 +206,110 @@ impl Reply {
 }
 
 /// The answer of the fake to the query of index `n` on its connection, as it came.
-pub(crate) type Answers = Arc<dyn Fn(usize, &[u8]) -> Reply + Send + Sync>;
+pub type Answers = Arc<dyn Fn(usize, &[u8]) -> Reply + Send + Sync>;
 
 /// The setup of a fake primary.
-pub(crate) struct Setup {
-    pub(crate) versions: &'static [&'static SupportedProtocolVersion],
-    pub(crate) alpn: Option<&'static [u8]>,
-    pub(crate) shows: Arc<CertifiedKey>,
-    pub(crate) clients: Clients,
+pub struct Setup {
+    pub versions: &'static [&'static SupportedProtocolVersion],
+    pub alpn: Option<&'static [u8]>,
+    pub shows: Arc<CertifiedKey>,
+    pub clients: Clients,
     /// The answers to the queries. With none, the fake reads to the end and answers nothing.
-    pub(crate) answers: Option<Answers>,
+    pub answers: Option<Answers>,
+    /// The hold of the close of each connection, where a test set one.
+    held_close: Option<Arc<CloseState>>,
 }
 
 impl Setup {
     /// TLS 1.3, the ALPN `dot`, `shows`, and no client certificate asked.
-    pub(crate) fn dot(shows: Arc<CertifiedKey>) -> Self {
+    pub fn dot(shows: Arc<CertifiedKey>) -> Self {
         Self {
             versions: TLS13,
             alpn: Some(b"dot"),
             shows,
             clients: Clients::Off,
             answers: None,
+            held_close: None,
         }
+    }
+
+    /// Hold the close of each connection that the client ends. Where the client ends its side, by
+    /// its close-notify or by the end of TCP, the fake records `clean_close` and keeps its
+    /// [`Seen`] at once. Then it sends no close-notify of its own and keeps the connection open,
+    /// until the test calls [`CloseHold::release`] or drops the hold. A connection that a
+    /// [`Reply`] closes closes as the reply says, with no hold: with a close-notify, or with none
+    /// where it is abrupt.
+    pub fn hold_close(&mut self) -> CloseHold {
+        let (released, _) = tokio::sync::watch::channel(false);
+        let state = Arc::new(CloseState {
+            released,
+            closed: AtomicUsize::new(0),
+        });
+        self.held_close = Some(Arc::clone(&state));
+        CloseHold { state }
+    }
+}
+
+/// The hold of the close of the connections of a fake, which the test ends. A hold that drops
+/// lets them go.
+#[derive(Debug)]
+pub struct CloseHold {
+    state: Arc<CloseState>,
+}
+
+#[derive(Debug)]
+struct CloseState {
+    released: tokio::sync::watch::Sender<bool>,
+    /// The connections that the fake closed after the release.
+    closed: AtomicUsize,
+}
+
+impl CloseHold {
+    /// Let each held connection close, and each later one at its end.
+    pub fn release(&self) {
+        self.state.released.send_replace(true);
+    }
+
+    /// The held connections that the fake closed after the release.
+    pub fn closed(&self) -> usize {
+        self.state.closed.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for CloseHold {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+impl CloseState {
+    /// Wait for the release, then close `stream` with a close-notify.
+    async fn close_after_release(&self, stream: &mut Stream) {
+        let mut released = self.released.subscribe();
+        let _ = released.wait_for(|released| *released).await;
+        let _ = stream.shutdown().await;
+        self.closed.fetch_add(1, Ordering::SeqCst);
     }
 }
 
 /// What the fake saw of one connection, at its end.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Seen {
-    pub(crate) source: Option<SocketAddr>,
-    pub(crate) server_name: Option<String>,
+pub struct Seen {
+    pub source: Option<SocketAddr>,
+    pub server_name: Option<String>,
     /// The kind of the handshake, or none where the handshake failed.
-    pub(crate) kind: Option<HandshakeKind>,
-    pub(crate) client_pin: Option<KeyPin>,
-    pub(crate) plaintext: usize,
+    pub kind: Option<HandshakeKind>,
+    pub client_pin: Option<KeyPin>,
+    pub plaintext: usize,
     /// Each query, as it came.
-    pub(crate) queries: Vec<Vec<u8>>,
+    pub queries: Vec<Vec<u8>>,
     /// Whether the client ended with a close-notify.
-    pub(crate) clean_close: bool,
+    pub clean_close: bool,
 }
 
 /// A fake primary on 127.0.0.1. It takes no connection once it drops.
-pub(crate) struct Fake {
-    pub(crate) address: SocketAddr,
+pub struct Fake {
+    pub address: SocketAddr,
     accepted: Arc<Mutex<usize>>,
     seen: Arc<Mutex<Vec<Seen>>>,
     accepting: JoinHandle<()>,
@@ -222,9 +322,10 @@ impl Drop for Fake {
 }
 
 impl Fake {
-    pub(crate) async fn start(setup: Setup) -> Self {
+    pub async fn start(setup: Setup) -> Self {
         let config = Arc::new(server_config(&setup, &Arc::new(AtomicUsize::new(0))));
         let answers = setup.answers.clone();
+        let held_close = setup.held_close.clone();
         let acceptor = tokio_rustls::TlsAcceptor::from(config);
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
         let address = listener.local_addr().expect("its address");
@@ -233,9 +334,13 @@ impl Fake {
         let (counted, kept) = (Arc::clone(&accepted), Arc::clone(&seen));
         let accepting = tokio::spawn(async move {
             while let Ok((stream, source)) = listener.accept().await {
-                *counted.lock().unwrap() += 1;
-                let (acceptor, kept, answers) =
-                    (acceptor.clone(), Arc::clone(&kept), answers.clone());
+                *held(&counted) += 1;
+                let (acceptor, kept, answers, held_close) = (
+                    acceptor.clone(),
+                    Arc::clone(&kept),
+                    answers.clone(),
+                    held_close.clone(),
+                );
                 tokio::spawn(async move {
                     let mut seen = Seen {
                         source: Some(source),
@@ -249,18 +354,26 @@ impl Fake {
                             .peer_certificates()
                             .and_then(|chain| chain.first())
                             .and_then(pin_of);
-                        let notify = match answers {
+                        let ended = match answers {
                             None => {
                                 read_to_end(&mut stream, &mut seen).await;
-                                true
+                                Ended::Client
                             }
                             Some(answers) => serve(&mut stream, &answers, &mut seen).await,
                         };
-                        if notify {
-                            let _ = stream.shutdown().await;
+                        match (ended, held_close) {
+                            (Ended::Client, Some(hold)) => {
+                                held(&kept).push(seen);
+                                hold.close_after_release(&mut stream).await;
+                                return;
+                            }
+                            (Ended::Client, None) | (Ended::Reply { notify: true }, _) => {
+                                let _ = stream.shutdown().await;
+                            }
+                            (Ended::Reply { notify: false }, _) => {}
                         }
                     }
-                    kept.lock().unwrap().push(seen);
+                    held(&kept).push(seen);
                 });
             }
         });
@@ -273,23 +386,28 @@ impl Fake {
     }
 
     /// The connections that the fake accepted so far.
-    pub(crate) fn accepted(&self) -> usize {
-        *self.accepted.lock().unwrap()
+    pub fn accepted(&self) -> usize {
+        *held(&self.accepted)
+    }
+
+    /// What the fake saw of the connections that ended so far, with no wait.
+    pub fn seen_now(&self) -> Vec<Seen> {
+        held(&self.seen).clone()
     }
 
     /// Assert that no connection comes within a short wait. A connect that the client made before
     /// it returned waits in the queue of the listener, and the loop of the fake takes it at once,
     /// so the wait only has to outlast that loop.
-    pub(crate) async fn none_accepted(&self) {
+    pub async fn none_accepted(&self) {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(self.accepted(), 0, "the fake took a connection");
     }
 
     /// What the fake saw of its first `count` connections, once each ended, within 10 seconds.
-    pub(crate) async fn seen(&self, count: usize) -> Vec<Seen> {
+    pub async fn seen(&self, count: usize) -> Vec<Seen> {
         let waited = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if self.seen.lock().unwrap().len() >= count {
+                if held(&self.seen).len() >= count {
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -300,7 +418,7 @@ impl Fake {
             waited.is_ok(),
             "the fake saw fewer than {count} connections end"
         );
-        self.seen.lock().unwrap().clone()
+        held(&self.seen).clone()
     }
 }
 
@@ -321,25 +439,32 @@ async fn read_to_end(stream: &mut Stream, seen: &mut Seen) {
     }
 }
 
-/// Read each query and send the reply of `answers`, to the end of the stream. `false` where the
-/// connection ends with no close-notify.
-async fn serve(stream: &mut Stream, answers: &Answers, seen: &mut Seen) -> bool {
+/// How the serve of a connection ended.
+enum Ended {
+    /// The client ended its side, or a read or a write failed.
+    Client,
+    /// A reply asked the fake to close, with a close-notify where `notify` says so.
+    Reply { notify: bool },
+}
+
+/// Read each query and send the reply of `answers`, to the end of the stream.
+async fn serve(stream: &mut Stream, answers: &Answers, seen: &mut Seen) -> Ended {
     for index in 0.. {
         let mut prefix = [0u8; 2];
         match stream.read(&mut prefix[..1]).await {
             Ok(0) => {
                 seen.clean_close = true;
-                return true;
+                return Ended::Client;
             }
             Ok(_) => {}
-            Err(_) => return true,
+            Err(_) => return Ended::Client,
         }
         if stream.read_exact(&mut prefix[1..]).await.is_err() {
-            return true;
+            return Ended::Client;
         }
         let mut query = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
         if stream.read_exact(&mut query).await.is_err() {
-            return true;
+            return Ended::Client;
         }
         seen.plaintext += 2 + query.len();
         seen.queries.push(query.clone());
@@ -353,23 +478,27 @@ async fn serve(stream: &mut Stream, answers: &Answers, seen: &mut Seen) -> bool 
                 true => octets.extend(framed),
                 false => {
                     if stream.write_all(&framed).await.is_err() || stream.flush().await.is_err() {
-                        return true;
+                        return Ended::Client;
                     }
                 }
             }
         }
         octets.extend(&reply.raw);
         if stream.write_all(&octets).await.is_err() || stream.flush().await.is_err() {
-            return true;
+            return Ended::Client;
         }
         if reply.close {
-            return !reply.abrupt;
+            return Ended::Reply {
+                notify: !reply.abrupt,
+            };
         }
     }
-    true
+    Ended::Client
 }
 
-pub(crate) fn server_config(setup: &Setup, full: &Arc<AtomicUsize>) -> rustls::ServerConfig {
+/// The configuration of the server of a fake of `setup`, which counts its full handshakes in
+/// `full`.
+pub fn server_config(setup: &Setup, full: &Arc<AtomicUsize>) -> rustls::ServerConfig {
     let provider = crate::crypto::tls_provider();
     let algorithms = provider.signature_verification_algorithms;
     let builder = rustls::ServerConfig::builder_with_provider(provider)

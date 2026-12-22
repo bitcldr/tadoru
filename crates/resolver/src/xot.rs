@@ -26,7 +26,9 @@
 //! of TLS 1.3 shows no certificate on either side.
 //!
 //! [`XotClients`] holds the client identity of the node behind one pointer with a turn that only
-//! grows. A replace or a removal moves the turn, and the next link builds again.
+//! grows. A replace or a removal moves the turn, and the next link builds again. It also fences the
+//! sends of the QUIC sockets that its links made: once [`XotClients::fence`] returns, no send that
+//! passed its gate before the call is still in flight.
 //!
 //! Every send of a link asks the gate of its try at each poll (`crate::gate`), from the first
 //! octet of the handshake on. What stays is the one write of a poll whose gate passed just before
@@ -34,7 +36,7 @@
 //!
 //! [`UpstreamClient::link`]: crate::UpstreamClient::link
 
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, TryLockError, Weak};
 
 use arc_swap::ArcSwap;
 use dns_proto::KeyPin;
@@ -48,7 +50,7 @@ mod exchange;
 mod extended;
 mod failed;
 mod identity;
-mod link;
+pub(crate) mod link;
 mod quic;
 mod socket;
 mod verify;
@@ -67,6 +69,11 @@ use verify::{Judged, Refusal};
 /// The gate of a try, which the client keeps for the life of each link of the try: the test that a
 /// caller answers at each poll of each send, `true` while the revision in force still asks this
 /// primary as the try does.
+///
+/// A gate answers at once. A gated QUIC socket asks it under its own lock and the read lock of
+/// the sends of its clients, so a gate takes no lock that a send or a fence can hold, does no I/O,
+/// never sends through a gated socket and never calls [`XotClients::fence`]. A debug build
+/// refuses the last two.
 pub type SharedGate = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// The ALPN token of a transfer over TLS (RFC 9103 section 7.1).
@@ -96,7 +103,32 @@ struct Clients {
     order: Mutex<u64>,
     /// The pauses of a show, in a test.
     pauses: hooks::ShowPauses,
+    /// Read by each send of a QUIC socket of these clients across its gate and its system call,
+    /// and written by a fence.
+    sends: Arc<RwLock<()>>,
+    /// The fences that ended, which a test build counts.
+    fences: Fences,
+    /// The pause of a fence that found a send in flight, in a test.
+    fence_pause: hooks::FencePause,
 }
+
+/// The count of the fences that ended, which only a build of the tests keeps.
+#[cfg(any(test, feature = "test-signing"))]
+type Fences = std::sync::atomic::AtomicUsize;
+
+/// No count of the fences outside a build of the tests.
+#[cfg(not(any(test, feature = "test-signing")))]
+type Fences = ();
+
+/// One more fence that ended.
+#[cfg(any(test, feature = "test-signing"))]
+fn fenced_once(fences: &Fences) {
+    fences.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// No count outside a build of the tests.
+#[cfg(not(any(test, feature = "test-signing")))]
+fn fenced_once(_: &Fences) {}
 
 /// The client identity in force, and its turn.
 #[derive(Debug)]
@@ -114,6 +146,9 @@ impl XotClients {
                 shown: ArcSwap::from_pointee(Shown { turn: 0, key: None }),
                 order: Mutex::new(0),
                 pauses: Default::default(),
+                sends: Arc::default(),
+                fences: Fences::default(),
+                fence_pause: Default::default(),
             }),
         }
     }
@@ -139,6 +174,52 @@ impl XotClients {
     /// The client identity in force.
     pub(crate) fn shown(&self) -> Arc<Shown> {
         self.inner.shown.load_full()
+    }
+
+    /// Wait until each send of a QUIC socket of these clients that passed its gate before the call
+    /// is over. A send that asks its gate after the call reads the gate as it stands then. So once
+    /// a caller has shut its gate and the fence returns, no socket of its links sends again.
+    ///
+    /// A send holds the lock of the sends across one system call that does not block, so the
+    /// fence waits that long at most. It blocks its thread, so a caller on a runtime calls it on a
+    /// thread of its own, such as one of `spawn_blocking`. The fence covers the sockets of every
+    /// user of these clients.
+    pub fn fence(&self) {
+        hooks::fence_outside_send();
+        let sends = &self.inner.sends;
+        let fenced = match sends.try_write() {
+            Ok(fenced) => fenced,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                hooks::fence_contended(&self.inner.fence_pause);
+                sends.write().unwrap_or_else(PoisonError::into_inner)
+            }
+        };
+        drop(fenced);
+        fenced_once(&self.inner.fences);
+    }
+
+    /// The fences that ended, for a test.
+    #[cfg(any(test, feature = "test-signing"))]
+    pub fn fences_for_tests(&self) -> usize {
+        self.inner.fences.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether no send holds the lock of the sends now, for a test.
+    #[cfg(test)]
+    pub(crate) fn sends_free_for_tests(&self) -> bool {
+        self.inner.sends.try_write().is_ok()
+    }
+
+    /// The pause of a fence that finds a send in flight, for a test.
+    #[cfg(test)]
+    pub(crate) fn fence_pause_for_tests(&self) -> &hooks::FencePause {
+        &self.inner.fence_pause
+    }
+
+    /// The lock of the sends, which each QUIC socket of these clients reads.
+    pub(crate) fn sends(&self) -> Arc<RwLock<()>> {
+        Arc::clone(&self.inner.sends)
     }
 
     /// The pauses of [`XotClients::show`], for a test.

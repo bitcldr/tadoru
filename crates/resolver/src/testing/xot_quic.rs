@@ -1,5 +1,5 @@
-//! A fake primary over DoQ on loopback, on quinn, with the TLS of `fake.rs`, and a relay of UDP
-//! that counts the datagrams of the client.
+//! A fake primary over DoQ on loopback, on quinn, with the TLS of [`super::xot`], and a relay of
+//! UDP that counts the datagrams of the client.
 //!
 //! The fake reads each query to the FIN of its stream, so a client that reads before its FIN gets
 //! no answer. It records, for each connection, the source, the pin of the client leaf, each query,
@@ -16,46 +16,46 @@ use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::fake::{Setup, server_config};
+use super::xot::{Setup, held, server_config};
 use crate::xot::pin_of;
 
 /// What the fake sends on the stream of one query.
 #[derive(Debug, Clone)]
-pub(crate) struct QuicReply {
+pub struct QuicReply {
     /// The messages, each after its length of two octets.
-    pub(crate) frames: Vec<Vec<u8>>,
+    pub frames: Vec<Vec<u8>>,
     /// Octets after the frames, as they are.
-    pub(crate) raw: Vec<u8>,
+    pub raw: Vec<u8>,
     /// Whether the stream ends with a FIN. Else it stays open, as a primary that never ends it.
-    pub(crate) fin: bool,
+    pub fin: bool,
     /// A reset of the answer stream with this code, in place of the answer.
-    pub(crate) reset: Option<u32>,
+    pub reset: Option<u32>,
     /// A close of the connection with this code of the application, after the frames.
-    pub(crate) close: Option<u32>,
+    pub close: Option<u32>,
     /// A wait before the answer, which a stop of the client ends.
-    pub(crate) delay: Duration,
+    pub delay: Duration,
     /// A stop of the query stream with this code, sent once the frame of the query is read and
     /// before its FIN, then the answer.
-    pub(crate) stop: Option<u32>,
+    pub stop: Option<u32>,
 }
 
 /// How a fake takes its connections.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct QuicOptions {
+pub struct QuicOptions {
     /// The octets that each stream takes at most before the fake reads them.
-    pub(crate) window: Option<u32>,
+    pub window: Option<u32>,
     /// Whether the fake reads none of a query: it waits for its reset or its stop, as a primary
     /// that holds the client.
-    pub(crate) holds: bool,
+    pub holds: bool,
     /// The streams that a client can open at once, where the default of quinn does not apply.
-    pub(crate) streams: Option<u32>,
+    pub streams: Option<u32>,
     /// Whether the fake takes data before the end of the handshake, so its tickets let a client
     /// send some.
-    pub(crate) early: bool,
+    pub early: bool,
 }
 
 impl QuicReply {
-    pub(crate) fn of(frames: Vec<Vec<u8>>) -> Self {
+    pub fn of(frames: Vec<Vec<u8>>) -> Self {
         Self {
             frames,
             raw: Vec::new(),
@@ -69,22 +69,22 @@ impl QuicReply {
 }
 
 /// The answer of the fake to the query of index `n` of its connection.
-pub(crate) type QuicAnswers = Arc<dyn Fn(usize, &[u8]) -> QuicReply + Send + Sync>;
+pub type QuicAnswers = Arc<dyn Fn(usize, &[u8]) -> QuicReply + Send + Sync>;
 
 /// What the fake saw of one connection, at its end.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct QuicSeen {
-    pub(crate) source: Option<SocketAddr>,
-    pub(crate) client_pin: Option<dns_proto::KeyPin>,
-    pub(crate) queries: Vec<Vec<u8>>,
-    pub(crate) resets: Vec<u64>,
-    pub(crate) stops: Vec<u64>,
-    pub(crate) close: Option<ConnectionError>,
+pub struct QuicSeen {
+    pub source: Option<SocketAddr>,
+    pub client_pin: Option<dns_proto::KeyPin>,
+    pub queries: Vec<Vec<u8>>,
+    pub resets: Vec<u64>,
+    pub stops: Vec<u64>,
+    pub close: Option<ConnectionError>,
 }
 
 impl QuicSeen {
     /// The code of the application close of the client, where it closed with one.
-    pub(crate) fn close_code(&self) -> Option<u64> {
+    pub fn close_code(&self) -> Option<u64> {
         match &self.close {
             Some(ConnectionError::ApplicationClosed(close)) => Some(close.error_code.into_inner()),
             _ => None,
@@ -93,13 +93,13 @@ impl QuicSeen {
 }
 
 /// A fake primary over DoQ on 127.0.0.1. It takes no connection once it drops.
-pub(crate) struct QuicFake {
-    pub(crate) address: SocketAddr,
+pub struct QuicFake {
+    pub address: SocketAddr,
     seen: Arc<Mutex<Vec<QuicSeen>>>,
     /// The streams that the fake accepted so far, over every connection.
     streams: Arc<AtomicUsize>,
     /// Whether the fake stopped a query stream, as a reply asked.
-    pub(crate) stopped: Arc<AtomicBool>,
+    pub stopped: Arc<AtomicBool>,
     /// The connections that the fake took, to read their counts of frames.
     connections: Arc<Mutex<Vec<quinn::Connection>>>,
     accepting: JoinHandle<()>,
@@ -115,7 +115,7 @@ impl QuicFake {
     /// A fake of `setup`, whose ALPN is `doq` where the setup names `dot`. With `window`, each
     /// stream takes that many octets at most, and the fake reads none of a query: it waits for its
     /// reset or its stop, as a primary that holds the client.
-    pub(crate) async fn start(setup: Setup, answers: QuicAnswers, window: Option<u32>) -> Self {
+    pub async fn start(setup: Setup, answers: QuicAnswers, window: Option<u32>) -> Self {
         let options = QuicOptions {
             window,
             holds: window.is_some(),
@@ -125,11 +125,7 @@ impl QuicFake {
     }
 
     /// A fake of `setup` that takes its connections by `options`.
-    pub(crate) async fn start_with(
-        mut setup: Setup,
-        answers: QuicAnswers,
-        options: QuicOptions,
-    ) -> Self {
+    pub async fn start_with(mut setup: Setup, answers: QuicAnswers, options: QuicOptions) -> Self {
         if setup.alpn == Some(b"dot") {
             setup.alpn = Some(b"doq");
         }
@@ -180,7 +176,7 @@ impl QuicFake {
                     };
                     match incoming.await {
                         Ok(connection) => {
-                            taken.lock().unwrap().push(connection.clone());
+                            held(&taken).push(connection.clone());
                             seen.client_pin = connection
                                 .peer_identity()
                                 .and_then(|identity| {
@@ -200,7 +196,7 @@ impl QuicFake {
                         }
                         Err(error) => seen.close = Some(error),
                     }
-                    kept.lock().unwrap().push(seen);
+                    held(&kept).push(seen);
                 });
             }
         });
@@ -216,8 +212,8 @@ impl QuicFake {
     }
 
     /// The STREAM frames that the fake took so far, over every connection.
-    pub(crate) fn stream_frames(&self) -> u64 {
-        let connections = self.connections.lock().unwrap();
+    pub fn stream_frames(&self) -> u64 {
+        let connections = held(&self.connections);
         connections
             .iter()
             .map(|connection| connection.stats().frame_rx.stream)
@@ -225,15 +221,20 @@ impl QuicFake {
     }
 
     /// The streams that the fake accepted so far.
-    pub(crate) fn streams(&self) -> usize {
+    pub fn streams(&self) -> usize {
         self.streams.load(Ordering::SeqCst)
     }
 
+    /// What the fake saw of the connections that ended so far, with no wait.
+    pub fn seen_now(&self) -> Vec<QuicSeen> {
+        held(&self.seen).clone()
+    }
+
     /// What the fake saw of its first `count` connections, once each ended, within 10 seconds.
-    pub(crate) async fn seen(&self, count: usize) -> Vec<QuicSeen> {
+    pub async fn seen(&self, count: usize) -> Vec<QuicSeen> {
         let waited = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if self.seen.lock().unwrap().len() >= count {
+                if held(&self.seen).len() >= count {
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -244,7 +245,7 @@ impl QuicFake {
             waited.is_ok(),
             "the fake saw fewer than {count} connections end"
         );
-        self.seen.lock().unwrap().clone()
+        held(&self.seen).clone()
     }
 }
 
@@ -325,7 +326,11 @@ async fn serve(connection: &quinn::Connection, serving: &Serving<'_>, seen: &mut
         }
         let mut octets = Vec::new();
         for frame in &reply.frames {
-            octets.extend(u16::try_from(frame.len()).unwrap().to_be_bytes());
+            octets.extend(
+                u16::try_from(frame.len())
+                    .expect("a frame that fits")
+                    .to_be_bytes(),
+            );
             octets.extend(frame);
         }
         octets.extend(&reply.raw);
@@ -365,12 +370,12 @@ async fn read_query(recv: &mut quinn::RecvStream) -> Result<Vec<u8>, Option<u64>
 
 /// A relay of UDP in front of `target`, which counts the datagrams of the client and can drop
 /// those of the primary.
-pub(crate) struct UdpRelay {
-    pub(crate) address: SocketAddr,
+pub struct UdpRelay {
+    pub address: SocketAddr,
     sent: Arc<Mutex<Vec<Instant>>>,
     /// The datagrams of the client that held a packet of early data.
     early: Arc<AtomicUsize>,
-    pub(crate) drop_down: Arc<AtomicBool>,
+    pub drop_down: Arc<AtomicBool>,
     tasks: [JoinHandle<()>; 2],
 }
 
@@ -383,11 +388,11 @@ impl Drop for UdpRelay {
 }
 
 impl UdpRelay {
-    pub(crate) async fn start(target: SocketAddr) -> Self {
-        let outer = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-        let inner = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-        inner.connect(target).await.unwrap();
-        let address = outer.local_addr().unwrap();
+    pub async fn start(target: SocketAddr) -> Self {
+        let outer = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("a port"));
+        let inner = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("a port"));
+        inner.connect(target).await.expect("a connect on loopback");
+        let address = outer.local_addr().expect("its address");
         let sent = Arc::new(Mutex::new(Vec::new()));
         let early = Arc::new(AtomicUsize::new(0));
         let drop_down = Arc::new(AtomicBool::new(false));
@@ -403,11 +408,11 @@ impl UdpRelay {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 65_536];
                 while let Ok((read, from)) = outer.recv_from(&mut buffer).await {
-                    sent.lock().unwrap().push(Instant::now());
+                    held(&sent).push(Instant::now());
                     if holds_early_data(&buffer[..read]) {
                         early.fetch_add(1, Ordering::SeqCst);
                     }
-                    *client.lock().unwrap() = Some(from);
+                    *held(&client) = Some(from);
                     let _ = inner.send(&buffer[..read]).await;
                 }
             })
@@ -420,7 +425,7 @@ impl UdpRelay {
                     if drop_down.load(Ordering::SeqCst) {
                         continue;
                     }
-                    let to = *client.lock().unwrap();
+                    let to = *held(&client);
                     if let Some(to) = to {
                         let _ = outer.send_to(&buffer[..read], to).await;
                     }
@@ -437,18 +442,13 @@ impl UdpRelay {
     }
 
     /// The datagrams of the client that held a packet of early data.
-    pub(crate) fn early(&self) -> usize {
+    pub fn early(&self) -> usize {
         self.early.load(Ordering::SeqCst)
     }
 
     /// The datagrams of the client since `since`.
-    pub(crate) fn sent_since(&self, since: Instant) -> usize {
-        self.sent
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|at| **at >= since)
-            .count()
+    pub fn sent_since(&self, since: Instant) -> usize {
+        held(&self.sent).iter().filter(|at| **at >= since).count()
     }
 }
 

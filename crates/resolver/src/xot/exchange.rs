@@ -69,7 +69,7 @@ pub enum XotCheckFailed {
     Link(LinkFailed),
     /// REFUSED in one whole frame that answers the query: the link stays open, and the IXFR can
     /// go next on it.
-    #[error("{primary} refused the SOA query over the link{}", with(extended.as_ref()))]
+    #[error("{primary} {}", refused_soa(extended.as_ref()))]
     Refused {
         primary: std::net::SocketAddr,
         extended: Option<Extended>,
@@ -90,7 +90,7 @@ pub enum XotTransferFailed {
     Link(LinkFailed),
     /// FORMERR, NOTIMP or REFUSED to the IXFR in one whole first frame that answers the query:
     /// the link stays open, and the AXFR can go next on it (RFC 9103 section 7.10.2).
-    #[error("{primary} answered the IXFR with {rcode}{}", with(extended.as_ref()))]
+    #[error("{primary} {}", refused_ixfr(*rcode, extended.as_ref()))]
     Refused {
         primary: std::net::SocketAddr,
         rcode: Rcode,
@@ -105,6 +105,15 @@ pub enum XotTransferFailed {
 }
 
 impl XotCheckFailed {
+    /// The words of a refusal without the primary, with its Extended DNS Error escaped and cut,
+    /// where the SOA query was refused. `None` for the other failures.
+    pub fn refusal(&self) -> Option<String> {
+        match self {
+            Self::Refused { extended, .. } => Some(refused_soa(extended.as_ref())),
+            Self::Link(_) | Self::Check { .. } => None,
+        }
+    }
+
     /// The failure of the check, where the link did not end it.
     pub fn check(&self) -> Option<&CheckFailed> {
         match self {
@@ -115,6 +124,17 @@ impl XotCheckFailed {
 }
 
 impl XotTransferFailed {
+    /// The words of a refusal without the primary, with its code and its Extended DNS Error
+    /// escaped and cut, where the IXFR was refused. `None` for the other failures.
+    pub fn refusal(&self) -> Option<String> {
+        match self {
+            Self::Refused {
+                rcode, extended, ..
+            } => Some(refused_ixfr(*rcode, extended.as_ref())),
+            Self::Link(_) | Self::Transfer { .. } => None,
+        }
+    }
+
     /// The failure of the transfer, where the link did not end it.
     pub fn transfer(&self) -> Option<&TransferFailed> {
         match self {
@@ -122,6 +142,16 @@ impl XotTransferFailed {
             Self::Link(_) | Self::Refused { .. } => None,
         }
     }
+}
+
+/// The words of a refused SOA query, without the primary.
+fn refused_soa(extended: Option<&Extended>) -> String {
+    format!("refused the SOA query over the link{}", with(extended))
+}
+
+/// The words of an IXFR answered with `rcode`, without the primary.
+fn refused_ixfr(rcode: Rcode, extended: Option<&Extended>) -> String {
+    format!("answered the IXFR with {rcode}{}", with(extended))
 }
 
 /// `, with` the Extended DNS Error, or nothing.

@@ -10,21 +10,24 @@ use tokio::time::Instant;
 
 use super::{Link, LinkFailed, PrimaryPolicy, SharedGate, XotClients, ZoneTls};
 use crate::UpstreamClient;
+use crate::testing::xot as fake;
+use crate::testing::xot_quic as quic_fake;
 use fake::Fake;
 
 mod clear_text;
+mod close;
 mod exchange;
-mod fake;
+mod fence;
 mod gate;
 mod identity;
 mod quic;
-mod quic_fake;
 mod quic_faults;
 // The fake signs with the fixture of `tadoru-core`, which a release build lacks.
 #[cfg(debug_assertions)]
 mod signed;
 mod trust;
 mod waits;
+mod words;
 
 /// The deadline of a link in a test.
 const UNTIL: Duration = Duration::from_secs(30);

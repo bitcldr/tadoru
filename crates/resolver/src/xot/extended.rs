@@ -33,6 +33,15 @@ impl Extended {
         })
     }
 
+    /// The error of `code` with `text`, escaped and cut, for a test.
+    #[cfg(test)]
+    pub(crate) fn of_parts_for_tests(code: u16, text: &str) -> Self {
+        Self {
+            code: InfoCode::new(code),
+            text: escaped(text),
+        }
+    }
+
     /// The code.
     pub fn code(&self) -> InfoCode {
         self.code

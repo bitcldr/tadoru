@@ -1,10 +1,13 @@
 //! The hooks of the tests of `xot`: the pauses of a show of the identity and of a send of a gated
 //! socket, the count of the full handshakes of a verifier, the IDs that a test sets for the draws
 //! of a link, the stream under TLS that a test holds, the calls before each frame and before the
-//! result of an exchange, before a connect over QUIC, after the open of a stream and before its FIN, the sockets
-//! of the links of a test, a socket under the gate whose sends a test holds, and the writes of a
-//! stream over QUIC that a test holds. Only the tests of this crate set them. A build with no test has the
-//! fallback of each, which does nothing.
+//! result of an exchange, before a connect over QUIC, after the open of a stream and before its
+//! FIN, the sockets of the links of a test, a socket under the gate whose sends a test holds, the
+//! writes of a stream over QUIC that a test holds, the pause of a fence that finds a send in
+//! flight, and the calls before the bind of a link over QUIC and before a link is given. Only the
+//! tests of this crate set them. A build with no test has the fallback of each, which does
+//! nothing. Beside them, a debug build marks a send of a gated socket on its thread, so it
+//! refuses a gate that sends or fences.
 
 /// The points of the hooks in a test.
 #[cfg(test)]
@@ -33,6 +36,12 @@ pub(crate) mod points {
 
     #[inline(always)]
     pub(crate) fn before_connect() {}
+
+    #[inline(always)]
+    pub(crate) fn before_bind() {}
+
+    #[inline(always)]
+    pub(crate) fn before_given() {}
 
     /// A write of a stream over QUIC goes on.
     #[inline(always)]
@@ -81,9 +90,77 @@ pub(crate) mod points {
 
     #[inline(always)]
     pub(crate) fn show_inside_lock(_: &ShowPauses) {}
+
+    pub(crate) type FencePause = ();
+
+    #[inline(always)]
+    pub(crate) fn fence_contended(_: &FencePause) {}
 }
 
 #[cfg(test)]
 pub(crate) use points::*;
 #[cfg(not(test))]
 pub(crate) use points::*;
+
+/// The mark of a send of a gated socket on its thread, by which a debug build refuses a gate that
+/// sends through a gated socket or calls the fence. A gate runs under the locks of a send, so the
+/// thread would wait for itself.
+#[cfg(debug_assertions)]
+mod mark {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Whether this thread is in a send of a gated socket: between its locks and its system
+        /// call, where the gate of the socket runs.
+        static IN_SEND: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// A send of a gated socket on this thread, until it drops. A send inside another, which only
+    /// a gate that sends can make, panics.
+    pub(crate) fn in_send() -> InSend {
+        assert!(
+            !IN_SEND.get(),
+            "a gate sent through a gated socket inside the send that asked it"
+        );
+        IN_SEND.set(true);
+        InSend(())
+    }
+
+    /// The mark of a send of a gated socket on this thread.
+    pub(crate) struct InSend(());
+
+    impl Drop for InSend {
+        fn drop(&mut self) {
+            IN_SEND.set(false);
+        }
+    }
+
+    /// A fence inside a send, which only a gate that fences can make, panics: the send holds the
+    /// read lock that the fence waits for.
+    pub(crate) fn fence_outside_send() {
+        assert!(
+            !IN_SEND.get(),
+            "a gate called the fence of the sends inside the send that asked it"
+        );
+    }
+}
+
+/// No mark in a build without debug assertions.
+#[cfg(not(debug_assertions))]
+mod mark {
+    /// No mark of a send.
+    pub(crate) struct InSend;
+
+    #[inline(always)]
+    pub(crate) fn in_send() -> InSend {
+        InSend
+    }
+
+    #[inline(always)]
+    pub(crate) fn fence_outside_send() {}
+}
+
+#[cfg(debug_assertions)]
+pub(crate) use mark::*;
+#[cfg(not(debug_assertions))]
+pub(crate) use mark::*;

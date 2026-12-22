@@ -40,6 +40,10 @@ bytes.workspace = true
 # The QUIC client of DNS over QUIC and of DNS over HTTPS on HTTP/3 to an upstream (the server
 # uses quinn).
 quinn.workspace = true
+# The one plain `sendto` of a datagram of a link over QUIC of a secondary, in place of the send of
+# quinn-udp, which tries again inside. `libc` gives the number of the error `EMSGSIZE`.
+socket2.workspace = true
+libc.workspace = true
 # The HTTP/3 client of DNS over HTTPS on HTTP/3 to an upstream (the server uses h3). It runs on the
 # glue of `http3_quic.rs` over quinn, in place of `h3-quinn`. The feature is the one that
 # h3 gives such glue: it shows `ConnectionState`, whose `is_closing` says that a GOAWAY came, and
