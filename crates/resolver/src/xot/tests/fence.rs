@@ -372,6 +372,7 @@ fn a_gate_that_fences_or_sends_fails_at_once() {
     let other = Arc::new(GatedSocket::new(
         Arc::new(Counting::default()),
         Arc::new(|| true),
+        until(),
         clients.sends(),
     ));
     let sends: SharedGate = Arc::new(move || other.try_send(&datagram(to, b"inner")).is_ok());
@@ -379,6 +380,7 @@ fn a_gate_that_fences_or_sends_fails_at_once() {
         let socket = Arc::new(GatedSocket::new(
             Arc::new(Counting::default()),
             gate,
+            until(),
             clients.sends(),
         ));
         let sending = {
@@ -500,6 +502,7 @@ async fn a_send_gives_its_error_after_the_locks() {
     let gated = Arc::new(GatedSocket::new(
         Arc::clone(&raw) as _,
         Arc::new(|| true),
+        until(),
         clients.sends(),
     ));
     let logs = LostLogs::new(&gated, &clients);
@@ -512,7 +515,12 @@ async fn a_send_gives_its_error_after_the_locks() {
     assert!(seen[0].socket_free, "the log under the lock of the socket");
     assert!(seen[0].sends_free, "the log under the lock of the sends");
     assert_eq!(seen[0].error, refused);
-    let blocked = GatedSocket::new(Arc::new(Blocked), Arc::new(|| true), clients.sends());
+    let blocked = GatedSocket::new(
+        Arc::new(Blocked),
+        Arc::new(|| true),
+        until(),
+        clients.sends(),
+    );
     let would = blocked.try_send(&datagram(away, b"blocked"));
     assert!(
         matches!(&would, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
@@ -546,6 +554,7 @@ fn a_try_again_takes_the_locks_and_the_gate_again() {
         let socket = Arc::new(GatedSocket::new(
             Arc::clone(&inner) as _,
             gate,
+            until(),
             clients.sends(),
         ));
         let again = Step::held();
@@ -584,7 +593,12 @@ fn a_call_that_keeps_breaking_ends() {
     let inner = Arc::new(Scripted::new(
         (0..10).map(|_| std::io::ErrorKind::Interrupted.into()),
     ));
-    let socket = GatedSocket::new(Arc::clone(&inner) as _, Arc::new(|| true), clients.sends());
+    let socket = GatedSocket::new(
+        Arc::clone(&inner) as _,
+        Arc::new(|| true),
+        until(),
+        clients.sends(),
+    );
     let to = SocketAddr::from(([127, 0, 0, 1], 9));
     assert!(socket.try_send(&datagram(to, b"broken")).is_ok());
     assert_eq!(inner.calls(), 4, "the bound of the tries");
@@ -602,6 +616,7 @@ fn the_log_of_the_lost_datagrams_is_bounded() {
     let socket = Arc::new(GatedSocket::new(
         Arc::clone(&inner) as _,
         Arc::new(|| true),
+        until(),
         clients.sends(),
     ));
     let logs = LostLogs::new(&socket, &clients);

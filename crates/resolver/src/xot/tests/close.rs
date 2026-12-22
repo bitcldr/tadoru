@@ -23,16 +23,16 @@ use crate::xot::{LinkFailed, XotCheckFailed, XotClients, ZoneTls};
 const CAP: Duration = Duration::from_secs(5);
 
 /// Two milliseconds, past the rounded tick of the timer of tokio.
-const TICK: Duration = Duration::from_millis(2);
+pub(super) const TICK: Duration = Duration::from_millis(2);
 
 /// A blocking task that runs until the guard drops. A paused clock of a current-thread runtime
 /// does not move on its own while it runs, so only `tokio::time::advance` moves it.
-struct Still {
+pub(super) struct Still {
     _stop: mpsc::Sender<()>,
 }
 
 impl Still {
-    fn hold() -> Self {
+    pub(super) fn hold() -> Self {
         let (stop, stopped) = mpsc::channel::<()>();
         tokio::task::spawn_blocking(move || {
             let _ = stopped.recv();
@@ -42,7 +42,7 @@ impl Still {
 }
 
 /// Yield to the runtime until `done`, within [`CAP`] of real time, never through the tokio clock.
-async fn waited_for(what: &str, mut done: impl FnMut() -> bool) {
+pub(super) async fn waited_for(what: &str, mut done: impl FnMut() -> bool) {
     let start = std::time::Instant::now();
     while !done() {
         assert!(start.elapsed() < CAP, "{what} did not come within {CAP:?}");
@@ -58,7 +58,7 @@ const WATCHDOG: Duration = Duration::from_secs(20);
 /// where it does not end within [`WATCHDOG`] of real time. A test that waits on the tokio clock
 /// while it holds the clock still never ends, and this fails it at the watchdog. Such a test leaves
 /// its thread behind.
-fn paused<F>(test: impl FnOnce() -> F + Send + 'static)
+pub(super) fn paused<F>(test: impl FnOnce() -> F + Send + 'static)
 where
     F: Future<Output = ()>,
 {

@@ -220,6 +220,26 @@ impl QuicFake {
             .sum()
     }
 
+    /// Send one DATAGRAM frame on each connection that the fake took, which the client
+    /// acknowledges: a read that wakes the drivers of quinn on the side of the client. The count
+    /// of the connections that took it.
+    pub fn send_datagram(&self) -> usize {
+        let connections = held(&self.connections);
+        connections
+            .iter()
+            .filter(|connection| {
+                connection
+                    .send_datagram(bytes::Bytes::from_static(b"wake"))
+                    .is_ok()
+            })
+            .count()
+    }
+
+    /// The connections whose handshake the fake ended so far.
+    pub fn taken(&self) -> usize {
+        held(&self.connections).len()
+    }
+
     /// The streams that the fake accepted so far.
     pub fn streams(&self) -> usize {
         self.streams.load(Ordering::SeqCst)

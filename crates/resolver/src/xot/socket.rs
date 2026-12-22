@@ -1,10 +1,20 @@
-//! The socket of the endpoint of one try over QUIC, which asks the gate of the try at each send.
+//! The socket of the endpoint of one try over QUIC, which asks the gate of the try and reads the
+//! deadline of the try at each send.
 //!
 //! quinn sends every datagram of the endpoint and of its connection through one socket, from two
 //! drivers that run apart. So the gate sits here, and each send takes one lock for the gate and
 //! the system call together: once a revision stores its turn, no datagram that a later send
 //! builds goes out. At most the one datagram that holds the lock with a gate that passed before
 //! the store still goes out, the window of one send.
+//!
+//! The deadline is the `until` that the caller gave to the link, the end of its try. The socket
+//! takes it when the link makes it, and keeps it for its life. A send that reads the clock at or
+//! after the deadline sends nothing. Where a read wakes a driver of quinn after the deadline, the
+//! driver sends no frame of the handshake or of flow control and no octet of a query, and a link
+//! that drops after the deadline sends no close. The clock is the one of tokio, which quinn runs
+//! on, read under the same locks as the gate. The window of one send stays here too: a send whose
+//! clock read came before the deadline can still make its one call of `sendto` just after it, and
+//! a datagram that the kernel queued before the deadline can leave later.
 //!
 //! Each send also reads the lock of the sends of the clients that made the socket, across the
 //! gate and the system call, so a fence of those clients waits for that one datagram. Under the
@@ -14,10 +24,10 @@
 //! before the next call, at most [`TRIES`] calls in all. A send that still fails counts as lost,
 //! and its log, at most one each [`LOG_INTERVAL`] as quinn-udp keeps it, comes after the locks.
 //!
-//! A send whose gate fails drops its datagram and answers that it went: an error other than
-//! `WouldBlock` ends the driver of quinn, which then leaves the connection to hang. The datagram
-//! counts as lost, and each retransmit is dropped the same way. Each send is one datagram, with no
-//! batch of segments.
+//! A send whose gate fails, on a revocation or on the deadline, drops its datagram and answers that
+//! it went: an error other than `WouldBlock` ends the driver of quinn, which then leaves the
+//! connection to hang. The datagram counts as lost, and each retransmit is dropped the same way.
+//! Each send is one datagram, with no batch of segments.
 
 use std::fmt;
 use std::future::Future;
@@ -46,10 +56,12 @@ const TRIES: usize = 4;
 /// The least time between two logs of a datagram that did not go out, as quinn-udp keeps it.
 const LOG_INTERVAL: Duration = Duration::from_secs(60);
 
-/// The socket of an endpoint of a try, with the gate of the try on each send.
+/// The socket of an endpoint of a try, with the gate and the deadline of the try on each send.
 pub(crate) struct GatedSocket {
     inner: Arc<dyn AsyncUdpSocket>,
     gate: SharedGate,
+    /// The deadline of the try, from which on no datagram goes out.
+    until: tokio::time::Instant,
     /// Held for the gate and the send of one datagram together.
     sending: Mutex<()>,
     /// The lock of the sends of the clients, read inside `sending` for the gate and the send.
@@ -58,21 +70,28 @@ pub(crate) struct GatedSocket {
     logged: Mutex<Option<Instant>>,
     /// The pauses of a send, in a test.
     pub(crate) hooks: super::hooks::SocketHooks,
+    /// The counts of the sends, in a test.
+    pub(crate) counts: super::hooks::SendCounts,
 }
 
 impl GatedSocket {
+    /// The socket over `inner` whose sends ask `gate` and stop at `until`, under the read lock
+    /// `sends`.
     pub(crate) fn new(
         inner: Arc<dyn AsyncUdpSocket>,
         gate: SharedGate,
+        until: tokio::time::Instant,
         sends: Arc<RwLock<()>>,
     ) -> Self {
         Self {
             inner,
             gate,
+            until,
             sending: Mutex::new(()),
             sends,
             logged: Mutex::new(None),
             hooks: Default::default(),
+            counts: Default::default(),
         }
     }
 }
@@ -93,11 +112,18 @@ impl GatedSocket {
         super::hooks::send_before_lock(&self.hooks);
         let _sending = self.sending.lock().unwrap_or_else(PoisonError::into_inner);
         let _fenced = self.sends.read().unwrap_or_else(PoisonError::into_inner);
-        if !(self.gate)() {
+        if !self.holds() {
+            super::hooks::send_refused(&self.counts);
             return Ok(());
         }
         super::hooks::send_inside_lock(&self.hooks);
+        super::hooks::send_passed(&self.counts);
         self.inner.try_send(transmit)
+    }
+
+    /// The gate of a send: the deadline of the try has not come, and the gate of the try holds.
+    fn holds(&self) -> bool {
+        tokio::time::Instant::now() < self.until && (self.gate)()
     }
 
     /// The log of a datagram that did not go out, after both locks: none for `EMSGSIZE`, which a

@@ -20,6 +20,7 @@ mod exchange;
 mod fence;
 mod gate;
 mod identity;
+mod late;
 mod quic;
 mod quic_faults;
 // The fake signs with the fixture of `tadoru-core`, which a release build lacks.

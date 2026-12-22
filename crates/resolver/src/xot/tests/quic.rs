@@ -37,7 +37,7 @@ use crate::xot::{
 /// A socket of a test that counts its sends and never receives.
 #[derive(Debug, Default)]
 pub(super) struct Counting {
-    sends: AtomicUsize,
+    pub(super) sends: AtomicUsize,
 }
 
 #[derive(Debug)]
@@ -93,10 +93,20 @@ fn transmit(contents: &[u8]) -> Transmit<'_> {
 #[test]
 fn a_closed_gate_answers_ok_and_sends_nothing() {
     let inner = Arc::new(Counting::default());
-    let socket = GatedSocket::new(Arc::clone(&inner) as _, Arc::new(|| false), Arc::default());
+    let socket = GatedSocket::new(
+        Arc::clone(&inner) as _,
+        Arc::new(|| false),
+        until(),
+        Arc::default(),
+    );
     assert!(socket.try_send(&transmit(b"datagram")).is_ok());
     assert_eq!(inner.sends.load(Ordering::SeqCst), 0);
-    let open = GatedSocket::new(Arc::clone(&inner) as _, Arc::new(|| true), Arc::default());
+    let open = GatedSocket::new(
+        Arc::clone(&inner) as _,
+        Arc::new(|| true),
+        until(),
+        Arc::default(),
+    );
     assert!(open.try_send(&transmit(b"datagram")).is_ok());
     assert_eq!(inner.sends.load(Ordering::SeqCst), 1);
 }
@@ -109,6 +119,7 @@ fn a_gated_socket_sends_one_datagram_for_each_call_over_an_inner_socket_of_64() 
     let socket = GatedSocket::new(
         Arc::new(Counting::default()),
         Arc::new(|| true),
+        until(),
         Arc::default(),
     );
     assert_eq!(socket.max_transmit_segments(), 1);
@@ -127,6 +138,7 @@ fn two_senders_pass_the_gate_one_at_a_time() {
     let socket = Arc::new(GatedSocket::new(
         Arc::clone(&inner) as _,
         Arc::new(move || read.load(Ordering::SeqCst) == 1),
+        until(),
         Arc::default(),
     ));
     let (paused, reached) = (Step::held(), Step::passing());

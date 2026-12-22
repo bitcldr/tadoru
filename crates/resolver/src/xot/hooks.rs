@@ -1,5 +1,6 @@
 //! The hooks of the tests of `xot`: the pauses of a show of the identity and of a send of a gated
-//! socket, the count of the full handshakes of a verifier, the IDs that a test sets for the draws
+//! socket, the counts of the sends of a gated socket that went on and that its gate refused, the
+//! count of the full handshakes of a verifier, the IDs that a test sets for the draws
 //! of a link, the stream under TLS that a test holds, the calls before each frame and before the
 //! result of an exchange, before a connect over QUIC, after the open of a stream and before its
 //! FIN, the sockets of the links of a test, a socket under the gate whose sends a test holds, the
@@ -82,6 +83,14 @@ pub(crate) mod points {
 
     #[inline(always)]
     pub(crate) fn send_inside_lock(_: &SocketHooks) {}
+
+    pub(crate) type SendCounts = ();
+
+    #[inline(always)]
+    pub(crate) fn send_passed(_: &SendCounts) {}
+
+    #[inline(always)]
+    pub(crate) fn send_refused(_: &SendCounts) {}
 
     pub(crate) type ShowPauses = ();
 

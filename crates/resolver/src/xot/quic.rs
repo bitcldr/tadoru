@@ -6,8 +6,12 @@
 //! the primary: a frame after it, or a frame cut by it, breaks the protocol (section 4.3.3).
 //!
 //! The socket asks the gate of the try at each send, under one lock, so no datagram leaves after
-//! a revision moved the turn but the one send that held the lock then (`super::socket`). The
-//! handshake and each stream ask the gate at each poll too.
+//! a revision moved the turn but the one send that held the lock then (`super::socket`). It also
+//! reads the deadline of the try, the `until` of the link, so a send that asks at or after it
+//! sends nothing, also not the close of a link that drops late. The window of one send stays: a
+//! send whose clock read came before the deadline can still reach `sendto`, and a datagram that
+//! the kernel queued before it can leave later. The handshake and each stream ask the gate at each
+//! poll too.
 //!
 //! A query that drops before its answer ended resets its stream and stops its reading with
 //! `DOQ_REQUEST_CANCELLED`, because quinn finishes a stream that drops, and would send the rest of
@@ -62,7 +66,10 @@ impl QuicLink {
 
 impl Drop for QuicLink {
     /// A link that drops closes its connection with no error, where nothing closed it before. A
-    /// close that came first keeps its code.
+    /// close that came first keeps its code. From the deadline of the try on, the socket refuses
+    /// the close, so the primary gets no close frame and its side ends at its idle timeout. On this
+    /// side the close starts the drain timer of quinn, three probe timeouts, and when it fires the
+    /// endpoint ends and the socket gives its place of the budget back.
     fn drop(&mut self) {
         self.connection.close(DOQ_NO_ERROR, b"");
     }
@@ -196,12 +203,15 @@ fn quinn_name(name: &PeerName) -> String {
 
 /// A connection to `primary` over the DoQ configuration of `zone`, from a socket of the source rule
 /// that holds `place` and that the fence of `clients` covers, with the handshake within `deadline`.
+/// The socket asks `gate` at each send and sends nothing from `until` on, the deadline of the try.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn connect(
     client: &UpstreamClient,
     clients: &XotClients,
     zone: &ZoneTls,
     primary: &EncryptedPrimary,
     deadline: Instant,
+    until: Instant,
     gate: &SharedGate,
     place: Permit,
 ) -> Result<QuicLink, LinkFailed> {
@@ -217,7 +227,12 @@ pub(super) async fn connect(
         .map_err(|error| LinkFailed::Socket(socket_error(&peer, error)))?;
     let socket: Arc<dyn quinn::AsyncUdpSocket> = Arc::new(socket);
     let socket = super::hooks::under_gate(socket);
-    let gated = Arc::new(GatedSocket::new(socket, Arc::clone(gate), clients.sends()));
+    let gated = Arc::new(GatedSocket::new(
+        socket,
+        Arc::clone(gate),
+        until,
+        clients.sends(),
+    ));
     super::hooks::made_socket(&gated);
     let endpoint = Endpoint::new_with_abstract_socket(
         EndpointConfig::default(),

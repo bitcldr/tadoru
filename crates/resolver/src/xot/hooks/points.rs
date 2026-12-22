@@ -441,6 +441,36 @@ pub(crate) fn send_inside_lock(hooks: &SocketHooks) {
     hooks.inside_lock();
 }
 
+/// The counts of the sends of a gated socket: the datagrams that went on to the socket below it,
+/// and the sends that its gate refused.
+#[derive(Debug, Default)]
+pub(crate) struct SendCounts {
+    passed: AtomicUsize,
+    refused: AtomicUsize,
+}
+
+impl SendCounts {
+    /// The datagrams that went on to the socket below the gate.
+    pub(crate) fn passed(&self) -> usize {
+        self.passed.load(Ordering::SeqCst)
+    }
+
+    /// The sends that the gate refused.
+    pub(crate) fn refused(&self) -> usize {
+        self.refused.load(Ordering::SeqCst)
+    }
+}
+
+/// One more datagram that went on to the socket below the gate.
+pub(crate) fn send_passed(counts: &SendCounts) {
+    counts.passed.fetch_add(1, Ordering::SeqCst);
+}
+
+/// One more send that the gate refused.
+pub(crate) fn send_refused(counts: &SendCounts) {
+    counts.refused.fetch_add(1, Ordering::SeqCst);
+}
+
 /// The pauses of a show of the identity.
 pub(crate) type ShowPauses = Pauses;
 

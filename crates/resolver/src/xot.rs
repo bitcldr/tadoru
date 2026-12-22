@@ -32,7 +32,10 @@
 //!
 //! Every send of a link asks the gate of its try at each poll (`crate::gate`), from the first
 //! octet of the handshake on. What stays is the one write of a poll whose gate passed just before
-//! a revision moved the turn.
+//! a revision moved the turn. Over QUIC alone, the socket of a link also reads the deadline of the
+//! try at each send, so a send of the drivers of quinn that asks from then on sends nothing. The
+//! same window of one send stays: a send whose clock read came before the deadline can still reach
+//! `sendto`, and a datagram that the kernel queued can leave later.
 //!
 //! [`UpstreamClient::link`]: crate::UpstreamClient::link
 

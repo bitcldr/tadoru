@@ -106,6 +106,14 @@ impl UpstreamClient {
     /// dial and before the link is given. The stream under TLS asks `gate` at each poll, from the
     /// first octet on.
     ///
+    /// `until` is the deadline of the try, and the link keeps it. Over QUIC alone, the socket of
+    /// the link asks `gate` at each send, and a send that asks at or after `until` sends nothing:
+    /// no frame that a driver of quinn builds then, no octet of a query, and no close. So an
+    /// exchange or a close of the link with a later wait sends nothing that asks past `until`. The
+    /// window of one send stays: a send whose clock read came before `until` can still reach
+    /// `sendto`, and a datagram that the kernel queued before it can leave later. A link over TLS
+    /// is bounded by the waits of its exchanges and its close.
+    ///
     /// # Errors
     ///
     /// [`LinkFailed`], one variant for each reason of a try.
@@ -150,7 +158,8 @@ impl UpstreamClient {
         let carrier = match primary.protocol() {
             PrimaryProtocol::Tls => self.over_tls(zone, primary, deadline, gate, place).await?,
             PrimaryProtocol::Quic => Carrier::Quic(
-                super::quic::connect(self, clients, zone, primary, deadline, gate, place).await?,
+                super::quic::connect(self, clients, zone, primary, deadline, until, gate, place)
+                    .await?,
             ),
         };
         super::hooks::before_given();
@@ -257,7 +266,8 @@ impl Link<'_> {
     ///
     /// Over QUIC, an open link closes its connection with `DOQ_NO_ERROR` and waits, within the same
     /// bound, for the endpoint to be idle, so the close goes out. A broken link closes with the code
-    /// of its failure, which the call that found it set.
+    /// of its failure, which the call that found it set. From the `until` that the link was given
+    /// on, the socket sends no close.
     pub async fn close(mut self, until: Instant) {
         if !self.open {
             return;
