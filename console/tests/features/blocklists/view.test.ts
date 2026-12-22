@@ -21,7 +21,9 @@ import {
   nextReadWait,
   passPhrase,
   rowLabels,
-  rowLines,
+  needsLook,
+  troubledFirst,
+  troubleLines,
   rowMenu,
   ruleParts,
   settingOffShown,
@@ -113,13 +115,12 @@ test("attemptOf gives the word of each state of the last pass", () => {
 })
 
 // "Refused" does not say what was refused, or whether the list still
-// blocks, so it alone has a tip, in the State column and under "Last read".
-test("stateInfoKey gives a tip to Refused alone", () => {
+// blocks, so it has a tip, and so does the old copy. The word of the last read has none.
+test("stateInfoKey gives a tip to Refused", () => {
   assert.equal(stateInfoKey(stateOf(source({ state: "refused" })), "block"), "blocklists.stateInfo.refused")
-  assert.equal(stateInfoKey(attemptOf({ state: "refused", at: AT }), "block"), "blocklists.attemptInfo.refused")
   for (const action of ["block", "allow"] as const) {
     for (const state of ["ok", "empty"] as const) assert.equal(stateInfoKey(stateOf(source({ state })), action), null)
-    for (const state of ["read", "unchanged", "recompiled", "unreachable", "failed"] as const) {
+    for (const state of ["read", "unchanged", "recompiled", "refused", "unreachable", "failed"] as const) {
       assert.equal(stateInfoKey(attemptOf({ state, at: AT }), action), null)
     }
     assert.equal(stateInfoKey(attemptOf(undefined), action), null)
@@ -127,11 +128,9 @@ test("stateInfoKey gives a tip to Refused alone", () => {
 })
 
 // A list that allows blocks nothing, so the tip of its "Refused" in the
-// State column says that its names can be blocked. "Refused" of the last
-// read keeps its tip.
+// State column says that its names can be blocked.
 test("stateInfoKey gives the tip of an allow list to its Refused state", () => {
   assert.equal(stateInfoKey(stateOf(source({ state: "refused" })), "allow"), "blocklists.stateInfo.refusedAllow")
-  assert.equal(stateInfoKey(attemptOf({ state: "refused", at: AT }), "allow"), "blocklists.attemptInfo.refused")
 })
 
 test("rowLabels gives Allows names to an allow entry alone", () => {
@@ -257,8 +256,8 @@ test("totalsOf gives zeros with no source", () => {
   assert.deepEqual(totalsOf([]), { lists: 0, rules: 0, bytes: 0, byAction: null })
 })
 
-test("rowLines gives the problem, the same list, the unsaved list and the interval, in order", () => {
-  const lines = rowLines(
+test("troubleLines gives the problem and then the unsaved list, and nothing that is no trouble", () => {
+  const lines = troubleLines(
     source({
       interval_minutes: 480,
       last_attempt: { state: "failed", at: AT, problem: "The body is not text", same_body_as: "light", stored: false },
@@ -267,17 +266,15 @@ test("rowLines gives the problem, the same list, the unsaved list and the interv
   )
   assert.deepEqual(lines, [
     { kind: "server", text: "The body is not text" },
-    { kind: "phrase", key: "blocklists.sameAs", values: { id: "light" }, color: null },
     { kind: "phrase", key: "blocklists.notStored", values: {}, color: "ochre" },
-    { kind: "phrase", key: "blocklists.everyHours", values: { count: 8 }, color: null },
   ])
 })
 
-test("rowLines leaves out each line that does not apply", () => {
-  assert.deepEqual(rowLines(source(), "operator"), [])
-  assert.deepEqual(rowLines(source({ last_attempt: { state: "read", at: AT, stored: true } }), "operator"), [])
+test("troubleLines leaves out each line that does not apply", () => {
+  assert.deepEqual(troubleLines(source(), "operator"), [])
+  assert.deepEqual(troubleLines(source({ last_attempt: { state: "read", at: AT, stored: true } }), "operator"), [])
   assert.deepEqual(
-    rowLines(source({ last_attempt: { state: "read", at: AT, problem: "", same_body_as: null } }), "operator"),
+    troubleLines(source({ last_attempt: { state: "read", at: AT, problem: "", same_body_as: null } }), "operator"),
     [],
   )
 })
@@ -746,18 +743,22 @@ test("unreachedPhrase has words for each kind of the schema, and other for a kin
   assert.equal(unreachedPhrase(undefined), null)
 })
 
-test("rowLines gives the words of the kind to every role, and the text of the server to an admin alone", () => {
+test("troubleLines gives the words of the kind to every role, and the text of the server to an admin alone", () => {
   const report = source({ state: "empty", last_attempt: INSIDE })
   const kind = { kind: "phrase", key: "blocklists.unreached.inside", values: { kind: "inside" }, color: null }
-  assert.deepEqual(rowLines(report, "operator"), [kind])
-  assert.deepEqual(rowLines(report, "viewer"), [kind])
-  assert.deepEqual(rowLines(report, "admin"), [kind, { kind: "server", text: INSIDE.problem }])
+  assert.deepEqual(troubleLines(report, "operator"), [kind])
+  assert.deepEqual(troubleLines(report, "viewer"), [kind])
+  assert.deepEqual(troubleLines(report, "admin"), [kind, { kind: "server", text: INSIDE.problem }])
 })
 
 test("a pass with no kind, such as a refusal of a gate or a record of an older server, gives the text of the server", () => {
   for (const role of ["admin", "operator", "viewer"] as const) {
     const refused = source({ state: "refused", last_attempt: { state: "refused", at: AT, problem: "3 rules" } })
-    assert.deepEqual(rowLines(refused, role), [{ kind: "server", text: "3 rules" }])
+    // The server gave no checksum, so a line says that the copy cannot be accepted.
+    assert.deepEqual(troubleLines(refused, role), [
+      { kind: "server", text: "3 rules" },
+      { kind: "phrase", key: "blocklists.noChecksum", values: {}, color: null },
+    ])
     assert.deepEqual(failureLines(refused.last_attempt, role), ["3 rules"])
   }
 })
@@ -782,4 +783,50 @@ test("failureLines and the toast of a pass give the kind to every role, and the 
     detail: [kind],
   })
   assert.equal(passPhrase("hagezi-pro", { kind: "done", source: source() }, "admin").detail, null)
+})
+
+test("a list whose last read failed serves its old copy, and says so", () => {
+  for (const state of ["refused", "unreachable", "failed"] as const) {
+    const word = stateOf(source({ last_attempt: { state, at: AT } }))
+    assert.deepEqual(word, { key: "blocklists.stateOf.old", values: {}, color: "ochre" }, state)
+    assert.equal(stateInfoKey(word, "block"), "blocklists.stateInfo.old")
+  }
+  assert.equal(stateOf(source({ last_attempt: { state: "unchanged", at: AT } })).color, "pine")
+  // A list that serves nothing says that first.
+  assert.equal(stateOf(source({ state: "refused", last_attempt: { state: "refused", at: AT } })).color, "crimson")
+})
+
+test("the lists that need a look come first, and each part keeps the order of the file", () => {
+  const row = (id: string, parts: Partial<SourceReport> | null) => ({
+    id,
+    report: parts === null ? null : source({ id, ...parts }),
+  })
+  const rows = [
+    row("a", {}),
+    row("dead", { state: "empty" }),
+    row("new", null),
+    row("old", { last_attempt: { state: "failed", at: AT } }),
+    row("b", {}),
+    row("unsaved", { last_attempt: { state: "read", at: AT, stored: false } }),
+  ]
+  assert.deepEqual(
+    troubledFirst(rows).map(({ id }) => id),
+    ["dead", "old", "unsaved", "a", "new", "b"],
+  )
+  assert.equal(needsLook(null), false, "a list that the server did not read yet")
+})
+
+test("the menu starts with Refresh for a list that the server reported", () => {
+  const place = { up: false, down: false }
+  assert.deepEqual(rowMenu({ id: "a", url: "https://a.example/" }, place, "admin", source()), [
+    "refresh",
+    "edit",
+    "remove",
+  ])
+  const refused = source({ last_attempt: { state: "refused", at: AT, refused: "c".repeat(64) } })
+  assert.deepEqual(rowMenu({ id: "a", url: "https://a.example/" }, place, "admin", refused).slice(0, 2), [
+    "refresh",
+    "accept",
+  ])
+  assert.deepEqual(rowMenu({ id: "a", url: "https://a.example/" }, place, "viewer", source()), [])
 })

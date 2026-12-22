@@ -1,5 +1,5 @@
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { createContext, type ReactNode, use, useEffect, useId, useMemo, useState } from "react"
+import { createContext, type ReactNode, use, useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
@@ -10,41 +10,39 @@ import type { SourceReport } from "@/lib/api/blocklists"
 import type { JoinedRow, Mark, SourceRefusal } from "@/features/blocklists/edits"
 import { problemText } from "@/lib/feedback/problem-message"
 import {
-  attemptOf,
-  countParts,
-  fetchedPhrase,
   lastReadTime,
   nextReadOf,
   nextReadWait,
   rowLabels,
   type RowLine,
-  rowLines,
+  troubleLines,
   stateInfoKey,
   stateOf,
   type StateWord,
-  unreadParts,
 } from "@/features/blocklists/view"
-import { formatBytes, formatCount } from "@/lib/format"
+import { formatCount } from "@/lib/format"
 
-const STATE_CLASS: Readonly<Record<StateWord["color"], string>> = {
+export const STATE_CLASS: Readonly<Record<StateWord["color"], string>> = {
   pine: "text-pine",
   crimson: "text-crimson",
   ochre: "text-ochre",
 }
 
-type ColumnId = "list" | "state" | "rules" | "size" | "lastRead" | "nextRead"
+type ColumnId = "list" | "state" | "rules" | "lastRead" | "nextRead" | "actions"
 
 // The class of the header and of the cells of each column. On a phone, the
-// header goes, the list takes the first line, and the other parts share the
-// second line. "Next read" is a line of its own under them, and a row with
-// no report has no such line.
+// header goes, the list and its menu share the first line, and the other parts
+// follow under it. A row with no report has no line of its reads.
 const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
-  list: { head: "", cell: "w-full min-w-0 max-md:basis-full" },
-  state: { head: "", cell: "whitespace-nowrap" },
-  rules: { head: "text-right", cell: "text-right whitespace-nowrap tabular-nums max-md:text-left" },
-  size: { head: "text-right", cell: "text-right whitespace-nowrap tabular-nums max-md:text-left" },
-  lastRead: { head: "", cell: "whitespace-nowrap" },
-  nextRead: { head: "", cell: "whitespace-nowrap tabular-nums max-md:basis-full max-md:empty:hidden" },
+  list: { head: "", cell: "w-full min-w-0 max-md:order-1 max-md:w-auto max-md:flex-1" },
+  state: { head: "", cell: "whitespace-nowrap max-md:order-2" },
+  rules: {
+    head: "text-right",
+    cell: "text-right whitespace-nowrap tabular-nums max-md:order-2 max-md:text-left max-md:empty:hidden",
+  },
+  lastRead: { head: "", cell: "whitespace-nowrap tabular-nums max-md:order-3 max-md:empty:hidden" },
+  nextRead: { head: "", cell: "whitespace-nowrap tabular-nums max-md:order-3 max-md:empty:hidden" },
+  actions: { head: "w-px", cell: "py-1 text-right max-md:order-1 md:w-px" },
 }
 
 const features = tableFeatures({})
@@ -64,14 +62,14 @@ const MARK_CLASS: Readonly<Record<Mark, string>> = {
 // tip of any cell would close.
 const ReceivedAt = createContext(0)
 
-// The sources of blocking.toml, in the order of the draft, each with the
-// report of its id. Each source is one row with the lines that apply under
-// it, and "Details" with the counts of its body. A row with no report says
+// The sources of blocking.toml, each with the
+// report of its id, on one line. The name opens the list in full (`onOpen`). A list that needs a look says
+// why under its row. A row with no report says
 // "Not read yet", or "State unknown" where the read of the state failed
 // (`stateKnown`). A changed row has a mark at its left edge with its word. On
 // a phone, the header goes and each row stacks its parts. `receivedAt` is
-// when the answer of the reports came. `actions` gives the buttons and the
-// menu of a row, or null for a row with none. The row of `busy` waits for its
+// when the answer of the reports came. `actions` gives the menu of a row or its
+// "Undo", or null for a row with none. The row of `busy` waits for its
 // pass. The row that `refusal` names shows the words of the server under it,
 // and takes the error mark.
 export function BlocklistTable({ receivedAt, ...rest }: TableProps & { receivedAt: number }) {
@@ -88,15 +86,14 @@ type TableProps = {
   refusal?: SourceRefusal | null
   actions?: (row: JoinedRow) => ReactNode
   busy?: string | null
+  onOpen: (key: string) => void
 }
 
-function Table({ rows, stateKnown, refusal = null, actions, busy = null }: TableProps) {
+function Table({ rows, stateKnown, refusal = null, actions, busy = null, onOpen }: TableProps) {
   const { t, i18n } = useTranslation()
   // An admin reads the text of the server under the kind of a failure (rowLines).
   const role = useSession()?.identity.role ?? "viewer"
   const lang = i18n.language
-  // The id of the name of each source, which its "Details" points to.
-  const nameId = useId()
   const columns = useMemo(
     () =>
       helper.columns([
@@ -107,22 +104,17 @@ function Table({ rows, stateKnown, refusal = null, actions, busy = null }: Table
             const { mark } = row.original
             const struck = mark === "removed" ? "line-through text-muted-foreground" : ""
             return (
-              <div className="flex min-w-0 flex-col font-mono">
-                <span className="flex flex-wrap items-baseline gap-x-2">
-                  <span id={`${nameId}-${row.index}`} className={`break-all ${struck}`}>
-                    {String(row.original.entry.id ?? "")}
+              <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 font-mono">
+                <NameButton row={row.original} struck={struck} />
+                {rowLabels(row.original.entry).map((label) => (
+                  <span key={label.key} className="text-muted-foreground font-sans text-xs">
+                    {t(label.key, label.values)}
                   </span>
-                  {rowLabels(row.original.entry).map((label) => (
-                    <span key={label.key} className="text-muted-foreground font-sans text-xs">
-                      {t(label.key, label.values)}
-                    </span>
-                  ))}
-                  {mark ? (
-                    <span className="text-muted-foreground font-sans text-xs">{t(`blocklists.mark.${mark}`)}</span>
-                  ) : null}
-                </span>
-                <span className={`text-muted-foreground text-sm break-all ${struck}`}>{row.original.origin}</span>
-              </div>
+                ))}
+                {mark ? (
+                  <span className="text-muted-foreground font-sans text-xs">{t(`blocklists.mark.${mark}`)}</span>
+                ) : null}
+              </span>
             )
           },
         }),
@@ -162,86 +154,92 @@ function Table({ rows, stateKnown, refusal = null, actions, busy = null }: Table
           },
         }),
         helper.display({
-          id: "size" satisfies ColumnId,
-          header: t("blocklists.size"),
-          cell: ({ row }) =>
-            row.original.report === null ? null : (
-              <>
-                <PhoneLabel text={t("blocklists.size")} />
-                {formatBytes(row.original.report.serving?.bytes ?? 0, lang)}
-              </>
-            ),
-        }),
-        helper.display({
           id: "lastRead" satisfies ColumnId,
           header: t("blocklists.lastRead"),
           cell: ({ row }) => {
-            if (row.original.report === null) return null
-            const last = row.original.report.last_attempt
-            const attempt = attemptOf(last)
-            const attemptInfo = stateInfoKey(attempt, row.original.report.action)
-            const time = lastReadTime(last)
-            return (
-              <div className="flex flex-col max-md:flex-row max-md:flex-wrap max-md:gap-x-2">
-                {time ? (
-                  <span className="tabular-nums">
-                    <PhoneLabel text={t("blocklists.lastRead")} />
-                    {time}
-                  </span>
-                ) : null}
-                <CodeTip
-                  info={attemptInfo === null ? null : t(attemptInfo)}
-                  className="text-muted-foreground w-fit text-left text-sm"
-                >
-                  {t(attempt.key, attempt.values)}
-                </CodeTip>
-              </div>
+            const time = lastReadTime(row.original.report?.last_attempt)
+            return time === null ? null : (
+              <>
+                <PhoneLabel text={t("blocklists.lastRead")} />
+                {time}
+              </>
             )
           },
         }),
         helper.display({
           id: "nextRead" satisfies ColumnId,
           header: () => <CodeTip info={t("blocklists.nextReadInfo")}>{t("blocklists.nextRead")}</CodeTip>,
-          cell: ({ row }) => <NextRead source={row.original.report} />,
+          cell: ({ row }) => <NextRead source={row.original.report} labeled />,
+        }),
+        helper.display({
+          id: "actions" satisfies ColumnId,
+          header: "",
+          cell: ({ row }) => <ActionsCell row={row.original} />,
         }),
       ]),
-    [t, lang, nameId, stateKnown],
+    [t, lang, stateKnown],
   )
   // The key of the console names each row, also a new one.
   const table = useTable({ features, columns, data: rows, getRowId: (row) => row.key })
   return (
-    <DataTable
-      table={table}
-      label={t("blocklists.title")}
-      phone="stack"
-      columns={COLUMN_CLASS}
-      rowClass="max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1"
-      group={(row) => {
-        const source = row.original.report
-        const lines = source ? rowLines(source, role) : []
-        const refused = refusal !== null && refusal.key === row.original.key ? refusal.problem : null
-        const own = actions ? actions(row.original) : null
-        const under = lines.length > 0 || source?.serving !== undefined || own !== null || refused !== null
-        const mark = refused
-          ? "border-l-crimson"
-          : row.original.mark
-            ? MARK_CLASS[row.original.mark]
-            : "border-l-transparent"
-        return {
-          "aria-busy": busy === row.original.entry.id,
-          className: `border-l-2 ${mark}`,
-          under: under ? (
-            <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between md:gap-4">
-              <div className="flex flex-col gap-1">
-                {refused ? <p className="text-crimson text-sm break-words">{problemText(refused, t)}</p> : null}
-                {source ? <Under source={source} lines={lines} describedBy={`${nameId}-${row.index}`} /> : null}
-              </div>
-              {own}
-            </div>
-          ) : null,
-        }
-      }}
-    />
+    <RowPartsOf value={{ actions, onOpen }}>
+      <DataTable
+        table={table}
+        label={t("blocklists.title")}
+        phone="stack"
+        columns={COLUMN_CLASS}
+        // On a phone, an empty element after the name and the menu breaks the line.
+        rowClass="max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1 max-md:after:order-1 max-md:after:h-0 max-md:after:basis-full"
+        group={(row) => {
+          const source = row.original.report
+          const lines = source ? troubleLines(source, role) : []
+          const refused = refusal !== null && refusal.key === row.original.key ? refusal.problem : null
+          const mark = refused
+            ? "border-l-crimson"
+            : row.original.mark
+              ? MARK_CLASS[row.original.mark]
+              : "border-l-transparent"
+          return {
+            "aria-busy": busy === row.original.entry.id,
+            className: `border-l-2 ${mark}`,
+            under:
+              lines.length > 0 || refused !== null ? (
+                <div className="flex flex-col gap-1">
+                  {refused ? <p className="text-crimson text-sm break-words">{problemText(refused, t)}</p> : null}
+                  <TroubleLines lines={lines} />
+                </div>
+              ) : null,
+          }
+        }}
+      />
+    </RowPartsOf>
+  )
+}
+
+// What the cells take from the page. The page makes new functions at each render, so the cells read them
+// here, and the columns stay the same. Each cell then stays mounted, with an open menu.
+type RowParts = Pick<TableProps, "actions" | "onOpen">
+const RowPartsOf = createContext<RowParts | null>(null)
+
+function ActionsCell({ row }: { row: JoinedRow }) {
+  return use(RowPartsOf)?.actions?.(row) ?? null
+}
+
+// The name of the list, as the button that opens it in full.
+function NameButton({ row, struck }: { row: JoinedRow; struck: string }) {
+  const { t } = useTranslation()
+  const parts = use(RowPartsOf)
+  const id = String(row.entry.id ?? "")
+  return (
+    <button
+      type="button"
+      data-open-list={row.key}
+      aria-label={t("blocklists.open", { id })}
+      onClick={() => parts?.onOpen(row.key)}
+      className={`decoration-muted-foreground/50 hover:decoration-foreground focus-visible:outline-ring rounded-sm text-left break-all underline underline-offset-4 focus-visible:outline-2 ${struck}`}
+    >
+      {id}
+    </button>
   )
 }
 
@@ -249,7 +247,7 @@ function Table({ rows, stateKnown, refusal = null, actions, busy = null }: Table
 // the page is open turns to "Soon": the cell sets one timer to the time of
 // the read (nextReadWait), and none once the time has passed. A new report
 // clears the timer and sets its own.
-function NextRead({ source }: { source: SourceReport | null }) {
+export function NextRead({ source, labeled = false }: { source: SourceReport | null; labeled?: boolean }) {
   const { t } = useTranslation()
   const receivedAt = use(ReceivedAt)
   const [now, setNow] = useState(() => Date.now())
@@ -263,68 +261,26 @@ function NextRead({ source }: { source: SourceReport | null }) {
   if (next === null) return null
   return (
     <>
-      <PhoneLabel text={t("blocklists.nextRead")} info={t("blocklists.nextReadInfo")} />
+      {labeled ? <PhoneLabel text={t("blocklists.nextRead")} info={t("blocklists.nextReadInfo")} /> : null}
       {typeof next === "string" ? next : t(next.key, next.values)}
     </>
   )
 }
 
-// The lines under a row, in small text, and "Details" for a source that
-// serves a body.
-function Under({ source, lines, describedBy }: { source: SourceReport; lines: RowLine[]; describedBy: string }) {
+// Why a list needs a look, in small text.
+export function TroubleLines({ lines }: { lines: RowLine[] }) {
   const { t } = useTranslation()
+  if (lines.length === 0) return null
   return (
-    <div className="flex flex-col gap-1">
-      {lines.length > 0 ? (
-        <ul className="flex flex-col gap-0.5 text-sm">
-          {lines.map((line, index) => (
-            <li
-              key={index}
-              className={`break-words ${line.kind === "phrase" && line.color === "ochre" ? "text-ochre" : "text-muted-foreground"}`}
-            >
-              {line.kind === "server" ? line.text : t(line.key, line.values)}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {source.serving ? <Details serving={source.serving} describedBy={describedBy} /> : null}
-    </div>
-  )
-}
-
-// "Details": the counts of the body above 0, the shapes of rule that the
-// server cannot read, and the time of the body. Each "Details" names its
-// source to a screen reader.
-function Details({ serving, describedBy }: { serving: NonNullable<SourceReport["serving"]>; describedBy: string }) {
-  const { t } = useTranslation()
-  const counts = countParts(serving.counts)
-  const unread = unreadParts(serving.counts.unread)
-  const fetched = fetchedPhrase(serving)
-  return (
-    <details className="text-sm">
-      <summary
-        aria-describedby={describedBy}
-        className="focus-visible:ring-ring/50 w-fit cursor-pointer rounded-sm outline-none focus-visible:ring-[3px]"
-      >
-        {t("blocklists.details")}
-      </summary>
-      <div className="flex flex-col gap-1 pt-1 pl-4 tabular-nums">
-        {fetched ? <p>{t(fetched.key, fetched.values)}</p> : null}
-        {counts.length > 0 ? (
-          <ul className="flex flex-col gap-0.5">
-            {counts.map((part) => (
-              <li key={part.key}>{t(part.key, part.values)}</li>
-            ))}
-          </ul>
-        ) : null}
-        {unread.length > 0 ? (
-          <ul className="text-muted-foreground flex flex-col gap-0.5 pl-4">
-            {unread.map((part) => (
-              <li key={part.key}>{t(part.key, part.values)}</li>
-            ))}
-          </ul>
-        ) : null}
-      </div>
-    </details>
+    <ul className="flex flex-col gap-0.5 text-sm">
+      {lines.map((line, index) => (
+        <li
+          key={index}
+          className={`break-words ${line.kind === "phrase" && line.color === "ochre" ? "text-ochre" : "text-muted-foreground"}`}
+        >
+          {line.kind === "server" ? line.text : t(line.key, line.values)}
+        </li>
+      ))}
+    </ul>
   )
 }

@@ -1,26 +1,17 @@
-import { RiArrowUpSLine, RiCloseLine } from "@remixicon/react"
 import { useQuery } from "@tanstack/react-query"
 import { type RefObject, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { DetailDrawer, DrawerActions } from "@/components/forms/side-drawer"
 import { NavLink } from "@/components/nav/link"
 import { Stop } from "@/components/path/stops"
-import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
-import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
 import { useSession } from "@/contexts/session"
 import { type DevicePolicy, devicesQuery } from "@/lib/api/devices"
 import type { Query } from "@/lib/api/queries"
 import { useKept } from "@/hooks/use-kept"
 import { useNow } from "@/hooks/use-now"
 import { nameDeviceHref, searchHref } from "@/lib/navigation"
-import { cn } from "@/lib/utils"
 import { formatAgo, formatDateTime } from "@/lib/format"
 import { type LogFilters, type LogRange, logHref } from "@/lib/polling/log-filters"
 import { pathOf } from "@/features/query-log/path"
@@ -53,12 +44,11 @@ type PathPanelProps = {
   opener: RefObject<HTMLElement | null>
 }
 
-// The path of one answer, in a sheet at the right of the table. On a phone,
-// it takes the whole width. At the top, a list of labeled facts says what the
+// The path of one answer, in the drawer of one item. At the top, a list of labeled facts says what the
 // query was. Under it, the stops follow each other from top to bottom: the
 // device, its group and policy, the decision, each server asked, and the
-// answer. Each stop has a label. Escape closes the sheet. The name form of "Allow this name" shows
-// alone: the sheet hides while the form is on screen, and comes back, as it
+// answer. Each stop has a label. Escape closes the drawer. The name form of "Allow this name" shows
+// alone: the drawer hides while the form is on screen, and comes back, as it
 // was, when the form is gone.
 export function PathPanel({ row, openedAt, range, sort, onClose, opener }: PathPanelProps) {
   const { t } = useTranslation()
@@ -75,64 +65,49 @@ export function PathPanel({ row, openedAt, range, sort, onClose, opener }: PathP
   const now = Math.max(useNow(row !== null), openedAt)
 
   return (
-    <Sheet open={row !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
-      <SheetContent
-        side="right"
-        showCloseButton={false}
-        finalFocus={opener}
-        // The name form shows alone: the sheet stays in place, with its
-        // scroll, but out of sight and out of the tab order, until the form
-        // is gone.
-        className={cn("overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-lg", hidden && "invisible")}
-      >
-        {shown === null ? null : (
-          <PathBody
+    <DetailDrawer
+      open={row !== null}
+      onClose={onClose}
+      title={t("queries.path.title")}
+      description={
+        shown === null
+          ? undefined
+          : t("queries.path.description", {
+              name: present(shown.name) ? shown.name : t(HIDDEN_KEY),
+              type: typeName(shown.qtype),
+            })
+      }
+      finalFocus={opener}
+      // The name form shows alone: the panel stays in place, with its scroll, but out of sight and out of
+      // the tab order, until the form is gone.
+      hidden={hidden}
+      actions={
+        shown === null ? null : (
+          <PathActions
             row={shown}
             rowOpen={row !== null}
-            range={range}
-            sort={sort}
+            log={{ ...sort, range }}
             devices={devices}
-            now={now}
             onFormShown={setFormShown}
           />
-        )}
-        <SheetClose render={<Button variant="ghost" className="absolute top-3 right-3" size="icon-sm" />}>
-          <RiCloseLine />
-          <span className="sr-only">{t("queries.path.close")}</span>
-        </SheetClose>
-      </SheetContent>
-    </Sheet>
+        )
+      }
+    >
+      {shown === null ? null : <PathBody row={shown} devices={devices} now={now} />}
+    </DetailDrawer>
   )
 }
 
-type PathBodyProps = {
-  row: Query
-  // False while the panel closes: the focus then goes to its opener.
-  rowOpen: boolean
-  range: LogRange
-  sort: Pick<LogFilters, "sort" | "order">
-  devices: DevicePolicy | null
-  now: number
-  onFormShown: (shown: boolean) => void
-}
+type PathBodyProps = { row: Query; devices: DevicePolicy | null; now: number }
 
-function PathBody({ row, rowOpen, range, sort, devices, now, onFormShown }: PathBodyProps) {
+function PathBody({ row, devices, now }: PathBodyProps) {
   const { t, i18n } = useTranslation()
   const path = pathOf(row, devices, i18n.language)
   const decisionColor = resultOf(row).color
   return (
     <>
-      <SheetHeader className="pr-12">
-        <SheetTitle className="text-lg font-semibold">{t("queries.path.title")}</SheetTitle>
-        <SheetDescription className="sr-only">
-          {t("queries.path.description", {
-            name: present(row.name) ? row.name : t(HIDDEN_KEY),
-            type: typeName(row.qtype),
-          })}
-        </SheetDescription>
-      </SheetHeader>
       <Facts row={row} now={now} />
-      <ol className="mx-4 flex flex-col border-t pt-5">
+      <ol className="flex flex-col border-t pt-5">
         <Stop label={t("queries.path.stop.device")} stop={path.device} />
         <Stop label={t("queries.path.stop.group")} stop={path.group} />
         <Stop
@@ -147,12 +122,14 @@ function PathBody({ row, rowOpen, range, sort, devices, now, onFormShown }: Path
         ))}
         <Stop label={t("queries.path.stop.answer")} stop={path.answer} last />
       </ol>
-      <PathActions row={row} rowOpen={rowOpen} log={{ ...sort, range }} devices={devices} onFormShown={onFormShown} />
     </>
   )
 }
 
-type PathActionsProps = Pick<PathBodyProps, "row" | "rowOpen" | "devices" | "onFormShown"> & {
+type PathActionsProps = Pick<PathBodyProps, "row" | "devices"> & {
+  // False while the panel closes: the focus then goes to its opener.
+  rowOpen: boolean
+  onFormShown: (shown: boolean) => void
   // The range and the sort of the page, which "Show queries of this device" keeps.
   log: Pick<LogFilters, "range" | "sort" | "order">
 }
@@ -171,34 +148,28 @@ function PathActions({ row, rowOpen, log, devices, onFormShown }: PathActionsPro
   const { client } = row
   if (rule === null && search === null && !present(client)) return null
   return (
-    <div className="bg-popover sticky bottom-0 mt-auto flex justify-end border-t p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-      <DropdownMenu>
-        <DropdownMenuTrigger ref={trigger} render={<Button variant="outline" />}>
-          {t("queries.path.actions")}
-          <RiArrowUpSLine aria-hidden="true" data-icon="inline-end" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent side="top" align="end" className="w-auto">
-          {rule === null ? null : (
-            <DropdownMenuItem onClick={() => form.current?.open()}>{t(`queries.rule.${rule.list}`)}</DropdownMenuItem>
-          )}
-          {search === null ? null : (
-            <DropdownMenuItem render={<NavLink {...searchHref(search)} />}>
-              {t("queries.path.searchLists")}
-            </DropdownMenuItem>
-          )}
-          {(rule !== null || search !== null) && present(client) ? <DropdownMenuSeparator /> : null}
-          {unnamed === null ? null : (
-            <DropdownMenuItem render={<NavLink {...nameDeviceHref(unnamed)} />}>
-              {t("queries.path.nameDevice")}
-            </DropdownMenuItem>
-          )}
-          {present(client) ? (
-            <DropdownMenuItem render={<NavLink {...logHref({ ...log, device: client })} resetScroll={false} />}>
-              {t("queries.path.byDevice")}
-            </DropdownMenuItem>
-          ) : null}
-        </DropdownMenuContent>
-      </DropdownMenu>
+    <>
+      <DrawerActions ref={trigger} label={t("queries.path.actions")}>
+        {rule === null ? null : (
+          <DropdownMenuItem onClick={() => form.current?.open()}>{t(`queries.rule.${rule.list}`)}</DropdownMenuItem>
+        )}
+        {search === null ? null : (
+          <DropdownMenuItem render={<NavLink {...searchHref(search)} />}>
+            {t("queries.path.searchLists")}
+          </DropdownMenuItem>
+        )}
+        {(rule !== null || search !== null) && present(client) ? <DropdownMenuSeparator /> : null}
+        {unnamed === null ? null : (
+          <DropdownMenuItem render={<NavLink {...nameDeviceHref(unnamed)} />}>
+            {t("queries.path.nameDevice")}
+          </DropdownMenuItem>
+        )}
+        {present(client) ? (
+          <DropdownMenuItem render={<NavLink {...logHref({ ...log, device: client })} resetScroll={false} />}>
+            {t("queries.path.byDevice")}
+          </DropdownMenuItem>
+        ) : null}
+      </DrawerActions>
       {rule === null ? null : (
         <RuleForm
           key={`${rule.list} ${rule.name}`}
@@ -209,7 +180,7 @@ function PathActions({ row, rowOpen, log, devices, onFormShown }: PathActionsPro
           onShown={onFormShown}
         />
       )}
-    </div>
+    </>
   )
 }
 
@@ -221,7 +192,7 @@ function Facts({ row, now }: { row: Query; now: number }) {
   const result = resultOf(row)
   const typeInfo = typeInfoKey(row.qtype)
   return (
-    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-2 px-4 text-sm">
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm">
       <dt className="text-muted-foreground">{t("queries.name")}</dt>
       <dd className="wrap-anywhere">
         {present(row.name) ? <span className="font-mono">{row.name}</span> : t(HIDDEN_KEY)}
