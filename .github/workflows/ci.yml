@@ -437,6 +437,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # A hosted runner has about 14 GB free. The release tests of several crates need room, so
+      # drop what this job never uses.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift
+          df -h /
+
       # `rust-toolchain.toml` pins the version, because the runner's stable
       # moves on its own. A new release adds lints and deprecations, and
       # -D warnings then fails a commit that changed nothing. Move the pin in a
@@ -486,6 +494,15 @@ jobs:
           cargo test --release -p tadoru --test release_hooks
           cargo test --release -p settings --test release_paths
           cargo test --release -p settings --features test-support --test release_paths
+
+      # The unit tests of the crates in release, so a test that assumes a debug build shows here
+      # and not on a release machine. They share the release build of the steps above.
+      # `--no-fail-fast` lists every such test in one run.
+      - name: cargo test --release --lib
+        run: cargo test --release --lib --no-fail-fast -p api -p config -p pipeline
+
+      - name: cargo test --release of the binary
+        run: cargo test --release --bins --no-fail-fast -p tadoru
 
   # Stage 3, on a pull request and on a run by hand. The release check of the benches of the query
   # log, which read its raw modules through the feature `bench-internals`, so the release check of

@@ -221,7 +221,15 @@ fn the_first_start_seeds_each_zone_that_serves_and_writes_the_mark() {
     drop(manager);
     let (manager, live, witness, replayed) = started(&dir, NOW, |_| {});
     replayed.unwrap();
-    assert_eq!(witness.found, WitnessFound::First);
+    // A release build keeps the serials part, which a build with debug assertions drops through the
+    // hook `witness_dropped`, so only the debug build reads the first start; a release build reads
+    // the unmarked state.
+    let found = if cfg!(debug_assertions) {
+        WitnessFound::First
+    } else {
+        WitnessFound::Unmarked
+    };
+    assert_eq!(witness.found, found);
     assert_eq!(stop_in(&live, "example-test"), Some(None));
     let (_, digest) = served(&live, "other-test");
     drop(manager);
