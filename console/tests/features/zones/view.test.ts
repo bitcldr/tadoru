@@ -16,6 +16,7 @@ import {
   insideZone,
   needsAddresses,
   oneLabel,
+  kindWord,
   panelStep,
   transfersTab,
   readsRecords,
@@ -125,7 +126,7 @@ test("zoneRows sorts by name whatever its case, and names a kind that a newer se
   const rows = zoneRows(
     [
       zone({ id: "a", name: "Home.arpa." }),
-      zone({ id: "b", name: "corp.example.", kind: "secondary" as ZoneRow["kind"] }),
+      zone({ id: "b", name: "corp.example.", kind: "mirror" as ZoneRow["kind"] }),
     ],
     NOW,
   )
@@ -133,7 +134,23 @@ test("zoneRows sorts by name whatever its case, and names a kind that a newer se
     rows.map((row) => row.name),
     ["corp.example", "Home.arpa"],
   )
-  assert.deepEqual(rows[0]?.kind, { key: "zones.kindWord.other", values: { kind: "secondary" } })
+  assert.deepEqual(rows[0]?.kind, { key: "zones.kindWord.other", values: { kind: "mirror" } })
+})
+
+test("a zone that copies its records names its kind and its copy", () => {
+  const word = (more: Partial<ZoneRow>) => zoneState(zone({ kind: "secondary", state: "static", ...more }), NOW)
+  assert.deepEqual(word({}), { word: { key: "zones.stateWord.copy", values: {} }, color: "pine" })
+  assert.deepEqual(word({ kind: "secondary_catalog" }).word.key, "zones.stateWord.copy")
+  assert.deepEqual(word({ serving: "unloaded" }), {
+    word: { key: "zones.stateWord.unloaded", values: {} },
+    color: "ochre",
+  })
+  assert.deepEqual(word({ serving: "expired" }), {
+    word: { key: "zones.stateWord.expired", values: {} },
+    color: "crimson",
+  })
+  assert.equal(kindWord("secondary").key, "zones.kindWord.secondary")
+  assert.equal(kindWord("secondary_catalog").key, "zones.kindWord.secondaryCatalog")
 })
 
 test("zoneRows shows the root zone as a dot, not as an empty name", () => {

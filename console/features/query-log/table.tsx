@@ -1,10 +1,10 @@
-import { RiArrowDownLine, RiArrowUpDownLine, RiArrowUpLine } from "@remixicon/react"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { type ReactNode, type RefObject, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
+import { SortButton } from "@/components/tables/sort-button"
 import { ColumnHead, type HeadFocus, PhoneHeads, type Refusals } from "@/features/query-log/heads"
 import { PathPanel } from "@/features/query-log/path-panel"
 import { useDomHeight } from "@/hooks/use-dom-height"
@@ -54,40 +54,6 @@ const COLUMN_CLASS: Readonly<Record<ColumnId, { head: string; cell: string }>> =
 // The columns that the server sorts by, and the sort of each one. No other
 // column sorts.
 const SORT_OF: Readonly<Partial<Record<ColumnId, LogSort>>> = { time: "time", elapsed: "duration" }
-
-type SortState = Pick<LogFilters, "sort" | "order">
-
-// The head of a column that sorts: a button that sorts by the column, or
-// turns the order round when the column already sorts. The arrow shows the
-// order of the column that sorts. The head of a column on the right puts its
-// arrow first, so the words line up with the numbers.
-function SortButton({
-  label,
-  active,
-  order,
-  end,
-  onClick,
-}: {
-  label: string
-  active: boolean
-  order: SortState["order"]
-  end: boolean
-  onClick: () => void
-}) {
-  const Arrow = !active ? RiArrowUpDownLine : order === "desc" ? RiArrowDownLine : RiArrowUpLine
-  const arrow = <Arrow aria-hidden="true" className={`size-3.5 shrink-0 ${active ? "" : "opacity-40"}`} />
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`hover:text-foreground focus-visible:outline-ring -mx-1 inline-flex items-center gap-1 rounded-sm px-1 whitespace-nowrap focus-visible:outline-2 ${active ? "text-foreground" : ""}`}
-    >
-      {end ? arrow : null}
-      {label}
-      {end ? null : arrow}
-    </button>
-  )
-}
 
 // The class of the head of a column. The time of a range longer than one
 // hour has the date, so its column is wider.

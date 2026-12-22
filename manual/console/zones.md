@@ -14,25 +14,43 @@ read.
 ## The header
 
 The header says "Zones" and "The names this server answers for itself." On the right is "Read
-again". Click it to read the list again. An operator and an admin also see "Add zone" there.
+again". Click it to read the list again. An operator and an admin also see "Add zone" beside it.
 A viewer sees neither "Add zone" nor the menus of the rows.
+
+## Find a zone
+
+Type a part of a name in "Find a zone". The list follows while you type. Under the field, each kind of the
+list has a button with the count of its zones. Click one, such as "Primary", to see only the zones of this
+kind. Click it again to see every kind.
+
+"Need attention" shows when a zone has a problem: a frozen zone, a zone that is not served as usual, or a
+secondary zone with no copy. Click it to see only those zones. A zone that somebody turned off is not one of
+them.
+
+A line says how many zones match. "Show all zones" clears the text and the buttons.
 
 ## The table
 
-The table has one row for each zone, sorted by name. The sort ignores capital letters.
+The table has one row for each zone, sorted by name. The sort ignores capital letters. Click the name of a
+column to sort by it, and click it again to turn the order round. "State" starts with the worst state, and
+"Records" and "Serial" start with the largest number. A list of more than 25 zones has pages, with "Rows per
+page" under the table. The address keeps the search, the buttons and the sort.
 
 - "Name": the name of the zone, without its last dot. The root zone shows as ".". The name shows
   in a monospace font. Click it to open the page of the zone.
-- "Kind": "Primary", "Stub", "Catalog" or "Local root". A primary zone holds its own records. A stub
+- "Kind": "Primary", "Secondary", "Stub", "Catalog", "Secondary catalog" or "Local root". A primary zone holds its own records. A stub
   zone takes its names from other servers and holds no records here. A catalog zone lists other
   zones of this server, and the server builds its records from that list. A secondary server that
-  reads the catalog copies each zone of the list. A local root is a copy of the root zone that the
+  reads the catalog copies each zone of the list. A secondary zone is a copy of a zone of
+  another server, and a secondary catalog is a copy of a catalog zone. A local root is a copy of the root zone that the
   resolver reads in place of the root servers ([A local root](#a-local-root)). Another word is a
   kind that a newer server sent.
 - "State": what the zone does now.
   - "Takes updates" in green: the zone answers from its records, and the server accepts changes to
     them.
   - "Serves its files" in green: the zone answers from its files.
+  - "Serves its copy" in green: the secondary zone answers from the copy that it holds.
+  - "No copy yet" in yellow-brown, or "Copy expired" in red: the secondary zone has no copy to answer from.
   - "Frozen for 2 days" in yellow-brown: somebody froze the zone. The server takes no change to it
     until somebody thaws it.
   - "Stub" in gray: the zone is a stub.

@@ -7,7 +7,7 @@ import { Empty, Failure, Loading, StaleProblem } from "@/components/feedback/sta
 import { Button } from "@/components/ui/button"
 import { AddZoneDialog } from "@/features/zones/add-dialog"
 import { questionKeys } from "@/features/zones/change"
-import { ZoneTable } from "@/features/zones/table"
+import { ZoneList } from "@/features/zones/zone-list"
 import { useSession } from "@/contexts/session"
 import { useRemoveZone, useSavedToast } from "@/features/zones/use-remove-zone"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
@@ -56,7 +56,7 @@ export function Zones() {
     body = (
       <>
         <StaleProblem problem={error} />
-        <ZoneTable rows={rows} role={role} onRemove={(row) => remove.start(row.id, row.name, row.rawKind)} />
+        <ZoneList rows={rows} role={role} onRemove={(row) => remove.start(row.id, row.name, row.rawKind)} />
       </>
     )
   }
@@ -69,10 +69,10 @@ export function Zones() {
           <p className="text-muted-foreground text-sm">{t("zones.intro")}</p>
         </div>
         <div className="flex gap-2">
-          {addButton}
           <Button variant="outline" size="sm" disabled={reading} onClick={readAgain}>
             {t("zones.readAgain")}
           </Button>
+          {addButton}
         </div>
       </header>
       {body}

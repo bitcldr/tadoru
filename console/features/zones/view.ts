@@ -61,6 +61,8 @@ export function zoneRows(zones: readonly ZoneRow[], now: number, lang = "en"): Z
 
 export function kindWord(kind: string): Phrase {
   if (kind === "primary" || kind === "stub" || kind === "catalog") return { key: `zones.kindWord.${kind}`, values: {} }
+  if (kind === "secondary") return { key: "zones.kindWord.secondary", values: {} }
+  if (kind === "secondary_catalog") return { key: "zones.kindWord.secondaryCatalog", values: {} }
   if (kind === "local_root") return { key: "zones.kindWord.localRoot", values: {} }
   return { key: "zones.kindWord.other", values: { kind } }
 }
@@ -85,6 +87,8 @@ const SERVING: Readonly<Record<string, StateWord>> = {
   stopped: { word: { key: "zones.stateWord.stopped", values: {} }, color: "crimson" },
   at_files: { word: { key: "zones.stateWord.atFiles", values: {} }, color: "crimson" },
   unsettled: { word: { key: "zones.stateWord.unsettled", values: {} }, color: "ochre" },
+  unloaded: { word: { key: "zones.stateWord.unloaded", values: {} }, color: "ochre" },
+  expired: { word: { key: "zones.stateWord.expired", values: {} }, color: "crimson" },
 }
 
 // The same states for a zone that is frozen too, with the time of the freeze.
@@ -125,7 +129,7 @@ function localRootState(local: ZoneRow["local_root"]): StateWord {
 }
 
 // The State column, by the first rule that holds: a stub, a zone that is not
-// served as usual, a local root, a catalog zone, a frozen zone, then the
+// served as usual, a local root, a catalog zone, a copy of a secondary zone, a frozen zone, then the
 // state of the server. A catalog zone is never frozen, and the server builds
 // its records, so its `state` does not show. A local root answers no client,
 // so its `state` does not show either. A word that a newer server sends shows
@@ -143,6 +147,10 @@ export function zoneState(zone: ZoneRow, now: number, lang = "en"): StateWord {
   }
   if (zone.kind === "local_root") return localRootState(zone.local_root)
   if (zone.kind === "catalog") return { word: { key: "zones.stateWord.catalog", values: {} }, color: null }
+  // The records of a secondary zone are a copy, so "Serves its files" does not fit it.
+  if ((zone.kind === "secondary" || zone.kind === "secondary_catalog") && zone.state === "static") {
+    return { word: { key: "zones.stateWord.copy", values: {} }, color: "pine" }
+  }
   if (zone.state === "frozen") {
     if (time === null) return otherState(zone.state)
     return { word: { key: "zones.stateWord.frozen", values: { time } }, color: "ochre" }

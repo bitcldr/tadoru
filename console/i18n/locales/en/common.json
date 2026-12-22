@@ -3279,6 +3279,8 @@
     "records": "Records",
     "serial": "Serial",
     "kindWord": {
+      "secondary": "Secondary",
+      "secondaryCatalog": "Secondary catalog",
       "primary": "Primary",
       "stub": "Stub",
       "catalog": "Catalog",
@@ -3286,6 +3288,9 @@
       "other": "{{kind}}"
     },
     "stateWord": {
+      "copy": "Serves its copy",
+      "unloaded": "No copy yet",
+      "expired": "Copy expired",
       "stub": "Stub",
       "catalog": "Built from its members",
       "dynamic": "Takes updates",
@@ -3346,6 +3351,18 @@
     "loadMore_one": "Load the next {{count}} record",
     "loadMore": "Load the next {{count}} records",
     "recordsMoved": "The records changed while they loaded. They are read again from the start.",
+    "list": {
+      "find": "Find a zone",
+      "clear": "Clear the search",
+      "only": "Show only",
+      "troubled": "Need attention",
+      "found_one": "{{count, number}} zone matches",
+      "found": "{{count, number}} zones match",
+      "none": "No zone matches",
+      "showAll": "Show all zones",
+      "pages": "Pages of zones",
+      "place": "{{first, number}}–{{last, number}} of {{total, number}}"
+    },
     "tabs": {
       "label": "Parts of the zone",
       "members": "Members",
@@ -3357,7 +3374,6 @@
       "hint": "Name, data or comment",
       "clear": "Clear the search",
       "types": "Show only one type",
-      "count": "{{total, number}}",
       "found_one": "{{count, number}} record matches",
       "found": "{{count, number}} records match",
       "reading_one": "{{count, number}} record matches so far. The page reads the rest of the zone.",

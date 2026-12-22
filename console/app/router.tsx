@@ -22,6 +22,7 @@ import { searchParams } from "@/features/search-lists/ask"
 import { SettingsForm } from "@/features/settings/form"
 import { AuthFrame } from "@/components/shell/auth-frame"
 import { DashboardFrame } from "@/components/shell/dashboard-frame"
+import { zonesSearch } from "@/features/zones/list-find"
 import { Zones } from "@/features/zones/page"
 import { ZonePage } from "@/features/zones/zone-page"
 import { parseSearch, stringifySearch, textKeys } from "@/lib/nav-target"
@@ -97,7 +98,7 @@ const serverLog = createRoute({
 const blocklists = createRoute({ ...inFrame, path: "blocklists", component: Blocklists })
 const rules = createRoute({ ...inFrame, path: "rules", validateSearch: tabSearch, component: Rules })
 const devices = createRoute({ ...inFrame, path: "devices", validateSearch: devicesSearch, component: Devices })
-const zones = createRoute({ ...inFrame, path: "zones", component: Zones })
+const zones = createRoute({ ...inFrame, path: "zones", validateSearch: zonesSearch, component: Zones })
 // Search lists keeps its view in the query string, because a DNS name holds dots.
 const searchLists = createRoute({
   ...inFrame,
