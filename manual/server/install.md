@@ -2,7 +2,9 @@
 
 Three ways in. Each needs the binary, and the binary comes from a release or from a build of your
 own. On Linux with systemd, start with [Install with the script](#install-with-the-script).
-[A release](#a-release) says where a release is and how to check it. There is no package yet.
+On a Mac, use [Install with Homebrew](#install-with-homebrew).
+[A release](#a-release) says where a release is and how to check it. There is no package of a Linux
+distribution yet.
 
 | Way              | Pick it when                                                       |
 | ---------------- | ------------------------------------------------------------------ |
@@ -50,6 +52,45 @@ Three more arguments are useful:
 [The install script and its temporary directory](#the-install-script-and-its-temporary-directory)
 says which directories the script accepts.
 
+## Install with Homebrew
+
+[Homebrew](https://brew.sh) installs Tadoru on a Mac with Apple silicon and macOS 13 or later, and on
+Linux. The formula exists from version 0.1.0-alpha.2 on. An Intel Mac has no build.
+
+```bash
+brew install bitcldr/tap/tadoru
+brew services start tadoru
+```
+
+The service runs as your user, starts again at each login, and keeps all its files in one directory:
+`tadoru` in the `var` directory of Homebrew. Give a command the same directories as the service:
+
+```bash
+dir="$(brew --prefix)/var/tadoru"
+cat "$dir/state/setup-token"
+tadoru health --data-dir "$dir" --runtime-dir "$dir/run"
+```
+
+The first command names the directory, and the second one shows the setup token.
+[The first start](#the-first-start) says what to do with it.
+
+The service answers on `127.0.0.1:5300`. macOS gives port 53 of an address to root alone, so this
+service cannot be the DNS server of your network. It is a way to try Tadoru, or to use it behind
+another program. For a server of a network, use a Linux machine and
+[Install with the script](#install-with-the-script).
+
+To upgrade, take a backup first, as [Upgrade](#upgrade) says. Then replace the program and restart the
+service:
+
+```bash
+brew update
+brew upgrade tadoru
+brew services restart tadoru
+```
+
+While no full release exists, the formula gives the newest pre-release. After the first full release,
+it gives full releases alone.
+
 ## A release
 
 The [releases page](https://github.com/bitcldr/tadoru/releases) of the repository lists each
@@ -60,6 +101,7 @@ which `SHA256SUMS` does not list.
 | ------------------------------------- | --------------------------------------------------------------------------------- |
 | `tadoru-<version>-linux-amd64.tar.gz` | The binary for 64-bit x86, `install.sh`, its unit `tadoru.service`, and `LICENSE` |
 | `tadoru-<version>-linux-arm64.tar.gz` | The same for 64-bit ARM, such as a Raspberry Pi with a 64-bit system              |
+| `tadoru-<version>-macos-arm64.tar.gz` | The binary for a Mac with Apple silicon, and `LICENSE`. From 0.1.0-alpha.2 on     |
 | `tadoru-install.sh`                   | The install script of the release. A release made before it has none              |
 | `SHA256SUMS`                          | The SHA-256 of each archive, and of the install script `tadoru-install.sh`        |
 
@@ -68,7 +110,7 @@ The binary of a release holds the web console. You turn the console on with a se
 `ghcr.io/bitcldr/tadoru:<version>`. One tag serves both machines, and the image holds the same
 binary as the archive, console included.
 
-The binary needs Linux with the GNU C library 2.31 or later. Debian 11, the 64-bit Raspberry Pi
+The Linux binary needs the GNU C library 2.31 or later. Debian 11, the 64-bit Raspberry Pi
 OS 11 and Ubuntu 20.04 have it, and so does each later release of them. A system with another C
 library, such as Alpine Linux, cannot run the binary. Use the image there.
 
@@ -165,8 +207,14 @@ git push origin v0.2.0-alpha.1
 
 The tag must be `v` and the version in `Cargo.toml`, byte for byte, in one of the four forms above.
 It must also rank above every earlier release tag. The run builds the archives and the image, tests
-them on both machines, and then publishes the release and the image. Another tag, or a tag that
+them on each machine, and then publishes the release and the image. Last, it writes the formula of the
+release into the Homebrew tap `bitcldr/homebrew-tap`. Another tag, or a tag that
 breaks a rule, makes no release, and the log of the run names the rule.
+
+The macOS archive and the formula need two settings of the repository. The variable `MACOS_RELEASES`
+must be `true`: with any other value, a release has the Linux archives alone and the tap stays as it
+is. The secret `HOMEBREW_TAP_TOKEN` must hold a token that can write to the contents of the tap. If the
+job `the Homebrew formula` fails, the release is already out. Fix the cause, and run that job again.
 
 A run of the workflow by hand, on `main`, builds and tests the version in `Cargo.toml` in the same
 way. It publishes nothing.
