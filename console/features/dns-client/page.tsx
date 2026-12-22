@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Page, PageHeader } from "@/components/shell/page-header"
 import { Failure, Loading, ProblemLines } from "@/components/feedback/states"
 import { EmptyPage } from "@/components/shell/empty-page"
 import { useSession } from "@/contexts/session"
@@ -81,11 +82,8 @@ function DnsClient() {
   const underForm = place.at === "form"
   const shown = ask.isPending || (settled && place.at === "result")
   return (
-    <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <header className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold">{t("dnsClient.title")}</h1>
-        <p className="text-muted-foreground max-w-prose">{t("dnsClient.intro")}</p>
-      </header>
+    <Page>
+      <PageHeader title={t("dnsClient.title")} about={t("dnsClient.intro")} />
       <AskForm id={id} refusal={refusal} busy={ask.isPending} onAsk={send} onLockChange={setLocked} />
       {ask.isIdle ? <p className="text-muted-foreground">{t("dnsClient.before")}</p> : null}
       {underForm ? <ProblemLines id={`${id}-refusal`} problem={problem} /> : null}
@@ -115,6 +113,6 @@ function DnsClient() {
           )}
         </section>
       ) : null}
-    </div>
+    </Page>
   )
 }

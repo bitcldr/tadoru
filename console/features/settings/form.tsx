@@ -2,6 +2,7 @@ import { useNavigate } from "@tanstack/react-router"
 import { Fragment, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Page, PageHeader } from "@/components/shell/page-header"
 import { Failure, Loading, ProblemLines, StaleProblem } from "@/components/feedback/states"
 import { resolutionInput } from "@/features/settings/catalog"
 import { conflictId } from "@/features/settings/conflict"
@@ -115,18 +116,20 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
   }
 
   return (
-    <div className="flex flex-col gap-6 px-4 pt-8 pb-8 md:px-8">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <h1 className="text-2xl font-semibold">{t(`settings.${PAGE[file]}.title`)}</h1>
-          <p className="text-muted-foreground text-sm">
+    <Page>
+      <PageHeader
+        title={t(`settings.${PAGE[file]}.title`)}
+        about={
+          <>
             {t("settings.fileLabel")} <span className="font-mono">{t(`settings.${PAGE[file]}.file`)}</span>
-          </p>
-        </div>
-        <Button variant="outline" size="sm" disabled={reading} onClick={readAgain}>
-          {t("settings.readAgain")}
-        </Button>
-      </header>
+          </>
+        }
+        actions={
+          <Button variant="outline" size="sm" disabled={reading} onClick={readAgain}>
+            {t("settings.readAgain")}
+          </Button>
+        }
+      />
       {body}
       {writer && count > 0 && draft !== null ? (
         <SaveBar
@@ -149,7 +152,7 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
           }
         />
       ) : null}
-    </div>
+    </Page>
   )
 }
 

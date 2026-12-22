@@ -3,6 +3,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useEffect, useId, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Page, PageHeader } from "@/components/shell/page-header"
 import { Failure, Loading, ProblemLines } from "@/components/feedback/states"
 import { devicesQuery } from "@/lib/api/devices"
 import { keys } from "@/lib/api/keys"
@@ -90,11 +91,8 @@ export function SearchLists() {
 
   const shown = ask !== null && failure !== "refused" && failure !== "no-client"
   return (
-    <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <header className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold">{t("search.title")}</h1>
-        <p className="text-muted-foreground max-w-prose">{t("search.intro")}</p>
-      </header>
+    <Page>
+      <PageHeader title={t("search.title")} about={t("search.intro")} />
       <SearchForm id={id} fields={fields} errors={errors} busy={query.isFetching} onSearch={onSearch} />
       {check === null ? <p className="text-muted-foreground">{t("search.before")}</p> : null}
       {failure === "refused" ? <ProblemLines id={`${id}-refusal`} problem={query.error} /> : null}
@@ -120,7 +118,7 @@ export function SearchLists() {
         // A new answer closes the cards that the user opened.
         <Matches key={query.dataUpdatedAt} answer={query.data} tab={tab} onTab={openTab} />
       ) : null}
-    </div>
+    </Page>
   )
 }
 

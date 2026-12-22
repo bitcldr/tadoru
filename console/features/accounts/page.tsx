@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Page, PageHeader } from "@/components/shell/page-header"
 import { EditAccountDialog } from "@/features/accounts/edit-form"
 import { HistoryTable } from "@/features/accounts/history"
 import { NewAccountDialog } from "@/features/accounts/new-form"
@@ -119,18 +120,21 @@ export function Accounts() {
   }
 
   return (
-    <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold">{t("accounts.title")}</h1>
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" disabled={rows === null} onClick={() => setMaking(true)}>
-            {t("accounts.new")}
-          </Button>
-          <Button variant="outline" size="sm" disabled={reading || busy} onClick={readAgain}>
-            {t("accounts.readAgain")}
-          </Button>
-        </div>
-      </header>
+    <Page>
+      <PageHeader
+        title={t("accounts.title")}
+        about={t("accounts.intro")}
+        actions={
+          <>
+            <Button variant="outline" size="sm" disabled={reading || busy} onClick={readAgain}>
+              {t("accounts.readAgain")}
+            </Button>
+            <Button size="sm" disabled={rows === null} onClick={() => setMaking(true)}>
+              {t("accounts.new")}
+            </Button>
+          </>
+        }
+      />
       {body}
       <section className="flex flex-col gap-3" aria-labelledby="accounts-tokens">
         <h2 id="accounts-tokens" className="font-semibold">
@@ -188,6 +192,6 @@ export function Accounts() {
         />
       ) : null}
       {revoke.dialog}
-    </div>
+    </Page>
   )
 }

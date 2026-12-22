@@ -3,6 +3,7 @@ import { useSearch } from "@tanstack/react-router"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Page, PageHeader } from "@/components/shell/page-header"
 import { OlderFooter } from "@/components/feedback/older-pages"
 import { Empty, Failure, Loading, StaleProblem } from "@/components/feedback/states"
 import { RollBack } from "@/features/history/roll-back"
@@ -159,16 +160,16 @@ export function History() {
   }
 
   return (
-    <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h1 className="text-2xl font-semibold">{t("revisions.title")}</h1>
-          <p className="text-muted-foreground text-sm">{t("revisions.intro")}</p>
-        </div>
-        <Button variant="outline" size="sm" disabled={reading || rolling} onClick={readAgain}>
-          {t("revisions.readAgain")}
-        </Button>
-      </header>
+    <Page>
+      <PageHeader
+        title={t("revisions.title")}
+        about={t("revisions.intro")}
+        actions={
+          <Button variant="outline" size="sm" disabled={reading || rolling} onClick={readAgain}>
+            {t("revisions.readAgain")}
+          </Button>
+        }
+      />
       {body}
       {asked !== null ? (
         <RollBack
@@ -181,6 +182,6 @@ export function History() {
           onReadList={readAgain}
         />
       ) : null}
-    </div>
+    </Page>
   )
 }

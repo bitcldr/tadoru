@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Page, PageHeader } from "@/components/shell/page-header"
 import { Empty, Failure, Loading, StaleProblem } from "@/components/feedback/states"
 import { EmptyPage } from "@/components/shell/empty-page"
 import { Button } from "@/components/ui/button"
@@ -66,22 +67,25 @@ function SharedKeys({ admin }: { admin: boolean }) {
     body = <KeyTable rows={list.keys} actions={admin ? remove.actions : null} />
   }
   return (
-    <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-2">
-          <h1 ref={title} tabIndex={-1} className="text-2xl font-semibold outline-none">
-            {t("sharedKeys.title")}
-          </h1>
-          <p className="text-muted-foreground max-w-prose">{t("sharedKeys.intro")}</p>
-          {admin ? null : <p className="text-muted-foreground max-w-prose text-sm">{t("sharedKeys.adminOnly")}</p>}
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" size="sm" disabled={reading} onClick={readAgain}>
-            {t("sharedKeys.readAgain")}
-          </Button>
-          {newKey}
-        </div>
-      </header>
+    <Page>
+      <PageHeader
+        title={t("sharedKeys.title")}
+        titleRef={title}
+        about={
+          <>
+            <p>{t("sharedKeys.intro")}</p>
+            {admin ? null : <p className="mt-1">{t("sharedKeys.adminOnly")}</p>}
+          </>
+        }
+        actions={
+          <>
+            <Button variant="outline" size="sm" disabled={reading} onClick={readAgain}>
+              {t("sharedKeys.readAgain")}
+            </Button>
+            {newKey}
+          </>
+        }
+      />
       {list === undefined ? null : <StaleProblem problem={read.error} />}
       {remove.kept ? <NotRemovedBox kept={remove.kept} onClose={remove.dropKept} /> : null}
       {body}
@@ -91,7 +95,7 @@ function SharedKeys({ admin }: { admin: boolean }) {
           {remove.ask}
         </>
       ) : null}
-    </div>
+    </Page>
   )
 }
 

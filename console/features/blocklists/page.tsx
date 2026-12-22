@@ -4,6 +4,7 @@ import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Page, PageHeader } from "@/components/shell/page-header"
 import { AcceptQuestion, RefreshAll, useRowPass } from "@/features/blocklists/actions"
 import { CatalogDrawer } from "@/features/blocklists/catalog-drawer"
 import { DeleteReview, menuItems, RemoveQuestion } from "@/features/blocklists/edit-parts"
@@ -283,40 +284,40 @@ export function Blocklists() {
   }
 
   return (
-    <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h1 className="text-2xl font-semibold">{t("blocklists.title")}</h1>
-          {sources && sources.length > 0 ? <Totals sources={sources} /> : null}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={reading || edit.reading || edit.saving || passing}
-            onClick={readBoth}
-          >
-            {t("blocklists.readAgain")}
-          </Button>
-          {writer && sources && sources.length > 0 ? (
-            <RefreshAll
-              sources={sources}
-              waiting={reading || rowRunning !== null || edit.saving}
-              onRunning={setAllRunning}
-            />
-          ) : null}
-          {writer && state.loaded ? (
-            <Button variant="outline" size="sm" onClick={() => setKnownOpen(true)}>
-              {t("blocklists.known.open")}
+    <Page>
+      <PageHeader
+        title={t("blocklists.title")}
+        about={sources && sources.length > 0 ? <Totals sources={sources} /> : null}
+        actions={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={reading || edit.reading || edit.saving || passing}
+              onClick={readBoth}
+            >
+              {t("blocklists.readAgain")}
             </Button>
-          ) : null}
-          {writer && state.loaded ? (
-            <Button ref={addButton} size="sm" onClick={() => forms.openForm({ list: "source", key: "new" })}>
-              {t("blocklists.add")}
-            </Button>
-          ) : null}
-        </div>
-      </div>
+            {writer && sources && sources.length > 0 ? (
+              <RefreshAll
+                sources={sources}
+                waiting={reading || rowRunning !== null || edit.saving}
+                onRunning={setAllRunning}
+              />
+            ) : null}
+            {writer && state.loaded ? (
+              <Button variant="outline" size="sm" onClick={() => setKnownOpen(true)}>
+                {t("blocklists.known.open")}
+              </Button>
+            ) : null}
+            {writer && state.loaded ? (
+              <Button ref={addButton} size="sm" onClick={() => forms.openForm({ list: "source", key: "new" })}>
+                {t("blocklists.add")}
+              </Button>
+            ) : null}
+          </>
+        }
+      />
       {off && state.loaded ? <SettingOff /> : null}
       {query.error && state.loaded ? <StateProblem problem={query.error} /> : null}
       {edit.panel.problem && state.loaded ? <ProblemLines problem={edit.panel.problem} /> : null}
@@ -465,7 +466,7 @@ export function Blocklists() {
           edit.remove("source", removing.key)
         }}
       />
-    </div>
+    </Page>
   )
 }
 
@@ -507,7 +508,7 @@ function Totals({ sources }: { sources: SourceReport[] }) {
   const { t, i18n } = useTranslation()
   const totals = totalsOf(sources)
   return (
-    <p className="text-muted-foreground flex flex-wrap gap-x-3 text-sm tabular-nums">
+    <p className="flex flex-wrap gap-x-3">
       <span>{t("blocklists.totalLists", { count: totals.lists })}</span>
       {ruleParts(totals).map((part) => (
         <span key={part.key}>{t(part.key, part.values)}</span>

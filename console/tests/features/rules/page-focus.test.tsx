@@ -140,3 +140,28 @@ test("after an edit the focus goes back to the menu of its row", async () => {
   await fillName(user, "ads.example.net")
   await waitFor(() => assert.equal(focused(), "Actions of ads.example.net"))
 })
+
+test("a click on a name opens its form, and the focus goes back to the name", async () => {
+  const user = userEvent.setup()
+  mount()
+  await user.click(await screen.findByRole("button", { name: "Edit ads.example" }))
+  const form = await screen.findByRole("dialog")
+  assert.equal((within(form).getByRole("textbox", { name: "Name" }) as HTMLInputElement).value, "ads.example")
+  await user.keyboard("{Escape}")
+  await waitFor(() => assert.equal(focused(), "Edit ads.example"))
+})
+
+test("a click on the rest of a row opens the same form, and a click on its menu does not", async () => {
+  const user = userEvent.setup()
+  mount()
+  const menu = await screen.findByRole("button", { name: "Actions of tracker.example" })
+  await user.click(menu)
+  await screen.findByRole("menuitem", { name: "Edit" })
+  assert.equal(screen.queryByRole("dialog"), null)
+  await user.keyboard("{Escape}")
+  const row = menu.closest("li")
+  assert.ok(row)
+  await user.click(row)
+  const form = await screen.findByRole("dialog")
+  assert.equal((within(form).getByRole("textbox", { name: "Name" }) as HTMLInputElement).value, "tracker.example")
+})

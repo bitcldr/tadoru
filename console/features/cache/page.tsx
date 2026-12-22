@@ -3,6 +3,7 @@ import { useSearch } from "@tanstack/react-router"
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Page, PageHeader } from "@/components/shell/page-header"
 import { StaleProblem } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -69,19 +70,19 @@ export function CacheBrowser() {
   }
 
   return (
-    <div className="@container flex flex-col gap-6 px-4 py-8 md:px-8">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <h1 className="text-2xl font-semibold">{t("cache.title")}</h1>
-          <Size view={whole} failed={root.isError} />
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" disabled={reading} onClick={() => void readAgain()}>
-            {t("cache.readAgain")}
-          </Button>
-          {whole ? <FlushAll flushes={flushes} /> : null}
-        </div>
-      </div>
+    <Page className="@container">
+      <PageHeader
+        title={t("cache.title")}
+        about={<Size view={whole} failed={root.isError} />}
+        actions={
+          <>
+            <Button variant="outline" size="sm" disabled={reading} onClick={() => void readAgain()}>
+              {t("cache.readAgain")}
+            </Button>
+            {whole ? <FlushAll flushes={flushes} /> : null}
+          </>
+        }
+      />
       {root.data && !reading ? <StaleProblem problem={root.error} /> : null}
       <div className="grid rounded-lg border @4xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <NamesPane
@@ -100,7 +101,7 @@ export function CacheBrowser() {
         />
       </div>
       {flushes.question}
-    </div>
+    </Page>
   )
 }
 
@@ -109,9 +110,5 @@ function Size({ view, failed }: { view: CacheView | null; failed: boolean }) {
   const { t, i18n } = useTranslation()
   if (view === null) return failed ? null : <Skeleton className="h-5 w-52" />
   const { names, bytes } = view.totals.answers
-  return (
-    <p className="text-muted-foreground text-sm tabular-nums">
-      {t("cache.size", { count: names, size: formatBytes(bytes, i18n.language) })}
-    </p>
-  )
+  return <p>{t("cache.size", { count: names, size: formatBytes(bytes, i18n.language) })}</p>
 }

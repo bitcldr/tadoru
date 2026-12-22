@@ -16,7 +16,7 @@ Import and export show only on a server that has their routes.
 
 ## The header line
 
-Next to the title "Rules", one line gives the counts of the three lists, for example "12 blocked
+Under the title "Rules", one line gives the counts of the three lists, for example "12 blocked
 names", "3 allowed names" and "2 patterns".
 
 ## The tabs
@@ -36,7 +36,7 @@ link opens the same tab. On a phone, the row of tabs scrolls sideways.
 
 Type in "Find a name" to show only the rows that hold the text, in any case. The text can be a part
 of a name, of a pattern, or of a note. If you open another tab, the filter stays. To show every
-row again, clear the field.
+row again, click the cross in the field.
 
 If the server refused a name or a pattern and the filter hides its row, the words of the server
 show above the list, with the file and the setting that they name. Clear the field to see the row
@@ -73,7 +73,8 @@ A change stays in your browser until you save it. One save sends every list that
 2. To add a name, click "Add a blocked name" or "Add an allowed name". A panel opens at the right
    side of the page, beside the list. On a phone, it rises from the bottom. Type the name in
    "Name", and why you add it in "Note". Then click "Done".
-3. To change a name, click the button with three dots at the end of its row, then "Edit".
+3. To change a name, click its row. The same panel opens with the name and the note. The button with
+   three dots at the end of the row also has "Edit".
 4. To remove a name, click the button with three dots, then "Remove". The page asks "Remove
    ads.example.com?" first. Then the row stays, struck out, with "Undo", until the save. A name
    that you added after the last save goes at once, with no row.
@@ -135,8 +136,8 @@ A pattern goes into the same draft as the names, with the same review, save, ref
 after another change.
 
 1. Open the tab "Patterns".
-2. To add a pattern, click "Add a pattern". To change one, click the button with three dots at the
-   end of its row, then "Edit".
+2. To add a pattern, click "Add a pattern". To change one, click its row, or click the button with
+   three dots at the end of the row, then "Edit".
 3. Fill in the panel, then click "Done":
    - "Pattern": a regular expression, a short text that describes the shape of a name. It matches
      anywhere in the name, in lower case and with no dot at the end. A dot alone matches any
