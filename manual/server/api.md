@@ -1482,6 +1482,54 @@ curl -s --unix-socket $S -H "$A" \
 }
 ```
 
+### POST /api/node/transfer-identity
+
+Make the client identity of transfers of this node, or with `{"replace": true}` make a new one in
+the place of the one in force. A replace gives a new pin: each primary that pins the old one
+refuses this node until it gets the new one. No answer and no line of the log holds the key.
+
+One make runs at a time. A make that outlasts the wait of its request goes on, and the log says
+how it ended: read `GET` and compare the pin before you send a replace again.
+
+Role: `admin`. On the socket, the server's own uid or root needs no credential. A token or a
+session sent on the socket is judged by its role.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| body | `replace` | boolean | no | `true` makes a new identity in the place of the one in force, readable or not, with a new pin. Each primary that pins the old one then refuses this node until it gets the new pin. `false`, or no member, makes one only where none is in force. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 201 | [`TransferIdentityMade`](#schema-transferidentitymade) as `application/json` | The new identity in force, and whether it replaced one |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | `unreadable-body`: the body is not JSON, or is empty. The problem holds nothing of the body. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | `transfer-identity-exists`: a make without `replace` where an identity is in force. `transfer-identity-unreadable`: a make without `replace` where the identity in force does not read. A replace makes a new one, with a new pin |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | `unreadable-body`: the body is not one object, names a member twice, names a member other than `replace`, or holds a `replace` that is not a boolean. The problem holds nothing of the body |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | `busy`: another make runs. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `transfer-identity-busy`: a backup or another change held the store until the deadline of this request, or the server could not start the make before then, so no change of the identity started, with `Retry-After: 5`. `transfer-identity-unopened`: the store did not open. `transfer-identity-unwritten`: the change did not take, and the identity of before stands. `transfer-identity-uncertain`: whether the change took is not known, or the make did not answer within 20 seconds, or within the 35 seconds of the request: read `GET` and compare the pin before a replace. `unavailable`: nothing answers the route. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"replace":true}' \
+  http://localhost/api/node/transfer-identity
+```
+
+```json
+{
+  "certificate": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
+  "certificate_sha256": "3F:9A:...:C1",
+  "not_after": 2111360000,
+  "not_before": 1796000000,
+  "public_key_sha256": "mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8=",
+  "replaced": true
+}
+```
+
 ### GET /api/server
 
 How this server resolves.
@@ -9295,6 +9343,32 @@ The client identity of transfers of this node, all of it public. No field holds 
 | `not_after` | integer | yes | `notAfter` of the leaf, in Unix seconds: ten years after `not_before`. |
 | `not_before` | integer | yes | `notBefore` of the leaf, in Unix seconds: the floor of the clock gate at the start of the process that made it, which can be days before the make. |
 | `public_key_sha256` | string | yes | SHA-256 over the `SubjectPublicKeyInfo` of the leaf, in padded standard base64: the pin, in the form that `client_certificate` of a transfer rule of a primary takes. |
+
+<a id="schema-transferidentityask"></a>
+
+### TransferIdentityAsk
+
+The body of `POST /api/node/transfer-identity`: `{}`, or `{"replace": true}`. The route reads it
+with a fixed reader of its own, so this type is for the document alone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `replace` | boolean | no | `true` makes a new identity in the place of the one in force, readable or not, with a new pin. Each primary that pins the old one then refuses this node until it gets the new pin. `false`, or no member, makes one only where none is in force. |
+
+<a id="schema-transferidentitymade"></a>
+
+### TransferIdentityMade
+
+A client identity of transfers that a make wrote: the fields of the read, and what it replaced.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `certificate` | string | yes | The new leaf alone, one block of PEM. |
+| `certificate_sha256` | string | yes | SHA-256 over the DER of the new leaf, as pairs of uppercase hexadecimal digits split by colons. |
+| `not_after` | integer | yes | `notAfter` of the new leaf, in Unix seconds. |
+| `not_before` | integer | yes | `notBefore` of the new leaf, in Unix seconds. |
+| `public_key_sha256` | string | yes | SHA-256 over the `SubjectPublicKeyInfo` of the new leaf, in padded standard base64: the new pin. |
+| `replaced` | boolean | yes | True where the make took the place of an identity, readable or not. Each primary that pinned the old one refuses this node until it gets the new pin. |
 
 <a id="schema-transferrow"></a>
 

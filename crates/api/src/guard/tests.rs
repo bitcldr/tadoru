@@ -142,7 +142,10 @@ fn guarded(state: crate::ApiState, door: Door) -> axum::Router {
             "/api/node/secrets/{name}",
             axum::routing::put(ran).delete(ran),
         )
-        .route("/api/node/transfer-identity", axum::routing::get(ran))
+        .route(
+            "/api/node/transfer-identity",
+            axum::routing::get(ran).post(ran),
+        )
         .route("/api/tsig-keys", axum::routing::get(ran).post(ran))
         .route("/api/tsig-keys/{name}", axum::routing::delete(ran))
         .route_layer(axum::middleware::from_fn_with_state(state, role))
@@ -354,12 +357,13 @@ async fn the_socket_counts_for_a_row_that_takes_it() {
 }
 
 /// The guard alone, before any handler: on the socket, the kernel's word with no credential lets
-/// the routes of the secrets of the node, of the TSIG keys and the read of the client identity of
-/// transfers through, and nothing else of an admin. The same word on a TCP door, a bad token or a
-/// session cookie in a second `Cookie` header beside it, or the socket with no word, never reach
-/// the handler. A viewer token on the read of the client identity is 403. Break: drop
-/// `Needs::Admin` from the match of `admit`, its check of the door, or its check of `presented`,
-/// one at a time, or `socket: true` from the row of the client identity.
+/// the routes of the secrets of the node, of the TSIG keys and the read and the make of the client
+/// identity of transfers through, and nothing else of an admin. The same word on a TCP door, a bad
+/// token or a session cookie in a second `Cookie` header beside it, or the socket with no word,
+/// never reach the handler. A viewer token on the read of the client identity is 403, and an
+/// operator token on its make is 403. Break: drop `Needs::Admin` from the match of `admit`, its
+/// check of the door, or its check of `presented`, one at a time, or `socket: true` from a row of
+/// the client identity, or give its make `Needs::Operator`.
 #[tokio::test]
 async fn the_guard_admits_the_socket_for_the_secrets_alone() {
     let routes = [
@@ -370,6 +374,7 @@ async fn the_guard_admits_the_socket_for_the_secrets_alone() {
         ("POST", "/api/tsig-keys"),
         ("DELETE", "/api/tsig-keys/xfr.example.com"),
         ("GET", "/api/node/transfer-identity"),
+        ("POST", "/api/node/transfer-identity"),
     ];
     for (method, path) in routes {
         // A server of its own for each route, so the bad tokens of one never reach the limit of
@@ -423,6 +428,36 @@ async fn the_guard_admits_the_socket_for_the_secrets_alone() {
             .await,
             (StatusCode::FORBIDDEN, false),
             "a viewer at {door:?}"
+        );
+    }
+    // The make of the client identity needs an admin, so an operator token is refused there, and
+    // an admin token is let through.
+    let (_dir, state, _manager, operator) = crate::testing::served_as(Role::Operator);
+    let (_dir, admins, _manager, admin) = crate::testing::served_as(Role::Admin);
+    for door in [Door::Socket, Door::Api] {
+        assert_eq!(
+            ask(
+                &guarded(state.clone(), door),
+                "POST",
+                "/api/node/transfer-identity",
+                Some(&operator),
+                false
+            )
+            .await,
+            (StatusCode::FORBIDDEN, false),
+            "an operator at {door:?}"
+        );
+        assert_eq!(
+            ask(
+                &guarded(admins.clone(), door),
+                "POST",
+                "/api/node/transfer-identity",
+                Some(&admin),
+                false
+            )
+            .await,
+            (StatusCode::OK, true),
+            "an admin at {door:?}"
         );
     }
     // An admin row with no socket keeps refusing the word.
@@ -1224,10 +1259,11 @@ fn a_read_takes_no_body_and_a_change_has_a_limit() {
     }
 }
 
-/// The socket's word counts for a route that needs a viewer or an operator, and for the four
-/// rows of an admin that change a secret of the node or a TSIG key, never for an open route or for
-/// one of an account's own credentials. Break: give `POST /api/accounts` the socket, or take it
-/// from a row of the TSIG keys.
+/// The socket's word counts for a route that needs a viewer or an operator, and for the five rows
+/// of an admin: the four that change a secret of the node or a TSIG key, and the make of the client
+/// identity of transfers. Never for another row of an admin, an open route or one of an account's
+/// own credentials. Break: give `POST /api/accounts` the socket, or take it from a row of the TSIG
+/// keys, or take it from the make of the client identity.
 #[test]
 fn the_socket_counts_for_viewer_and_operator_rows_and_the_secret_changes() {
     let mut admin = Vec::new();
@@ -1248,6 +1284,7 @@ fn the_socket_counts_for_viewer_and_operator_rows_and_the_secret_changes() {
             (Method::DELETE, "/api/node/secrets/{name}"),
             (Method::POST, "/api/tsig-keys"),
             (Method::DELETE, "/api/tsig-keys/{name}"),
+            (Method::POST, "/api/node/transfer-identity"),
         ]
     );
 }

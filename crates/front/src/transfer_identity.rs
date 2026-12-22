@@ -169,13 +169,12 @@ pub enum MakeError {
     /// The write of the files failed, and the store owes nothing: the identity of before stands.
     #[error("the client identity of transfers could not be written: {0}")]
     Unwritten(String),
-    /// A change failed while the store owes a put-back of the old `current`, which it could not
-    /// make: the disk may name the new generation, and a restart may load it. Each next change,
-    /// and each ensure, tries the put-back first.
-    #[error(
-        "whether the change of the client identity of transfers took is not known, and the store \
-         did not put the old current back: {0}"
-    )]
+    /// The disk may name the new generation, and a restart may load it: a change failed while the
+    /// store owes a put-back of the old `current`, which it could not make, or a commit worked and
+    /// its new generation did not read back. Each next change, and each ensure, goes to the flock
+    /// first, tries a put-back that is owed, and writes the state again from the generation in
+    /// force that the store holds.
+    #[error("whether the change of the client identity of transfers took is not known: {0}")]
     Uncertain(String),
 }
 
@@ -271,6 +270,10 @@ struct Shared {
     /// test.
     #[cfg(test)]
     after_the_commit: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Whether the next change whose commit works fails its read of the new generation, for a
+    /// test.
+    #[cfg(test)]
+    unread_after_the_commit: std::sync::atomic::AtomicBool,
     /// Where the next read of [`TransferIdentity::seen`] says how far it came, once, for a test.
     #[cfg(test)]
     probes: Mutex<Option<std::sync::mpsc::Sender<tests::Probe>>>,
@@ -413,6 +416,8 @@ impl TransferIdentity {
                 after_the_install: Mutex::new(None),
                 #[cfg(test)]
                 after_the_commit: Mutex::new(None),
+                #[cfg(test)]
+                unread_after_the_commit: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]
                 probes: Mutex::new(None),
                 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -816,7 +821,27 @@ impl TransferIdentity {
             }
         };
         drop(pending);
-        let identity = Arc::new(Identity::of(&generation).map_err(MakeError::Unwritten)?);
+        let read = Identity::of(&generation);
+        #[cfg(test)]
+        let read = match self
+            .shared
+            .unread_after_the_commit
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            true => Err(String::from(crate::certificates::LEAF_UNPARSED)),
+            false => read,
+        };
+        // The commit worked, so `current` names the new generation, and a restart can load it. The
+        // state still names the old one, so the change stays said, as after a change that unwinds:
+        // each later ensure and ask goes to the flock, and writes the state again from the
+        // generation in force that the store holds since this commit, with no new read of the disk.
+        let identity = match read {
+            Ok(identity) => Arc::new(identity),
+            Err(reason) => {
+                std::mem::forget(_running);
+                return Err(MakeError::Uncertain(reason));
+            }
+        };
         *self.shared.state() = IdentityState::Ready(Arc::clone(&identity));
         log_made(&identity, replaced);
         Ok(Made { identity, replaced })
@@ -927,6 +952,15 @@ impl TransferIdentity {
             .after_the_commit
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(run);
+    }
+
+    /// Make the next change whose commit works fail its read of the new generation, as a leaf that
+    /// did not read back would.
+    #[cfg(test)]
+    pub(crate) fn fault_the_read_after_the_commit(&self) {
+        self.shared
+            .unread_after_the_commit
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Where the next read of [`TransferIdentity::seen`] sends its first probe.

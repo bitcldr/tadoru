@@ -1016,7 +1016,7 @@ Where the identity in force does not read, the log warns `zone <id> shows the cl
 transfers, which does not read`, and the revision goes on. The server never makes a new identity in
 its place by itself, because a new one has a new pin that no primary knows.
 
-### A client identity that the API will not show
+### A client identity that the API will not show or make
 
 `GET /api/node/transfer-identity` shows the client identity of transfers: its pin, the fingerprint
 and the PEM of its certificate, and its dates. It needs an operator or an admin, or the socket of
@@ -1026,8 +1026,8 @@ force does not read, the open keeps every directory. The read refuses with these
 
 | Status | `type` | Means | What to do |
 | --- | --- | --- | --- |
-| 404 | `transfer-identity-absent` | The node made no client identity yet | A revision that names `primary_client_certificate = true` makes it |
-| 503 | `transfer-identity-unreadable` | The identity in force does not read. A key that does not match its certificate is one case. A chain of more than one certificate is another. So is a `current` that names no generation, or a directory or a link at `current` | Stop the server first: it reads the store only at its start, so each repair needs a restart. For a chain of two certificates, keep the first `CERTIFICATE` block of `chain.pem` alone, and then start the server, and the pin stays. For a backup, put back `current` and the generation that it names, both from one backup. Before you start the server, check that the restored key is the one that the primaries pin in `client_certificate` of their transfer rule: `openssl x509 -pubkey -noout -in chain.pem \| openssl pkey -pubin -outform der \| openssl dgst -sha256 -binary \| base64` prints the pin of the restored `chain.pem`. A backup from before a replace holds an older key, and the start then removes the generation that the primaries pin. After the start, `GET /api/node/transfer-identity` shows the pin as `public_key_sha256`. Remove a directory or a link at `current` by hand, and put `current` back. To remove `current` and put nothing back is a new key on purpose: the start removes every generation, and the next revision that names `primary_client_certificate = true` makes a new identity, with a new pin, which each primary must learn |
+| 404 | `transfer-identity-absent` | The node made no client identity yet | A revision that names `primary_client_certificate = true` makes it, and so does `POST /api/node/transfer-identity` with `{}` |
+| 503 | `transfer-identity-unreadable` | The identity in force does not read. A key that does not match its certificate is one case. A chain of more than one certificate is another. So is a `current` that names no generation, or a directory or a link at `current` | Stop the server first: it reads the store only at its start, so each repair needs a restart. For a chain of two certificates, keep the first `CERTIFICATE` block of `chain.pem` alone, and then start the server, and the pin stays. For a backup, put back `current` and the generation that it names, both from one backup. Before you start the server, check that the restored key is the one that the primaries pin in `client_certificate` of their transfer rule: `openssl x509 -pubkey -noout -in chain.pem \| openssl pkey -pubin -outform der \| openssl dgst -sha256 -binary \| base64` prints the pin of the restored `chain.pem`. A backup from before a replace holds an older key, and the start then removes the generation that the primaries pin. After the start, `GET /api/node/transfer-identity` shows the pin as `public_key_sha256`. Remove a directory or a link at `current` by hand, and put `current` back. To remove `current` and put nothing back is a new key on purpose: the start removes every generation, and the next revision that names `primary_client_certificate = true` makes a new identity, with a new pin, which each primary must learn. Or, with the server running, make a new identity on purpose with `POST /api/node/transfer-identity` and `{"replace": true}`: it has a new pin, and each primary that pins the old one then refuses this node until it gets the new pin |
 | 503 | `transfer-identity-unopened` | The store did not open: `pki/transfer-client/` of a wrong mode or owner, a link there, or a failed call of the system | Set the mode of `pki/transfer-client/` back to 0700, owned by the user of the server, and read again |
 | 503 | `transfer-identity-busy` | A backup or another change held the store, a change before did not settle, or its open did not end within the 5 seconds of the read. The answer carries `Retry-After: 5` | Read again. An open that started goes on, and the next read sees its result |
 
@@ -1036,6 +1036,25 @@ server's own user, reads the reason in `detail`, with the paths under the state 
 reads only that the identity does not read, or that the store did not open, and that an admin sees
 the reason. The warnings of the log name no reason either, because an operator reads the recent
 lines of the log.
+
+`POST /api/node/transfer-identity` makes the identity, and with `{"replace": true}` makes a new one
+in the place of the one in force, readable or not. `{"replace": false}` is the same as `{}`, and any
+other body is refused with words that repeat none of it. It needs an admin, or the socket of the
+server's own user with no credential. One make runs at a time, and a second one meanwhile gets
+`429 busy` with `Retry-After: 1`. The make waits 20 seconds for its answer. The store lets it in
+only for the first 15 of them, so a make that a backup held past that starts nothing. The log
+names each make with the account, or `uid:N` on the socket, how it ended, and the new pin where it
+made one, and never a reason of the store. A replace gives a new pin: each primary that pins the old
+one refuses this node until it gets the new pin. The make refuses with these types:
+
+| Status | `type` | Means | What to do |
+| --- | --- | --- | --- |
+| 409 | `transfer-identity-exists` | `{}` where an identity is in force | Nothing, to keep it. `{"replace": true}` makes a new one, with a new pin |
+| 409 | `transfer-identity-unreadable` | `{}` where the identity in force does not read | Repair it by hand as for the read above, with the server stopped, and the pin stays. Or send `{"replace": true}` for a new identity with a new pin |
+| 503 | `transfer-identity-busy` | A backup or another change held the store until 15 seconds into the make, or the server could not start the make before then, so no change of the identity started. A directory of the store that the make made can stay, and it holds no key. The answer carries `Retry-After: 5` | Read `GET` first, because an earlier `uncertain` can still hold. Then send the make again |
+| 503 | `transfer-identity-unopened` | The store did not open, whatever the body asked | As for the read above |
+| 503 | `transfer-identity-unwritten` | The change did not take: a write before the rename of `current` failed, or the store put the old `current` back. The identity of before stands | Free the disk of the state root, or remove a directory at `current` by hand, and send the make again |
+| 503 | `transfer-identity-uncertain` | Whether the change took is not known. The store can still owe a put-back of the old `current`, from this change or one before: the put-back failed, or the store was held past the deadline while it owed one. Or the new `current` was written and did not read back. Or the make did not answer within its 20 seconds, or within the 35 seconds of the request, or ended with no answer, and it can still have taken | Wait, then read `GET` and compare the pin before you send a replace again. `GET` shows the identity that this process sees now, so it can show the old pin until the next change or a restart. Each next change tries a put-back that is owed first, and that can fail again. A restart can load another identity |
 
 ## A zone of yours at `localhost`
 

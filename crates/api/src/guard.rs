@@ -652,9 +652,9 @@ pub const ROUTES: &[Route] = &[
     ),
     // The secrets of the node and the TSIG keys. The socket's word counts for all six: its two uids
     // can write `secrets/node/` and `secrets/tsig/` on the disk already. The two changes of a
-    // secret of the node and the two changes of a TSIG key are the only rows of an admin that take
-    // it, and a test holds the table to that. A `DELETE` keeps a limit, and the guard reads and
-    // drops what it sends.
+    // secret of the node, the two changes of a TSIG key and the make of the client identity of
+    // transfers are the only rows of an admin that take it, and a test holds the table to that. A
+    // `DELETE` keeps a limit, and the guard reads and drops what it sends.
     read("/api/node/secrets", Needs::Operator, true),
     change(
         Method::PUT,
@@ -679,10 +679,17 @@ pub const ROUTES: &[Route] = &[
         true,
         SMALL_BODY,
     ),
-    // The client identity of transfers. The socket's word counts for this row: its two uids can
-    // write `pki/transfer-client/` on the disk already. It needs an operator, so the rows of an
-    // admin that take the socket stay the four above.
+    // The client identity of transfers. The socket's word counts for both rows: its two uids can
+    // write `pki/transfer-client/` on the disk already. The make is the fifth row of an admin that
+    // takes the socket, and a test holds the table to that. Its body holds no secret.
     read(crate::transfer_identity::PATH, Needs::Operator, true),
+    change(
+        Method::POST,
+        crate::transfer_identity::PATH,
+        Needs::Admin,
+        true,
+        SMALL_BODY,
+    ),
     change(
         Method::POST,
         "/api/accounts",
@@ -865,9 +872,10 @@ fn admit(request: &axum::extract::Request) -> Result<Admission, Problem> {
         && !crate::auth::presented(door, headers)
     {
         // The kernel's word stands for an operator, so it serves a row that needs a viewer or an
-        // operator. It serves a row of an admin only for the two changes of a secret of the node
-        // and the two changes of a TSIG key, which a test holds the table to. Never a row of one's
-        // own credentials, which has no account behind the word.
+        // operator. It serves a row of an admin only for the two changes of a secret of the node,
+        // the two changes of a TSIG key and the make of the client identity of transfers, which a
+        // test holds the table to. Never a row of one's own credentials, which has no account
+        // behind the word.
         return Ok(Admission::Open);
     }
     let changes = if matches!(*request.method(), Method::GET | Method::HEAD) {

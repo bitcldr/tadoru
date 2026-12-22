@@ -296,6 +296,7 @@ finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): fault
 finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): lock_budget: Mutex<Option<Duration>>
 finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): on_failed_open: Mutex<Option<Box<dyn FnOnce
 finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): probes: Mutex<Option<std::sync::mpsc::Sender<tests::Probe>>>
+finding	b	crates/front/src/transfer_identity.rs	-	a field under cfg(test): unread_after_the_commit: std::sync::atomic::AtomicBool
 finding	b	crates/front/src/transfer_identity.rs	build	a statement under cfg(test): faults
 finding	b	crates/front/src/transfer_identity.rs	change	a statement under cfg(test): -
 finding	b	crates/front/src/transfer_identity.rs	change	a statement under cfg(test): -
@@ -323,6 +324,8 @@ finding	b	crates/front/src/transfer_identity.rs	shell	a statement under cfg(test
 finding	b	crates/front/src/transfer_identity.rs	shell	a statement under cfg(test): lock_budget: Mutex::new
 finding	b	crates/front/src/transfer_identity.rs	shell	a statement under cfg(test): on_failed_open: Mutex::new
 finding	b	crates/front/src/transfer_identity.rs	shell	a statement under cfg(test): probes: Mutex::new
+finding	b	crates/front/src/transfer_identity.rs	shell	a statement under cfg(test): unread_after_the_commit: std::sync::atomic::AtomicBool::new
+finding	b	crates/front/src/transfer_identity.rs	under_the_flock	a statement under cfg(test): let read
 finding	b	crates/front/src/transfer_identity.rs	under_the_flock	a statement under cfg(test): self.shared.run
 finding	b	crates/front/src/transfer_identity.rs	unopened	a statement under cfg(test): None
 finding	b	crates/front/src/transfer_identity.rs	unopened_bounded	a statement under cfg(test): None

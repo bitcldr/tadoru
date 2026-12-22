@@ -378,10 +378,10 @@ pub fn router(state: ApiState, door: Door) -> Router {
         // route. The layer of tower-http that once refused a long
         // `content-length` here answered with bare text, and before the guard. Found by review.
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
-        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            REQUEST_TIMEOUT,
-        ))
+        .layer(axum::middleware::from_fn(timeout))
+        // The bound of each request starts where the service is called, as the timer of the layer
+        // of tower-http did, so each route keeps its whole budget.
+        .layer(tower::util::MapRequestLayer::new(bounded))
         .layer(axum::Extension(door))
         // The counts of a TCP door, which a problem names and the door labels.
         .layer(axum::middleware::map_response(
@@ -392,6 +392,80 @@ pub fn router(state: ApiState, door: Door) -> Router {
         ))
         // Outermost, so every answer gets them: the 503 of the timeout and the fallbacks too.
         .layer(axum::middleware::map_response(answer_headers))
+}
+
+/// The bound of one request, which [`bounded`] puts in the extensions of each request where the service is called: when it
+/// ends, and the answer that a route asks for in place of the bare 503, once the route started
+/// work whose outcome its client must learn.
+#[derive(Clone)]
+pub(crate) struct RequestBound {
+    until: tokio::time::Instant,
+    late: Arc<std::sync::OnceLock<fn() -> axum::response::Response>>,
+}
+
+impl RequestBound {
+    /// A bound that starts now.
+    fn starting_now() -> Self {
+        Self {
+            until: tokio::time::Instant::now() + REQUEST_TIMEOUT,
+            late: Arc::default(),
+        }
+    }
+
+    /// When the bound ends, by the clock of the runtime.
+    pub(crate) fn until(&self) -> tokio::time::Instant {
+        self.until
+    }
+
+    /// Whether the bound ended, by the clock of the runtime. A route checks it before it starts
+    /// work that the bound cannot stop, because a stall of the runtime can bring a request to the
+    /// route past its bound before the timer of the bound fired.
+    pub(crate) fn passed(&self) -> bool {
+        tokio::time::Instant::now() >= self.until
+    }
+
+    /// Answer `late()` in place of the bare 503 where the bound ends, for a route that starts work
+    /// now that goes on past its request. The first call holds.
+    pub(crate) fn answer_late_with(&self, late: fn() -> axum::response::Response) {
+        let _ = self.late.set(late);
+    }
+}
+
+/// Put the bound of `request` in its extensions, from now.
+fn bounded(mut request: axum::extract::Request) -> axum::extract::Request {
+    request
+        .extensions_mut()
+        .insert(RequestBound::starting_now());
+    request
+}
+
+/// The bound of one request: a bare 503 once `REQUEST_TIMEOUT` passed, or the answer that the route
+/// asked for with [`RequestBound::answer_late_with`]. The timer is polled first, as the layer of
+/// tower-http did, so a request that a stall delivers past the bound reaches no route where the
+/// timer fired. A route that started work which outlasts the request asks for its own answer, so
+/// that work is never hidden behind a 503 that says nothing. The body of the answer passes as the
+/// route gave it.
+async fn timeout(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let bound = request
+        .extensions()
+        .get::<RequestBound>()
+        .cloned()
+        .unwrap_or_else(RequestBound::starting_now);
+    tokio::select! {
+        biased;
+        () = tokio::time::sleep_until(bound.until) => match bound.late.get() {
+            Some(late) => late(),
+            None => {
+                let mut answer = axum::response::Response::default();
+                *answer.status_mut() = axum::http::StatusCode::SERVICE_UNAVAILABLE;
+                answer
+            }
+        },
+        answer = next.run(request) => answer,
+    }
 }
 
 /// The headers of every answer of every door. The socket gets them too, because a store must not

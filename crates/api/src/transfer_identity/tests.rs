@@ -1,6 +1,6 @@
 //! `GET /api/node/transfer-identity` over a door of a test in place of the store: each state and
 //! its answer, who reads the reason, the roles and the socket, one open at a time within the wait
-//! of a read, and the document.
+//! of a read, and the document. The tests of `POST` are in `make`.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -11,6 +11,8 @@ use tadoru_core::Role;
 use tower::ServiceExt as _;
 
 use super::*;
+
+mod make;
 
 /// The bound of every wait of these tests. None of them passes by waiting it out.
 const HANG: Duration = Duration::from_secs(10);

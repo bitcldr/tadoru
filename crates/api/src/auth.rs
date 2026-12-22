@@ -157,6 +157,19 @@ impl Caller {
         )))
     }
 
+    /// Refuse unless this caller may make or replace the client identity of transfers.
+    pub fn may_change_transfer_identity(&self) -> Result<(), Problem> {
+        if self.role.may_manage_accounts() {
+            return Ok(());
+        }
+        Err(Problem::forbidden(format!(
+            "{} is {} and making the client identity of transfers needs {}",
+            self.name,
+            self.role.with_article(),
+            Role::Admin.label()
+        )))
+    }
+
     /// Refuse unless this caller may add or remove a TSIG key.
     pub fn may_change_tsig_keys(&self) -> Result<(), Problem> {
         if self.role.may_manage_accounts() {

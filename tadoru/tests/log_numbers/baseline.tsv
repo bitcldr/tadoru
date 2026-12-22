@@ -48,6 +48,8 @@ crates/api/src/setup.rs	%path	4
 crates/api/src/setup.rs	format!found	1
 crates/api/src/tcp.rs	%error	5
 crates/api/src/tcp.rs	%peer	8
+crates/api/src/transfer_identity.rs	%ended	1
+crates/api/src/transfer_identity.rs	%public_key_sha256	1
 crates/api/src/zone_clock_resume.rs	%caller	1
 crates/api/src/zone_clock_resume.rs	%file	1
 crates/api/src/zone_consumer/release.rs	%digest	1

@@ -1,10 +1,11 @@
-//! `GET /api/node/transfer-identity` through the built server, over its socket with the word of
-//! the kernel and as an operator. A node that made no identity answers 404. A revision that shows
-//! the identity makes it, and the route shows it. A fresh process over a store whose chain does not
-//! read answers 503 `transfer-identity-unreadable`, and one over a store of a wrong mode answers
-//! 503 `transfer-identity-unopened`. No answer and no line of the log holds a byte of the chain or
-//! the absolute state root, and an operator reads the reason neither in the answer nor in the
-//! recent lines of the log.
+//! `GET` and `POST /api/node/transfer-identity` through the built server, over its socket with the
+//! word of the kernel and as an operator. A node that made no identity answers 404. A revision that
+//! shows the identity makes it, and the route shows it. A fresh process over a store whose chain
+//! does not read answers 503 `transfer-identity-unreadable`, and one over a store of a wrong mode
+//! answers 503 `transfer-identity-unopened`. No answer and no line of the log holds a byte of the
+//! chain or the absolute state root, and an operator reads the reason neither in the answer nor in
+//! the recent lines of the log. A make and a replace through the route keep one generation across
+//! a restart, and no answer and no line of the log holds a key.
 
 #![allow(clippy::expect_used)]
 
@@ -192,6 +193,13 @@ impl Roots {
         (status, body)
     }
 
+    /// `POST /api/node/transfer-identity` of `body` over the socket, with no credential: the
+    /// status and the body.
+    fn make(&self, body: &str) -> (u16, String) {
+        let (status, _, body) = self.request("POST /api/node/transfer-identity", None, body);
+        (status, body)
+    }
+
     /// One request over the socket, as HTTP/1.0, in `session` where given: the status, the head
     /// and the body.
     fn request(&self, line: &str, session: Option<&Session>, body: &str) -> (u16, String, String) {
@@ -326,9 +334,14 @@ impl Roots {
             format!("/problems/transfer-identity-{kind}")
         );
         let detail = problem["detail"].as_str().expect("a detail");
+        // The advice of a replace after the reason of an identity that does not read is no part
+        // of the reason.
         let reason = detail
             .strip_prefix(full)
-            .unwrap_or_else(|| panic!("{detail}"))
+            .unwrap_or_else(|| panic!("{detail}"));
+        let reason = reason
+            .split_once(". `POST /api/node/transfer-identity` with")
+            .map_or(reason, |(reason, _)| reason)
             .to_owned();
         let operator = self.log_in();
         let (status, _, answer) =
@@ -598,6 +611,117 @@ fn holds_back(roots: &Roots, refused: &[&Refused], runs: usize) {
     for text in whole {
         for form in forms_of("sentinel") {
             assert!(!text.contains(&form), "{form} in: {text}");
+        }
+    }
+}
+
+/// The lines of base64 of the PEM of a key: the DER of the key, in parts of 64 characters.
+fn key_lines(store: &Path) -> Vec<String> {
+    let pem = std::fs::read_to_string(store.join(current(store)).join("key.pem")).expect("the key");
+    assert!(pem.contains("PRIVATE KEY"), "a key in PEM");
+    let lines: Vec<String> = pem
+        .lines()
+        .filter(|line| !line.starts_with("-----") && !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    assert!(lines.len() >= 2, "{} lines of a key", lines.len());
+    lines
+}
+
+/// A make through the route over a node with none is 201 with `replaced: false`, and the read shows
+/// its pin. A second make without a replace is 409 `transfer-identity-exists`. A replace is 201
+/// with `replaced: true` and a new pin. A restart keeps the last pin, the store holds its one
+/// generation, and its files have mode 0600. The test reads both keys from the disk, and no answer
+/// and no line of either log holds `PRIVATE KEY` or a line of either key. The audit lines name the
+/// actor `uid:N` of this process and each pin. Breaks: log the key in the audit line, or answer
+/// with the whole identity.
+#[test]
+fn a_make_and_a_replace_keep_one_generation_and_show_no_key() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let roots = Roots::new(false);
+    let server = roots.start(0);
+    let mut answers = Vec::new();
+    let (status, body) = roots.make("{}");
+    assert_eq!(status, 201, "{body}");
+    let made = json(&body);
+    assert_eq!(made["replaced"], false, "{body}");
+    let first = made["public_key_sha256"]
+        .as_str()
+        .expect("a pin")
+        .to_owned();
+    answers.push(body);
+    let mut keys = key_lines(&roots.store());
+    let (status, body) = roots.read();
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json(&body)["public_key_sha256"], first.as_str(), "{body}");
+    answers.push(body);
+    let (status, body) = roots.make("{}");
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(json(&body)["type"], "/problems/transfer-identity-exists");
+    answers.push(body);
+    let (status, body) = roots.make("{\"replace\": true}");
+    assert_eq!(status, 201, "{body}");
+    let replaced = json(&body);
+    assert_eq!(replaced["replaced"], true, "{body}");
+    let second = replaced["public_key_sha256"]
+        .as_str()
+        .expect("a pin")
+        .to_owned();
+    assert_ne!(first, second);
+    answers.push(body);
+    keys.extend(key_lines(&roots.store()));
+    roots.stop(server);
+
+    let server = roots.start(1);
+    let (status, body) = roots.read();
+    roots.stop(server);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(json(&body)["public_key_sha256"], second.as_str(), "{body}");
+    answers.push(body);
+    let store = roots.store();
+    let generations: Vec<_> = std::fs::read_dir(&store)
+        .expect("the store")
+        .map(|entry| entry.expect("an entry"))
+        .filter(|entry| entry.file_type().expect("a type").is_dir())
+        .collect();
+    assert_eq!(generations.len(), 1, "{generations:?}");
+    assert_eq!(
+        generations[0].file_name().to_string_lossy(),
+        current(&store)
+    );
+    for file in std::fs::read_dir(generations[0].path()).expect("the generation") {
+        let file = file.expect("a file");
+        let mode = file.metadata().expect("its metadata").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{:?}", file.file_name());
+    }
+
+    let logs: Vec<String> = [0, 1]
+        .map(|run| std::fs::read_to_string(roots.log_path(run)).expect("the log"))
+        .into();
+    for text in answers.iter().chain(&logs) {
+        assert!(!text.contains("PRIVATE KEY"), "{text}");
+        for line in &keys {
+            assert!(!text.contains(line.as_str()), "a line of a key in {text}");
+        }
+    }
+    let actor = format!("\"actor\":\"uid:{}\"", rustix::process::getuid().as_raw());
+    let audits: Vec<&str> = logs[0]
+        .lines()
+        .filter(|line| line.contains("a make of the client identity of transfers"))
+        .collect();
+    assert_eq!(audits.len(), 3, "{audits:#?}");
+    for (line, outcome, pin) in [
+        (audits[0], "made", Some(&first)),
+        (audits[1], "exists", None),
+        (audits[2], "made", Some(&second)),
+    ] {
+        assert!(line.contains(&actor), "{line}");
+        assert!(
+            line.contains(&format!("\"outcome\":\"{outcome}\"")),
+            "{line}"
+        );
+        if let Some(pin) = pin {
+            assert!(line.contains(pin.as_str()), "{line}");
         }
     }
 }

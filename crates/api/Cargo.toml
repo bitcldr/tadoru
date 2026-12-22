@@ -60,7 +60,6 @@ tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 # The socket of a door, which is IPv6 only before its bind (`IPV6_V6ONLY`).
 socket2.workspace = true
 tower.workspace = true
-tower-http.workspace = true
 h2.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
@@ -114,6 +113,8 @@ blocklist-sources = { workspace = true, features = ["test-support"] }
 # The hook that makes the runtime of the doors spawn a driver with no places, for the test of the
 # latch of the UDP doors.
 http3-quic = { workspace = true, features = ["test-support"] }
+# The timeout layer of tower-http, for a test of `alt-svc` on an answer that a timeout gave.
+tower-http.workspace = true
 
 [lints]
 workspace = true

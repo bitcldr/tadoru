@@ -5,10 +5,12 @@
 //! No type here has a field that can hold a key: the facts are the pin, the fingerprint, the leaf
 //! in PEM and its dates.
 //!
-//! `GET /api/node/transfer-identity` shows the identity. On the socket, the kernel's word proves
-//! its caller where no credential arrived: root and the uid of the server can read and write
-//! `pki/transfer-client/` on the disk already. The calls of the door that open the store block on
-//! its file lock, so they run on a blocking thread, one at a time, within the wait of the route.
+//! `GET /api/node/transfer-identity` shows the identity, and `POST` makes it or replaces it. On the
+//! socket, the kernel's word proves the caller of both where no credential arrived: root and the
+//! uid of the server can read and write `pki/transfer-client/` on the disk already. The calls of the
+//! door block on the file lock of the store, so they run on a blocking thread, one open and one
+//! make at a time, within the wait of the route. A make that outlasts its wait goes on, holds its
+//! permit until it ends, and logs its audit line then.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,10 +22,9 @@ use axum::response::IntoResponse as _;
 use serde::Serialize;
 use tokio::sync::Semaphore;
 
-use crate::ApiState;
-use crate::auth;
 use crate::problem::Problem;
 use crate::routes::{CertificateFingerprints, Sees, now_seconds};
+use crate::{ApiState, WRITE_TIMEOUT, auth};
 
 mod hooks;
 
@@ -35,6 +36,9 @@ const LOOK_WAIT: Duration = Duration::from_secs(5);
 
 /// The seconds that a `busy` answer asks a client to wait.
 const RETRY_BUSY: &str = "5";
+
+/// The target of the audit line of a make, the one of the lines of the store.
+const TARGET: &str = "tadoru::transfer_identity";
 
 /// What an identity that reads shows: all of it is public.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,7 +116,9 @@ pub enum TransferIdentityRefusal {
     Unopened(String),
     /// The change did not take, and the store owes nothing: the identity of before stands.
     Unwritten(String),
-    /// The outcome is not known: the store owes a put-back of the old `current`, which failed.
+    /// The outcome is not known: the store owes a put-back of the old `current`, of this change or
+    /// of one before, which failed or which a wait past the deadline left owed, or the new
+    /// `current` was committed and did not read back.
     Uncertain(String),
 }
 
@@ -135,8 +141,8 @@ pub trait IdentityDoor: Send + Sync {
     ) -> Result<TransferIdentityMade, TransferIdentityRefusal>;
 }
 
-/// The door of the API over the client identity, and the one permit of an open of its store. Every
-/// clone shares the door and the permit.
+/// The door of the API over the client identity, the one permit of an open of its store, and the
+/// one permit of a make. Every clone shares the door and the permits.
 #[derive(Clone)]
 pub struct IdentityControl {
     door: Arc<dyn IdentityDoor>,
@@ -145,6 +151,11 @@ pub struct IdentityControl {
     opening: Arc<Semaphore>,
     /// How long a read waits for the permit and the open together.
     look_wait: Duration,
+    /// One make at a time from the API. A worker holds it until its make ends and its audit line
+    /// is logged, also past the wait of the request that started it.
+    changing: Arc<Semaphore>,
+    /// How long a make waits for its worker.
+    wait: Duration,
 }
 
 /// What one read found: the look, or why it has none.
@@ -155,6 +166,25 @@ enum Looked {
     Unopened(String),
 }
 
+/// How the worker of one make ended.
+enum Worked {
+    Made(TransferIdentityMade),
+    Refused(TransferIdentityRefusal),
+    /// The worker started at or past the deadline of the store, and called no door.
+    Skipped,
+}
+
+/// What one make came to, as its request sees it.
+enum Making {
+    Worked(Worked),
+    /// Another make holds the permit.
+    Running,
+    /// The worker did not answer within the wait. It goes on, and logs how it ended.
+    Late,
+    /// The worker ended with no answer, so whether the make took is not known.
+    Lost(tadoru_core::TaskEnded),
+}
+
 impl IdentityControl {
     /// The control over `door`.
     pub fn new(door: Arc<dyn IdentityDoor>) -> Self {
@@ -162,6 +192,8 @@ impl IdentityControl {
             door,
             opening: Arc::new(Semaphore::new(1)),
             look_wait: LOOK_WAIT,
+            changing: Arc::new(Semaphore::new(1)),
+            wait: WRITE_TIMEOUT,
         }
     }
 
@@ -170,6 +202,76 @@ impl IdentityControl {
     pub fn with_look_wait(mut self, wait: Duration) -> Self {
         self.look_wait = wait;
         self
+    }
+
+    /// The same, where a make waits `wait` for its worker, for the tests of a make that outlasts
+    /// it. The store still admits the make until three quarters of that wait.
+    #[must_use]
+    pub fn with_wait(mut self, wait: Duration) -> Self {
+        self.wait = wait;
+        self
+    }
+
+    /// One make, or with `replace` one replace, asked by `actor`. It takes the one make permit, and
+    /// its worker holds it until it ends. The worker calls no door where it starts at or past the
+    /// deadline of the store, because the blocking pool can queue it for that long. It logs the
+    /// audit line whatever the request does meanwhile, also after its wait passed or its client
+    /// went, and also where it unwinds.
+    async fn make(
+        &self,
+        actor: String,
+        replace: bool,
+        bound: Option<crate::RequestBound>,
+    ) -> Making {
+        let Ok(permit) = Arc::clone(&self.changing).try_acquire_owned() else {
+            return Making::Running;
+        };
+        // A stall of the runtime can bring the request here past its bound, before the timer of
+        // the bound fired. Then no worker starts, and the answer says that this request wrote
+        // nothing. From the spawn on, the worker outlasts the request, so the bound answers
+        // `uncertain` in place of its bare 503.
+        if let Some(bound) = &bound {
+            if bound.passed() {
+                audit(&actor, replace, &Worked::Skipped);
+                return Making::Worked(Worked::Skipped);
+            }
+            bound.answer_late_with(late);
+        }
+        let start = tokio::time::Instant::now();
+        let until = start + self.wait;
+        // The worker and the store admit the make until the bound of the request at most, so a
+        // worker that a preemption or the queue of the blocking pool holds past the bound writes
+        // nothing.
+        let deadline = match &bound {
+            Some(bound) => {
+                store_deadline(start.into_std(), self.wait).min(bound.until().into_std())
+            }
+            None => store_deadline(start.into_std(), self.wait),
+        };
+        let door = Arc::clone(&self.door);
+        let worker = tokio::task::spawn_blocking(move || {
+            let audit = Audit {
+                actor,
+                replace,
+                logged: false,
+                _permit: permit,
+            };
+            hooks::starting(&door, deadline);
+            let worked = match Instant::now() < deadline {
+                true => match door.make(replace, deadline) {
+                    Ok(made) => Worked::Made(made),
+                    Err(refusal) => Worked::Refused(refusal),
+                },
+                false => Worked::Skipped,
+            };
+            audit.log(&worked);
+            worked
+        });
+        match tokio::time::timeout_at(until, worker).await {
+            Ok(Ok(worked)) => Making::Worked(worked),
+            Ok(Err(error)) => Making::Lost(crate::problem::ended(&error)),
+            Err(_) => Making::Late,
+        }
     }
 
     /// The look of the door. A store that is open answers at once. Else the read takes the one
@@ -183,7 +285,7 @@ impl IdentityControl {
         }
         let start = tokio::time::Instant::now();
         let until = start + self.look_wait;
-        let deadline = (start + self.look_wait * 3 / 4).into_std();
+        let deadline = store_deadline(start.into_std(), self.look_wait);
         let permit = match Arc::clone(&self.opening).try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
@@ -231,6 +333,83 @@ impl IdentityControl {
     }
 }
 
+/// The deadline of admission that the store gets for a call that waits `wait` from `start`: three
+/// quarters of the wait. The rest of the wait is for the work that the store let in before it,
+/// such as a new key, two files and their syncs, so the store starts nothing after the answer.
+fn store_deadline(start: Instant, wait: Duration) -> Instant {
+    start + wait * 3 / 4
+}
+
+/// The audit of the worker of one make, which holds the one make permit. It logs the line, then
+/// frees the permit, as the worker ends, also where the worker unwinds: then `current` may have
+/// moved, so the line says `uncertain`, whether or not a request still waits for the worker.
+struct Audit {
+    actor: String,
+    replace: bool,
+    logged: bool,
+    /// Freed after the line, as the last field drops.
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl Audit {
+    /// Log how the make ended, then free the permit.
+    fn log(mut self, worked: &Worked) {
+        audit(&self.actor, self.replace, worked);
+        self.logged = true;
+    }
+}
+
+impl Drop for Audit {
+    fn drop(&mut self) {
+        if !self.logged {
+            audit(
+                &self.actor,
+                self.replace,
+                &Worked::Refused(TransferIdentityRefusal::Uncertain(String::new())),
+            );
+        }
+    }
+}
+
+/// The audit line of one make: who asked, what, and how it ended, with the new pin where it made
+/// one. The pin is public. The line holds no key, no PEM and no reason of the store.
+fn audit(actor: &str, replace: bool, worked: &Worked) {
+    let outcome = match worked {
+        Worked::Made(made) => {
+            let pin = CertificateFingerprints::from(&made.facts.fingerprints).public_key_sha256;
+            let replaced = match made.replaced {
+                TransferIdentityReplaced::Nothing => "nothing",
+                TransferIdentityReplaced::Readable => "readable",
+                TransferIdentityReplaced::Unreadable => "unreadable",
+            };
+            tracing::info!(
+                target: TARGET,
+                actor,
+                replace,
+                outcome = "made",
+                public_key_sha256 = %pin,
+                replaced,
+                "a make of the client identity of transfers"
+            );
+            return;
+        }
+        Worked::Refused(TransferIdentityRefusal::Exists) => "exists",
+        Worked::Refused(TransferIdentityRefusal::Unreadable(_)) => "unreadable",
+        Worked::Refused(TransferIdentityRefusal::Busy(_)) => "busy",
+        Worked::Refused(TransferIdentityRefusal::Unopened(_)) => "unopened",
+        Worked::Refused(TransferIdentityRefusal::Unwritten(_)) => "unwritten",
+        Worked::Refused(TransferIdentityRefusal::Uncertain(_)) => "uncertain",
+        Worked::Skipped => "skipped",
+    };
+    tracing::info!(
+        target: TARGET,
+        actor,
+        replace,
+        outcome,
+        "a make of the client identity of transfers"
+    );
+}
+
 /// The client identity of transfers of this node, all of it public. No field holds a key.
 #[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct TransferIdentity {
@@ -262,6 +441,61 @@ impl From<TransferIdentityFacts> for TransferIdentity {
             not_after: facts.not_after,
         }
     }
+}
+
+/// A client identity of transfers that a make wrote: the fields of the read, and what it replaced.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[schema(as = TransferIdentityMade)]
+pub struct MadeTransferIdentity {
+    /// SHA-256 over the `SubjectPublicKeyInfo` of the new leaf, in padded standard base64: the new
+    /// pin.
+    pub public_key_sha256: String,
+    /// SHA-256 over the DER of the new leaf, as pairs of uppercase hexadecimal digits split by
+    /// colons.
+    pub certificate_sha256: String,
+    /// The new leaf alone, one block of PEM.
+    pub certificate: String,
+    /// `notBefore` of the new leaf, in Unix seconds.
+    pub not_before: i64,
+    /// `notAfter` of the new leaf, in Unix seconds.
+    pub not_after: i64,
+    /// True where the make took the place of an identity, readable or not. Each primary that
+    /// pinned the old one refuses this node until it gets the new pin.
+    pub replaced: bool,
+}
+
+impl From<TransferIdentityMade> for MadeTransferIdentity {
+    fn from(made: TransferIdentityMade) -> Self {
+        let TransferIdentity {
+            public_key_sha256,
+            certificate_sha256,
+            certificate,
+            not_before,
+            not_after,
+        } = TransferIdentity::from(made.facts);
+        Self {
+            public_key_sha256,
+            certificate_sha256,
+            certificate,
+            not_before,
+            not_after,
+            replaced: match made.replaced {
+                TransferIdentityReplaced::Nothing => false,
+                TransferIdentityReplaced::Readable | TransferIdentityReplaced::Unreadable => true,
+            },
+        }
+    }
+}
+
+/// The body of `POST /api/node/transfer-identity`: `{}`, or `{"replace": true}`. The route reads it
+/// with a fixed reader of its own, so this type is for the document alone.
+#[derive(Debug, utoipa::ToSchema)]
+pub struct TransferIdentityAsk {
+    /// `true` makes a new identity in the place of the one in force, readable or not, with a new
+    /// pin. Each primary that pins the old one then refuses this node until it gets the new pin.
+    /// `false`, or no member, makes one only where none is in force.
+    #[schema(nullable = false)]
+    pub replace: Option<bool>,
 }
 
 /// The client identity of transfers that this node shows to a primary that asks for a client
@@ -321,7 +555,9 @@ fn answer(looked: Looked, sees: Sees) -> axum::response::Response {
             "transfer-identity-unreadable",
             "The client identity of transfers does not read",
             match sees {
-                Sees::Full => format!("the client identity of transfers does not read: {reason}"),
+                Sees::Full => format!(
+                    "the client identity of transfers does not read: {reason}. {REPLACE_ADVICE}"
+                ),
                 Sees::Coarse => String::from(
                     "the client identity of transfers does not read. An admin, or the socket of \
                      the server's own user, sees the reason",
@@ -363,6 +599,258 @@ fn answer(looked: Looked, sees: Sees) -> axum::response::Response {
             response
         }
     }
+}
+
+/// The advice of the API for an identity that does not read.
+const REPLACE_ADVICE: &str = "`POST /api/node/transfer-identity` with `{\"replace\": true}` makes \
+     a new one, with a new pin, and each primary that pins the old one then refuses this node until \
+     it gets the new pin";
+
+/// Make the client identity of transfers of this node, or with `{"replace": true}` make a new one in
+/// the place of the one in force. A replace gives a new pin: each primary that pins the old one
+/// refuses this node until it gets the new one. No answer and no line of the log holds the key.
+///
+/// One make runs at a time. A make that outlasts the wait of its request goes on, and the log says
+/// how it ended: read `GET` and compare the pin before you send a replace again.
+///
+/// Role: `admin`. On the socket, the server's own uid or root needs no credential. A token or a
+/// session sent on the socket is judged by its role.
+#[utoipa::path(
+    post,
+    path = "/api/node/transfer-identity",
+    tag = "configuration",
+    request_body(content = TransferIdentityAsk, description = "`{}`, or `{\"replace\": true}`. `{\"replace\": false}` is the same as `{}`. No other member", example = json!({"replace": true})),
+    responses(
+        (status = 201, body = MadeTransferIdentity, description = "The new identity in force, and whether it replaced one", example = json!({"public_key_sha256": "mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8=", "certificate_sha256": "3F:9A:...:C1", "certificate": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n", "not_before": 1796000000, "not_after": 2111360000, "replaced": true})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "`unreadable-body`: the body is not JSON, or is empty. The problem holds nothing of the body"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an admin, or a session with no forgery token"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "`transfer-identity-exists`: a make without `replace` where an identity is in force. `transfer-identity-unreadable`: a make without `replace` where the identity in force does not read. A replace makes a new one, with a new pin"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "`unreadable-body`: the body is not one object, names a member twice, names a member other than `replace`, or holds a `replace` that is not a boolean. The problem holds nothing of the body"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "`busy`: another make runs. The answer carries `Retry-After: 1`"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "`transfer-identity-busy`: a backup or another change held the store until the deadline of this request, or the server could not start the make before then, so no change of the identity started, with `Retry-After: 5`. `transfer-identity-unopened`: the store did not open. `transfer-identity-unwritten`: the change did not take, and the identity of before stands. `transfer-identity-uncertain`: whether the change took is not known, or the make did not answer within 20 seconds, or within the 35 seconds of the request: read `GET` and compare the pin before a replace. `unavailable`: nothing answers the route"),
+    ),
+)]
+pub(crate) async fn make_transfer_identity(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    client: crate::guard::Client,
+    bound: Option<axum::Extension<crate::RequestBound>>,
+    // Read after the credential is checked, so a stranger learns about their rights first.
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let actor = match maker(&state, &headers, local, client).await {
+        Ok(actor) => actor,
+        Err(problem) => return problem.into_response(),
+    };
+    let replace = match ask_of(&headers, &body) {
+        Ok(replace) => replace,
+        Err(problem) => return problem.into_response(),
+    };
+    let Some(control) = state.transfer_identity.clone() else {
+        return Problem::unavailable("nothing answers the client identity of transfers")
+            .into_response();
+    };
+    let wait = control.wait;
+    let bound = bound.map(|axum::Extension(bound)| bound);
+    made_answer(control.make(actor, replace, bound).await, wait)
+}
+
+/// Who asks for a make, as the audit line names them: the kernel's word on the socket where no
+/// credential arrived, and otherwise a credential of an admin, with the forgery token of a session.
+/// The guard checks the same first, and this holds the handler to it on its own. `FromSocket` holds
+/// a word of the socket's door alone.
+async fn maker(
+    state: &ApiState,
+    headers: &HeaderMap,
+    local: auth::FromSocket,
+    client: crate::guard::Client,
+) -> Result<String, Problem> {
+    if let Some(local) = local.0
+        && !auth::presented(crate::Door::Socket, headers)
+    {
+        return Ok(local.actor());
+    }
+    let caller = auth::caller(state, headers, client.0, now_seconds, auth::Changes::Yes).await?;
+    caller.may_change_transfer_identity()?;
+    Ok(caller.id)
+}
+
+/// What the body asks: `{}` or `{"replace": false}` is a make, and `{"replace": true}` a replace.
+/// Each refusal has one fixed detail, so no member name and no value of the body comes back. The
+/// text is checked for a member named twice, because the parsed value keeps only the last one.
+fn ask_of(headers: &HeaderMap, body: &[u8]) -> Result<bool, Problem> {
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(crate::problem::says_json);
+    if !json {
+        return Err(Problem::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "wrong-content-type",
+            "This route takes application/json",
+            "send `content-type: application/json` with the body",
+        ));
+    }
+    let unreadable = |status| {
+        Problem::new(
+            status,
+            "unreadable-body",
+            "The body is not one this route can use",
+            "the body is `{}` or `{\"replace\": true}`, and `{\"replace\": false}` is the same as \
+             `{}`. This answer repeats no part of the body",
+        )
+    };
+    let text = std::str::from_utf8(body).map_err(|_| unreadable(StatusCode::BAD_REQUEST))?;
+    let value = serde_json::from_str::<serde_json::Value>(text)
+        .map_err(|_| unreadable(StatusCode::BAD_REQUEST))?;
+    let serde_json::Value::Object(members) = value else {
+        return Err(unreadable(StatusCode::UNPROCESSABLE_ENTITY));
+    };
+    if crate::routes::names_one_thing_twice(text, std::iter::empty()) {
+        return Err(unreadable(StatusCode::UNPROCESSABLE_ENTITY));
+    }
+    match (members.len(), members.get("replace")) {
+        (0, _) => Ok(false),
+        (1, Some(serde_json::Value::Bool(replace))) => Ok(*replace),
+        _ => Err(unreadable(StatusCode::UNPROCESSABLE_ENTITY)),
+    }
+}
+
+/// The answer of one make. Only an admin or the socket of the server's own user reaches a make,
+/// and both see the reason of the store, which names paths under the state root.
+fn made_answer(making: Making, wait: Duration) -> axum::response::Response {
+    let refused = match making {
+        Making::Worked(Worked::Made(made)) => {
+            return (StatusCode::CREATED, Json(MadeTransferIdentity::from(made))).into_response();
+        }
+        Making::Worked(Worked::Refused(refusal)) => refusal,
+        Making::Worked(Worked::Skipped) => {
+            return not_let_in(
+                "this request was not let in before its deadline, so it wrote nothing. An earlier \
+                 answer of `uncertain` can still hold. Read `GET` before you send a replace",
+            );
+        }
+        Making::Running => {
+            let mut response = Problem::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "busy",
+                "Another request of this kind is running",
+                "another make of the client identity of transfers is running. Try again in a \
+                 second",
+            )
+            .into_response();
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            return response;
+        }
+        Making::Late => {
+            return uncertain(format!(
+                "the make did not answer within {} seconds. It can still end, and its result goes \
+                 to the log. Wait, then read `GET` and compare the pin, before you send a replace \
+                 again",
+                wait.as_secs()
+            ));
+        }
+        Making::Lost(ended) => {
+            tracing::warn!(target: TARGET, %ended, "a make of the client identity of transfers ended with no answer");
+            return uncertain(format!(
+                "the make ended with no answer: {ended}. Whether it took is not known. Read `GET` \
+                 and compare the pin, before you send a replace again"
+            ));
+        }
+    };
+    match refused {
+        TransferIdentityRefusal::Exists => Problem::new(
+            StatusCode::CONFLICT,
+            "transfer-identity-exists",
+            "The node has a client identity of transfers",
+            "the node has a client identity of transfers in force, and a make without `replace` \
+             keeps it. `{\"replace\": true}` makes a new one, with a new pin, and each primary that \
+             pins the old one then refuses this node until it gets the new pin",
+        )
+        .into_response(),
+        TransferIdentityRefusal::Unreadable(reason) => Problem::new(
+            StatusCode::CONFLICT,
+            "transfer-identity-unreadable",
+            "The client identity of transfers does not read",
+            format!(
+                "the client identity of transfers in force does not read, and a make without \
+                 `replace` keeps it: {reason}. `{{\"replace\": true}}` makes a new one, with a new \
+                 pin, and each primary that pins the old one then refuses this node until it gets \
+                 the new pin"
+            ),
+        )
+        .into_response(),
+        TransferIdentityRefusal::Busy(_) => not_let_in(
+            "this request was not let in before its deadline, so no change of the identity \
+             started. A directory of the store that it made can stay, and it holds no key. An \
+             earlier answer of `uncertain` can still hold. Read `GET` before you send a replace",
+        ),
+        TransferIdentityRefusal::Unopened(reason) => Problem::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "transfer-identity-unopened",
+            "The store of the client identity of transfers did not open",
+            format!("the store of the client identity of transfers did not open: {reason}"),
+        )
+        .into_response(),
+        TransferIdentityRefusal::Unwritten(reason) => Problem::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "transfer-identity-unwritten",
+            "The client identity of transfers was not changed",
+            format!(
+                "the change did not take, and the store owes nothing, so the identity of before \
+                 stands: {reason}"
+            ),
+        )
+        .into_response(),
+        TransferIdentityRefusal::Uncertain(reason) => uncertain(format!(
+            "whether the change took is not known: {reason}. The store can still owe a put-back of \
+             the old `current`, from this change or from one before, and each next change of the \
+             store tries it first, which can fail again. `GET` shows the identity that this \
+             process sees now, and a restart can load another one. Read `GET` after the next \
+             change or a restart, and compare the pin, before you send a replace again"
+        )),
+    }
+}
+
+/// `503 transfer-identity-busy` for a make that the store did not let in, with `Retry-After: 5`.
+/// The words speak of this request alone: no worker reads whether an earlier change still owes a
+/// put-back.
+fn not_let_in(detail: &str) -> axum::response::Response {
+    let mut response = Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "transfer-identity-busy",
+        "The store of the client identity of transfers is busy",
+        detail,
+    )
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static(RETRY_BUSY));
+    response
+}
+
+/// The answer of the bound of a request whose worker still runs.
+fn late() -> axum::response::Response {
+    uncertain(String::from(
+        "the make did not answer within the bound of this request. It can still end, and its \
+         result goes to the log. Wait, then read `GET` and compare the pin, before you send a \
+         replace again",
+    ))
+}
+
+fn uncertain(detail: String) -> axum::response::Response {
+    Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "transfer-identity-uncertain",
+        "The change of the client identity of transfers is not certain",
+        detail,
+    )
+    .into_response()
 }
 
 #[cfg(test)]
