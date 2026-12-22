@@ -74,19 +74,6 @@ impl ZoneBook {
         matches!(self.times_lock().mode, Mode::Ready(_))
     }
 
-    /// What this process knows of the times of zone `id`: `None` where it does not judge the
-    /// zone, `Some(None)` where the zone is unrepaired. For a test.
-    #[cfg(test)]
-    pub(in crate::command) fn times_known(
-        &self,
-        id: &zone::ZoneId,
-    ) -> Option<Option<Arc<KnownTimes>>> {
-        self.times_lock().zones.get(id).map(|known| match known {
-            Known::Rows(rows) => Some(Arc::clone(rows)),
-            Known::Unrepaired => None,
-        })
-    }
-
     /// Stop the times of the process: a writer panicked under the lock of the applier, before or
     /// after the commit of its change, so what it changed is not known.
     pub(in crate::command) fn times_after_panic(&self) {
@@ -191,43 +178,66 @@ impl ZoneBook {
             self.prepare(Arc::new(after));
         }
     }
-
-    /// The mode of the store, for a test.
-    #[cfg(test)]
-    pub(in crate::command) fn times_mode_for_tests(&self) -> ModeSeen {
-        match self.times_lock().mode {
-            Mode::Unopened => ModeSeen::Unopened,
-            Mode::Ready(_) => ModeSeen::Ready,
-            Mode::Unavailable => ModeSeen::Unavailable,
-        }
-    }
-
-    /// How many times a writer took the state of the times to change it, for a test.
-    #[cfg(test)]
-    pub(in crate::command) fn times_changes_for_tests(&self) -> u64 {
-        self.times.changes()
-    }
-
-    /// Run `f` on the state of the times, with its lock held, for a test that seeds or breaks it.
-    #[cfg(test)]
-    pub(in crate::command) fn times_for_tests<R>(&self, f: impl FnOnce(&mut TimesState) -> R) -> R {
-        f(&mut self.times_lock())
-    }
 }
 
-/// The mode of the store, told apart without its handle, for a test.
+/// The readers of the times that the tests of this crate take.
 #[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::command) enum ModeSeen {
-    Unopened,
-    Ready,
-    Unavailable,
+pub(in crate::command) mod testing {
+    use std::sync::Arc;
+
+    use super::{Known, KnownTimes, Mode, TimesState, ZoneBook};
+
+    /// The mode of the store, told apart without its handle, for a test.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in crate::command) enum ModeSeen {
+        Unopened,
+        Ready,
+        Unavailable,
+    }
+
+    impl ZoneBook {
+        /// What this process knows of the times of zone `id`: `None` where it does not judge the
+        /// zone, `Some(None)` where the zone is unrepaired. For a test.
+        pub(in crate::command) fn times_known(
+            &self,
+            id: &zone::ZoneId,
+        ) -> Option<Option<Arc<KnownTimes>>> {
+            self.times_lock().zones.get(id).map(|known| match known {
+                Known::Rows(rows) => Some(Arc::clone(rows)),
+                Known::Unrepaired => None,
+            })
+        }
+
+        /// The mode of the store, for a test.
+        pub(in crate::command) fn times_mode_for_tests(&self) -> ModeSeen {
+            match self.times_lock().mode {
+                Mode::Unopened => ModeSeen::Unopened,
+                Mode::Ready(_) => ModeSeen::Ready,
+                Mode::Unavailable => ModeSeen::Unavailable,
+            }
+        }
+
+        /// How many times a writer took the state of the times to change it, for a test.
+        pub(in crate::command) fn times_changes_for_tests(&self) -> u64 {
+            self.times.changes()
+        }
+
+        /// Run `f` on the state of the times, with its lock held, for a test that seeds or breaks
+        /// it.
+        pub(in crate::command) fn times_for_tests<R>(
+            &self,
+            f: impl FnOnce(&mut TimesState) -> R,
+        ) -> R {
+            f(&mut self.times_lock())
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+    use super::testing::ModeSeen;
     use super::*;
 
     fn id(text: &str) -> zone::ZoneId {

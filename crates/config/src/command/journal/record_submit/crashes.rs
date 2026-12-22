@@ -416,7 +416,7 @@ fn a_torn_frame_is_cut_and_its_row_settled() {
         let bytes = std::fs::read(journal(&dir)).unwrap();
         std::fs::write(journal(&dir), &bytes[..bytes.len() - 3]).unwrap();
         if !cut {
-            crate::command::journal::updates::FAIL_START_CUT.with(|fail| fail.set(true));
+            crate::command::journal::hooks::updates::FAIL_START_CUT.with(|fail| fail.set(true));
         }
         let (manager, live, replayed, recovered) = restarted_recovered(&dir);
         let row = row_of(&manager, &sent).expect("the row stays");

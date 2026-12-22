@@ -5,6 +5,7 @@ use state::JournalPlace;
 use tadoru_core::CommandId;
 use tadoru_core::Revision;
 
+use super::super::hooks;
 use super::super::record_answer;
 use super::super::updates::{Head, Replayed};
 use super::decide::{TORN_CUT, not_in_journal};
@@ -89,10 +90,7 @@ impl crate::command::Locked<'_> {
         replayed: &Replayed,
         revision: u64,
     ) -> Vec<(zone::ZoneId, String)> {
-        #[cfg(test)]
-        if let Some(hook) = AFTER_HEADS.with(|hook| hook.borrow_mut().take()) {
-            hook(*self);
-        }
+        hooks::recovery::after_heads(self);
         let rows: Vec<Recovering> = self
             .owed
             .lock()
@@ -357,14 +355,6 @@ fn unproved(
             "the journal holds another frame at its place than the one the recovery read",
         )),
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// What a test runs once at the start of the settlement after the replay, after the heads of
-    /// the replay are set and held, with the turn of the gate that the start holds.
-    pub(in crate::command) static AFTER_HEADS: std::cell::RefCell<Option<crate::command::applying::TurnHook>> =
-        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use dns_proto::Serial;
 
 use super::super::tests::{ZONE_RECORDS, command as generation_of, replace, roots_of};
 use super::*;
-use crate::command::journal::book::times::ModeSeen;
+use crate::command::journal::book::times::testing::ModeSeen;
 use crate::command::journal::updates::tests::{
     add, command, generation, journal, note, restarted, serving,
 };

@@ -339,6 +339,10 @@ const WRITES: &[Write] = &[
                 "a fixture: a held clock for the outcome of the expiry sweep",
             ),
             (
+                "crates/config/tests/release_paths/journal.rs",
+                "a fixture: a held clock for the release test of the expiry sweep",
+            ),
+            (
                 "crates/api/src/zone_clock_resume/tests.rs",
                 "a fixture: a held clock for the route that resumes it",
             ),

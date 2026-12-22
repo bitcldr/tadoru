@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use tadoru_core::Revision;
 
+use super::super::hooks;
 use super::reading::{FileOf, Reading};
 use super::rows::RecordsRecovered;
 use crate::command::ConfigManager;
@@ -67,15 +68,8 @@ impl ConfigManager {
             .filter(|id| holds_zone(&record, id))
             .collect();
         for id in zones {
-            #[cfg(test)]
-            let finished = match FAIL_FINISH.with(|fail| fail.replace(false)) {
-                true => Err(crate::command::UpdateFailed::failed(
-                    "a finish that fails, for a test",
-                )),
-                false => self.finish_journal(&id, revision),
-            };
-            #[cfg(not(test))]
-            let finished = self.finish_journal(&id, revision);
+            let finished =
+                hooks::recovery::finish_fails().and_then(|()| self.finish_journal(&id, revision));
             if let Err(failure) = finished {
                 tracing::error!(zone = %id, %failure, "the new journal of a zone of a change of records cannot be finished");
                 failed.insert(id, failure.to_string());
@@ -247,11 +241,4 @@ fn holds_zone(record: &crate::ConfigGeneration, id: &zone::ZoneId) -> bool {
             .manifest
             .iter()
             .any(|entry| entry.path.starts_with(&directory))
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Set by a test to make the next finish of a new journal of a zone of a row fail.
-    pub(in crate::command) static FAIL_FINISH: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
 }

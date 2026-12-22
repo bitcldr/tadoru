@@ -687,7 +687,7 @@ fn a_ledger_that_cannot_say_whose_journal_stops_its_zone() {
     let failed = super::decide::not_in_journal(&command, "a test").unwrap();
     settled_by_another(&manager, &key, &command, failed);
     drop(manager);
-    super::rows::FAIL_JOURNALS_OF.with(|fail| fail.set(true));
+    crate::command::journal::hooks::recovery::FAIL_JOURNALS_OF.with(|fail| fail.set(true));
     let (manager, live, _replayed, recovered) = restarted_recovered(&dir);
     let reason = stop_of(&live, &id()).expect("stopped");
     assert!(reason.contains("cannot say whether a journal"), "{reason}");
@@ -741,7 +741,7 @@ fn a_finish_that_fails_stops_a_zone_with_a_settled_row() {
     let sent = submission("example-test", "k1", None, "op");
     assert!(landed(&answer(&manager, &sent, 200)));
     drop(manager);
-    super::FAIL_FINISH.with(|fail| fail.set(true));
+    crate::command::journal::hooks::recovery::FAIL_FINISH.with(|fail| fail.set(true));
     let (_manager, live, _replayed, recovered) = restarted_recovered(&dir);
     let reason = stop_of(&live, &id()).expect("stopped");
     assert!(

@@ -5,6 +5,7 @@ use state::JournalPlace;
 use tadoru_core::Revision;
 use zone::journal::{Header, JournalId, Replacement};
 
+use super::super::hooks;
 use super::reading::FileOf;
 use crate::command::stopped::remake::hex;
 use crate::command::view::version_in_record;
@@ -26,14 +27,8 @@ impl ConfigManager {
         place: JournalPlace,
         file: &FileOf,
     ) -> Result<Option<String>, String> {
-        let read = self.recorded_generation(Revision::new(revision));
-        #[cfg(test)]
-        let read = match RECORD_FAILS.with(|fails| fails.replace(false)) {
-            true => Err(CommandError::Storage(state::StoreError::Refused {
-                problem: String::from("a read of the record fails, for a test"),
-            })),
-            false => read,
-        };
+        let read = hooks::recovery::record_read_fails()
+            .and_then(|()| self.recorded_generation(Revision::new(revision)));
         let record = match read {
             Ok(Some(record)) => record,
             Ok(None) | Err(CommandError::Invalid(_)) => return Ok(None),
@@ -107,11 +102,4 @@ fn history_through(header: &Header, file: &FileOf, sequence: u64) -> Result<[u8;
         history = zone_store::journal::history_step(history, at, &frame.checksum);
     }
     Ok(history)
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Whether the next read of a record for the version of a settlement fails, for a test.
-    pub(in crate::command) static RECORD_FAILS: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
 }

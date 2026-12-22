@@ -13,8 +13,6 @@ use tadoru_core::acme::{AcmeOutcome, is_acme_id};
 use tadoru_core::{ChangeOrigin, CommandId, CommandState, UnixSeconds};
 
 use super::updates::{UpdateDone, UpdateFailed};
-#[cfg(test)]
-use crate::command::ConfigManager;
 use crate::command::ZonesHandle;
 use crate::command::{Command, Payload};
 use settings::cross_file::DNS01_LIFETIME;

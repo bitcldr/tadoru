@@ -15,6 +15,9 @@ use tadoru_core::CommandState;
 use zone::journal::{Header, Summary, Transaction};
 use zone::{Origin, ZoneId};
 
+use super::hooks;
+#[cfg(test)]
+use super::hooks::updates::FILES_ALONE;
 use crate::command::ZonesHandle;
 use crate::command::applying::Applying;
 use crate::command::secondaries::Journalless;
@@ -2056,18 +2059,8 @@ impl crate::command::Locked<'_> {
     ) -> Result<(Snapshot, GenerationReplay), CommandError> {
         let unserved = settings::live::reserved(self.live.as_deref(), unserved);
         let mut out = GenerationReplay::default();
-        #[cfg(test)]
-        if FILES_ALONE.with(|files_alone| files_alone.replace(false)) {
-            let zones = settings::zones::check(&self.roots.config.path, unserved.zones.clone())?;
-            let snapshot = unserved.serve(Arc::new(zones));
-            settings::cross_file::check_zones(
-                &self.roots.config.path,
-                Some(&snapshot.node),
-                &snapshot.server,
-                &snapshot.zones,
-                &snapshot.stubs,
-            )?;
-            return Ok((snapshot, out));
+        if let Some(alone) = hooks::updates::files_alone(&self.roots.config.path, &unserved) {
+            return alone.map(|snapshot| (snapshot, out));
         }
         let refused = |problem: String| {
             CommandError::Invalid(settings::ConfigError::invalid(
@@ -4174,17 +4167,6 @@ impl GenerationReplay {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Set by a test to check the next generation of this thread against its files alone. A build
-    /// before the replay of the check did that. So a test can build the state that such a build
-    /// left for the start.
-    pub(in crate::command) static FILES_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Set by a test to make the next cut of a torn append by the start fail.
-    pub(in crate::command) static FAIL_START_CUT: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-}
-
 /// A journal as `replay_one` reads it: the last sequence and what follows it, and the decoded
 /// reading, every record with the outline. The journal opened for its appends comes with them
 /// where the reader opened one.
@@ -4254,14 +4236,6 @@ pub(in crate::command) enum ReadFor {
 pub(in crate::command) struct Held {
     replays: Vec<zone::Zone>,
     stops: Vec<(ZoneId, Arc<str>)>,
-}
-
-impl Held {
-    /// How many held zones replay, and how many stop, for a test.
-    #[cfg(test)]
-    pub(in crate::command) fn counts_for_tests(&self) -> (usize, usize) {
-        (self.replays.len(), self.stops.len())
-    }
 }
 
 /// Why the start stops a zone (`ConfigManager::replay_one`).
@@ -4663,26 +4637,6 @@ impl Served {
     pub(in crate::command) fn head(self) -> Head {
         self.0.head()
     }
-
-    /// A change served at `head`, which no publish made, for a test that a settlement refuses it.
-    #[cfg(test)]
-    pub(in crate::command) fn forged(head: Head) -> Served {
-        let Head::At {
-            place,
-            history,
-            revision,
-            header_base,
-        } = head
-        else {
-            panic!("a head at a journal");
-        };
-        Served(JournalAt {
-            place,
-            history,
-            header_base,
-            revision,
-        })
-    }
 }
 
 /// Why an append did not happen.
@@ -4880,6 +4834,42 @@ impl OpenJournal {
             },
             self.history,
         ))
+    }
+}
+
+/// The readers of the held zones and the change served with no publish that the tests of this
+/// crate take.
+#[cfg(test)]
+mod testing {
+    use super::{Head, Held, JournalAt, Served};
+
+    impl Held {
+        /// How many held zones replay, and how many stop, for a test.
+        pub(in crate::command) fn counts_for_tests(&self) -> (usize, usize) {
+            (self.replays.len(), self.stops.len())
+        }
+    }
+
+    impl Served {
+        /// A change served at `head`, which no publish made, for a test that a settlement refuses
+        /// it.
+        pub(in crate::command) fn forged(head: Head) -> Served {
+            let Head::At {
+                place,
+                history,
+                revision,
+                header_base,
+            } = head
+            else {
+                panic!("a head at a journal");
+            };
+            Served(JournalAt {
+                place,
+                history,
+                header_base,
+                revision,
+            })
+        }
     }
 }
 

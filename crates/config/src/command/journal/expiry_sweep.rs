@@ -23,13 +23,29 @@ mod sweep;
 mod write;
 
 #[cfg(test)]
-pub(in crate::command) use sweep::NEXT_ID;
-#[cfg(test)]
-pub(in crate::command) use write::{APPEND_REFUSES, CRASH, FINISH_FAILS, RECORD_FAILS, SweepCrash};
+pub(in crate::command) use super::hooks::sweep::{
+    APPEND_REFUSES, CRASH, FINISH_FAILS, NEXT_ID, RECORD_FAILS,
+};
 // Only the tests that also make a write of the journal fail read these, and those tests need debug
 // assertions.
 #[cfg(all(test, debug_assertions))]
-pub(in crate::command) use write::{AFTER_PUBLISH, BEFORE_ROW, SETTLE_FAILS};
+pub(in crate::command) use super::hooks::sweep::{AFTER_PUBLISH, BEFORE_ROW, SETTLE_FAILS};
+
+/// The step of a sweep after which a test makes the process crash. A build without the hooks
+/// crashes at none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::command) enum SweepCrash {
+    /// Every check passed, before the row of the ledger.
+    Change,
+    /// The row of the ledger, before the journal and the row of the witness.
+    Ledger,
+    /// The row of the witness, before the append.
+    Row,
+    /// The append, before the publish.
+    Append,
+    /// The publish, before the finish of the ledger.
+    Publish,
+}
 
 /// What one expiry sweep of a zone came to.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -310,15 +310,6 @@ impl RecordChange {
         &self.work
     }
 
-    /// The edit of a change of lines. A test alone reads it, of a change that it made of lines.
-    #[cfg(test)]
-    pub fn edit(&self) -> &zone::Edit {
-        match &self.work {
-            RecordWork::Lines(edit) => edit,
-            other => panic!("a merge of a file has no edit of its own: {other:?}"),
-        }
-    }
-
     /// The route of the change, which its row keeps.
     pub fn kind(&self) -> state::RecordKind {
         match self.work {
@@ -583,6 +574,23 @@ pub fn key_id(caller: &CallerId, key: &IdempotencyKey) -> state::RecordKey {
     let mut octets = [0; 16];
     octets.copy_from_slice(&digest[..16]);
     state::RecordKey::new(octets)
+}
+
+/// The reader of the edit of a change that the tests of this crate take.
+#[cfg(test)]
+mod testing {
+    use super::{RecordChange, RecordWork};
+
+    impl RecordChange {
+        /// The edit of a change of lines. A test alone reads it, of a change that it made of
+        /// lines.
+        pub fn edit(&self) -> &zone::Edit {
+            match &self.work {
+                RecordWork::Lines(edit) => edit,
+                other => panic!("a merge of a file has no edit of its own: {other:?}"),
+            }
+        }
+    }
 }
 
 #[cfg(test)]

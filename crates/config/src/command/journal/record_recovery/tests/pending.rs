@@ -10,9 +10,9 @@ use tadoru_core::UnixSeconds;
 use tadoru_core::{CommandId, CommandState};
 
 use super::super::decide::{DROPPED, NO_FRAME, OTHER_FRAME};
-use super::super::settle::{BEFORE_SETTLE, SETTLE_FAILS};
 use super::{answer, file_journal, id, state_of, stop_of, two_zones};
 use crate::command::ConfigManager;
+use crate::command::journal::hooks::recovery::{BEFORE_SETTLE, SETTLE_FAILS};
 use crate::command::journal::record_submit::tests::submission;
 use crate::command::journal::record_submit::{CRASH_AFTER, LandStep, RecordChangeAnswer};
 use crate::command::journal::updates::tests::{

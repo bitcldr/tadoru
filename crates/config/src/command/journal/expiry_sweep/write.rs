@@ -12,73 +12,16 @@ use dns_proto::Serial;
 use tadoru_core::UnixSeconds;
 use tadoru_core::{CommandId, CommandState};
 
+use super::super::hooks;
 use super::super::updates::{Append, Bound, Head};
-use super::{ExpiryOutcome, SweepFinished, SweepRecorded};
+use super::{ExpiryOutcome, SweepCrash, SweepFinished, SweepRecorded};
 use crate::command::witness::Written;
 use crate::command::{Command, ConfigManager};
 
-/// The step of a sweep after which a test makes the process crash.
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::command) enum SweepCrash {
-    /// Every check passed, before the row of the ledger.
-    Change,
-    /// The row of the ledger, before the journal and the row of the witness.
-    Ledger,
-    /// The row of the witness, before the append.
-    Row,
-    /// The append, before the publish.
-    Append,
-    /// The publish, before the finish of the ledger.
-    Publish,
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Set by a test to stop the next sweep of this thread after a step, as a crash there does.
-    pub(in crate::command) static CRASH: std::cell::Cell<Option<SweepCrash>> =
-        const { std::cell::Cell::new(None) };
-    /// Set by a test to make the next finish of a sweep, both tries, and then its record of the
-    /// highest place fail where the second is set.
-    pub(in crate::command) static FINISH_FAILS: std::cell::Cell<Option<bool>> =
-        const { std::cell::Cell::new(None) };
-    /// Set by a test to make the next settle of a failed sweep fail.
-    pub(in crate::command) static SETTLE_FAILS: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-    /// Set by a test to make the next row of the ledger of a sweep fail.
-    pub(in crate::command) static RECORD_FAILS: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-    /// Set by a test to make the journal refuse the next append of a sweep, before anything of it
-    /// is written, as a frame that the journal cannot take is refused.
-    pub(in crate::command) static APPEND_REFUSES: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-    /// Set by a test to run right after the publish of the next sweep, before its finish, with
-    /// every lock of the sweep held.
-    pub(in crate::command) static AFTER_PUBLISH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-    /// Set by a test to run right before the row of the ledger of the next sweep, with every lock
-    /// of the sweep held.
-    pub(in crate::command) static BEFORE_ROW: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Whether a test stops the sweep after `step`. The crash is spent.
-#[cfg(test)]
-fn crashes_after(step: SweepCrash) -> bool {
-    CRASH.with(|crash| match crash.get() {
-        Some(at) if at == step => {
-            crash.set(None);
-            true
-        }
-        _ => false,
-    })
-}
-
-/// The outcome of a sweep that a test crashed.
-#[cfg(test)]
-fn crashed() -> ExpiryOutcome {
+/// The outcome of a sweep that a test stopped for `reason` after its row of the ledger.
+fn crashed(reason: String) -> ExpiryOutcome {
     ExpiryOutcome::Failed {
-        reason: String::from("a test crashes the sweep"),
+        reason,
         recorded: SweepRecorded::Received,
     }
 }
@@ -121,25 +64,16 @@ impl crate::command::Locked<'_> {
             emptied,
             now,
         } = sweep;
-        #[cfg(test)]
-        if let Some(before) = BEFORE_ROW.with(|hook| hook.borrow_mut().take()) {
-            before();
-        }
-        #[cfg(test)]
-        if crashes_after(SweepCrash::Change) {
+        hooks::sweep::before_row();
+        if let Some(reason) = hooks::sweep::crash_after(SweepCrash::Change) {
             return ExpiryOutcome::Failed {
-                reason: String::from("a test crashes the sweep"),
+                reason,
                 recorded: SweepRecorded::Nothing,
             };
         }
         let summary = crate::command::summarize(&command.payload);
         let record = || {
-            #[cfg(test)]
-            if RECORD_FAILS.with(|fails| fails.replace(false)) {
-                return Err(state::StoreError::Refused {
-                    problem: String::from("the row fails, for a test"),
-                });
-            }
+            hooks::sweep::record_fails()?;
             self.control.record_without_revision(
                 &command.id,
                 &command.origin,
@@ -164,9 +98,8 @@ impl crate::command::Locked<'_> {
                 };
             }
         }
-        #[cfg(test)]
-        if crashes_after(SweepCrash::Ledger) {
-            return crashed();
+        if let Some(reason) = hooks::sweep::crash_after(SweepCrash::Ledger) {
+            return crashed(reason);
         }
         // Every failure from here to the append sets the row `failed` with its reason, where the
         // ledger takes it.
@@ -192,9 +125,8 @@ impl crate::command::Locked<'_> {
                  nothing, and the zone keeps serial {from}: {error}"
             ));
         }
-        #[cfg(test)]
-        if crashes_after(SweepCrash::Row) {
-            return crashed();
+        if let Some(reason) = hooks::sweep::crash_after(SweepCrash::Row) {
+            return crashed(reason);
         }
         let before = journal.place();
         let Some(sequence) = before.sequence.checked_add(1) else {
@@ -208,12 +140,7 @@ impl crate::command::Locked<'_> {
         };
         let digest = super::super::updates::command_digest(&command.id);
         let mut append = || {
-            #[cfg(test)]
-            if APPEND_REFUSES.with(|refuses| refuses.replace(false)) {
-                return Err(Append::Refused(String::from(
-                    "the journal refuses the frame, for a test",
-                )));
-            }
+            hooks::sweep::append_refused()?;
             journal.append_change_at(intended, digest, (from, to), now, change)
         };
         let (place, history) = match append() {
@@ -230,9 +157,8 @@ impl crate::command::Locked<'_> {
             }
             Err(Append::Refused(reason)) => return settled(reason),
         };
-        #[cfg(test)]
-        if crashes_after(SweepCrash::Append) {
-            return crashed();
+        if let Some(reason) = hooks::sweep::crash_after(SweepCrash::Append) {
+            return crashed(reason);
         }
         self.serve_append(
             live,
@@ -250,13 +176,9 @@ impl crate::command::Locked<'_> {
         {
             crate::command::witness::log_moved(id, moved, to);
         }
-        #[cfg(test)]
-        if let Some(after) = AFTER_PUBLISH.with(|hook| hook.borrow_mut().take()) {
-            after();
-        }
-        #[cfg(test)]
-        if crashes_after(SweepCrash::Publish) {
-            return crashed();
+        hooks::sweep::after_publish();
+        if let Some(reason) = hooks::sweep::crash_after(SweepCrash::Publish) {
+            return crashed(reason);
         }
         let finished = self.finish_sweep(command, place, now);
         tracing::info!(
@@ -285,12 +207,7 @@ impl ConfigManager {
     /// does not say that it took.
     fn settle_failed(&self, id: &CommandId, reason: &str, now: i64) -> SweepRecorded {
         let settle = || {
-            #[cfg(test)]
-            if SETTLE_FAILS.with(|fails| fails.replace(false)) {
-                return Err(state::StoreError::Refused {
-                    problem: String::from("the settle fails, for a test"),
-                });
-            }
+            hooks::sweep::settle_fails()?;
             self.control.set_state(
                 id,
                 CommandState::Failed,
@@ -316,15 +233,9 @@ impl ConfigManager {
         place: state::JournalPlace,
         now: i64,
     ) -> SweepFinished {
-        #[cfg(test)]
-        let fails = FINISH_FAILS.with(|fails| fails.replace(None));
+        let fails = hooks::sweep::finish_fails();
         let finish = || {
-            #[cfg(test)]
-            if fails.is_some() {
-                return Err(state::StoreError::Refused {
-                    problem: String::from("the finish fails, for a test"),
-                });
-            }
+            hooks::sweep::finish_refused(fails)?;
             self.control.finish_in_journals(
                 &command.id,
                 CommandState::Activated,
@@ -337,12 +248,7 @@ impl ConfigManager {
             return SweepFinished::Activated;
         };
         let record_highest = || {
-            #[cfg(test)]
-            if fails == Some(true) {
-                return Err(state::StoreError::Refused {
-                    problem: String::from("the place fails, for a test"),
-                });
-            }
+            hooks::sweep::place_refused(fails)?;
             self.control.record_highest(place)
         };
         let highest = record_highest();

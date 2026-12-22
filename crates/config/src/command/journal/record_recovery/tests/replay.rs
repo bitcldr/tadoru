@@ -3,8 +3,8 @@
 //! head while the start settles.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
-use super::super::after::AFTER_HEADS;
 use super::pending::{crashed, row};
+use crate::command::journal::hooks::recovery::AFTER_HEADS;
 #[cfg(debug_assertions)]
 use crate::command::journal::record_submit::tests::DamageLedger as _;
 use tadoru_core::Revision;
@@ -392,7 +392,7 @@ fn a_settlement_after_the_replay_that_fails_twice_waits_for_the_next_start() {
     let (dir, manager, _live) = two_zones();
     let (key, _command) = crashed(&manager, "k1", LandStep::Append);
     drop(manager);
-    super::super::settle::SETTLE_FAILS.with(|fails| fails.set(2));
+    crate::command::journal::hooks::recovery::SETTLE_FAILS.with(|fails| fails.set(2));
     let (manager, _live, _replayed, _recovered) = restarted_recovered(&dir);
     assert!(matches!(
         row(&manager, &key).result(),
@@ -432,7 +432,7 @@ fn a_record_that_fails_to_read_leaves_the_row_pending() {
         .unwrap();
     let (version, body) = landed_live(&manager, "k1");
     drop(manager);
-    super::super::version::RECORD_FAILS.with(|fails| fails.set(true));
+    crate::command::journal::hooks::recovery::RECORD_FAILS.with(|fails| fails.set(true));
     let (manager, _live, _replayed, _recovered) = restarted_recovered(&dir);
     let sent = submission("example-test", "k1", None, "op");
     assert!(matches!(

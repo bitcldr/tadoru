@@ -1,4 +1,5 @@
 use super::*;
+use crate::command::ConfigManager;
 use crate::command::tests::{ZONE_RECORDS, id, manager};
 use std::sync::Arc;
 use tadoru_core::UnixSeconds;

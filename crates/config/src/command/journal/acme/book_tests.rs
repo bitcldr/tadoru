@@ -2,6 +2,7 @@
 
 use super::tests::*;
 use super::*;
+use crate::command::ConfigManager;
 use tadoru_core::UnixSeconds;
 use tadoru_core::acme::acme_id;
 

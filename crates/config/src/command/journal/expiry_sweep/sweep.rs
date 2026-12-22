@@ -8,6 +8,7 @@ use tadoru_core::UnixSeconds;
 use dns_proto::Serial;
 use tadoru_core::{ChangeOrigin, CommandId};
 
+use super::super::hooks;
 use super::super::record_submit::Barrier;
 use super::super::updates::{Bound, Head, Writing};
 use super::write;
@@ -20,17 +21,9 @@ use zone_store::zone_clock::{Blocked, Limit, SharedClock};
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
 
-#[cfg(test)]
-thread_local! {
-    /// Set by a test to give the next sweep of this thread this id, in place of a random one.
-    pub(in crate::command) static NEXT_ID: std::cell::RefCell<Option<CommandId>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 /// A new id of a sweep: `expiry:` and 128 random bits in hex.
 fn sweep_id() -> CommandId {
-    #[cfg(test)]
-    if let Some(id) = NEXT_ID.with(|next| next.borrow_mut().take()) {
+    if let Some(id) = hooks::sweep::next_id() {
         return id;
     }
     let random: [u8; 16] = rand::random();

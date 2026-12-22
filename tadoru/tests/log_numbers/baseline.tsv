@@ -113,6 +113,7 @@ crates/config/src/command/journal/expiry_sweep/write.rs	%command	4
 crates/config/src/command/journal/expiry_sweep/write.rs	%error	3
 crates/config/src/command/journal/expiry_sweep/write.rs	%witness	1
 crates/config/src/command/journal/expiry_sweep/write.rs	%zone	1
+crates/config/src/command/journal/hooks/recovery.rs	%command	1
 crates/config/src/command/journal/record_recovery/after.rs	%command	2
 crates/config/src/command/journal/record_recovery/after.rs	%why	1
 crates/config/src/command/journal/record_recovery/after.rs	%zone	2
@@ -124,7 +125,7 @@ crates/config/src/command/journal/record_recovery/rows.rs	%error	1
 crates/config/src/command/journal/record_recovery/rows.rs	%why	1
 crates/config/src/command/journal/record_recovery/rows.rs	%zone	4
 crates/config/src/command/journal/record_recovery/rows.rs	?zone	2
-crates/config/src/command/journal/record_recovery/settle.rs	%command	2
+crates/config/src/command/journal/record_recovery/settle.rs	%command	1
 crates/config/src/command/journal/record_recovery/settle.rs	%error	1
 crates/config/src/command/journal/record_recovery/start.rs	%error	1
 crates/config/src/command/journal/record_recovery/start.rs	%failure	1

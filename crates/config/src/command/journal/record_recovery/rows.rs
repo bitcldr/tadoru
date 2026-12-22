@@ -8,6 +8,7 @@ use tadoru_core::UnixSeconds;
 use state::PlacedRecordChange;
 use tadoru_core::CommandId;
 
+use super::super::hooks;
 use super::check::{Check, Settled, check};
 use crate::command::{ConfigManager, Owed, Until};
 
@@ -252,12 +253,7 @@ impl ConfigManager {
         id: &zone::ZoneId,
         rows: impl IntoIterator<Item = &'a PlacedRecordChange>,
     ) -> Result<BTreeMap<[u8; 16], bool>, state::StoreError> {
-        #[cfg(test)]
-        if FAIL_JOURNALS_OF.with(|fail| fail.replace(false)) {
-            return Err(state::StoreError::Refused {
-                problem: String::from("a read of the journals fails, for a test"),
-            });
-        }
+        hooks::recovery::journals_of_fails()?;
         let mut of_zone = BTreeMap::new();
         for row in rows {
             let journal = row.place().journal;
@@ -324,11 +320,4 @@ struct Zone<'a> {
     running: Option<&'a (u64, crate::ConfigGeneration)>,
     unfinished: &'a BTreeMap<zone::ZoneId, String>,
     decides: bool,
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Whether the next read of whose journal each row names fails, for a test.
-    pub(in crate::command) static FAIL_JOURNALS_OF: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
 }

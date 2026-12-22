@@ -357,27 +357,6 @@ finding	b	crates/config/src/command/escapes.rs	refuse_escapes	a statement under 
 finding	b	crates/config/src/command/hand_edit.rs	check_frozen	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if HAND_EDITS_UNCHECKED.with
 finding	b	crates/config/src/command/hand_edit.rs	check_frozen_touched	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if HAND_EDITS_UNCHECKED.with
 finding	b	crates/config/src/command/hand_edit.rs	check_hand_edit	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if HAND_EDITS_UNCHECKED.with
-finding	b	crates/config/src/command/journal/expiry_sweep/sweep.rs	sweep_id	a statement under cfg(test): if let Some
-finding	b	crates/config/src/command/journal/expiry_sweep/write.rs	finish_sweep	a statement under cfg(test): if fails
-finding	b	crates/config/src/command/journal/expiry_sweep/write.rs	finish_sweep	a statement under cfg(test): if fails.is_some
-finding	b	crates/config/src/command/journal/expiry_sweep/write.rs	finish_sweep	a statement under cfg(test): let fails
-finding	b	crates/config/src/command/journal/expiry_sweep/write.rs	settle_failed	a statement under cfg(test): if SETTLE_FAILS.with
-finding	b	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	a statement under cfg(test): if APPEND_REFUSES.with
-finding	b	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	a statement under cfg(test): if RECORD_FAILS.with
-finding	b	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	a statement under cfg(test): if crashes_after
-finding	b	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	a statement under cfg(test): if crashes_after
-finding	b	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	a statement under cfg(test): if crashes_after
-finding	b	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	a statement under cfg(test): if crashes_after
-finding	b	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	a statement under cfg(test): if crashes_after
-finding	b	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	a statement under cfg(test): if let Some
-finding	b	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	a statement under cfg(test): if let Some
-finding	b	crates/config/src/command/journal/record_recovery/after.rs	settle_recovering	a statement under cfg(test): if let Some
-finding	b	crates/config/src/command/journal/record_recovery/rows.rs	journals_of	a statement under cfg(test): if FAIL_JOURNALS_OF.with
-finding	b	crates/config/src/command/journal/record_recovery/settle.rs	settle_at_start	a statement under cfg(test): if SETTLE_FAILS.with
-finding	b	crates/config/src/command/journal/record_recovery/settle.rs	settle_at_start	a statement under cfg(test): if let Some
-finding	b	crates/config/src/command/journal/record_recovery/start.rs	finish_row_journals	a statement under cfg(not(test)): let finished
-finding	b	crates/config/src/command/journal/record_recovery/start.rs	finish_row_journals	a statement under cfg(test): let finished
-finding	b	crates/config/src/command/journal/record_recovery/version.rs	historical_version	a statement under cfg(test): let read
 finding	b	crates/config/src/command/journal/record_submit.rs	start_settled	a statement under cfg(test): if let Some
 finding	b	crates/config/src/command/journal/record_submit.rs	submit_record_change_once	a statement under cfg(test): PLANNED.with
 finding	b	crates/config/src/command/journal/record_submit.rs	submit_record_change_once	a statement under cfg(test): if let Some
@@ -407,8 +386,6 @@ finding	b	crates/config/src/command/journal/record_submit/settle/owed.rs	try_owe
 finding	b	crates/config/src/command/journal/record_submit/settle/owed.rs	warn_owed	a statement under cfg(test): -
 finding	b	crates/config/src/command/journal/updates.rs	apply_update	a statement under cfg(test): if witness::writer::crashes_after
 finding	b	crates/config/src/command/journal/updates.rs	apply_update	a statement under cfg(test): if witness::writer::crashes_after
-finding	b	crates/config/src/command/journal/updates.rs	replay_for_generation	a statement under cfg(test): if FILES_ALONE.with
-finding	b	crates/config/src/command/journal/updates/replay.rs	torn_cut	a statement under cfg(test): if super::FAIL_START_CUT.with
 finding	b	crates/config/src/command/record_times.rs	delete	a statement under cfg(test): -
 finding	b	crates/config/src/command/record_times.rs	handled	a statement under cfg(test): if PANIC_IN_DRAIN.with
 finding	b	crates/config/src/command/record_times.rs	times_queue_frames	a statement under cfg(test): if SKIP_QUEUE.with
@@ -1347,17 +1324,9 @@ finding	c	crates/api/src/zone_records/import.rs	-	thread_local!
 finding	c	crates/config/src/command/escapes.rs	-	thread_local!
 finding	c	crates/config/src/command/escapes.rs	-	thread_local!
 finding	c	crates/config/src/command/hand_edit.rs	-	thread_local!
-finding	c	crates/config/src/command/journal/expiry_sweep/sweep.rs	-	thread_local!
-finding	c	crates/config/src/command/journal/expiry_sweep/write.rs	-	thread_local!
-finding	c	crates/config/src/command/journal/record_recovery/after.rs	-	thread_local!
-finding	c	crates/config/src/command/journal/record_recovery/rows.rs	-	thread_local!
-finding	c	crates/config/src/command/journal/record_recovery/settle.rs	-	thread_local!
-finding	c	crates/config/src/command/journal/record_recovery/start.rs	-	thread_local!
-finding	c	crates/config/src/command/journal/record_recovery/version.rs	-	thread_local!
 finding	c	crates/config/src/command/journal/record_submit.rs	-	thread_local!
 finding	c	crates/config/src/command/journal/record_submit/settle.rs	-	thread_local!
 finding	c	crates/config/src/command/journal/record_submit/settle/owed.rs	-	thread_local!
-finding	c	crates/config/src/command/journal/updates.rs	-	thread_local!
 finding	c	crates/config/src/command/record_times.rs	-	thread_local!
 finding	c	crates/config/src/command/rollback.rs	-	thread_local!
 finding	c	crates/config/src/command/row_changes.rs	-	thread_local!
@@ -1438,21 +1407,6 @@ finding	g	crates/config/src/command/applying.rs	-	type TurnHook under test outsi
 finding	g	crates/config/src/command/escapes.rs	-	fn check_escapes_again under test outside a module hooks
 finding	g	crates/config/src/command/escapes.rs	-	fn uncheck_escapes under test outside a module hooks
 finding	g	crates/config/src/command/hand_edit.rs	-	fn uncheck_hand_edits under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/config/src/command/journal/acme.rs	-	use crate under test outside a module hooks
-finding	g	crates/config/src/command/journal/book/times.rs	-	enum ModeSeen under test outside a module hooks
-finding	g	crates/config/src/command/journal/book/times.rs	-	fn times_changes_for_tests under test outside a module hooks
-finding	g	crates/config/src/command/journal/book/times.rs	-	fn times_for_tests under test outside a module hooks
-finding	g	crates/config/src/command/journal/book/times.rs	-	fn times_known under test outside a module hooks
-finding	g	crates/config/src/command/journal/book/times.rs	-	fn times_mode_for_tests under test outside a module hooks
-finding	g	crates/config/src/command/journal/expiry_sweep.rs	-	use sweep under test outside a module hooks
-finding	g	crates/config/src/command/journal/expiry_sweep.rs	-	use write under all(test, debug_assertions) outside a module hooks
-finding	g	crates/config/src/command/journal/expiry_sweep.rs	-	use write under test outside a module hooks
-finding	g	crates/config/src/command/journal/expiry_sweep/write.rs	-	enum SweepCrash under test outside a module hooks
-finding	g	crates/config/src/command/journal/expiry_sweep/write.rs	-	fn crashed under test outside a module hooks
-finding	g	crates/config/src/command/journal/expiry_sweep/write.rs	-	fn crashes_after under test outside a module hooks
-finding	g	crates/config/src/command/journal/record_change.rs	-	fn edit under test outside a module hooks
-finding	g	crates/config/src/command/journal/record_recovery.rs	-	use start under test outside a module hooks
-finding	g	crates/config/src/command/journal/record_recovery/settle.rs	-	type Hook under test outside a module hooks
 finding	g	crates/config/src/command/journal/record_submit.rs	-	type BeforeAdmission under test outside a module hooks
 finding	g	crates/config/src/command/journal/record_submit.rs	-	use settle under test outside a module hooks
 finding	g	crates/config/src/command/journal/record_submit.rs	-	use settle under test outside a module hooks
@@ -1466,8 +1420,6 @@ finding	g	crates/config/src/command/journal/record_submit/settle.rs	-	use owed u
 finding	g	crates/config/src/command/journal/record_submit/settle/owed.rs	-	enum TryStep under test outside a module hooks
 finding	g	crates/config/src/command/journal/record_submit/settle/owed.rs	-	fn crashes_after under test outside a module hooks
 finding	g	crates/config/src/command/journal/record_submit/settle/owed.rs	-	fn goes_on under test outside a module hooks
-finding	g	crates/config/src/command/journal/updates.rs	-	fn counts_for_tests under test outside a module hooks
-finding	g	crates/config/src/command/journal/updates.rs	-	fn forged under test outside a module hooks
 finding	g	crates/config/src/command/record_times.rs	-	fn times_known under test outside a module hooks
 finding	g	crates/config/src/command/record_times.rs	-	impl ZonesHandle under test outside a module hooks
 finding	g	crates/config/src/command/row_changes.rs	-	fn fail_next_converted under test outside a module hooks
@@ -1581,6 +1533,28 @@ call	crates/config/src/command/copies/start.rs	names	command::copies::hooks::nam
 call	crates/config/src/command/copies/start.rs	read_and_verify	command::copies::hooks::at_read	not(test)
 call	crates/config/src/command/copies/start.rs	read_and_verify	command::copies::hooks::at_verified	not(test)
 call	crates/config/src/command/downgrade.rs	running_strengths	command::hooks::gate_read	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/journal/expiry_sweep/sweep.rs	sweep_id	command::journal::hooks::sweep::next_id	not(test)
+call	crates/config/src/command/journal/expiry_sweep/write.rs	finish_sweep	command::journal::hooks::sweep::finish_fails	not(test)
+call	crates/config/src/command/journal/expiry_sweep/write.rs	finish_sweep	command::journal::hooks::sweep::finish_refused	not(test)
+call	crates/config/src/command/journal/expiry_sweep/write.rs	finish_sweep	command::journal::hooks::sweep::place_refused	not(test)
+call	crates/config/src/command/journal/expiry_sweep/write.rs	settle_failed	command::journal::hooks::sweep::settle_fails	not(test)
+call	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	command::journal::hooks::sweep::after_publish	not(test)
+call	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	command::journal::hooks::sweep::append_refused	not(test)
+call	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	command::journal::hooks::sweep::before_row	not(test)
+call	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	command::journal::hooks::sweep::crash_after	not(test)
+call	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	command::journal::hooks::sweep::crash_after	not(test)
+call	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	command::journal::hooks::sweep::crash_after	not(test)
+call	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	command::journal::hooks::sweep::crash_after	not(test)
+call	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	command::journal::hooks::sweep::crash_after	not(test)
+call	crates/config/src/command/journal/expiry_sweep/write.rs	write_sweep	command::journal::hooks::sweep::record_fails	not(test)
+call	crates/config/src/command/journal/record_recovery/after.rs	settle_recovering	command::journal::hooks::recovery::after_heads	not(test)
+call	crates/config/src/command/journal/record_recovery/rows.rs	journals_of	command::journal::hooks::recovery::journals_of_fails	not(test)
+call	crates/config/src/command/journal/record_recovery/settle.rs	settle_at_start	command::journal::hooks::recovery::before_settle	not(test)
+call	crates/config/src/command/journal/record_recovery/settle.rs	settle_at_start	command::journal::hooks::recovery::settle_fails	not(test)
+call	crates/config/src/command/journal/record_recovery/start.rs	finish_row_journals	command::journal::hooks::recovery::finish_fails	not(test)
+call	crates/config/src/command/journal/record_recovery/version.rs	historical_version	command::journal::hooks::recovery::record_read_fails	not(test)
+call	crates/config/src/command/journal/updates.rs	replay_for_generation	command::journal::hooks::updates::files_alone	not(test)
+call	crates/config/src/command/journal/updates/replay.rs	torn_cut	command::journal::hooks::updates::start_cut_fails	not(test)
 call	crates/config/src/command/judge.rs	judge	command::hooks::place_of_node	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/prune/audit_prune.rs	audit_batch	command::prune::hooks::around_delete	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/prune/audit_prune.rs	audit_held	command::prune::hooks::around_delete	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
@@ -1855,21 +1829,6 @@ gated	crates/config/src/command/hooks.rs	command::hooks::state_file_of_a_test	fn
 gated	crates/config/src/command/hooks.rs	command::hooks::std	use	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/config/src/command/hooks.rs	command::hooks::super	use	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/config/src/command/hooks.rs	command::hooks::tadoru_core	use	all(any(test, all(debug_assertions, feature = "test-support")), test)
-gated	crates/config/src/command/journal/acme.rs	command::journal::acme::crate	use	test
-gated	crates/config/src/command/journal/book/times.rs	command::journal::book::times::ModeSeen	enum	test
-gated	crates/config/src/command/journal/book/times.rs	command::journal::book::times::times_changes_for_tests	fn	test
-gated	crates/config/src/command/journal/book/times.rs	command::journal::book::times::times_for_tests	fn	test
-gated	crates/config/src/command/journal/book/times.rs	command::journal::book::times::times_known	fn	test
-gated	crates/config/src/command/journal/book/times.rs	command::journal::book::times::times_mode_for_tests	fn	test
-gated	crates/config/src/command/journal/expiry_sweep.rs	command::journal::expiry_sweep::sweep	use	test
-gated	crates/config/src/command/journal/expiry_sweep.rs	command::journal::expiry_sweep::write	use	all(test, debug_assertions)
-gated	crates/config/src/command/journal/expiry_sweep.rs	command::journal::expiry_sweep::write	use	test
-gated	crates/config/src/command/journal/expiry_sweep/write.rs	command::journal::expiry_sweep::write::SweepCrash	enum	test
-gated	crates/config/src/command/journal/expiry_sweep/write.rs	command::journal::expiry_sweep::write::crashed	fn	test
-gated	crates/config/src/command/journal/expiry_sweep/write.rs	command::journal::expiry_sweep::write::crashes_after	fn	test
-gated	crates/config/src/command/journal/record_change.rs	command::journal::record_change::edit	fn	test
-gated	crates/config/src/command/journal/record_recovery.rs	command::journal::record_recovery::start	use	test
-gated	crates/config/src/command/journal/record_recovery/settle.rs	command::journal::record_recovery::settle::Hook	type	test
 gated	crates/config/src/command/journal/record_submit.rs	command::journal::record_submit::BeforeAdmission	type	test
 gated	crates/config/src/command/journal/record_submit.rs	command::journal::record_submit::settle	use	test
 gated	crates/config/src/command/journal/record_submit.rs	command::journal::record_submit::settle	use	test
@@ -1883,8 +1842,6 @@ gated	crates/config/src/command/journal/record_submit/settle.rs	command::journal
 gated	crates/config/src/command/journal/record_submit/settle/owed.rs	command::journal::record_submit::settle::owed::TryStep	enum	test
 gated	crates/config/src/command/journal/record_submit/settle/owed.rs	command::journal::record_submit::settle::owed::crashes_after	fn	test
 gated	crates/config/src/command/journal/record_submit/settle/owed.rs	command::journal::record_submit::settle::owed::goes_on	fn	test
-gated	crates/config/src/command/journal/updates.rs	command::journal::updates::counts_for_tests	fn	test
-gated	crates/config/src/command/journal/updates.rs	command::journal::updates::forged	fn	test
 gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::AfterCopy	type	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::FakeArms	type	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::LedgerHook	type	all(any(test, all(debug_assertions, feature = "test-support")), test)
@@ -2156,6 +2113,39 @@ item	crates/config/src/command/hooks.rs	command::hooks::super	use	all(any(test, 
 item	crates/config/src/command/hooks.rs	command::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::tadoru_core	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::uncheck_hand_edits_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/journal.rs	command::journal::hooks::recovery	mod	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::recovery::after_heads	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::recovery::before_settle	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::recovery::crate	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::recovery::crate	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::recovery::crate	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::recovery::finish_fails	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::recovery::journals_of_fails	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::recovery::record_read_fails	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::recovery::settle_fails	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::recovery::tadoru_core	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::sweep	mod	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::sweep::FinishFails	struct	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::sweep::after_publish	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::sweep::append_refused	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::sweep::before_row	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::sweep::crash_after	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::sweep::finish_fails	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::sweep::finish_refused	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::sweep::next_id	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::sweep::place_refused	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::sweep::record_fails	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::sweep::settle_fails	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::sweep::super	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::sweep::super	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::sweep::tadoru_core	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::updates	mod	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::updates::crate	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::updates::crate	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::updates::files_alone	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::updates::settings	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::updates::start_cut_fails	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::updates::std	use	not(test)
 item	crates/config/src/command/prune.rs	command::prune::hooks::after_copy	fn	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command/prune.rs	command::prune::hooks::around_delete	fn	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command/prune.rs	command::prune::hooks::at_point	fn	not(any(test, all(debug_assertions, feature = "test-support")))

@@ -4,6 +4,7 @@
 use tadoru_core::CommandId;
 use tadoru_core::UnixSeconds;
 
+use super::super::hooks;
 use crate::command::ConfigManager;
 
 /// What a settlement of the start came to.
@@ -18,20 +19,6 @@ pub(in crate::command) enum StartSettled {
     Disagrees(String),
 }
 
-/// What a test runs at a step of the recovery, as another writer of the ledger would.
-#[cfg(test)]
-pub(in crate::command) type Hook = Box<dyn FnOnce(&ConfigManager)>;
-
-#[cfg(test)]
-thread_local! {
-    /// What a test runs once before the next settlement of a start.
-    pub(in crate::command) static BEFORE_SETTLE: std::cell::RefCell<Option<Hook>> =
-        const { std::cell::RefCell::new(None) };
-    /// How many of the next calls of the ledger by a settlement of a start fail.
-    pub(in crate::command) static SETTLE_FAILS: std::cell::Cell<usize> =
-        const { std::cell::Cell::new(0) };
-}
-
 impl ConfigManager {
     /// Settle the pending row of `key` and `command` as `settlement` gives it from the row, at
     /// `now`, by `settle_record_change`. An error calls the ledger once more, which compares a
@@ -43,18 +30,9 @@ impl ConfigManager {
         settlement: &dyn Fn(&state::RecordChange) -> state::RecordSettlement,
         now: i64,
     ) -> StartSettled {
-        #[cfg(test)]
-        if let Some(before) = BEFORE_SETTLE.with(|hook| hook.borrow_mut().take()) {
-            before(self);
-        }
+        hooks::recovery::before_settle(self);
         for _ in 0..2 {
-            #[cfg(test)]
-            if SETTLE_FAILS.with(|fails| {
-                let left = fails.get();
-                fails.set(left.saturating_sub(1));
-                left > 0
-            }) {
-                tracing::error!(%command, "a settlement of the start fails, for a test");
+            if hooks::recovery::settle_fails(command) {
                 continue;
             }
             match self

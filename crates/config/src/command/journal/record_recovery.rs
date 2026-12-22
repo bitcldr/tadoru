@@ -19,8 +19,6 @@ mod way_out;
 pub(in crate::command) use after::Recovering;
 pub(in crate::command) use reading::stop_reason;
 pub(in crate::command) use rows::RecordsRecovered;
-#[cfg(test)]
-pub(in crate::command) use start::FAIL_FINISH;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

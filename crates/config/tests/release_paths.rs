@@ -12,6 +12,9 @@ use std::sync::Arc;
 use config::{ChangeOrigin, Command, CommandId, ConfigManager, Decided, Payload, Roots, Source};
 use tadoru_core::{CommandState, Revision, UnixSeconds};
 
+#[path = "release_paths/journal.rs"]
+mod journal;
+
 /// Each file under `dir`, at any depth, or none where it is not there.
 fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

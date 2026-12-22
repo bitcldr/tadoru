@@ -106,10 +106,7 @@ pub(super) fn torn_cut(
 ) -> Result<Option<&'static str>, Stop> {
     let cut = match (tail, journal) {
         (Tail::Short, Some(journal)) => {
-            #[cfg(test)]
-            if super::FAIL_START_CUT.with(|fail| fail.replace(false)) {
-                return Err(Stop::Failed("a cut that fails, for a test".to_string()));
-            }
+            super::super::hooks::updates::start_cut_fails()?;
             journal
                 .cut()
                 .map_err(|error| Stop::Failed(error.to_string()))?;
