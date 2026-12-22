@@ -64,8 +64,7 @@ impl Hooks {
 /// A reader that holds the lock of the ring until this drops.
 #[derive(Debug)]
 pub struct Hold<'a> {
-    #[cfg_attr(not(test), expect(dead_code, reason = "held for its drop"))]
-    pub(super) lines: MutexGuard<'a, Lines>,
+    pub(super) _lines: MutexGuard<'a, Lines>,
 }
 
 impl Reader {
@@ -73,7 +72,7 @@ impl Reader {
     #[must_use]
     pub fn hold(&self) -> Hold<'_> {
         Hold {
-            lines: self
+            _lines: self
                 .ring
                 .lines
                 .lock()

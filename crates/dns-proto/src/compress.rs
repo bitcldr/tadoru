@@ -554,15 +554,18 @@ pub(crate) struct Comparisons {
 impl Comparisons {
     /// Count one comparison of a label of `len` octets and its length byte, where
     /// `same_length` says whether the length bytes agree.
-    #[cfg_attr(not(test), allow(unused_variables))]
+    #[cfg(test)]
     fn add(&self, same_length: bool, len: usize) {
-        #[cfg(test)]
         if self.on {
             self.labels.set(self.labels.get() + 1);
             let octets = if same_length { len as u64 } else { 1 };
             self.octets.set(self.octets.get() + octets);
         }
     }
+
+    /// Outside tests a table counts nothing.
+    #[cfg(not(test))]
+    fn add(&self, _same_length: bool, _len: usize) {}
 
     /// A count that counts.
     #[cfg(test)]

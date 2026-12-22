@@ -510,7 +510,7 @@ fn a_close_after_a_cut_move_counts_no_line_twice() {
     let hold = reader.hold();
     assert_eq!(writer.close(), Closed { discarded: 1 });
     let newest = hold
-        .lines
+        ._lines
         .entries
         .back()
         .map_or(0, |entry| entry.seq.value());
@@ -782,7 +782,7 @@ fn the_ring_follows_its_model() {
                 }
             }
             match &hold {
-                Some(hold) => agree(&hold.lines, &writer, &model, seed, step),
+                Some(hold) => agree(&hold._lines, &writer, &model, seed, step),
                 None => agree(
                     &reader.ring.lines.lock().unwrap(),
                     &writer,

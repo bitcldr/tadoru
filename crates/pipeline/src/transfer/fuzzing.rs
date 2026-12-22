@@ -128,8 +128,8 @@ pub(crate) enum Outcome {
     /// A transfer, read back whole.
     Transfer,
     /// A transfer of differences, read back and applied strictly. Only the half of [`ixfr`] gives
-    /// it, which a build without debug assertions leaves out.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    /// it, which a build without debug assertions leaves out, and so does this variant.
+    #[cfg(debug_assertions)]
     Incremental,
 }
 

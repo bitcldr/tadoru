@@ -35,11 +35,6 @@ pub struct Tracking<T> {
     /// A build without debug assertions holds no such hook, whatever its features.
     #[cfg(all(debug_assertions, feature = "test-support"))]
     pub skip: std::sync::atomic::AtomicBool,
-    /// A twin of the name of the hook above, which makes a build fail to compile where its gate on
-    /// debug assertions is lost.
-    #[cfg(all(not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    skip: (),
 }
 
 /// The count of the drivers that hold a value, which several [`Tracking`]s can share, so a test
@@ -104,8 +99,6 @@ impl<T: Send + 'static> Tracking<T> {
             drivers: drivers.clone(),
             #[cfg(all(debug_assertions, feature = "test-support"))]
             skip: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(all(not(debug_assertions), feature = "test-support"))]
-            skip: (),
         }
     }
 

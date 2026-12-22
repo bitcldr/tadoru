@@ -1,11 +1,5 @@
-finding	a	crates/api/src/logs/hooks.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "held for its drop"))]
-finding	a	crates/blocklist/src/record.rs	tests::a_record_with_a_kind_reads_in_the_shape_before_the_kinds	#[allow(dead_code)] under test
 finding	a	crates/cert-files/src/pkcs12.rs	-	#[cfg_attr( not(test), expect(dead_code, reason = "a test reads the budget that is left") )]
 finding	a	crates/cert-files/src/pkcs12.rs	-	#[cfg_attr( not(test), expect(dead_code, reason = "a test reads the form that the MAC took") )]
-finding	a	crates/core/src/tsig/judge/known.rs	-	#[allow( dead_code, reason = "the reader serves the tests outside the crate too" )] under test
-finding	a	crates/dns-proto/src/compress.rs	-	#[cfg_attr(not(test), allow(unused_variables))]
-finding	a	crates/http3-quic/src/tracking.rs	-	#[allow(dead_code)] under all(feature = "tracking", all(not(debug_assertions), feature = "test-support"))
-finding	a	crates/pipeline/src/transfer/fuzzing.rs	-	#[cfg_attr(not(debug_assertions), allow(dead_code))]
 finding	a	crates/query-log/src/durable/counts.rs	-	#[cfg_attr( not(any(test, feature = "bench-internals")), allow(dead_code, reason = "each caller's own gate") )]
 finding	a	crates/query-log/src/flow/running.rs	-	#[cfg_attr( not(test), allow( dead_code, reason = "the start of the store calls it once the routes read the log" ) )]
 finding	a	crates/query-log/src/flow/running.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the tests of the flow read it"))]
@@ -185,7 +179,6 @@ finding	b	crates/config/src/command/view.rs	built_view	a statement under cfg(tes
 finding	b	crates/dns-proto/src/compress.rs	-	a field under cfg(test): labels: std::cell::Cell<u64>
 finding	b	crates/dns-proto/src/compress.rs	-	a field under cfg(test): octets: std::cell::Cell<u64>
 finding	b	crates/dns-proto/src/compress.rs	-	a field under cfg(test): on: bool
-finding	b	crates/dns-proto/src/compress.rs	add	a statement under cfg(test): if self.on
 finding	b	crates/dns-proto/src/svcb.rs	value	a statement under cfg(test): tests::VALUES_BUILT.with
 finding	b	crates/front/src/certificates.rs	drop	a statement under cfg(test): tests::wiped
 finding	b	crates/front/src/certificates.rs	load_pkcs12	a statement under cfg(test): let _probe
@@ -330,9 +323,7 @@ finding	b	crates/front/src/transfer_identity.rs	under_the_flock	a statement unde
 finding	b	crates/front/src/transfer_identity.rs	unopened	a statement under cfg(test): None
 finding	b	crates/front/src/transfer_identity.rs	unopened_bounded	a statement under cfg(test): None
 finding	b	crates/http3-quic/src/tracking.rs	-	a field under cfg(all(debug_assertions, feature = "test-support")): pub skip: std::sync::atomic::AtomicBool
-finding	b	crates/http3-quic/src/tracking.rs	-	a field under cfg(all(not(debug_assertions), feature = "test-support")): skip:
 finding	b	crates/http3-quic/src/tracking.rs	new	a statement under cfg(all(debug_assertions, feature = "test-support")): skip: std::sync::atomic::AtomicBool::new
-finding	b	crates/http3-quic/src/tracking.rs	new	a statement under cfg(all(not(debug_assertions), feature = "test-support")): skip:
 finding	b	crates/http3-quic/src/tracking.rs	spawn	a statement under cfg(all(debug_assertions, feature = "test-support")): if self.skip.load
 finding	b	crates/pipeline/src/cached.rs	retry	a statement under cfg(test): crate::tests::before_retry
 finding	b	crates/pipeline/src/chase.rs	-	a field under cfg(test): scans: std::sync::atomic::AtomicUsize

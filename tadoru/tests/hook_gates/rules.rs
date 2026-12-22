@@ -423,6 +423,13 @@ pub const ALLOWED_VARIANTS: &[(&str, &str, &str, &str)] = &[
         "Store",
         "the arm of `Versions::Store` in the check of the version of a store",
     ),
+    (
+        "crates/pipeline/src/transfer/fuzzing.rs",
+        "debug_assertions",
+        "Incremental",
+        "`Outcome::Incremental`, which only the half of the transfer fuzz entry that a debug build \
+         holds gives, and which no other file reads",
+    ),
 ];
 
 fn allowed_site(file: &File, site: &super::structure::Site) -> bool {

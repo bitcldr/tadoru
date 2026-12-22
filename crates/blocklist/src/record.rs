@@ -690,8 +690,7 @@ mod tests {
     /// older build after a downgrade keeps the history. Break: refuse a field it does not know.
     #[test]
     fn a_record_with_a_kind_reads_in_the_shape_before_the_kinds() {
-        #[derive(Debug, Deserialize)]
-        #[allow(dead_code)]
+        #[derive(Debug, PartialEq, Eq, Deserialize)]
         struct Before {
             id: SourceId,
             checked_at: i64,
@@ -722,8 +721,25 @@ mod tests {
         let mut attempt = Attempt::unreachable(id(), 10, String::from("why"));
         attempt.unreached = Some(Unreached::Unconnected);
         let read: Before = toml::from_str(&toml::to_string(&attempt).unwrap()).unwrap();
-        assert_eq!(read.unreachable.as_deref(), Some("why"));
-        assert_eq!(read.state, State::Unreachable);
+        // The kind is a field that the older shape does not know, so it reads past it, and every
+        // field that it does know holds what the attempt wrote.
+        let expected = Before {
+            id: id(),
+            checked_at: 10,
+            state: State::Unreachable,
+            succeeded_at: None,
+            problem: None,
+            unreachable: Some(String::from("why")),
+            refused: None,
+            duplicate_of: None,
+            declared_expiry: None,
+            interval_minutes: None,
+            content_at: None,
+            origin: None,
+            inputs: None,
+            stored: true,
+        };
+        assert_eq!(read, expected);
     }
 
     /// No coarse text names an address, a port or a host. Break: put a number or a host in one.

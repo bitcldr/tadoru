@@ -22,10 +22,6 @@ use crate::tsig::signed::Signer;
 use crate::tsig::{Replays, TsigAlgorithm, TsigKey, TsigKeys};
 
 #[path = "../../../tests/support/tsig_fixtures.rs"]
-#[allow(
-    dead_code,
-    reason = "the reader serves the tests outside the crate too"
-)]
 pub(in crate::tsig) mod reader;
 
 use reader::{Exchange, Fixture, Key, Sender, fixtures};
@@ -325,4 +321,54 @@ fn every_one_octet_change_of_a_request_gets_its_verdict() {
     }
     assert_eq!(valid, 28);
     assert!(axfr_seen);
+}
+
+/// The fields of a fixture that the checks above do not use, as the fixtures hold them: the
+/// directory is the one of the files that were read, each exchange names its tool among the tools
+/// of the fixture, only the cases that sign with another key name one, and only BADTIME has a
+/// skew. The reader is shared with the tests outside the crate, which read the same fields, so
+/// this test reads them too, for a build of the crate's own tests.
+///
+/// Break: the `signer` of an exchange gives the key of the fixture always.
+#[test]
+fn each_field_of_a_fixture_agrees_with_its_case() {
+    assert!(reader::directory().is_dir());
+    let fixtures = fixtures();
+    for fixture in &fixtures {
+        assert_eq!(
+            fixture.fudge, 300,
+            "{}: the fudge of the tools",
+            fixture.file
+        );
+    }
+    let mut own_key = 0;
+    let mut skewed = 0;
+    for (fixture, exchange) in exchanges(&fixtures) {
+        let place = format!("{} {}", fixture.file, exchange.case);
+        assert!(
+            fixture.tools.contains_key(&exchange.tool),
+            "{place}: the tool {:?} is not among {:?}",
+            exchange.tool,
+            fixture.tools.keys().collect::<Vec<_>>()
+        );
+        let has_own_key = exchange.client_key.is_some();
+        assert_eq!(
+            has_own_key,
+            matches!(exchange.case.as_str(), "badsig" | "badkey"),
+            "{place}: a key of its own"
+        );
+        let signer = exchange.signer(fixture);
+        match &exchange.client_key {
+            Some(own) => assert_eq!(signer.secret, own.secret, "{place}: the signer"),
+            None => assert_eq!(signer.secret, fixture.key.secret, "{place}: the signer"),
+        }
+        assert_eq!(
+            exchange.skew.is_some(),
+            exchange.case == "badtime",
+            "{place}: only BADTIME has a skew"
+        );
+        own_key += usize::from(has_own_key);
+        skewed += usize::from(exchange.skew.is_some());
+    }
+    assert!(own_key > 0 && skewed > 0, "{own_key} {skewed}");
 }
