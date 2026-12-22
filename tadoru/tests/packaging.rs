@@ -679,17 +679,17 @@ fn a_run_by_hand_of_the_release_is_of_main_alone() {
     );
 }
 
-/// Every call of mise in `build` reads the configuration of the checkout alone and keeps the
+/// Every call of mise in `console` and `build` reads the configuration of the checkout alone and keeps the
 /// planned toolchain, as the helper's own calls of mise do: a global pin of Rust would otherwise
 /// replace the channel before check-plan runs `cargo metadata` again.
 #[test]
 fn the_release_build_isolates_each_call_of_mise() {
     let workflow = release_workflow();
-    let build = workflow
-        .find("\n  build:\n")
-        .expect("release.yml has a job build");
-    let job = &workflow[build..];
-    let steps: Vec<&str> = job.split("\n      - ").skip(1).collect();
+    let console = workflow
+        .find("\n  console:\n")
+        .expect("release.yml has a job console");
+    let jobs = &workflow[console..];
+    let steps: Vec<&str> = jobs.split("\n      - ").skip(1).collect();
     let calls = |line: &str| {
         let line = line.trim();
         !line.starts_with('#') && (line.contains("mise install") || line.contains("mise exec"))
@@ -718,7 +718,10 @@ fn the_release_build_isolates_each_call_of_mise() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 2, "build calls mise in two steps");
+    assert_eq!(
+        checked, 3,
+        "console calls mise in one step, and build in two"
+    );
 }
 
 /// The jobs of a workflow by name, each as its text up to the next job.
@@ -808,7 +811,7 @@ fn the_release_tests_its_payload_in_its_own_jobs() {
         .into_iter()
         .find(|(name, _)| name == "publish")
         .expect("release.yml has a job publish");
-    let needs = format!("needs: [plan, build, {}]", TEST_JOBS.join(", "));
+    let needs = format!("needs: [plan, build, {}, macos]", TEST_JOBS.join(", "));
     assert!(
         publish.lines().any(|line| line.trim() == needs),
         "publish does not need each test"
@@ -840,6 +843,11 @@ fn the_release_tests_build_nothing() {
 /// matrix.
 const BY_ARCH: &str =
     "runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}";
+
+/// The line `runs-on` of the two jobs of the macOS archive: a Mac where the plan names the archive,
+/// and Linux where it does not, so the job then does nothing and waits for no Mac.
+const BY_PLAN: &str =
+    "runs-on: ${{ needs.plan.outputs.macos == 'true' && 'macos-26' || 'ubuntu-24.04' }}";
 
 /// Each test job checks out the planned commit, and checks the payload at once after its
 /// download, on a runner of the machine it tests, before it uses a byte of it. Each runs once on
@@ -967,12 +975,12 @@ fn a_release_tests_amd64_and_arm64_in_full() {
 }
 
 /// Each job of every workflow runs on a GitHub-hosted runner named by its version, Ubuntu 24.04,
-/// on amd64 or on arm64: never on a runner of the repository, and never on `ubuntu-latest`, whose
+/// on amd64 or on arm64, or macOS 26 for the two jobs of the macOS archive: never on a runner of the repository, and never on `ubuntu-latest`, whose
 /// coreutils are not GNU since Ubuntu 26.04. A job leaves nothing for the next one, so no workflow
 /// recovers, guards or labels what an earlier job left, and the script of those guards is gone.
 #[test]
 fn every_job_runs_on_a_hosted_runner_by_version() {
-    let allowed = ["runs-on: ubuntu-24.04", BY_ARCH];
+    let allowed = ["runs-on: ubuntu-24.04", BY_ARCH, BY_PLAN];
     let mut names = Vec::new();
     for name in [
         "ci.yml",
@@ -996,6 +1004,12 @@ fn every_job_runs_on_a_hosted_runner_by_version() {
             );
             assert!(
                 allowed.contains(&runs[0]),
+                "{name}: {job} runs on `{}`",
+                runs[0]
+            );
+            assert_eq!(
+                runs[0] == BY_PLAN,
+                name == "release.yml" && ["build-macos", "macos"].contains(&job.as_str()),
                 "{name}: {job} runs on `{}`",
                 runs[0]
             );
@@ -2935,7 +2949,8 @@ mod unpack_payload {
             "{{\n  \"sha\": \"{sha}\",\n  \"kind\": \"tag\",\n  \"tag\": \"v{VERSION}\",\n  \
              \"version\": \"{VERSION}\",\n  \"cargo_version\": \"{VERSION}\",\n  \
              \"image\": \"ghcr.io/owner/tadoru\",\n  \"notes_from\": null,\n  \"run_id\": 1,\n  \
-             \"run_number\": 7,\n  \"helper_sha256\": \"{}\"\n}}\n",
+             \"run_number\": 7,\n  \"helper_sha256\": \"{}\",\n  \
+             \"macos\": true\n}}\n",
             "0".repeat(64)
         )
     }
@@ -3220,7 +3235,67 @@ mod unpack_payload {
         payload.refused(&payload.sha, host, None, "is not a regular file");
         payload.archive(host, &elf(host), &["more"]);
         payload.sums();
-        payload.refused(&payload.sha, host, None, "not the four files");
+        payload.refused(&payload.sha, host, None, "not the files of a release");
+    }
+
+    /// The macOS archive, on a machine that says it is a Mac: the two files, and a program of
+    /// macOS. The Linux binary in its place, and a plan that names no macOS archive, are refused.
+    #[test]
+    fn the_macos_archive_is_checked_as_the_plan_names_it() {
+        let payload = Payload::new();
+        let bin = payload.path("bin");
+        std::fs::create_dir(&bin).expect("the directory of the shim");
+        let shim = bin.join("uname");
+        std::fs::write(&shim, "#!/bin/sh\necho arm64\n").expect("the shim");
+        std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("the mode of the shim");
+        let mut program = vec![
+            0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0,
+        ];
+        program.resize(64, 0);
+        let pack = |binary: &[u8]| {
+            let files = payload.path("files-macos");
+            let _ = std::fs::remove_dir_all(&files);
+            std::fs::create_dir(&files).expect("the files of the archive");
+            std::fs::write(files.join("LICENSE"), "license\n").expect("the license");
+            std::fs::write(files.join("tadoru"), binary).expect("the binary");
+            let name = format!("tadoru-{VERSION}-macos-arm64.tar.gz");
+            let archive = payload.path("payload").join(&name);
+            let archive = archive.to_str().expect("a path of text");
+            run(&files, "tar", &["-czf", archive, "LICENSE", "tadoru"]);
+            payload.sums();
+            let line = run(&payload.path("payload"), "sha256sum", &[&name]);
+            let sums = std::fs::read_to_string(payload.path("payload/SHA256SUMS")).expect("sums");
+            payload.write("SHA256SUMS", &format!("{sums}{line}"));
+        };
+        pack(&elf("arm64"));
+        payload.refused(
+            &payload.sha,
+            "macos-arm64",
+            Some(&bin),
+            "is no program of macOS on Apple silicon",
+        );
+        std::fs::remove_dir_all(payload.path("out")).expect("the output of the refusal");
+        pack(&program);
+        let without = plan(&payload.sha).replace("\"macos\": true", "\"macos\": false");
+        payload.write("plan.json", &without);
+        payload.refused(
+            &payload.sha,
+            "macos-arm64",
+            Some(&bin),
+            "plan.json names no macOS archive",
+        );
+        payload.write("plan.json", &plan(&payload.sha));
+        let output = payload.unpack(&payload.sha, "macos-arm64", Some(&bin));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            std::fs::read(payload.path("out/tadoru")).expect("the binary"),
+            program
+        );
     }
 
     /// A fifth argument is a usage error: each job tests the machine of its own runner.
@@ -3503,7 +3578,7 @@ mod publish_job {
     fn publish_runs_after_the_tests_as_the_one_writer() {
         let job = job();
         for line in [
-            "needs: [plan, build, image, unit, oldest-libc]",
+            "needs: [plan, build, image, unit, oldest-libc, macos]",
             "if: github.event_name == 'push'",
             "runs-on: ubuntu-24.04",
             "LC_ALL: C",
@@ -4468,6 +4543,19 @@ esac
                 .map(str::to_owned)
                 .collect()
         };
+        let (_, release) = jobs(&release_workflow())
+            .into_iter()
+            .find(|(name, _)| name == "console")
+            .expect("release.yml has a job console");
+        assert_eq!(
+            pins(&release),
+            pins(&build),
+            "console and build pin two mises"
+        );
+        assert_eq!(
+            script(&step(&release, "Install mise")),
+            script(&step(&build, "Install mise"))
+        );
         let (_, console) = jobs(&super::workflow("ci.yml"))
             .into_iter()
             .find(|(name, _)| name == "console")
@@ -5279,7 +5367,7 @@ fn each_mise_install_of_the_release_runs_locked() {
             );
         }
     }
-    assert_eq!(installs, 2, "release.yml runs mise install twice");
+    assert_eq!(installs, 3, "release.yml runs mise install three times");
 }
 
 /// The console job of `ci.yml` installs Node and pnpm locked too: its runner is linux-x64, which
@@ -5367,4 +5455,277 @@ fn each_tool_of_mise_toml_is_exact_and_locked_for_each_platform() {
         }
     }
     assert_eq!(tools, 4, "mise.toml names four tools");
+}
+
+/// The formula of a release, the script that pushes it to the tap, and the jobs of the macOS archive.
+#[cfg(unix)]
+mod homebrew {
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+
+    use super::{BY_PLAN, jobs, packaged, release_workflow, root, steps};
+
+    const VERSION: &str = "0.1.0-alpha.7";
+    const TARGETS: [&str; 3] = ["linux-amd64", "linux-arm64", "macos-arm64"];
+
+    fn job(name: &str) -> String {
+        jobs(&release_workflow())
+            .into_iter()
+            .find(|(found, _)| found == name)
+            .unwrap_or_else(|| panic!("release.yml has no job {name}"))
+            .1
+    }
+
+    /// `SHA256SUMS` of `version`: the digest of each target is one digit 64 times.
+    fn sums(version: &str) -> String {
+        let archives = TARGETS.iter().zip(["a", "b", "c"]).map(|(target, digit)| {
+            format!("{}  tadoru-{version}-{target}.tar.gz\n", digit.repeat(64))
+        });
+        let script = format!("{}  tadoru-install.sh\n", "d".repeat(64));
+        archives.chain([script]).collect()
+    }
+
+    fn formula(dir: &Path, version: &str, sums: &str, more: &[&str]) -> Output {
+        let file = dir.join("SHA256SUMS");
+        std::fs::write(&file, sums).expect("the sums");
+        Command::new(root().join("packaging/release/homebrew-formula.sh"))
+            .arg(version)
+            .arg(&file)
+            .args(more)
+            .output()
+            .expect("the script starts")
+    }
+
+    fn text(output: &Output) -> String {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout.clone()).expect("text")
+    }
+
+    /// Each address stands beside the digest of its own archive.
+    #[test]
+    fn the_formula_names_each_archive_with_its_digest() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let found = text(&formula(dir.path(), VERSION, &sums(VERSION), &[]));
+        let base = format!("https://github.com/bitcldr/tadoru/releases/download/v{VERSION}");
+        let lines: Vec<&str> = found.lines().map(str::trim).collect();
+        for (target, digit) in TARGETS.iter().zip(["a", "b", "c"]) {
+            let url = format!("url \"{base}/tadoru-{VERSION}-{target}.tar.gz\"");
+            let at = lines
+                .iter()
+                .position(|line| *line == url)
+                .unwrap_or_else(|| panic!("the formula lacks {url}"));
+            let digest = format!("sha256 \"{}\"", digit.repeat(64));
+            let next = lines[at + 1..]
+                .iter()
+                .find(|line| line.starts_with("sha256"));
+            assert_eq!(next, Some(&digest.as_str()), "{target}");
+        }
+        assert!(lines.contains(&format!("version \"{VERSION}\"").as_str()));
+        // No build for an Intel Mac, and no macOS before the one that the binary is built for.
+        assert!(lines.contains(&"depends_on arch: :arm64"));
+        assert!(lines.contains(&"depends_on macos: :ventura"));
+        assert!(job("build-macos").contains("MACOSX_DEPLOYMENT_TARGET: \"13.0\""));
+        let other = text(&formula(
+            dir.path(),
+            VERSION,
+            &sums(VERSION),
+            &["file:///payload"],
+        ));
+        assert_eq!(found.replace(&base, "file:///payload"), other);
+    }
+
+    /// The runtime root is in the data directory: the server makes no parent of that root, so a
+    /// path such as `var/run/tadoru` stops the first start. The limit of open files is that of the
+    /// unit.
+    #[test]
+    fn the_service_starts_with_directories_that_the_server_makes_and_the_limit_of_the_unit() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let found = text(&formula(dir.path(), VERSION, &sums(VERSION), &[]));
+        let roots = "--data-dir \"#{var}/tadoru\" --runtime-dir \"#{var}/tadoru/run\"";
+        assert!(found.contains(roots), "{found}");
+        assert!(!found.contains("#{var}/run"), "{found}");
+        let limit = super::setting(&packaged("tadoru.service"), "LimitNOFILE").expect("a limit");
+        assert!(found.contains(&format!("ulimit -n {limit}\n")), "{found}");
+        assert!(found.contains("run opt_libexec/\"tadoru-service\""));
+    }
+
+    #[test]
+    fn sums_without_an_archive_or_a_version_that_is_not_one_are_refused() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let good = sums(VERSION);
+        let line = good.lines().nth(2).expect("the line of macOS");
+        let cut = good.replace(&format!("{line}\n"), "");
+        let twice = format!("{good}{line}\n");
+        let short = good.replace(&"c".repeat(64), &"c".repeat(63));
+        for (version, sums, said) in [
+            (VERSION, cut.as_str(), "does not name"),
+            (VERSION, &twice, "does not name"),
+            (VERSION, &short, "does not name"),
+            ("1.0\"; system \"x", &good, "is not the version"),
+            ("", &good, "is not the version"),
+        ] {
+            let output = formula(dir.path(), version, sums, &[]);
+            let error = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert!(
+                !output.status.success() && error.contains(said),
+                "{version}: {error}"
+            );
+            assert!(output.stdout.is_empty(), "a refusal wrote a formula");
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .expect("git starts");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("text")
+    }
+
+    /// A tap with the formula of another program, as a bare repository in `dir`.
+    fn tap(dir: &Path) -> PathBuf {
+        let bare = dir.join("tap.git");
+        git(dir, &["init", "-q", "--bare", "tap.git"]);
+        git(dir, &["init", "-q", "seed"]);
+        let seed = dir.join("seed");
+        std::fs::create_dir(seed.join("Formula")).expect("the formulas");
+        std::fs::write(seed.join("Formula/other.rb"), "class Other\n").expect("a formula");
+        git(&seed, &["add", "."]);
+        git(&seed, &["commit", "-q", "-m", "other"]);
+        git(&seed, &["push", "-q", "../tap.git", "HEAD:main"]);
+        bare
+    }
+
+    /// Pushes the formula of each version in turn, and gives what the script says and the version
+    /// that the tap then has.
+    #[test]
+    fn the_tap_takes_a_newer_formula_and_never_an_older_or_less_stable_one() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let tap = tap(dir.path());
+        for (version, said, there) in [
+            ("0.1.0-alpha.2", "has the formula of", "0.1.0-alpha.2"),
+            ("0.1.0-alpha.2", "already", "0.1.0-alpha.2"),
+            ("0.1.0-alpha.10", "has the formula of", "0.1.0-alpha.10"),
+            ("0.1.0-alpha.9", "which is newer", "0.1.0-alpha.10"),
+            ("0.1.0-rc.1", "has the formula of", "0.1.0-rc.1"),
+            ("0.1.0", "has the formula of", "0.1.0"),
+            ("0.1.0-rc.2", "which is newer", "0.1.0"),
+            ("0.2.0-alpha.1", "is a pre-release", "0.1.0"),
+            ("0.2.0", "has the formula of", "0.2.0"),
+        ] {
+            let file = dir.path().join("tadoru.rb");
+            let written = text(&formula(dir.path(), version, &sums(version), &[]));
+            std::fs::write(&file, &written).expect("the formula");
+            let output = Command::new(root().join("packaging/release/push-formula.sh"))
+                .args([tap.as_os_str(), file.as_os_str(), version.as_ref()])
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .output()
+                .expect("the script starts");
+            assert!(text(&output).contains(said), "{version}: {output:?}");
+            let found = git(&tap, &["show", "main:Formula/tadoru.rb"]);
+            assert!(
+                found.contains(&format!("\n  version \"{there}\"\n")),
+                "after {version} the tap does not have {there}"
+            );
+        }
+        let subjects = git(&tap, &["log", "--format=%s", "main"]);
+        assert_eq!(
+            subjects.lines().collect::<Vec<_>>(),
+            [
+                "tadoru v0.2.0",
+                "tadoru v0.1.0",
+                "tadoru v0.1.0-rc.1",
+                "tadoru v0.1.0-alpha.10",
+                "tadoru v0.1.0-alpha.2",
+                "other"
+            ]
+        );
+        let names = git(&tap, &["ls-tree", "-r", "--name-only", "main"]);
+        assert_eq!(names, "Formula/other.rb\nFormula/tadoru.rb\n");
+    }
+
+    /// The two jobs of the macOS archive do each step only where the plan names the archive: on the
+    /// Linux runner that they get in its place, a step would fail.
+    #[test]
+    fn the_macos_jobs_do_nothing_where_the_plan_names_no_macos_archive() {
+        for name in ["build-macos", "macos"] {
+            let job = job(name);
+            assert!(job.contains(BY_PLAN), "{name} runs elsewhere");
+            assert!(!job.contains("\n    if:"), "a skip of {name} skips publish");
+            let steps = steps(&job);
+            assert!(steps.len() > 3, "{name} has {} steps", steps.len());
+            for step in steps {
+                assert!(
+                    step.lines().any(|line| {
+                        line.trim().starts_with("if: ")
+                            && line.ends_with("needs.plan.outputs.macos == 'true'")
+                    }),
+                    "a step of {name} runs without the archive: {step}"
+                );
+            }
+        }
+    }
+
+    /// `build` packs what `console` and `build-macos` made, so every binary of a release embeds one
+    /// console and one list of sums names every archive.
+    #[test]
+    fn every_binary_of_a_release_embeds_the_console_of_one_job() {
+        let artifact = "artifact-ids: ${{ needs.console.outputs.artifact-id }}";
+        for (name, used) in [
+            (
+                "build",
+                "built=(--console \"$RUNNER_TEMP/release-console\")",
+            ),
+            (
+                "build-macos",
+                "TADORU_CONSOLE_DIR=\"$RUNNER_TEMP/release-console\"",
+            ),
+        ] {
+            let job = job(name);
+            assert!(job.contains(artifact) && job.contains(used), "{name}");
+        }
+        assert!(job("build").contains("needs: [plan, console, build-macos]"));
+        assert!(job("build").contains("--macos-binary \"$RUNNER_TEMP/release-macos/tadoru\""));
+    }
+
+    /// The token of the tap is in one step of one job, after the release is out, and in no address or
+    /// argument.
+    #[test]
+    fn the_token_of_the_tap_reaches_the_push_alone() {
+        let workflow = release_workflow();
+        assert_eq!(workflow.matches("secrets.").count(), 1);
+        let job = job("homebrew");
+        assert!(job.contains("needs: [plan, build, publish]"));
+        assert!(job.contains("if: needs.plan.outputs.macos == 'true'"));
+        assert!(!job.contains("always()") && !job.contains("cancelled()"));
+        let steps = steps(&job);
+        let last = steps.last().expect("a step");
+        assert!(last.starts_with("name: Push the formula to the tap"));
+        assert!(last.contains("TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}"));
+        assert!(last.contains("https://github.com/bitcldr/homebrew-tap.git"));
+        assert!(
+            !workflow.contains("@github.com/"),
+            "an address holds a login"
+        );
+    }
 }

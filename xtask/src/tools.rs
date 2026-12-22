@@ -199,6 +199,17 @@ impl Server {
         }
         Ok(Self { zigbuild, vars })
     }
+
+    /// The binaries embed the console in `dir`, in place of `console/out` of the checkout. The
+    /// build script of the crate that embeds it reads the variable.
+    pub fn console(&mut self, dir: &Path) -> Result<(), Error> {
+        let dir = std::fs::canonicalize(dir).map_err(|source| Error::BuildFile {
+            path: dir.to_owned(),
+            source,
+        })?;
+        self.vars.push(("TADORU_CONSOLE_DIR", dir.into()));
+        Ok(())
+    }
 }
 
 /// The value of `key` in `table` of the file `name` at `HEAD`.

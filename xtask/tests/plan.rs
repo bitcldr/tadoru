@@ -128,6 +128,9 @@ fn commit(work: &Path, message: &str) -> String {
     git(work, &["rev-parse", "HEAD"])
 }
 
+/// The part of an event that says that the repository is public.
+const PUBLIC: &str = r#"{"repository":{"private":false}}"#;
+
 /// Runs the command in `dir` and returns whether it passed, and what it printed.
 fn plan(dir: &Path, event: &str, git_ref: &str, sha: &str, json: &str) -> (bool, String) {
     let root = dir.parent().unwrap();
@@ -138,6 +141,12 @@ fn plan(dir: &Path, event: &str, git_ref: &str, sha: &str, json: &str) -> (bool,
 /// Runs the command in `dir`, with the fakes of `root`, and writes the plan to `out`. The event
 /// is its name, GITHUB_REF, GITHUB_SHA and the JSON of the event file.
 fn plan_in(dir: &Path, root: &Path, out: &Path, event: [&str; 4]) -> (bool, String) {
+    plan_with(dir, root, out, event, "")
+}
+
+/// As `plan_in`, with the variable `MACOS_RELEASES` of the repository. A repository without the
+/// variable gives the workflow an empty text.
+fn plan_with(dir: &Path, root: &Path, out: &Path, event: [&str; 4], macos: &str) -> (bool, String) {
     let [event, git_ref, sha, json] = event;
     let path = root.join("event.json");
     let bin = root.join("bin");
@@ -168,6 +177,7 @@ fn plan_in(dir: &Path, root: &Path, out: &Path, event: [&str; 4]) -> (bool, Stri
             .env("GITHUB_EVENT_PATH", &path)
             .env("GITHUB_RUN_ID", "9000")
             .env("GITHUB_RUN_NUMBER", "42")
+            .env("MACOS_RELEASES", macos)
             .env("PATH", search)
             .env("FAKE_GH", root.join("gh")),
     );
@@ -184,12 +194,14 @@ fn tag_run(dir: &Path, sha: &str, deleted: bool) -> (bool, String) {
 }
 
 fn tag_run_of(dir: &Path, tag: &str, sha: &str, deleted: bool) -> (bool, String) {
-    let json = format!(r#"{{"ref":"refs/tags/{tag}","deleted":{deleted}}}"#);
+    let json = format!(
+        r#"{{"ref":"refs/tags/{tag}","deleted":{deleted},"repository":{{"private":false}}}}"#
+    );
     plan(dir, "push", &format!("refs/tags/{tag}"), sha, &json)
 }
 
 fn dispatch(dir: &Path, sha: &str) -> (bool, String) {
-    plan(dir, "workflow_dispatch", "refs/heads/main", sha, "{}")
+    plan(dir, "workflow_dispatch", "refs/heads/main", sha, PUBLIC)
 }
 
 #[test]
@@ -603,11 +615,17 @@ fn digest(path: &Path) -> String {
 
 /// The plan.json that the command writes for run 9000, number 42, of the Cargo version `version`.
 fn plan_text(sha: &str, kind: &str, version: &str, notes_from: &str) -> String {
+    plan_text_with(sha, kind, version, notes_from, false)
+}
+
+/// As `plan_text`, of a release with a macOS archive where `macos` says so.
+fn plan_text_with(sha: &str, kind: &str, version: &str, notes_from: &str, macos: bool) -> String {
     format!(
         "{{\n  \"sha\": \"{sha}\",\n  \"kind\": \"{kind}\",\n  \"tag\": \"v{version}\",\n  \
          \"version\": \"{version}\",\n  \"cargo_version\": \"{version}\",\n  \
          \"image\": \"ghcr.io/bitcldr/tadoru\",\n  \"notes_from\": {notes_from},\n  \
-         \"run_id\": 9000,\n  \"run_number\": 42,\n  \"helper_sha256\": \"{}\"\n}}\n",
+         \"run_id\": 9000,\n  \"run_number\": 42,\n  \"helper_sha256\": \"{}\",\n  \
+         \"macos\": {macos}\n}}\n",
         digest(Path::new(HELPER))
     )
 }
@@ -634,6 +652,32 @@ fn the_plan_of_a_dispatch_is_written_byte_for_byte_with_its_helper() {
     assert_eq!(digest(Path::new(helper)), digest(Path::new(HELPER)));
 }
 
+/// The variable of the repository turns the macOS archive on, for a public repository alone, and
+/// the plan and its output say so.
+#[test]
+fn a_plan_names_a_macos_archive_where_the_variable_says_so() {
+    let (repos, sha) = at_main();
+    let root = repos.dir.path();
+    let out = root.join("out/plan.json");
+    let private = r#"{"repository":{"private":true}}"#;
+    for (json, variable, macos) in [
+        (PUBLIC, "true", true),
+        (PUBLIC, "false", false),
+        (private, "true", false),
+    ] {
+        let event = ["workflow_dispatch", "refs/heads/main", &sha, json];
+        let (passed, text) = plan_with(&repos.work, root, &out, event, variable);
+        assert!(
+            passed && text.contains(&format!("\nmacos={macos}\n")),
+            "{text}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            plan_text_with(&sha, "test", "1.0.0", "null", macos)
+        );
+    }
+}
+
 #[test]
 fn the_plan_of_a_tag_run_after_a_release_is_written_byte_for_byte() {
     let (repos, sha) = at_main();
@@ -654,7 +698,7 @@ fn a_plan_inside_the_checkout_is_refused_from_a_subdirectory() {
     let (repos, sha) = at_main();
     let root = repos.dir.path();
     let src = repos.work.join("src");
-    let event = ["workflow_dispatch", "refs/heads/main", &sha, "{}"];
+    let event = ["workflow_dispatch", "refs/heads/main", &sha, PUBLIC];
     let (passed, text) = plan_in(&src, root, Path::new("../plan.json"), event);
     assert!(
         !passed && text.contains("lies inside the checkout"),

@@ -1,10 +1,18 @@
 name: Release
 
 # The release of one commit, built once and never replaced. `plan` decides whether this run may
-# release and which commit and version, and builds the helper. `build` makes the payload of both
-# targets and the image. `image`, `unit` and `oldest-libc` test those bytes, each on an amd64 and on
-# an arm64 runner. `publish` writes the release and the image from those bytes. Every job runs on a
-# hosted runner, and a job takes the files of another job from an artifact of the run.
+# release and which commit and version, and builds the helper. `console` builds the web console that
+# every binary embeds. `build-macos` builds the binary of the macOS archive, and `build` makes the
+# payload, with both Linux targets and the image. `image`, `unit` and `oldest-libc` test those bytes,
+# each on an amd64 and on an arm64 runner, and `macos` tests them on a Mac. `publish` writes the
+# release and the image from those bytes, and `homebrew` then writes the formula of the release into
+# the Homebrew tap. Every job runs on a hosted runner, and a job takes the files of another job from
+# an artifact of the run.
+#
+# A release has a macOS archive where the variable MACOS_RELEASES of the repository is `true`. `plan`
+# decides it once. Where a release has none, `build-macos` and `macos` run on Linux and do nothing,
+# so an outage of the macOS runners stops no release: the maintainer sets the variable to `false`. A
+# job that GitHub skips would skip every job after it.
 on:
   # A tag that the maintainer pushes: v and the version of Cargo.toml, in one of the forms
   # vX.Y.Z-alpha.N, vX.Y.Z-beta.N, vX.Y.Z-rc.N or vX.Y.Z. Only this event publishes.
@@ -56,6 +64,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       image: ${{ steps.plan.outputs.image }}
       channel: ${{ steps.toolchain.outputs.channel }}
+      macos: ${{ steps.plan.outputs.macos }}
       plan-artifact-id: ${{ steps.upload-plan.outputs.artifact-id }}
       helper-artifact-id: ${{ steps.upload-helper.outputs.artifact-id }}
     steps:
@@ -147,6 +156,7 @@ jobs:
           HOME: ${{ runner.temp }}/release-home
           GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
           GH_HOST: github.com
+          MACOS_RELEASES: ${{ vars.MACOS_RELEASES }}
         run: |
           set -euo pipefail
           # The variables of the runner that name another configuration, login or host of gh or of
@@ -157,7 +167,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/release-plan"
           "$HELPER_BUILT" release plan --out "$RUNNER_TEMP/release-plan/plan.json" \
             | tee "$RUNNER_TEMP/plan.out"
-          grep -E '^(sha|kind|tag|image|version|notes_from)=' "$RUNNER_TEMP/plan.out" >> "$GITHUB_OUTPUT"
+          grep -E '^(sha|kind|tag|image|version|notes_from|macos)=' "$RUNNER_TEMP/plan.out" >> "$GITHUB_OUTPUT"
 
       # The later jobs take each file by the ID of its artifact, kept 30 days for a re-run.
       - name: Upload the plan
@@ -178,10 +188,192 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  console:
+    name: the console of the release
+    needs: plan
+    # One build for every binary: the Linux binaries of `build` and the one of `build-macos` embed the
+    # same files.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      # The mise of the console job of ci.yml, by the same version and digest.
+      MISE_VERSION: 2026.11.9
+      MISE_SHA256: f13f3e5ec88807e0161669b3aa07a91d84478cdf1e95b5b92b63f85a25d42395
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # mise is the release binary of its pinned version, checked against its published sha256
+      # before it runs. Each step that calls it names its configuration files.
+      - name: Install mise
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mise-bin"
+          curl -fsSL --max-time 300 -o "$RUNNER_TEMP/mise-bin/mise" \
+            "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-x64"
+          echo "$MISE_SHA256  $RUNNER_TEMP/mise-bin/mise" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/mise-bin/mise"
+          echo "$RUNNER_TEMP/mise-bin" >> "$GITHUB_PATH"
+
+      # The files of this job go in the temporary directory of the runner.
+      - name: Name the files
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/release-mise"
+          {
+            echo "PLAN=$RUNNER_TEMP/release-plan/plan.json"
+            echo "HELPER=$RUNNER_TEMP/release-helper/xtask"
+          } >> "$GITHUB_ENV"
+
+      # `merge-multiple` puts the files of the artifact in `path` itself, not in a directory named
+      # after it.
+      - name: Download the plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan-artifact-id }}
+          path: ${{ runner.temp }}/release-plan
+          merge-multiple: true
+
+      - name: Download the helper
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.helper-artifact-id }}
+          path: ${{ runner.temp }}/release-helper
+          merge-multiple: true
+
+      # The helper runs only with the digest that plan.json records. Plain shell: the plan is pretty
+      # JSON with one field on each line.
+      - name: Check the helper
+        run: |
+          set -euo pipefail
+          want=$(sed -n 's/^  "helper_sha256": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1/p' "$PLAN")
+          [ "$(printf '%s\n' "$want" | grep -c .)" = 1 ] \
+            || { echo "::error::plan.json holds no single helper_sha256"; exit 1; }
+          echo "$want  $HELPER" | sha256sum --check --strict
+          chmod 0755 "$HELPER"
+
+      # check-plan runs `cargo metadata`, with the channel that `plan` read at the planned commit.
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          [[ "$CHANNEL" =~ ^[0-9A-Za-z.-]+$ ]] || { echo "::error::bad channel '$CHANNEL'"; exit 1; }
+          rustup toolchain install "$CHANNEL" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$CHANNEL" >> "$GITHUB_ENV"
+
+      - name: Build the console
+        run: |
+          set -euo pipefail
+          # mise reads the configuration of the checkout alone, as in `build`.
+          ceiling=$(dirname "$GITHUB_WORKSPACE")
+          export MISE_GLOBAL_CONFIG_FILE="$RUNNER_TEMP/release-mise/global.toml"
+          export MISE_SYSTEM_CONFIG_FILE="$RUNNER_TEMP/release-mise/system.toml"
+          export MISE_CONFIG_DIR="$RUNNER_TEMP/release-mise/config"
+          export MISE_CEILING_PATHS="$ceiling"
+          export RUSTUP_TOOLCHAIN="$CHANNEL"
+          # Every tool, not only those of the console: `mise exec` installs a missing one without the
+          # lock.
+          MISE_LOCKFILE=true MISE_LOCKED=true mise install
+          "$HELPER" release console --plan "$PLAN"
+
+      - name: Upload the console
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-console
+          path: console/out/
+          retention-days: 30
+          if-no-files-found: error
+
+  build-macos:
+    name: the macOS binary
+    needs: [plan, console]
+    # A Mac with Apple silicon, because the link needs the SDK of Apple. A read-only token.
+    runs-on: ${{ needs.plan.outputs.macos == 'true' && 'macos-26' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      SHA: ${{ needs.plan.outputs.sha }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      # The oldest macOS that the binary runs on. The formula names it too.
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.plan.outputs.macos == 'true'
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - name: Install the toolchain
+        if: needs.plan.outputs.macos == 'true'
+        run: |
+          set -euo pipefail
+          [[ "$CHANNEL" =~ ^[0-9A-Za-z.-]+$ ]] || { echo "::error::bad channel '$CHANNEL'"; exit 1; }
+          rustup toolchain install "$CHANNEL" --profile minimal --target aarch64-apple-darwin
+
+      - name: Download the console
+        if: needs.plan.outputs.macos == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.console.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release-console
+          merge-multiple: true
+
+      # The build starts from an empty environment with a short list of variables, as the build of
+      # the Linux binaries does, with the same names in place of the paths of the runner.
+      - name: Build the binary
+        if: needs.plan.outputs.macos == 'true'
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          [ "$head" = "$SHA" ] || { echo "::error::the checkout is $head, and the plan is $SHA"; exit 1; }
+          cargo_home=${CARGO_HOME:-$HOME/.cargo}
+          rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
+          for file in "$cargo_home/config" "$cargo_home/config.toml"; do
+            [ ! -e "$file" ] || { echo "::error::$file would change the build"; exit 1; }
+          done
+          remap="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$rustup_home=/rustup"
+          env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" CARGO_HOME="$cargo_home" RUSTUP_HOME="$rustup_home" \
+            RUSTUP_TOOLCHAIN="$CHANNEL" MACOSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" CARGO_INCREMENTAL=0 \
+            SOURCE_DATE_EPOCH="$(git log -1 --no-show-signature --format=%ct HEAD)" TADORU_COMMIT="$SHA" \
+            TADORU_CONSOLE_DIR="$RUNNER_TEMP/release-console" RUSTFLAGS="$remap --remap-path-prefix=$PWD=/src" \
+            cargo build --release --locked -p tadoru --bin tadoru --features console \
+            --target aarch64-apple-darwin --target-dir target
+          mkdir "$RUNNER_TEMP/release-macos"
+          cp target/aarch64-apple-darwin/release/tadoru "$RUNNER_TEMP/release-macos/tadoru"
+
+      # The machine, the oldest macOS, the libraries, the signature that the linker makes, without
+      # which macOS starts no program on Apple silicon, and the version line.
+      - name: Check the binary
+        if: needs.plan.outputs.macos == 'true'
+        run: packaging/release/check-macos-binary.sh "$RUNNER_TEMP/release-macos/tadoru" "$MACOSX_DEPLOYMENT_TARGET" "tadoru $VERSION ($SHA)"
+
+      - name: Upload the binary
+        id: upload
+        if: needs.plan.outputs.macos == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos
+          path: ${{ runner.temp }}/release-macos/tadoru
+          retention-days: 30
+          if-no-files-found: error
+
   build:
     name: build
-    needs: plan
-    # A read-only token. The build of both targets runs here, with no emulation: the arm64 binary
+    needs: [plan, console, build-macos]
+    # A read-only token. The build of both Linux targets runs here, with no emulation: the arm64 binary
     # is a cross build, and the image runs nothing on its platform.
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -278,6 +470,21 @@ jobs:
           path: ${{ runner.temp }}/release-helper
           merge-multiple: true
 
+      - name: Download the console
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.console.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release-console
+          merge-multiple: true
+
+      - name: Download the macOS binary
+        if: needs.plan.outputs.macos == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build-macos.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release-macos
+          merge-multiple: true
+
       # The helper runs only with the digest that plan.json records. Plain shell: the plan is pretty
       # JSON with one field on each line.
       - name: Check the helper
@@ -321,10 +528,13 @@ jobs:
           MISE_LOCKFILE=true MISE_LOCKED=true mise install zig aqua:rust-cross/cargo-zigbuild
           MISE_LOCKFILE=true MISE_LOCKED=true mise install
 
-      # Steps 1 to 4: the console once, both binaries, readelf of each, the archives, the install
-      # script of the commit, SHA256SUMS of the archives and the script, and the copy of the plan.
-      # As `cargo xtask release-build` runs it.
+      # Steps 1 to 4: both Linux binaries with the console of `console`, readelf of each, the
+      # archives, with the one of the macOS binary where the plan names it, the install script of the
+      # commit, SHA256SUMS of the archives and the script, and the copy of the plan. As
+      # `cargo xtask release-build` runs it.
       - name: Build the payload
+        env:
+          MACOS: ${{ needs.plan.outputs.macos }}
         run: |
           set -euo pipefail
           # mise reads the configuration of the checkout alone, as the helper's own calls of mise
@@ -337,7 +547,11 @@ jobs:
           export MISE_CEILING_PATHS="$ceiling"
           export RUSTUP_TOOLCHAIN="$CHANNEL"
           rm -rf "$PAYLOAD"
-          mise exec -- "$HELPER" release build --plan "$PLAN" --out "$PAYLOAD"
+          built=(--console "$RUNNER_TEMP/release-console")
+          if [ "$MACOS" = true ]; then
+            built+=(--macos-binary "$RUNNER_TEMP/release-macos/tadoru")
+          fi
+          mise exec -- "$HELPER" release build --plan "$PLAN" --out "$PAYLOAD" "${built[@]}"
 
       # Step 5: the image of both platforms from the binaries of the archives. A builder of the
       # driver docker-container is the one that exports an OCI archive.
@@ -1278,17 +1492,89 @@ jobs:
   # bytes that the tests passed. It checks out nothing and compiles nothing: it runs the helper of
   # `plan` once its digest matches. Its group is the one writer: one publication at a time across
   # every ref, up to 100 waiting in order.
+  macos:
+    name: the formula of the payload installs, starts and serves on macOS
+    needs: [plan, build]
+    runs-on: ${{ needs.plan.outputs.macos == 'true' && 'macos-26' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      SHA: ${{ needs.plan.outputs.sha }}
+      HOMEBREW_NO_ANALYTICS: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.plan.outputs.macos == 'true'
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the payload
+        if: needs.plan.outputs.macos == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.payload-artifact-id }}
+          path: ${{ runner.temp }}/release-payload
+          merge-multiple: true
+
+      - name: Check and unpack the payload
+        if: needs.plan.outputs.macos == 'true'
+        run: |
+          set -euo pipefail
+          packaging/release/unpack-payload.sh "$RUNNER_TEMP/release-payload" "$SHA" macos-arm64 \
+            "$RUNNER_TEMP/release-archive" >> "$GITHUB_ENV"
+
+      # The formula that `homebrew` publishes, with the address of the payload in place of the one of
+      # the release, in a tap of this runner.
+      - name: Install the formula
+        if: needs.plan.outputs.macos == 'true'
+        run: |
+          set -euo pipefail
+          brew tap-new --no-git tadoru/payload
+          packaging/release/homebrew-formula.sh "$VERSION" "$RUNNER_TEMP/release-payload/SHA256SUMS" \
+            "file://$RUNNER_TEMP/release-payload" > "$(brew --repository tadoru/payload)/Formula/tadoru.rb"
+          brew install --formula tadoru/payload/tadoru
+          brew test tadoru/payload/tadoru
+          said=$("$(brew --prefix)/bin/tadoru" --version)
+          [ "$said" = "$EXPECTED_VERSION" ] || {
+            echo "::error::the installed binary says '$said', not '$EXPECTED_VERSION'"; exit 1; }
+
+      - name: Start the service and ask it
+        if: needs.plan.outputs.macos == 'true'
+        run: |
+          set -euo pipefail
+          var="$(brew --prefix)/var"
+          roots=(--data-dir "$var/tadoru" --runtime-dir "$var/tadoru/run")
+          brew services start tadoru/payload/tadoru
+          ok=""
+          for _ in $(seq 60); do
+            if tadoru health "${roots[@]}"; then ok=1; break; fi
+            sleep 1
+          done
+          [ -n "$ok" ] || { echo "::error::the service does not answer"; exit 1; }
+          answer=$(dig +time=5 +tries=2 @127.0.0.1 -p 5300 example.com A)
+          echo "$answer"
+          grep -q 'status: NXDOMAIN' <<<"$answer" || { echo "::error::the answer is not NXDOMAIN"; exit 1; }
+          test -s "$var/tadoru/state/setup-token" || { echo "::error::there is no setup token"; exit 1; }
+          brew services stop tadoru/payload/tadoru
+
+      - name: The log of the service
+        if: failure() && needs.plan.outputs.macos == 'true'
+        run: tail -n 100 "$(brew --prefix)/var/log/tadoru.log" || true
+
   publish:
     name: publish
-    needs: [plan, build, image, unit, oldest-libc]
+    needs: [plan, build, image, unit, oldest-libc, macos]
     # Each event that reaches here passed the condition of `plan`. Only a tag push publishes: a
     # run by hand stops after the tests, and the helper refuses to publish its plan too.
     if: github.event_name == 'push'
     # A hosted runner, with the write token there.
     runs-on: ubuntu-24.04
-    # Above the sum of the step limits below (245), so each step, and the cleanup last, has its
+    # Above the sum of the step limits below (268), so each step, and the cleanup last, has its
     # time.
-    timeout-minutes: 252
+    timeout-minutes: 275
     # The release, its assets and its tag, and the image. No OIDC token: the attestation steps
     # stay off while the repository is private.
     permissions:
@@ -1471,13 +1757,13 @@ jobs:
 
       # The draft, its missing assets and the image. The limit is the sum of the phases of the
       # helper (xtask/src/publish.rs BUDGET, xtask/src/publish/write.rs): the first read 300 s,
-      # the draft (a read by tag 120, the notes 300, a wait 120, the write 60, a read 120), four
-      # deletions (120 + 120 + 60 + 120 each), four uploads (120 + 120 + 600 + 120 each), one for
-      # each asset of the two archives, the install script and SHA256SUMS, and the push
-      # (120 + 1200 + 120): 7980 s, and 15 minutes for the copy and the check of the payload.
+      # the draft (a read by tag 120, the notes 300, a wait 120, the write 60, a read 120), five
+      # deletions (120 + 120 + 60 + 120 each), five uploads (120 + 120 + 600 + 120 each), one for
+      # each asset of the three archives, the install script and SHA256SUMS, and the push
+      # (120 + 1200 + 120): 9360 s, and 15 minutes for the copy and the check of the payload.
       # tadoru/tests/packaging.rs holds this sum.
       - name: Publish the draft
-        timeout-minutes: 148
+        timeout-minutes: 171
         env:
           HOME: ${{ runner.temp }}/release-home
           GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
@@ -1537,3 +1823,61 @@ jobs:
           rm -rf -- "$RUNNER_TEMP"/release-publish-*
           rm -rf -- "${RUNNER_TEMP:?}/release-home" "${RUNNER_TEMP:?}/release-bin" "${RUNNER_TEMP:?}/tmp"
           rm -rf -- "${RUNNER_TEMP:?}"/gh_*_linux_amd64 "${RUNNER_TEMP:?}"/gh_*_linux_amd64.tar.gz
+
+  # The release is out when this job starts, so a failure here changes nothing of it: a re-run of this
+  # job alone writes the formula. It holds no write permission of this repository. The secret is a
+  # token that can write to the tap alone, and only the last step reads it.
+  homebrew:
+    name: the Homebrew formula
+    needs: [plan, build, publish]
+    if: needs.plan.outputs.macos == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the payload
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.payload-artifact-id }}
+          path: ${{ runner.temp }}/release-payload
+          merge-multiple: true
+
+      # The sums are those that `build` handed on, and each archive is there for a person with no
+      # login, with its digest.
+      - name: Write the formula of the published archives
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          set -euo pipefail
+          sums="$RUNNER_TEMP/release-payload/SHA256SUMS"
+          echo "$SUMS  $sums" | sha256sum --check --strict
+          packaging/release/homebrew-formula.sh "$VERSION" "$sums" > "$RUNNER_TEMP/tadoru.rb"
+          mkdir "$RUNNER_TEMP/published"
+          cd "$RUNNER_TEMP/published"
+          sed -n 's/^ *url "\(.*\)"$/\1/p' "$RUNNER_TEMP/tadoru.rb" > ../urls
+          [ "$(wc -l < ../urls)" -eq 3 ] || { echo "::error::the formula does not name three archives"; exit 1; }
+          while IFS= read -r url; do
+            curl --proto '=https' -fsSLO --retry 5 --max-time 300 "$url"
+          done < ../urls
+          sha256sum --check --strict --ignore-missing "$sums"
+
+      # git asks the helper for the login, so the token is in no address, argument or file.
+      - name: Push the formula to the tap
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!f() { echo username=x-access-token; echo "password=$TAP_TOKEN"; }; f'
+        run: |
+          set -euo pipefail
+          [ -n "$TAP_TOKEN" ] || { echo "::error::the secret HOMEBREW_TAP_TOKEN is not set"; exit 1; }
+          packaging/release/push-formula.sh https://github.com/bitcldr/homebrew-tap.git \
+            "$RUNNER_TEMP/tadoru.rb" "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"

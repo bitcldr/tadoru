@@ -96,6 +96,24 @@ struct PushEvent {
     deleted: bool,
 }
 
+/// The part of every event of the workflow that says whether the repository is public.
+#[derive(Deserialize)]
+struct RepositoryEvent {
+    repository: RepositoryState,
+}
+
+#[derive(Deserialize)]
+struct RepositoryState {
+    private: bool,
+}
+
+/// Whether the repository of the event is public.
+pub fn public(event: &'static str, event_json: &str) -> Result<bool, Error> {
+    let found: RepositoryEvent =
+        serde_json::from_str(event_json).map_err(|source| Error::EventJson { event, source })?;
+    Ok(!found.repository.private)
+}
+
 /// Reads the source of a release from the environment and the JSON of the event file. Then
 /// `checkout::confirm` must still check it with git.
 pub fn source(env: &Env, event_json: &str) -> Result<Source, Error> {
@@ -211,6 +229,19 @@ mod tests {
         assert_eq!(found.trigger, Trigger::Test);
         assert_eq!(found.trigger.kind(), "test");
         assert_eq!(found.image, "ghcr.io/bitcldr/tadoru");
+    }
+
+    #[test]
+    fn an_event_says_whether_its_repository_is_public() {
+        let event = |private: bool| json!({ "repository": { "private": private } }).to_string();
+        assert!(public("push", &event(false)).expect("public"));
+        assert!(!public("push", &event(true)).expect("private"));
+        for silent in ["{}", "{\"repository\": {}}"] {
+            assert!(matches!(
+                public("push", silent),
+                Err(Error::EventJson { event: "push", .. })
+            ));
+        }
     }
 
     /// The fields of a `push` event that the rule reads.
