@@ -3,7 +3,6 @@
 //! four kinds of frozen journal that a restore meets, each past the reach of a thaw and with its
 //! control inside it, and one from a state root whose manager does not open. The check itself is in
 //! `config`.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 #[cfg(debug_assertions)]

@@ -246,13 +246,7 @@ pub enum Body<'u> {
 }
 
 impl Body<'_> {
-    #[cfg_attr(
-        not(any(test, fuzzing, feature = "bench-internals")),
-        allow(
-            dead_code,
-            reason = "the tests, the benches and the fuzz targets read it"
-        )
-    )]
+    #[cfg(any(test, fuzzing, feature = "bench-internals"))]
     pub const fn kind(&self) -> Kind {
         match self {
             Self::Head(_) => Kind::Head,
@@ -779,13 +773,7 @@ pub(crate) fn job_body(job: &Job) -> Vec<u8> {
 
 impl Header {
     /// Whether a row of the client `address` can be in the frame. A false answer is certain.
-    #[cfg_attr(
-        not(any(test, fuzzing, feature = "bench-internals")),
-        allow(
-            dead_code,
-            reason = "the tests, the benches and the fuzz targets read it"
-        )
-    )]
+    #[cfg(any(test, fuzzing, feature = "bench-internals"))]
     pub fn client_holds(&self, address: std::net::IpAddr) -> bool {
         client_bloom_holds(&self.client_bloom, address)
     }

@@ -1,5 +1,4 @@
 //! Tests of `tadoru regex-test`.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 use crate::cli::tests::{adopted, submitted, words};

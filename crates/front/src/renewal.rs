@@ -360,7 +360,6 @@ fn plan(acme: &settings::Acme) -> acme::order::Plan {
     }
 }
 
-#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {

@@ -2,7 +2,6 @@
 //! archive, and the account commands. Each runs the other command at a named point of
 //! the first, on its thread or on another one that it waits for, so the interleaving is the same
 //! at each run.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 use crate::accounts::{AccountCommand, with_store};
@@ -142,16 +141,21 @@ fn a_run_without_the_passphrase_does_not_finish_a_run_with_it() {
 }
 
 /// The key of DNSSEC under the state root, a secret that an archive seals.
+#[cfg(debug_assertions)]
 const KEY: &str = "secrets/dnssec/key";
 
 /// The octets of the key in the archive of [`archived_with_a_key`], and on the node after it.
+#[cfg(debug_assertions)]
 const ARCHIVED_KEY: &[u8] = b"the key of the archive";
+#[cfg(debug_assertions)]
 const NODE_KEY: &[u8] = b"the key of the node";
 
 /// The apex of no zone in wire form, whose row a `raise` writes.
+#[cfg(debug_assertions)]
 const OTHER: &[u8] = b"\x05other\x04test\x00";
 
 /// The last serial of the row of `apex` in the witness of `roots`, or `None`.
+#[cfg(debug_assertions)]
 fn serial_of(roots: &Roots, apex: &[u8]) -> Option<dns_proto::Serial> {
     let store = state::testing::witness(&roots.state.path).unwrap();
     let rows = store.read_all().unwrap().rows;
@@ -164,6 +168,7 @@ fn serial_of(roots: &Roots, apex: &[u8]) -> Option<dns_proto::Serial> {
 /// of `other.test` at 40 in its witness, and an archive of it with a passphrase, with the file of
 /// the passphrase. After the backup, alice is an admin, the key holds other octets and a reset
 /// forgets the row: only the archive holds the viewer, its key and the row.
+#[cfg(debug_assertions)]
 fn archived_with_a_key() -> (tempfile::TempDir, Roots, PathBuf, PathBuf) {
     use crate::cli::zone_command::ZoneWitnessCommand;
     let (dir, roots) = adopted_with_zone(ZONE);
@@ -201,6 +206,7 @@ fn archived_with_a_key() -> (tempfile::TempDir, Roots, PathBuf, PathBuf) {
 }
 
 /// The key of the state root of `roots`.
+#[cfg(debug_assertions)]
 fn key_of(roots: &Roots) -> Vec<u8> {
     std::fs::read(roots.state.path.join(KEY)).unwrap()
 }

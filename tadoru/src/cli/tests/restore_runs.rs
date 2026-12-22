@@ -2,7 +2,6 @@
 //! nothing of the data directory, it says what the run then does, a union of rows past the limit
 //! refuses before the mark, and a stop at each step of a restore, then the same archive again, ends
 //! where a run with no stop ends.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::collections::BTreeMap;
 

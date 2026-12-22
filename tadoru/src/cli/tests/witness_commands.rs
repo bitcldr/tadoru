@@ -1,7 +1,6 @@
 //! The commands of `tadoru zone witness` and `tadoru zone journal settle-freeze`. The words of each
 //! line are the tests of `config`. These hold what the command line adds: the claim, the refusal
 //! under the mark of a restore that did not finish, the message of the flags, and the actor.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 #[cfg(debug_assertions)]
@@ -336,6 +335,7 @@ pub(super) fn audit_ids(roots: &Roots) -> Vec<[u8; 16]> {
 }
 
 /// The state of the audit row `id` in the ledger of `roots`, or `None` where no row stands.
+#[cfg(debug_assertions)]
 pub(super) fn audit_state(roots: &Roots, id: [u8; 16]) -> Option<state::AuditState> {
     state::ControlStore::open(&roots.state.path)
         .unwrap()

@@ -868,20 +868,14 @@ pub struct Held<T> {
 
 impl<T> Held<T> {
     /// The file.
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub const fn file(&self) -> &T {
         &self.file
     }
 
     /// The generation of the entry of the file in the account.
     #[must_use]
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub const fn generation(&self) -> u64 {
         self.hold.generation
     }

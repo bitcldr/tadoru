@@ -243,10 +243,7 @@ impl Rollups {
     }
 
     /// The purge ended: the daily lists that wait are written. What the write came to.
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn purged(&mut self, tree: &Tree) -> Owing {
         self.purged_under(tree, None)
     }

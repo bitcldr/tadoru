@@ -2,7 +2,6 @@
 //! state root under its mark, at each run and through the pinned state root, and its preview names
 //! each file. A stop or a failure in the delete keeps the mark, and the same archive again finishes
 //! the delete before it clears the mark. A `zones` that does not read refuses before the mark.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 #[cfg(debug_assertions)]
 use zone_store::secondary_copies::RestoreFault;

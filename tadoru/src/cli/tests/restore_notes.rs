@@ -2,29 +2,35 @@
 //! notes of the files and none of the journal, a restore onto a root with no clock file holds the
 //! clock until the resume, a zone that a restore onto a new machine lists keeps a record past its
 //! time until the way out of its reason, and the manual says each of these.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+#[cfg(debug_assertions)]
 use std::sync::Arc;
 #[cfg(debug_assertions)]
 use std::time::Duration;
+#[cfg(debug_assertions)]
 use std::time::SystemTime;
 
 #[cfg(debug_assertions)]
 use zone_store::zone_clock::{Found, Reading, SharedClock, ZoneClock};
 
 use super::*;
+#[cfg(debug_assertions)]
 use crate::cli::archive::backup;
+#[cfg(debug_assertions)]
 use crate::cli::restore::restore;
+#[cfg(debug_assertions)]
 use crate::cli::zone_command::ZoneWitnessCommand;
 #[cfg(debug_assertions)]
 use crate::cli::zone_command::remake_journal;
 
 /// The records of `home.arpa`: a comment of the file on `www`, and `api` with no note.
+#[cfg(debug_assertions)]
 const RECORDS: &str = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
                        ns IN A 192.0.2.1\nwww IN A 192.0.2.80 ; the web server\n\
                        api IN A 192.0.2.81\n";
 
 /// A start as the binary runs it, which gives its manager and what it published.
+#[cfg(debug_assertions)]
 fn started(roots: &Roots) -> (ConfigManager, Arc<settings::Live>) {
     config::make_roots(roots).unwrap();
     let _claim = crate::cli::tests::owned(&roots.state.path);
@@ -48,6 +54,7 @@ fn started(roots: &Roots) -> (ConfigManager, Arc<settings::Live>) {
 }
 
 /// A node with the zone `home` of `home.arpa` with `record_expiry`.
+#[cfg(debug_assertions)]
 fn noted_node() -> (tempfile::TempDir, Roots) {
     let (dir, roots) = adopted();
     let records = zone_file(&dir, "home.zone", RECORDS);
@@ -72,6 +79,7 @@ fn noted_node() -> (tempfile::TempDir, Roots) {
     (dir, roots)
 }
 
+#[cfg(debug_assertions)]
 fn www() -> dns_proto::Record<'static> {
     dns_proto::Record::new(
         dns_proto::Name::from_text("www.home.arpa.").unwrap(),
@@ -82,6 +90,7 @@ fn www() -> dns_proto::Record<'static> {
 }
 
 /// The seconds since 1970 now.
+#[cfg(debug_assertions)]
 fn seconds() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -91,6 +100,7 @@ fn seconds() -> u64 {
 
 /// A note of `www` with `comment` and the expiry time `expires_at`, through the record route, so
 /// the journal holds it, with the server of `roots` running.
+#[cfg(debug_assertions)]
 fn note_www(manager: &ConfigManager, key: &str, comment: &str, expires_at: u64) {
     use config::command::record_change::{CallerId, IdempotencyKey, QuotaScope, RecordSubmission};
     let lists = zone::Lists {
@@ -122,6 +132,7 @@ fn note_www(manager: &ConfigManager, key: &str, comment: &str, expires_at: u64) 
     );
 }
 
+#[cfg(debug_assertions)]
 fn archive_of(dir: &tempfile::TempDir, roots: &Roots, name: &str) -> PathBuf {
     let archive = dir.path().join(format!("{name}.tar.gz"));
     backup(roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
@@ -129,6 +140,7 @@ fn archive_of(dir: &tempfile::TempDir, roots: &Roots, name: &str) -> PathBuf {
 }
 
 /// The text of `records.zone` of `home` in the generation that runs on `roots`.
+#[cfg(debug_assertions)]
 fn records_of(roots: &Roots) -> String {
     let manager = ConfigManager::open(roots).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
@@ -142,6 +154,7 @@ fn records_of(roots: &Roots) -> String {
 /// A restore of `archive` onto the fresh node `roots`, and what a new machine needs before its
 /// restored zone serves, as `manual/server/backup.md` says: the accept of the serial witness, a start,
 /// and the statement that the zone, whose journal the archive does not carry, is not frozen.
+#[cfg(debug_assertions)]
 fn restored_onto(roots: &Roots, archive: &Path) {
     restore(roots, archive, None, true, "0.1.0").unwrap();
     witness::run(
@@ -156,6 +169,7 @@ fn restored_onto(roots: &Roots, archive: &Path) {
 }
 
 /// The zone `home` that a start of `roots` serves.
+#[cfg(debug_assertions)]
 fn served(roots: &Roots) -> zone::Zone {
     let (_manager, live) = started(roots);
     live.load()

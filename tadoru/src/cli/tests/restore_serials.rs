@@ -1,18 +1,23 @@
 //! The serial witness of `tadoru restore` over every kind of archive and of node: the restore
 //! decides the witness before its mark, and the first publication of the state file already holds
 //! that decision, so a run again after a stop there ends where one run ends.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+#[cfg(debug_assertions)]
 use super::restore_witness::empty_roots;
 use super::witness_commands::a_start;
 use super::*;
 use crate::cli::archive::backup;
+#[cfg(debug_assertions)]
 use crate::cli::restore::RESTORE_STOPS_AT;
-use crate::cli::restore::{restore, restore_reporting};
+#[cfg(debug_assertions)]
+use crate::cli::restore::restore;
+#[cfg(debug_assertions)]
+use crate::cli::restore::restore_reporting;
 
 /// What an archive carries of the state file: the accounts, the copy of the witness, and the mark
 /// `witness_since` of its ledger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(debug_assertions)]
 enum Archive {
     /// A node that no start took: a ledger with no mark, and no copy.
     Bare,
@@ -29,6 +34,7 @@ enum Archive {
     UnreadUnmarked,
 }
 
+#[cfg(debug_assertions)]
 impl Archive {
     const EVERY: [Self; 6] = [
         Self::Bare,
@@ -50,6 +56,7 @@ impl Archive {
 
 /// The node that the restore runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(debug_assertions)]
 enum Node {
     /// An empty data directory, as a new machine.
     New,
@@ -66,6 +73,7 @@ enum Node {
 
 /// Make the part `serials` of the state file of `roots` one that does not read: its row of the
 /// lineage goes, with the server stopped.
+#[cfg(debug_assertions)]
 fn damage(roots: &Roots) {
     rusqlite::Connection::open(roots.state.path.join(state::STATE_FILE))
         .unwrap()
@@ -108,6 +116,7 @@ fn archive_of(kind: Archive, dir: &Path) -> PathBuf {
 }
 
 /// A node of `kind` under a new directory.
+#[cfg(debug_assertions)]
 fn node_of(kind: Node) -> (tempfile::TempDir, Roots) {
     match kind {
         Node::New | Node::Orphan => {
@@ -163,6 +172,7 @@ fn part_of(roots: &Roots) -> Option<bool> {
 /// node that reads stays, with no mark of a loss. A node whose witness is lost, or that had none
 /// and takes a copy or a mark, gets the part with the mark of a lost history. A node with none, and
 /// an archive with neither a copy nor a mark, gets no part.
+#[cfg(debug_assertions)]
 fn expected(archive: Archive, node: Node) -> Option<bool> {
     match node {
         Node::Valid => Some(false),
@@ -172,6 +182,7 @@ fn expected(archive: Archive, node: Node) -> Option<bool> {
 }
 
 /// A restore of `archive` onto `roots` with `--yes`, and its report.
+#[cfg(debug_assertions)]
 fn reported(roots: &Roots, archive: &Path) -> String {
     let mut report = Vec::new();
     restore_reporting(roots, archive, None, true, "0.1.0", &mut report).unwrap();

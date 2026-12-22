@@ -3,27 +3,30 @@
 //! and a stub zone that the restore changes, which the run judges before the frozen journals. Each
 //! frozen journal is then named with the words of a refusal above, never with the warning that the
 //! restore goes on.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 #[cfg(debug_assertions)]
 use crate::cli::archive::backup;
 #[cfg(debug_assertions)]
 use crate::cli::restore::restore;
+#[cfg(debug_assertions)]
 use crate::cli::restore::restore_reporting;
 #[cfg(debug_assertions)]
 use crate::cli::zone_command::{freeze_zone, thaw_zone};
 
 /// The words of the frozen journal of `home-arpa` that a refusal above leaves unjudged.
+#[cfg(debug_assertions)]
 const UNJUDGED: &str = "zone home-arpa is frozen at serial 1 by its journal here. With --yes, the \
                         refusal above stops this restore before it judges that journal";
 
 /// The warning of the same journal where the dry run judges it: a damaged frame follows the freeze,
 /// so no thaw takes it, and the restore goes on.
+#[cfg(debug_assertions)]
 const GOES_ON: &str = "warning: the journal of zone home-arpa ends in the freeze at serial 1 before \
                        a damaged frame, so the start stops the zone. The restore goes on";
 
 /// The refusal of the stub `corp` in the dry run.
+#[cfg(debug_assertions)]
 const STUB_REFUSED: &str = "with --yes, this restore is refused: zone corp is a stub zone that \
                             holds the journal of a primary zone";
 
@@ -99,6 +102,7 @@ fn frozen_damaged(stub: bool) -> (tempfile::TempDir, Roots, PathBuf) {
 }
 
 /// The dry run of `roots` with `archive`, as its report.
+#[cfg(debug_assertions)]
 fn previewed(roots: &Roots, archive: &Path) -> String {
     let mut report = Vec::new();
     restore_reporting(roots, archive, None, false, "0.1.0", &mut report).unwrap();
@@ -206,10 +210,12 @@ fn row_at(roots: &Roots, serial: u32) {
 
 /// The words of a dry run that judged no stub zone, because the dry run of the witness refused
 /// before it made its copy of the ledger.
+#[cfg(debug_assertions)]
 const STUBS_UNJUDGED: &str = "the dry run of the serial witness was refused before it made its copy \
                               of the ledger, so it did not judge the stub zones";
 
 /// The words of a dry run that judged no stub zone, because it could not write its copies.
+#[cfg(debug_assertions)]
 const STUBS_UNWRITTEN: &str = "the dry run could not write its scratch copies, so it judged no \
                                stub zone of the running revision";
 
@@ -495,6 +501,7 @@ fn a_dry_run_names_the_unjudged_stubs_where_the_files_do_not_say() {
 }
 
 /// The end of each line that names a stub zone the dry run did not judge.
+#[cfg(debug_assertions)]
 const NAMED_TAIL: &str = "With --yes, this restore is refused for it where it changes the stub or \
                           makes it a primary zone";
 

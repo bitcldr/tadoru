@@ -430,9 +430,7 @@ struct Hooks {
     alive: Arc<std::sync::atomic::AtomicUsize>,
     /// The [`Alive`] of each try waits this long in its drop, as a slow release would.
     slow_drop: Mutex<Duration>,
-    /// The source addresses of the clients of the task, where a test names some. Only the tests
-    /// read it, which a build without debug assertions leaves out.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    /// The source addresses of the clients of the task, where a test names some.
     sources: Mutex<Vec<std::net::IpAddr>>,
     /// The next try whose load or check the applier took panics right after it, before the try
     /// reads its end.

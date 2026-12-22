@@ -1652,10 +1652,7 @@ impl fmt::Debug for Appending {
 impl Appending {
     /// The file on the disk.
     #[must_use]
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -1770,10 +1767,7 @@ impl Appending {
     /// # Errors
     ///
     /// The `fstat` that failed.
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn size(&self) -> Result<u64, DurableError> {
         self.shared.live()?;
         let stat = rustix::fs::fstat(&self.file).map_err(io::Error::from);

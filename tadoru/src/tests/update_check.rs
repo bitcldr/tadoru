@@ -11,25 +11,34 @@
 //! The tests that set a hook of the update check run in a build with debug assertions alone,
 //! because the hooks of `front` are not in a build without them.
 
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
-
 use std::cell::RefCell;
+#[cfg(debug_assertions)]
 use std::rc::Rc;
+#[cfg(debug_assertions)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(debug_assertions)]
 use serde_json::{Value, json};
-use tadoru_core::{ProxyKind, Routes, Version};
+#[cfg(debug_assertions)]
+use tadoru_core::Routes;
+use tadoru_core::{ProxyKind, Version};
+#[cfg(debug_assertions)]
 use tokio::time::Instant;
 
 use super::*;
+use crate::release_check::Feed;
+#[cfg(debug_assertions)]
+use crate::release_check::ReleaseCheck;
 #[cfg(debug_assertions)]
 use crate::release_check::hooks::{Lookups, Probe};
+#[cfg(debug_assertions)]
 use crate::release_check::testing::{
-    Act, Asked, Authority, BOUND, FakeFeed, Proxy, Reply, full_page, json as body, releases,
+    Act, Asked, BOUND, FakeFeed, Proxy, Reply, json as body, releases,
 };
 #[cfg(debug_assertions)]
+use crate::release_check::testing::{Authority, full_page};
+#[cfg(debug_assertions)]
 use crate::release_check::{Draws, Parts, Source, Wall};
-use crate::release_check::{Feed, ReleaseCheck};
 
 /// What a test runs in [`Reload::commit`] just before the routes of the revision are set
 /// (`false`) and just after (`true`).
@@ -50,10 +59,14 @@ pub(crate) fn around_routes(reload: &Reload, set: bool) {
 }
 
 /// The name of the fake feed, which the fake proxies and the fixture map.
+#[cfg(debug_assertions)]
 const NAME: &str = "feed.invalid";
 /// The path of the list of releases of the fake feed.
+#[cfg(debug_assertions)]
 const PATH: &str = "/repos/owner/name/releases";
+#[cfg(debug_assertions)]
 const MINUTE: Duration = Duration::from_secs(60);
+#[cfg(debug_assertions)]
 const HOUR: Duration = Duration::from_secs(3600);
 
 /// A server of the tests with a check of a fake feed, and what the test reads of it.
@@ -130,6 +143,7 @@ impl Rig {
 
 /// Revision `revision`, whose `node.toml` is `node` with the loopback allowed to ask, and whose
 /// other files are empty.
+#[cfg(debug_assertions)]
 fn revision(revision: u64, node: &str) -> settings::Snapshot {
     let server: settings::raw::Server = toml::from_str("").unwrap();
     let server = settings::Server::validate(server, std::path::Path::new("server.toml")).unwrap();
@@ -158,6 +172,7 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 /// Yield a while, so each task that is ready runs.
+#[cfg(debug_assertions)]
 async fn settle() {
     for _ in 0..100 {
         tokio::task::yield_now().await;
@@ -165,6 +180,7 @@ async fn settle() {
 }
 
 /// Wait on the real clock, within [`BOUND`], until `done`.
+#[cfg(debug_assertions)]
 async fn within(done: impl Fn() -> bool, what: &str) {
     let waited = tokio::time::timeout(BOUND, async {
         while !done() {
@@ -202,11 +218,13 @@ async fn fake_feed(
 }
 
 /// A feed that answers one release, `v9.9.9`, to every page.
+#[cfg(debug_assertions)]
 fn one_release(_: &Asked) -> Reply {
     Reply::Bytes(body(&releases(&["v9.9.9"])))
 }
 
 /// The routes through a proxy of `kind` at `proxy`, as `node.toml` writes them.
+#[cfg(debug_assertions)]
 fn through(kind: ProxyKind, proxy: std::net::SocketAddr) -> String {
     let scheme = match kind {
         ProxyKind::Socks5 => "socks5",
@@ -215,6 +233,7 @@ fn through(kind: ProxyKind, proxy: std::net::SocketAddr) -> String {
     format!("outbound_proxy = \"{scheme}://{proxy}\"\n")
 }
 
+#[cfg(debug_assertions)]
 async fn proxy_of(kind: ProxyKind, fake: &FakeFeed) -> Proxy {
     let map = [(NAME, fake.address())];
     match kind {

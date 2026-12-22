@@ -1,5 +1,4 @@
 //! Tests of `tadoru config validate`, alone and against a running server.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 use crate::cli::tests::{adopted, body_of, fake_roots, fake_server, fake_server_of, http, problem};

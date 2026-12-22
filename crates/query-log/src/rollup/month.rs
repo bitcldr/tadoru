@@ -277,10 +277,7 @@ impl MonthRead {
 
     /// Whether the day that starts at `day` is not exact by this file.
     #[must_use]
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn day_not_exact(&self, day: i64) -> bool {
         self.month_not_exact() || self.marked_days.contains(&day)
     }
@@ -810,10 +807,7 @@ impl MonthFile {
     }
 
     #[must_use]
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub const fn durable_end(&self) -> u64 {
         self.durable_end
     }
@@ -951,10 +945,7 @@ impl Months {
     /// # Errors
     ///
     /// A file or a folder that the layer does not trust, or a read that failed.
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn read(tree: &Tree) -> Result<Self, MonthError> {
         Self::read_as(tree, false)
     }
@@ -991,10 +982,7 @@ impl Months {
     /// hour before its close. A seal that a crash made the writer write twice comes once: the same
     /// hours at the same position. Empty after [`Months::summary`], which keeps no seal.
     #[must_use]
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn seals(&self) -> Vec<&Seal> {
         let mut seals: Vec<&Seal> = self
             .files
@@ -1039,10 +1027,7 @@ impl Months {
     /// Whether the day that starts at `day` is not exact by the month file of its own month: a
     /// mark of the day or of the month, or a frame of that file that does not read.
     #[must_use]
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn day_not_exact(&self, day: i64) -> bool {
         let (year, month) = month_of(day);
         self.files

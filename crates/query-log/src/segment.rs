@@ -72,10 +72,6 @@ pub(crate) use read::{First, Footing, Frames, Reading, first, footing, min_head_
 pub(crate) use read::{WINDOW_BYTES, hooks as read_hooks};
 pub use seal::Sealed;
 pub(crate) use seal::{tiles, trailer};
-#[cfg_attr(
-    not(any(test, feature = "bench-internals")),
-    allow(unused_imports, reason = "the tests and the benches read it")
-)]
 pub use start::open_next_with;
 pub use start::{
     DAMAGED_INPUT, Kept, Known, Log, Shape, Start, of_sealed, open_next, start_into, survey,
@@ -290,10 +286,7 @@ pub fn name_bloom_add(bloom: &mut [u8; NAME_BLOOM_BYTES], name: &str) {
 
 /// Whether a frame whose name bloom is `bloom` can hold a row of `name`. A false answer is certain.
 #[must_use]
-#[cfg_attr(
-    not(any(test, feature = "bench-internals")),
-    allow(dead_code, reason = "the tests and the benches read it")
-)]
+#[cfg(any(test, feature = "bench-internals"))]
 pub fn name_bloom_holds(bloom: &[u8; NAME_BLOOM_BYTES], name: &str) -> bool {
     name_bits(name)
         .iter()

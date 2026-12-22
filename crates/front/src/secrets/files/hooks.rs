@@ -44,6 +44,7 @@ impl Faults {
         self.failing.lock().unwrap().push((step, when));
     }
 
+    #[cfg(test)]
     pub(crate) fn clear(&self) {
         self.failing.lock().unwrap().clear();
         self.seen.lock().unwrap().clear();
@@ -51,6 +52,7 @@ impl Faults {
 
     /// Hold the next run of `step`: the answer tells when it is reached, and a send on the sender
     /// lets it go.
+    #[cfg(test)]
     pub(crate) fn hold(
         &self,
         step: Step,
@@ -69,11 +71,13 @@ impl Faults {
     }
 
     /// Run `run` once, after the next run of `step` did its work and before the step after it.
+    #[cfg(test)]
     pub(crate) fn after_step(&self, step: Step, run: impl FnOnce() + Send + 'static) {
         *self.after.lock().unwrap() = Some((step, Box::new(run)));
     }
 
     /// Each step reached since the last [`Faults::clear`].
+    #[cfg(test)]
     pub(crate) fn seen(&self) -> Vec<Step> {
         self.seen.lock().unwrap().clone()
     }

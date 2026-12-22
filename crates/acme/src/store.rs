@@ -836,9 +836,9 @@ mod tests {
     #[test]
     fn a_damaged_file_of_the_store_names_its_line_alone() {
         #[derive(Debug, serde::Deserialize)]
-        #[allow(dead_code)]
         struct Held {
-            created: i64,
+            #[serde(rename = "created")]
+            _created: i64,
         }
         let text = "created = \"hunter2\"\n";
         let refused = read_toml::<Held>(Path::new("/var/lib/tadoru/acme/state.toml"), text)

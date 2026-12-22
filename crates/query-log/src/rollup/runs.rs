@@ -63,10 +63,7 @@ impl Runs {
 
     /// The run frame that a row of id `id`, kept as one in `one_in`, needs before it: where its N
     /// differs from the run of the rows before it. The run is then that of the row.
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn change(&mut self, one_in: Option<OneIn>, id: u64) -> Option<Run> {
         let one_in = one_in.filter(|one_in| *one_in != self.one_in)?;
         self.one_in = one_in;

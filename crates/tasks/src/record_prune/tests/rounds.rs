@@ -3,9 +3,10 @@
 //! `state.sqlite`: a trigger that aborts the stamp rolls the whole batch back, as a full disk
 //! does. Each test opens that connection once, before the trigger goes in, and keeps it: an open
 //! checks the schema of the ledger and refuses a trigger that is not of the part.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
-use std::path::{Path, PathBuf};
+#[cfg(debug_assertions)]
+use std::path::Path;
+use std::path::PathBuf;
 use tadoru_core::UnixSeconds;
 
 use super::*;
@@ -13,6 +14,7 @@ use config::{Decided, Roots, Source};
 
 /// The wall time of the frame of the process.
 const WALL: i64 = 1_800_000_000;
+#[cfg(debug_assertions)]
 const ORIGINS: [&str; 3] = ["dynamic-update", "acme", "aging"];
 
 /// A server with an adopted configuration, its state root and its manager.
@@ -91,6 +93,7 @@ fn stamped(side: &state::ControlStore, tag: &str) -> i64 {
 
 /// One tick of the real rounds at the instant `at`, reported to `warnings` at `at`: the warnings
 /// of the ledger that are due.
+#[cfg(debug_assertions)]
 fn tick(manager: &ConfigManager, warnings: &mut Warnings, at: Instant) -> Vec<String> {
     let rounds = manager.prune_rounds(&|| UnixSeconds::new(WALL), &|| false, &|| at, 0);
     assert!(

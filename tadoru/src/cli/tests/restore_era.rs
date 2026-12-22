@@ -1,9 +1,10 @@
 //! Tests of the era of record changes that a restore moves up, so no stored answer of the archive
 //! answers again.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+#[cfg(debug_assertions)]
 use std::num::NonZeroU64;
 
+#[cfg(debug_assertions)]
 use dns_proto::Serial;
 
 use super::*;
@@ -11,6 +12,7 @@ use crate::cli::archive::backup;
 use crate::cli::restore::{restore, restore_reporting};
 use crate::cli::zone_command::freeze_zone;
 
+#[cfg(debug_assertions)]
 const WIDE: state::RecordLimits = state::RecordLimits {
     caller_journal: NonZeroU64::MAX,
     caller_quiet: NonZeroU64::MAX,
@@ -23,12 +25,15 @@ const WIDE: state::RecordLimits = state::RecordLimits {
 };
 
 /// The time of every start and read here, inside the window of each row.
+#[cfg(debug_assertions)]
 const NOW: i64 = 1_000;
 
+#[cfg(debug_assertions)]
 fn key(octet: u8) -> state::RecordKey {
     state::RecordKey::new([octet; 16])
 }
 
+#[cfg(debug_assertions)]
 fn request(octet: u8, fingerprint: u8) -> state::RecordRequest<'static> {
     state::RecordRequest {
         key: key(octet),
@@ -44,6 +49,7 @@ fn request(octet: u8, fingerprint: u8) -> state::RecordRequest<'static> {
     }
 }
 
+#[cfg(debug_assertions)]
 fn outcomes(acted: bool) -> state::RecordOutcomes {
     let line = state::RecordOutcome {
         list: state::RecordList::Add,
@@ -52,6 +58,7 @@ fn outcomes(acted: bool) -> state::RecordOutcomes {
     state::RecordOutcomes::new(vec![line], Serial::new(1)).unwrap()
 }
 
+#[cfg(debug_assertions)]
 fn unchanged() -> state::RecordStart {
     state::RecordStart::Unchanged {
         outcomes: outcomes(false),
@@ -60,6 +67,7 @@ fn unchanged() -> state::RecordStart {
     }
 }
 
+#[cfg(debug_assertions)]
 fn pending(octet: u8) -> state::RecordStart {
     state::RecordStart::Pending {
         place: state::RecordPlace::new(state::JournalPlace {
@@ -71,6 +79,7 @@ fn pending(octet: u8) -> state::RecordStart {
     }
 }
 
+#[cfg(debug_assertions)]
 fn start(
     control: &state::ControlStore,
     octet: u8,
@@ -130,6 +139,7 @@ fn three_rows(root: &Path) {
 
 /// Each of the three keys answers from its row in the ledger of `root`: a settled key held, and
 /// the other two held or owed to the recovery.
+#[cfg(debug_assertions)]
 fn each_key_answers(root: &Path) {
     let control = state::ControlStore::open(root).unwrap();
     for octet in [1, 2, 3] {
@@ -154,6 +164,7 @@ fn each_key_answers(root: &Path) {
 /// No key of the three answers from its row in the ledger of `root`, at an era past `archived`:
 /// the settled key is new, with another body too, and the pending key and the key that waits for
 /// the repair are owed to the recovery.
+#[cfg(debug_assertions)]
 fn no_key_answers(root: &Path, archived: u64) {
     let control = state::ControlStore::open(root).unwrap();
     assert_eq!(control.check_record_change_era().unwrap(), archived + 1);
@@ -176,6 +187,7 @@ fn no_key_answers(root: &Path, archived: u64) {
     assert!(matches!(new, Ok(state::RecordStarted::New(_))), "{new:?}");
 }
 
+#[cfg(debug_assertions)]
 fn era_of(root: &Path) -> u64 {
     state::ControlStore::open(root)
         .unwrap()
@@ -672,6 +684,7 @@ fn several_restores_close_every_key_of_each_archive() {
 
 /// The mark of a restore that stopped stands, and a backup refuses it. A start of the binary
 /// refuses it too, which `tests/restore_mark.rs` holds.
+#[cfg(debug_assertions)]
 pub(super) fn the_mark_refuses(roots: &Roots, dir: &Path) {
     assert!(state::backup::unfinished(&roots.state.path), "no mark");
     let refused = backup(

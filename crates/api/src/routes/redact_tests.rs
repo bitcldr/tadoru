@@ -1,18 +1,24 @@
 //! The answers of a redaction: each refusal, the 200 of a job that ended, a record of the job
 //! that is lost, and a request that the writer took at the end of the bound of a write.
 
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(debug_assertions)]
 use axum::http::StatusCode;
-use query_log::flow::{Cleared, RedactError};
+use query_log::flow::Cleared;
+#[cfg(debug_assertions)]
+use query_log::flow::RedactError;
 use query_log::{Carried, Column, ReadError};
+#[cfg(debug_assertions)]
 use tadoru_core::Role;
 
+#[cfg(debug_assertions)]
 use super::tests::redaction;
+#[cfg(debug_assertions)]
 use crate::routes::tests::{LOG_OUTER, call, get, wait_for_rows};
 
 /// The status, whether the answer has `Retry-After`, and the problem document of `answer`.
+#[cfg(debug_assertions)]
 async fn read(answer: axum::response::Response) -> (u16, bool, serde_json::Value) {
     let status = answer.status().as_u16();
     let retry = answer

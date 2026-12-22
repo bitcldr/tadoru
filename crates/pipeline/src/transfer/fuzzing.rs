@@ -480,7 +480,6 @@ struct Input<'a> {
     open: bool,
     /// With the gate open, the budget of a transfer is tight: the first byte divided by 40 is odd.
     /// Only the half of [`ixfr`] reads it, which a build without debug assertions leaves out.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     tight: bool,
     server_limit: u16,
     query: &'a [u8],

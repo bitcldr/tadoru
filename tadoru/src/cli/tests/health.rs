@@ -1,5 +1,4 @@
 //! Tests of the health line of `tadoru health`.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 /// The line names the clock only where the grace policy applies, and in the place the manual
 /// shows. A server with no `clock` object, which is an older build, gets no part.

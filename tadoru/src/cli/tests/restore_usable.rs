@@ -1,5 +1,4 @@
 //! Tests of the checks that the server can run on a staged archive.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 use crate::cli::archive::backup;

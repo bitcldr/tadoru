@@ -1,5 +1,4 @@
 //! Tests of `tadoru blocking`: the durations and the answers about the switch.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 /// A disable duration is a number and one letter, and a number too large is refused rather
 /// than wrapped.

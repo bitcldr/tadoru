@@ -533,10 +533,7 @@ impl Rollups {
     ///
     /// A segment that did not read, or whose read ended before its end, or a close that stopped
     /// the writes.
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn start(
         found: Found,
         segments: Vec<Segment>,
@@ -557,10 +554,7 @@ impl Rollups {
     /// # Errors
     ///
     /// As [`Self::start`].
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn start_purging(
         found: Found,
         segments: Vec<Segment>,

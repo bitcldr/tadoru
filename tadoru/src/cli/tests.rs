@@ -190,9 +190,11 @@ mod restore_credentials;
 /// The era of record changes that a restore moves.
 mod restore_era;
 /// The frozen journals here held to the rows of the serial witness after a restore.
+#[cfg(debug_assertions)]
 mod restore_frozen;
 /// A place of a journal here that cannot be read, which refuses a restore without a wait.
 mod restore_journal_place;
+#[cfg(debug_assertions)]
 mod restore_ledger;
 /// A restore and the MAC of its archive.
 mod restore_mac;
@@ -203,6 +205,7 @@ mod restore_names;
 /// The notes of records and the zone clock over a backup and a restore.
 mod restore_notes;
 /// The restore of an archive with a forwarder under onion that an older build took.
+#[cfg(debug_assertions)]
 mod restore_onion;
 /// The order of the report of a restore against its steps, and of its refusals before the mark.
 mod restore_order;
@@ -221,6 +224,7 @@ mod restore_runs;
 mod restore_serials;
 /// The side files of a database that an archive must not hold.
 mod restore_side_files;
+#[cfg(debug_assertions)]
 mod restore_stub;
 /// The times of records that a restore deletes and a backup leaves out.
 mod restore_times;

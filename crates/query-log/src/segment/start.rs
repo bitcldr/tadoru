@@ -489,10 +489,7 @@ pub(super) fn reseal_shape(
 /// # Errors
 ///
 /// As [`start_into`].
-#[cfg_attr(
-    not(any(test, feature = "bench-internals")),
-    allow(dead_code, reason = "the tests and the benches read it")
-)]
+#[cfg(any(test, feature = "bench-internals"))]
 pub fn start(tree: &Tree, start: &Start) -> Result<Log, SegmentError> {
     start_into(tree, start, &Damaged::new())
 }

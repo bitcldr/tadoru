@@ -49,7 +49,7 @@ fn hold_syncs_for_tests() {}
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 #[cfg_attr(
     not(any(test, feature = "bench-internals")),
-    allow(dead_code, reason = "the tests and the benches read the counts")
+    allow(dead_code, reason = "each caller's own gate")
 )]
 mod counting {
     use std::cell::RefCell;

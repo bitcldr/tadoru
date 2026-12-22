@@ -1,5 +1,4 @@
 //! Tests of `tadoru blocklist status` and of the words it prints.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 use crate::cli::config_command::{rolled_back_offline, submit_payload};

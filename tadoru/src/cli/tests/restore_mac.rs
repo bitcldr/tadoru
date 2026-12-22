@@ -1,7 +1,6 @@
 //! A restore and the MAC of its archive: with a passphrase, an archive with no MAC is
 //! refused, in the preview and the run, until `--without-mac`, and a restore that checked nothing
 //! says so.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 use crate::cli::archive::backup;

@@ -2,7 +2,6 @@
 //! puts in place carries what the preflight wrote into it, a log that does not fold refuses before
 //! the mark, and the dry run runs under the claim of the state root. The tests of the steps after
 //! the call are in other files.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 use crate::cli::archive::backup;

@@ -195,13 +195,7 @@ pub(super) fn crc_of(frame: &[u8], header_len: usize) -> u32 {
 /// The CRC that the frame at the start of `bytes` should hold, where its lengths fit in `bytes`
 /// and its envelope reads: for a tool, such as a fuzz target, that changes a frame and writes its
 /// CRC again.
-#[cfg_attr(
-    not(any(test, fuzzing, feature = "bench-internals")),
-    allow(
-        dead_code,
-        reason = "the tests, the benches and the fuzz targets read it"
-    )
-)]
+#[cfg(any(test, fuzzing, feature = "bench-internals"))]
 pub fn crc_for(bytes: &[u8]) -> Option<u32> {
     let envelope = Envelope::parse(bytes).ok()?;
     let frame = bytes.get(..envelope.frame_len())?;

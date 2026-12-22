@@ -1003,7 +1003,6 @@ pub(crate) fn kept(looked: &Looked) -> Option<OldCopy> {
 /// A read of the old place that a test fails, keyed by the path and the read, so a test shows that
 /// a refusal of the system is no absent name.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-#[cfg_attr(not(test), allow(dead_code, reason = "only the tests call it"))]
 pub mod hook {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
@@ -1017,6 +1016,7 @@ pub mod hook {
 
     /// Delete the name `path`, a file or a folder, at its read in a listing, as if it went
     /// between the list and the read.
+    #[cfg(test)]
     pub(crate) fn going(path: &Path) {
         GOING
             .lock()
@@ -1047,27 +1047,32 @@ pub mod hook {
 
     /// Put a link to `target` in the place of the folder `path`, after its read and before its
     /// open, as if a person swapped them.
+    #[cfg(test)]
     pub(crate) fn link_before_open(path: &Path, target: &Path) {
         held(&LINKED).push((path.to_path_buf(), target.to_path_buf()));
     }
 
     /// Put another folder in the place of the folder `path` after its walk, and keep the old one
     /// beside it as `path` with `.moved`.
+    #[cfg(test)]
     pub(crate) fn swap_after_walk(path: &Path) {
         held(&SWAPPED).push(path.to_path_buf());
     }
 
     /// Give the walk of the old place `top` a bound of `names`.
+    #[cfg(test)]
     pub(crate) fn bound_names(top: &Path, names: usize) {
         held(&BOUNDS).push((top.to_path_buf(), names));
     }
 
     /// Read the folder `path`, and each name under it, as on another device.
+    #[cfg(test)]
     pub(crate) fn other_device_at(path: &Path) {
         held(&DEVICES).push(path.to_path_buf());
     }
 
     /// Read the name `path` as of another user.
+    #[cfg(test)]
     pub(crate) fn other_user_at(path: &Path) {
         held(&USERS).push(path.to_path_buf());
     }

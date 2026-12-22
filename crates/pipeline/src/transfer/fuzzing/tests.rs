@@ -1180,3 +1180,14 @@ fn the_control_byte_keeps_the_meaning_of_saved_inputs() {
         }
     }
 }
+
+/// The first byte of an input decides the gate and the tight budget. Break: read
+/// the tight budget from another byte.
+#[test]
+fn the_first_byte_of_an_input_gives_the_gate_and_the_tight_budget() {
+    // Divided by 20 an odd byte opens the gate, and divided by 40 an odd one makes it tight.
+    let tight = stream_input(&[65, 0, 0]).unwrap();
+    assert!(tight.open && tight.tight);
+    let loose = stream_input(&[25, 0, 0]).unwrap();
+    assert!(loose.open && !loose.tight);
+}

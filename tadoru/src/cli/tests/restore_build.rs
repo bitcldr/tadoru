@@ -1,7 +1,6 @@
 //! `tadoru restore` on its build: the preflight runs on copies and on the build alone, so the files
 //! of the node keep each byte until the mark, and the build is published after every other file.
 //! The ledger is the part `control` of the build.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::restore_witness::empty_roots;
 use super::witness_commands::a_start;

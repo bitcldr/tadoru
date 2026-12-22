@@ -928,9 +928,7 @@ pub(crate) struct Meet {
 
 #[cfg(test)]
 impl Meet {
-    // A test of a hook that debug assertions gate meets here, so a release build of the tests may
-    // hold no caller.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    // The tests of the loops meet here.
     pub(crate) fn of(parties: usize) -> Arc<Self> {
         Arc::new(Self {
             arrived: Mutex::new(0),
@@ -1040,15 +1038,13 @@ impl Places {
     }
 
     /// The `ERROR` lines of the latch, for a test of a hook that debug assertions gate.
-    #[cfg(test)]
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    #[cfg(all(test, debug_assertions))]
     pub(crate) fn errors_now(&self) -> usize {
         self.errors.load(Ordering::SeqCst)
     }
 
     /// The accepts whose driver took no places, for the same test.
-    #[cfg(test)]
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    #[cfg(all(test, debug_assertions))]
     pub(crate) fn untracked_accepts_now(&self) -> usize {
         self.untracked_accepts.load(Ordering::SeqCst)
     }
@@ -1061,7 +1057,6 @@ impl Places {
 
     /// Make each loop wait at `meet` when it reaches `point`, for a test.
     #[cfg(test)]
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub(crate) fn meet_at(&self, point: Point, meet: Arc<Meet>) {
         *lock(&self.meet) = Some((point, meet));
     }

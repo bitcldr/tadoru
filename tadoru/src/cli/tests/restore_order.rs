@@ -2,7 +2,6 @@
 //! it, and the order of its refusals before the mark where more than one holds. The tests of each
 //! step and of each refusal alone are in the other files of the restore. These hold the order of
 //! all of them, so a change of structure of the restore keeps it.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::cell::RefCell;
 use std::rc::Rc;

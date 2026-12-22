@@ -3,7 +3,7 @@
 //! prunes of the start and before the timer, and the finished row that waited has its stamp.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
+#![cfg(debug_assertions)]
 
 mod common;
 

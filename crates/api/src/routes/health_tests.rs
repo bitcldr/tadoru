@@ -1,4 +1,3 @@
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::PathBuf;
@@ -10,9 +9,9 @@ use axum::http::Request;
 use tadoru_core::Role;
 use tower::ServiceExt as _;
 
-use crate::routes::tests::{
-    call, get, patch, place_log, served, settled, signed, with_unplaced_log,
-};
+use crate::routes::tests::{call, get, patch, served, signed};
+#[cfg(debug_assertions)]
+use crate::routes::tests::{place_log, settled, with_unplaced_log};
 
 /// The DNSSEC part of the health answer names each route once, and it says nothing where every
 /// route answered with the signatures.

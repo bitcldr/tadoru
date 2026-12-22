@@ -58,10 +58,6 @@ impl Durability {
 pub enum Freed {
     /// SQLite's default: the bytes stay until the space is reused. No store asks for it: [`open`]
     /// gives it, for the fixtures of the tests that write a file as an older build did.
-    #[cfg_attr(
-        not(any(test, all(debug_assertions, feature = "test-support"))),
-        allow(dead_code)
-    )]
     Left,
     /// Zeroed where that costs no write of its own (`PRAGMA secure_delete = FAST`): what a delete
     /// or an update frees inside a page that stays in use. A page that goes to the free list keeps
@@ -376,10 +372,6 @@ fn identity_at(
 /// store opens with [`open_as`], which names its setting. A build of the tests has it. It
 /// changes no path of production, so a release build of the tests has it too.
 #[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "only the tests and their fixtures call it")
-)]
 pub fn open(
     path: &Path,
     durability: Durability,

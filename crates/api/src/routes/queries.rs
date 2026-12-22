@@ -818,6 +818,6 @@ mod tests;
 #[path = "redact_tests.rs"]
 mod redact_tests;
 
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 #[path = "admission_tests.rs"]
 mod admission_tests;

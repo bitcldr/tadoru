@@ -4,8 +4,12 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::Column;
-use crate::frame::{BLOOM_BYTES, IndexEntry, Kind};
-use crate::segment::{Known, Log, Place, Sealed, Shape};
+use crate::frame::BLOOM_BYTES;
+#[cfg(any(test, feature = "bench-internals"))]
+use crate::frame::{IndexEntry, Kind};
+use crate::segment::{Known, Place, Shape};
+#[cfg(any(test, feature = "bench-internals"))]
+use crate::segment::{Log, Sealed};
 
 /// What the store keeps in memory of a segment that is not the open one.
 ///
@@ -55,10 +59,7 @@ impl SegmentEntry {
 
     /// The entry of a segment that the writer just sealed.
     #[must_use]
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn of_sealed(sealed: &Sealed) -> Self {
         let mut entry = Self {
             number: sealed.number,
@@ -86,10 +87,7 @@ impl SegmentEntry {
     }
 
     /// Count the frame of rows `frame` into the entry.
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     fn add(&mut self, frame: &IndexEntry) {
         if self.rows == 0 {
             self.first_id = frame.first_id;
@@ -192,10 +190,7 @@ impl Catalog {
     /// The catalog of the log after a start: each segment whose head names its number, and the
     /// open segment.
     #[must_use]
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn of_start(log: &Log) -> Self {
         let catalog = Self::default();
         {
@@ -220,20 +215,14 @@ impl Catalog {
 
     /// The writer sealed a segment with no segment after it, as at a stop: it is no longer the
     /// open one.
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn sealed(&self, sealed: &Sealed) {
         self.put(SegmentEntry::of_sealed(sealed));
     }
 
     /// The writer sealed a segment and opened the segment `next` at `place`, in one change,
     /// before it publishes the snapshot that names `next`.
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn rolled(&self, sealed: &Sealed, next: u64, place: Place) {
         let entry = SegmentEntry::of_sealed(sealed);
         let mut entries = self.lock();
@@ -316,19 +305,13 @@ impl Catalog {
 
     /// The segments that the catalog holds, the open one aside.
     #[must_use]
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn len(&self) -> usize {
         self.lock().segments.len()
     }
 
     #[must_use]
-    #[cfg_attr(
-        not(feature = "bench-internals"),
-        allow(dead_code, reason = "the benches read it")
-    )]
+    #[cfg(feature = "bench-internals")]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

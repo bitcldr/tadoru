@@ -2,7 +2,6 @@
 //! process stamps the rows with no stamp, caps the stamps past its frame time, and deletes no row
 //! in its first 7 days and 1 hour. The batch is the store's, with a frame of the test, as the
 //! ledger arm of config runs it.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 #[cfg(debug_assertions)]
 use std::time::{Duration, Instant};

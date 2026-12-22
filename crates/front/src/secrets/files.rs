@@ -729,9 +729,8 @@ pub(crate) mod tests;
 
 /// The faults of the files, which change a path of production where a test sets them. The tests
 /// of the binary set them in a build with debug assertions alone. They call `fail` alone, so outside
-/// the tests of this crate the rest goes unused.
+/// the tests of this crate the rest is left out.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::unwrap_used)]
 pub mod hooks;
 

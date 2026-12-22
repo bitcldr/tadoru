@@ -246,7 +246,6 @@ pub(crate) fn report(reconciled: &Reconciled, out: &mut dyn Write) -> std::io::R
     Ok(())
 }
 
-#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

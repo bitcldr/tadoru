@@ -1,7 +1,6 @@
 //! The admission of the routes of the log: a flow that waits for its ids, and the places of the
 //! reads that scan, which both top routes take.
 
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;

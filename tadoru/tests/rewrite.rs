@@ -5,14 +5,17 @@
 //! start touches a file of the old query log, `telemetry.sqlite`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+#[cfg(debug_assertions)]
 mod common;
 
 use std::io::{BufRead as _, Read as _};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
-use std::process::{Child, Command, Output, Stdio};
+#[cfg(debug_assertions)]
+use std::process::Child;
+use std::process::{Command, Output, Stdio};
+#[cfg(debug_assertions)]
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -137,8 +140,10 @@ fn inodes(state: &Path) -> Vec<(String, Option<u64>)> {
 
 /// A server that a test started. Its drop kills it and reaps it, so a test that fails leaves no
 /// server running.
+#[cfg(debug_assertions)]
 struct Server(Child);
 
+#[cfg(debug_assertions)]
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -148,6 +153,7 @@ impl Drop for Server {
 
 /// What the steps of [`started`] give when the query log says that it is open: its store is then at
 /// the newest version, and ready.
+#[cfg(debug_assertions)]
 const QUERY_LOG_OPEN: &str = "query log open";
 
 /// A server on `dir` that listens on `port` alone, and the steps of its start as it logs them,
@@ -233,6 +239,7 @@ fn started(dir: &Path, port: u16, gate: Option<&Path>) -> (Server, Receiver<Stri
 }
 
 /// What `steps` gives within a minute, until `last`.
+#[cfg(debug_assertions)]
 fn steps_until(steps: &Receiver<String>, last: &str) -> Vec<String> {
     let mut seen = Vec::new();
     while let Ok(step) = steps.recv_timeout(Duration::from_secs(60)) {
@@ -655,6 +662,7 @@ fn an_account_command_beside_a_rewrite_names_it() {
 }
 
 /// The device and the inode of the file at `path`.
+#[cfg(debug_assertions)]
 fn identity(path: &Path) -> (u64, u64) {
     let metadata = std::fs::symlink_metadata(path).unwrap();
     (metadata.dev(), metadata.ino())
@@ -662,6 +670,7 @@ fn identity(path: &Path) -> (u64, u64) {
 
 /// A start of the binary on `dir`, run to its end, with `fault` as the step of a rewrite that
 /// fails where it is given. Its standard error.
+#[cfg(debug_assertions)]
 fn start_once(dir: &Path, fault: Option<&str>) -> (bool, String) {
     let mut command = Command::new(BINARY);
     command

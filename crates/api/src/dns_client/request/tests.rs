@@ -682,7 +682,6 @@ fn no_type_of_a_target_reads_from_serde() {
     }
     impl<T> Not for Probe<T> {}
     impl<T: serde::de::DeserializeOwned> Probe<T> {
-        #[allow(dead_code)]
         const READS: bool = true;
     }
     // Checked as the test builds: a `Deserialize` on any of the six stops the build here.

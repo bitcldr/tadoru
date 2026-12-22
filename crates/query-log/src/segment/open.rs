@@ -249,10 +249,7 @@ impl OpenSegment {
     ///
     /// The step of the durable layer that failed, such as a name that stands already. Where the
     /// file stands and its head failed twice, [`SegmentError::Broken`].
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn open(
         tree: &Tree,
         place: Place,

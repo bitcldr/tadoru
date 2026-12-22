@@ -6,7 +6,6 @@
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
 #![allow(clippy::expect_used)]
-#![cfg_attr(not(debug_assertions), allow(dead_code))]
 
 mod common;
 mod witness;
@@ -14,9 +13,11 @@ mod witness;
 use witness::*;
 
 /// The two zones beside `lab.test` in these tests, by their directory and their name.
+#[cfg(debug_assertions)]
 const OTHERS: [(&str, &str); 2] = [("one-test", "one.test"), ("two-test", "two.test")];
 
 /// `name` as it goes on the wire.
+#[cfg(debug_assertions)]
 fn wire(name: &str) -> Vec<u8> {
     let mut wire = Vec::new();
     for label in name.split('.') {
@@ -28,6 +29,7 @@ fn wire(name: &str) -> Vec<u8> {
 }
 
 /// A data directory with `lab.test` and the [`OTHERS`], each at serial 7.
+#[cfg(debug_assertions)]
 fn three_zones() -> tempfile::TempDir {
     let dir = a_zone_at(7);
     for (id, name) in OTHERS {
@@ -37,6 +39,7 @@ fn three_zones() -> tempfile::TempDir {
 }
 
 /// The SOA answer of each of the [`OTHERS`].
+#[cfg(debug_assertions)]
 fn others(listen: &str) -> Vec<(u8, Option<u32>)> {
     OTHERS
         .iter()
@@ -45,6 +48,7 @@ fn others(listen: &str) -> Vec<(u8, Option<u32>)> {
 }
 
 /// Whether `serial` is ahead of `past` in serial arithmetic (RFC 1982).
+#[cfg(debug_assertions)]
 fn ahead(serial: u32, past: u32) -> bool {
     (1..1 << 31).contains(&serial.wrapping_sub(past))
 }

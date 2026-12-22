@@ -1,6 +1,5 @@
 //! Tests of `tadoru restore`: a round trip, the preview, the history of the generations, the locks
 //! and the mark.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 use crate::cli::archive::backup;

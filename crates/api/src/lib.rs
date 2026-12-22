@@ -145,8 +145,7 @@ pub struct ApiState {
     /// The start of the query log of a test, whose drop stops the log: held as long as the state
     /// of the routes lives.
     #[cfg(test)]
-    #[expect(dead_code, reason = "held for its drop alone")]
-    pub(crate) log_hold: Option<testing::LogHold>,
+    pub(crate) _log_hold: Option<testing::LogHold>,
     /// The handle of the query path of that log, which a test feeds rows through.
     #[cfg(test)]
     pub(crate) query_log: Option<query_log::QueryLog>,
@@ -1391,7 +1390,7 @@ pub(crate) mod testing {
             scanning: Arc::new(tokio::sync::Semaphore::new(SCANNING_AT_ONCE)),
             bodies: Arc::default(),
             queries: None,
-            log_hold: None,
+            _log_hold: None,
             query_log: None,
             blocking: None,
             switch: Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On)),
@@ -1741,7 +1740,7 @@ pub(crate) mod testing {
             comparing: Arc::new(tokio::sync::Semaphore::new(difference::COMPARING_AT_ONCE)),
             scanning: Arc::new(tokio::sync::Semaphore::new(SCANNING_AT_ONCE)),
             bodies: Arc::default(),
-            log_hold: Some(Arc::clone(&writer)),
+            _log_hold: Some(Arc::clone(&writer)),
             query_log: Some(telemetry.log.clone()),
             blocking: None,
             queries: Some(telemetry.store),

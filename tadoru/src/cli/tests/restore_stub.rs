@@ -3,7 +3,6 @@
 //! with the way out of its deletion; one that drops it or leaves it goes on. A stub over a journal
 //! that ends in a freeze names no thaw. A run that finds the mark of the same archive skips the
 //! refusals, so a stop of the first run never traps it.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 use crate::cli::archive::backup;

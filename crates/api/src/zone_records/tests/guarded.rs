@@ -1,8 +1,8 @@
 //! Tests of the record route through the guard of the real router: every caller that the route
 //! refuses is refused before any byte of the body, with nothing written and the version of the
 //! records as it was, and the body is bounded.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+#[cfg(debug_assertions)]
 use std::sync::{Arc, Mutex};
 use tadoru_core::UnixSeconds;
 

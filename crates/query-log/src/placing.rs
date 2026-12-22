@@ -756,10 +756,6 @@ impl PlaceFile {
 
 /// The reads of an old place that a test fails, for the tests of a restore.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-#[cfg_attr(
-    any(not(test), not(debug_assertions)),
-    allow(unused_imports, reason = "only the tests of a debug build call it")
-)]
 pub use super::old_copy::{Read, hook as read_hook};
 
 /// The identity that a test gives a state root in place of the file system's, for the whole
@@ -807,7 +803,6 @@ pub fn boot_at(state_root: &Path) -> Option<BootId> {
 /// The boot that a test gives in place of the kernel's, for the whole process. Only a test that
 /// stands for a reboot sets it.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-#[cfg_attr(not(test), allow(dead_code, reason = "only the tests call it"))]
 pub mod boot_for_tests {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
