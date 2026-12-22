@@ -687,7 +687,8 @@ const SEED_REFUSED: &str = "$TTL 300\n@ SOA ns admin 1 3600 600 604800 300\n@ NS
 /// far from the marks, and the key off. The cases of the reviews: glue below one cut named by
 /// another, shared glue, a DS with an NS that has no time, and two prefixes that shrink across the
 /// bound (an MX whose target a wildcard CNAME covers, and cuts with no glue), and a prefix that
-/// passes between two that fail. Written by
+/// passes between two that fail. And a sweep that gives up hundreds of prefixes, which once passed
+/// the time limit of one input. Written by
 /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
 #[test]
 fn seeds_for_the_record_expiry_target() {
@@ -742,7 +743,10 @@ fn seeds_for_the_record_expiry_target() {
     ));
     let no_glue =
         format!("{head}{ahead}b NS ns.z\nb NS ns.example.net.{second}\nz NS ns.b{second}\n");
-    let seeds: [Seed<'_>; 20] = [
+    // The NS of the cut `far` has no time and its glue has one, so each prefix that takes the glue
+    // breaks a rule.
+    let long_scan = SEED_ZONE.replace("ns.far ;expires=2026-10-01T00:00:00Z", "ns.far");
+    let seeds: [Seed<'_>; 21] = [
         ("between", 0, autumn(30), 0, [0, 0, 0], &between),
         ("sibling-glue", 0, autumn(10), 0, [0, 0, 0], &sibling_glue),
         ("shared-glue", 0, autumn(10), 0, [0, 0, 0], &shared_glue),
@@ -770,6 +774,7 @@ fn seeds_for_the_record_expiry_target() {
         ("refused", 0, autumn(30), 0, [0, 0, 0], SEED_REFUSED),
         ("far", 0, 0x2000_0000, 0, [2, 1, 0], SEED_ZONE),
         ("key-off", 0, autumn(30), 0, [8, 3, 1], SEED_ZONE),
+        ("long-scan", 0, 0x008e_58fe, 0, [215, 0x27, 0], &long_scan),
     ];
     for (label, scheme, limit, serial, [count, pattern, key], text) in seeds {
         let mut bytes = vec![scheme];

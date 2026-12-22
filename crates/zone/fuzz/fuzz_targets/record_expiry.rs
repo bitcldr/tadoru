@@ -40,10 +40,7 @@
 //! - `Refused`: its change is that of the whole prefix that the bound takes, with no note and no
 //!   time and the octets that the model counts, and its own frame replays into the same error.
 //!   Where the bound left groups, every shorter prefix of the groups breaks a rule too, as the scan
-//!   of the prefixes tries each. The same sweep again gives the same refusal. Where the bound takes
-//!   more than 64 groups, the target replays a sample of the prefixes, the 16 longest, the shortest
-//!   and every 64th, because each is a rebuild, and a large refusal whose bound left groups runs
-//!   once, with no sweep after it.
+//!   of the prefixes tries each. The same sweep again gives the same refusal.
 //! - `Removes`: it takes a prefix of whole groups. Where the prefix is shorter than the one that
 //!   the bound takes, the bound left groups, and each longer prefix up to the whole one breaks a
 //!   rule, so the sweep took the longest prefix that passes.
@@ -56,6 +53,10 @@
 //! - A sweep at an earlier limit removes a part of what this one removes, where this one took its
 //!   whole prefix.
 //! - Two zones read from one input give one sweep.
+//!
+//! Each prefix that a sweep tries is a rebuild of the zone, up to 999 of them, and an input runs
+//! several sweeps. Long scans run into the time limit of one input, so an input whose sweep gives
+//! up more than 64 groups tests nothing. The tests of the crate hold the long scans.
 
 #![no_main]
 
@@ -82,8 +83,8 @@ const MOST_OCTETS: usize = 1 << 20;
 /// two serials, the time, the command, the two counts and the checksum.
 const FRAME_HEADER: usize = 4 + 4 + 1 + 8 + 4 + 4 + 8 + 16 + 4 + 4 + 32;
 
-/// The most prefix lengths that the target replays one by one; past it, it replays a sample.
-const EVERY_PREFIX: usize = 64;
+/// The most groups that a sweep of this target gives up in the scan of its prefixes.
+const MOST_GIVEN_UP: usize = 64;
 
 /// 2026-09-01T00:00:00Z, the first day of the times of the generated lines.
 const AUTUMN: u64 = 1_788_220_800;
@@ -487,28 +488,8 @@ fn metadata(zone: &Zone) -> Vec<(Identity, Option<Notes>, Option<Refreshed>)> {
 }
 
 /// Hold the sweep of `zone` at `limit` to the model, and go one sweep deeper after a removal
-/// where `deeper` says so.
-/// The prefix lengths from `from` to `to` that the target replays: each of them where they are
-/// at most [`EVERY_PREFIX`], and else the 16 longest, the shortest and every 64th, since each
-/// replay rebuilds the zone.
-fn prefixes(from: usize, to: usize) -> Vec<usize> {
-    if to < from {
-        return Vec::new();
-    }
-    if to - from < EVERY_PREFIX {
-        return (from..=to).collect();
-    }
-    let mut chosen: Vec<usize> = (to.saturating_sub(15).max(from)..=to)
-        .chain((from..=to).step_by(64))
-        .collect();
-    chosen.sort_unstable();
-    chosen.dedup();
-    chosen
-}
-
-/// Hold the sweep of `zone` at `limit` to the model, and go one sweep deeper after a removal
-/// where `deeper` says so. Whether the sweeps after it may run: not after a large refusal whose
-/// bound left groups, which scans up to 999 prefixes.
+/// where `deeper` says so. `false` where the scan of the sweep is too long for this target, and then
+/// nothing ran.
 fn check(
     zone: &Zone,
     limit: Expiry,
@@ -520,9 +501,6 @@ fn check(
         zone.remove_expired(limit, scheme, serial_now)
             .expect("a zone of the operator with the key, on, not stopped and not frozen")
     };
-    let swept = sweep(zone, limit);
-    assert_eq!(swept.bound, 0, "no group of an input passes the format");
-
     let soa = zone
         .holds()
         .find(|record| record.record_type() == RecordType::SOA)
@@ -539,6 +517,19 @@ fn check(
         let change = expected.change(count, &soa, &after_soa);
         zone.replay(&frame(&change, (serial, next)).0)
     };
+    // The sweep tries the prefixes from the whole one down to the first that passes, and only where
+    // the bound left groups.
+    let shortest = expected.taken.saturating_sub(MOST_GIVEN_UP);
+    if expected.left > 0
+        && shortest > 0
+        && (shortest..=expected.taken)
+            .rev()
+            .all(|count| replay(count).is_err())
+    {
+        return false;
+    }
+    let swept = sweep(zone, limit);
+    assert_eq!(swept.bound, 0, "no group of an input passes the format");
     let mut unshrunk = true;
     match &swept.outcome {
         SweepOutcome::Nothing => {
@@ -572,16 +563,12 @@ fn check(
             // Where the bound left groups, the scan of the prefixes found none: every shorter
             // prefix breaks a rule too.
             if expected.left > 0 {
-                for count in prefixes(1, expected.taken - 1) {
+                for count in 1..expected.taken {
                     assert!(
                         replay(count).is_err(),
                         "a refusal where {count} groups pass"
                     );
                 }
-            }
-            // Such a sweep costs up to 999 rebuilds, so a large one runs once.
-            if expected.left > 0 && expected.taken > EVERY_PREFIX {
-                return false;
             }
             assert_eq!(sweep(zone, limit), swept, "a refusal again");
         }
@@ -610,7 +597,7 @@ fn check(
                 // breaks a rule, so the sweep took the longest prefix that passes.
                 unshrunk = false;
                 assert!(expected.left > 0, "a shrink where every group fits");
-                for longer in prefixes(count + 1, expected.taken) {
+                for longer in count + 1..=expected.taken {
                     assert!(
                         replay(longer).is_err(),
                         "a shrink past {longer} groups that pass"
