@@ -262,3 +262,20 @@ test("the type of each record opens its description, and a type with none is tex
   assert.equal(within(odd).queryAllByRole("button").length, 0)
   assert.equal(odd.textContent, `${words("zones.type")} TYPE65000`)
 })
+
+test("a click on a record opens its form, an off one its comment, and a removed one nothing", async () => {
+  const user = userEvent.setup()
+  const log: string[] = []
+  const draft: RecordsEditing = {
+    ...editing(),
+    menu: (line) => (line.off ? ["turnOn", "comment", "remove"] : ["edit", "turnOff", "comment", "remove"]),
+    onAction: (line, item) => log.push(`${item} ${line.record.split(".")[0] ?? ""}`),
+  }
+  render(<Records draft={draft} />)
+  for (const name of ["www", "old", "gone"]) {
+    const cell = cellsOf(name).at(-2)
+    assert.ok(cell)
+    await user.click(cell)
+  }
+  assert.deepEqual(log, ["edit www", "comment old"])
+})

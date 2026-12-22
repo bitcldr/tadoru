@@ -11,6 +11,7 @@ import { type ComponentProps, useMemo } from "react"
 import { test } from "vitest"
 
 import { DataTable } from "@/components/tables/data-table"
+import { OpenRow } from "@/components/tables/open-row"
 
 type Fruit = { id: string; name: string; count: number }
 
@@ -314,4 +315,54 @@ test("a table without its header row, with its own rows around a part of the row
   )
   await user.click(screen.getByText("pear"))
   assert.deepEqual(clicked, ["pear"])
+})
+
+// A table whose rows open: the name is an OpenRow, and a cell has another button.
+function Opening({ log }: { log: string[] }) {
+  const columns = useMemo(
+    () =>
+      helper.columns([
+        helper.accessor("name", {
+          header: "Name",
+          cell: ({ row }) => (
+            <OpenRow label={`Edit ${row.original.name}`} onClick={() => log.push(`open ${row.original.name}`)}>
+              {row.original.name}
+            </OpenRow>
+          ),
+        }),
+        helper.accessor("count", { header: "Count", cell: (info) => info.getValue() }),
+        helper.display({
+          id: "menu",
+          header: "",
+          cell: ({ row }) => (
+            <button type="button" onClick={() => log.push(`menu ${row.original.name}`)}>
+              {`Menu of ${row.original.name}`}
+            </button>
+          ),
+        }),
+      ]),
+    [log],
+  )
+  const table = useTable({ features, columns, data: [...FRUITS], getRowId: (row) => row.id })
+  return <DataTable table={table} label="Fruits" phone="stack" columns={{}} opens={(row) => row.original.count > 0} />
+}
+
+test("a click on a row that opens presses its name, and the focus goes to the name", async () => {
+  const user = userEvent.setup()
+  const log: string[] = []
+  render(<Opening log={log} />)
+  await user.click(screen.getByRole("cell", { name: "12" }))
+  assert.deepEqual(log, ["open pear"])
+  assert.equal(document.activeElement?.getAttribute("aria-label"), "Edit pear")
+  await user.click(screen.getByRole("button", { name: "Edit pear" }))
+  assert.deepEqual(log, ["open pear", "open pear"], "a click on the name opens once")
+})
+
+test("a click on another button of the row, or on a row that does not open, opens nothing", async () => {
+  const user = userEvent.setup()
+  const log: string[] = []
+  render(<Opening log={log} />)
+  await user.click(screen.getByRole("button", { name: "Menu of apple" }))
+  await user.click(screen.getByRole("cell", { name: "0" }))
+  assert.deepEqual(log, ["menu apple"])
 })

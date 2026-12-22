@@ -5,6 +5,7 @@ import { ChoiceBox } from "@/components/forms/choice-box"
 import { RuleWords } from "@/components/forms/rule-words"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { SwitchField } from "@/components/forms/switch-field"
+import { OPEN_ROW_CLASS, pressRow } from "@/components/tables/press-row"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input as TextInput } from "@/components/ui/input"
@@ -97,7 +98,13 @@ export function TableField({ id, field, value, input, writer, onInput }: TableFi
             const name = entryName(table, entry)
             const summary = entrySummary(table, entry)
             return (
-              <li key={`${name}-${index}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2">
+              // The keyboard opens the entry through its button "Edit".
+              // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions
+              <li
+                key={`${name}-${index}`}
+                onClick={writer ? pressRow : undefined}
+                className={`flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2 ${writer ? OPEN_ROW_CLASS : ""}`}
+              >
                 <span className="flex min-w-0 flex-1 flex-col">
                   {summary === null ? (
                     <RuleLine rule={entry} />
@@ -115,6 +122,7 @@ export function TableField({ id, field, value, input, writer, onInput }: TableFi
                     <Button
                       variant="ghost"
                       size="sm"
+                      data-open-row=""
                       aria-label={t("settings.table.editLabel", { suffix: name })}
                       onClick={() => setOpen({ place: index, entry })}
                     >

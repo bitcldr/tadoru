@@ -175,7 +175,7 @@ no bar of changes. The menu of a device holds only "Search lists for this device
     Type a name there to learn which list or rule blocks it for the device. A new or changed device
     gets this item after you save, because the server does not know it before. The row "Every
     other device" has a menu with this item alone, for every role.
-  - "Edit" opens the same panel. A new name shows on new queries only. The query log keeps the old
+  - "Edit" opens the same panel, and so does a click on the row of the device. A new name shows on new queries only. The query log keeps the old
     name on the old queries. "Top devices" on the overview shows the new name for the whole time
     range ([Names of the top devices](overview.md#names-of-the-top-devices)).
   - "Remove" asks first: "Remove kids-tablet?". After the save, the queries of this device show as
@@ -221,7 +221,7 @@ and the devices in one save, or save the group first.
 
 The menu of a group, the button with three dots, holds "Edit" and "Remove".
 
-- "Edit" opens the same panel, with no field for the name. To rename a group, add a new group, move
+- "Edit" opens the same panel, with no field for the name. A click on the row of the group does the same. To rename a group, add a new group, move
   each device of the old group to it, and remove the old group, all in one save.
 - "Remove" on a group that devices are in does not remove it. A dialog says, for example, "kids
   still has 2 devices", and names them. Move them to another group first, because the server

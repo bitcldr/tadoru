@@ -2,6 +2,7 @@ import type { Cell, Header, Row, RowData, Table, TableFeatures } from "@tanstack
 import { FlexRender } from "@tanstack/react-table"
 import type { MouseEvent, ReactNode, Ref, RefCallback } from "react"
 
+import { OPEN_ROW_CLASS, pressRow } from "@/components/tables/press-row"
 import { cn } from "@/lib/utils"
 
 // The class of the header and of the cells of one column, by the id of the column.
@@ -121,6 +122,8 @@ type DataTableProps<TFeatures extends TableFeatures, TData extends RowData> = {
   // the spacers of a virtual table. A table of row groups (`group`) has none.
   top?: ReactNode
   bottom?: ReactNode
+  // Whether a click on the row opens it: the click presses the OpenRow in one of its cells.
+  opens?: (row: Row<TFeatures, TData>) => boolean
   // A click on a row. The keyboard reaches the row through a control in one of its cells.
   onRowClick?: (row: Row<TFeatures, TData>, event: MouseEvent<HTMLTableRowElement>) => void
 }
@@ -148,6 +151,7 @@ export function DataTable<TFeatures extends TableFeatures, TData extends RowData
   rows,
   top,
   bottom,
+  opens,
   onRowClick,
 }: DataTableProps<TFeatures, TData>) {
   const stack = phone === "stack"
@@ -178,8 +182,13 @@ export function DataTable<TFeatures extends TableFeatures, TData extends RowData
   const line = (row: Row<TFeatures, TData>, under: boolean, className: string | undefined, children: ReactNode) => (
     <tr
       key={row.id}
-      className={cn(stack && ["max-md:flex", under ? pad.stackAbove : pad.stack], pad.row, className)}
-      onClick={onRowClick ? (event) => onRowClick(row, event) : undefined}
+      className={cn(
+        stack && ["max-md:flex", under ? pad.stackAbove : pad.stack],
+        pad.row,
+        opens?.(row) && OPEN_ROW_CLASS,
+        className,
+      )}
+      onClick={opens?.(row) ? pressRow : onRowClick ? (event) => onRowClick(row, event) : undefined}
     >
       {children}
     </tr>

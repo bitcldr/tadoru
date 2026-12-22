@@ -202,6 +202,7 @@ export const ZONES_WORDS: readonly (readonly [string, string])[] = [
   ["zones.aname.stateOf.other", "{{state}}"],
   ["zones.edit.add", "Add record"],
   ["zones.edit.actions", "More actions for {{record}}"],
+  ["zones.edit.open", "Edit {{record}}"],
   ["zones.edit.edit", "Edit"],
   ["zones.edit.remove", "Remove"],
   ["zones.edit.removed", "Removed"],

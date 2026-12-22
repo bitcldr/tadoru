@@ -332,3 +332,19 @@ test("a group on many lists shows their count, and the popup of the count has th
   await user.click(count)
   assert.equal((await screen.findByText(lists.join(", "))).textContent, lists.join(", "))
 })
+
+test("a click on the row of a device or a group opens its form, for a writer only", async () => {
+  const user = userEvent.setup()
+  mount([LAPTOP, PHONE])
+  await user.click(await screen.findByRole("button", { name: "Edit laptop" }))
+  await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: word("feedback.cancel") }))
+  await waitFor(() => assert.equal(screen.queryByRole("dialog"), null))
+  await user.click(screen.getByRole("tab", { name: /^Groups/ }))
+  const row = (await screen.findByRole("button", { name: "Edit kids" })).closest("tr")
+  assert.ok(row)
+  const cells = within(row).getAllByRole("cell")
+  const blocking = cells[2]
+  assert.ok(blocking)
+  await user.click(blocking)
+  assert.equal((await screen.findByRole("dialog")).textContent?.includes("kids"), true)
+})

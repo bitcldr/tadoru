@@ -1125,7 +1125,7 @@ control character, or a character that does not show, such as a zero-width space
 Each record has a menu button at the end of its row. Its name for a screen reader is "More
 actions for www A". The menu has these items:
 
-- "Edit" opens the same panel, with the name and the type fixed. It shows the data in the fields of
+- "Edit" opens the same panel, with the name and the type fixed. A click on the row of the record does the same. It shows the data in the fields of
   the type. Data that the fields cannot show opens as text, with a line that says so. Change the
   data, the TTL, or both, and click "Add to changes". A new TTL applies to every record of the same
   name and type. Each of their rows shows it. It also shows under "New TTLs" with the labels
@@ -1144,7 +1144,7 @@ actions for www A". The menu has these items:
 
 - "Turn off" keeps the record in the zone, and the server stops serving it. "Turn on" serves it
   again.
-- "Edit comment", for a record that is off, opens the panel "Edit the comment of a record". It
+- "Edit comment", for a record that is off, or a click on its row, opens the panel "Edit the comment of a record". It
   shows the record, which you cannot change there, and "Comment". A record that is off keeps its
   comment, such as `before the move`. In a zone that takes expiry times, the item is "Edit comment
   and expiry time", and the panel "Edit the comment and expiry time of a record" shows "Expiry
