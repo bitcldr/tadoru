@@ -3,8 +3,8 @@
 // isAddress of lib/address-form.ts.
 import type { ComboboxRootChangeEventReason } from "@base-ui/react/combobox"
 
-import { addressForm, inSubnet } from "../../lib/address-form.ts"
 import type { DevicePolicy } from "../../lib/api/devices.ts"
+import { nameAt } from "../../lib/device-names.ts"
 
 // The device that the field applies: its text without the spaces around it,
 // or null for any device when the field is empty.
@@ -33,40 +33,7 @@ export type OfferedDevice = { address: string; name: string | null }
 // /api/clients. A failed read of the devices gives `policy` null, and each
 // device then offers its address alone.
 export function offeredDevices(addresses: readonly string[], policy: DevicePolicy | null): OfferedDevice[] {
-  return addresses.map((address) => ({ address, name: policy === null ? null : nameAt(address, policy) }))
-}
-
-// The name of the device at an address, by the first two ranks of the server
-// (manual/server/configuration.md of the server, "clients.toml"): an `addresses`
-// entry that is the address, then the narrowest `subnets` entry that holds
-// it. The third rank, `arrived_on`, picks by the address of this server that
-// a query came to, so an address alone cannot tell it, and such a device has
-// no name here. The names are those of the running file, not those of the
-// time of the queries.
-export function nameAt(address: string, policy: DevicePolicy): string | null {
-  const form = addressForm(address)
-  let narrowest: { name: string; length: number } | null = null
-  for (const device of policy.clients) {
-    if (device.addresses.some((each) => addressForm(each) === form)) return device.name
-    for (const subnet of device.subnets) {
-      const length = prefixHolding(subnet, address)
-      if (length !== null && (narrowest === null || length > narrowest.length)) {
-        narrowest = { name: device.name, length }
-      }
-    }
-  }
-  return narrowest?.name ?? null
-}
-
-// The length of the prefix of a subnet that holds the address, or null where
-// it does not hold it. The server gives a prefix of one address as the
-// address alone, such as 192.0.2.9, and that holds only its own address.
-function prefixHolding(subnet: string, address: string): number | null {
-  if (!subnet.includes("/")) {
-    if (addressForm(subnet) !== addressForm(address)) return null
-    return subnet.includes(":") ? 128 : 32
-  }
-  return inSubnet(address, subnet) ? Number(subnet.split("/")[1]) : null
+  return addresses.map((address) => ({ address, name: policy === null ? null : nameAt(address, policy.clients) }))
 }
 
 // The lines of an offered device: the name on top, and the address under it

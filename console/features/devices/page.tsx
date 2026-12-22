@@ -1,6 +1,6 @@
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { DeviceForm } from "@/features/devices/device-form"
@@ -16,6 +16,8 @@ import {
   placeOfKey,
   searchRows,
 } from "@/features/devices/search"
+import { draftDevices, seenQuery, unnamedRows } from "@/features/devices/seen"
+import { SeenPart } from "@/features/devices/seen-part"
 import { DeviceTable, GroupTable } from "@/features/devices/tables"
 import { pageOfStart } from "@/lib/pages"
 import {
@@ -44,8 +46,11 @@ import { useEntryDialog } from "@/hooks/use-entry-dialog"
 import { MENU, UNDO, useFocusTarget } from "@/hooks/use-focus-target"
 import { useKept } from "@/hooks/use-kept"
 import { useListsEdit } from "@/hooks/use-lists-edit"
+import { isAddress } from "@/lib/address-form"
 import type { DevicePolicy } from "@/lib/api/devices"
+import { keys } from "@/lib/api/keys"
 import { settingsQuery } from "@/lib/api/settings"
+import { nameAt } from "@/lib/device-names"
 import { DEFAULT_GROUP } from "@/features/devices/entries"
 import {
   aboutRules,
@@ -80,9 +85,10 @@ import { canWrite } from "@/lib/session/store"
 
 // The open form of a device or of a group: its list, the key of its row,
 // "new", or BUILT_IN for the built-in group default, and the entry that it
-// edits as it opened. The drawer keeps it while it slides out, so its title
+// edits as it opened. A new device can start with an `address`, and `from` says that the tab "Without
+// a name" opened it. The drawer keeps it while it slides out, so its title
 // does not change.
-type Opened = { list: "client" | "group"; key: string; entry?: Entry }
+type Opened = { list: "client" | "group"; key: string; entry?: Entry; address?: string; from?: "seen" }
 
 // The question before a removal: of a device, of a group, or of the group
 // default of the file, which "Use the built-in policy" removes.
@@ -114,7 +120,8 @@ const PANEL =
 
 // The devices page: the devices that clients.toml names, with the addresses
 // that pick each one and its group, and the policy of each group, in the
-// tabs "Devices" and "Groups". The tab, the search and the page of the
+// tabs "Devices" and "Groups". The tab "Without a name" has the addresses that asked and that no
+// device has. The tab, the search and the page of the
 // devices table are in the address. The page keeps the draft of the two
 // lists of the file, with one save and one review for both tabs. It
 // does not poll. It reads on open, on "Read again" and after each
@@ -124,7 +131,8 @@ const PANEL =
 export function Devices() {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
-  const view = viewOf(useSearch({ from: "/dashboard/devices" }))
+  const inAddress = useSearch({ from: "/dashboard/devices" })
+  const view = viewOf(inAddress)
   // A move of the view replaces the address, so Back leaves the page and does
   // not walk through the tabs, the pages or each letter of the search. Only
   // the query string changes, so the page keeps its place. The leave guard
@@ -175,7 +183,14 @@ export function Devices() {
   const session = useSession()
   const writer = session !== null && canWrite(session.identity.role)
   const edit = useListsEdit(DEVICE_LISTS, "device", CLIENTS_LISTS)
-  const { state, panel, reading, readAgain } = edit
+  const { state, panel, reading } = edit
+  const client = useQueryClient()
+  const seen = useQuery(seenQuery())
+  const unnamed = seen.data === undefined ? null : unnamedRows(seen.data, state)
+  const readAgain = () => {
+    edit.readAgain()
+    void client.invalidateQueries({ queryKey: keys.devicesSeen })
+  }
   // A failed read keeps the policy that the page had, with its problem.
   const policy = panel.data?.settings as DevicePolicy | undefined
   const problem = panel.problem
@@ -189,6 +204,16 @@ export function Devices() {
     unlisted,
   })
   const { open, removing } = forms
+  const nameAddress = (address: string, from?: "seen") => forms.openForm({ list: "client", key: "new", address, from })
+  // ?add= of a link, once the page knows the devices. An address that has a name opens no form.
+  const openAsked = useEffectEvent((address: string) => {
+    if (writer && isAddress(address) && nameAt(address, draftDevices(state)) === null) nameAddress(address)
+    moveView({})
+  })
+  const known = state.loaded && policy !== undefined
+  useEffect(() => {
+    if (inAddress.add !== undefined && known) openAsked(inAddress.add)
+  }, [inAddress.add, known])
   const shownDevice = forms.shownIn("client")
   const shownGroup = forms.shownIn("group")
   // The group whose "Remove" waits for its devices to move.
@@ -394,7 +419,7 @@ export function Devices() {
   // A refusal that names no row shows above the tabs (refusalAbove).
   const above = refusalAbove(state)
   const marks = deviceTabMarks(state)
-  const counts = policy === undefined ? { devices: 0, groups: 0 } : tabCounts(state, policy)
+  const counts = { devices: 0, groups: 0, ...(policy && tabCounts(state, policy)), seen: unnamed?.length ?? null }
   const addDevice = (
     <Button size="sm" onClick={() => forms.openForm({ list: "client", key: "new" })}>
       {t("devices.addDevice")}
@@ -438,9 +463,11 @@ export function Devices() {
               {DEVICE_TABS.map((tab) => (
                 <PageTab key={tab.id} value={tab.id}>
                   {t(tab.label)}
-                  <span className="text-muted-foreground tabular-nums">
-                    {formatCount(counts[tab.id], i18n.language)}
-                  </span>
+                  {counts[tab.id] === null ? null : (
+                    <span className="text-muted-foreground tabular-nums">
+                      {formatCount(counts[tab.id] ?? 0, i18n.language)}
+                    </span>
+                  )}
                   <TabMarkIcon mark={marks[tab.id]} />
                 </PageTab>
               ))}
@@ -452,7 +479,16 @@ export function Devices() {
               <Empty
                 title={t("devices.unnamed")}
                 description={writer ? undefined : t("devices.unnamedViewer")}
-                action={writer ? addDevice : undefined}
+                action={
+                  <div className="flex flex-wrap gap-2">
+                    {writer ? addDevice : null}
+                    {unnamed !== null && unnamed.length > 0 ? (
+                      <Button variant="outline" size="sm" onClick={() => moveView({ tab: "seen" })}>
+                        {t("devices.seen.show")}
+                      </Button>
+                    ) : null}
+                  </div>
+                }
               />
             ) : (
               <>
@@ -516,6 +552,13 @@ export function Devices() {
                 <ChangedPages pages={changedPages(found, page.place.index, view.size)} onPage={goToPage} />
               </>
             )}
+          </TabsContent>
+          <TabsContent ref={focus.rowRef("panel-seen")} value="seen" className={PANEL}>
+            <SeenPart
+              query={seen}
+              rows={unnamed}
+              onName={writer ? (address) => nameAddress(address, "seen") : undefined}
+            />
           </TabsContent>
           <TabsContent ref={focus.rowRef("panel-groups")} value="groups" className={PANEL}>
             <Conflict list="group" state={state} onPick={edit.pick} />
@@ -605,6 +648,7 @@ export function Devices() {
         <DeviceForm
           open={open?.list === "client"}
           entry={shownDevice.item.entry}
+          address={shownDevice.item.address}
           taken={takenNames(state, "client", keyOf(shownDevice))}
           groups={(current) => groupChoices(state, current)}
           onClose={forms.closeForm}
@@ -616,6 +660,12 @@ export function Devices() {
             const before = addedFrom.current
             addedFrom.current = null
             const added = before && draftOf(state, "client").list.find((item) => !before.has(item.key))
+            // The user names one address after the other, so the page stays in the tab, and the button of
+            // the first address that is left takes the focus.
+            if (added && shownDevice.item.from === "seen") {
+              const panel = tabPanel("seen")
+              return panel?.querySelector<HTMLElement>("[data-name-address]") ?? panel ?? true
+            }
             if (added) {
               show(added.key)
               return false

@@ -2301,6 +2301,7 @@
     "path": {
       "title": "Path of this answer",
       "description": "The query for {{name}}, record type {{type}}",
+      "nameDevice": "Name this device",
       "byDevice": "Show queries of this device",
       "searchLists": "Search lists for this name",
       "close": "Close",
@@ -3076,7 +3077,7 @@
     "undo": "Undo",
     "rowActions": "Actions of {{name}}",
     "searchLists": "Search lists for this device",
-    "tabs": "Devices and groups",
+    "tabs": "Devices, addresses without a name, and groups",
     "find": "Find a device by its name, an address or its group",
     "findHint": "Name, address or group",
     "clearSearch": "Clear the search",
@@ -3125,6 +3126,17 @@
     "everyOther": "Every other device",
     "unnamed": "No devices are named yet.",
     "unnamedViewer": "An operator or an admin can name them on this page.",
+    "seen": {
+      "tab": "Without a name",
+      "about": "These addresses asked this server in the last 7 days, and no device of this page has them. Click an address to see what it asked.",
+      "address": "Address",
+      "queries": "Queries",
+      "name": "Name this device",
+      "none": "Each address that asked in the last 7 days has a name.",
+      "find": "Find an address",
+      "noMatch": "No address matches {{text}}.",
+      "show": "Show the addresses that asked"
+    },
     "groupsTable": "Groups",
     "groups": {
       "devices": "Devices",

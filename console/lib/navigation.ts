@@ -219,3 +219,9 @@ export function searchHref(target: SearchTarget) {
   }
   return { to: "/tools/search-lists/", search } as const
 }
+
+// The link target of the Devices page that opens the form of a new device with the address. The query
+// log links with it. The page takes `add` out of the address as the form opens.
+export function nameDeviceHref(address: string) {
+  return { to: "/devices/", search: { add: address } } as const
+}

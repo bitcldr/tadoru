@@ -7,7 +7,7 @@ export type Place = { pathname: string; search: Readonly<Record<string, unknown>
 
 // The keys of the query string that only change the view of a page: a tab, a
 // range, a filter, a name to look up, a marked revision, a setting that the
-// search box opens, a panel of the page of a zone that a link opens, and the
+// search box opens, a panel of the page of a zone that a link opens, an address that a link gives to a new device, and the
 // search, the type, the group, the page and the rows of a page of a table. Any other
 // key names what the page edits. A page about one object, such as a zone,
 // takes it from the path, /zones/<id>/, so a move to another zone changes the
@@ -21,6 +21,7 @@ const VIEW_KEYS: ReadonlySet<string> = new Set([
   "revision",
   "setting",
   "panel",
+  "add",
   "q",
   "type",
   "group",
