@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { searchTargetOf } from "../../../features/query-log/search-link.ts"
+import { nameTargetOf, searchTargetOf } from "../../../features/query-log/search-link.ts"
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
 import type { Query } from "../../../lib/api/queries.ts"
 
@@ -77,4 +77,21 @@ test("a row of every other device, of a device that is gone, or with no devices 
 test("a row whose name or address privacy hides gives no search", () => {
   assert.equal(searchTargetOf(row({ name: null }), DEVICES), null)
   assert.equal(searchTargetOf(row({ client: null }), DEVICES), null)
+})
+
+test("nameTargetOf gives the address of a device with no name, to a role that can write", () => {
+  const unnamed = row({ client: "192.168.1.77", client_name: "default" })
+  assert.equal(nameTargetOf(unnamed, DEVICES, "admin"), "192.168.1.77")
+  assert.equal(nameTargetOf(unnamed, DEVICES, "operator"), "192.168.1.77")
+  assert.equal(nameTargetOf(unnamed, DEVICES, "viewer"), null)
+  assert.equal(nameTargetOf(unnamed, DEVICES, null), null)
+  assert.equal(nameTargetOf(unnamed, null, "admin"), null)
+  assert.equal(nameTargetOf(row({ client: null }), DEVICES, "admin"), null)
+})
+
+test("nameTargetOf gives none where a device has the address", () => {
+  assert.equal(nameTargetOf(row(), DEVICES, "admin"), null)
+  assert.equal(nameTargetOf(row({ client: "192.168.20.9", client_name: "default" }), DEVICES, "admin"), null)
+  // The listening address named the row. An address of its own wins over it, so the device can take one.
+  assert.equal(nameTargetOf(row({ client: "10.0.9.9", client_name: "iot" }), DEVICES, "admin"), "10.0.9.9")
 })

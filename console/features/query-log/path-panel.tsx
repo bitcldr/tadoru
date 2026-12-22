@@ -12,7 +12,7 @@ import { type DevicePolicy, devicesQuery } from "@/lib/api/devices"
 import type { Query } from "@/lib/api/queries"
 import { useKept } from "@/hooks/use-kept"
 import { useNow } from "@/hooks/use-now"
-import { searchHref } from "@/lib/navigation"
+import { nameDeviceHref, searchHref } from "@/lib/navigation"
 import { cn } from "@/lib/utils"
 import { formatAgo, formatDateTime } from "@/lib/format"
 import { type LogFilters, type LogRange, logHref } from "@/lib/polling/log-filters"
@@ -22,7 +22,7 @@ import { HIDDEN_KEY, present, type ResultColor, resultInfoKey, resultOf, typeNam
 import { ruleActionOf } from "@/features/query-log/rule-add"
 import { pathHidden, pathView } from "@/features/query-log/path-view"
 import { RuleButton } from "@/features/query-log/rule-button"
-import { searchTargetOf } from "@/features/query-log/search-link"
+import { nameTargetOf, searchTargetOf } from "@/features/query-log/search-link"
 
 // The color of the stop of the decision. A state color marks its state, and
 // the word of the stop names it too.
@@ -117,6 +117,7 @@ function PathBody({ row, rowOpen, range, sort, devices, now, onFormShown }: Path
   const session = useSession()
   const rule = ruleActionOf(row, session?.identity.role ?? null)
   const search = searchTargetOf(row, devices)
+  const unnamed = nameTargetOf(row, devices, session?.identity.role ?? null)
   return (
     <>
       <SheetHeader className="pr-12">
@@ -148,6 +149,11 @@ function PathBody({ row, rowOpen, range, sort, devices, now, onFormShown }: Path
         <div className="flex flex-wrap gap-2 px-4 pb-4">
           {rule === null ? null : (
             <RuleButton key={`${rule.list} ${rule.name}`} action={rule} rowOpen={rowOpen} onShown={onFormShown} />
+          )}
+          {unnamed === null ? null : (
+            <NavLink {...nameDeviceHref(unnamed)} className={cn(buttonVariants({ variant: "outline" }))}>
+              {t("queries.path.nameDevice")}
+            </NavLink>
           )}
           {present(row.client) ? (
             <NavLink

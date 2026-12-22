@@ -19,6 +19,8 @@ type DeviceFormProps = {
   open: boolean
   // The device to edit, or none for a new one.
   entry: Entry | undefined
+  // The address that a new device starts with, from the tab "Without a name" or a link of the query log.
+  address?: string
   // The names of the other devices of the draft.
   taken: readonly string[]
   // The choices of "Group" (groupChoices).
@@ -36,13 +38,17 @@ type DeviceFormProps = {
 // words of the server show on a refusal.
 export function DeviceForm({ open, onClose, finalFocus, ...rest }: DeviceFormProps) {
   const { t } = useTranslation()
-  const { entry } = rest
+  const { entry, address } = rest
   return (
     <FormDrawer
       open={open}
       title={
         <span className="leading-snug break-all">
-          {entry ? <EditTitle text={String(entry.name ?? "")} title="devices.editTitle" /> : t("devices.addDevice")}
+          {entry ? (
+            <EditTitle text={String(entry.name ?? "")} title="devices.editTitle" />
+          ) : (
+            t(address === undefined ? "devices.addDevice" : "devices.seen.name")
+          )}
         </span>
       }
       onClose={onClose}
@@ -55,11 +61,19 @@ export function DeviceForm({ open, onClose, finalFocus, ...rest }: DeviceFormPro
 
 const LISTS = ["addresses", "subnets"] as const
 
-function DeviceFields({ entry, taken, groups, onDone }: Omit<DeviceFormProps, "open" | "onClose" | "finalFocus">) {
+function DeviceFields({
+  entry,
+  address,
+  taken,
+  groups,
+  onDone,
+}: Omit<DeviceFormProps, "open" | "onClose" | "finalFocus">) {
   const { t } = useTranslation()
   const id = useId()
   // What the form opened with, so a close asks only after a change.
-  const [opened] = useState<DeviceInputs>(() => deviceInputs(entry))
+  const [opened] = useState<DeviceInputs>(() =>
+    deviceInputs(entry ?? (address === undefined ? undefined : { addresses: [address] })),
+  )
   const [inputs, setInputs] = useState<DeviceInputs>(opened)
   const [errors, setErrors] = useState<Record<string, Phrase>>({})
   const form = useRef<HTMLFormElement>(null)

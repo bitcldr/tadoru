@@ -4,7 +4,6 @@ import { test } from "node:test"
 import {
   appliedText,
   deviceOf,
-  nameAt,
   type OfferedDevice,
   offeredDevices,
   offerLines,
@@ -53,27 +52,6 @@ const DEVICES = {
   groups: [],
   file: {},
 } as unknown as DevicePolicy
-
-test("nameAt takes an address entry first, then the narrowest subnet that holds the address", () => {
-  // The address entry wins over both subnets that hold it.
-  assert.equal(nameAt("192.168.20.40", DEVICES), "laptop")
-  // /27 wins over /24, whatever the order of the file.
-  assert.equal(nameAt("192.168.20.33", DEVICES), "printer")
-  assert.equal(nameAt("192.168.20.7", DEVICES), "guests")
-  assert.equal(nameAt("192.168.1.5", DEVICES), "lan")
-  assert.equal(nameAt("2001:db8:20::9", DEVICES), "guests")
-})
-
-test("nameAt matches another form of an IPv6 address, and a prefix of one address", () => {
-  assert.equal(nameAt("2001:db8::1", DEVICES), "laptop")
-  assert.equal(nameAt("192.0.2.9", DEVICES), "printer")
-  assert.equal(nameAt("192.0.2.10", DEVICES), null)
-})
-
-test("nameAt gives no name to an address that only a listening address or nothing picks", () => {
-  assert.equal(nameAt("10.0.5.53", DEVICES), null)
-  assert.equal(nameAt("10.9.9.9", DEVICES), null)
-})
 
 test("offeredDevices names each address, and a failed read of the devices names none", () => {
   assert.deepEqual(offeredDevices(["192.168.20.40", "10.9.9.9"], DEVICES), [

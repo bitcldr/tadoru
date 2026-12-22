@@ -30,7 +30,7 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["devices.undo", "Undo"],
   ["devices.rowActions", "Actions of {{name}}"],
   ["devices.searchLists", "Search lists for this device"],
-  ["devices.tabs", "Devices and groups"],
+  ["devices.tabs", "Devices, addresses without a name, and groups"],
   ["devices.find", "Find a device by its name, an address or its group"],
   ["devices.findHint", "Name, address or group"],
   ["devices.clearSearch", "Clear the search"],
@@ -58,6 +58,18 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["devices.everyOther", "Every other device"],
   ["devices.unnamed", "No devices are named yet."],
   ["devices.unnamedViewer", "An operator or an admin can name them on this page."],
+  ["devices.seen.tab", "Without a name"],
+  [
+    "devices.seen.about",
+    "These addresses asked this server in the last 7 days, and no device of this page has them. Click an address to see what it asked.",
+  ],
+  ["devices.seen.address", "Address"],
+  ["devices.seen.queries", "Queries"],
+  ["devices.seen.name", "Name this device"],
+  ["devices.seen.none", "Each address that asked in the last 7 days has a name."],
+  ["devices.seen.find", "Find an address"],
+  ["devices.seen.noMatch", "No address matches {{text}}."],
+  ["devices.seen.show", "Show the addresses that asked"],
   ["devices.groupsTable", "Groups"],
   ["devices.groups.devices", "Devices"],
   ["devices.groups.blocking", "Blocking"],
@@ -298,6 +310,6 @@ test("each key that the tabs and the search give has a text", () => {
     noMatchPhrase({ q: "a", group: "kids" }),
   ]
   const keys = [...DEVICE_TABS.map((tab) => tab.label), ...phrases.map((phrase) => phrase.key)]
-  assert.equal(new Set(keys).size, 6, keys.join(", "))
+  assert.equal(new Set(keys).size, 7, keys.join(", "))
   for (const key of keys) assert.equal(typeof english(key), "string", key)
 })

@@ -21,8 +21,8 @@ somebody changed `clients.toml`.
 
 ## The tabs
 
-Under the header are two tabs, "Devices" and "Groups". Each tab shows its count: the devices and
-the groups of your draft, with the changes that you have not saved. A removed device or group does
+Under the header are three tabs, "Devices", "Without a name" and "Groups". Each tab shows its count.
+"Devices" and "Groups" count the devices and the groups of your draft, with the changes that you have not saved. A removed device or group does
 not count, and "Every other device" does not count. The page opens on "Devices".
 
 The tab is in the address of the page, as `?tab=groups`, so a reload or a link opens the same tab.
@@ -85,6 +85,24 @@ The search, the group and the page are in the address, as `?q=tv&group=kids&page
 link to the page, a reload and Back to the page keep them. A page past the last one shows the last
 page. As with the tabs, the search and a move to another page add no step to the history of the
 browser.
+
+## Addresses without a name
+
+The tab "Without a name" lists each address that asked this server in the last 7 days and that no device
+of the page has, the busiest first. "Queries" says how many queries it sent. Click an address to see its
+queries in the query log. They often tell what the device is.
+
+To name a device, an `operator` or an `admin` clicks "Name this device". The form of a new device opens
+with the address. Type a name, pick a group, and click "Done". The address leaves the list, and the button
+of the next address takes the focus, so you can name one device after the other. Then click "Review and
+save" once for all of them.
+
+A device can have more than one address, for example one IPv4 and one IPv6 address. To give an address to
+a device that has a name, edit that device on the tab "Devices" and add the address there. The list shows
+1,000 addresses at most. If the server does not store the clients of the queries, the list is empty or
+misses addresses.
+
+The query log has "Name this device" too, in the panel of a query whose address no device has.
 
 ## The groups table
 

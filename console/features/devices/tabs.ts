@@ -1,4 +1,4 @@
-// The tabs of the devices page, "Devices" and "Groups", and the view that
+// The tabs of the devices page, "Devices", "Without a name" and "Groups", and the view that
 // the address holds: the tab, the search and the page of the devices
 // table. The component calls `t`, so this file gives keys of common.json
 // and no English.
@@ -9,20 +9,21 @@ import { textKeys } from "../../lib/nav-target.ts"
 import { PAGE_SIZE, PAGE_SIZES, type PageSize } from "./search.ts"
 import { groupRows } from "./view.ts"
 
-export type DevicesTab = "devices" | "groups"
+export type DevicesTab = "devices" | "seen" | "groups"
 
 // The tabs in the order of the page, each with its list of clients.toml and
-// the key of its label.
-export const DEVICE_TABS: readonly { id: DevicesTab; list: "client" | "group"; label: string }[] = [
+// the key of its label. The addresses with no name come from the statistics, so that tab has no list.
+export const DEVICE_TABS: readonly { id: DevicesTab; list: "client" | "group" | null; label: string }[] = [
   { id: "devices", list: "client", label: "devices.title" },
+  { id: "seen", list: null, label: "devices.seen.tab" },
   { id: "groups", list: "group", label: "devices.groupsTable" },
 ]
 
 // The keys of the query string that the route reads, each as plain text
 // (validateSearch): `tab`, `q` (the search), `group` (the group of the
-// devices), `page` (from 1) and `size`.
+// devices), `page` (from 1) and `size`. `add` is the address that a link gives to a new device.
 export function devicesSearch(search: Record<string, unknown>) {
-  return textKeys(search, ["tab", "q", "group", "page", "size"])
+  return textKeys(search, ["tab", "q", "group", "page", "size", "add"])
 }
 
 // The view of the page. `page` is the index of the page, from 0. `group` is
@@ -60,8 +61,8 @@ export function groupDevicesHref(group: string, size: PageSize) {
 
 // The count of each tab: the devices that the draft names, and the groups of
 // the groups table. A removed entry does not count, because the save takes
-// it out. The row of every other device is not one device.
-export function tabCounts(state: ListsState, policy: DevicePolicy): Record<DevicesTab, number> {
+// it out. The row of every other device is not one device. The page counts the addresses with no name.
+export function tabCounts(state: ListsState, policy: DevicePolicy): Record<"devices" | "groups", number> {
   return {
     devices: draftOf(state, "client").list.length,
     groups: groupRows(state, policy).filter((row) => row.mark !== "removed").length,
@@ -70,7 +71,7 @@ export function tabCounts(state: ListsState, policy: DevicePolicy): Record<Devic
 
 // The tab whose list holds the entry of the key, or null.
 export function tabOfKey(state: ListsState, key: string): DevicesTab | null {
-  return DEVICE_TABS.find((tab) => rowsOf(state, tab.list).some((row) => row.key === key))?.id ?? null
+  return DEVICE_TABS.find(({ list }) => list !== null && rowsOf(state, list).some((row) => row.key === key))?.id ?? null
 }
 
 // The mark of each tab with a refusal, a conflict or a change, so a
@@ -82,6 +83,7 @@ export function deviceTabMarks(state: ListsState): Partial<Record<DevicesTab, Ta
   const refused = key === null ? null : tabOfKey(state, key)
   const marks: Partial<Record<DevicesTab, TabMark>> = {}
   for (const tab of DEVICE_TABS) {
+    if (tab.list === null) continue
     if (tab.id === refused) marks[tab.id] = "error"
     else if (draftOf(state, tab.list).theirs !== null) marks[tab.id] = "conflict"
     else if (entryChanges(state, tab.list).length > 0) marks[tab.id] = "changed"

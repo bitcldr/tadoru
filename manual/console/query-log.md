@@ -277,6 +277,10 @@ no servers asked either, so the path has no "Server asked" stop.
 If the console cannot read the devices of the server, the group stop shows the policy alone. The
 next time that you open the panel, the console tries to read the devices again.
 
+If no device of the Devices page has the address, an `operator` and an `admin` see "Name this device".
+Click it to open the form of a new device with this address
+([Addresses without a name](devices.md#addresses-without-a-name)).
+
 To see all the queries of the same device, click "Show queries of this device". The panel closes,
 and the device filter gets the address of the device. The time range stays the same. If a privacy
 setting hid the address, the panel does not show this button.

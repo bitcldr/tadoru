@@ -82,14 +82,18 @@ test("any whole number from 1 is a page, however large", () => {
   assert.equal(viewOf({ page: "9".repeat(400) }).page, Number.MAX_SAFE_INTEGER - 1)
 })
 
-test("devicesSearch keeps the five keys as text, and nothing else", () => {
-  assert.deepEqual(devicesSearch({ tab: "groups", q: "a", group: "kids", page: "2", size: "25", other: "x", n: 3 }), {
-    tab: "groups",
-    q: "a",
-    group: "kids",
-    page: "2",
-    size: "25",
-  })
+test("devicesSearch keeps the six keys as text, and nothing else", () => {
+  assert.deepEqual(
+    devicesSearch({ tab: "groups", q: "a", group: "kids", page: "2", size: "25", add: "::1", other: "x", n: 3 }),
+    {
+      add: "::1",
+      tab: "groups",
+      q: "a",
+      group: "kids",
+      page: "2",
+      size: "25",
+    },
+  )
   assert.deepEqual(devicesSearch({ page: 2 }), {}, "a number is not text, so the page applies its default")
 })
 

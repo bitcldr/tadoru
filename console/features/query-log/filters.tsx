@@ -8,10 +8,10 @@ import { FilterChip } from "@/components/forms/filter-chip"
 import { SearchField } from "@/components/forms/search-field"
 import { RangeControl } from "@/components/polling/range-control"
 import { Button } from "@/components/ui/button"
-import { nameAt } from "@/features/query-log/address"
 import { activeFilters, groupNames, POLICY_KEYS, withoutFilters } from "@/features/query-log/choices"
 import { useSearchText } from "@/hooks/use-search-text"
 import { devicesQuery } from "@/lib/api/devices"
+import { nameAt } from "@/lib/device-names"
 import type { Translate } from "@/lib/feedback/problem-message"
 import { textOf } from "@/lib/phrase"
 import { LOG_POLICIES, LOG_RANGES, type LogFilters, logHref, nameOf } from "@/lib/polling/log-filters"
@@ -129,7 +129,7 @@ function ActiveFilters({ filters, onRemoved }: { filters: LogFilters; onRemoved:
   const { t } = useTranslation()
   const navigate = useNavigate()
   const { data: policy = null } = useQuery(devicesQuery())
-  const deviceName = filters.device === null || policy === null ? null : nameAt(filters.device, policy)
+  const deviceName = filters.device === null || policy === null ? null : nameAt(filters.device, policy.clients)
   const on = activeFilters(filters, deviceName)
   if (on.length === 0) return null
   return (
