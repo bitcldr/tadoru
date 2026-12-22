@@ -791,7 +791,7 @@ fn a_publish_that_fails_counts_no_empty_list() {
         .collect();
     let counts = Counts::default();
     let crash = crate::command::witness::writer::WriterCrash::Row;
-    crate::command::witness::writer::WRITER_CRASH.with(|step| step.set(Some(crash)));
+    crate::command::witness::hooks::WRITER_CRASH.with(|step| step.set(Some(crash)));
     metrics::with_local_recorder(&counts, || {
         let update = update_of("example.test", &records);
         assert!(
@@ -902,7 +902,7 @@ fn the_line_of_a_new_history_goes_out_once_its_publish_lands() {
     assert_eq!(histories(&logs), Vec::<&str>::new(), "{logs}");
     assert!(!waits(&live, "example-test"));
     let crash = crate::command::witness::writer::WriterCrash::Row;
-    crate::command::witness::writer::WRITER_CRASH.with(|step| step.set(Some(crash)));
+    crate::command::witness::hooks::WRITER_CRASH.with(|step| step.set(Some(crash)));
     let logs = logged_debug(|| {
         wall_at(until - 100);
         let update = update_of("example.test", &[("f1", 61, true)]);
@@ -966,7 +966,7 @@ fn a_refused_publish_keeps_each_waiting_zone_in_its_whole_zone_time() {
         let (manager, live, _) = start(&dir, NOW + 60);
         update(&manager, ("lab-test", "lab.test"), "l1", NOW + 70);
         assert_eq!(serials(&live, "lab-test"), Some(vec![(5, 6)]));
-        super::super::REFUSE_NEXT_PUBLISH.with(|refuse| refuse.set(refused));
+        crate::command::witness::hooks::REFUSE_NEXT_PUBLISH.with(|refuse| refuse.set(refused));
         update(&manager, EXAMPLE, "u1", NOW + 80);
         assert!(waits(&live, "example-test"), "{refused}");
         assert_eq!(serials(&live, "example-test"), Some(Vec::new()));

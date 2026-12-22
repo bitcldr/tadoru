@@ -28,7 +28,7 @@ use dns_proto::{Name, Serial};
 use zone::{Emptied, Fresh, Origin, Publish, Published, Zone, ZoneId, Zones};
 
 use crate::command::ConfigManager;
-use crate::command::witness::{apex_shown, hex, utc_text};
+use crate::command::witness::{apex_shown, hex, hooks, utc_text};
 
 // The tests apply each list strictly through `zone::testing`, which a build without debug
 // assertions does not hold.
@@ -78,13 +78,6 @@ pub(in crate::command) enum PublishedAs<'a> {
     },
 }
 
-#[cfg(test)]
-thread_local! {
-    /// How many times this thread built the owners of a change or of a copy for a publish, so a
-    /// test holds that a manager that keeps no list builds none, and that a copy walks its owners.
-    pub(in crate::command) static OWNERS_BUILT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-}
-
 impl PublishedAs<'_> {
     /// How `zone`, an operator's zone of the set after, publishes, where `before` serves now, and
     /// `owners` are the owners of the change of a journal command.
@@ -123,13 +116,11 @@ impl PublishedAs<'_> {
     fn owners(&self) -> Vec<Name<'static>> {
         match self {
             Self::Journal { change, .. } => {
-                #[cfg(test)]
-                OWNERS_BUILT.with(|count| count.set(count.get() + 1));
+                hooks::owners_built();
                 change.owners()
             }
             Self::Copy { owners, .. } => {
-                #[cfg(test)]
-                OWNERS_BUILT.with(|count| count.set(count.get() + 1));
+                hooks::owners_built();
                 owners.to_vec()
             }
             Self::Generation | Self::Start | Self::Fresh { .. } => Vec::new(),
@@ -216,26 +207,14 @@ impl EmptiedLists {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Whether the next publish of lists on this thread is refused, as `Zones::with_published`
-    /// refuses a publish that names a zone twice, so a test reaches the way out of a refused
-    /// publish.
-    pub(in crate::command) static REFUSE_NEXT_PUBLISH: core::cell::Cell<bool> =
-        const { core::cell::Cell::new(false) };
-}
-
 /// [`Zones::with_published`], which a test can refuse once.
 fn published(
     after: &Zones,
     before: &Zones,
     named: &[Published<'_>],
 ) -> Result<zone::Publishing, zone::PublishError> {
-    #[cfg(test)]
-    if REFUSE_NEXT_PUBLISH.with(|refuse| refuse.replace(false))
-        && let Some(first) = named.first()
-    {
-        return Err(zone::PublishError::Twice(first.id.clone()));
+    if let Some(refused) = hooks::publish_refused(named) {
+        return Err(refused);
     }
     after.with_published(before, named)
 }

@@ -12,9 +12,9 @@ use super::commands::{listed, stopped};
 use super::copies::*;
 use super::*;
 use crate::command::witness::command::CopyDeleted;
-use crate::command::witness::{
-    RestoreJudgment, WitnessCommandError, WitnessCommandStop, stop_next_witness_command_for_tests,
-};
+use crate::command::witness::command::WitnessCommandStop;
+use crate::command::witness::hooks::stop_next_witness_command_for_tests;
+use crate::command::witness::{RestoreJudgment, WitnessCommandError};
 
 /// The secondary `copy.test` with its copy at serial 5 loaded at `NOW + 200`, so its row holds 5,
 /// with no server running.

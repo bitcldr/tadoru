@@ -422,11 +422,21 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
                 assert!(replay(&manager, &live, true).is_err(), "{fault:?}");
             }
             Fault::LaterSeedBatchFails => {
-                manager.witness_lock().as_mut().unwrap().fail_seed_batch = Some(1);
+                manager
+                    .witness_lock()
+                    .as_mut()
+                    .unwrap()
+                    .hooks
+                    .fail_seed_batch = Some(1);
                 assert!(replay(&manager, &live, true).is_err(), "{fault:?}");
             }
             Fault::BeforeTheMark => {
-                manager.witness_lock().as_mut().unwrap().crash_before_mark = true;
+                manager
+                    .witness_lock()
+                    .as_mut()
+                    .unwrap()
+                    .hooks
+                    .crash_before_mark = true;
                 assert!(replay(&manager, &live, true).is_err(), "{fault:?}");
             }
             Fault::BeforeThePublish => {

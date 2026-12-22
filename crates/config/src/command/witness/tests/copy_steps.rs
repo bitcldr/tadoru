@@ -220,7 +220,7 @@ fn a_revision_during_a_load_drops_a_copy_that_it_no_longer_asks_for() {
 
 /// The owners that this thread built for a publish since its start.
 fn owners_built() -> usize {
-    crate::command::witness::lists::OWNERS_BUILT.with(std::cell::Cell::get)
+    crate::command::witness::hooks::OWNERS_BUILT.with(std::cell::Cell::get)
 }
 
 /// An incremental load publishes the differences of its transfer, so a secondary of this server

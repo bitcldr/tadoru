@@ -502,6 +502,8 @@ pub use stopped::statement::{
     stated_from_flags, statement_finished_line,
 };
 pub use stub_restore::{StubAtRestore, UnjudgedStub};
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub use witness::hooks::{WitnessCommandStop, stop_next_witness_command_for_tests};
 pub use witness::lists::DifferenceLists;
 pub(crate) use witness::owed_lists::{OwedLists, lists_of};
 pub use witness::{
@@ -516,8 +518,6 @@ pub use witness::{
     WitnessStartError, WitnessStarted, WitnessStop, command_settle_line, open_started,
     witness_list,
 };
-#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-pub use witness::{WitnessCommandStop, stop_next_witness_command_for_tests};
 pub use zone_files::checkpoint::{
     CHECKPOINT_BYTES, CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS,
     CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS, Checkpointed, HandCheckpoint, JournalCount,

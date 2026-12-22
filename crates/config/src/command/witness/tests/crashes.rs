@@ -3,7 +3,8 @@
 // The tests of the seams build with debug assertions alone, and their helpers with them.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
-use super::super::serial_move::{CRASH, MoveCrash};
+use super::super::hooks::CRASH;
+use super::super::serial_move::MoveCrash;
 #[cfg(debug_assertions)]
 use super::waits::lab_transactions;
 use super::waits::{add_lab, edit_lab, waiting};

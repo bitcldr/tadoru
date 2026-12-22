@@ -948,7 +948,8 @@ fn a_dry_run_with_no_place_for_its_merge_is_scratch() {
 /// kind.
 #[test]
 fn a_write_on_the_copies_with_no_room_is_scratch() {
-    use super::super::restore::{FAULT_AT, Fault, Step};
+    use super::super::hooks::{FAULT_AT, Fault};
+    use super::super::restore::Step;
     let (_other, copy) = copy_of(&served_node());
     for step in [
         Step::Open,

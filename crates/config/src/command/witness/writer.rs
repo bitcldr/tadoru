@@ -18,33 +18,14 @@ use super::gate::{BoundLine, served_row};
 use super::thaw::{ThawCause, ThawJudged};
 use super::{STOP_WAITS, apex_of};
 
-/// The step of an update after which a test makes the process crash.
-#[cfg(test)]
+/// The step of an update after which a test makes the process crash. A build without the hooks
+/// crashes at none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::command) enum WriterCrash {
     /// The row of the witness, before the append.
     Row,
     /// The append, before the publish.
     Append,
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Set by a test to stop the next update of this thread after a step, as a crash there does.
-    pub(in crate::command) static WRITER_CRASH: std::cell::Cell<Option<WriterCrash>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// Whether a test stops the update after `step`. The crash is spent.
-#[cfg(test)]
-pub(in crate::command) fn crashes_after(step: WriterCrash) -> bool {
-    WRITER_CRASH.with(|crash| match crash.get() {
-        Some(at) if at == step => {
-            crash.set(None);
-            true
-        }
-        _ => false,
-    })
 }
 
 /// What the serial witness says of the change of a journal writer.

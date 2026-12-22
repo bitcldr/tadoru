@@ -14,48 +14,10 @@ use zone::{MovePlan, MoveReason};
 
 use super::super::super::{Command, ConfigManager, Payload};
 use super::super::gate::{count_move, reason_word, served_row};
-use super::MoveOutcome;
+use super::super::hooks;
+use super::{MoveCrash, MoveOutcome};
 use crate::command::applying::Applying;
 use crate::command::journal::updates::{Append, Bound, Head, Writing};
-
-/// The step of a move after which a test makes the process crash.
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::command) enum MoveCrash {
-    /// The row of the ledger, before the first journal and the append.
-    Ledger,
-    /// The append, before the row of the witness.
-    Append,
-    /// The row of the witness, before the publish.
-    Row,
-    /// The publish, before the finish of the ledger.
-    Publish,
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Set by a test to stop the next move of this thread after a step, as a crash there does.
-    pub(in crate::command) static CRASH: std::cell::Cell<Option<MoveCrash>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// Whether a test stops the move after `step`. The crash is spent.
-#[cfg(test)]
-fn crashes_after(step: MoveCrash) -> bool {
-    CRASH.with(|crash| match crash.get() {
-        Some(at) if at == step => {
-            crash.set(None);
-            true
-        }
-        _ => false,
-    })
-}
-
-/// The outcome of a move that a test crashed.
-#[cfg(test)]
-fn crashed() -> MoveOutcome {
-    MoveOutcome::Failed(String::from("a test crashes the move"))
-}
 
 /// A new id of a move: `witness:` and 128 random bits in hex.
 fn move_id() -> CommandId {
@@ -116,9 +78,8 @@ impl ConfigManager {
             }
             Err(error) => return self.failed(id, &error.to_string()),
         }
-        #[cfg(test)]
-        if crashes_after(MoveCrash::Ledger) {
-            return crashed();
+        if let Some(crashed) = hooks::move_crashes(MoveCrash::Ledger) {
+            return crashed;
         }
         let settle = |reason: &str| {
             let _ = self.control.set_state(
@@ -231,9 +192,8 @@ impl ConfigManager {
         let Some(last) = places.last().copied() else {
             return self.failed(id, "the move appended no step");
         };
-        #[cfg(test)]
-        if crashes_after(MoveCrash::Append) {
-            return crashed();
+        if let Some(crashed) = hooks::move_crashes(MoveCrash::Append) {
+            return crashed;
         }
         // A row that fails now leaves the source ahead of the row. The zone stops until the
         // process ends, with its head at the append, and the next start covers it before it
@@ -250,9 +210,8 @@ impl ConfigManager {
                 ),
             );
         }
-        #[cfg(test)]
-        if crashes_after(MoveCrash::Row) {
-            return crashed();
+        if let Some(crashed) = hooks::move_crashes(MoveCrash::Row) {
+            return crashed;
         }
         self.drop_wait(id);
         applying.locked().serve_append(
@@ -266,9 +225,8 @@ impl ConfigManager {
         );
         // The lists that started empty, now that the zones that hold them serve.
         emptied.log(applying.locked());
-        #[cfg(test)]
-        if crashes_after(MoveCrash::Publish) {
-            return crashed();
+        if let Some(crashed) = hooks::move_crashes(MoveCrash::Publish) {
+            return crashed;
         }
         let finished = || {
             self.control.finish_in_journals(

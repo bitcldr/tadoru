@@ -20,7 +20,7 @@ use super::gate::{
     BoundLine, CatalogMove, Wait, WaitKind, count_move, move_reason, reason_word, served_row,
     system_time, witnessed_of,
 };
-use super::{FreezeDoubt, Stop, apex_of, witnessed};
+use super::{FreezeDoubt, Stop, apex_of, hooks, witnessed};
 use crate::command::journal::updates::GenerationReplay;
 
 /// What a generation does where the serial of a zone cannot serve or move, by its payload.
@@ -188,38 +188,6 @@ struct Moved {
 struct Grown {
     total: u64,
 }
-
-/// The bounds that a moved text must fit: of a file, and of the set. A test lowers them.
-mod bounds {
-    #[cfg(test)]
-    thread_local! {
-        /// The bound of a file and of the set that the moves of this thread meet, where a test
-        /// lowers one.
-        pub(in crate::command) static LOWERED: std::cell::Cell<(Option<u64>, Option<u64>)> =
-            const { std::cell::Cell::new((None, None)) };
-    }
-
-    /// The bound of the file `path`.
-    pub(super) fn file(path: &std::path::Path) -> u64 {
-        #[cfg(test)]
-        if let (Some(bound), _) = LOWERED.with(std::cell::Cell::get) {
-            return bound;
-        }
-        settings::max_bytes_of(path)
-    }
-
-    /// The bound of the set.
-    pub(super) fn total() -> u64 {
-        #[cfg(test)]
-        if let (_, Some(bound)) = LOWERED.with(std::cell::Cell::get) {
-            return bound;
-        }
-        crate::command::MAX_TOTAL_BYTES
-    }
-}
-
-#[cfg(test)]
-pub(in crate::command) use bounds::LOWERED;
 
 /// What the move of the serial of a zone in its text came to.
 enum Text {
@@ -701,12 +669,13 @@ impl ConfigManager {
             }
         };
         let size = u64::try_from(text.len()).unwrap_or(u64::MAX);
-        let bound = bounds::file(&path);
+        // The bounds that a moved text must fit: of a file, and of the set. A test lowers them.
+        let bound = hooks::lowered_file_bound().unwrap_or_else(|| settings::max_bytes_of(&path));
         if size > bound {
             return Ok(Text::Unmoved(unmoved_why(Unmovable::File(bound), to)));
         }
         let after = grown.total.saturating_sub(before).saturating_add(size);
-        let total = bounds::total();
+        let total = hooks::lowered_total_bound().unwrap_or(crate::command::MAX_TOTAL_BYTES);
         if after > total {
             return Ok(Text::Unmoved(unmoved_why(Unmovable::Set(total), to)));
         }

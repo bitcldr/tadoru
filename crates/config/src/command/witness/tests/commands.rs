@@ -2,9 +2,10 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+use crate::command::witness::command::WitnessCommandStop;
+use crate::command::witness::hooks::stop_next_witness_command_for_tests;
 use crate::command::witness::{
-    WitnessCommandDone, WitnessCommandError, WitnessCommandStop, WitnessListing,
-    stop_next_witness_command_for_tests, witness_list,
+    WitnessCommandDone, WitnessCommandError, WitnessListing, witness_list,
 };
 use dns_proto::Serial;
 use tadoru_core::UnixSeconds;
@@ -473,6 +474,31 @@ fn list_refuses_a_state_root_with_no_lock_file() {
         "{refused}"
     );
     assert!(matches!(listed(&dir).unwrap(), WitnessListing::Read { .. }));
+}
+
+/// `list` holds the lock of the state root to its last read: at the point after the last read of
+/// the stores and of the running revision, a second owner cannot take the state root, and the take
+/// after `list` can. The control: the take after the listing works, so the lock was the listing's.
+/// Break: drop the lock of `witness_list` before its reads, and the take at the point works.
+#[test]
+fn list_holds_the_lock_of_the_state_root_to_its_last_read() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    let taken = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let seen = std::rc::Rc::clone(&taken);
+    crate::command::witness::hooks::at_last_read_of_the_listing(move |state_root| {
+        *seen.borrow_mut() = Some(state::Owner::take_existing(state_root).map(drop));
+    });
+    assert!(matches!(listed(&dir).unwrap(), WitnessListing::Read { .. }));
+    let at_last_read = taken.borrow_mut().take().expect("the point ran");
+    assert!(
+        matches!(at_last_read, Err(state::StoreError::Owned { .. })),
+        "{at_last_read:?}"
+    );
+    drop(state::Owner::take_existing(&state_root(&dir)).unwrap());
 }
 
 /// A store whose row of `example.test` lies past the bound, after a first start: the zone stops

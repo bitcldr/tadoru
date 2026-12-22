@@ -23,6 +23,7 @@ use state::{
     WitnessFound, WitnessHere, WitnessMerge,
 };
 
+use super::hooks;
 use super::lines::{Settler, apex_shown, content_words, settle_line};
 
 /// Why the serial witness refused a restore, with the way out of each. A refusal of the preflight
@@ -245,38 +246,6 @@ pub struct WitnessRestore<'a> {
 }
 
 impl WitnessRestore<'_> {
-    /// The preflight on the stores in place, for the tests of this crate: settle the audit rows of
-    /// the node, and run the preview of the merge against the store that reads, or against a store
-    /// with a lost history under `scratch` where none reads. `staged` is the ledger that the
-    /// restore puts in place. `rerun` says that the mark of an unfinished restore stands, so the
-    /// ledger in place can be the archive's: its rows at `received` settle `unknown` first. A
-    /// restore runs [`WitnessRestore::preflight_on`] on the copies instead.
-    ///
-    /// # Errors
-    ///
-    /// As [`WitnessRestore::preflight_on`].
-    #[cfg(test)]
-    pub fn preflight(
-        &self,
-        staged: &ControlStore,
-        rerun: bool,
-        scratch: &Path,
-    ) -> Result<WitnessPreflight, WitnessRestoreRefused> {
-        let mut settled = Vec::new();
-        match self.preflight_into(staged, rerun, scratch, &mut settled, None) {
-            Ok(mut preflight) => {
-                preflight.settled = settled;
-                Ok(preflight)
-            }
-            Err(error) => Err(WitnessRestoreRefused {
-                settled,
-                error,
-                dry_run: false,
-                copied: false,
-            }),
-        }
-    }
-
     /// The preflight of a run, on what the run read of the witness of the node, `here`, from a
     /// copy of the state file, with `self.ledger` the copy of the ledger of the node: it changes
     /// no file of the node. `unknown` says that the node mark did not read, which counts as a
@@ -343,12 +312,12 @@ impl WitnessRestore<'_> {
             if let Some(store) =
                 SerialWitness::open_at_restore(self.state_root).map_err(store_error)?
             {
-                fault(Step::Settle).map_err(WitnessRestoreError::Settle)?;
+                hooks::fault(Step::Settle).map_err(WitnessRestoreError::Settle)?;
                 state::settle_witness_commands_into(node, &store, now, settled)
                     .map_err(WitnessRestoreError::Settle)?;
-                fault(Step::PruneApplied).map_err(store_error)?;
+                hooks::fault(Step::PruneApplied).map_err(store_error)?;
                 store.prune_applied(now).map_err(store_error)?;
-                fault(Step::PruneQuarantine).map_err(store_error)?;
+                hooks::fault(Step::PruneQuarantine).map_err(store_error)?;
                 store.prune_quarantine(now).map_err(store_error)?;
             }
             self.merge_into(settled)
@@ -402,12 +371,12 @@ impl WitnessRestore<'_> {
         let scratch_store;
         let target = match &here {
             WitnessHere::Store { store, rows } => {
-                fault(Step::Settle).map_err(WitnessRestoreError::Settle)?;
+                hooks::fault(Step::Settle).map_err(WitnessRestoreError::Settle)?;
                 state::settle_witness_commands_into(self.ledger, store, self.now, settled)
                     .map_err(WitnessRestoreError::Settle)?;
-                fault(Step::PruneApplied).map_err(store_error)?;
+                hooks::fault(Step::PruneApplied).map_err(store_error)?;
                 store.prune_applied(self.now).map_err(store_error)?;
-                fault(Step::PruneQuarantine).map_err(store_error)?;
+                hooks::fault(Step::PruneQuarantine).map_err(store_error)?;
                 store.prune_quarantine(self.now).map_err(store_error)?;
                 let lost = store.file().map_err(store_error)?.history_lost.is_some();
                 preflight.here = WitnessHereKind::Own { lost };
@@ -525,7 +494,7 @@ impl WitnessRestore<'_> {
                 })?;
             }
             let node = ControlStore::node_copy(state_root, (&here_at, &files))
-                .and_then(|node| fault(Step::Open).map(|()| node))
+                .and_then(|node| hooks::fault(Step::Open).map(|()| node))
                 .map_err(store_error)?;
             let staged = match staged == state_root {
                 true => None,
@@ -605,30 +574,6 @@ impl WitnessRestore<'_> {
                 settled,
                 copied: true,
                 ..shown(on_copies(error))
-            }),
-        }
-    }
-
-    /// The merge on the stores in place, for the tests of this crate: the rest of
-    /// [`WitnessRestore::merge_built`] after its settle by the node. A restore runs
-    /// [`WitnessRestore::merge_built`] on its build instead.
-    ///
-    /// # Errors
-    ///
-    /// As [`WitnessRestore::merge_built`].
-    #[cfg(test)]
-    pub fn merge(&self) -> Result<WitnessRestored, WitnessRestoreRefused> {
-        let mut settled = Vec::new();
-        match self.merge_into(&mut settled) {
-            Ok(mut restored) => {
-                restored.settled = settled;
-                Ok(restored)
-            }
-            Err(error) => Err(WitnessRestoreRefused {
-                settled,
-                error,
-                dry_run: false,
-                copied: false,
             }),
         }
     }
@@ -854,6 +799,74 @@ fn on_copies(error: WitnessRestoreError) -> WitnessRestoreError {
     }
 }
 
+/// The preflight and the merge on the stores in place, for the tests of this crate. A restore runs
+/// them on its copies and its build instead.
+#[cfg(test)]
+mod testing {
+    use std::path::Path;
+
+    use state::ControlStore;
+
+    use super::{WitnessPreflight, WitnessRestore, WitnessRestoreRefused, WitnessRestored};
+
+    impl WitnessRestore<'_> {
+        /// The preflight on the stores in place, for the tests of this crate: settle the audit
+        /// rows of the node, and run the preview of the merge against the store that reads, or
+        /// against a store with a lost history under `scratch` where none reads. `staged` is the
+        /// ledger that the restore puts in place. `rerun` says that the mark of an unfinished
+        /// restore stands, so the ledger in place can be the archive's: its rows at `received`
+        /// settle `unknown` first. A restore runs [`WitnessRestore::preflight_on`] on the copies
+        /// instead.
+        ///
+        /// # Errors
+        ///
+        /// As [`WitnessRestore::preflight_on`].
+        pub fn preflight(
+            &self,
+            staged: &ControlStore,
+            rerun: bool,
+            scratch: &Path,
+        ) -> Result<WitnessPreflight, WitnessRestoreRefused> {
+            let mut settled = Vec::new();
+            match self.preflight_into(staged, rerun, scratch, &mut settled, None) {
+                Ok(mut preflight) => {
+                    preflight.settled = settled;
+                    Ok(preflight)
+                }
+                Err(error) => Err(WitnessRestoreRefused {
+                    settled,
+                    error,
+                    dry_run: false,
+                    copied: false,
+                }),
+            }
+        }
+
+        /// The merge on the stores in place, for the tests of this crate: the rest of
+        /// [`WitnessRestore::merge_built`] after its settle by the node. A restore runs
+        /// [`WitnessRestore::merge_built`] on its build instead.
+        ///
+        /// # Errors
+        ///
+        /// As [`WitnessRestore::merge_built`].
+        pub fn merge(&self) -> Result<WitnessRestored, WitnessRestoreRefused> {
+            let mut settled = Vec::new();
+            match self.merge_into(&mut settled) {
+                Ok(mut restored) => {
+                    restored.settled = settled;
+                    Ok(restored)
+                }
+                Err(error) => Err(WitnessRestoreRefused {
+                    settled,
+                    error,
+                    dry_run: false,
+                    copied: false,
+                }),
+            }
+        }
+    }
+}
+
 /// Whether `error` says that a write found no room on its disk.
 pub(super) fn no_room(error: &StoreError) -> bool {
     let text = error.to_string();
@@ -873,63 +886,6 @@ pub(super) enum Step {
     PruneApplied,
     /// The prune of the quarantine of the witness.
     PruneQuarantine,
-}
-
-/// How the write of a step fails, each with a real error: a write to `/dev/full`, a database of
-/// one page that cannot grow, and an error of the disk that is not a lack of room.
-#[cfg(all(test, debug_assertions))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Fault {
-    NoSpace,
-    SqliteFull,
-    Other,
-}
-
-#[cfg(all(test, debug_assertions))]
-thread_local! {
-    /// Set by a test to make the next write of a step fail as the fault says.
-    pub(super) static FAULT_AT: std::cell::Cell<Option<(Step, Fault)>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// The fault that a test set for `step`, as the error of its write. Outside tests, nothing.
-#[cfg(all(test, debug_assertions))]
-fn fault(step: Step) -> Result<(), StoreError> {
-    use std::io::Write as _;
-    let Some((at, how)) = FAULT_AT.with(std::cell::Cell::get) else {
-        return Ok(());
-    };
-    if at != step {
-        return Ok(());
-    }
-    FAULT_AT.with(|fault| fault.set(None));
-    let problem = match how {
-        Fault::NoSpace => std::fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .and_then(|mut full| full.write_all(b"x").and_then(|()| full.flush()))
-            .err()
-            .map(|error| error.to_string()),
-        Fault::SqliteFull => rusqlite::Connection::open_in_memory()
-            .and_then(|connection| {
-                connection.execute_batch(
-                    "PRAGMA max_page_count = 1; CREATE TABLE a (b); CREATE TABLE c (d);",
-                )
-            })
-            .err()
-            .map(|error| error.to_string()),
-        Fault::Other => Some(std::io::Error::from_raw_os_error(5).to_string()),
-    };
-    Err(StoreError::Failed {
-        operation: "a write of the tests",
-        problem: problem.unwrap_or_default(),
-    })
-}
-
-#[cfg(not(all(test, debug_assertions)))]
-#[allow(clippy::unnecessary_wraps)]
-fn fault(_: Step) -> Result<(), StoreError> {
-    Ok(())
 }
 
 /// The side of a copy that failed: reading the file of the node, or writing its scratch copy.

@@ -1431,8 +1431,7 @@ impl ConfigManager {
             })?;
         }
         // A crash leaves the command at `received`, which the recovery of the next start settles.
-        #[cfg(test)]
-        if witness::writer::crashes_after(witness::writer::WriterCrash::Row) {
+        if witness::hooks::writer_crashes_after(witness::writer::WriterCrash::Row) {
             return Err(UpdateFailed::Abandoned);
         }
         // The place the journal holds before this append. Where the append fails, the head of the
@@ -1453,8 +1452,7 @@ impl ConfigManager {
                 }
                 Err(Append::Refused(reason)) => return Err(UpdateFailed::failed(reason)),
             };
-        #[cfg(test)]
-        if witness::writer::crashes_after(witness::writer::WriterCrash::Append) {
+        if witness::hooks::writer_crashes_after(witness::writer::WriterCrash::Append) {
             return Err(UpdateFailed::Abandoned);
         }
 

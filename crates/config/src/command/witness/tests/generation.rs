@@ -1077,9 +1077,9 @@ fn a_thaw_that_would_need_a_move_is_refused() {
 
 /// Lower the bound of a file and of the set that the moves of this thread meet, for `run`.
 fn lowered<T>(bounds: (Option<u64>, Option<u64>), run: impl FnOnce() -> T) -> T {
-    super::super::generation::LOWERED.with(|lowered| lowered.set(bounds));
+    super::super::hooks::LOWERED.with(|lowered| lowered.set(bounds));
     let ran = run();
-    super::super::generation::LOWERED.with(|lowered| lowered.set((None, None)));
+    super::super::hooks::LOWERED.with(|lowered| lowered.set((None, None)));
     ran
 }
 

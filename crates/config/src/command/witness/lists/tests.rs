@@ -675,7 +675,7 @@ fn no_list_exists_where_the_switch_is_off() {
             zone_files("example", &meta, &records),
             100,
         );
-        super::OWNERS_BUILT.with(|count| count.set(0));
+        crate::command::witness::hooks::OWNERS_BUILT.with(|count| count.set(0));
         for (name, last, now) in [("u0", 50, 200), ("u1", 51, 210)] {
             let update = update_of("example.test", &[(name, last, true)]);
             manager
@@ -683,7 +683,7 @@ fn no_list_exists_where_the_switch_is_off() {
                 .submit_update(sent(name, "example-test", update), UnixSeconds::new(now))
                 .unwrap();
         }
-        let built = super::OWNERS_BUILT.with(core::cell::Cell::get);
+        let built = crate::command::witness::hooks::OWNERS_BUILT.with(core::cell::Cell::get);
         match lists {
             DifferenceLists::Off => {
                 assert_eq!(serials(&live, "example-test"), None);
@@ -721,7 +721,7 @@ fn the_line_of_an_empty_list_goes_out_once_its_publish_lands() {
         .map(|(owner, last)| (owner.as_str(), last, false))
         .collect();
     let crash = crate::command::witness::writer::WriterCrash::Row;
-    crate::command::witness::writer::WRITER_CRASH.with(|step| step.set(Some(crash)));
+    crate::command::witness::hooks::WRITER_CRASH.with(|step| step.set(Some(crash)));
     let logs = logged_debug(|| {
         let update = update_of("example.test", &records);
         let failed = manager

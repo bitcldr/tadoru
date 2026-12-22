@@ -26,8 +26,19 @@ use crate::command::journal::updates::{Head, Writing};
 
 mod write;
 
-#[cfg(test)]
-pub(in crate::command) use write::{CRASH, MoveCrash};
+/// The step of a move after which a test makes the process crash. A build without the hooks
+/// crashes at none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::command) enum MoveCrash {
+    /// The row of the ledger, before the first journal and the append.
+    Ledger,
+    /// The append, before the row of the witness.
+    Append,
+    /// The row of the witness, before the publish.
+    Row,
+    /// The publish, before the finish of the ledger.
+    Publish,
+}
 
 /// What one move of a serial came to.
 #[derive(Debug, Clone, PartialEq, Eq)]

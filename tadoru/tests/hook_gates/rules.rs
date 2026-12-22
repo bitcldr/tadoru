@@ -96,6 +96,12 @@ pub const ALLOWED: &[(&str, &str, &str)] = &[
          builds on Unix too",
     ),
     (
+        "crates/config/src/command/witness.rs",
+        "open_witness",
+        "a fixture of `ADDITIVE`: the start of the witness for a test that ran no step of the \
+         state file",
+    ),
+    (
         "crates/state/src/owner.rs",
         "testing",
         "a fixture of `ADDITIVE`: the take of the state root for a test",

@@ -812,7 +812,8 @@ fn a_row_out_of_reach_stops_its_zone_and_names_a_restart() {
 /// append, where the next start serves 2 with no move, and the command is activated.
 #[test]
 fn a_crash_between_the_row_and_the_append_costs_one_serial() {
-    use crate::command::witness::writer::{WRITER_CRASH, WriterCrash};
+    use crate::command::witness::hooks::WRITER_CRASH;
+    use crate::command::witness::writer::WriterCrash;
     for step in [WriterCrash::Row, WriterCrash::Append] {
         let (dir, manager, _live) = example();
         WRITER_CRASH.with(|crash| crash.set(Some(step)));

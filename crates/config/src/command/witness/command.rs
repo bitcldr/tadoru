@@ -18,7 +18,7 @@ use state::{
 use tadoru_core::UnixSeconds;
 
 use super::super::ConfigManager;
-use super::WitnessStartError;
+use super::{WitnessStartError, hooks};
 use crate::command::WitnessHandle;
 
 pub(in crate::command) mod secondaries;
@@ -254,8 +254,8 @@ pub struct WitnessCommandDone {
 /// Where a test stops an audited command. A stop at a crash point returns a refusal that names it,
 /// and nothing of the command runs past it, as a crash there leaves the two stores. The other stops
 /// make a step fail. A test of the binary reaches each of them through
-/// [`stop_next_witness_command_for_tests`].
-#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+/// `stop_next_witness_command_for_tests`, of the module `hooks`. A build without the hooks names
+/// each point and stops at none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WitnessCommandStop {
     /// A crash after the open and the settle, before step 1.
@@ -280,50 +280,6 @@ pub enum WitnessCommandStop {
     /// Step 2 commits and then reports a failure, and the settle after it fails too, so nothing
     /// proves whether the rows landed.
     StepTwoAndItsSettleFail,
-}
-
-#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-thread_local! {
-    /// The stop of the next audited command of this thread.
-    static STOP: std::cell::Cell<Option<WitnessCommandStop>> = const { std::cell::Cell::new(None) };
-}
-
-/// Stop the next audited command of this thread at `stop`. Only in a build with debug
-/// assertions, for the tests of this crate and of the binary: `cargo build --release
-/// --all-targets` turns `test-support` on for the binary as well.
-#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-pub fn stop_next_witness_command_for_tests(stop: WitnessCommandStop) {
-    STOP.with(|next| next.set(Some(stop)));
-}
-
-/// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-fn stop_next_witness_command_for_tests() {}
-
-/// The stop that the test set for this point, taken.
-#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-fn stop_here(point: WitnessCommandStop) -> bool {
-    STOP.with(|next| {
-        let here = next.get() == Some(point);
-        if here {
-            next.set(None);
-        }
-        here
-    })
-}
-
-/// The refusal of a crash point that the test set, taken: the command returns it at once, and
-/// writes nothing past the point.
-#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-fn crash_here(point: WitnessCommandStop) -> Result<(), WitnessCommandError> {
-    match stop_here(point) {
-        true => Err(WitnessCommandError::Refused(format!(
-            "the test stops the command at {point:?}, as a crash there does"
-        ))),
-        false => Ok(()),
-    }
 }
 
 /// A zone of the running revision as the next start serves it, read with the server stopped.
@@ -394,11 +350,10 @@ pub fn witness_list(roots: &crate::Roots) -> Result<WitnessListing, WitnessComma
     // The lock of the state root, as the commands that need the server stopped take it, and
     // with no file made: a read of the stores is only sound where no writer runs beside it.
     // A test build tries again for a moment, because a child that another test forks holds the
-    // lock until it runs its program.
-    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-    let taken = state::owner::testing::take_existing(state_root);
-    #[cfg(not(all(debug_assertions, any(test, feature = "test-support"))))]
-    let taken = state::Owner::take_existing(state_root);
+    // lock until it runs its program. The binding holds the lock to the end of the function, past
+    // the last read of the stores and of the running revision (`hooks::listed`).
+    let taken =
+        hooks::take_existing(state_root).unwrap_or_else(|| state::Owner::take_existing(state_root));
     let _lock = match taken {
         Ok(lock) => Some(lock),
         Err(error @ state::StoreError::Owned { .. }) => {
@@ -421,7 +376,7 @@ pub fn witness_list(roots: &crate::Roots) -> Result<WitnessListing, WitnessComma
     };
     let look = SerialWitness::look(state_root)?;
     let path = state_root.join(state::STATE_FILE);
-    Ok(match (marked, look) {
+    let listing = match (marked, look) {
         (false, WitnessLook::Absent) => WitnessListing::NotMade,
         (false, WitnessLook::Store { .. } | WitnessLook::Older { .. }) => {
             WitnessListing::FirstStartUnfinished
@@ -458,7 +413,9 @@ pub fn witness_list(roots: &crate::Roots) -> Result<WitnessListing, WitnessComma
             let copies = listed_copies(state_root, &rows);
             WitnessListing::Read { file, rows, copies }
         }
-    })
+    };
+    hooks::listed(state_root);
+    Ok(listing)
 }
 
 /// The copy of each secondary of the running revision of `state_root` whose apex has a row of
@@ -828,8 +785,7 @@ impl WitnessHandle<'_> {
         };
         match done {
             Ok(mut done) => {
-                #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-                crash_here(WitnessCommandStop::BeforeCopyCleanup)?;
+                hooks::crash_here(WitnessCommandStop::BeforeCopyCleanup)?;
                 done.copy = Some(self.manager.copy_cleanup(zone, &name, primary, lost));
                 Ok(done)
             }
@@ -937,13 +893,7 @@ impl ConfigManager {
         primary: secondaries::PrimaryRead,
         lost: bool,
     ) -> CopyCleanup {
-        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-        let failed = stop_here(WitnessCommandStop::CopyCleanupFails).then(|| {
-            String::from("the test makes the delete fail, as a full or a read-only disk does")
-        });
-        #[cfg(not(all(debug_assertions, any(test, feature = "test-support"))))]
-        let failed: Option<String> = None;
-        let deleted = match failed {
+        let deleted = match hooks::copy_cleanup_fails(WitnessCommandStop::CopyCleanupFails) {
             Some(why) => CopyDeleted::Failed(why),
             None => match zone_store::secondary_copies::remove(&self.roots.state.path, &zone) {
                 Ok(removed) => CopyDeleted::Gone(removed),
@@ -1393,8 +1343,7 @@ impl ConfigManager {
             settled,
         } = opened;
         let intent = store.intent_of(kind, writes, UnixSeconds::new(now))?;
-        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-        crash_here(WitnessCommandStop::BeforeStepOne)?;
+        hooks::crash_here(WitnessCommandStop::BeforeStepOne)?;
         let command = state::new_command_id();
         let audit = self.control.record_witness_command(
             command,
@@ -1403,25 +1352,13 @@ impl ConfigManager {
             &store.file()?,
             UnixSeconds::new(now),
         )?;
+        hooks::crash_here(WitnessCommandStop::AfterStepOne)?;
+        hooks::write_fails_at(&store, WitnessCommandStop::StepTwoFails);
+        hooks::fails_after_commit_at(&store, WitnessCommandStop::StepTwoFailsAfterCommit);
         // Whether a test makes the settle after a failed step 2 fail, as a ledger that cannot be
         // written does.
-        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-        let settle_fails = {
-            crash_here(WitnessCommandStop::AfterStepOne)?;
-            if stop_here(WitnessCommandStop::StepTwoFails) {
-                store.fail_next_write();
-            }
-            if stop_here(WitnessCommandStop::StepTwoFailsAfterCommit) {
-                store.fail_next_write_after_commit();
-            }
-            let both = stop_here(WitnessCommandStop::StepTwoAndItsSettleFail);
-            if both {
-                store.fail_next_write_after_commit();
-            }
-            both
-        };
-        #[cfg(not(all(debug_assertions, any(test, feature = "test-support"))))]
-        let settle_fails = false;
+        let settle_fails =
+            hooks::fails_after_commit_at(&store, WitnessCommandStop::StepTwoAndItsSettleFail);
         if let Err(error) =
             store.record_command(&audit.applied_command(), writes, UnixSeconds::new(now))
         {
@@ -1449,8 +1386,7 @@ impl ConfigManager {
                 copy: None,
             });
         }
-        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-        crash_here(WitnessCommandStop::AfterStepTwo)?;
+        hooks::crash_here(WitnessCommandStop::AfterStepTwo)?;
         let unsettled = match self.control.settle_witness_command(
             command,
             AuditState::Applied,
@@ -1458,18 +1394,14 @@ impl ConfigManager {
         ) {
             Err(error) => Some(error),
             Ok(()) => {
-                #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-                crash_here(WitnessCommandStop::AfterStepThreeInTheLedger)?;
+                hooks::crash_here(WitnessCommandStop::AfterStepThreeInTheLedger)?;
                 store
                     .settle_applied(command, AppliedState::Applied, UnixSeconds::new(now))
                     .err()
             }
         };
         let apexes: Vec<&[u8]> = intent.rows.iter().map(|row| row.apex.as_slice()).collect();
-        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-        if stop_here(WitnessCommandStop::ReadFailsAfterStepThree) {
-            store.fail_next_read();
-        }
+        hooks::read_fails_at(&store, WitnessCommandStop::ReadFailsAfterStepThree);
         // The rows landed: a read for the answer that fails leaves the command done.
         let (quarantine, unread) = match store.read_all() {
             Ok(rows) => (

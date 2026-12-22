@@ -480,7 +480,7 @@ fn a_failed_row_refuses_the_revision_of_a_new_member() {
         replayed.unwrap();
         assert_eq!(served(&live), (9, None), "{joins}");
         let running = manager.generations.current().unwrap();
-        manager.fail_next_witness_write_for_tests();
+        crate::command::witness::hooks::fail_next_witness_write_for_tests(&manager);
         let refused = manager.submit(
             crate::command::tests::command("join-b", change.clone()),
             UnixSeconds::new(NOW + 20),

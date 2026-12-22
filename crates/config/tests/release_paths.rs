@@ -918,3 +918,8 @@ fn a_pass_that_owes_a_list_writes_its_record_through_the_fallbacks() {
         "no record is left"
     );
 }
+
+// The root of a test crate finds its modules beside it, and cargo would take a file beside it for a
+// test of its own, so each part names its file under `release_paths/`.
+#[path = "release_paths/witness.rs"]
+mod witness;

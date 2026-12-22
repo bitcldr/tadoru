@@ -32,6 +32,8 @@ pub(super) mod copies;
 mod freeze;
 mod gate;
 mod generation;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub(super) mod hooks;
 mod lines;
 pub(super) mod lists;
 pub(super) mod owed_lists;
@@ -47,8 +49,6 @@ pub use command::{
     OpenedWitness, WitnessAccepted, WitnessCommandDone, WitnessCommandError, WitnessListing,
     witness_list,
 };
-#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-pub use command::{WitnessCommandStop, stop_next_witness_command_for_tests};
 pub use freeze::STOP_FREEZE_UNCERTAIN;
 pub(super) use freeze::{FreezeDoubt, FreezeDoubts, read_of};
 use gate::{Wait, WaitKind};
@@ -110,13 +110,8 @@ pub(super) struct Held {
     /// ([`WitnessHandle::witness_serials`], and the build of a catalog zone). Each change of the
     /// rows held stores it again whole, once for the change.
     serials: Arc<arc_swap::ArcSwapOption<Serials>>,
-    /// Stop the seed before the mark, as a crash there leaves it.
-    #[cfg(test)]
-    crash_before_mark: bool,
-    /// Fail the write of this batch of the seed, counted from 0, as a disk that fails part way
-    /// through the seed fails it.
-    #[cfg(all(test, debug_assertions))]
-    fail_seed_batch: Option<usize>,
+    /// What the hooks of the seed hold: nothing in a build without them.
+    hooks: hooks::Seed,
 }
 
 /// The rows that one write of the seed of a first start carries at most, so each write holds the
@@ -753,10 +748,7 @@ impl WitnessHandle<'_> {
             waits: BTreeMap::new(),
             spent: BTreeMap::new(),
             serials: Arc::clone(&self.manager.witness_serials),
-            #[cfg(test)]
-            crash_before_mark: false,
-            #[cfg(all(test, debug_assertions))]
-            fail_seed_batch: None,
+            hooks: hooks::seed(),
         };
         held.publish_serials();
         self.manager
@@ -978,12 +970,7 @@ impl ConfigManager {
                     .iter()
                     .map(|(_, row)| WitnessWrite::Seed(row.clone()))
                     .collect();
-                #[cfg(all(test, debug_assertions))]
-                match held.fail_seed_batch {
-                    Some(0) => held.store.fail_next_write(),
-                    Some(left) => held.fail_seed_batch = Some(left - 1),
-                    None => {}
-                }
+                hooks::seed_batch_fails(&mut held.hooks, &held.store);
                 held.store.record_long(&writes).map_err(|error| {
                     CommandError::Storage(state::StoreError::Failed {
                         operation: "seeding the serial witness at its first start",
@@ -1009,11 +996,8 @@ impl ConfigManager {
             }
         }
         held.publish_serials();
-        #[cfg(test)]
-        if held.crash_before_mark {
-            return Err(CommandError::Storage(state::StoreError::Refused {
-                problem: String::from("the test stops the start before the mark"),
-            }));
+        if let Some(error) = hooks::stops_before_mark(&held.hooks) {
+            return Err(error);
         }
         self.control
             .mark_witness_since(UnixSeconds::new(held.at))
@@ -1082,15 +1066,6 @@ impl WitnessHandle<'_> {
 }
 
 impl ConfigManager {
-    /// Make the next write of the witness that this process holds fail before its commit, for a
-    /// test outside this module.
-    #[cfg(all(test, debug_assertions))]
-    pub(in crate::command) fn fail_next_witness_write_for_tests(&self) {
-        if let Some(held) = self.witness_lock().as_ref() {
-            held.store.fail_next_write();
-        }
-    }
-
     /// Keep the copy of the serials of `rows`, the rows of the witness that a command of the
     /// command line opened with the server stopped, so its builds of the running revision take
     /// the serial of a catalog zone from its row, as the next start does.
@@ -1161,6 +1136,104 @@ fn log_settle(settled: &SettledCommand) {
             "the start settled a command of the serial witness as unknown: nothing proves \
              whether it landed, so read the rows of the witness against the rows it intended"
         ),
+    }
+}
+
+/// A build without the hooks of the serial witness has their fallbacks, which give what the witness
+/// does alone: no stop of an audited command and no fault of its steps, the plain take of the lock
+/// by the listing, no fault of the seed, the bounds of the files and of the set, no refusal of a
+/// publish of the lists, no fault of a step of a restore, and no crash of a journal writer or of a
+/// move of a serial.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+pub(super) mod hooks {
+    use std::path::Path;
+
+    use state::{Owner, SerialWitness, StoreError};
+
+    use super::super::CommandError;
+    use super::command::{WitnessCommandError, WitnessCommandStop};
+    use super::restore::Step;
+    use super::serial_move::{MoveCrash, MoveOutcome};
+    use super::writer::WriterCrash;
+
+    /// A witness holds nothing for the hooks of its seed.
+    pub(super) struct Seed;
+
+    #[inline(always)]
+    pub(super) fn seed() -> Seed {
+        Seed
+    }
+
+    #[inline(always)]
+    pub(super) fn seed_batch_fails(_: &mut Seed, _: &SerialWitness) {}
+
+    #[inline(always)]
+    pub(super) fn stops_before_mark(_: &Seed) -> Option<CommandError> {
+        None
+    }
+
+    #[inline(always)]
+    #[allow(clippy::unnecessary_wraps)]
+    pub(super) fn crash_here(_: WitnessCommandStop) -> Result<(), WitnessCommandError> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn write_fails_at(_: &SerialWitness, _: WitnessCommandStop) {}
+
+    #[inline(always)]
+    pub(super) fn fails_after_commit_at(_: &SerialWitness, _: WitnessCommandStop) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn read_fails_at(_: &SerialWitness, _: WitnessCommandStop) {}
+
+    #[inline(always)]
+    pub(super) fn copy_cleanup_fails(_: WitnessCommandStop) -> Option<String> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn take_existing(_: &Path) -> Option<Result<Owner, StoreError>> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn listed(_: &Path) {}
+
+    #[inline(always)]
+    pub(super) fn lowered_file_bound() -> Option<u64> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn lowered_total_bound() -> Option<u64> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn owners_built() {}
+
+    #[inline(always)]
+    pub(super) fn publish_refused(_: &[zone::Published<'_>]) -> Option<zone::PublishError> {
+        None
+    }
+
+    #[inline(always)]
+    #[allow(clippy::unnecessary_wraps)]
+    pub(super) fn fault(_: Step) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(in crate::command) fn writer_crashes_after(_: WriterCrash) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn move_crashes(_: MoveCrash) -> Option<MoveOutcome> {
+        None
     }
 }
 
