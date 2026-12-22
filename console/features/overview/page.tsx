@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
 import { useSearch } from "@tanstack/react-router"
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Page, PageHeader } from "@/components/shell/page-header"
@@ -8,7 +8,7 @@ import { type Retry } from "@/components/feedback/states"
 import { Cards } from "@/features/overview/cards"
 import { DevicesChart } from "@/features/overview/devices-chart"
 import { Donut } from "@/features/overview/donut"
-import { HealthStatus } from "@/features/overview/health-status"
+import { HealthProblems, HealthStatus } from "@/features/overview/health-status"
 import { QueriesChart } from "@/features/overview/queries-chart"
 import { BlockedTable, TopTable } from "@/features/overview/top-table"
 import { NavLink } from "@/components/nav/link"
@@ -149,6 +149,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const topBlocked = panelOf({ data: blocked.data?.rows, error: blocked.error })
   const retry: Retry = { onRetry: polling.readNow, busy: polling.reading }
   const { t } = useTranslation()
+  const [detailsOpen, setDetailsOpen] = useState(false)
   // The donut of "How answered", by source (`howAnswered`).
   const how = useMemo(() => howAnswered(hoursData?.hours), [hoursData])
   const howNote = how.note === null ? undefined : t(how.note.key, how.note.values)
@@ -168,9 +169,10 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
       {/* The status icon of the health sits beside the title. */}
       <PageHeader
         title={t("nav.overview")}
-        mark={<HealthStatus panel={health} retry={retry} />}
+        mark={<HealthStatus panel={health} retry={retry} open={detailsOpen} onOpenChange={setDetailsOpen} />}
         about={t("overview.intro")}
       />
+      <HealthProblems panel={health} retry={retry} onDetails={() => setDetailsOpen(true)} />
       {/* One row on a wide screen: the range at the left, the poll bar at
           the right. On a narrow screen, the poll bar goes under the range. */}
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">

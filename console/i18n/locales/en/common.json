@@ -1681,6 +1681,8 @@
       "restart_one": "{{count, number}} saved setting waits for a restart of the server",
       "restart": "{{count, number}} saved settings wait for a restart of the server",
       "normal": "All systems normal",
+      "details": "Details",
+      "showAll": "Show all {{total, number}}",
       "blocklists": "{{failing}} of {{total}} blocklists serve no rules",
       "blockingOff": "Blocking is off",
       "blockingTill": "Blocking is off until {{time}}",
@@ -1699,6 +1701,10 @@
         "waiting_for_acme": "The certificate {{file}} waits for its first ACME order",
         "waiting_for_files": "The certificate {{file}} waits for its first read",
         "other": "The certificate {{file}} is in the state {{state}}"
+      },
+      "zoneCopy": {
+        "unloaded": "The zone {{zone}} has no copy yet, so it cannot answer",
+        "expired": "The copy of the zone {{zone}} expired, so it cannot answer"
       },
       "zone": "The zone {{zone}} takes no update: {{reason}}",
       "secret": {
@@ -1831,8 +1837,8 @@
         "dnssec": "DNSSEC is the check of the signatures that prove that an answer is real. A test found a server on the way that strips the signatures or does not answer, or a problem with the root keys, the keys that the check starts from. Names with signatures can then fail with SERVFAIL, the code that says the server could not get an answer. Pick forwarders that keep the signatures, or add a broken name to \"Names not checked\" in DNS.",
         "clock": "The clock of this machine is earlier than this release of Tadoru. While \"Check DNSSEC signatures\" is on, names with signatures can fail with SERVFAIL, the code that says the server could not get an answer, and the server orders no ACME certificate. Set the time, or start a time client, a program that sets the clock from the internet, such as systemd-timesyncd.",
         "discovery": "Some devices ask this server for its encrypted addresses, and then move to encrypted DNS by themselves. This server does not name all of them now, for example because no certificate serves yet. Check \"Server name\" in This node, and that a certificate serves.",
+        "zoneCopy": "Each name of the zone gets an error until a copy from its primaries loads. Make sure that a primary runs, and that it allows this server to transfer the zone.",
         "zone": {
-          "off": "The zone is turned off, so it answers no name of its own. Its names go to the zone above it or to an upstream server. Turn it on again on the Zones page.",
           "stopped": "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. For example, its journal, the file of its dynamic updates, does not read or does not match its files. The words after the colon say why.",
           "at_files": "The zone answers from its files, and takes no dynamic update. A dynamic update is a change that a program sends over DNS, such as a DHCP server, the program that gives each device its address. The words after the colon say why.",
           "unsettled": "A dynamic update did not finish, so the answers of the zone can hold it or not. A dynamic update is a change that a program sends over DNS, such as a DHCP server, the program that gives each device its address. Send the change again later, or restart the server.",

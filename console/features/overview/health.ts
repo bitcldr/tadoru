@@ -26,6 +26,8 @@ export type HealthProblem = Phrase & {
   detail?: string
   href?: HealthPage
   setting?: string
+  // The id of the zone of the problem, whose page it links to.
+  zone?: string
   help?: Phrase
 }
 
@@ -179,7 +181,7 @@ const LISTEN_SETTINGS = new Set<string>([
 // The states of a zone that takes no update, each with its line of help: a
 // zone turned off answers no name, a stopped zone answers SERVFAIL, and the
 // others answer from their files or as before. A newer state gets `other`.
-const ZONE_STATES = new Set(["off", "stopped", "at_files", "unsettled", "frozen"])
+const ZONE_STATES = new Set(["stopped", "at_files", "unsettled", "frozen"])
 
 // `now` is the clock of the browser in epoch milliseconds. It gives the end
 // time of a timed disable of blocking and the days left of a certificate.
@@ -218,11 +220,25 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
     problems.push({ key: "overview.health.discovery", level: "degraded", values: {}, href: "/settings/node/" })
   }
   for (const zone of health.zones ?? []) {
+    // Somebody turned the zone off on purpose, so it is no problem. The list of the zones says "Off".
+    if (zone.state === "off") continue
+    // A secondary zone with no copy answers no name, so it fails, and "takes no update" does not say it.
+    if (zone.state === "unloaded" || zone.state === "expired") {
+      problems.push({
+        key: `overview.health.zoneCopy.${zone.state}`,
+        level: "failing",
+        values: { zone: zone.zone },
+        zone: zone.zone,
+        help: { key: "overview.health.help.zoneCopy", values: {} },
+      })
+      continue
+    }
     const state = ZONE_STATES.has(zone.state) ? zone.state : "other"
     problems.push({
       key: "overview.health.zone",
       level: "degraded",
       values: { zone: zone.zone, reason: zone.reason },
+      zone: zone.zone,
       help: { key: `overview.health.help.zone.${state}`, values: {} },
     })
   }
@@ -606,4 +622,16 @@ export function healthSummary(problems: readonly HealthProblem[]): Phrase {
   if (level === "normal") return { key: "overview.health.normal", values: {} }
   const count = level === "failing" ? problems.filter((problem) => problem.level === "failing").length : problems.length
   return { key: `overview.health.${level}`, values: { count } }
+}
+
+// The problems of the box over the cards: the parts that fail first, and at most LISTED of them. The
+// popup of the icon has them all.
+export const LISTED = 4
+
+export function listedProblems(problems: readonly HealthProblem[]): { shown: HealthProblem[]; more: number } {
+  const ordered = [
+    ...problems.filter((problem) => problem.level === "failing"),
+    ...problems.filter((problem) => problem.level !== "failing"),
+  ]
+  return { shown: ordered.slice(0, LISTED), more: Math.max(0, ordered.length - LISTED) }
 }

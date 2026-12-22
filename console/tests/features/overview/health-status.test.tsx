@@ -18,7 +18,7 @@ import { useState } from "react"
 import { test, vi } from "vitest"
 
 import type { Retry } from "@/components/feedback/states"
-import { HealthStatus } from "@/features/overview/health-status"
+import { HealthProblems, HealthStatus } from "@/features/overview/health-status"
 import type { HealthRead } from "@/features/overview/health"
 import type { Health } from "@/lib/api/health"
 import { formatHourOfDate } from "@/lib/format"
@@ -48,7 +48,12 @@ const read = (health: Health, extra: Partial<HealthRead> = {}): Panel<HealthRead
   problem: null,
 })
 
-const status = (panel: Panel<HealthRead>) => render(<HealthStatus panel={panel} retry={RETRY} />)
+// The icon, with whether its popup is open in a state, as the page keeps it.
+function Status({ panel, retry = RETRY }: { panel: Panel<HealthRead>; retry?: Retry }) {
+  const [open, setOpen] = useState(false)
+  return <HealthStatus panel={panel} retry={retry} open={open} onOpenChange={setOpen} />
+}
+const status = (panel: Panel<HealthRead>) => render(<Status panel={panel} />)
 const button = () => screen.getByRole("button", { name: /^Health of the server: / })
 const popup = () => document.querySelector('[data-slot="popover-content"]')
 
@@ -226,11 +231,11 @@ test("a failed first read is a red question mark, whose popup holds Try again", 
 test("a screen reader hears a first read that fails, in a polite live line by the icon", () => {
   const { rerender } = status({ data: null, problem: null })
   const live = screen.getByRole("status")
-  rerender(<HealthStatus panel={{ data: null, problem: FAILURE }} retry={RETRY} />)
+  rerender(<Status panel={{ data: null, problem: FAILURE }} retry={RETRY} />)
   assert.equal(screen.getByRole("status") === live, true, "the live line is a new element")
   assert.equal(live.textContent, words("overview.health.unknown"))
   assert.equal(live.classList.contains("sr-only"), true)
-  rerender(<HealthStatus panel={read(BASE)} retry={RETRY} />)
+  rerender(<Status panel={read(BASE)} retry={RETRY} />)
   assert.equal(live.textContent, "")
 })
 
@@ -240,7 +245,7 @@ test("after a Try again that works, the focus goes to the title of the open popu
   const user = userEvent.setup()
   function Retried() {
     const [panel, setPanel] = useState<Panel<HealthRead>>({ data: null, problem: FAILURE })
-    return <HealthStatus panel={panel} retry={{ onRetry: () => setPanel(read(BASE)), busy: false }} />
+    return <Status panel={panel} retry={{ onRetry: () => setPanel(read(BASE)), busy: false }} />
   }
   render(<Retried />)
   await user.click(button())
@@ -320,4 +325,53 @@ test("the popup of a failed first read has no part about releases", async () => 
   const dialog = await screen.findByRole("dialog")
   assert.equal(dialog.textContent?.includes(words("update.newer", { latest: "1.2.0", version: "0.1.0" })), false)
   assert.equal(dialog.querySelector(".border-t"), null)
+})
+
+// The box over the cards, with "Details" that opens the popup of the icon, as the page puts them.
+function Both({ panel }: { panel: Panel<HealthRead> }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <HealthStatus panel={panel} retry={RETRY} open={open} onOpenChange={setOpen} />
+      <HealthProblems panel={panel} retry={RETRY} onDetails={() => setOpen(true)} />
+    </>
+  )
+}
+const TROUBLE: Health = {
+  ...BASE,
+  blocking: { ok: false, sources: 12, serving: 11, empty: [] },
+  zones: [{ zone: "guest", state: "frozen", reason: "frozen, so it takes no update until its thaw" }],
+}
+
+test("a problem shows in words over the cards, with a link to what fixes it, and Details says more", async () => {
+  const user = userEvent.setup()
+  render(<Both panel={read(TROUBLE)} />)
+  const box = screen.getByRole("region", { name: words("overview.health.failing_one", { count: 1 }) })
+  assert.deepEqual(
+    within(box)
+      .getAllByRole("link")
+      .map((link) => [link.textContent, link.getAttribute("href")]),
+    [
+      [words("overview.health.blocklists", { failing: 1, total: 12 }), "/blocklists/"],
+      [
+        words("overview.health.zone", { zone: "guest", reason: "frozen, so it takes no update until its thaw" }),
+        "/zones/$id/",
+      ],
+    ],
+  )
+  await user.click(within(box).getByRole("button", { name: words("overview.health.details") }))
+  const dialog = await screen.findByRole("dialog")
+  assert.equal(within(dialog).getAllByRole("listitem").length, 2)
+})
+
+test("a server with no problem has no box", () => {
+  render(<Both panel={read(BASE)} />)
+  assert.equal(screen.queryByRole("region"), null)
+  assert.equal(button() !== null, true)
+})
+
+test("a first read that failed says so in words too, with Try again", () => {
+  render(<Both panel={{ data: null, problem: FAILURE }} />)
+  const box = screen.getByRole("region", { name: words("overview.health.unknown") })
+  assert.equal(within(box).getByRole("button", { name: words("feedback.tryAgain") }) !== null, true)
 })

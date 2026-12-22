@@ -5,7 +5,7 @@ import {
   RiQuestionLine,
   type RemixiconComponentType,
 } from "@remixicon/react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useId, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { PanelFailure, type Retry } from "@/components/feedback/states"
@@ -19,16 +19,17 @@ import { useNow } from "@/hooks/use-now"
 import {
   type HealthLevel,
   healthLevel,
+  type HealthProblem,
   type HealthRead,
   healthSummary,
   lineProblems,
+  listedProblems,
   needsClock,
   problemHelp,
   problemLink,
 } from "@/features/overview/health"
 import { runningPhrase } from "@/features/overview/info"
 import { UpdatePart } from "@/features/overview/update-part"
-import type { Switch } from "@/lib/blocking/switch"
 import type { Role } from "@/lib/session/store"
 import type { Translate } from "@/lib/feedback/problem-message"
 import type { Panel } from "@/lib/polling/panel"
@@ -47,6 +48,9 @@ type HealthStatusProps = {
   retry: Retry
 }
 
+// The page holds whether the popup is open, because "Details" of the box opens it too.
+type PopupState = { open: boolean; onOpenChange: (open: boolean) => void }
+
 // One icon beside the title of the overview says the health of the server.
 // Its popup says "All systems normal", or names each problem with
 // a link to the page that fixes it, and says since when the server runs.
@@ -56,11 +60,9 @@ type HealthStatusProps = {
 // second, so the problem goes away at its end. Before the first read of the
 // switch, the timed off of the health answer stands in. The live region stays
 // in place, so a screen reader hears a first read that fails.
-export function HealthStatus({ panel, retry }: HealthStatusProps) {
+export function HealthStatus({ panel, retry, open, onOpenChange }: HealthStatusProps & PopupState) {
   const { t } = useTranslation()
-  const { current, answeredAt } = useBlocking()
-  const role = useSession()?.identity.role ?? null
-  const clock = Math.max(useNow(needsClock(panel.data, current)), answeredAt)
+  const { problems, role } = useProblems(panel)
   if (panel.data === null && panel.problem === null) {
     return (
       <span className="flex size-8 items-center justify-center">
@@ -71,7 +73,7 @@ export function HealthStatus({ panel, retry }: HealthStatusProps) {
   }
   // One StatusPopup for both cases, so a "Try again" that works keeps the
   // popup open with the answer in it.
-  const popup: StatusPopupProps =
+  const popup: Omit<StatusPopupProps, "open" | "onOpenChange"> =
     panel.data === null
       ? {
           icon: RiQuestionLine,
@@ -80,10 +82,10 @@ export function HealthStatus({ panel, retry }: HealthStatusProps) {
           failed: true,
           children: panel.problem ? <PanelFailure problem={panel.problem} {...retry} /> : null,
         }
-      : knownPopup(panel.data, clock, current, role, t)
+      : knownPopup(panel.data, problems, role, t)
   return (
     <span className="flex items-center">
-      <StatusPopup {...popup} />
+      <StatusPopup {...popup} open={open} onOpenChange={onOpenChange} />
       <LiveLine text={popup.failed ? popup.title : ""} />
     </span>
   )
@@ -103,12 +105,10 @@ function LiveLine({ text }: { text: string }) {
 // on, and the start.
 function knownPopup(
   read: HealthRead,
-  clock: number,
-  current: Switch | null,
+  problems: readonly HealthProblem[],
   role: Role | null,
   t: Translate,
-): StatusPopupProps {
-  const problems = lineProblems(read, clock, current)
+): Omit<StatusPopupProps, "open" | "onOpenChange"> {
   const look = LOOK[healthLevel(problems)]
   const summary = healthSummary(problems)
   const running = read.info ? runningPhrase(read.info, read.readAt) : null
@@ -122,20 +122,9 @@ function knownPopup(
         {problems.length > 0 ? (
           <ul className="flex flex-col gap-2">
             {problems.map((problem, index) => {
-              const href = problemLink(problem, role)
               return (
                 <li key={`${problem.key}-${index}`} className="break-words">
-                  {href ? (
-                    <NavLink
-                      to={href}
-                      search={problem.setting === undefined ? undefined : { setting: problem.setting }}
-                      className="underline underline-offset-4"
-                    >
-                      {t(problem.key, problem.values)}
-                    </NavLink>
-                  ) : (
-                    t(problem.key, problem.values)
-                  )}
+                  <ProblemText problem={problem} role={role} />
                   {/* The words of the server, such as why a certificate failed, with a line at their
                     left, so they stand apart from the line of help of the console under them. */}
                   {problem.detail ? (
@@ -156,6 +145,91 @@ function knownPopup(
   }
 }
 
+// The words of a problem, as the link to the page that fixes it where the role can open one.
+function ProblemText({ problem, role }: { problem: HealthProblem; role: Role | null }) {
+  const { t } = useTranslation()
+  const text = t(problem.key, problem.values)
+  const href = problemLink(problem, role)
+  const look = "underline underline-offset-4"
+  if (problem.zone !== undefined) {
+    return (
+      <NavLink to="/zones/$id/" params={{ id: problem.zone }} className={look}>
+        {text}
+      </NavLink>
+    )
+  }
+  if (href === undefined) return text
+  return (
+    <NavLink
+      to={href}
+      search={problem.setting === undefined ? undefined : { setting: problem.setting }}
+      className={look}
+    >
+      {text}
+    </NavLink>
+  )
+}
+
+// The box over the cards while the server has a problem: the summary in words, and a line for each
+// problem with its link. "Details" opens the popup of the icon, which says what each one means and what to
+// do. With no problem there is no box, so a normal day shows only the icon.
+export function HealthProblems({ panel, retry, onDetails }: HealthStatusProps & { onDetails: () => void }) {
+  const { t } = useTranslation()
+  const titleId = useId()
+  const { problems, role } = useProblems(panel)
+  if (panel.data === null) {
+    return panel.problem === null ? null : (
+      <section aria-labelledby={titleId} className="border-crimson/40 flex flex-col gap-2 rounded-lg border p-4">
+        <h2 id={titleId} className="text-crimson font-semibold">
+          {t("overview.health.unknown")}
+        </h2>
+        <PanelFailure problem={panel.problem} {...retry} />
+      </section>
+    )
+  }
+  if (problems.length === 0) return null
+  const failing = healthLevel(problems) === "failing"
+  const summary = healthSummary(problems)
+  const { shown, more } = listedProblems(problems)
+  return (
+    <section
+      aria-labelledby={titleId}
+      className={cn("flex flex-col gap-3 rounded-lg border p-4", failing ? "border-crimson/40" : "border-ochre/40")}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id={titleId} className="font-semibold">
+          <span className={failing ? "text-crimson" : "text-ochre"}>{t(summary.key, summary.values)}</span>
+        </h2>
+        <Button variant="outline" size="sm" onClick={onDetails}>
+          {more > 0 ? t("overview.health.showAll", { total: problems.length }) : t("overview.health.details")}
+        </Button>
+      </div>
+      <ul className="flex flex-col gap-1.5 text-sm">
+        {shown.map((problem, index) => {
+          const { icon: Icon, color } = LOOK[problem.level]
+          return (
+            <li key={`${problem.key}-${index}`} className="flex items-start gap-2 wrap-anywhere">
+              <Icon aria-hidden="true" className={cn("mt-0.5 size-4 shrink-0", color)} />
+              <span className="min-w-0">
+                <ProblemText problem={problem} role={role} />
+              </span>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
+// The problems of the health answer now. While a timed off of blocking runs, it renders again each second,
+// so the problem goes at its end.
+function useProblems(panel: Panel<HealthRead>): { problems: HealthProblem[]; role: Role | null } {
+  const { current, answeredAt } = useBlocking()
+  const role = useSession()?.identity.role ?? null
+  const clock = Math.max(useNow(needsClock(panel.data, current)), answeredAt)
+  return { problems: panel.data === null ? [] : lineProblems(panel.data, clock, current), role }
+}
+
 type StatusPopupProps = {
   icon: RemixiconComponentType
   color: string
@@ -164,7 +238,7 @@ type StatusPopupProps = {
   // True while the first read failed. The popup then holds "Try again".
   failed: boolean
   children: React.ReactNode
-}
+} & PopupState
 
 // The icon is a button. A pointer that rests on it opens the popup, as a
 // hover card does, and a tap, a click, Enter or Space opens it too. A hover
@@ -174,9 +248,8 @@ type StatusPopupProps = {
 // After a "Try again" that works, the button goes, so the focus goes to the
 // title of the popup and is not lost. A popup taller than the screen, such as
 // one with many problems on a phone, scrolls inside.
-function StatusPopup({ icon: Icon, color, title, failed, children }: StatusPopupProps) {
+function StatusPopup({ icon: Icon, color, title, failed, children, open, onOpenChange }: StatusPopupProps) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
   const titleRef = useRef<HTMLHeadingElement>(null)
   const wasFailed = useRef(failed)
   useEffect(() => {
@@ -184,7 +257,7 @@ function StatusPopup({ icon: Icon, color, title, failed, children }: StatusPopup
     wasFailed.current = failed
   }, [failed, open])
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger
         openOnHover
         delay={300}
