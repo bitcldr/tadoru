@@ -59,6 +59,62 @@ mod asked;
 mod check;
 #[cfg(test)]
 pub(in crate::command) mod hooks;
+/// A build that is no test of this crate has the fallbacks of the hooks of a load, a check and a
+/// start, which give what they do alone: no step fails, no load stops after a step, nothing runs
+/// before the lock, no digest is counted, a read of a copy goes on, the workers are the
+/// parallelism of the system, and each refusal of a set names its copy.
+#[cfg(not(test))]
+mod hooks {
+    use std::path::Path;
+
+    use super::LoadRefused;
+    use crate::command::ConfigManager;
+
+    /// The steps of a load that writes, as the real module names them.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Step {
+        Source,
+        Check,
+        Row,
+    }
+
+    #[inline(always)]
+    pub(super) fn fail_at(_: Step) -> Result<(), zone_store::secondary_copies::PlaceError> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn row_fails_at(_: Step) -> Result<(), LoadRefused> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn crashes_after(_: Step) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn before_lock(_: &ConfigManager) {}
+
+    #[inline(always)]
+    pub(super) fn digest_under_lock() {}
+
+    #[inline(always)]
+    pub(super) fn workers() -> Option<usize> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn at_read(_: &Path) {}
+
+    #[inline(always)]
+    pub(super) fn at_verified(_: &Path) {}
+
+    #[inline(always)]
+    pub(super) fn names_nothing() -> bool {
+        false
+    }
+}
 pub(in crate::command) mod kept;
 mod removal;
 pub mod root;
@@ -381,8 +437,8 @@ impl<T, H> Committed<T, H> {
 /// How a load ended inside the lock.
 pub(in crate::command) enum Ended {
     Refused(LoadRefused),
-    /// A test stopped the load after a step, as a crash there does.
-    #[cfg(test)]
+    /// A test stopped the load after a step, as a crash there does. A build without the hooks of
+    /// the tests never ends a load so.
     Crashed,
 }
 
@@ -404,7 +460,6 @@ impl ZonesHandle<'_> {
         match self.manager.load_copy_ended(load, now.value()) {
             Ok(loaded) => Ok(loaded),
             Err(Ended::Refused(refused)) => Err(refused),
-            #[cfg(test)]
             Err(Ended::Crashed) => Err(LoadRefused::Stopping),
         }
     }
@@ -480,7 +535,6 @@ impl ConfigManager {
             .as_deref()
             .and_then(|early| answering_at(early, id, serial))
             .map(zone::Zone::digest);
-        #[cfg(test)]
         hooks::before_lock(self);
         let applying = self.hold_applying().map_err(|_| LoadRefused::Stopping)?;
         let locked = applying.locked();
@@ -563,11 +617,8 @@ impl ConfigManager {
                 if let Some(row) = &expire {
                     locked.write_copy_row(id, row).map_err(LoadRefused::Row)?;
                 }
-                #[cfg(test)]
                 let installed =
                     hooks::fail_at(hooks::Step::Source).and_then(|()| load.staged.install());
-                #[cfg(not(test))]
-                let installed = load.staged.install();
                 let check = Checked::new(serial, load.transferred, load.expires, load.from);
                 // Through the directory that the stage held where the install worked.
                 let checked = match &installed {
@@ -659,21 +710,17 @@ impl ConfigManager {
                 .map_err(LoadRefused::Row)?;
         }
         // Step 4: the source.
-        #[cfg(test)]
         hooks::fail_at(hooks::Step::Source).map_err(LoadRefused::Source)?;
         let installed = load.staged.install().map_err(LoadRefused::Source)?;
-        #[cfg(test)]
         if hooks::crashes_after(hooks::Step::Source) {
             return Err(Ended::Crashed);
         }
         // Step 5: the check, through the directory that the stage held.
         let check = Checked::new(serial, load.transferred, load.expires, load.from);
-        #[cfg(test)]
         hooks::fail_at(hooks::Step::Check).map_err(LoadRefused::Check)?;
         installed
             .write_checked(&check)
             .map_err(LoadRefused::Check)?;
-        #[cfg(test)]
         if hooks::crashes_after(hooks::Step::Check) {
             return Err(Ended::Crashed);
         }
@@ -689,7 +736,6 @@ impl ConfigManager {
                 .map_err(LoadRefused::Row)?,
             None => {}
         }
-        #[cfg(test)]
         if hooks::crashes_after(hooks::Step::Row) {
             return Err(Ended::Crashed);
         }
@@ -1020,7 +1066,6 @@ fn serving_under_lock(
     if before.is_some_and(|before| std::ptr::eq(before, served)) {
         return early_digest;
     }
-    #[cfg(test)]
     hooks::digest_under_lock();
     Some(served.digest())
 }

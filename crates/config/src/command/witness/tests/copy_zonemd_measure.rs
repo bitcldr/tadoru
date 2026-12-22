@@ -17,7 +17,7 @@ use zone::{MAX_RECORDS, MAX_SET_RECORDS};
 
 use super::copies::*;
 use super::*;
-use crate::command::copies::start::hooks_of_the_start::set_workers;
+use crate::command::copies::hooks::set_workers;
 
 /// The secondaries of the measure.
 const ZONES: usize = 10;

@@ -13,7 +13,7 @@ use std::sync::{Mutex, PoisonError};
 mod tests;
 
 /// The name of each thread that a start spawns for its jobs.
-pub(super) const THREAD: &str = "copy-start";
+pub(in crate::command::copies) const THREAD: &str = "copy-start";
 
 /// The most jobs that run at once: the parallelism that the system gives this process, and one
 /// where it gives none.

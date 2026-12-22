@@ -223,7 +223,6 @@ impl ZonesHandle<'_> {
         {
             Ok(loaded) => Ok(loaded),
             Err(Ended::Refused(refused)) => Err(refused),
-            #[cfg(test)]
             Err(Ended::Crashed) => Err(LoadRefused::Stopping),
         }
     }

@@ -431,6 +431,246 @@ fn a_zone_frozen_thawed_checkpointed_and_remade_goes_through_every_fallback_of_i
     assert_eq!(made.zone, zone);
 }
 
+/// The apex of the secondary of the release test of the copies.
+const COPY_APEX: &str = "copy.test";
+
+/// The serial of the copy that the test loads, and checks again.
+const COPY_SERIAL: u32 = 7;
+
+/// The primary that the secondary names, which gives the copy. No task asks it.
+fn copy_primary() -> std::net::SocketAddr {
+    std::net::SocketAddr::from(([127, 0, 0, 1], 53))
+}
+
+fn copy_id() -> zone::ZoneId {
+    zone::ZoneId::new("copy-test").unwrap()
+}
+
+/// The seconds of `at` since the epoch, as the commands of `config` read time.
+fn seconds(at: std::time::SystemTime) -> i64 {
+    i64::try_from(
+        at.duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap()
+}
+
+/// The manager of `roots` started as the binary starts one: over the ledger of the step of the
+/// state file, its witness open from that step, recovered, and the snapshot of its running
+/// revision replayed and published into `live`.
+fn started(roots: &Roots, live: &Arc<settings::live::Live>, now: i64) -> ConfigManager {
+    let mut opened = state::state_file::open_at_start(&roots.state.path, &mut |_| {}).unwrap();
+    let manager = config::open_started(roots, opened.control().unwrap())
+        .unwrap()
+        .with_live(Arc::clone(live));
+    manager
+        .witness()
+        .open_started(&mut opened, UnixSeconds::new(now))
+        .unwrap();
+    manager.recover(UnixSeconds::new(now)).unwrap();
+    let running = manager.verified_current().unwrap().unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
+    manager
+        .zones()
+        .replay_and_publish(snapshot, |snapshot| {
+            live.publish(snapshot);
+            Ok::<(), config::CommandError>(())
+        })
+        .unwrap();
+    manager
+}
+
+/// The whole copy of the secondary at [`COPY_SERIAL`], staged under the state root of `roots`,
+/// with the deadline `expires`.
+fn copy_load(roots: &Roots, expires: std::time::SystemTime) -> config::CopyLoad {
+    let text = format!(
+        ";tadoru secondary copy, form 1\n;serial={COPY_SERIAL}\n;from={}\n\
+         ;transferred=2026-11-29T10:00:00Z\n;expires=2026-12-06T10:00:00Z\n\
+         {COPY_APEX}. 300 IN SOA ns.{COPY_APEX}. admin.{COPY_APEX}. {COPY_SERIAL} 3600 600 7200 300\n\
+         {COPY_APEX}. 300 IN NS ns.{COPY_APEX}.\nns.{COPY_APEX}. 300 IN A 192.0.2.5\n",
+        copy_primary()
+    );
+    let apex = dns_proto::Name::from_text(COPY_APEX).unwrap();
+    let copy = zone::copy::Copy::read(copy_id(), apex, &text).unwrap().1;
+    let transferred = std::time::SystemTime::now();
+    let staged = zone_store::secondary_copies::stage(
+        &roots.state.path,
+        &copy_id(),
+        &copy,
+        copy_primary(),
+        transferred,
+        expires,
+        zone::copy::CopyMark::Off,
+    )
+    .unwrap();
+    config::CopyLoad {
+        id: copy_id(),
+        copy,
+        staged,
+        from: copy_primary(),
+        transferred,
+        expires,
+        transfer: config::CopyTransfer::Whole,
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(600),
+        zonemd: settings::zones::ZonemdPolicy::Off,
+    }
+}
+
+/// The config root of `roots` with a secondary of [`COPY_APEX`] and the files of `extra`, written
+/// at `now` with the server stopped.
+fn with_secondary(roots: &Roots, extra: Vec<Payload>, now: i64) {
+    let secondary = format!(
+        "name = \"{COPY_APEX}\"\nkind = \"secondary\"\nprimaries = [\"{}\"]\nzonemd = \"off\"\n",
+        copy_primary()
+    );
+    let mut files = vec![Payload::CreateFile {
+        path: PathBuf::from(format!("zones/{}/zone.toml", copy_id())),
+        content: secondary,
+    }];
+    files.extend(extra);
+    let writer = ConfigManager::open(roots).unwrap();
+    writer
+        .submit(
+            operator_command("add-zones", Payload::Batch(files)),
+            UnixSeconds::new(now),
+        )
+        .unwrap();
+}
+
+/// The copy of the local root at `serial`, as its task transfers it.
+fn root_records(serial: u32) -> zone::copy::RootRecords {
+    let text = format!(
+        ";tadoru secondary copy, form 1\n;serial={serial}\n;from=192.0.2.53:53\n\
+         ;transferred=2026-11-29T10:00:00Z\n;expires=2026-12-06T10:00:00Z\n\
+         . 86400 IN SOA a.root-servers.net. nstld.verisign-grs.com. {serial} 1800 900 604800 86400\n\
+         . 518400 IN NS a.root-servers.net.\ncom. 172800 IN NS ns.com.\n\
+         ns.com. 172800 IN A 192.0.2.53\n"
+    );
+    zone::copy::RootRecords::read(zone::ZoneId::new("root").unwrap(), &text)
+        .unwrap()
+        .1
+}
+
+/// A load of the copy of a secondary, a load of the same serial, a check, a load of the copy of
+/// the local root, and a start that reads the copy back cross the hooks of the copies
+/// (`command::copies::hooks`): a step of a load that fails or stops, the row of a copy of the root
+/// that fails, the step before the lock of a load and of a check, the count of the digests under
+/// the lock, and the workers of a start and its read of a copy. With each fallback, the copy loads
+/// and serves, the load of the same serial finds it current, the check holds it, the root loads,
+/// and the start serves the copy.
+/// Not reached: the step after the verification of a copy at a start (`at_verified`), which only a
+/// copy with a ZONEMD value other than `off` reaches, and the refusals of the set of a start that
+/// name no copy (`names_nothing`), which only a set that refuses its copies reaches.
+/// Break: a fallback of `fail_at` that fails the step refuses the load, one of `crashes_after`
+/// that says yes stops it, and one of `row_fails_at` that fails refuses the load of the root.
+#[test]
+fn a_copy_loaded_checked_and_started_goes_through_every_fallback_of_the_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
+    let now = std::time::SystemTime::now();
+    with_secondary(
+        &roots,
+        vec![
+            Payload::CreateFile {
+                path: PathBuf::from("zones/root/zone.toml"),
+                content: String::from("name = \".\"\nkind = \"local_root\"\n"),
+            },
+            Payload::ReplaceFile {
+                path: PathBuf::from("server.toml"),
+                content: String::from("resolution = \"recurse\"\n"),
+            },
+        ],
+        seconds(now),
+    );
+    let live = Arc::new(settings::live::Live::starting());
+    let manager = started(&roots, &live, seconds(now));
+
+    let expires = now + std::time::Duration::from_secs(1_000);
+    let loaded = manager
+        .zones()
+        .load_copy(copy_load(&roots, expires), UnixSeconds::new(seconds(now)))
+        .unwrap();
+    assert!(
+        matches!(loaded, config::CopyLoaded::Served { .. }),
+        "{loaded:?}"
+    );
+    let again = manager
+        .zones()
+        .load_copy(copy_load(&roots, expires), UnixSeconds::new(seconds(now)))
+        .unwrap();
+    assert!(
+        matches!(again, config::CopyLoaded::Current { .. }),
+        "{again:?}"
+    );
+    let check = zone_store::secondary_copies::Checked::new(
+        dns_proto::Serial::new(COPY_SERIAL),
+        now,
+        expires,
+        copy_primary(),
+    );
+    manager
+        .zones()
+        .checked(&copy_id(), &check, UnixSeconds::new(seconds(now)))
+        .unwrap();
+
+    let from = *live
+        .snapshot()
+        .local_root
+        .as_ref()
+        .expect("the revision holds a local root")
+        .sources()
+        .iter()
+        .next()
+        .unwrap();
+    let root = zone::ZoneId::new("root").unwrap();
+    let records = root_records(7);
+    let staged = zone_store::secondary_copies::stage(
+        &roots.state.path,
+        &root,
+        &records,
+        from,
+        now,
+        expires,
+        zone::copy::CopyMark::Verified {
+            scheme: zone::zonemd::Scheme::Simple,
+            algorithm: zone::zonemd::HashAlgorithm::Sha384,
+        },
+    )
+    .unwrap();
+    let load = config::RootLoad {
+        id: root,
+        since: live.local_root().since(),
+        digest: records.digest(),
+        records,
+        staged,
+        from,
+        transferred: now,
+        transfer: config::CopyTransfer::Whole,
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(600),
+        expire: None,
+        holds: Box::new(|| config::AskHolds::Holds),
+    };
+    manager
+        .zones()
+        .load_root(load, UnixSeconds::new(seconds(now)))
+        .unwrap();
+    drop(manager);
+
+    let live = Arc::new(settings::live::Live::starting());
+    let manager = started(&roots, &live, seconds(now) + 10);
+    let apex = dns_proto::Name::from_text(COPY_APEX).unwrap();
+    let served = live.snapshot();
+    let copy = served
+        .zones
+        .covering(&apex)
+        .expect("the start serves the copy");
+    assert_eq!(copy.soa().serial, dns_proto::Serial::new(COPY_SERIAL));
+    drop(manager);
+}
+
 /// A pass of the watcher over a hand edit that changes `blocking.toml` and a list of bytes that is
 /// not text writes the record of the lists that the pass owes before its commands, and deletes it
 /// after them (`watcher::pending::hooks`): the write, the flush and the read of the record. With

@@ -358,35 +358,6 @@ finding	b	crates/config/src/command/catalog_sync.rs	submit_catalog_sync_with_clo
 finding	b	crates/config/src/command/catalog_sync/window.rs	catalog_syncs	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): super::hooks::unread
 finding	b	crates/config/src/command/catalog_sync/window.rs	catalog_syncs_after	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): super::hooks::unread
 finding	b	crates/config/src/command/catalog_sync/window.rs	page	a statement under cfg(test): if let Some
-finding	b	crates/config/src/command/copies.rs	-	a field under cfg(test): Crashed
-finding	b	crates/config/src/command/copies.rs	load_copy	a statement under cfg(test): Err
-finding	b	crates/config/src/command/copies.rs	load_copy_ended_with	a statement under cfg(not(test)): let installed
-finding	b	crates/config/src/command/copies.rs	load_copy_ended_with	a statement under cfg(test): hooks::before_lock
-finding	b	crates/config/src/command/copies.rs	load_copy_ended_with	a statement under cfg(test): hooks::fail_at
-finding	b	crates/config/src/command/copies.rs	load_copy_ended_with	a statement under cfg(test): hooks::fail_at
-finding	b	crates/config/src/command/copies.rs	load_copy_ended_with	a statement under cfg(test): if hooks::crashes_after
-finding	b	crates/config/src/command/copies.rs	load_copy_ended_with	a statement under cfg(test): if hooks::crashes_after
-finding	b	crates/config/src/command/copies.rs	load_copy_ended_with	a statement under cfg(test): if hooks::crashes_after
-finding	b	crates/config/src/command/copies.rs	load_copy_ended_with	a statement under cfg(test): let installed
-finding	b	crates/config/src/command/copies.rs	serving_under_lock	a statement under cfg(test): hooks::digest_under_lock
-finding	b	crates/config/src/command/copies/asked.rs	load_copy_asked	a statement under cfg(test): Err
-finding	b	crates/config/src/command/copies/check.rs	checked_by	a statement under cfg(test): super::hooks::before_lock
-finding	b	crates/config/src/command/copies/root/load.rs	checked_root	a statement under cfg(test): hooks::before_lock
-finding	b	crates/config/src/command/copies/root/load.rs	current	a statement under cfg(not(test)): let installed
-finding	b	crates/config/src/command/copies/root/load.rs	current	a statement under cfg(test): let installed
-finding	b	crates/config/src/command/copies/root/load.rs	load_root	a statement under cfg(test): Err
-finding	b	crates/config/src/command/copies/root/load.rs	load_root_ended	a statement under cfg(test): hooks::before_lock
-finding	b	crates/config/src/command/copies/root/load.rs	load_root_ended	a statement under cfg(test): hooks::fail_at
-finding	b	crates/config/src/command/copies/root/load.rs	load_root_ended	a statement under cfg(test): hooks::fail_at
-finding	b	crates/config/src/command/copies/root/load.rs	load_root_ended	a statement under cfg(test): hooks::fail_at
-finding	b	crates/config/src/command/copies/root/load.rs	load_root_ended	a statement under cfg(test): if hooks::crashes_after
-finding	b	crates/config/src/command/copies/root/load.rs	load_root_ended	a statement under cfg(test): if hooks::crashes_after
-finding	b	crates/config/src/command/copies/root/load.rs	load_root_ended	a statement under cfg(test): if hooks::crashes_after
-finding	b	crates/config/src/command/copies/start.rs	copies_at_start	a statement under cfg(not(test)): let workers
-finding	b	crates/config/src/command/copies/start.rs	copies_at_start	a statement under cfg(test): let workers
-finding	b	crates/config/src/command/copies/start.rs	names	a statement under cfg(test): if NAMES_NOTHING.with
-finding	b	crates/config/src/command/copies/start.rs	read_and_verify	a statement under cfg(test): hooks_of_the_start::at_read
-finding	b	crates/config/src/command/copies/start.rs	read_and_verify	a statement under cfg(test): if verification.is_some
 finding	b	crates/config/src/command/escapes.rs	check_newly_read	a statement under cfg(test): if ESCAPES_UNCHECKED.with
 finding	b	crates/config/src/command/escapes.rs	escapes_before	a statement under cfg(test): PARENT_READS.with
 finding	b	crates/config/src/command/escapes.rs	refuse_escapes	a statement under cfg(test): if ESCAPES_UNCHECKED.with
@@ -1401,7 +1372,6 @@ finding	c	crates/api/src/zone_records.rs	-	thread_local!
 finding	c	crates/api/src/zone_records/import.rs	-	thread_local!
 finding	c	crates/config/src/command/catalog_sync.rs	-	thread_local!
 finding	c	crates/config/src/command/catalog_sync/window.rs	-	thread_local!
-finding	c	crates/config/src/command/copies/start.rs	-	thread_local!
 finding	c	crates/config/src/command/escapes.rs	-	thread_local!
 finding	c	crates/config/src/command/escapes.rs	-	thread_local!
 finding	c	crates/config/src/command/hand_edit.rs	-	thread_local!
@@ -1498,8 +1468,6 @@ finding	g	crates/config/src/command.rs	-	use witness under all(debug_assertions,
 finding	g	crates/config/src/command/applying.rs	-	fn locked_for_tests under test outside a module hooks
 finding	g	crates/config/src/command/applying.rs	-	type TurnHook under test outside a module hooks
 finding	g	crates/config/src/command/catalog_sync.rs	-	type SyncStep under test outside a module hooks
-finding	g	crates/config/src/command/copies/root/load.rs	-	fn row_failed under test outside a module hooks
-finding	g	crates/config/src/command/copies/start.rs	-	fn refusals_name_nothing under test outside a module hooks
 finding	g	crates/config/src/command/escapes.rs	-	fn check_escapes_again under test outside a module hooks
 finding	g	crates/config/src/command/escapes.rs	-	fn uncheck_escapes under test outside a module hooks
 finding	g	crates/config/src/command/hand_edit.rs	-	fn uncheck_hand_edits under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
@@ -1629,24 +1597,28 @@ call	crates/config/src/command.rs	stage_and_flip	command::hooks::crash_before_in
 call	crates/config/src/command/catalog_sync.rs	fresh_copies_removed	command::catalog_sync::hooks::refused	any(test, all(debug_assertions, feature = "test-support"))
 call	crates/config/src/command/catalog_sync/window.rs	catalog_syncs	command::catalog_sync::hooks::unread	any(test, all(debug_assertions, feature = "test-support"))
 call	crates/config/src/command/catalog_sync/window.rs	catalog_syncs_after	command::catalog_sync::hooks::unread	any(test, all(debug_assertions, feature = "test-support"))
-call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::before_lock	unknown
-call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::crashes_after	unknown
-call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::crashes_after	unknown
-call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::crashes_after	unknown
-call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::fail_at	unknown
-call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::fail_at	unknown
-call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::fail_at	unknown
-call	crates/config/src/command/copies.rs	serving_under_lock	command::copies::hooks::digest_under_lock	unknown
-call	crates/config/src/command/copies/check.rs	checked_by	command::copies::hooks::before_lock	unknown
-call	crates/config/src/command/copies/root/load.rs	checked_root	command::copies::root::load::hooks::before_lock	unknown
-call	crates/config/src/command/copies/root/load.rs	current	command::copies::root::load::hooks::fail_at	unknown
-call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::root::load::hooks::before_lock	unknown
-call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::root::load::hooks::crashes_after	unknown
-call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::root::load::hooks::crashes_after	unknown
-call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::root::load::hooks::crashes_after	unknown
-call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::root::load::hooks::fail_at	unknown
-call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::root::load::hooks::fail_at	unknown
-call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::root::load::hooks::fail_at	unknown
+call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::before_lock	not(test)
+call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::crashes_after	not(test)
+call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::crashes_after	not(test)
+call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::crashes_after	not(test)
+call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::fail_at	not(test)
+call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::fail_at	not(test)
+call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::fail_at	not(test)
+call	crates/config/src/command/copies.rs	serving_under_lock	command::copies::hooks::digest_under_lock	not(test)
+call	crates/config/src/command/copies/check.rs	checked_by	command::copies::hooks::before_lock	not(test)
+call	crates/config/src/command/copies/root/load.rs	checked_root	command::copies::hooks::before_lock	not(test)
+call	crates/config/src/command/copies/root/load.rs	current	command::copies::hooks::fail_at	not(test)
+call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::hooks::before_lock	not(test)
+call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::hooks::crashes_after	not(test)
+call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::hooks::crashes_after	not(test)
+call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::hooks::crashes_after	not(test)
+call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::hooks::fail_at	not(test)
+call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::hooks::fail_at	not(test)
+call	crates/config/src/command/copies/root/load.rs	load_root_ended	command::copies::hooks::row_fails_at	not(test)
+call	crates/config/src/command/copies/start.rs	copies_at_start	command::copies::hooks::workers	not(test)
+call	crates/config/src/command/copies/start.rs	names	command::copies::hooks::names_nothing	not(test)
+call	crates/config/src/command/copies/start.rs	read_and_verify	command::copies::hooks::at_read	not(test)
+call	crates/config/src/command/copies/start.rs	read_and_verify	command::copies::hooks::at_verified	not(test)
 call	crates/config/src/command/downgrade.rs	running_strengths	command::hooks::gate_read	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/judge.rs	judge	command::hooks::place_of_node	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/stopped/remake.rs	put_in_place	command::stopped::hooks::step_fails	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
@@ -1874,8 +1846,6 @@ gated	crates/config/src/command.rs	command::witness	use	all(debug_assertions, an
 gated	crates/config/src/command/applying.rs	command::applying::TurnHook	type	test
 gated	crates/config/src/command/applying.rs	command::applying::locked_for_tests	fn	test
 gated	crates/config/src/command/catalog_sync.rs	command::catalog_sync::SyncStep	type	test
-gated	crates/config/src/command/copies/root/load.rs	command::copies::root::load::row_failed	fn	test
-gated	crates/config/src/command/copies/start.rs	command::copies::start::refusals_name_nothing	fn	test
 gated	crates/config/src/command/escapes.rs	command::escapes::check_escapes_again	fn	test
 gated	crates/config/src/command/escapes.rs	command::escapes::uncheck_escapes	fn	test
 gated	crates/config/src/command/hand_edit.rs	command::hand_edit::uncheck_hand_edits	fn	any(test, all(debug_assertions, feature = "test-support"))
@@ -2134,6 +2104,19 @@ item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hook
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::taken	fn	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::unread	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/config/src/command/copies.rs	command::copies::hooks::Step	enum	not(test)
+item	crates/config/src/command/copies.rs	command::copies::hooks::at_read	fn	not(test)
+item	crates/config/src/command/copies.rs	command::copies::hooks::at_verified	fn	not(test)
+item	crates/config/src/command/copies.rs	command::copies::hooks::before_lock	fn	not(test)
+item	crates/config/src/command/copies.rs	command::copies::hooks::crashes_after	fn	not(test)
+item	crates/config/src/command/copies.rs	command::copies::hooks::crate	use	not(test)
+item	crates/config/src/command/copies.rs	command::copies::hooks::digest_under_lock	fn	not(test)
+item	crates/config/src/command/copies.rs	command::copies::hooks::fail_at	fn	not(test)
+item	crates/config/src/command/copies.rs	command::copies::hooks::names_nothing	fn	not(test)
+item	crates/config/src/command/copies.rs	command::copies::hooks::row_fails_at	fn	not(test)
+item	crates/config/src/command/copies.rs	command::copies::hooks::std	use	not(test)
+item	crates/config/src/command/copies.rs	command::copies::hooks::super	use	not(test)
+item	crates/config/src/command/copies.rs	command::copies::hooks::workers	fn	not(test)
 item	crates/config/src/command/hooks.rs	command::hooks::CrashBefore	enum	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::Held	struct	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::admit_any_count_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))

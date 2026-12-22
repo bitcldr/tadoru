@@ -373,9 +373,7 @@ const ZM: usize = 6;
 /// thread of the test never see, or counted twice.
 #[test]
 fn the_start_counts_each_verification() {
-    use crate::command::copies::start::hooks_of_the_start::{
-        hold_the_caller_until_a_spawn_verifies, set_workers,
-    };
+    use crate::command::copies::hooks::{hold_the_caller_until_a_spawn_verifies, set_workers};
     let dir = secondary_with("");
     let writer = ConfigManager::open(&roots_of(&dir)).unwrap();
     writer.recover(UnixSeconds::new(NOW + 150)).unwrap();
@@ -544,7 +542,7 @@ fn a_read_that_panics_stops_the_start_before_its_publish() {
         .open_witness(UnixSeconds::new(NOW + 300))
         .unwrap();
     manager.recover(UnixSeconds::new(NOW + 300)).unwrap();
-    crate::command::copies::start::hooks_of_the_start::panic_next_read(&state_root(&dir));
+    crate::command::copies::hooks::panic_next_read(&state_root(&dir));
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         replay(&manager, &live, true)
     }));

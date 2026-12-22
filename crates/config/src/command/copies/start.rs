@@ -41,6 +41,7 @@ use zone::zonemd::ZonemdOutcome;
 use zone::{ZoneId, Zones};
 use zone_store::secondary_copies::{CopyUnread, PlaceError, Stored};
 
+use super::hooks;
 use super::{
     HeldCopy, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND, expire_of,
     seconds_until, served_zone,
@@ -52,7 +53,7 @@ use settings::local_root_state::StartCheck;
 use settings::zonemd_check::{Verification, judged, pair_of};
 use settings::zones::{SecondaryZone, ZonemdPolicy};
 
-mod workers;
+pub(super) mod workers;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -113,8 +114,7 @@ struct Done {
 /// counts nothing and moves no file. The text of the copy goes once the copy is built, inside the
 /// read.
 fn read_and_verify(state_root: &Path, job: &Job) -> Done {
-    #[cfg(test)]
-    hooks_of_the_start::at_read(state_root);
+    hooks::at_read(state_root);
     let read = zone_store::secondary_copies::read_at_start(state_root, &job.id, &job.apex);
     let verification = match (&read, job.policy) {
         (Ok(Some(stored)), Some(policy)) if policy != ZonemdPolicy::Off => {
@@ -122,9 +122,8 @@ fn read_and_verify(state_root: &Path, job: &Job) -> Done {
         }
         _ => None,
     };
-    #[cfg(test)]
     if verification.is_some() {
-        hooks_of_the_start::at_verified(state_root);
+        hooks::at_verified(state_root);
     }
     Done { read, verification }
 }
@@ -227,10 +226,7 @@ impl Locked<'_> {
             });
             settings.push(secondary);
         }
-        #[cfg(test)]
-        let workers = hooks_of_the_start::workers().unwrap_or_else(workers::available);
-        #[cfg(not(test))]
-        let workers = workers::available();
+        let workers = hooks::workers().unwrap_or_else(workers::available);
         let done = workers::each(
             &jobs,
             workers,
@@ -561,120 +557,6 @@ fn unread_settings(id: &ZoneId, why: &str) -> String {
     )
 }
 
-/// The hooks of the tests of the start: a read of a copy that panics, on whatever thread reads it,
-/// and the count of workers. The threads of a start are its own, so the hook of a panic is keyed by
-/// the state root of the test.
-#[cfg(test)]
-pub(in crate::command) mod hooks_of_the_start {
-    use std::path::{Path, PathBuf};
-    use std::sync::{Condvar, Mutex, PoisonError};
-    use std::time::Duration;
-
-    /// The state roots whose next read of a copy panics.
-    static PANICS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-
-    /// The state roots whose calling thread holds its first read until a spawned thread verified
-    /// a saved copy, each with whether one did.
-    static HOLDS: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
-
-    /// Told each time a spawned thread verifies a copy under a state root of [`HOLDS`].
-    static TAKEN: Condvar = Condvar::new();
-
-    thread_local! {
-        /// The workers of the starts of this thread, in place of the parallelism of the system.
-        static WORKERS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-    }
-
-    /// Make the starts of this thread spread their copies over `workers`, or over the parallelism
-    /// of the system where `None`.
-    pub(in crate::command) fn set_workers(workers: Option<usize>) {
-        WORKERS.with(|cell| cell.set(workers));
-    }
-
-    /// The workers that a test set for the starts of this thread.
-    pub(super) fn workers() -> Option<usize> {
-        WORKERS.with(std::cell::Cell::get)
-    }
-
-    /// Make the next read of a copy under `state_root` panic, on whatever thread reads it.
-    pub(in crate::command) fn panic_next_read(state_root: &Path) {
-        PANICS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(state_root.to_owned());
-    }
-
-    /// Make the calling thread of the next start under `state_root` hold its first read until a
-    /// spawned thread verified a saved copy, so that a verification runs on a spawned thread for
-    /// certain.
-    pub(in crate::command) fn hold_the_caller_until_a_spawn_verifies(state_root: &Path) {
-        HOLDS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((state_root.to_owned(), false));
-    }
-
-    /// A read of a copy under `state_root` comes next. It panics where a test asked for it. Where
-    /// a test asked for a hold, the calling thread waits once, for 20 seconds at most, until a
-    /// spawned thread verified a copy.
-    pub(super) fn at_read(state_root: &Path) {
-        let mut panics = PANICS.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(at) = panics.iter().position(|root| root == state_root) {
-            panics.remove(at);
-            drop(panics);
-            panic!("a test makes the read of a copy at the start panic");
-        }
-        drop(panics);
-        if spawned() {
-            return;
-        }
-        let holds = HOLDS.lock().unwrap_or_else(PoisonError::into_inner);
-        if !holds.iter().any(|(root, _)| root == state_root) {
-            return;
-        }
-        let (mut holds, waited) = TAKEN
-            .wait_timeout_while(holds, Duration::from_secs(20), |holds| {
-                !holds.iter().any(|(root, done)| root == state_root && *done)
-            })
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(at) = holds.iter().position(|(root, _)| root == state_root) {
-            holds.remove(at);
-        }
-        drop(holds);
-        assert!(!waited.timed_out(), "no spawned thread verified a copy");
-    }
-
-    /// A thread of the start verified a copy under `state_root`. A spawned thread tells a calling
-    /// thread that holds for it.
-    pub(super) fn at_verified(state_root: &Path) {
-        if !spawned() {
-            return;
-        }
-        let mut holds = HOLDS.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(at) = holds.iter().position(|(root, _)| root == state_root) {
-            holds[at].1 = true;
-            TAKEN.notify_all();
-        }
-    }
-
-    /// Whether this thread is one that a start spawned.
-    fn spawned() -> bool {
-        std::thread::current().name() == Some(super::workers::THREAD)
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Whether a refusal of the set of a start names no copy, so the copies go in one at a time.
-    static NAMES_NOTHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Make the refusals of the sets of the starts of this thread name no copy where `nothing`.
-#[cfg(test)]
-pub(in crate::command) fn refusals_name_nothing(nothing: bool) {
-    NAMES_NOTHING.with(|cell| cell.set(nothing));
-}
-
 /// Why the set of a start refused copies: a rule of a set of zones, or a check across the files.
 enum Refusal {
     Zones(zone::ZoneError),
@@ -696,8 +578,7 @@ impl Refusal {
     /// first, or the copy whose directory holds the file of a check across the files.
     /// `base` is the set that the copies go into.
     fn names(&self, read: &[Read], base: &Zones, config_root: &std::path::Path) -> Option<usize> {
-        #[cfg(test)]
-        if NAMES_NOTHING.with(std::cell::Cell::get) {
+        if hooks::names_nothing() {
             return None;
         }
         match self {

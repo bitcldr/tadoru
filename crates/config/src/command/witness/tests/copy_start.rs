@@ -845,9 +845,9 @@ fn good_and_bad(names_nothing: bool) {
     copy_left(&state_root, &two, &copy_of_two(3), (NOW + 230, false));
     let alias = copy_of(6, "host.copy.test. 300 IN CNAME ns.copy.test.\n");
     copy_left(&state_root, &copy_id(), &alias, (NOW + 230, false));
-    crate::command::copies::start::refusals_name_nothing(names_nothing);
+    crate::command::copies::hooks::refusals_name_nothing(names_nothing);
     let (manager, live) = start(&dir, NOW + 300);
-    crate::command::copies::start::refusals_name_nothing(false);
+    crate::command::copies::hooks::refusals_name_nothing(false);
     assert_eq!(
         stop_in(&live, "copy-test"),
         Some(Some(String::from(zone::Zone::UNLOADED)))

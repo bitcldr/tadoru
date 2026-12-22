@@ -10,6 +10,7 @@ use zone::copy::{Copy, CopyDeadline};
 use zone::{Fresh, ZoneId};
 use zone_store::secondary_copies::{Checked, PlaceError};
 
+use super::hooks;
 use super::{
     Committed, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, answering_at, expire_of,
     seconds_until, served_zone, serving_under_lock, set_refused, with_served_values,
@@ -116,8 +117,7 @@ impl ZonesHandle<'_> {
             .as_deref()
             .and_then(|early| answering_at(early, id, serial))
             .map(zone::Zone::digest);
-        #[cfg(test)]
-        super::hooks::before_lock(manager);
+        hooks::before_lock(manager);
         let applying = manager
             .hold_applying()
             .map_err(|_| CheckRefused::Stopping)?;

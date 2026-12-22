@@ -200,6 +200,10 @@ const WRITES: &[Write] = &[
                 "a fixture: the temporary file of a copy that a load takes, and a copy that a run \
                  before left",
             ),
+            (
+                "crates/config/tests/release_paths.rs",
+                "a fixture: the temporary file of a copy that a load takes, as the refresh task stages it",
+            ),
         ],
     ),
     (

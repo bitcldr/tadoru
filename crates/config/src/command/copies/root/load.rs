@@ -10,7 +10,6 @@ use zone::copy::{CopyDeadline, CopyStamp, CopyTimers, RootRecords};
 use zone::{ContentDigest, ZoneId};
 use zone_store::secondary_copies::{Checked, Staged};
 
-#[cfg(test)]
 use super::super::hooks;
 use super::super::{AskHolds, CheckRefused, Committed, CopyTransfer, Ended, LoadRefused};
 use super::{Took, late, refusal};
@@ -105,7 +104,6 @@ impl ZonesHandle<'_> {
         match self.manager.load_root_ended(load, now.value()) {
             Ok(loaded) => Ok(loaded),
             Err(Ended::Refused(refused)) => Err(refused),
-            #[cfg(test)]
             Err(Ended::Crashed) => Err(LoadRefused::Stopping),
         }
     }
@@ -127,7 +125,6 @@ impl ZonesHandle<'_> {
         now: UnixSeconds,
     ) -> Result<HeldRoot, CheckRefused> {
         let manager = self.manager;
-        #[cfg(test)]
         hooks::before_lock(manager);
         let applying = manager
             .hold_applying()
@@ -188,7 +185,6 @@ impl ConfigManager {
         mut load: RootLoad,
         now: i64,
     ) -> Result<Committed<RootLoaded, HeldRoot>, Ended> {
-        #[cfg(test)]
         hooks::before_lock(self);
         let applying = self.hold_applying().map_err(|_| LoadRefused::Stopping)?;
         let locked = applying.locked();
@@ -255,31 +251,25 @@ impl ConfigManager {
                 );
             })?;
         // Step 4: the source.
-        #[cfg(test)]
         hooks::fail_at(hooks::Step::Source).map_err(LoadRefused::Source)?;
         let installed = load.staged.install().map_err(LoadRefused::Source)?;
-        #[cfg(test)]
         if hooks::crashes_after(hooks::Step::Source) {
             return Err(Ended::Crashed);
         }
         // Step 5: the check.
         let check = Checked::new(serial, load.transferred, expires, load.from);
-        #[cfg(test)]
         hooks::fail_at(hooks::Step::Check).map_err(LoadRefused::Check)?;
         installed
             .write_checked(&check)
             .map_err(LoadRefused::Check)?;
-        #[cfg(test)]
         if hooks::crashes_after(hooks::Step::Check) {
             return Err(Ended::Crashed);
         }
         // Step 6: the row.
-        #[cfg(test)]
-        hooks::fail_at(hooks::Step::Row).map_err(row_failed)?;
+        hooks::row_fails_at(hooks::Step::Row)?;
         if let Some(row) = &row {
             locked.write_copy_row(&id, row).map_err(LoadRefused::Row)?;
         }
-        #[cfg(test)]
         if hooks::crashes_after(hooks::Step::Row) {
             return Err(Ended::Crashed);
         }
@@ -315,10 +305,7 @@ impl ConfigManager {
         if let Some(row) = row {
             locked.write_copy_row(id, row).map_err(LoadRefused::Row)?;
         }
-        #[cfg(test)]
         let installed = hooks::fail_at(hooks::Step::Source).and_then(|()| load.staged.install());
-        #[cfg(not(test))]
-        let installed = load.staged.install();
         let check = Checked::new(serial, took.transferred, took.expires, took.from);
         let checked = match &installed {
             Ok(installed) => installed.write_checked(&check),
@@ -402,13 +389,4 @@ pub(super) fn root_at(id: &ZoneId, serial: Serial) -> CopyAt<'_> {
 /// E, the expire of the copy after the clamps, in seconds.
 pub(super) fn expire_seconds(timers: &CopyTimers) -> u32 {
     u32::try_from(timers.expire().as_secs()).unwrap_or(u32::MAX)
-}
-
-/// The failure of the row of a test, as a failed write of the row.
-#[cfg(test)]
-fn row_failed(_: zone_store::secondary_copies::PlaceError) -> LoadRefused {
-    LoadRefused::Row(state::StoreError::Failed {
-        operation: "writing the serial witness of a copy of the root",
-        problem: String::from("the test fails this step"),
-    })
 }
