@@ -1043,7 +1043,21 @@ impl Checkout {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let output = Command::new("git")
+        let mut command = Command::new("git");
+        // `git rebase -x` sets these for its command: a git of a temporary checkout must not follow them.
+        for name in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_COMMON_DIR",
+            "GIT_NAMESPACE",
+            "GIT_CEILING_DIRECTORIES",
+        ] {
+            command.env_remove(name);
+        }
+        let output = command
             .arg("-C")
             .arg(self.dir.path())
             .args([

@@ -204,7 +204,26 @@ mod tests {
     fn an_ancestry_check_that_git_cannot_answer_is_an_error() {
         // A commit that the repository does not hold: git ends with status 128, not 1.
         let dir = tempfile::tempdir().expect("temporary directory");
-        run::output(dir.path(), "git", &["init", "--quiet"]).expect("git init");
+        // A run under `git rebase -x` sets the variables that point git at a repository: the
+        // init must make the repository in the directory, not act on the real one.
+        let mut init = std::process::Command::new("git");
+        for name in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_COMMON_DIR",
+            "GIT_NAMESPACE",
+            "GIT_CEILING_DIRECTORIES",
+        ] {
+            init.env_remove(name);
+        }
+        let made = init
+            .args(["init", "--quiet"])
+            .current_dir(dir.path())
+            .status();
+        assert!(made.expect("git init").success());
         let found = on_main(dir.path(), &planned());
         assert!(matches!(found, Err(Error::Command { status, .. }) if status.contains("128")));
     }

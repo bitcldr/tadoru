@@ -20,9 +20,26 @@ struct Repos {
     work: PathBuf,
 }
 
+/// The variables that point git at a repository. A run under `git rebase -x` has them set, and a git
+/// command in a directory of its own must not follow them to the real repository.
+const REPOSITORY_VARIABLES: [&str; 8] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_CEILING_DIRECTORIES",
+];
+
 /// Runs git without the configuration of this machine.
 fn git(dir: &Path, args: &[&str]) -> String {
-    let done = Command::new("git")
+    let mut command = Command::new("git");
+    for name in REPOSITORY_VARIABLES {
+        command.env_remove(name);
+    }
+    let done = command
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
         .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
         .args(args)

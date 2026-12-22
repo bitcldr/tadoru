@@ -2926,15 +2926,26 @@ mod unpack_payload {
     }
 
     /// Runs `program` in `dir`, outside any repository of the caller, and requires success.
+    /// The variables that point git at a repository. A run under `git rebase -x` has them set, and
+    /// a git command in a directory of its own must not follow them to the real repository.
+    const REPOSITORY_VARIABLES: [&str; 8] = [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+        "GIT_CEILING_DIRECTORIES",
+    ];
+
     fn run(dir: &Path, program: &str, args: &[&str]) -> String {
-        let output = Command::new(program)
-            .args(args)
-            .current_dir(dir)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .output()
-            .expect("the tool starts");
+        let mut command = Command::new(program);
+        command.args(args).current_dir(dir);
+        for name in REPOSITORY_VARIABLES {
+            command.env_remove(name);
+        }
+        let output = command.output().expect("the tool starts");
         assert!(
             output.status.success(),
             "{program} {args:?}: {}",

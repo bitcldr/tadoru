@@ -395,14 +395,43 @@ fn stale_uses(files: &[(String, String)], listed: &[(&str, usize, &str)]) -> Vec
     wrong
 }
 
+/// The variables that point git at a repository. A run under `git rebase -x` has them set.
+const REPOSITORY_VARIABLES: [&str; 8] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_CEILING_DIRECTORIES",
+];
+
+/// A git command that works in `dir` and nowhere else: the variables that point git at another
+/// repository are dropped, so a test of a directory of its own never acts on the real one.
+fn git_in(dir: &Path) -> std::process::Command {
+    git_in_under(dir, &[])
+}
+
+/// `git_in` as run by a parent that has set `inherited`, as `git rebase -x` does for its command.
+fn git_in_under(dir: &Path, inherited: &[(&str, &Path)]) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    for (name, value) in inherited {
+        command.env(name, value);
+    }
+    for name in REPOSITORY_VARIABLES {
+        command.env_remove(name);
+    }
+    command.arg("-C").arg(dir);
+    command
+}
+
 /// The files of the repository that the scan reads: each tracked path under `root`, and each path
 /// that `git add -N` made known, with the text of the file. A file that git does not list (an
 /// ignored copy, `target`, `node_modules`), a link, a path that does not read as text and the
 /// console are left out.
 fn files(root: &Path) -> Vec<(String, String)> {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let output = git_in(root)
         .args(["ls-files", "-z"])
         .output()
         .expect("git runs, as the scan reads the files that git lists");
@@ -632,12 +661,7 @@ fn an_import_or_an_alias_of_the_module_fails() {
 fn the_scan_reads_the_tracked_files_and_not_the_ignored_ones() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
-        let status = std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir.path())
-            .args(args)
-            .status()
-            .unwrap();
+        let status = git_in(dir.path()).args(args).status().unwrap();
         assert!(status.success(), "git {args:?}");
     };
     git(&["init", "-q"]);
@@ -652,4 +676,69 @@ fn the_scan_reads_the_tracked_files_and_not_the_ignored_ones() {
         .collect();
     assert!(listed.contains(&"tracked.md".to_owned()), "{listed:?}");
     assert!(!listed.contains(&"ignored.md".to_owned()), "{listed:?}");
+}
+
+/// With the variables of `git rebase -x` set to a scratch repository, the git of a directory of its
+/// own still acts on that directory: the scratch repository and its config stay as they were.
+/// Break: a git command that keeps `GIT_DIR`, which then writes into the scratch repository.
+#[test]
+fn a_git_of_a_directory_of_its_own_ignores_the_variables_of_another_repository() {
+    let scratch = tempfile::tempdir().unwrap();
+    let bare = scratch.path().join("scratch.git");
+    let made = std::process::Command::new("git")
+        .args(["init", "-q", "--bare"])
+        .arg(&bare)
+        .env_remove("GIT_DIR")
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let config_before = std::fs::read(bare.join("config")).unwrap();
+    let before = tree(&bare);
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.md"), "text\n").unwrap();
+    let index = bare.join("index");
+    let inherited = [
+        ("GIT_DIR", bare.as_path()),
+        ("GIT_WORK_TREE", scratch.path()),
+        ("GIT_INDEX_FILE", index.as_path()),
+    ];
+    for args in [&["init", "-q"][..], &["add", "a.md"][..]] {
+        let status = git_in_under(dir.path(), &inherited)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    assert!(
+        dir.path().join(".git").is_dir(),
+        "the repository is in the directory"
+    );
+    assert_eq!(std::fs::read(bare.join("config")).unwrap(), config_before);
+    assert_eq!(tree(&bare), before, "the scratch repository is untouched");
+}
+
+/// Each path under `dir` with the size of its file, in order.
+fn tree(dir: &Path) -> Vec<(String, u64)> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(next) = stack.pop() {
+        for entry in std::fs::read_dir(next).unwrap() {
+            let entry = entry.unwrap();
+            let meta = entry.metadata().unwrap();
+            if meta.is_dir() {
+                stack.push(entry.path());
+            }
+            let shown = entry
+                .path()
+                .strip_prefix(dir)
+                .unwrap()
+                .display()
+                .to_string();
+            found.push((shown, if meta.is_dir() { 0 } else { meta.len() }));
+        }
+    }
+    found.sort();
+    found
 }

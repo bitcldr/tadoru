@@ -123,9 +123,26 @@ fn git(dir: &Path, args: &[&str]) -> String {
     git_at(dir, args, TIME)
 }
 
+/// The variables that point git at a repository. A run under `git rebase -x` has them set, and a git
+/// command in a directory of its own must not follow them to the real repository.
+const REPOSITORY_VARIABLES: [&str; 8] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_CEILING_DIRECTORIES",
+];
+
 /// Runs git with the commit time `time`, and an author time a year earlier.
 fn git_at(dir: &Path, args: &[&str], time: u64) -> String {
-    let done = Command::new("git")
+    let mut command = Command::new("git");
+    for name in REPOSITORY_VARIABLES {
+        command.env_remove(name);
+    }
+    let done = command
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
         .args(["-c", "commit.gpgsign=false"])
         .args(args)
