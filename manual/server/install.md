@@ -1,7 +1,8 @@
 # Install and run
 
 Three ways in. Each needs the binary, and the binary comes from a release or from a build of your
-own. [A release](#a-release) says where a release is and how to check it. There is no package yet.
+own. On Linux with systemd, start with [Install with the script](#install-with-the-script).
+[A release](#a-release) says where a release is and how to check it. There is no package yet.
 
 | Way              | Pick it when                                                       |
 | ---------------- | ------------------------------------------------------------------ |
@@ -13,6 +14,41 @@ The container and the unit both keep the server running after a power cut. A che
 it dies with the terminal.
 
 For a house with one router, [A home network, start to end](home-network.md) is one path from the install to the router.
+
+## Install with the script
+
+On a Linux machine with systemd, such as Debian, Ubuntu or the 64-bit Raspberry Pi OS, this is the
+shortest way. It sets up [the systemd unit](#the-systemd-unit). Run the two commands in your home
+directory, as a user who can use `sudo`:
+
+```bash
+curl --proto '=https' -fLO https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.1/tadoru-install.sh
+sh tadoru-install.sh --version 0.1.0-alpha.1 --start
+```
+
+For another release, put its version in both commands. You can read the script before you run it.
+
+The script finds the archive for your machine and downloads it. It compares the archive with
+`SHA256SUMS`, and it asks for root only after every check passes. With `--start`, it also starts the
+service and waits until the server answers. Without `--start`, it installs the server and does not
+start it.
+
+Without `--version`, the script installs the latest release. A pre-release is never the latest
+release, so name its version. While each release is a pre-release, the script needs `--version`.
+
+At the end, the script prints the command that shows the setup token.
+[The first start](#the-first-start) says what to do next.
+
+Three more arguments are useful:
+
+| Argument       | What it does                                                                           |
+| -------------- | -------------------------------------------------------------------------------------- |
+| `--check-only` | Makes every check, and installs nothing                                                |
+| `--upgrade`    | Replaces an older version. Take a backup first, as [Upgrade](#upgrade) says            |
+| `--uninstall`  | Removes the service and the binary. Keeps the configuration, the state and the account |
+
+[The install script and its temporary directory](#the-install-script-and-its-temporary-directory)
+says which directories the script accepts.
 
 ## A release
 
@@ -68,7 +104,7 @@ another image.
 
 The repository is public, so a download and a pull need no login.
 
-To install version 0.2.0 on 64-bit x86 with the systemd unit:
+To install version 0.2.0 on 64-bit x86 with the systemd unit by hand, without the script:
 
 ```bash
 curl --proto '=https' -fLO https://github.com/bitcldr/tadoru/releases/download/v0.2.0/tadoru-0.2.0-linux-amd64.tar.gz
@@ -94,7 +130,8 @@ For a container, use the image of the release in place of `tadoru:local` in
 docker pull ghcr.io/bitcldr/tadoru:0.2.0
 ```
 
-There is no one-line `curl | sh` form and there will not be one. A script piped from a URL runs
+There is no one-line `curl | sh` form and there will not be one. The script of [Install with the
+script](#install-with-the-script) is a file that you download first. A script piped from a URL runs
 whatever answers that URL at that moment. You cannot read it first, and no checksum says you got
 what the project published. The check of `SHA256SUMS` above is the step that such a form skips.
 
@@ -617,7 +654,8 @@ sudo tadoru health
 ```
 
 For a release, unpack the new archive in a directory of its own, as in [A release](#a-release), and
-run its `install.sh`.
+run its `install.sh`. As an alternative, run `tadoru-install.sh` of the new release with
+`--version`, `--upgrade` and `--start`. It also restarts the service.
 
 **A checkout.** Take the backup, then stop the server with Ctrl-C, run `git pull`, build again, and
 start the server on the same `./data`. Run the health command in a second terminal:
