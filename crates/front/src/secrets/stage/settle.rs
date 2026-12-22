@@ -189,6 +189,28 @@ impl Kept {
     }
 }
 
+impl Kept {
+    /// What a running server does about a stage that it keeps for this reason, for a change that
+    /// must wait: the words of the reason, then the way on.
+    pub(crate) fn pending(&self) -> String {
+        let way_on = match self {
+            Self::Unreadable(_) => {
+                "Fix the file that it names. The server settles the stage at its next try"
+            }
+            Self::Disk(_) | Self::Serving => "The server tries again every 30 seconds",
+            Self::Landing => "A restart of the server finishes the change, and settles the stage",
+            Self::NeitherOpens => {
+                "Put a file at its path that one of them opens, or write alone the password that \
+                 opens the file in force"
+            }
+        };
+        format!(
+            "the staged password of tls_pkcs12_file stays, because {}. {way_on}",
+            self.words()
+        )
+    }
+}
+
 impl Files {
     /// Remove each value of no record, best effort, with one sync after.
     pub(crate) fn remove_leftovers(&self, names: &[String]) -> Result<(), Failed> {

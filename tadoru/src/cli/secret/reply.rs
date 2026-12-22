@@ -138,6 +138,8 @@ pub(super) enum Kind {
     Unwritten,
     Uncertain,
     Unavailable,
+    /// A staged password of a change of the PKCS #12 file waits for its settle.
+    Pending,
     /// A problem of another kind.
     Other,
 }
@@ -160,6 +162,7 @@ pub(super) fn kind(body: &[u8]) -> Option<Kind> {
         "/problems/secret-too-long" => Kind::TooLong,
         "/problems/secret-unwritten" => Kind::Unwritten,
         "/problems/secret-uncertain" => Kind::Uncertain,
+        "/problems/pkcs12-pending" => Kind::Pending,
         "/problems/unavailable" => Kind::Unavailable,
         _ => Kind::Other,
     })

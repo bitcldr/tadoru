@@ -28,6 +28,7 @@ pub(super) fn spawn_secrets(
     runtime: &tokio::runtime::Runtime,
     parts: SecretParts,
     reloading: &Reloading,
+    manager: &Arc<config::ConfigManager>,
 ) -> SecretTasks {
     let SecretParts {
         tsig,
@@ -40,7 +41,7 @@ pub(super) fn spawn_secrets(
     let tsig_listed = tsig.clone();
     // The one writer of `secrets/node/` while the server runs. Spawned after the last way out of
     // the start, so each stop below passes its own. The handle lives to the end of the start.
-    let (secrets, secret_task, secret_health) = secrets::spawn(
+    let (secrets, secret_task, secret_health) = secrets::spawn_configured(
         runtime.handle(),
         secret_files,
         secret_book,
@@ -51,7 +52,9 @@ pub(super) fn spawn_secrets(
             }),
             Some(proxy_ways),
         ),
-        tsig,
+        // The manager that a change of the PKCS #12 file submits to, and that each settle of a
+        // staged password reads under its lock.
+        (tsig, Some(Arc::clone(manager))),
     );
     // The routes of the secrets reach the secret task through a task of their own, which logs each
     // change with its actor and is stopped before the secret task.

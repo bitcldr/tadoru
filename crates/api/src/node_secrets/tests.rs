@@ -72,6 +72,7 @@ fn scripted(state: ApiState, wait: Duration) -> (ApiState, Arc<Script>) {
                 reply,
                 permit,
                 keep,
+                ..
             } = match ask {
                 SecretAsk::List(reply) => {
                     let _ = reply.send(answering.listing.lock().unwrap().clone());
@@ -916,7 +917,7 @@ async fn each_answer_of_the_task_has_its_status() {
     let proof = Proof::Token(&token);
     for (answer, status, said) in answers() {
         for clear in [false, true] {
-            script.then(Step::Answer(answer));
+            script.then(Step::Answer(answer.clone()));
             let request = if clear {
                 delete(proof)
             } else {
@@ -1369,7 +1370,7 @@ fn no_answer_and_no_line_holds_a_value() {
                 kept.push(call(&router, put(proof, &body)).await);
             }
             for (answer, _, _) in answers() {
-                script.then(Step::Answer(answer));
+                script.then(Step::Answer(answer.clone()));
                 kept.push(call(&router, put(proof, &body_of(MARKER))).await);
             }
             script.then(Step::Drop);

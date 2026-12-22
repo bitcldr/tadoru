@@ -202,9 +202,11 @@ impl Files {
                 ))));
             }
         };
+        // A temporary file of a write of the stage that did not finish goes with the values of no
+        // record: it holds a password, and a backup refuses while it is there.
         let mut values: Vec<String> = names
             .iter()
-            .filter(|name| is_value_name(name))
+            .filter(|name| is_value_name(name) || TEMPORARIES.contains(&name.as_str()))
             .cloned()
             .collect();
         if !names.iter().any(|name| name == RECORD) {
@@ -259,6 +261,21 @@ impl Files {
         self.sync(&walk.leaf, Step::SyncNode)?;
         self.unlink(&walk, &transaction.value_name(), Step::Remove)?;
         self.sync(&walk.leaf, Step::SyncNode)
+    }
+
+    /// Whether `secrets/node/` lists a file of a stage, or a temporary file of its write, with no
+    /// entry opened. A directory that does not open or list counts as one, so the settle that
+    /// follows says why.
+    pub(crate) fn stage_listed(&self) -> bool {
+        match self.walk(Leaf::Node, false) {
+            Ok(Found::Missing) => false,
+            Ok(Found::Walked(walk)) => names_in(walk.leaf.as_fd()).map_or(true, |names| {
+                names.iter().any(|name| {
+                    name == RECORD || is_value_name(name) || TEMPORARIES.contains(&name.as_str())
+                })
+            }),
+            Err(_) => true,
+        }
     }
 
     pub(super) fn walked(&self) -> Result<Walk, Failed> {
@@ -383,7 +400,7 @@ pub(crate) enum Staging {
     Staged(Arc<Stage>),
     /// A stage that does not read, with the words that name its file and its fault. It is offered
     /// to no read, and it stops a pair and a write of the password alone until a settle.
-    Unreadable(#[expect(dead_code, reason = "the refusal of a pair names it")] Arc<str>),
+    Unreadable(Arc<str>),
     /// A promote renamed the value over the password, so the book holds it in place, and its syncs
     /// have not all passed. `unlinked_unsynced`: the record is gone and the sync of `node/` after it
     /// failed, so the disk shows no stage.
@@ -426,10 +443,27 @@ impl Staging {
     pub(crate) fn kept(&self) -> bool {
         !matches!(self, Self::None)
     }
+
+    /// The words of a stage that the book keeps, where a new pair or a write of the password alone
+    /// must wait, with what a running server does about it. `None` where it keeps none.
+    pub(crate) fn pending(&self) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::Unreadable(words) => Some(Kept::Unreadable(Arc::clone(words)).pending()),
+            Self::Promoting { .. } => Some(String::from(
+                "the password of the last change of the PKCS #12 file is in place and not durable \
+                 yet. The server syncs it again every 30 seconds",
+            )),
+            Self::Staged(stage) => Some(match stage.activated_at {
+                Some(_) => Kept::NeitherOpens.pending(),
+                None => Kept::Landing.pending(),
+            }),
+        }
+    }
 }
 
 mod settle;
-pub(crate) use settle::{Opens, Settling};
+pub(crate) use settle::{Kept, Opens, Settled, Settling};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

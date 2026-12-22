@@ -761,6 +761,7 @@ fn the_stop_answers_what_waits_and_joins_a_held_change() {
                 actor: String::from("account-0042"),
                 reply,
                 permit: Arc::clone(&permits).try_acquire_owned().unwrap(),
+                deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(20),
                 keep: None,
             });
             (ask, answer)

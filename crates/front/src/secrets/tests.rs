@@ -473,6 +473,7 @@ async fn the_stop_waits_for_the_change_in_progress_and_refuses_the_rest() {
         .try_send(Ask::Node(NodeAsk::Write {
             secret: SECRET,
             value: Secret::new("queued"),
+            deadline: None,
             reply,
         }))
         .unwrap_or_else(|_| panic!("the channel takes it"));

@@ -67,6 +67,9 @@ pub enum Step {
     SyncUnlinked,
     /// The work of a change ended without its answer, such as by a panic.
     Ended,
+    /// The pointer of the configuration, which a change of `tls_pkcs12_password` alone needs read,
+    /// synced and served before it writes.
+    Pointer,
 }
 
 impl Step {
@@ -94,6 +97,11 @@ impl Step {
                 "secrets/node did not sync after the record of the staged password went"
             }
             Self::Ended => "the work of the change ended without its answer",
+            Self::Pointer => {
+                "the pointer of the configuration did not read or sync, or is not the revision \
+                 that the server serves, so a power cut could bring back a revision that the new \
+                 password does not open"
+            }
         }
     }
 }

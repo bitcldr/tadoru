@@ -14,6 +14,7 @@
 //! process. The drop of [`Secret`] wipes a value that the process lets go.
 
 mod files;
+mod hold;
 pub mod routes;
 mod stage;
 pub mod tsig;
@@ -34,7 +35,7 @@ use files::Opened;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use files::hooks::{INJECTED, When};
 pub use files::{Cause, Failed, Held, Outcome, PlacedRead, Step, read_placed};
-pub(crate) use stage::{Opens, Settling, Staging};
+pub(crate) use stage::{Opens, Settled, Settling, Staging};
 pub use stage::{Record, Transaction, stage_seen};
 #[cfg(test)]
 pub(crate) use tests::Hooks;
@@ -197,6 +198,13 @@ pub(crate) enum Failure {
     Lost,
     /// The task stopped before it took the change.
     Stopping,
+    /// A stage of a change of the PKCS #12 file waits for its settle. The words say why, and
+    /// what the server does about it. Nothing was written.
+    Pending(String),
+    /// `prune.lock` stayed held for the wait. Nothing was written.
+    Busy,
+    /// `prune.lock` is missing in a running server. Nothing was written.
+    LockMissing,
 }
 
 pub(crate) type Answer = Result<Done, Failure>;
@@ -219,10 +227,12 @@ enum NodeAsk {
     Write {
         secret: NodeSecret,
         value: Secret,
+        deadline: Option<std::time::Instant>,
         reply: oneshot::Sender<Answer>,
     },
     Clear {
         secret: NodeSecret,
+        deadline: Option<std::time::Instant>,
         reply: oneshot::Sender<Answer>,
     },
 }
@@ -381,6 +391,21 @@ struct Inner {
     /// book and the reload.
     #[cfg(test)]
     hooks: tests::Hooks,
+    /// The manager of the applier, which a change of the PKCS #12 file submits to and which every
+    /// settle of a stage reads, or `None` for a task with no configuration, as in a test of the
+    /// files.
+    config: Option<Arc<config::ConfigManager>>,
+    /// How often the task settles a stage that the book keeps, such as a promote that did not
+    /// finish.
+    settle_every: std::time::Duration,
+}
+
+/// What a write or a clear of `tls_pkcs12_password` holds to its answer: `prune.lock`, and the
+/// stage that a write replaces, where one is kept because neither password opens the file in
+/// force.
+struct Hold {
+    _held: state::prune_lock::PruneLock,
+    replaced: Option<stage::Transaction>,
 }
 
 impl Inner {
@@ -446,57 +471,235 @@ impl Inner {
         );
     }
 
-    fn write(&self, secret: NodeSecret, value: Secret) -> Answer {
-        secret.check(&value).map_err(Failure::BadValue)?;
-        self.settle(secret);
-        let mut readers = self.readers(secret);
-        readers
-            .try_candidate(Some(&value))
-            .map_err(Failure::Refused)?;
-        #[cfg(test)]
-        self.hooks.after_try();
-        match self.files.write(secret, &value) {
-            Outcome::Committed { done, synced } => {
-                let held = Held::Set {
-                    value,
-                    changed_at: done,
-                };
-                Ok(answer(self.commit(secret, held, &readers), synced))
+    /// Before a write or a clear of `tls_pkcs12_password`: `prune.lock` exclusive, held to the
+    /// answer, then a settle of a stage, which must leave none. A write is let through one kept
+    /// stage: a stage whose command is in force with its file where neither password opens that
+    /// file. The write then replaces it, where its own value opens the file in force. Nothing for
+    /// another name, or for a task with no configuration.
+    fn hold_for(
+        &self,
+        secret: NodeSecret,
+        deadline: Option<std::time::Instant>,
+        write: bool,
+    ) -> Result<Option<Hold>, Failure> {
+        let (NodeSecret::TlsPkcs12Password, Some(manager)) = (secret, &self.config) else {
+            return Ok(None);
+        };
+        let deadline = deadline
+            .unwrap_or_else(|| std::time::Instant::now() + std::time::Duration::from_secs(20));
+        let held =
+            hold::take_prune_lock(&self.files.state_root(), deadline).map_err(|unlocked| {
+                match unlocked {
+                    hold::Unlocked::Busy => Failure::Busy,
+                    hold::Unlocked::Missing => Failure::LockMissing,
+                    hold::Unlocked::Failed(error) => {
+                        tracing::warn!(target: TARGET, %error, "prune.lock did not open");
+                        Failure::Unwritten(Failed {
+                            step: Step::OpenRoot,
+                            cause: Cause::System(None),
+                        })
+                    }
+                }
+            })?;
+        let settled = self.settling().settle(manager, Some(&held));
+        self.health.store(Arc::new(self.book.load().problems()));
+        let replaced = match (&self.book.load().staging, write) {
+            (Staging::Staged(stage), true) => Some(stage.record.transaction),
+            _ => None,
+        };
+        match settled {
+            Ok(Settled::Kept(stage::Kept::NeitherOpens)) if replaced.is_some() => Ok(Some(Hold {
+                _held: held,
+                replaced,
+            })),
+            Ok(Settled::Kept(kept)) => Err(Failure::Pending(kept.pending())),
+            Ok(Settled::Uncertain(failed)) => Err(Failure::Pending(format!(
+                "a settle of the staged password of tls_pkcs12_file did not finish: {failed}. The \
+                 server tries again every 30 seconds"
+            ))),
+            Err(_) => Err(Failure::Stopping),
+            Ok(_) if let Some(words) = self.book.load().staging.pending() => {
+                Err(Failure::Pending(words))
             }
-            Outcome::Uncommitted(failed) => Err(Failure::Unwritten(failed)),
-            Outcome::Unknown(failed) => {
-                self.unsettle(secret);
-                Err(Failure::Unknown(failed))
+            Ok(_) => Ok(Some(Hold {
+                _held: held,
+                replaced: None,
+            })),
+        }
+    }
+
+    /// Run `change` under the lock of the applier where `hold` holds `prune.lock`, so no save
+    /// checks a PKCS #12 file with the password of before while the change tries the new one and
+    /// puts it in place. The pointer must read, be synced and be the revision that the server
+    /// serves, or a power cut could bring back a revision whose file the new password does not
+    /// open: else nothing is written. A closed applier answers that the task stops, and nothing
+    /// changed.
+    fn under_applier(&self, hold: Option<&Hold>, change: impl FnOnce() -> Answer) -> Answer {
+        match (hold, &self.config) {
+            (Some(_), Some(manager)) => config::command::Transactions::of(manager)
+                .settle(None, None, None, |facts| {
+                    let durable = matches!(
+                        facts.pointer,
+                        config::command::Pointer::Synced(_) | config::command::Pointer::None
+                    );
+                    match durable && facts.serving_other.is_none() {
+                        true => change(),
+                        false => Err(Failure::Unwritten(Failed {
+                            step: Step::Pointer,
+                            cause: Cause::System(None),
+                        })),
+                    }
+                })
+                .unwrap_or(Err(Failure::Stopping)),
+            _ => change(),
+        }
+    }
+
+    /// After a write of `tls_pkcs12_password` over the stage of `hold`: remove the stage, whose
+    /// value does not open the file in force. A removal that fails keeps the stage from every read,
+    /// and the next settle removes it, as the password in place now opens the file.
+    fn replace_stage(&self, hold: Option<&Hold>) {
+        let Some(transaction) = hold.and_then(|hold| hold.replaced) else {
+            return;
+        };
+        match self.files.remove_stage(transaction) {
+            Ok(()) => {
+                self.book.publish_staging(None, Staging::None);
+            }
+            Err(failed) => {
+                tracing::warn!(target: TARGET, error = %failed, "the staged password of tls_pkcs12_file that the write replaced was not removed; the next settle removes it");
+                let words = Arc::from("a removal of the stage did not finish");
+                self.book.publish_staging(None, Staging::Unreadable(words));
             }
         }
     }
 
-    fn clear(&self, secret: NodeSecret) -> Answer {
-        self.settle(secret);
-        let unset = matches!(self.book.load().entry(secret).held, Held::Unset);
-        // Nothing to clear: no try, no generation and no reload, and the answer of the sync, so a
-        // retry of a clear whose sync failed ends with an answer that a crash cannot undo.
-        if unset && self.files.present(secret) == Ok(false) {
-            return Ok(answer(Reload::None, self.files.sync_node()));
+    fn settling(&self) -> Settling<'_> {
+        Settling {
+            files: &self.files,
+            book: &self.book,
+            listeners: self
+                .certificate
+                .as_ref()
+                .map(|certificate| &*certificate.listeners),
         }
-        let mut readers = self.readers(secret);
-        readers.try_candidate(None).map_err(Failure::Refused)?;
-        #[cfg(test)]
-        self.hooks.after_try();
-        match self.files.clear(secret) {
-            Outcome::Committed { done, synced } => {
-                let reload = match done || !unset {
-                    true => self.commit(secret, Held::Unset, &readers),
-                    false => Reload::None,
-                };
-                Ok(answer(reload, synced))
+    }
+
+    /// The settle of the timer: where the book keeps a stage, such as a promote whose syncs did
+    /// not pass, or `secrets/node/` lists a file of one, try `prune.lock` with no wait and settle. A held lock skips this tick, so a backup
+    /// never stalls the task.
+    fn settle_by_timer(&self) {
+        let Some(manager) = &self.config else {
+            return;
+        };
+        // The book alone does not tell: a write of a stage whose removal failed, or a promote whose
+        // rename ended unknown, leaves files that the book does not hold.
+        if !self.book.load().staging.kept() && !self.files.stage_listed() {
+            return;
+        }
+        let held = match state::prune_lock::PruneLock::try_take_if_made(&self.files.state_root()) {
+            Ok(state::prune_lock::Taken::Held(held)) => held,
+            Ok(state::prune_lock::Taken::Busy) => return,
+            Ok(state::prune_lock::Taken::Missing) => {
+                tracing::warn!(target: TARGET, "prune.lock is missing, so the staged password of tls_pkcs12_file is not settled; a restart of the server makes the file again");
+                return;
             }
-            Outcome::Uncommitted(failed) => Err(Failure::Unwritten(failed)),
-            Outcome::Unknown(failed) => {
-                self.unsettle(secret);
-                Err(Failure::Unknown(failed))
+            Err(error) => {
+                tracing::warn!(target: TARGET, %error, "prune.lock did not open, so the staged password of tls_pkcs12_file is not settled");
+                return;
+            }
+        };
+        let settled = self.settling().settle(manager, Some(&held));
+        drop(held);
+        self.health.store(Arc::new(self.book.load().problems()));
+        match settled {
+            Ok(settled) => {
+                settled.log();
+                if matches!(settled, Settled::Promoted(_))
+                    && let Some(certificate) = &self.certificate
+                {
+                    let generation = self
+                        .book
+                        .load()
+                        .entry(NodeSecret::TlsPkcs12Password)
+                        .generation;
+                    let listeners = &certificate.listeners;
+                    let _ = listeners.reload_password(
+                        &certificate.live,
+                        listeners.under(&certificate.live),
+                        generation,
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::debug!(target: TARGET, error = %error.logged(), "the settle of the timer did not run");
             }
         }
+    }
+
+    fn write(
+        &self,
+        secret: NodeSecret,
+        value: Secret,
+        deadline: Option<std::time::Instant>,
+    ) -> Answer {
+        secret.check(&value).map_err(Failure::BadValue)?;
+        let hold = self.hold_for(secret, deadline, true)?;
+        self.under_applier(hold.as_ref(), || {
+            self.settle(secret);
+            let mut readers = self.readers(secret);
+            readers
+                .try_candidate(Some(&value))
+                .map_err(Failure::Refused)?;
+            #[cfg(test)]
+            self.hooks.after_try();
+            match self.files.write(secret, &value) {
+                Outcome::Committed { done, synced } => {
+                    self.replace_stage(hold.as_ref());
+                    let held = Held::Set {
+                        value,
+                        changed_at: done,
+                    };
+                    Ok(answer(self.commit(secret, held, &readers), synced))
+                }
+                Outcome::Uncommitted(failed) => Err(Failure::Unwritten(failed)),
+                Outcome::Unknown(failed) => {
+                    self.unsettle(secret);
+                    Err(Failure::Unknown(failed))
+                }
+            }
+        })
+    }
+
+    fn clear(&self, secret: NodeSecret, deadline: Option<std::time::Instant>) -> Answer {
+        let hold = self.hold_for(secret, deadline, false)?;
+        self.under_applier(hold.as_ref(), || {
+            self.settle(secret);
+            let unset = matches!(self.book.load().entry(secret).held, Held::Unset);
+            // Nothing to clear: no try, no generation and no reload, and the answer of the sync, so a
+            // retry of a clear whose sync failed ends with an answer that a crash cannot undo.
+            if unset && self.files.present(secret) == Ok(false) {
+                return Ok(answer(Reload::None, self.files.sync_node()));
+            }
+            let mut readers = self.readers(secret);
+            readers.try_candidate(None).map_err(Failure::Refused)?;
+            #[cfg(test)]
+            self.hooks.after_try();
+            match self.files.clear(secret) {
+                Outcome::Committed { done, synced } => {
+                    let reload = match done || !unset {
+                        true => self.commit(secret, Held::Unset, &readers),
+                        false => Reload::None,
+                    };
+                    Ok(answer(reload, synced))
+                }
+                Outcome::Uncommitted(failed) => Err(Failure::Unwritten(failed)),
+                Outcome::Unknown(failed) => {
+                    self.unsettle(secret);
+                    Err(Failure::Unknown(failed))
+                }
+            }
+        })
     }
 }
 
@@ -630,12 +833,25 @@ pub struct Secrets {
 }
 
 impl Secrets {
+    #[cfg(test)]
     pub(crate) async fn write(&self, secret: NodeSecret, value: Secret) -> Answer {
+        self.write_until(secret, value, None).await
+    }
+
+    /// [`Secrets::write`], where a write of `tls_pkcs12_password` waits for `prune.lock` until
+    /// a little before `deadline`.
+    pub(crate) async fn write_until(
+        &self,
+        secret: NodeSecret,
+        value: Secret,
+        deadline: Option<std::time::Instant>,
+    ) -> Answer {
         let (reply, answer) = oneshot::channel();
         self.ask(
             Ask::Node(NodeAsk::Write {
                 secret,
                 value,
+                deadline,
                 reply,
             }),
             answer,
@@ -644,11 +860,28 @@ impl Secrets {
         .unwrap_or_else(|unanswered| Err(unanswered.of(Failure::Stopping, Failure::Lost)))
     }
 
+    #[cfg(test)]
     pub(crate) async fn clear(&self, secret: NodeSecret) -> Answer {
+        self.clear_until(secret, None).await
+    }
+
+    /// [`Secrets::clear`], with the deadline of [`Secrets::write_until`].
+    pub(crate) async fn clear_until(
+        &self,
+        secret: NodeSecret,
+        deadline: Option<std::time::Instant>,
+    ) -> Answer {
         let (reply, answer) = oneshot::channel();
-        self.ask(Ask::Node(NodeAsk::Clear { secret, reply }), answer)
-            .await
-            .unwrap_or_else(|unanswered| Err(unanswered.of(Failure::Stopping, Failure::Lost)))
+        self.ask(
+            Ask::Node(NodeAsk::Clear {
+                secret,
+                deadline,
+                reply,
+            }),
+            answer,
+        )
+        .await
+        .unwrap_or_else(|unanswered| Err(unanswered.of(Failure::Stopping, Failure::Lost)))
     }
 
     /// Add a key of TSIG: the whole key file written, then the new set in place, before the
@@ -736,15 +969,31 @@ pub fn spawn(
     runtime: &tokio::runtime::Handle,
     files: Files,
     book: Arc<SecretBook>,
-    (certificate, ways): (Option<Certificate>, Option<crate::outbound_ways::Ways>),
+    readers: (Option<Certificate>, Option<crate::outbound_ways::Ways>),
     tsig: tsig::TsigServed,
+) -> (Secrets, Stopper, Arc<ArcSwap<Vec<SecretProblem>>>) {
+    spawn_configured(runtime, files, book, readers, (tsig, None))
+}
+
+/// [`spawn`] with the manager of the applier, which a change of the PKCS #12 file and its password
+/// submits to, and which each settle of a staged password reads under its lock.
+pub fn spawn_configured(
+    runtime: &tokio::runtime::Handle,
+    files: Files,
+    book: Arc<SecretBook>,
+    (certificate, ways): (Option<Certificate>, Option<crate::outbound_ways::Ways>),
+    (tsig, config): (tsig::TsigServed, Option<Arc<config::ConfigManager>>),
 ) -> (Secrets, Stopper, Arc<ArcSwap<Vec<SecretProblem>>>) {
     spawn_with(runtime, files, book, |inner| {
         inner.tsig.1 = tsig;
         inner.certificate = certificate;
         inner.ways = ways;
+        inner.config = config;
     })
 }
+
+/// How often the task settles a stage that the book keeps.
+const SETTLE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// [`spawn`], with the hooks of a test of the try and the reload.
 #[cfg(test)]
@@ -779,6 +1028,8 @@ fn spawn_with(
         script: None,
         #[cfg(test)]
         hooks: tests::Hooks::default(),
+        config: None,
+        settle_every: SETTLE_EVERY,
     };
     shape(&mut inner);
     let (asks, waiting) = mpsc::channel(WAITING);
@@ -791,6 +1042,8 @@ fn spawn_with(
 /// end on a blocking thread, whether or not its caller still waits, so the stop is seen between two
 /// changes alone.
 async fn run(inner: Arc<Inner>, mut asks: mpsc::Receiver<Ask>, mut stopped: oneshot::Receiver<()>) {
+    let mut timer = tokio::time::interval(inner.settle_every);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         let ask = tokio::select! {
             biased;
@@ -799,6 +1052,13 @@ async fn run(inner: Arc<Inner>, mut asks: mpsc::Receiver<Ask>, mut stopped: ones
                 Some(ask) => ask,
                 None => return,
             },
+            _ = timer.tick() => {
+                let settling = Arc::clone(&inner);
+                if let Err(error) = tokio::task::spawn_blocking(move || settling.settle_by_timer()).await {
+                    tracing::error!(target: TARGET, error = %crate::ended(&error), "the settle of the staged password of tls_pkcs12_file ended without its answer");
+                }
+                continue;
+            }
         };
         let working = Arc::clone(&inner);
         match ask {
@@ -830,14 +1090,19 @@ async fn node(inner: &Arc<Inner>, ask: NodeAsk) {
         NodeAsk::Write {
             secret,
             value,
+            deadline,
             reply,
         } => (
             reply,
-            tokio::task::spawn_blocking(move || working.write(secret, value)).await,
+            tokio::task::spawn_blocking(move || working.write(secret, value, deadline)).await,
         ),
-        NodeAsk::Clear { secret, reply } => (
+        NodeAsk::Clear {
+            secret,
+            deadline,
             reply,
-            tokio::task::spawn_blocking(move || working.clear(secret)).await,
+        } => (
+            reply,
+            tokio::task::spawn_blocking(move || working.clear(secret, deadline)).await,
         ),
     };
     let answer = match answer {

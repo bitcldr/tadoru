@@ -115,6 +115,9 @@ pub struct ChangeAsk {
     pub reply: oneshot::Sender<ChangeAnswer>,
     /// Held until the change is answered and logged, and dropped then.
     pub permit: OwnedSemaphorePermit,
+    /// The end of the wait of the route, which a write of `tls_pkcs12_password` waits for
+    /// `prune.lock` within.
+    pub deadline: tokio::time::Instant,
     /// The charge of the body that the value of a write is read from, held with the value until the
     /// change is answered and logged, and dropped with the permit. So a change that the task still
     /// holds after the handler answered keeps the bytes of its body counted. `None` for a clear,
@@ -142,7 +145,7 @@ pub struct ChangeDone {
 }
 
 /// The change did not happen, or it is not known whether it did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangeFailed {
     BadValue(BadValue),
     /// A source of the running revision did not take the value, and nothing was written.
@@ -157,6 +160,13 @@ pub enum ChangeFailed {
     Lost,
     /// The server is stopping, and this change did not start.
     Stopping,
+    /// A staged password of a change of the PKCS #12 file waits for its settle, so the password
+    /// does not change alone. The words say why, and name no value. Nothing was written.
+    Pending(String),
+    /// `prune.lock` stayed held for the wait, as by a backup. Nothing was written.
+    Busy,
+    /// `prune.lock` is missing in a running server. Nothing was written.
+    LockMissing,
 }
 
 /// One name, and what it holds. No value.
@@ -502,6 +512,7 @@ async fn change(
         actor,
         reply,
         permit,
+        deadline: tokio::time::Instant::now() + control.wait,
         keep,
     });
     match control.ask(ask, answer).await {
@@ -570,7 +581,50 @@ fn answer_of(answered: ChangeAnswer) -> axum::response::Response {
              the change took is not known. The list shows what is in place",
         )
         .into_response(),
+        Err(ChangeFailed::Pending(words)) => pending(format!(
+            "a staged password of a change of the PKCS #12 file waits for its settle, so the \
+             password does not change alone: {words}. Read GET /api/node/secrets, and send the \
+             change again once the stage is settled"
+        ))
+        .into_response(),
+        Err(ChangeFailed::Busy) => lock_busy(),
+        Err(ChangeFailed::LockMissing) => lock_missing().into_response(),
     }
+}
+
+/// A staged password waits for its settle.
+pub(crate) fn pending(detail: impl Into<String>) -> Problem {
+    Problem::new(
+        StatusCode::CONFLICT,
+        "pkcs12-pending",
+        "A change of the PKCS #12 file waits for its settle",
+        detail,
+    )
+}
+
+/// `prune.lock` stayed held for the whole wait, as by a backup that copies.
+pub(crate) fn lock_busy() -> axum::response::Response {
+    let mut response = Problem::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "busy",
+        "Another request of this kind is running",
+        "prune.lock stayed held for the wait, as by a backup that copies the state root. Nothing \
+         was written. Try again when it ends",
+    )
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+    response
+}
+
+/// `prune.lock` is missing in a running server, which made it at its start.
+pub(crate) fn lock_missing() -> Problem {
+    unwritten(
+        "prune.lock is missing from the state root, so nothing was written. The server made it at \
+         its start and somebody removed it. Let a backup that runs finish, then restart the server, \
+         which makes it again",
+    )
 }
 
 fn nobody_answers() -> Problem {
@@ -623,7 +677,7 @@ fn bad_value(bad: BadValue) -> Problem {
     }
 }
 
-fn unwritten(detail: &str) -> Problem {
+pub(crate) fn unwritten(detail: &str) -> Problem {
     Problem::new(
         StatusCode::SERVICE_UNAVAILABLE,
         "secret-unwritten",
@@ -632,7 +686,7 @@ fn unwritten(detail: &str) -> Problem {
     )
 }
 
-fn uncertain(detail: impl Into<String>) -> Problem {
+pub(crate) fn uncertain(detail: impl Into<String>) -> Problem {
     Problem::new(
         StatusCode::SERVICE_UNAVAILABLE,
         "secret-uncertain",

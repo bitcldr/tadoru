@@ -444,8 +444,13 @@ fn refused(answered: &Answered, about: About, command: &str) -> String {
              this command"
         ),
         (429, _, _) | (_, Some(Kind::Busy), _) => format!(
-            "{nothing}another change of a secret is running on the server. Run this again once it \
-             ends"
+            "{nothing}another change of a secret is running on the server, or a backup that copies \
+             the state root holds prune.lock. Run this again once it ends"
+        ),
+        (_, Some(Kind::Pending), _) => format!(
+            "{nothing}a staged password of a change of the PKCS #12 file waits for its settle on \
+             the server, so the password does not change alone. The log of the server says what \
+             keeps it. Run this again once it is settled"
         ),
         (_, Some(Kind::Refused), About::Change(_, Change::Clear)) => String::from(
             "nothing changed: the server refused the clear: a running certificate source does not \

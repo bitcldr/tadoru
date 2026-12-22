@@ -88,6 +88,7 @@ async fn run(
                     reply,
                     permit,
                     keep,
+                    ..
                 } = ask;
                 let answer = Err(ChangeFailed::Stopping);
                 logged(secret, &actor, Kind::of(&change), &answer);
@@ -140,14 +141,16 @@ async fn change(secrets: Secrets, ask: ChangeAsk) {
         actor,
         reply,
         permit,
+        deadline,
         keep,
     } = ask;
     let mut reply = reply;
     let kind = Kind::of(&change);
+    let deadline = Some(deadline.into_std());
     let mut work = std::pin::pin!(async {
         match change {
-            SecretChange::Write(value) => secrets.write(secret, value).await,
-            SecretChange::Clear => secrets.clear(secret).await,
+            SecretChange::Write(value) => secrets.write_until(secret, value, deadline).await,
+            SecretChange::Clear => secrets.clear_until(secret, deadline).await,
         }
     });
     // A caller that goes away does not stop the change: the line says so, and the work goes on.
@@ -185,6 +188,9 @@ fn answer_of(answered: Answer) -> ChangeAnswer {
         Err(Failure::Unknown(_)) => Err(ChangeFailed::Unknown),
         Err(Failure::Lost) => Err(ChangeFailed::Lost),
         Err(Failure::Stopping) => Err(ChangeFailed::Stopping),
+        Err(Failure::Pending(words)) => Err(ChangeFailed::Pending(words)),
+        Err(Failure::Busy) => Err(ChangeFailed::Busy),
+        Err(Failure::LockMissing) => Err(ChangeFailed::LockMissing),
     }
 }
 
@@ -212,18 +218,18 @@ fn logged(secret: NodeSecret, actor: &str, kind: Kind, answer: &ChangeAnswer) {
         // before.
         Err(failed @ (ChangeFailed::Unknown | ChangeFailed::Lost)) => tracing::warn!(
             target: TARGET,
-            %secret, caller = %actor, change, result = failed_word(*failed),
+            %secret, caller = %actor, change, result = failed_word(failed),
             "a change of a secret of the node is not certain"
         ),
         Err(failed) => tracing::warn!(
             target: TARGET,
-            %secret, caller = %actor, change, result = failed_word(*failed),
+            %secret, caller = %actor, change, result = failed_word(failed),
             "a change of a secret of the node was not made"
         ),
     }
 }
 
-fn failed_word(failed: ChangeFailed) -> &'static str {
+fn failed_word(failed: &ChangeFailed) -> &'static str {
     match failed {
         ChangeFailed::BadValue(_) => "bad_value",
         ChangeFailed::Refused(_) => "refused",
@@ -231,6 +237,9 @@ fn failed_word(failed: ChangeFailed) -> &'static str {
         ChangeFailed::Unknown => "unknown",
         ChangeFailed::Lost => "lost",
         ChangeFailed::Stopping => "stopping",
+        ChangeFailed::Pending(_) => "pending",
+        ChangeFailed::Busy => "busy",
+        ChangeFailed::LockMissing => "lock_missing",
     }
 }
 

@@ -538,7 +538,13 @@ fn each_answer_of_a_write_has_its_words_and_no_value() {
         ),
         (
             problem(429, "busy", MARKER),
-            Err("nothing changed: another change of a secret is running"),
+            Err(
+                "nothing changed: another change of a secret is running on the server, or a backup",
+            ),
+        ),
+        (
+            problem(409, "pkcs12-pending", MARKER),
+            Err("nothing changed: a staged password of a change of the PKCS #12 file waits"),
         ),
         (
             problem(503, "secret-unwritten", MARKER),

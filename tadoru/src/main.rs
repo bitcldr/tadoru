@@ -1885,7 +1885,8 @@ fn serve_and_stop(
     };
 
     let routes = spawn_routes(&opened.runtime, &path.service, &snapshots, &reloading);
-    let secret_tasks = secret_tasks::spawn_secrets(&opened.runtime, opened.secrets, &reloading);
+    let secret_tasks =
+        secret_tasks::spawn_secrets(&opened.runtime, opened.secrets, &reloading, &manager);
 
     let outcome = match going_on {
         Err(error) => Err(error),
