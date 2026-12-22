@@ -1,9 +1,6 @@
-finding	a	crates/front/src/secrets.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the settle reads it"))]
 finding	a	crates/front/src/secrets/stage.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the pair writes a stage"))]
 finding	a	crates/front/src/secrets/stage.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the pair writes a stage"))]
 finding	a	crates/front/src/secrets/stage.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the pair writes a stage"))]
-finding	a	crates/front/src/secrets/stage.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the settle reads it"))]
-finding	a	crates/front/src/secrets/stage.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the settle reads it"))]
 finding	b	crates/acme/src/client.rs	-	a field under cfg(test): Fixture
 finding	b	crates/acme/src/client.rs	lookup	a statement under cfg(test): Self::Fixture
 finding	b	crates/acme/src/client.rs	open	a statement under cfg(test): Self::Fixture

@@ -10,24 +10,65 @@ use tadoru_core::{CommandId, NodeSecret, Secret};
 use super::*;
 use crate::certificates::testing::{fixture, placed};
 use crate::secrets::files::hooks::When;
-use crate::secrets::{Book, Entry, SecretBook};
+use crate::secrets::{Book, Entry, Outcome, SecretBook};
 
-/// A state root and its files of the secrets.
+/// A state root with a config root and a ledger, its files of the secrets and their book.
 pub(super) struct Node {
     pub(super) dir: tempfile::TempDir,
+    pub(super) manager: config::ConfigManager,
     pub(super) files: Files,
+    pub(super) book: SecretBook,
 }
 
 impl Node {
     pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let files = Files::new(dir.path().join("state"));
-        std::fs::create_dir(dir.path().join("state")).unwrap();
-        Self { dir, files }
+        let decided = |name: &str| config::Decided {
+            path: dir.path().join(name),
+            source: config::Source::Flag,
+        };
+        let roots = config::Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        config::prepare(&roots).unwrap();
+        state::testing::state_file(&roots.state.path).unwrap();
+        let manager = config::ConfigManager::open(&roots).unwrap();
+        manager.adopt(tadoru_core::UnixSeconds::new(100)).unwrap();
+        let files = Files::new(roots.state.path.clone());
+        let book = SecretBook::new(crate::secrets::open(&files));
+        Self {
+            dir,
+            manager,
+            files,
+            book,
+        }
     }
 
     pub(super) fn node(&self) -> PathBuf {
         self.dir.path().join("state/secrets/node")
+    }
+
+    /// Save a revision whose `tls_pkcs12_file` is `file`, under the command `id`.
+    pub(super) fn name(&self, id: &str, file: &Path) -> tadoru_core::Revision {
+        let text = std::fs::read_to_string(self.dir.path().join("config/node.toml")).unwrap();
+        let payload = config::Payload::ReplaceFile {
+            path: PathBuf::from("node.toml"),
+            content: format!("tls_pkcs12_file = {:?}\n{text}", file.to_str().unwrap()),
+        };
+        let command = config::Command {
+            id: CommandId::new(id).unwrap(),
+            origin: tadoru_core::ChangeOrigin::Api {
+                user: String::from("tester"),
+            },
+            revision: None,
+            payload,
+        };
+        self.manager
+            .submit(command, tadoru_core::UnixSeconds::new(200))
+            .unwrap()
+            .revision
     }
 
     /// A PKCS #12 fixture placed at mode 0600 under the root.
@@ -40,6 +81,38 @@ impl Node {
             transaction: Transaction::new(),
             command: CommandId::new(command).unwrap(),
             path: path.to_owned(),
+        }
+    }
+
+    /// Write the password in place, then a stage of `value` for `command` and `path`, and read the
+    /// book again, as a start does.
+    pub(super) fn staged(
+        &mut self,
+        in_place: &str,
+        command: &str,
+        path: &Path,
+        value: &str,
+    ) -> Record {
+        let written = self
+            .files
+            .write(NodeSecret::TlsPkcs12Password, &Secret::new(in_place));
+        assert!(matches!(written, Outcome::Committed { synced: Ok(()), .. }));
+        let record = self.record(command, path);
+        self.files
+            .write_stage(&record, &Secret::new(value))
+            .unwrap();
+        self.book = SecretBook::new(crate::secrets::open(&self.files));
+        record
+    }
+
+    pub(super) fn on_disk(&self) -> Option<String> {
+        std::fs::read_to_string(self.node().join("tls_pkcs12_password")).ok()
+    }
+
+    pub(super) fn in_book(&self) -> Option<String> {
+        match &self.book.load().entry(NodeSecret::TlsPkcs12Password).held {
+            Held::Set { value, .. } => Some(value.expose().to_owned()),
+            _ => None,
         }
     }
 

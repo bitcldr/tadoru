@@ -851,6 +851,18 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     if let Some(signal) = stops.pending() {
         return stopped_early(&signal, &stops, &reloading.reload, opened, path.telemetry);
     }
+    // A password staged with a change of the PKCS #12 file that the last run left, settled with
+    // the facts of the verified pointer before anything else reads it.
+    let settled = secrets::settle_at_start(
+        &opened.secrets.files,
+        &opened.secrets.book,
+        &reloading.listeners,
+        &manager,
+        || stops.pending(),
+    );
+    if let Err(signal) = settled {
+        return stopped_early(&signal, &stops, &reloading.reload, opened, path.telemetry);
+    }
     adopt_files(&manager)?;
     if let Some(signal) = stops.pending() {
         return stopped_early(&signal, &stops, &reloading.reload, opened, path.telemetry);

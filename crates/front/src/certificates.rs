@@ -30,7 +30,7 @@ use settings::TlsFiles;
 use sha2::{Digest, Sha256};
 use tadoru_core::{NodeSecret, Secret, SecretFault};
 
-use crate::secrets::{Book, Held, Staging};
+use crate::secrets::{Book, Held, Opens, Staging};
 use tadoru_core::CommandId;
 use zeroize::Zeroize;
 
@@ -540,6 +540,28 @@ pub(crate) fn tries_for<'a>(book: &'a Book, path: &Path, command: Option<&Comman
             Tries::StageThen(&stage.value, in_place)
         }
         _ => Tries::One(in_place),
+    }
+}
+
+/// Which of the two passwords opens the PKCS #12 file at `path`, and serves from it: `first`,
+/// then `then`, on one read of the file.
+pub(crate) fn pkcs12_opens(path: &Path, first: &Secret, then: Password<'_>) -> Opens {
+    let mut stamp = None;
+    let Ok(buffer) = pkcs12_read(path, None, &mut stamp) else {
+        return Opens::Neither;
+    };
+    let Some(bytes) = buffer.content() else {
+        return Opens::Neither;
+    };
+    if pkcs12_built(path, bytes, first).is_ok() {
+        return Opens::Stage;
+    }
+    match resolved(path, then) {
+        Ok(Some(secret)) if pkcs12_built(path, bytes, secret).is_ok() => Opens::InPlace,
+        Ok(None) if pkcs12_built(path, bytes, &Secret::new(String::new())).is_ok() => {
+            Opens::InPlace
+        }
+        _ => Opens::Neither,
     }
 }
 

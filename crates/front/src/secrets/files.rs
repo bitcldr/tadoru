@@ -227,7 +227,6 @@ impl Files {
 
     /// The path of the state root, for the lock of the prune beside it. A root that a descriptor
     /// holds names it through `/proc/self/fd`.
-    #[expect(dead_code, reason = "the settle reads it")]
     pub(crate) fn state_root(&self) -> PathBuf {
         match &self.root {
             Root::Path(path) => path.clone(),

@@ -1241,6 +1241,20 @@ impl Listeners {
         self.certificate_seen(snapshot, seen)
     }
 
+    /// Which of the two passwords opens the PKCS #12 file at `path`: `first`, then `then`, on one
+    /// read of the file, inside the gate of one read at a time.
+    pub(crate) fn pkcs12_opens(
+        &self,
+        path: &std::path::Path,
+        first: &tadoru_core::Secret,
+        then: certificates::Password<'_>,
+    ) -> crate::secrets::Opens {
+        let entered = self.pkcs12.enter();
+        let opens = certificates::pkcs12_opens(path, first, then);
+        drop(entered);
+        opens
+    }
+
     /// Read the files of `source` with the next attempt number. A PKCS #12 file is read inside
     /// the gate, which the caller entered as `entered`. The PEM files take no gate.
     fn read_source(

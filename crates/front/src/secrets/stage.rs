@@ -156,12 +156,10 @@ pub(crate) enum OnDisk {
 #[derive(Debug)]
 pub(crate) struct Looked {
     pub(crate) found: OnDisk,
-    #[cfg_attr(not(test), expect(dead_code, reason = "the settle reads it"))]
     pub(crate) leftovers: Vec<String>,
 }
 
 impl Looked {
-    #[expect(dead_code, reason = "the settle reads it")]
     fn record(&self) -> Option<&Record> {
         match &self.found {
             OnDisk::Stage { record, .. } | OnDisk::Spent { record } => Some(record),
@@ -391,7 +389,6 @@ pub(crate) enum Staging {
     /// failed, so the disk shows no stage.
     Promoting {
         path: PathBuf,
-        #[cfg_attr(not(test), expect(dead_code, reason = "the settle reads it"))]
         unlinked_unsynced: bool,
     },
 }
@@ -426,11 +423,13 @@ impl Staging {
     }
 
     /// Whether a new pair or a write of the password alone must wait for a settle.
-    #[expect(dead_code, reason = "the settle reads it")]
     pub(crate) fn kept(&self) -> bool {
         !matches!(self, Self::None)
     }
 }
+
+mod settle;
+pub(crate) use settle::{Opens, Settling};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

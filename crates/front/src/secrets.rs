@@ -34,7 +34,7 @@ use files::Opened;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use files::hooks::{INJECTED, When};
 pub use files::{Cause, Failed, Held, Outcome, PlacedRead, Step, read_placed};
-pub(crate) use stage::Staging;
+pub(crate) use stage::{Opens, Settling, Staging};
 pub use stage::{Record, Transaction, stage_seen};
 #[cfg(test)]
 pub(crate) use tests::Hooks;
@@ -150,7 +150,6 @@ impl SecretBook {
     /// Put `staging` in place, with `held` as the password in place where it is given, and move
     /// the generation of `tls_pkcs12_password`, so a read of the book before is installed by no
     /// commit and no watch. The settle of a stage is its one caller outside the tests.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the settle reads it"))]
     pub(crate) fn publish_staging(
         &self,
         held: Option<Held>,
@@ -562,6 +561,65 @@ pub fn open(files: &Files) -> Book {
         }),
         staging: Staging::of(&looked.found),
     }
+}
+
+/// How long a start waits between two tries of `prune.lock`, which a backup can hold.
+const START_TRY: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Settle a stage that the last run left, at a start, right after the recovery and before the
+/// adoption and the reconcile. `Live` holds revision 0 then, so the facts come from the verified
+/// pointer. Where there is a stage to settle, it takes `prune.lock` exclusive first, by tries with
+/// no wait, and `stopped` between two tries ends the wait: a backup that a stopped server left
+/// running holds its share. A lock file that is missing keeps the stage, with a warning: the start
+/// made it, so somebody removed it. `Err` holds the signal of a stop.
+pub fn settle_at_start<S>(
+    files: &Files,
+    book: &SecretBook,
+    listeners: &crate::listeners::Listeners,
+    manager: &config::ConfigManager,
+    mut stopped: impl FnMut() -> Option<S>,
+) -> Result<(), S> {
+    let looked = files.look_stage();
+    let nothing = matches!(looked.found, stage::OnDisk::None) && looked.leftovers.is_empty();
+    if nothing && !book.load().staging.kept() {
+        return Ok(());
+    }
+    let state_root = files.state_root();
+    let mut said = false;
+    let held = loop {
+        match state::prune_lock::PruneLock::try_take_if_made(&state_root) {
+            Ok(state::prune_lock::Taken::Held(held)) => break held,
+            Ok(state::prune_lock::Taken::Missing) => {
+                tracing::warn!(target: TARGET, "prune.lock is missing, so the staged password of tls_pkcs12_file stays; a restart of the server makes the file again");
+                return Ok(());
+            }
+            Ok(state::prune_lock::Taken::Busy) => {
+                if !std::mem::replace(&mut said, true) {
+                    tracing::info!(target: TARGET, "the start waits for prune.lock, which a backup holds, to settle the staged password of tls_pkcs12_file");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(target: TARGET, %error, "prune.lock did not open, so the staged password of tls_pkcs12_file stays");
+                return Ok(());
+            }
+        }
+        if let Some(signal) = stopped() {
+            return Err(signal);
+        }
+        std::thread::sleep(START_TRY);
+    };
+    let settling = Settling {
+        files,
+        book,
+        listeners: Some(listeners),
+    };
+    match settling.settle(manager, Some(&held)) {
+        Ok(settled) => settled.log(),
+        Err(error) => {
+            tracing::warn!(target: TARGET, error = %error.logged(), "the staged password of tls_pkcs12_file was not settled");
+        }
+    }
+    Ok(())
 }
 
 /// The handle of the task that sends it changes and reads the book.

@@ -270,12 +270,13 @@ crates/front/src/listeners/watch.rs	%error	1
 crates/front/src/listeners/watch.rs	%refusal	4
 crates/front/src/release_check/task.rs	%url	1
 crates/front/src/release_check/task.rs	%version	1
-crates/front/src/secrets.rs	%error	9
+crates/front/src/secrets.rs	%error	11
 crates/front/src/secrets.rs	%file	1
 crates/front/src/secrets.rs	%secret	7
 crates/front/src/secrets/routes.rs	%caller	4
 crates/front/src/secrets/routes.rs	%error	2
 crates/front/src/secrets/routes.rs	%secret	5
+crates/front/src/secrets/stage/settle.rs	%error	2
 crates/front/src/secrets/tsig/routes.rs	%caller	6
 crates/front/src/secrets/tsig/routes.rs	%error	2
 crates/front/src/secrets/tsig/routes.rs	%key	9
