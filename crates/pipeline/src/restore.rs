@@ -178,7 +178,6 @@ impl DnsService {
     pub fn survey(&self, name: &Name<'_>, page: &cached::Page, now: Instant) -> cached::Survey {
         let policy = self.inner.policy.load();
         let settings = &policy.settings;
-        let generation = policy.cache_generation;
         let mut counted = cached::BelowNames::new();
         let mut below = settings.privacy.store_names.then_some(&mut counted);
         // The clock of the survey: a copy past its deadline holds no cut, as a query reads it now.
@@ -186,10 +185,7 @@ impl DnsService {
         let stub = policy.stub_of(name, RecordType::A, &clock);
         let part = policy.part_of(name, RecordType::A, &clock);
         let ds_part = policy.part_of(name, RecordType::DS, &clock);
-        let parts: Vec<tadoru_core::Partition> = std::iter::once(generation.into())
-            .chain(policy.stubs.iter().map(|stub| stub.partition(generation)))
-            .chain(policy.forward_parts())
-            .collect();
+        let parts = crate::held_names::parts_of(&policy);
         let shown = cache::Shown::new(&parts);
         let mut answers =
             self.inner
@@ -278,8 +274,26 @@ impl DnsService {
             }
             None
         });
-        let (below, more) = counted.page(page);
+        let (mut below, more) = counted.page(page);
         let names = settings.privacy.store_names;
+        // The names with a state to count, and the names directly below, whose states the list
+        // says. A browse that lists no name keeps the first alone.
+        let held = self.held_names(&policy, &parts, now, &mut |at, held| {
+            held.is_troubled() || (names && at.parent().is_some_and(|above| above == *name))
+        });
+        let mut states = cached::HeldCounts::default();
+        let mut directly = std::collections::HashMap::new();
+        for (at, held) in held {
+            states.add(&held);
+            if at.parent().is_some_and(|above| above == *name)
+                && let Some(label) = at.labels().next().and_then(cached::Label::new)
+            {
+                directly.insert(label, held);
+            }
+        }
+        for label in &mut below {
+            label.held = directly.remove(&label.label).unwrap_or_default();
+        }
         if !names {
             for entry in &mut answers.entries {
                 entry.stub = None;
@@ -305,10 +319,12 @@ impl DnsService {
                 cut
             }),
             below,
+            labels: counted.labels(),
             more,
             names_hidden: !names,
             totals: cached::Totals {
                 answers: answers.totals,
+                states,
                 tailored: tailored_totals,
                 delegations: delegation_totals,
                 spans: self.inner.cache.span_totals_within(&shown),

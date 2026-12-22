@@ -29,7 +29,7 @@ fn serving(settings: Settings, names: &[&str]) -> DnsService {
     service
 }
 
-fn tailor(service: &DnsService, text: &str) {
+pub(super) fn tailor(service: &DnsService, text: &str) {
     service.inner.scoped.insert(
         &at(text),
         RecordType::A,

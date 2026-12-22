@@ -54,6 +54,7 @@ mod expire;
 pub mod flattened;
 mod forward;
 mod gate;
+mod held_names;
 mod identity;
 mod meters;
 mod notify;

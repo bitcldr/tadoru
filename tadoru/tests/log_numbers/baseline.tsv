@@ -395,7 +395,7 @@ crates/tasks/src/zone_clock.rs	%way_out	4
 crates/tasks/src/zone_clock.rs	format!way_out	1
 crates/zone-store/src/journal/rewrite.rs	%error	1
 crates/zone-store/src/journal/rewrite.rs	%path	1
-tadoru/src/cache_routes.rs	%error	2
+tadoru/src/cache_routes.rs	%error	3
 tadoru/src/cli.rs	%error	1
 tadoru/src/cli.rs	%path	1
 tadoru/src/client_identity.rs	%error	1

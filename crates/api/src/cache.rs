@@ -1,4 +1,5 @@
-//! The two cache routes: a browse of what the cache holds at a name, and a flush.
+//! The cache routes: a browse of what the cache holds at a name, a search over every cached name,
+//! and a flush.
 //!
 //! The handlers write nothing and hold no store. A request travels over a channel to a task in the
 //! binary, which runs it against the query path and answers on a oneshot. `api` must not depend on
@@ -14,16 +15,18 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::IntoResponse as _;
 use dns_proto::Name;
 use serde::Serialize;
-use tadoru_core::cached::{Flush, Flushed, Label, Page, Survey};
+use tadoru_core::cached::{Flush, Flushed, Label, Order, Page, Survey};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+
+pub mod names;
 
 use crate::problem::Problem;
 use crate::{ApiState, WRITE_TIMEOUT, auth};
 
 /// The end of the channel the API holds.
 ///
-/// One browse at a time and one flush at a time, each with its own permit, so a viewer who browses
-/// in a loop cannot hold off an operator's flush. The permit travels inside the request until the
+/// One browse or search at a time and one flush at a time, each with its own permit, so a viewer
+/// who browses in a loop cannot hold off an operator's flush. The permit travels inside the request until the
 /// work ends. A handler that gave up at its wait otherwise frees it while the first flush still
 /// runs, and a retry then runs beside it.
 #[derive(Debug, Clone)]
@@ -61,6 +64,7 @@ impl CacheControl {
 #[derive(Debug)]
 pub enum CacheAsk {
     Survey(SurveyAsk),
+    Search(names::SearchAsk),
     Flush(FlushAsk),
 }
 
@@ -112,6 +116,19 @@ pub struct Browse {
     /// List the labels after this one, which is the `more` of the page before.
     #[param(example = "www")]
     pub after: Option<String>,
+    /// The order of the labels: `name` by default, or `most-names` for the label with the most names
+    /// first. The order `most-names` has one page, so it takes no `after`, and `below_total` says
+    /// how many labels there are.
+    #[param(value_type = Option<LabelOrder>, example = "name")]
+    pub order: Option<String>,
+}
+
+/// The order in which a browse lists the labels below a name.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum LabelOrder {
+    Name,
+    MostNames,
 }
 
 /// What a value of one type is.
@@ -228,6 +245,12 @@ pub struct CutEntry {
 pub struct BelowEntry {
     pub label: String,
     pub names: usize,
+    /// What the answer cache holds at the name of the label itself, one per type. Empty where it
+    /// holds nothing there, as where only the names below the label are cached.
+    pub types: Vec<names::TypeState>,
+    /// The state of the denial of the name of the label, `live` or `stale`, and `null` where the
+    /// cache holds none.
+    pub does_not_exist: Option<names::NameState>,
 }
 
 /// How much the answer cache holds.
@@ -241,6 +264,10 @@ pub struct AnswerTotals {
     /// They stay until eviction or their time to live removes them.
     pub older: usize,
     pub bytes: usize,
+    /// How many of `names` have a type that failed.
+    pub failed: usize,
+    /// How many of `names` hold something stale.
+    pub stale: usize,
 }
 
 /// How much the store of tailored answers holds.
@@ -310,8 +337,11 @@ pub struct CacheView {
     /// stub routes the name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delegation: Option<CutEntry>,
-    /// The labels directly below the name, in canonical order.
+    /// The labels directly below the name, in the order that `order` asks for.
     pub below: Vec<BelowEntry>,
+    /// How many labels are directly below the name, on this page or not. 0 where `store_names` is
+    /// off.
+    pub below_total: usize,
     /// The `after` of the next page, or `null` on the last page.
     pub more: Option<String>,
     /// `true` where `store_names` is off. Then `below` lists nothing, so the answer names no name
@@ -395,29 +425,9 @@ pub(crate) async fn browse(
     let Some(name) = name_of(text) else {
         return Problem::bad_request(format!("name: {text:?} is not a name")).into_response();
     };
-    let limit = match asked.limit.as_deref() {
-        None => Page::DEFAULT,
-        Some(text) => match text.parse::<usize>() {
-            Ok(limit) => limit,
-            Err(_) => {
-                return Problem::bad_request(format!("limit: {text:?} is not a number"))
-                    .into_response();
-            }
-        },
-    };
-    let after = match asked.after.as_deref() {
-        None => None,
-        Some(text) => match label_of(text) {
-            Some(label) => Some(label),
-            None => {
-                return Problem::bad_request(format!("after: {text:?} is not one label"))
-                    .into_response();
-            }
-        },
-    };
-    let Some(page) = Page::new(limit, after) else {
-        return Problem::bad_request(format!("limit: {limit} is outside 1 to {}", Page::MOST))
-            .into_response();
+    let page = match page_of(&asked) {
+        Ok(page) => page,
+        Err(detail) => return Problem::bad_request(detail).into_response(),
     };
     let Ok(permit) = Arc::clone(&control.browsing).try_acquire_owned() else {
         return busy("another browse is running");
@@ -443,6 +453,42 @@ pub(crate) async fn browse(
     let clients = snapshot.server.store_clients();
     drop(snapshot);
     Json(view_of(survey, names, clients)).into_response()
+}
+
+/// The page that a browse asks for, or why it asks for none.
+fn page_of(asked: &Browse) -> Result<Page, String> {
+    let limit = limit_of(asked.limit.as_deref())?;
+    let after = match asked.after.as_deref() {
+        None => None,
+        Some(text) => {
+            Some(label_of(text).ok_or_else(|| format!("after: {text:?} is not one label"))?)
+        }
+    };
+    let order = match (asked.order.as_deref(), &after) {
+        (None | Some("name"), _) => Order::Name,
+        (Some("most-names"), None) => Order::MostNames,
+        (Some("most-names"), Some(_)) => {
+            return Err(String::from(
+                "order: `most-names` has one page, so it takes no `after`",
+            ));
+        }
+        (Some(other), _) => {
+            return Err(format!("order: {other:?} is not `name` or `most-names`"));
+        }
+    };
+    Page::new(limit, after)
+        .map(|page| page.ordered(order))
+        .ok_or_else(|| format!("limit: {limit} is outside 1 to {}", Page::MOST))
+}
+
+/// The number of a `limit`, whose range the page checks.
+fn limit_of(limit: Option<&str>) -> Result<usize, String> {
+    match limit {
+        None => Ok(Page::DEFAULT),
+        Some(text) => text
+            .parse()
+            .map_err(|_| format!("limit: {text:?} is not a number")),
+    }
 }
 
 /// Remove entries from the cache: at one name, at a name and every name below it, or everything.
@@ -735,14 +781,20 @@ fn view_of(survey: Survey, names: bool, clients: bool) -> CacheView {
             })
             .collect(),
     });
+    let below_total = if names { survey.labels } else { 0 };
     let (below, more) = match names {
         true => (
             survey
                 .below
                 .into_iter()
-                .map(|below| BelowEntry {
-                    label: below.label.to_string(),
-                    names: below.names,
+                .map(|below| {
+                    let (types, does_not_exist) = names::states_of(below.held);
+                    BelowEntry {
+                        label: below.label.to_string(),
+                        names: below.names,
+                        types,
+                        does_not_exist,
+                    }
                 })
                 .collect(),
             survey.more.map(|more| more.to_string()),
@@ -766,6 +818,7 @@ fn view_of(survey: Survey, names: bool, clients: bool) -> CacheView {
         tailored,
         delegation,
         below,
+        below_total,
         more,
         names_hidden: !names,
         totals: CacheTotals {
@@ -773,6 +826,8 @@ fn view_of(survey: Survey, names: bool, clients: bool) -> CacheView {
                 names: totals.answers.names,
                 older: totals.answers.older,
                 bytes: totals.answers.bytes,
+                failed: totals.states.failed,
+                stale: totals.states.stale,
             },
             tailored: TailoredTotals {
                 answers: totals.tailored.answers,
@@ -800,7 +855,9 @@ mod tests {
     use axum::http::Request;
     use dns_proto::{Class, RData, Record, RecordType, Ttl};
     use tadoru_core::Role;
-    use tadoru_core::cached::{Below, Kind, TailoredAnswer, Totals};
+    use tadoru_core::cached::{
+        Below, Found, Held, HeldCounts, HeldName, HeldState, HeldType, Kind, TailoredAnswer, Totals,
+    };
     use tower::ServiceExt as _;
 
     /// What the fake task answers a browse with: a record at the name, a tailored answer with its
@@ -845,24 +902,64 @@ mod tests {
             below: vec![Below {
                 label: Label::new(b"hiddenlabel").unwrap(),
                 names: 2,
+                held: mixed(),
             }],
+            labels: 41,
             more: Some(Label::new(b"hiddenlabel").unwrap()),
             names_hidden: false,
-            totals: Totals::default(),
+            totals: Totals {
+                states: HeldCounts {
+                    failed: 24,
+                    stale: 39,
+                },
+                ..Totals::default()
+            },
+        }
+    }
+
+    /// A live type, a failed type, and a stale denial of the whole name.
+    fn mixed() -> Held {
+        let held = |rtype, state| HeldType { rtype, state };
+        Held {
+            types: vec![
+                held(RecordType::A, HeldState::Live),
+                held(RecordType::AAAA, HeldState::Failed),
+            ],
+            does_not_exist: Some(HeldState::Stale),
+        }
+    }
+
+    /// What the fake task answers a search with: one name and a next page.
+    fn found() -> Found {
+        let name = Name::from_text("foundname.example").unwrap();
+        Found {
+            names: vec![HeldName {
+                name: name.clone(),
+                held: mixed(),
+            }],
+            more: Some(name),
+            total: 7,
+            counts: HeldCounts {
+                failed: 3,
+                stale: 2,
+            },
+            names_hidden: false,
         }
     }
 
     /// How the fake task answers a flush.
     #[derive(Clone, Copy)]
-    enum Answering {
+    pub(super) enum Answering {
         /// With counts of one each, and the snapshot on disk as given.
         Promptly(OnDisk),
+        /// The same, and never a search, whose request and permit it holds.
+        NoSearch(OnDisk),
         /// Never, holding each request and its permit.
         Never,
     }
 
     /// A router whose cache routes a fake task answers, for a caller of `role`.
-    fn served(
+    pub(super) fn served(
         role: Role,
         answering: Answering,
         wait: Duration,
@@ -877,7 +974,13 @@ mod tests {
                     (CacheAsk::Survey(survey), _) => {
                         let _ = survey.reply.send(canned(&survey.name));
                     }
-                    (CacheAsk::Flush(flush), Answering::Promptly(on_disk)) => {
+                    (CacheAsk::Search(search), Answering::Promptly(_)) => {
+                        let _ = search.reply.send(found());
+                    }
+                    (
+                        CacheAsk::Flush(flush),
+                        Answering::Promptly(on_disk) | Answering::NoSearch(on_disk),
+                    ) => {
                         let flushed = Flushed {
                             answers: 1,
                             tailored: 1,
@@ -887,7 +990,7 @@ mod tests {
                         };
                         let _ = flush.reply.send(FlushOutcome { flushed, on_disk });
                     }
-                    (asked, Answering::Never) => held.push(asked),
+                    (asked, _) => held.push(asked),
                 }
             }
         });
@@ -898,11 +1001,14 @@ mod tests {
         )
     }
 
-    fn prompt(role: Role) -> (tempfile::TempDir, Router, String) {
+    pub(super) fn prompt(role: Role) -> (tempfile::TempDir, Router, String) {
         served(role, Answering::Promptly(OnDisk::Removed), WRITE_TIMEOUT)
     }
 
-    async fn call(router: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, String) {
+    pub(super) async fn call(
+        router: &Router,
+        request: Request<Body>,
+    ) -> (StatusCode, HeaderMap, String) {
         let response = router.clone().oneshot(request).await.unwrap();
         let (status, headers) = (response.status(), response.headers().clone());
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
@@ -948,7 +1054,21 @@ mod tests {
             "example.com. 200 IN A 192.0.2.1"
         );
         assert_eq!(answered["tailored"][0]["network"], "198.51.100.0/24");
-        assert_eq!(answered["below"][0]["label"], "hiddenlabel");
+        assert_eq!(
+            answered["below"][0],
+            serde_json::json!({
+                "label": "hiddenlabel",
+                "names": 2,
+                "types": [
+                    {"type": "A", "state": "live"},
+                    {"type": "AAAA", "state": "failed"},
+                ],
+                "does_not_exist": "stale",
+            })
+        );
+        assert_eq!(answered["below_total"], 41);
+        assert_eq!(answered["totals"]["answers"]["failed"], 24);
+        assert_eq!(answered["totals"]["answers"]["stale"], 39);
         assert_eq!(answered["stub"], "hiddenstub.example.");
         assert_eq!(answered["denied_by"], "hiddendenier.example.");
         assert_eq!(answered["entries"][0]["stub"], "hiddenstub.example.");
@@ -987,6 +1107,7 @@ mod tests {
         let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(answered["names_hidden"], true);
         assert_eq!(answered["more"], serde_json::Value::Null);
+        assert_eq!(answered["below_total"], 0);
         assert_eq!(
             answered["entries"][0]["kind"], "records",
             "the name sent still answers"
@@ -1002,12 +1123,32 @@ mod tests {
             "?limit=1001",
             "?limit=many",
             "?after=a.b",
+            "?order=size",
+            "?order=most-names&after=www",
             "?name=b%C3%BCcher.example",
             "?name=a..b",
         ] {
             let (status, _, body) = call(&router, browse_as(&token, query)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
         }
+    }
+
+    /// The order reaches the page that the task gets, and the order of the names is the default.
+    #[test]
+    fn a_browse_reads_its_order() {
+        let ordered = |order: Option<&str>| {
+            page_of(&Browse {
+                name: None,
+                limit: None,
+                after: None,
+                order: order.map(String::from),
+            })
+            .unwrap()
+        };
+        let page = |order| Page::new(Page::DEFAULT, None).unwrap().ordered(order);
+        assert_eq!(ordered(None), page(Order::Name));
+        assert_eq!(ordered(Some("name")), page(Order::Name));
+        assert_eq!(ordered(Some("most-names")), page(Order::MostNames));
     }
 
     /// A flush answers the counts, and each body that asks for nothing or two things is a 422.

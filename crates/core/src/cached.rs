@@ -3,6 +3,12 @@
 //! Here because two crates that do not depend on each other both need it. The query path does the
 //! work, and the API answers with it. No tokio and no serde, which this crate has neither of.
 
+mod held;
+
+pub use held::{
+    Found, Held, HeldCounts, HeldName, HeldState, HeldType, Search, SearchText, Trouble,
+};
+
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::net::IpAddr;
@@ -326,9 +332,22 @@ impl BelowNames {
         self.labels.get(label).map_or(0, HashSet::len)
     }
 
-    /// One page of the labels, in the canonical order of RFC 4034 section 6.1, and the `after` of
-    /// the next page where another label follows this one.
+    /// How many labels are directly below the browsed name.
+    pub fn labels(&self) -> usize {
+        self.labels.len()
+    }
+
+    /// Every name counted, each once.
+    pub fn names(&self) -> impl Iterator<Item = &Name<'static>> {
+        self.labels.values().flatten()
+    }
+
+    /// One page of the labels, and the `after` of the next page where another label follows this
+    /// one. A page in the order [`Order::MostNames`] has no next page.
     pub fn page(&self, page: &Page) -> (Vec<Below>, Option<Label>) {
+        if page.order == Order::MostNames {
+            return (self.most_names(page.limit), None);
+        }
         let after = match &page.after {
             Some(after) => Bound::Excluded(after),
             None => Bound::Unbounded,
@@ -340,6 +359,7 @@ impl BelowNames {
             .map(|(label, names)| Below {
                 label: label.clone(),
                 names: names.len(),
+                held: Held::default(),
             })
             .collect();
         let more = match listed.next() {
@@ -347,6 +367,26 @@ impl BelowNames {
             None => None,
         };
         (below, more)
+    }
+
+    /// The `limit` labels with the most names, and labels with as many names in canonical order.
+    fn most_names(&self, limit: usize) -> Vec<Below> {
+        let mut ranked: Vec<(&Label, usize)> = self
+            .labels
+            .iter()
+            .map(|(label, names)| (label, names.len()))
+            .collect();
+        // The map gives the labels in canonical order, and the sort is stable.
+        ranked.sort_by_key(|(_, names)| std::cmp::Reverse(*names));
+        ranked
+            .into_iter()
+            .take(limit)
+            .map(|(label, names)| Below {
+                label: label.clone(),
+                names,
+                held: Held::default(),
+            })
+            .collect()
     }
 }
 
@@ -398,11 +438,23 @@ pub struct CutTotals {
     pub bytes: usize,
 }
 
+/// The order in which a browse lists the labels below a name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Order {
+    /// The canonical order of RFC 4034 section 6.1.
+    #[default]
+    Name,
+    /// The label with the most names at or below it first. A browse in this order has one page: the
+    /// counts move between two browses, so no label says where the next page starts.
+    MostNames,
+}
+
 /// Which labels below a name one browse lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
     limit: usize,
     after: Option<Label>,
+    order: Order,
 }
 
 impl Page {
@@ -414,9 +466,16 @@ impl Page {
     /// A page of `limit` labels after `after`, or `None` where `limit` is outside 1 to
     /// [`Page::MOST`].
     pub fn new(limit: usize, after: Option<Label>) -> Option<Self> {
-        (1..=Self::MOST)
-            .contains(&limit)
-            .then_some(Self { limit, after })
+        (1..=Self::MOST).contains(&limit).then_some(Self {
+            limit,
+            after,
+            order: Order::Name,
+        })
+    }
+
+    /// The same page in `order`.
+    pub fn ordered(self, order: Order) -> Self {
+        Self { order, ..self }
     }
 
     /// The most labels listed.
@@ -435,6 +494,8 @@ impl Page {
 pub struct Below {
     pub label: Label,
     pub names: usize,
+    /// What the answer cache holds at the name of the label itself.
+    pub held: Held,
 }
 
 /// How much the span store holds, whole.
@@ -454,6 +515,9 @@ pub struct SpanTotals {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Totals {
     pub answers: AnswerTotals,
+    /// How many names of the answer cache have a type that failed, and how many hold something
+    /// stale.
+    pub states: HeldCounts,
     pub tailored: TailoredTotals,
     pub delegations: CutTotals,
     pub spans: SpanTotals,
@@ -477,9 +541,11 @@ pub struct Survey {
     /// or the walk from the root. `None` where neither holds one, as in the forwarding mode outside
     /// every stub.
     pub delegation: Option<Cut>,
-    /// The labels of this page, in the canonical order of RFC 4034 section 6.1. Empty where
-    /// `names_hidden` is set.
+    /// The labels of this page, in the order the page asks for. Empty where `names_hidden` is set.
     pub below: Vec<Below>,
+    /// How many labels are directly below the name, on this page or not. Zero where `names_hidden`
+    /// is set.
+    pub labels: usize,
     /// The `after` of the next page, or `None` for the last page.
     pub more: Option<Label>,
     /// Whether `store_names` is off, so the browse names no name the caller did not send.

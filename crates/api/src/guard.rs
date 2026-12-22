@@ -354,6 +354,8 @@ pub const ROUTES: &[Route] = &[
     // No socket: the offline `tadoru blocklist export` reads the config root.
     read(crate::list_import::export::PATH, Needs::Viewer, false),
     read("/api/cache", Needs::Viewer, true),
+    // No socket: no command of the command line searches the cached names.
+    read("/api/cache/names", Needs::Viewer, false),
     read("/api/zones", Needs::Viewer, true),
     read("/api/zones/{id}", Needs::Viewer, true),
     read("/api/zones/{id}/records", Needs::Viewer, true),

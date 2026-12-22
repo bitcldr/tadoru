@@ -247,6 +247,7 @@ pub fn router() -> Router<ApiState> {
             get(crate::list_import::export::export_entries),
         )
         .route("/cache", get(crate::cache::browse))
+        .route("/cache/names", get(crate::cache::names::find))
         .route("/cache/flush", post(crate::cache::flush))
         .route("/dns-client", post(crate::dns_client::route::ask_server));
     let router =
@@ -304,6 +305,7 @@ const OTHER_PATHS: &[&str] = &[
     "/api/blocking/import",
     "/api/blocking/export",
     "/api/cache",
+    "/api/cache/names",
     "/api/cache/flush",
     "/api/dns-client",
     "/api/zone-clock/resume",
@@ -1233,6 +1235,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::info::read,
         crate::search::search,
         crate::cache::browse,
+        crate::cache::names::find,
         crate::cache::flush,
         crate::dns_client::route::ask_server,
         crate::zone_clock_resume::resume,
@@ -1359,6 +1362,12 @@ pub(crate) fn now_seconds() -> i64 {
         crate::cache::CutEntry,
         crate::cache::CutServer,
         crate::cache::BelowEntry,
+        crate::cache::LabelOrder,
+        crate::cache::names::CachedNames,
+        crate::cache::names::CachedName,
+        crate::cache::names::TypeState,
+        crate::cache::names::NameState,
+        crate::cache::names::TroubleState,
         crate::cache::CacheTotals,
         crate::cache::AnswerTotals,
         crate::cache::TailoredTotals,

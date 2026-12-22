@@ -2745,6 +2745,9 @@ mod snapshots;
 /// The flush and the browse of the three stores, through `DnsService`.
 pub(crate) mod browsing;
 
+/// The states in a browse, and the search over every cached name.
+mod held_names;
+
 /// The Extended DNS Errors `handle` writes.
 mod extended_errors;
 
