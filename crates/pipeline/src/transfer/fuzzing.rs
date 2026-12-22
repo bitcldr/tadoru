@@ -583,6 +583,7 @@ fn stream_input(data: &[u8]) -> Option<Input<'_>> {
 
 /// The checks of the module documentation, for the target: `None` where the input is not of the
 /// stream mode, and the rule that failed otherwise.
+#[cfg(any(fuzzing, debug_assertions))]
 pub async fn stream_for_fuzzing(data: &[u8]) -> Option<Result<(), String>> {
     if let Some(checked) = checked(data).await {
         return Some(checked.map(|_| ()));

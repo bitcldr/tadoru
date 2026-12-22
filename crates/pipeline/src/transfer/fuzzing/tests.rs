@@ -526,6 +526,7 @@ pub(super) fn with_id(mut input: Vec<u8>, id: u16) -> Vec<u8> {
 /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p pipeline seeds` writes them, and each passes the
 /// checks with the outcome it was written for. So each seed reaches its branch, and a check
 /// that a seed reaches fails here, not first in CI.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn seeds_of_the_stream_mode_hold() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/pipeline");
@@ -589,6 +590,7 @@ fn asked_of_seed<'a>(query: &'a [u8], signed: Option<&'a [u8]>) -> Asked<'a> {
 /// seal of another transfer, whose chain starts at another request MAC, fails. Break: the first
 /// message not signed over the request MAC, or the seal of a transfer skipping every second
 /// message.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn the_messages_of_a_signed_transfer_check_in_order() {
     let _now = FixedNow::at(NOW);
@@ -642,6 +644,7 @@ async fn the_seal_follows_the_request() {
 /// A signed answer of one message checks with `Asked`: the current IXFR of `home.arpa` passes,
 /// and fails with one octet of its MAC changed, and with a time that the check refuses.
 /// Break: the check of the MAC left out, or each answer signed 301 seconds off.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_signed_answer_of_one_message_checks() {
     let _now = FixedNow::at(NOW);
@@ -673,6 +676,7 @@ async fn a_signed_answer_of_one_message_checks() {
 
 /// An answer to a request with no record carries none. Break: the rule of the answer with no
 /// signature left out of `signature_rules`.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn an_unsigned_answer_carries_no_record() {
     let _now = FixedNow::at(NOW);
@@ -1074,6 +1078,7 @@ async fn nothing_follows_the_end_of_a_transfer() {
 /// Every seed and every regression of the target that is of the stream mode passes it, so a
 /// regression of a transfer runs under `cargo test` as the target runs it.
 /// `tests/regressions.rs` replays the regressions through `handle` alone.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn every_input_of_the_stream_mode_passes() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz");

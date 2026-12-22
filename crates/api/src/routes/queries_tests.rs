@@ -14,6 +14,7 @@ use crate::routes::tests::{
 
 /// The query log answers a range, filters by client, and pages. Every role
 /// reads it, which is what `viewer` is for.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn the_query_log_answers_a_range() {
     let (_dir, router, _) = served();
@@ -136,6 +137,7 @@ fn names_of(page: &serde_json::Value) -> Vec<String> {
 /// Each parameter of the cursor, on the two rows of the test server, at 1000 and 2000, whose ids
 /// the log gives. Break: a route that drops the ceiling of `before`, or reads `limit` past the
 /// reader's bound, fails here.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn the_query_log_answers_each_cursor_parameter() {
     let (_dir, router, _) = served();
@@ -594,6 +596,7 @@ fn the_parameters_of_the_query_log_are_optional_query_parameters() {
 /// `one.example.` at 1000 and a forwarded one for `two.example.` at 2000, both type A, NOERROR,
 /// `applied`, from `kids-tablet` of the group `kids`. The matching of each column is the test
 /// of `state`; this one holds the wiring.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn the_query_log_reads_each_filter() {
     let (_dir, router, _) = served();
@@ -1429,6 +1432,7 @@ async fn an_operator_can_clear_the_client_column() {
 /// names off counts a row that holds an upstream alone as still carrying a name, and the
 /// redaction of `name` clears it. Breaks: leave the upstream out of `carrying`, and the count
 /// is 2. Leave it out of the redaction, and the row keeps it.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn the_upstream_comes_back_and_the_name_covers_it() {
     let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);

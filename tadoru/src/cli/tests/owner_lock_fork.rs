@@ -10,6 +10,7 @@
 use std::path::Path;
 
 use super::*;
+#[cfg(debug_assertions)]
 use crate::cli::archive::backup;
 
 /// How long the child holds the lock: far longer than a test takes to ask for the claim, so a take
@@ -58,6 +59,7 @@ fn a_claim_waits_for_a_forked_child_that_holds_the_lock() {
 /// refused for a lock that a forked child holds: it waits for the child and writes its archive,
 /// where it said "so something else holds it". The witness listing and the rewrite wait the same.
 /// Break: take the lock in `backup_reporting`, in `witness_list` or in the rewrite with no wait.
+#[cfg(debug_assertions)]
 #[test]
 fn a_backup_and_the_commands_that_stop_the_server_wait_for_a_forked_child() {
     let (dir, roots) = adopted();

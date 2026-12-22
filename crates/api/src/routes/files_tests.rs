@@ -6,7 +6,9 @@ use crate::routes::*;
 use axum::body::Body;
 use tadoru_core::Role;
 
-use crate::routes::tests::{call, get, patch, served, signed, wait_for_rows, with_unplaced_log};
+#[cfg(debug_assertions)]
+use crate::routes::tests::wait_for_rows;
+use crate::routes::tests::{call, get, patch, served, signed, with_unplaced_log};
 
 /// One setting changed, and the rest of the file left alone. The comments are
 /// what a program writing the whole file back would lose.
@@ -219,6 +221,7 @@ async fn turning_names_off_while_the_log_opens_reports_an_unknown_count() {
 
 /// Turning a privacy setting off says how many rows still carry the value, and
 /// how to clear them. The setting alone does not erase the past.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn turning_a_setting_off_says_what_is_still_there() {
     let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
