@@ -53,8 +53,10 @@ const ROWS: ZoneListRow[] = [
   },
 ]
 
+const SORT = { sort: "name", order: "asc", onSort: () => undefined } as const
+
 test("each zone is a row with its cells, and the words of the server under its row", () => {
-  render(<ZoneTable rows={ROWS} role={VIEWER} onRemove={() => undefined} />)
+  render(<ZoneTable {...SORT} rows={ROWS} role={VIEWER} onRemove={() => undefined} />)
   const table = screen.getByRole("table", { name: "Zones" })
   const heads = within(table)
     .getAllByRole("columnheader")
@@ -73,11 +75,13 @@ test("each zone is a row with its cells, and the words of the server under its r
 test("an open menu of a row stays open when the page draws the table again", async () => {
   const user = userEvent.setup()
   const removed: string[] = []
-  const view = render(<ZoneTable rows={ROWS} role={ADMIN} onRemove={(row) => removed.push(`first ${row.id}`)} />)
+  const view = render(
+    <ZoneTable {...SORT} rows={ROWS} role={ADMIN} onRemove={(row) => removed.push(`first ${row.id}`)} />,
+  )
   await user.click(screen.getByRole("button", { name: "More actions for home.arpa" }))
   await screen.findByRole("menuitem", { name: "Remove zone" })
   // The page draws again, as after a read, with a new function.
-  view.rerender(<ZoneTable rows={ROWS} role={ADMIN} onRemove={(row) => removed.push(`second ${row.id}`)} />)
+  view.rerender(<ZoneTable {...SORT} rows={ROWS} role={ADMIN} onRemove={(row) => removed.push(`second ${row.id}`)} />)
   assert.equal(screen.queryAllByRole("menuitem", { name: "Remove zone" }).length, 1, "the menu closed")
   await user.click(screen.getByRole("menuitem", { name: "Remove zone" }))
   assert.deepEqual(removed, ["second home"])
@@ -110,7 +114,7 @@ test("on a phone, the name and the menu share the first line, and the state take
       rawState: "static",
     },
   ]
-  render(<ZoneTable rows={rows} role={ADMIN} onRemove={() => undefined} />)
+  render(<ZoneTable {...SORT} rows={rows} role={ADMIN} onRemove={() => undefined} />)
   const zone = "catalog.printers-and-cameras.office.example"
   const menu = screen.getByRole("button", { name: `More actions for ${zone}` }).closest("td")
   assert.ok(menu)

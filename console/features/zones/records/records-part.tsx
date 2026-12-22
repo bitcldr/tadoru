@@ -5,6 +5,7 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Empty, Failure, Loading, StaleProblem } from "@/components/feedback/states"
+import { FilterButton } from "@/components/forms/filter-button"
 import { SearchField } from "@/components/forms/search-field"
 import { Button } from "@/components/ui/button"
 import { loadNextRecords, type RecordsView } from "@/features/zones/reads"
@@ -197,16 +198,14 @@ function TypeButtons({ records, apex, find, partial, onFind }: TypeButtonsProps)
       {types.map(({ type, count }) => {
         const on = find.type === type
         return (
-          <Button
+          <FilterButton
             key={type}
-            size="sm"
-            variant={on ? "default" : "outline"}
-            aria-pressed={on}
+            label={type}
+            mono
+            on={on}
+            count={partial ? undefined : count}
             onClick={() => onFind({ ...find, type: on ? "" : type })}
-          >
-            <span className="font-mono">{type}</span>
-            {partial ? null : <span className="tabular-nums">{t("zones.find.count", { total: count })}</span>}
-          </Button>
+          />
         )
       })}
     </div>

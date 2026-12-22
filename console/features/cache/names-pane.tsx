@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next"
 
 import { Failure, Loading } from "@/components/feedback/states"
 import { ChoiceBox } from "@/components/forms/choice-box"
+import { FilterButton } from "@/components/forms/filter-button"
 import { SearchField } from "@/components/forms/search-field"
 import { NavLink } from "@/components/nav/link"
 import { Button } from "@/components/ui/button"
@@ -31,7 +32,7 @@ import { Marks } from "@/features/cache/marks"
 import { cacheQuery, searchQuery } from "@/features/cache/reads"
 import { childName } from "@/features/cache/view"
 import { useSearchText } from "@/hooks/use-search-text"
-import type { BelowEntry, CachedName, CachedNames, CacheView, TroubleState } from "@/lib/api/cache"
+import type { BelowEntry, CachedName, CachedNames, CacheView } from "@/lib/api/cache"
 import type { Problem } from "@/lib/api/problem"
 import { isBusy } from "@/lib/busy-retry"
 import { ROOT } from "@/lib/dns-name"
@@ -119,9 +120,9 @@ export function NamesPane({ ref, list, open, root, className }: PaneProps) {
           <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
             <div role="group" aria-label={t("cache.showOnly")} className="flex gap-2">
               {(["failed", "stale"] as const).map((state) => (
-                <StateFilter
+                <FilterButton
                   key={state}
-                  state={state}
+                  label={t(`cache.states.${state}`)}
                   on={list.state === state}
                   count={counts?.[state]}
                   onClick={() => move({ state: list.state === state ? null : state })}
@@ -173,19 +174,6 @@ export function NamesPane({ ref, list, open, root, className }: PaneProps) {
         )}
       </div>
     </section>
-  )
-}
-
-type StateFilterProps = { state: TroubleState; on: boolean; count: number | undefined; onClick: () => void }
-
-// "Failed 24": keeps the names with a type in the state. A second click shows every name again.
-function StateFilter({ state, on, count, onClick }: StateFilterProps) {
-  const { t } = useTranslation()
-  return (
-    <Button type="button" size="sm" variant={on ? "default" : "outline"} aria-pressed={on} onClick={onClick}>
-      {t(`cache.states.${state}`)}
-      {count === undefined ? null : <span className="tabular-nums">{t("cache.count", { total: count })}</span>}
-    </Button>
   )
 }
 
