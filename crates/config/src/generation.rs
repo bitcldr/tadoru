@@ -16,7 +16,9 @@ pub mod catalogs;
 mod hooks;
 pub mod marks;
 #[cfg(test)]
-pub(crate) use hooks::{BEFORE_POINTER, FAIL_LISTING, ListingHook, VANISH_LISTING, VANISH_STORE};
+pub(crate) use hooks::{
+    BEFORE_POINTER, FAIL_LISTING, FAIL_POINTER_SYNC, ListingHook, VANISH_LISTING, VANISH_STORE,
+};
 #[cfg(all(test, debug_assertions))]
 pub(crate) use hooks::{FAIL_DISCARD, FAIL_DISCARD_REMOVAL};
 
@@ -723,6 +725,17 @@ impl Generations {
             crate::CONFIG_FILE_MODE,
         )?;
         Ok(revision)
+    }
+
+    /// Flush the directory of the pointer, so a power cut cannot bring back the pointer of before.
+    /// [`Generations::activate`] only warns where its flush fails, because the rename has
+    /// happened. A caller that must not act on a pointer that is not durable, such as the settle
+    /// of a secret staged with a command, calls this and gets the error.
+    pub fn sync_pointer(&self) -> Result<(), ConfigError> {
+        if let Some(error) = hooks::pointer_sync_fails() {
+            return Err(ConfigError::unwritable(&self.root, &error));
+        }
+        flush_directory(&self.root)
     }
 
     /// Delete the directory of `revision`, a generation that was staged and never ran, so that
@@ -1601,6 +1614,11 @@ mod hooks {
 
     #[inline(always)]
     pub(super) fn listing_fails(_: u64) -> Option<std::io::Error> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn pointer_sync_fails() -> Option<std::io::Error> {
         None
     }
 }

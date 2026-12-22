@@ -431,6 +431,7 @@ mod judge;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod list_digests;
+mod pair;
 mod payload;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -484,6 +485,7 @@ pub use hooks::{
 use ids::adopt_id;
 pub(crate) use ids::summarize;
 pub use ids::{command_id, command_id_against, command_id_for_key, command_id_salted};
+pub use pair::{Facts, Pointer, Row, Transactions};
 pub use payload::Payload;
 pub use prune::audit_prune::AUDIT_BATCH;
 pub use prune::journal_prune::Pruned;
@@ -2441,7 +2443,7 @@ impl crate::command::Locked<'_> {
         // serves, as the recovery runs it. A listener that cannot bind is a fact about the
         // machine, and it fails here rather than after a snapshot has promised it.
         if let Some(preflight) = &self.preflight
-            && let Err(problem) = preflight.preflight(&snapshot)
+            && let Err(problem) = preflight.preflight_for(&snapshot, &command.id)
         {
             return Err(self.hook_refusal(&problem));
         }
@@ -5820,6 +5822,13 @@ impl ConfigManager {
                 return;
             }
         };
+        self.prune_chain(active);
+    }
+
+    /// The delete of [`ConfigManager::prune`], for a caller that holds `prune.lock` exclusive
+    /// already, or that found it missing: each generation but `active` and its chain of [`KEEP`].
+    /// It only warns, as the prune does.
+    fn prune_chain(&self, active: Revision) {
         match self.ancestors(active) {
             Ok(Chain::Whole(ancestors)) => {
                 if let Err(error) = self.generations.prune(&ancestors) {
@@ -6014,7 +6023,7 @@ impl crate::command::Locked<'_> {
             (parent.as_ref(), &unchanged),
         )?;
         if let Some(preflight) = &self.preflight
-            && let Err(problem) = preflight.preflight(&snapshot)
+            && let Err(problem) = preflight.preflight_for(&snapshot, &command.id)
         {
             return Ok(Finished::Unservable(problem.to_string()));
         }

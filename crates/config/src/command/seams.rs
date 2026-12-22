@@ -99,6 +99,19 @@ pub trait Preflight: Send + Sync {
     /// be served. The refusal is what to tell the operator, and the command is refused with it in the
     /// audit log.
     fn preflight(&self, snapshot: &Snapshot) -> Result<(), MachineRefusal>;
+
+    /// [`Preflight::preflight`] in the save or the recovery of the command `command`. A source
+    /// that reads a secret staged with one command reads it in the checks of that command alone,
+    /// and needs to know which command runs. A dry run has no command, and calls
+    /// [`Check::check`]. The default forgets the command.
+    fn preflight_for(
+        &self,
+        snapshot: &Snapshot,
+        command: &tadoru_core::CommandId,
+    ) -> Result<(), MachineRefusal> {
+        let _ = command;
+        self.preflight(snapshot)
+    }
 }
 
 impl<F> Preflight for F
