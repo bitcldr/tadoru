@@ -2,11 +2,12 @@ import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-tab
 import { createContext, type ReactNode, type RefCallback, useContext, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
+import { CodeTip } from "@/components/feedback/code-tip"
 import { NavLink } from "@/components/nav/link"
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import type { groupDevicesHref } from "@/features/devices/tabs"
-import { type DeviceRow, type GroupRow, groupRowId } from "@/features/devices/view"
+import { type DeviceRow, type GroupRow, groupRowId, type ListsCell } from "@/features/devices/view"
 import { problemText } from "@/lib/feedback/problem-message"
 import { formatCount } from "@/lib/format"
 import type { Mark } from "@/lib/drafts/lists-draft"
@@ -228,7 +229,7 @@ type GroupColumn = "name" | "devices" | "blocking" | "lists" | "rules" | "answer
 // header goes, the name takes the first line, and the other parts follow it,
 // each with its own label.
 const COLUMN_CLASS: Readonly<Record<GroupColumn, ColumnClass>> = {
-  name: { head: "", cell: "min-w-0 max-md:basis-full" },
+  name: { head: "", cell: "min-w-0 max-md:basis-full md:min-w-40" },
   devices: { head: "text-right", cell: "text-right whitespace-nowrap tabular-nums max-md:text-left" },
   blocking: { head: "", cell: "whitespace-nowrap" },
   lists: { head: "", cell: "min-w-0 max-md:basis-full" },
@@ -267,6 +268,22 @@ function useGroupParts(): GroupParts {
 function GroupActionsCell({ group }: { group: GroupRow }) {
   const { actions } = useGroupParts()
   return actions ? actions(group) : null
+}
+
+// This many names of lists fit in the cell. More of them show as a count.
+const NAMED_LISTS = 2
+
+// The lists of a group: one or two by their names, and more as a count, whose popup has the names.
+function ListsText({ lists }: { lists: ListsCell }) {
+  const { t } = useTranslation()
+  const { label, ids } = lists
+  if (ids.length === 0) return label ? t(label.key, label.values) : null
+  if (label === null && ids.length <= NAMED_LISTS) return <span className="font-mono break-all">{ids.join(", ")}</span>
+  return (
+    <CodeTip info={ids.join(", ")}>
+      {t(label === null ? "devices.listsCount" : "devices.allListsCount", { count: ids.length })}
+    </CodeTip>
+  )
 }
 
 // The count of devices of a group. A count above 0 opens the tab "Devices" with the devices of
@@ -340,20 +357,12 @@ export function GroupTable({ rows, actions, devicesLink, onDevicesLink, rowRef }
         groupHelper.display({
           id: "lists" satisfies GroupColumn,
           header: t("devices.groups.lists"),
-          cell: ({ row }) => {
-            const { label, ids } = row.original.lists
-            return (
-              <div className="flex flex-col">
-                <span>
-                  <PhoneLabel text={t("devices.groups.lists")} />
-                  {label ? t(label.key, label.values) : <span className="font-mono break-all">{ids.join(", ")}</span>}
-                </span>
-                {label && ids.length > 0 ? (
-                  <span className="text-muted-foreground font-mono text-xs break-all">{ids.join(", ")}</span>
-                ) : null}
-              </div>
-            )
-          },
+          cell: ({ row }) => (
+            <>
+              <PhoneLabel text={t("devices.groups.lists")} />
+              <ListsText lists={row.original.lists} />
+            </>
+          ),
         }),
         groupHelper.display({
           id: "rules" satisfies GroupColumn,

@@ -25,14 +25,14 @@ const KIDS = { ...DEFAULT, name: "kids" }
 
 // clients.toml with the devices of `client`, and the group kids. PATCH /api/clients saves its
 // body as the server does, in a new revision.
-function mount(client: Record<string, unknown>[]) {
+function mount(client: Record<string, unknown>[], lists: string[] = []) {
   address.reset()
   const server = { file: { client, group: [{ name: "kids" }] } as Record<string, unknown>, revision: 3 }
   const calls = serve(({ method, url, body }) => {
     if (method === "GET" && url === "/api/clients") {
       // The server names laptop by its address, so the address links to its queries.
       const clients = [{ name: "laptop", group: "kids", addresses: ["192.0.2.10"], subnets: [], arrived_on: [] }]
-      const groups = [DEFAULT, KIDS]
+      const groups = [{ ...DEFAULT, resolved_sources: lists }, KIDS]
       return json({ clients, file: server.file, groups }, 200, { etag: serverTag(server.revision) })
     }
     if (method === "PATCH" && url === "/api/clients") {
@@ -320,4 +320,15 @@ test("a removed device whose group the draft removed too has no Undo", async () 
   assert.ok(row, "laptop has no row")
   assert.equal(within(row).queryByRole("button", { name: "Undo" }) === null, true)
   assert.equal((row.textContent ?? "").includes("removed"), true)
+})
+
+test("a group on many lists shows their count, and the popup of the count has the names", async () => {
+  const user = userEvent.setup()
+  const lists = ["ads", "trackers", "malware", "gambling"]
+  mount([LAPTOP], lists)
+  await user.click(await screen.findByRole("tab", { name: /^Groups/ }))
+  const count = await screen.findByRole("button", { name: "All 4 lists" })
+  assert.equal((document.body.textContent ?? "").includes("gambling"), false)
+  await user.click(count)
+  assert.equal((await screen.findByText(lists.join(", "))).textContent, lists.join(", "))
 })
