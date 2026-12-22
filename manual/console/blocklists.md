@@ -1,8 +1,8 @@
 # The Blocklists
 
-The blocklists page shows each blocklist that the server reads, in the order of `blocking.toml`.
-For each list, it shows the state of the list, its rules, its size, its last read and its next
-read. Did the
+The blocklists page shows each blocklist that the server reads. The lists with a problem come first, and
+then the others, each part in the order of `blocking.toml`. For each list, it shows the state of the
+list, its rules, its last read and its next read. A click on the name shows the rest. Did the
 overview say "1 of 3 blocklists serve no rules"? Then use this page to find the list and the
 cause. To open the page, click "Blocklists" in the sidebar.
 
@@ -14,7 +14,7 @@ An `operator` and an `admin` can add, change, move and remove a list.
 
 ## The header line
 
-Next to the title, one line gives the totals of all lists, for example "3 lists", "224,572 rules"
+Under the title, one line gives the totals of all lists, for example "3 lists", "224,572 rules"
 and "5.2 MB in memory". A rule that is in two lists counts twice. A list that serves nothing adds no rules
 and no size. If a list allows names, the line counts the two kinds of rules apart, for example
 "224,572 block rules" and "1,240 allow rules".
@@ -38,9 +38,8 @@ on, and [Moving Around the Console](the-console.md) says what the top bar shows 
 
 The table has one row for each list:
 
-- "List": the name of the list in `blocking.toml`, and under it, where the server reads the list
-  from. That is a web address, or a file in the [config root](../server/glossary.md#config-root) of the server. The config root is the
-  directory that holds the settings files of the server. A list that allows its names has "Allows
+- "List": the name of the list in `blocking.toml`. Click it to see the list in full
+  ([One list in full](#one-list-in-full)). A list that allows its names has "Allows
   names" in gray beside its name. A list that blocks has no such word. A list that reads
   `blocklists/` and its own name, such as `blocklists/ours.txt`, has "Uploaded" beside its name.
   That is the place of an upload, so a list that a person wrote there by hand has the word too. A
@@ -49,6 +48,8 @@ The table has one row for each list:
 - "State": what the list does now.
   - "Serving" in green: the server uses the rules of this list. A list that blocks blocks its
     names, and a list that allows names allows them.
+  - "Serves its old copy" in yellow-brown: the last read of the list failed, so the server keeps the copy
+    that it had before. The line under the row says why. The word opens a short description.
   - "Refused" in red: a check of the server refused the last copy of the list, and no older copy
     of the list serves now, so the list blocks nothing. For a list that allows names, the list
     allows nothing, so other lists can block its names. The word opens a short description: tap
@@ -62,18 +63,7 @@ The table has one row for each list:
     table gives the words of the server.
 - "Rules": how many rules the list serves. For a list that allows names, these are its allow
   rules.
-- "Size": how much memory the rules of the list use.
-- "Last read": the date and time of the last read of the list, as month-day and hour, and under it
-  what that read did.
-  - "Read": the server got a new copy and serves it.
-  - "Unchanged": the copy was the same as before.
-  - "Recompiled": the server built the rules again from the copy that it has.
-  - "Refused": a check of the server refused the copy. The list keeps the copy that it served
-    before, if it has one. The word opens its description in the same way.
-  - "Unreachable": the server did not reach the address of the list, or it could not read the list
-    file of an uploaded list.
-  - "Failed": the read failed for another reason.
-  - "Not read yet": the server did not read the list yet.
+- "Last read": the date and time of the last read of the list, as month-day and hour.
 - "Next read": the date and time when the server reads the list next by its interval, as month-day
   and hour. The title opens a short description: tap it, click it, or press Enter on it.
   - The time is an estimate. The server can read the list up to a tenth of the interval later, so
@@ -97,7 +87,7 @@ The table has one row for each list:
 
 ## The lines under a row
 
-Under a row, in small text, the page shows only the lines that apply:
+Only a list with a problem has lines under its row, in small text:
 
 - The problem of the last read, in the words of the server. For example: "it holds 3 block rules,
   and the fewest this source is allowed is 10".
@@ -105,35 +95,57 @@ Under a row, in small text, the page shows only the lines that apply:
   address of the host of the list.". An `admin` also reads the words of the server under it, with
   the address and the port. An `operator` and a `viewer` do not see them, because those words show
   which machines of your network answer. The message after "Refresh" gives the same lines.
-- "Same list as ...": the copy is the same as the copy of the list that the line names.
+- "The server did not read all of this copy, so it cannot be accepted.": see
+  [Accept a refused copy](#accept-a-refused-copy).
 - "The server did not save this list to disk. A restart loses it." in yellow-brown: the server
   serves the list from its memory only. After a restart, the server must read the list again.
-- "Read every 8 hours" or "Read every 90 minutes": how often the server reads the list.
 
-## Details
+## One list in full
 
-A list that serves rules has "Details" under its row. Click "Details", or press Enter on it, to
-see the counts of the copy. The page shows only the counts that are above 0.
+Click the name of a list. A panel at the right shows the list in full:
 
-- "The copy of ...": when the server got the copy that it serves.
+- "State", with why the list has a problem.
+- "What the list does": block its names, or allow them.
+- "Where": where the server reads the list from. That is a web address, or a file in the
+  [config root](../server/glossary.md#config-root) of the server. The config root is the directory that
+  holds the settings files of the server.
+- "Rules", and "Size": how much memory the rules of the list use.
+- "Last read": the time of the last read, and what that read did.
+  - "Read": the server got a new copy and serves it.
+  - "Unchanged": the copy was the same as before.
+  - "Recompiled": the server built the rules again from the copy that it has.
+  - "Refused": a check of the server refused the copy. The list keeps the copy that it served
+    before, if it has one.
+  - "Unreachable": the server did not reach the address of the list, or it could not read the list
+    file of an uploaded list.
+  - "Failed": the read failed for another reason.
+  - "Not read yet": the server did not read the list yet.
+- "Next read", and how often the server reads the list, such as "Read every 8 hours".
+- "Same list as ...": the copy is the same as the copy of the list that the line names.
+
+Under it, "The copy of ..." says when the server got the copy that it serves, with the counts of the copy.
+The panel shows only the counts that are above 0:
+
 - "lines": all lines of the copy.
 - "lines meant as rules": the lines that look like rules.
 - "duplicates": rules that are in the copy more than once.
 - "comments and blank lines": lines that hold no rule.
 - "rules in a syntax that the server cannot read": rules that the server skips. Under this count,
-  the page names their kinds. For example: "rules with a modifier", "regular expressions" and
+  the panel names their kinds. For example: "rules with a modifier", "regular expressions" and
   "rules with a wildcard". The other kinds are "rules that start with a dot" and "rules for the
   elements of a page". The last two are "rules for a URL" and "rules of another shape".
 - "lines with no usable name": lines that the server cannot use as a rule.
 - "rules that a badfilter line took out": a `$badfilter` line in the copy removes these rules.
 - "badfilter lines that matched no rule": `$badfilter` lines with no rule to remove.
 
+"Actions" at the bottom of the panel has the same items as the menu of the row.
+
 ## Refresh a list
 
-Only an `operator` and an `admin` see the buttons of this section. A `viewer` sees the lists,
-but no button that changes them.
+Only an `operator` and an `admin` see the actions of this section. A `viewer` sees the lists,
+but no action that changes them.
 
-- "Refresh" is under each row. Click it to make the server read that list now. The row is gray
+- "Refresh" is in the menu of each row, the button with three dots. Click it to make the server read that list now. The row is gray
   while the server reads the list. When the read is done, the row shows the new state at once.
   Then the page reads the lists again, and the buttons wait for that read. A refresh that you ask
   for, with "Refresh" or "Refresh all", does not move the time of the next read.
@@ -164,11 +176,11 @@ but no button that changes them.
 ## Accept a refused copy
 
 A check of the server can refuse a copy of a list that is correct. For example, a small list of
-your own can have fewer rules than the server expects. Then "Accept this copy" is under the row.
-The row says "Refused" if the list serves nothing. If the server still serves an older copy of
-the list, the row says "Serving", and "Last read" says "Refused".
+your own can have fewer rules than the server expects. Then the menu of the row has
+"Accept this copy". The row says "Refused" if the list serves nothing. If the server still serves an
+older copy of the list, the row says "Serves its old copy".
 
-1. Click "Accept this copy".
+1. Open the menu of the row, the button with three dots, and click "Accept this copy".
 2. Read the question, for example "Serve the refused copy of tiny?". Under it are the words of the
    server about the copy. For this one copy, the server skips four of its checks.
 3. Click "Serve this copy" to serve the copy, or "Cancel" to keep the list as it is.
@@ -178,7 +190,7 @@ list serves. Then the page reads the lists again, and the buttons wait for that 
 of a copy that you accept.
 
 If the server did not read all of the copy, you cannot accept it. Then the row says "The server
-did not read all of this copy, so it cannot be accepted." in place of the button. Fix the list or
+did not read all of this copy, so it cannot be accepted.", and the menu has no such item. Fix the list or
 its address, then click "Refresh".
 
 ## Change the lists
@@ -192,7 +204,7 @@ it, so you can make several changes and save them together.
   Click "Done", and the list goes to the end of the table. The third place, "A file from this
   computer", sends a file of your computer to the server and saves it at once, as
   [Upload a list from this computer](#upload-a-list-from-this-computer) says.
-- The menu of a row, the button with three dots, holds "Edit", "Move up", "Move down" and "Remove".
+- The menu of a row, the button with three dots, also holds "Edit", "Move up", "Move down" and "Remove".
   A list in a file also has "Download the file". An uploaded list has "Upload a new version" and
   "Delete" in place of "Remove", because a removal leaves its file in the config root.
   [The file of a list](#the-file-of-a-list) says how they work.
@@ -200,7 +212,8 @@ it, so you can make several changes and save them together.
     rename a list, add a new list, change the groups that name the old one on the Devices page, and
     then remove the old list. For an uploaded list, the panel shows "Where the list is" and the file
     as text, so the list keeps its file.
-  - "Move up" and "Move down" move the list one place. The server tries the lists in this order.
+  - "Move up" and "Move down" move the list one place. The server tries the lists in the
+    order of the file. The page shows the lists with a problem first, so a list can stay in its place here.
   - "Remove" asks first. If a group of devices names the list, the question names the group. The
     server then refuses the save until the group stops naming the list. For a list that allows
     names, the question says that other lists can block those names after the save. A removed list stays in the
@@ -312,7 +325,7 @@ your name and your file. If the server refuses the upload, the review shows its 
   upload. Pick another name.", or "The list tiny reads blocklists/ours.txt too. Pick another
   name.", which names the other list that reads the file.
   For a list that the server cannot use, the words of the server follow, with the counts of the
-  lines, as in "Details" of a row.
+  lines, as in the panel of a list ([One list in full](#one-list-in-full)).
 - Above the change, for any other refusal. If the server reads another large file, it says "The
   server takes one large file at a time. Try again in a moment.".
 
@@ -332,7 +345,7 @@ saved yet.
   server serves the new list.", with "Show in History".
 - If the server saves the file but does not serve it yet, the message says "ours is saved as
   revision 12, but the server does not serve the new list yet. The row of the list says why.". If
-  "Last read" or the row says "Refused", click "Accept this copy" under the row, as
+  the row says "Refused" or "Serves its old copy", click "Accept this copy" in the menu of the row, as
   [Accept a refused copy](#accept-a-refused-copy) says. If the row does not show it yet, click "Read
   again" first.
 - If the server still reads the file when it answers, the panel closes, and a message says "ours is
@@ -483,10 +496,9 @@ revision stays as it is. So you can still change its other fields, or remove it.
 
 ## On a phone
 
-On a narrow screen, the page shows no column titles. Each row shows the name and the address of
-the list first. Under them are the state, the rules, the size and the last read, and then the next
-read on a line of its own. The lines and
-"Details" come after that, and the buttons are at the bottom of the row.
+On a narrow screen, the page shows no column titles. Each row shows the name of the
+list and its menu first. Under them are the state, the rules, the last read and the next read. The lines
+of a problem come after that. The panel of a list rises from the bottom.
 
 ## When there is nothing to show
 

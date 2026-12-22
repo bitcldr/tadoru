@@ -2305,7 +2305,6 @@
       "nameDevice": "Name this device",
       "byDevice": "Show queries of this device",
       "searchLists": "Search lists for this name",
-      "close": "Close",
       "stop": {
         "device": "Device",
         "group": "Group and policy",
@@ -2765,6 +2764,7 @@
     "nextReadInfo": "When the server reads this list next, by its interval. It is an estimate. A refresh that you ask for does not move it.",
     "nextReadSoon": "Soon",
     "stateOf": {
+      "old": "Serves its old copy",
       "ok": "Serving",
       "refused": "Refused",
       "empty": "No rules",
@@ -2781,11 +2781,9 @@
       "none": "Not read yet"
     },
     "stateInfo": {
+      "old": "The last read of the list failed, so the server keeps the copy that it had before. The line under the row says why. An old copy still blocks, or allows, its names, and misses what the publisher changed since.",
       "refused": "The list blocks nothing now. A check of the server refused the copy that it read, and no older copy of the list serves now. The line under the row says which check. For example, a list from a web address with 3 rules fails \"Fewest rules\", which asks for 100 by default.",
       "refusedAllow": "The list allows nothing now, so other lists can block its names. A check of the server refused the copy that it read, and no older copy of the list serves now. The line under the row says which check. For example, a list from a web address with 3 rules fails \"Fewest rules\", which asks for 100 by default."
-    },
-    "attemptInfo": {
-      "refused": "A check of the server refused the copy of the last read. The list keeps the copy that it served before, if it has one. The line under the row says which check. For example, an error page of a proxy in place of the list holds too many lines that are not names."
     },
     "sameAs": "Same list as {{id}}",
     "unreached": {
@@ -2808,6 +2806,12 @@
     "everyMinutes": "Read every {{count, number}} minutes",
     "everyMinutes_one": "Read every minute",
     "details": "Details",
+    "open": "Show {{id}}",
+    "panel": {
+      "about": "What the server does with this list, and the counts of its copy.",
+      "actions": "Actions",
+      "copy": "Copy"
+    },
     "fetchedAt": "The copy of {{time}}",
     "counts": {
       "lines": "{{count, number}} lines",

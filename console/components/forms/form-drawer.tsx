@@ -1,5 +1,3 @@
-import { Drawer as DrawerPrimitive } from "@base-ui/react/drawer"
-import { RiCloseLine } from "@remixicon/react"
 import {
   createContext,
   type FocusEvent,
@@ -14,8 +12,9 @@ import {
 } from "react"
 import { useTranslation } from "react-i18next"
 
+import { DrawerBar, DrawerBody, DrawerFrame } from "@/components/forms/side-drawer"
 import { Button } from "@/components/ui/button"
-import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer"
+import { Drawer } from "@/components/ui/drawer"
 import { useIsMobile } from "@/hooks/use-mobile"
 import {
   afterBlur,
@@ -35,7 +34,6 @@ import {
   type IdleWord,
   stateAfter,
 } from "@/lib/form-close"
-import { cn } from "@/lib/utils"
 
 // The first control of the form that takes the focus as the drawer opens: an
 // input, a text area or the button of a choice box. An input out of
@@ -120,7 +118,6 @@ type FormDrawerProps = {
 // the drawer slides out. A form that opens from a panel shows alone: the
 // panel hides until `onClosed` (features/query-log/path-view.ts).
 export function FormDrawer({ open, title, description, onClosed, onClose, finalFocus, children }: FormDrawerProps) {
-  const { t } = useTranslation()
   const mobile = useIsMobile()
   const link = useRef<FormLink>({ edited: false, sending: false, back: "none" })
   const button = useRef<HTMLButtonElement>(null)
@@ -183,53 +180,30 @@ export function FormDrawer({ open, title, description, onClosed, onClose, finalF
         else if (action === "close") onClose()
       }}
     >
-      {/* Around the viewport of the drawer, which takes the keyboard inset. */}
-      <DrawerPrimitive.VirtualKeyboardProvider>
-        <DrawerContent
-          initialFocus={(type) =>
-            mobile || type === "touch"
-              ? (form.current?.closest<HTMLElement>('[data-slot="drawer-popup"]') ?? true)
-              : (form.current?.querySelector<HTMLElement>(FIRST_FIELD) ?? true)
-          }
-          finalFocus={finalFocus}
-          className={cn(
-            "data-[swipe-axis=x]:md:[--drawer-content-width:32rem]",
-            // The keyboard of a phone lifts the sheet, and the sheet gets
-            // shorter by as much, so the footer stays above the keyboard.
-            "data-[swipe-direction=down]:bottom-[var(--drawer-keyboard-inset,0px)]",
-            "data-[swipe-axis=y]:[--drawer-content-max-height:calc(100dvh-6rem-var(--drawer-keyboard-inset,0px))]",
-          )}
-        >
-          <div className="flex shrink-0 flex-col gap-1 border-b p-4 pr-12">
-            {/* A title can hold a long name, such as an account of 64 letters, so it wraps anywhere. */}
-            <DrawerTitle className="text-base font-semibold [overflow-wrap:anywhere]">{title}</DrawerTitle>
-            {description ? <DrawerDescription>{description}</DrawerDescription> : null}
-          </div>
-          <div ref={form} className="flex min-h-0 flex-1 flex-col">
-            <FormContext value={link}>
-              <FooterContext value={footer}>
-                <Fragment key={opens}>{children}</Fragment>
-              </FooterContext>
-            </FormContext>
-          </div>
-          <DrawerClose render={<Button variant="ghost" className="absolute top-3 right-3" size="icon-sm" />}>
-            <RiCloseLine />
-            <span className="sr-only">{t("feedback.close")}</span>
-          </DrawerClose>
-        </DrawerContent>
-      </DrawerPrimitive.VirtualKeyboardProvider>
+      <DrawerFrame
+        title={title}
+        description={description}
+        initialFocus={(type) =>
+          mobile || type === "touch"
+            ? (form.current?.closest<HTMLElement>('[data-slot="drawer-popup"]') ?? true)
+            : (form.current?.querySelector<HTMLElement>(FIRST_FIELD) ?? true)
+        }
+        finalFocus={finalFocus}
+      >
+        <div ref={form} className="flex min-h-0 flex-1 flex-col">
+          <FormContext value={link}>
+            <FooterContext value={footer}>
+              <Fragment key={opens}>{children}</Fragment>
+            </FooterContext>
+          </FormContext>
+        </div>
+      </DrawerFrame>
     </Drawer>
   )
 }
 
 // The fields of the form, the one part of the drawer that scrolls.
-export function FormDrawerBody({ className, children }: { className?: string; children: ReactNode }) {
-  return (
-    <div className={cn("flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-4", className)}>
-      {children}
-    </div>
-  )
-}
+export const FormDrawerBody = DrawerBody
 
 // The back of a view. `onBack` can be absent or undefined, such as in a review
 // that shows after a form or alone. `backLoses` needs `onBack`, and the words
@@ -283,13 +257,13 @@ export function FormDrawerFooter({
     if (formRef) formRef.current = { edited, sending, onCloseAsked, back, onBack }
   }, [formRef, edited, sending, onCloseAsked, back, onBack])
   return (
-    <div className="bg-muted/50 flex shrink-0 flex-col-reverse gap-2 border-t p-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:flex-row md:items-center md:justify-end">
+    <DrawerBar>
       <CancelContext value={{ sending, destructive, armed }}>{children}</CancelContext>
       {/* Stays mounted, so a screen reader reads the line as it comes. */}
       <p aria-live="polite" className="text-muted-foreground text-sm empty:sr-only md:order-first md:mr-auto">
         {line === null ? null : t(line)}
       </p>
-    </div>
+    </DrawerBar>
   )
 }
 

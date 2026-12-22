@@ -15,7 +15,7 @@ import { makeQueryClient } from "@/lib/api/query-client"
 import type { Entry } from "@/lib/drafts/list-changes"
 
 import { english, headersOf, json, problem, serverTag } from "../../helpers.ts"
-import { address, serve, session } from "../../page-mocks.tsx"
+import { address, focused, serve, session } from "../../page-mocks.tsx"
 
 vi.mock("@tanstack/react-router", async (original) => (await import("../../page-mocks.tsx")).router(await original()))
 vi.mock("@/components/nav/link", () => import("../../page-mocks.tsx"))
@@ -129,19 +129,53 @@ test("the header sums the lists, the rules and the size of the lists that serve"
   assert.equal(text().includes(String(english("blocklists.totalSize")).replace("{{size}}", "3.1 kB")), true, "the size")
 })
 
-test("a writer gets Refresh on each row of a report, Accept of a refused copy, and Refresh all", async () => {
+const rowNames = () => screen.getAllByRole("button", { name: /^Show / }).map((button) => button.textContent)
+
+test("a writer gets Refresh in the menu of a row, Accept of a refused copy, and Refresh all", async () => {
   const user = userEvent.setup()
   mount()
-  const row = (await screen.findByRole("button", { name: "Actions of trackers" })).closest("tr")
-  assert.ok(row, "the menu of trackers sits in no row")
-  assert.equal(within(row).getByRole("button", { name: "Refresh" }) !== null, true)
-  assert.equal(screen.getAllByRole("button", { name: "Refresh" }).length, REPORTS.length)
-  assert.equal(screen.getByRole("button", { name: "Refresh all" }) !== null, true)
+  const menu = await screen.findByRole("button", { name: "Actions of trackers" })
+  await user.click(menu)
+  const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent)
+  assert.deepEqual(items.slice(0, 3), ["Refresh", "Accept this copy", "Edit"])
   // ours has no checksum, so it cannot be accepted, and says so.
   assert.equal(text().includes(String(english("blocklists.noChecksum"))), true)
-  await user.click(within(row).getByRole("button", { name: "Accept this copy" }))
+  await user.click(screen.getByRole("menuitem", { name: "Accept this copy" }))
   const question = await screen.findByRole("alertdialog")
   assert.equal(within(question).getByRole("button", { name: "Serve this copy" }) !== null, true)
+  await user.click(within(question).getByRole("button", { name: "Cancel" }))
+  await waitFor(() => assert.equal(focused(), "Actions of trackers"))
+})
+
+test("the lists with a problem come first, each with its reason", async () => {
+  mount()
+  await waitFor(() => assert.deepEqual(rowNames(), ["trackers", "ours", "ads"]))
+  assert.equal(text().includes("It lost half of its rules."), true)
+  assert.equal(text().includes("https://lists.example/ads.txt"), false, "the address is in the panel of the list")
+})
+
+test("the name of a list opens it in full, and an action of its menu closes the panel", async () => {
+  const user = userEvent.setup()
+  mount()
+  await user.click(await screen.findByRole("button", { name: "Show ads" }))
+  const panel = await screen.findByRole("dialog", { name: "ads" })
+  assert.equal(panel.textContent?.includes("https://lists.example/ads.txt"), true)
+  assert.equal(panel.textContent?.includes("2 kB"), true, "the size")
+  await user.click(within(panel).getByRole("button", { name: "Actions" }))
+  await user.click(await screen.findByRole("menuitem", { name: "Edit" }))
+  await screen.findByRole("dialog", { name: "Change ads" })
+  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "ads" }), null))
+  await user.keyboard("{Escape}")
+  await waitFor(() => assert.equal(focused(), "Actions of ads"))
+})
+
+test("a close of the panel gives the focus back to the name", async () => {
+  const user = userEvent.setup()
+  mount()
+  await user.click(await screen.findByRole("button", { name: "Show ads" }))
+  await screen.findByRole("dialog", { name: "ads" })
+  await user.keyboard("{Escape}")
+  await waitFor(() => assert.equal(focused(), "Show ads"))
 })
 
 test("the setting off shows a line that links to the setting", async () => {

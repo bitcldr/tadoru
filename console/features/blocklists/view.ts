@@ -57,9 +57,12 @@ const STATE_COLORS: Readonly<Record<string, StateWord["color"]>> = {
   empty: "crimson",
 }
 
-// The word and the color of the state of a source. A state that a newer
-// server sends shows as it comes, in `ochre`.
+// The word and the color of the state of a source. A list whose last read failed still serves its old
+// copy, and says so in `ochre`. A state that a newer server sends shows as it comes, in `ochre`.
 export function stateOf(source: SourceReport): StateWord {
+  if (source.state === "ok" && source.last_attempt && FAILED_ATTEMPTS.has(source.last_attempt.state)) {
+    return { key: "blocklists.stateOf.old", values: {}, color: "ochre" }
+  }
   const color = STATE_COLORS[source.state]
   if (color === undefined) {
     return { key: "blocklists.stateOf.other", values: { state: source.state }, color: "ochre" }
@@ -67,14 +70,14 @@ export function stateOf(source: SourceReport): StateWord {
   return { key: `blocklists.stateOf.${source.state}`, values: {}, color }
 }
 
-// The tip of a word of the State column or of the last read, as a key of
-// common.json, or null for a word that needs none. "Refused" alone has a tip,
-// because it does not say what was refused, and whether the list still blocks.
+// The tip of a word of the State column, as a key of
+// common.json, or null for a word that needs none. "Refused" and "Serves its old copy" have a tip,
+// because they do not say what was refused, and whether the list still blocks.
 // The tip of "Refused" in the State column follows the action of the list,
 // because a list that allows blocks nothing.
 const STATE_INFO: Readonly<Record<string, string>> = {
   "blocklists.stateOf.refused": "blocklists.stateInfo.refused",
-  "blocklists.attempt.refused": "blocklists.attemptInfo.refused",
+  "blocklists.stateOf.old": "blocklists.stateInfo.old",
 }
 
 export function stateInfoKey(word: Phrase, action: SourceReport["action"]): string | null {
@@ -98,9 +101,12 @@ export function rowLabels(entry: Entry): Phrase[] {
 }
 
 // An item of the menu of a row, in the order of the menu.
-export type RowItem = "edit" | "moveUp" | "moveDown" | "download" | "uploadNew" | "remove" | "delete"
+export type RowItem =
+  "refresh" | "accept" | "edit" | "moveUp" | "moveDown" | "download" | "uploadNew" | "remove" | "delete"
 
-// The items of the menu of a row. `read` is the entry of the read of
+// The items of the menu of a row. "Refresh" comes first for a row that the server reported (`report`), and
+// then "Accept this copy" where the server holds a refused copy that it can serve.
+// `read` is the entry of the read of
 // blocking.toml for the row, or null for a row that the draft added, which
 // has no file on the server yet. `place` gives the moves that the place of
 // the row allows. The rule needs no report of the source.
@@ -110,11 +116,18 @@ export type RowItem = "edit" | "moveUp" | "moveDown" | "download" | "uploadNew" 
 // - An uploaded list of the read takes "Upload a new version" and "Delete",
 //   and never "Remove": a removal through the draft leaves its file in the
 //   configuration folder.
-export function rowMenu(read: Entry | null, place: { up: boolean; down: boolean }, role: Role): RowItem[] {
+export function rowMenu(
+  read: Entry | null,
+  place: { up: boolean; down: boolean },
+  role: Role,
+  report: SourceReport | null = null,
+): RowItem[] {
   const download = read !== null && typeof read.path === "string"
   if (!canWrite(role)) return download ? ["download"] : []
   const uploaded = read !== null && isUploaded(read)
-  const items: RowItem[] = ["edit"]
+  const items: RowItem[] = report === null ? [] : ["refresh"]
+  if (report !== null && acceptOf(report)?.kind === "accept") items.push("accept")
+  items.push("edit")
   if (place.up) items.push("moveUp")
   if (place.down) items.push("moveDown")
   if (download) items.push("download")
@@ -350,25 +363,30 @@ export function failureLines(last: LastAttempt | undefined | null, role: Role): 
   return role === "admin" && text !== null ? [kind, text] : [kind]
 }
 
-// The lines under a row, only those that apply, in this order: why the last
-// pass kept nothing, the list with the same body, a list that the disk did
-// not get, and how often the server reads the source. A pass that reached no
-// list gives its kind in plain words, and for an admin the text of the
-// server under it, with the address. The server leaves out a `stored` of
-// true.
-export function rowLines(source: SourceReport, role: Role): RowLine[] {
-  const lines: RowLine[] = []
+// What is wrong with a list, only the lines that apply: why the last pass kept nothing, a refused copy that
+// the server cannot serve because it did not read all of it, and a list that the disk did not get. A pass that reached no list gives its kind in plain words, and for an admin the
+// text of the server under it, with the address. The server leaves out a `stored` of true.
+export function troubleLines(source: SourceReport, role: Role): RowLine[] {
   const last = source.last_attempt
-  for (const line of failureLines(last, role)) {
-    lines.push(typeof line === "string" ? { kind: "server", text: line } : { kind: "phrase", ...line, color: null })
-  }
-  if (last?.same_body_as) {
-    lines.push({ kind: "phrase", key: "blocklists.sameAs", values: { id: last.same_body_as }, color: null })
+  const lines = failureLines(last, role).map((line): RowLine =>
+    typeof line === "string" ? { kind: "server", text: line } : { kind: "phrase", ...line, color: null },
+  )
+  if (acceptOf(source)?.kind === "no-checksum") {
+    lines.push({ kind: "phrase", key: "blocklists.noChecksum", values: {}, color: null })
   }
   if (last?.stored === false) lines.push({ kind: "phrase", key: "blocklists.notStored", values: {}, color: "ochre" })
-  const interval = intervalPhrase(source.interval_minutes)
-  if (interval) lines.push({ kind: "phrase", ...interval, color: null })
   return lines
+}
+
+// True for a list that needs a look: it serves nothing, it serves an old copy, or a restart loses it.
+export function needsLook(source: SourceReport | null): boolean {
+  return source !== null && (stateOf(source).color !== "pine" || source.last_attempt?.stored === false)
+}
+
+// The rows of the table: the lists that need a look first, and then the others. Each part keeps the order
+// of the file, in which the server tries the lists.
+export function troubledFirst<Row extends { report: SourceReport | null }>(rows: readonly Row[]): Row[] {
+  return [...rows.filter((row) => needsLook(row.report)), ...rows.filter((row) => !needsLook(row.report))]
 }
 
 // "Read every 8 hours" for a count of whole hours, and "Read every 90
@@ -419,12 +437,12 @@ export function unreadParts(unread: Unread): Phrase[] {
   }))
 }
 
-// "Accept this copy" shows for each source whose last pass holds the
+// The menu has "Accept this copy" for each source whose last pass holds the
 // checksum of a refused body, whatever the state of the source. The server
 // accepts that body: a gate that refuses an update keeps the old copy
 // serving, and a host that does not answer keeps the checksum of the pass
-// before. A refused pass with no checksum shows a line in place of the
-// button, because the server cannot accept a copy that it did not read in
+// before. A refused pass with no checksum shows a line under the row in place of the
+// item, because the server cannot accept a copy that it did not read in
 // full. Another source shows neither. The server checks the checksum.
 export function acceptOf(source: SourceReport): AcceptOf | null {
   const last = source.last_attempt

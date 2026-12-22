@@ -4,10 +4,11 @@ import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { RefreshAll, RowActions } from "@/features/blocklists/actions"
+import { AcceptQuestion, RefreshAll, useRowPass } from "@/features/blocklists/actions"
 import { CatalogDrawer } from "@/features/blocklists/catalog-drawer"
-import { DeleteReview, RemoveQuestion, SourceMenu } from "@/features/blocklists/edit-parts"
+import { DeleteReview, menuItems, RemoveQuestion } from "@/features/blocklists/edit-parts"
 import { SourceDialog } from "@/features/blocklists/source-dialog"
+import { SourcePanel } from "@/features/blocklists/source-panel"
 import { BlocklistTable } from "@/features/blocklists/table"
 import { writeWaits } from "@/features/blocklists/upload"
 import type { UploadLink } from "@/features/blocklists/upload-form"
@@ -15,7 +16,7 @@ import { useDelete } from "@/features/blocklists/use-delete"
 import { useUpload } from "@/features/blocklists/use-upload"
 import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/states"
 import { NavLink } from "@/components/nav/link"
-import { ConflictLine, ListsReview, RefusalLines } from "@/components/forms/list-parts"
+import { ConflictLine, EntryMenu, ListsReview, type MenuItem, RefusalLines } from "@/components/forms/list-parts"
 import { SaveBar } from "@/components/forms/save-bar"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
@@ -41,6 +42,7 @@ import {
   ruleParts,
   settingOffShown,
   totalsOf,
+  troubledFirst,
 } from "@/features/blocklists/view"
 import { downloadBlob } from "@/lib/download"
 import { problemMessage } from "@/lib/feedback/problem-message"
@@ -69,7 +71,8 @@ type Opened = { list: "source"; key: string; entry?: Entry; version?: true }
 const DRAWERS = ["source"] as const
 
 // The blocklists page: the header line with the totals, "Read again", and
-// the table of the sources of blocking.toml, each with its state. The page
+// the table of the sources of blocking.toml, each with its state. A click on a name opens the list in a
+// panel. The page
 // does not poll.
 // It reads the file and the state on open, on "Read again", and after each
 // save. It reads the state after each refresh or accept. The state is the
@@ -103,6 +106,14 @@ export function Blocklists() {
   const [allRunning, setAllRunning] = useState(false)
   const [rowRunning, setRowRunning] = useState<string | null>(null)
   const passing = allRunning || rowRunning !== null
+  const pass = useRowPass(session?.identity.role ?? "viewer", setRowRunning)
+  // The key of the list whose panel is open, and whether an item of its menu closed it.
+  const [openList, setOpenList] = useState<string | null>(null)
+  const movedOn = useRef(false)
+  // The key of the list whose refused copy the question is about.
+  const [accepting, setAccepting] = useState<string | null>(null)
+  const asked = useRef<string | null>(null)
+  const lastOpened = useRef<string | null>(null)
   const readBoth = () => {
     readAgain()
     edit.readAgain()
@@ -151,7 +162,7 @@ export function Blocklists() {
   // A row that went, such as after a read, closes its review.
   if (deleting !== null && deletingEntry === null) setDeleting(null)
   const sources = query.data ?? null
-  const rows = joinRows(rowsOf(state, "source"), sources)
+  const rows = troubledFirst(joinRows(rowsOf(state, "source"), sources))
   const changes = entryChanges(state, "source")
   const removingRow = removing === null ? undefined : rows.find((row) => row.key === removing.key)
   // A refusal that names no row shows above the table (refusalAbove).
@@ -176,6 +187,47 @@ export function Blocklists() {
     if (readAgain) readBoth()
   }
 
+  // While the page or the server reads, "Refresh" and "Accept this copy" wait.
+  const waiting = reading || allRunning || rowRunning !== null
+  const reportOf = (row: JoinedRow) => (row.mark === "new" || row.mark === "removed" ? null : row.report)
+  // The items of the menu of a row, which the panel of the list has too.
+  const itemsOf = (row: JoinedRow): MenuItem[] => {
+    if (session === null || row.mark === "removed") return []
+    const place = draft.list.findIndex((item) => item.key === row.key)
+    const id = String(row.entry.id)
+    const items = rowMenu(
+      readEntry(state, row.key) ?? null,
+      { up: place > 0, down: place < draft.list.length - 1 },
+      session.identity.role,
+      reportOf(row),
+    )
+    const form = { list: "source", key: row.key, entry: row.entry } as const
+    const on = {
+      refresh: () => pass({ id }),
+      accept: () => setAccepting(row.key),
+      edit: () => forms.openForm(form),
+      moveUp: () => edit.move("source", row.key, -1),
+      moveDown: () => edit.move("source", row.key, 1),
+      download: () => void download(id),
+      uploadNew: () => forms.openForm({ ...form, version: true }),
+      delete: () => {
+        deleteRow.current = row.key
+        // A delete of an earlier review that ended after its drawer
+        // closed, such as after the back gesture while it sent, does
+        // not move the focus of this one.
+        deleted.current = false
+        setDeleting(row.key)
+      },
+      remove: () => forms.ask({ list: "source", key: row.key }),
+    }
+    return menuItems(items, on, waiting, t)
+  }
+  const opened = rows.find((row) => row.key === openList) ?? null
+  const acceptRow = accepting === null ? undefined : rows.find((row) => row.key === accepting)
+  const menuOf = (key: string | null) => (key === null ? null : focus.control(key, [MENU]))
+  // An item of the panel opened a form or a question, which takes the focus.
+  const asking = open !== null || removing !== null || deleting !== null || accepting !== null
+
   const actions = (row: JoinedRow) => {
     if (row.mark === "removed") {
       return (
@@ -194,47 +246,11 @@ export function Blocklists() {
         </div>
       )
     }
-    const place = draft.list.findIndex((item) => item.key === row.key)
-    const report = row.mark === "new" ? null : row.report
-    const id = String(row.entry.id)
-    const items =
-      session === null
-        ? []
-        : rowMenu(
-            readEntry(state, row.key) ?? null,
-            { up: place > 0, down: place < draft.list.length - 1 },
-            session.identity.role,
-          )
-    if (!writer && items.length === 0) return null
+    const items = itemsOf(row)
+    if (items.length === 0) return null
     return (
-      <div ref={focus.rowRef(row.key)} className="flex flex-wrap items-start gap-2 md:justify-end">
-        {writer && report ? (
-          <RowActions
-            source={report}
-            waiting={reading || allRunning || (rowRunning !== null && rowRunning !== report.id)}
-            onRunning={setRowRunning}
-          />
-        ) : null}
-        <SourceMenu
-          id={id}
-          items={items}
-          on={{
-            edit: () => forms.openForm({ list: "source", key: row.key, entry: row.entry }),
-            moveUp: () => edit.move("source", row.key, -1),
-            moveDown: () => edit.move("source", row.key, 1),
-            download: () => void download(id),
-            uploadNew: () => forms.openForm({ list: "source", key: row.key, entry: row.entry, version: true }),
-            delete: () => {
-              deleteRow.current = row.key
-              // A delete of an earlier review that ended after its drawer
-              // closed, such as after the back gesture while it sent, does
-              // not move the focus of this one.
-              deleted.current = false
-              setDeleting(row.key)
-            },
-            remove: () => forms.ask({ list: "source", key: row.key }),
-          }}
-        />
+      <div ref={focus.rowRef(row.key)}>
+        <EntryMenu label={t("blocklists.rowActions", { id: String(row.entry.id) })} items={items} />
       </div>
     )
   }
@@ -258,14 +274,18 @@ export function Blocklists() {
         refusal={state.refusal}
         busy={rowRunning}
         actions={actions}
+        onOpen={(key) => {
+          lastOpened.current = key
+          setOpenList(key)
+        }}
       />
     )
   }
 
   return (
     <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-col gap-1">
           <h1 className="text-2xl font-semibold">{t("blocklists.title")}</h1>
           {sources && sources.length > 0 ? <Totals sources={sources} /> : null}
         </div>
@@ -374,11 +394,40 @@ export function Blocklists() {
           base={shown.item.key === "new" ? undefined : readEntry(state, shown.item.key)}
           taken={takenIds(state, shown.item.key === "new" ? null : shown.item.key)}
           onClose={forms.closeForm}
+          // The menu of the row, also where the menu of its panel opened the form.
+          finalFocus={() => (shown.item.key === "new" ? true : (menuOf(shown.item.key) ?? true))}
           onDone={done}
           version={shown.item.version === true}
           upload={shown.item.key === "new" ? uploadOf("add") : shown.item.version ? uploadOf("row") : undefined}
         />
       )}
+      <SourcePanel
+        row={opened}
+        role={session?.identity.role ?? "viewer"}
+        itemsOf={itemsOf}
+        onLeave={() => {
+          movedOn.current = true
+          setOpenList(null)
+        }}
+        onClose={() => setOpenList(null)}
+        finalFocus={() => {
+          const moved = movedOn.current
+          movedOn.current = false
+          const key = lastOpened.current
+          if (moved && asking) return false
+          if (moved || key === null) return menuOf(key) ?? true
+          return document.querySelector<HTMLElement>(`[data-open-list="${CSS.escape(key)}"]`) ?? true
+        }}
+      />
+      <AcceptQuestion
+        source={acceptRow?.report ?? null}
+        onClose={() => {
+          asked.current = accepting
+          setAccepting(null)
+        }}
+        onAccept={pass}
+        finalFocus={() => menuOf(asked.current) ?? true}
+      />
       {writer ? (
         <CatalogDrawer
           open={knownOpen}
@@ -458,7 +507,7 @@ function Totals({ sources }: { sources: SourceReport[] }) {
   const { t, i18n } = useTranslation()
   const totals = totalsOf(sources)
   return (
-    <p className="text-muted-foreground flex flex-wrap gap-x-3 tabular-nums">
+    <p className="text-muted-foreground flex flex-wrap gap-x-3 text-sm tabular-nums">
       <span>{t("blocklists.totalLists", { count: totals.lists })}</span>
       {ruleParts(totals).map((part) => (
         <span key={part.key}>{t(part.key, part.values)}</span>

@@ -104,7 +104,6 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["queries.path.nameDevice", "Name this device"],
   ["queries.path.byDevice", "Show queries of this device"],
   ["queries.path.searchLists", "Search lists for this name"],
-  ["queries.path.close", "Close"],
   ["queries.rule.allow", "Allow this name"],
   ["queries.rule.block", "Block this name"],
   ["queries.rule.add.allow", "Add to allowed names"],

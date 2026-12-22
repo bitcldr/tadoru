@@ -15,7 +15,7 @@ import {
   intervalPhrase,
   passPhrase,
   rowLabels,
-  rowLines,
+  troubleLines,
   ruleParts,
   stateInfoKey,
   stateOf,
@@ -38,6 +38,11 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["blocklists.size", "Size"],
   ["blocklists.lastRead", "Last read"],
   ["blocklists.stateOf.ok", "Serving"],
+  ["blocklists.stateOf.old", "Serves its old copy"],
+  ["blocklists.panel.about", "What the server does with this list, and the counts of its copy."],
+  ["blocklists.panel.actions", "Actions"],
+  ["blocklists.panel.copy", "Copy"],
+  ["blocklists.open", "Show {{id}}"],
   ["blocklists.stateOf.refused", "Refused"],
   ["blocklists.stateOf.empty", "No rules"],
   ["blocklists.stateOf.other", "{{state}}"],
@@ -170,8 +175,8 @@ const WORDS: readonly (readonly [string, string])[] = [
     'The list blocks nothing now. A check of the server refused the copy that it read, and no older copy of the list serves now. The line under the row says which check. For example, a list from a web address with 3 rules fails "Fewest rules", which asks for 100 by default.',
   ],
   [
-    "blocklists.attemptInfo.refused",
-    "A check of the server refused the copy of the last read. The list keeps the copy that it served before, if it has one. The line under the row says which check. For example, an error page of a proxy in place of the list holds too many lines that are not names.",
+    "blocklists.stateInfo.old",
+    "The last read of the list failed, so the server keeps the copy that it had before. The line under the row says why. An old copy still blocks, or allows, its names, and misses what the publisher changed since.",
   ],
   [
     "blocklists.dialog.help.url",
@@ -297,7 +302,7 @@ test("each key that the helpers give has a text", () => {
     last_attempt: { state: "refused", at: 1, refused: "a".repeat(64), same_body_as: "other", stored: false },
     interval_minutes: 90,
   }
-  const lines = rowLines(source, "operator").flatMap((line) => (line.kind === "phrase" ? [line] : []))
+  const lines = troubleLines(source, "operator").flatMap((line) => (line.kind === "phrase" ? [line] : []))
   const question = acceptQuestion(source)
   // The line under the toast of a run that kept nothing for a source is a
   // text of common.json.
@@ -323,7 +328,7 @@ test("each key that the helpers give has a text", () => {
     ),
     attemptOf(undefined),
     ...(["block", "allow"] as const).flatMap((action) =>
-      [stateOf(source), attemptOf(source.last_attempt)].map((word) => ({
+      [stateOf(source), stateOf({ ...source, state: "ok" })].map((word) => ({
         key: stateInfoKey(word, action) ?? "",
         values: {},
       })),
@@ -354,7 +359,7 @@ test("each key that the helpers give has a text", () => {
     ...summaries(),
     notKept,
   ]
-  assert.ok(lines.length >= 3, `rowLines gave only ${lines.length} lines`)
+  assert.ok(lines.length >= 1, `troubleLines gave only ${lines.length} lines`)
   for (const phrase of phrases) {
     assert.ok(phrase, "a helper gave no phrase")
     assert.equal(typeof english(phrase.key), "string", phrase.key)

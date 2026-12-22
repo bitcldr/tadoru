@@ -60,7 +60,11 @@ type Started = { apply: ReturnType<typeof startChange>; generation: number }
 // done answer replaces its row at once (afterPass). Then the list is read again, because the
 // state on the server can differ after any answer. `ended` runs when the pass settles, also where
 // it failed, so the page clears its wait.
-export function passChange(answered: (result: Result<PassAnswer>) => void, ended: () => void, send?: typeof fetch) {
+export function passChange(
+  answered: (result: Result<PassAnswer>, pass: Pass) => void,
+  ended: () => void,
+  send?: typeof fetch,
+) {
   return {
     mutationFn: ({ id, checksum }: Pass) =>
       checksum === undefined ? refreshBlocklist(id, send) : acceptBlocklist(id, checksum, send),
@@ -70,11 +74,11 @@ export function passChange(answered: (result: Result<PassAnswer>) => void, ended
     }),
     onSuccess: async (
       result: Result<PassAnswer>,
-      _pass: Pass,
+      pass: Pass,
       started: Started | undefined,
       { client }: MutationFunctionContext,
     ) => {
-      answered(result)
+      answered(result, pass)
       if (!started || session.generation() !== started.generation) return
       await putSources(client, (sources) => afterPass(sources, result))
       void started.apply({ kind: "blocklists" })

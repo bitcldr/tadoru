@@ -4,7 +4,7 @@ import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
-import { EntryMenu, type MenuItem } from "@/components/forms/list-parts"
+import type { MenuItem } from "@/components/forms/list-parts"
 import { type WriteNotice, type WriteRefusal, WriteReview } from "@/components/forms/write-review"
 import { NavLink } from "@/components/nav/link"
 import { useKept } from "@/hooks/use-kept"
@@ -12,6 +12,7 @@ import { devicesQuery } from "@/lib/api/devices"
 import type { Problem } from "@/lib/api/problem"
 import { historyHref } from "@/lib/drafts/form"
 import type { Entry } from "@/lib/drafts/list-changes"
+import type { Translate } from "@/lib/feedback/problem-message"
 import { info, saved } from "@/lib/feedback/toast"
 import type { Phrase } from "@/lib/phrase"
 import { aboutDevices } from "@/features/blocklists/edits"
@@ -19,15 +20,9 @@ import { type Action, actionWords, shownGroups } from "@/features/blocklists/sou
 import type { Deletes } from "@/features/blocklists/use-delete"
 import { deleteAnswer, deletedAnswer, deleteReview, type RowItem } from "@/features/blocklists/view"
 
-type RowMenuProps = {
-  id: string
-  // The items of the menu, in their order (rowMenu of view.ts).
-  items: readonly RowItem[]
-  // What each item does.
-  on: Record<RowItem, () => void>
-}
-
 const ITEM_WORDS: Readonly<Record<RowItem, string>> = {
+  refresh: "blocklists.refresh",
+  accept: "blocklists.accept",
   edit: "blocklists.edit",
   moveUp: "blocklists.moveUp",
   moveDown: "blocklists.moveDown",
@@ -37,17 +32,22 @@ const ITEM_WORDS: Readonly<Record<RowItem, string>> = {
   delete: "blocklists.delete",
 }
 
-// The menu of one source, with the items of rowMenu, such as "Edit", "Move
-// up", "Download the file" and "Remove". A menu with no item shows no button.
-export function SourceMenu({ id, items, on }: RowMenuProps) {
-  const { t } = useTranslation()
-  if (items.length === 0) return null
-  const menu: MenuItem[] = items.map((item) => ({
+// The items of rowMenu with their words and what each one does, for the menu of the row and for the one
+// of the panel. "Refresh" and "Accept this copy" wait while the server or the page
+// reads (`waiting`).
+export function menuItems(
+  items: readonly RowItem[],
+  on: Record<RowItem, () => void>,
+  waiting: boolean,
+  t: Translate,
+): MenuItem[] {
+  return items.map((item) => ({
     label: t(ITEM_WORDS[item]),
     onClick: on[item],
     destructive: item === "remove" || item === "delete",
+    disabled: (item === "refresh" || item === "accept") && waiting,
+    stays: item === "refresh",
   }))
-  return <EntryMenu label={t("blocklists.rowActions", { id })} items={menu} />
 }
 
 type RemoveProps = {

@@ -24,7 +24,14 @@ import { reviewFooter, takesDone } from "@/lib/form-close"
 // sources of the Blocklists page and the names of the Rules page: the menu
 // of a row, the line of a conflict, and the review with its save.
 
-export type MenuItem = { label: string; onClick: () => void; destructive?: boolean }
+// `stays` says that a panel with the menu stays open after the item.
+export type MenuItem = {
+  label: string
+  onClick: () => void
+  destructive?: boolean
+  disabled?: boolean
+  stays?: boolean
+}
 
 // The menu of one row. `label` names the row for a screen reader, such as
 // "Actions of ads.example.com". The button takes the focus mark "menu", so a
@@ -40,6 +47,7 @@ export function EntryMenu({ label, items }: { label: string; items: readonly Men
           <DropdownMenuItem
             key={item.label}
             variant={item.destructive ? "destructive" : "default"}
+            disabled={item.disabled}
             onClick={item.onClick}
           >
             {item.label}

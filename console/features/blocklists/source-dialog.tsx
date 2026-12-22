@@ -44,6 +44,8 @@ type SourceDialogProps = {
   // The ids of the other sources of the draft.
   taken: readonly string[]
   onClose: () => void
+  // Where the focus goes as the drawer closes.
+  finalFocus?: () => HTMLElement | boolean | null
   onDone: (entry: Entry) => void
   // The upload of "A file from this computer", for a new list on a server
   // with the route. Without it, the form offers no third place.
@@ -59,7 +61,7 @@ type SourceDialogProps = {
 // follows what the list does, so the dialog keeps the action that the form
 // picked. Each open starts from the action of the entry. The review of an
 // upload takes the place of the form, with its own title.
-export function SourceDialog({ open, onClose, ...rest }: SourceDialogProps) {
+export function SourceDialog({ open, onClose, finalFocus, ...rest }: SourceDialogProps) {
   const { t } = useTranslation()
   const { entry } = rest
   const [picked, setPicked] = useState<Action | null>(null)
@@ -82,13 +84,14 @@ export function SourceDialog({ open, onClose, ...rest }: SourceDialogProps) {
       title={title}
       description={reviewing ? undefined : t(actionWords(action).about)}
       onClose={onClose}
+      finalFocus={finalFocus}
     >
       <SourceForm {...rest} open={open} onAction={setPicked} onReview={setReviewing} onUploaded={onClose} />
     </FormDrawer>
   )
 }
 
-type SourceFormProps = Omit<SourceDialogProps, "onClose"> & {
+type SourceFormProps = Omit<SourceDialogProps, "onClose" | "finalFocus"> & {
   onAction: (action: Action) => void
   // The values that a new source starts with, such as those of a known list.
   start?: Entry
