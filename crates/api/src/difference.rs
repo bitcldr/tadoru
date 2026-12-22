@@ -19,11 +19,13 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use config::{CommandError, generation::Digests};
 use serde::{Deserialize, Serialize};
-use settings::changes::{Change, reads_settings, setting_values};
+use settings::changes::{Change, SettingValues, reads_settings, setting_values};
 use tadoru_core::Revision;
 
 use crate::problem::Problem;
 use crate::{ApiState, auth};
+
+pub mod changes;
 
 /// How many requests compare at once. Each holds the texts of one file at a time, at most 8 MiB,
 /// so all of them together hold the texts of two files.
@@ -110,7 +112,28 @@ pub struct SettingDifference {
     pub restored: Option<serde_json::Value>,
 }
 
-/// What `GET /api/revisions/{revision}/difference` asks for: one page of files.
+impl FileDifference {
+    /// The file, with the value before it as `running` and the value after it as `restored`.
+    fn of(file: PathBuf, change: Change, settings: Option<Vec<SettingValues>>) -> Self {
+        let settings = settings.map(|settings| {
+            settings
+                .into_iter()
+                .map(|one| SettingDifference {
+                    setting: one.setting,
+                    running: one.before,
+                    restored: one.after,
+                })
+                .collect()
+        });
+        Self {
+            file,
+            change,
+            settings,
+        }
+    }
+}
+
+/// What a route that compares two revisions asks for: one page of files.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct DifferencePage {
@@ -202,20 +225,40 @@ pub(crate) async fn difference(
     {
         return problem.into_response();
     }
-    let Ok(target) = revision.parse::<u64>() else {
-        return Problem::bad_request(format!("revision: {revision:?} is not a revision"))
-            .into_response();
-    };
-    let Ok(axum::extract::Query(asked)) = asked else {
-        return Problem::bad_request(
-            "the page is asked with `after`, a path, and `limit`, a number, each once",
-        )
-        .into_response();
-    };
-    let (after, limit) = match asked.read() {
-        Ok(page) => page,
+    let (target, after, limit) = match self::asked(&revision, asked) {
+        Ok(asked) => asked,
         Err(problem) => return problem.into_response(),
     };
+    // Once, so every running text of the request is of one revision.
+    let running = state.live.revision();
+    compared(&state, move |config| {
+        compare(config, running.value(), target, after.as_deref(), limit)
+    })
+    .await
+}
+
+/// The revision of the path and the page of the query, or the problem of one that does not read.
+fn asked(
+    revision: &str,
+    asked: Result<axum::extract::Query<DifferencePage>, axum::extract::rejection::QueryRejection>,
+) -> Result<(u64, Option<PathBuf>, usize), Problem> {
+    let target = revision
+        .parse::<u64>()
+        .map_err(|_| Problem::bad_request(format!("revision: {revision:?} is not a revision")))?;
+    let axum::extract::Query(asked) = asked.map_err(|_| {
+        Problem::bad_request(
+            "the page is asked with `after`, a path, and `limit`, a number, each once",
+        )
+    })?;
+    let (after, limit) = asked.read()?;
+    Ok((target, after, limit))
+}
+
+/// The answer of `compare`, which gives the body, on a blocking thread and under a permit.
+async fn compared(
+    state: &ApiState,
+    compare: impl FnOnce(&config::ConfigManager) -> Result<Vec<u8>, Problem> + Send + 'static,
+) -> axum::response::Response {
     let waited = tokio::time::timeout(COMPARING_WAIT, Arc::clone(&state.comparing).acquire_owned());
     let Ok(Ok(permit)) = waited.await else {
         return Problem::new(
@@ -227,13 +270,11 @@ pub(crate) async fn difference(
         )
         .into_response();
     };
-    // Once, so every running text of the request is of one revision.
-    let running = state.live.revision();
     let config = Arc::clone(&state.config);
     // The permit goes with the reads, so a client that hangs up frees it when they end.
     let compared = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        compare(&config, running.value(), target, after.as_deref(), limit)
+        compare(&config)
     })
     .await;
     match compared {
@@ -329,7 +370,15 @@ fn compare(
                 })?,
         };
         let read = |revision: u64, path: &Path| config.file_of(Revision::new(revision), path);
-        match page(&pair, after, limit, BUDGET, &mut body, read) {
+        match page(
+            &pair,
+            after,
+            limit,
+            BUDGET,
+            &mut body,
+            read,
+            FileDifference::of,
+        ) {
             Ok(page) => next = page.next,
             Err(failed) => return Err(after_a_failed_read(config, &pair, failed)),
         }
@@ -422,15 +471,16 @@ struct Page {
 /// One page of the files whose digests differ in `pair`, past `after`, at most `limit`, each
 /// written into `body` as JSON, with a comma between two. `read` gives one file of one revision. A
 /// file of settings takes its two texts, which are dropped with its tables and values before the
-/// next file. Any other file is read not at all. The page stops after the file that takes the text
+/// next file. `shown` gives the file as the answer has it. Any other file is read not at all. The page stops after the file that takes the text
 /// read, or the answer written, past its budget.
-fn page<T: AsRef<[u8]>>(
+fn page<T: AsRef<[u8]>, F: Serialize>(
     pair: &Pair,
     after: Option<&Path>,
     limit: usize,
     budget: Budget,
     body: &mut Vec<u8>,
     mut read: impl FnMut(u64, &Path) -> Result<Option<T>, CommandError>,
+    shown: impl Fn(PathBuf, Change, Option<Vec<SettingValues>>) -> F,
 ) -> Result<Page, Unread> {
     let mut paths: Vec<&PathBuf> = pair
         .before
@@ -483,20 +533,7 @@ fn page<T: AsRef<[u8]>>(
         } else {
             None
         };
-        let file = FileDifference {
-            file: (*path).clone(),
-            change,
-            settings: settings.map(|settings| {
-                settings
-                    .into_iter()
-                    .map(|one| SettingDifference {
-                        setting: one.setting,
-                        running: one.before,
-                        restored: one.after,
-                    })
-                    .collect()
-            }),
-        };
+        let file = shown((*path).clone(), change, settings);
         if page.files > 0 {
             body.push(b',');
         }
