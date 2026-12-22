@@ -9,6 +9,7 @@ import { Cards } from "@/features/overview/cards"
 import { DevicesChart } from "@/features/overview/devices-chart"
 import { Donut } from "@/features/overview/donut"
 import { HealthProblems, HealthStatus } from "@/features/overview/health-status"
+import { NextSteps } from "@/features/overview/next-steps"
 import { QueriesChart } from "@/features/overview/queries-chart"
 import { BlockedTable, TopTable } from "@/features/overview/top-table"
 import { NavLink } from "@/components/nav/link"
@@ -45,7 +46,7 @@ import {
 } from "@/features/overview/reads"
 import { logHref } from "@/lib/polling/log-filters"
 import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange } from "@/lib/polling/overview-range"
-import { chartBehind, hourlySeries } from "@/features/overview/series"
+import { chartBehind, hasQueries, hourlySeries } from "@/features/overview/series"
 import { blockedRows, topRows } from "@/lib/top-rows"
 import { type Panel, panelOf, pollFailure } from "@/lib/polling/panel"
 
@@ -173,6 +174,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
         about={t("overview.intro")}
       />
       <HealthProblems panel={health} retry={retry} onDetails={() => setDetailsOpen(true)} />
+      {points && !hasQueries(points) ? <NextSteps noLists={sources.data?.length === 0} /> : null}
       {/* One row on a wide screen: the range at the left, the poll bar at
           the right. On a narrow screen, the poll bar goes under the range. */}
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">

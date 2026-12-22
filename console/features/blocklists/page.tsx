@@ -265,7 +265,19 @@ export function Blocklists() {
         <Loading rows={4} className="h-12" />
       )
   } else if (rows.length === 0) {
-    body = <Empty title={t("blocklists.empty")} description={writer ? undefined : t("blocklists.emptyViewer")} />
+    body = (
+      <Empty
+        title={t("blocklists.empty")}
+        description={t(writer ? "blocklists.emptyHelp" : "blocklists.emptyViewer")}
+        action={
+          writer ? (
+            <Button variant="outline" size="sm" onClick={() => setKnownOpen(true)}>
+              {t("blocklists.known.open")}
+            </Button>
+          ) : undefined
+        }
+      />
+    )
   } else {
     body = (
       <BlocklistTable

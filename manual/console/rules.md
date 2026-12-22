@@ -230,7 +230,7 @@ message says "The list did not download.", with the words of the server.
 ## When there is nothing to show
 
 - "No blocked names yet.", "No allowed names yet." or "No patterns yet.": the list of the tab is
-  empty.
+  empty. The line under it says what an entry of the list does.
 - "No entry holds ads.": no row of the open tab holds the text of "Find a name".
 
 ## Errors

@@ -465,7 +465,10 @@ function ListOf({ list, label, state, filter, target, focus, onTarget, actions, 
     return (
       <>
         {above}
-        <Empty title={t(words.key, words.values)} />
+        <Empty
+          title={t(words.key, words.values)}
+          description={filter.trim() === "" ? t(`rules.emptyHelp.${list}`) : undefined}
+        />
       </>
     )
   }

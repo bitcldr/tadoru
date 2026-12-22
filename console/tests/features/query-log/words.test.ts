@@ -75,6 +75,10 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["queries.sorted.duration.asc", "Sorted by time taken, fastest first."],
   ["queries.sorted.reset", "Show newest first"],
   ["queries.empty", "No queries in this time range."],
+  [
+    "queries.emptyHelp",
+    "After a device asks this server for a name, the question shows here. To send the questions of your network here, set the address of this machine as the DNS server on your router.",
+  ],
   ["queries.offered.label", "Busiest devices in this range"],
   ["queries.offered.none", "No busy device matches."],
   ["queries.result.answered", "Answered"],

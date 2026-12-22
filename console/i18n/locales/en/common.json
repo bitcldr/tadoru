@@ -28,7 +28,7 @@
   "setup": {
     "title": "Set up Tadoru",
     "token": "Setup token",
-    "tokenHelp": "The server writes this token to a file in its state root, the directory that holds the revisions, the databases and the secrets of the server",
+    "tokenHelp": "The server writes this token to the file setup-token in its state root, for example /var/lib/tadoru/setup-token. Read it on the machine that runs the server.",
     "user": "User name",
     "userHelp": "Use lower case letters, digits, and the characters - _ and . (64 characters at most)",
     "password": "Password",
@@ -37,7 +37,7 @@
     "done": "Administrator made. Log in with the new name and password.",
     "loginLink": "Have an account? Log in",
     "exists": "This server has an administrator. Log in with an account that it has.",
-    "newToken": "The setup token in the state root no longer works. Restart the server, and it writes a new one."
+    "newToken": "The token in the file setup-token no longer works. Restart the server, and it writes a new one."
   },
   "feedback": {
     "cancel": "Cancel",
@@ -1663,6 +1663,14 @@
   },
   "overview": {
     "intro": "What this server answered and blocked, and whether it runs well.",
+    "nextSteps": {
+      "title": "No device asked this server in this time range",
+      "point": "Set the address of this machine as the DNS server on your router. Then each device of your network asks this server.",
+      "addList": "Add a blocklist",
+      "addListWhy": "to block ads and trackers.",
+      "ask": "Ask a name with the DNS client",
+      "askWhy": "to see that the server answers."
+    },
     "range": {
       "label": "Time range",
       "24h": "24 hours",
@@ -2259,6 +2267,7 @@
     "dropped": "The log is missing {{count}} queries of this time range. A burst filled the queue of the log, so their rows were not written. The devices still got their answers.",
     "dropped_one": "The log is missing {{count}} query of this time range. A burst filled the queue of the log, so its row was not written. The device still got its answer.",
     "empty": "No queries in this time range.",
+    "emptyHelp": "After a device asks this server for a name, the question shows here. To send the questions of your network here, set the address of this machine as the DNS server on your router.",
     "emptyFiltered": "No query in this time range matches the filters.",
     "offered": {
       "label": "Busiest devices in this range",
@@ -2860,6 +2869,7 @@
     "settingOff": "blocking.toml turns blocking off, so no list blocks now.",
     "openSetting": "Open the setting",
     "empty": "No blocklists yet.",
+    "emptyHelp": "A blocklist names the ads and the trackers that the server blocks. Pick one that the server knows, or add a list by its address.",
     "refresh": "Refresh",
     "refreshAll": "Refresh all",
     "refreshing": "Refreshing {{current, number}} of {{total, number}}",
@@ -4303,6 +4313,11 @@
     "undo": "Undo",
     "rowActions": "Actions of {{entry}}",
     "emptyBlock": "No blocked names yet.",
+    "emptyHelp": {
+      "block": "Add a name to block it on every device, for example ads.example.net.",
+      "allow": "Add a name that a blocklist blocks and that you need, for example shop.example.com.",
+      "regex": "Add a pattern to block each name that matches it. For most cases, a blocked name is enough."
+    },
     "emptyAllow": "No allowed names yet.",
     "emptyRegex": "No patterns yet.",
     "noMatch": "No entry holds {{text}}.",
