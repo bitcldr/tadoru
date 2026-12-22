@@ -1,20 +1,23 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useParams } from "@tanstack/react-router"
-import { RiAddLine, RiDownloadLine, RiRefreshLine } from "@remixicon/react"
+import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
+import { RiDownloadLine, RiRefreshLine } from "@remixicon/react"
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
 import { Failure, Loading, StaleProblem } from "@/components/feedback/states"
 import { NavLink } from "@/components/nav/link"
+import { PageTab } from "@/components/shell/page-tab"
 import { SaveBar } from "@/components/forms/save-bar"
 import { Button, buttonVariants } from "@/components/ui/button"
+import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { AnameTable } from "@/features/zones/stub/aname-table"
 import { NewRecords, NewTtls, ReplacedSets } from "@/features/zones/records/new-records"
 import { RecordDialog, type RecordDialogMode } from "@/features/zones/records/record-dialog"
 import { RecordsReview } from "@/features/zones/records/records-review"
-import { RECORDS_SHOWN } from "@/features/zones/records/record-pages"
-import { RecordsTable, type RecordsEditing } from "@/features/zones/records/records-table"
+import { type PageSize, RECORDS_SHOWN } from "@/features/zones/records/record-pages"
+import { RecordsPart } from "@/features/zones/records/records-part"
+import type { RecordsEditing } from "@/features/zones/records/records-table"
 import { NsTtlPanel } from "@/features/zones/ns-ttl-panel"
 import { RecordExpiryPanel } from "@/features/zones/record-expiry-panel"
 import { MembersPanel } from "@/features/zones/catalog/members-panel"
@@ -44,25 +47,16 @@ import { useRecordsImport } from "@/features/zones/import/use-records-import"
 import { useRecordsSave } from "@/features/zones/records/use-records-save"
 import { useZoneChange } from "@/features/zones/use-zone-change"
 import { useFindPanel } from "@/features/zones/use-find-panel"
-import {
-  exportChange,
-  loadNextRecords,
-  recordsQuery,
-  type RecordsView,
-  recordsView,
-  zoneQuery,
-} from "@/features/zones/reads"
+import { exportChange, recordsQuery, recordsView, zoneQuery } from "@/features/zones/reads"
 import { keys as cacheKeys } from "@/lib/api/keys"
-import type { Problem } from "@/lib/api/problem"
 import { type RecordLine, type ZonesRead, zonesQuery } from "@/lib/api/zones"
 import { downloadText } from "@/lib/download"
 import { failed } from "@/lib/feedback/toast"
-import { type Phrase, textOf } from "@/lib/phrase"
+import type { Phrase } from "@/lib/phrase"
 import type { ZonePending } from "@/features/zones/add"
 import { questionKeys } from "@/features/zones/change"
 import { zoneFileName } from "@/features/zones/download"
 import { zoneHeader } from "@/features/zones/header"
-import { loadMoreCount } from "@/features/zones/records/paging"
 import {
   absoluteName,
   changeCount,
@@ -89,18 +83,23 @@ import { anameLines, stubPanel } from "@/features/zones/stub/stub"
 import {
   draftWaits,
   type RecordMenuItem,
+  type ZoneTab,
   readsRecords,
   recordMenu,
   turnOnToEdit,
   zoneGone,
   zoneMenu,
+  zoneTab,
+  zoneTabs,
 } from "@/features/zones/view"
 import { splitRecord, withoutFinalDot } from "@/lib/record-line"
 import { canWrite } from "@/lib/session/store"
 import { canChangeRecords } from "@/lib/zone-rights"
 
 // The page of one zone, /zones/<id>/: its header, its records page by page,
-// and "Download zone file". The id comes from the path. The page does not
+// and "Download zone file". A primary zone has its records and its settings in
+// two tabs, and a catalog zone its members and its records, so the list that
+// most visits are for comes first. The id comes from the path. The page does not
 // poll. It reads on open and on "Read again".
 export function ZonePage() {
   const { id } = useParams({ from: "/dashboard/zones/$id" })
@@ -108,8 +107,14 @@ export function ZonePage() {
   return <ZoneBody key={id} id={id} />
 }
 
+// The open tab is a focus stop after the tabs, so it shows the ring.
+const PANEL =
+  "focus-visible:outline-ring flex flex-col gap-6 rounded-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-solid"
+
 function ZoneBody({ id }: { id: string }) {
   const { t, i18n } = useTranslation()
+  const navigate = useNavigate()
+  const tabInAddress = useSearch({ strict: false, select: (search) => search.tab })
   // A failed read keeps the zone that the page had, with its problem.
   const query = useQuery(zoneQuery(id))
   const { error, isFetching: reading, refetch } = query
@@ -184,7 +189,7 @@ function ZoneBody({ id }: { id: string }) {
   )
   // The records a page of the table. It stays through "Read again" and a
   // save, which mount the table again.
-  const [size, setSize] = useState(RECORDS_SHOWN)
+  const [size, setSize] = useState<PageSize>(RECORDS_SHOWN)
   const save = useRecordsSave({ id, name: withoutFinalDot(zone?.data.name ?? id), etag: view.etag, read, reload })
   const { draft, setDraft } = save
   // The lines that "Add to a zone" of the DNS client handed to this zone go into the draft once, as
@@ -293,75 +298,18 @@ function ZoneBody({ id }: { id: string }) {
     : undefined
   const count = changeCount(draft)
   const waits = draftWaits(zone.data, role, count)
-  return (
-    <Shell>
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <h1 className="font-mono text-2xl font-semibold break-all">{header.name}</h1>
-          <p className="text-muted-foreground text-sm">
-            {header.line}
-            {header.records ? ` ${header.records}` : ""}
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {editable ? (
-            <Button id="add-record" size="sm" onClick={() => setDialog({ kind: "add" })}>
-              <RiAddLine aria-hidden="true" data-icon="inline-start" />
-              {t("zones.edit.add")}
-            </Button>
-          ) : null}
-          {showsRecords ? <Download id={id} name={zone.data.name} variant={editable ? "outline" : "default"} /> : null}
-          <Button variant="outline" size="sm" disabled={reading} onClick={readAll}>
-            <RiRefreshLine aria-hidden="true" data-icon="inline-start" />
-            {t("zones.readAgain")}
-          </Button>
-          <ZoneMenu
-            items={menu}
-            disabled={change.busy || reading || imports.sending || convert.sending}
-            name={header.name}
-            onAsk={change.ask}
-            onTurnOn={change.turnOn}
-            onThaw={() => change.thaw.setOpen(true)}
-            onReplace={() => change.replace.setOpen(true)}
-            onImportRecords={() => imports.setOpen(true)}
-            onConvert={() => convert.setOpen(true)}
-          />
-        </div>
-      </header>
-      {header.reason ? <p className="text-muted-foreground text-sm">{header.reason}</p> : null}
-      <SweepState
-        line={sweepLine(zone.data.expiry, Math.floor(zone.at / 1000))}
-        resume={role !== null && canWrite(role) ? clock : undefined}
-      />
-      <StaleProblem problem={error} />
-      {resolving && resolved && convert.moveTo !== null ? (
-        <div className="flex flex-wrap items-center gap-3">
-          <p className="text-ochre text-sm">{t("zones.convert.moveUnknown", { id: convert.moveTo })}</p>
-          <NavLink
-            to="/zones/$id/"
-            params={{ id: convert.moveTo }}
-            className={buttonVariants({ variant: "outline", size: "sm" })}
-          >
-            {t("zones.convert.openMoved", { id: convert.moveTo })}
-          </NavLink>
-        </div>
-      ) : null}
-      {stub && stubRow ? (
-        <StubPanel
-          panel={stubPanel(stubRow, i18n.language, { enabled: zone.data.enabled, at: zone.at })}
-          refresh={
-            canRefresh(zone.data, role)
-              ? { asking: refresh.asking, line: refresh.line, onAsk: () => void refresh.ask() }
-              : undefined
-          }
-        />
-      ) : null}
-      {rootPanel === null ? null : <LocalRootPanel panel={rootPanel} />}
-      {catalog ? <MembersPanel zone={zone.data} tag={zone.etag} /> : null}
-      {zone.data.kind === "primary" || catalog ? <TransfersPanel zone={zone.data} tag={zone.etag} /> : null}
-      {zone.data.kind === "primary" ? <NsTtlPanel zone={zone.data} tag={zone.etag} /> : null}
-      <RecordExpiryPanel zone={zone.data} tag={zone.etag} />
-      {anames && anames.length > 0 ? <AnameTable lines={anameLines(anames, zone.data.name)} /> : null}
+  const tabs = zoneTabs(zone.data.kind)
+  const tab = zoneTab(tabs, tabInAddress)
+  // A move of the tab replaces the address, so Back leaves the page.
+  const openTab = (next: ZoneTab) =>
+    void navigate({
+      to: "./",
+      search: (old: Record<string, unknown>) => ({ ...old, tab: next === tabs[0] ? undefined : next }),
+      replace: true,
+      resetScroll: false,
+    })
+  const recordsPart = (
+    <>
       {turnOnToEdit(zone.data, role) ? (
         <div className="flex flex-wrap items-center gap-3">
           <p className="text-muted-foreground text-sm">{t("zones.edit.turnOnFirst")}</p>
@@ -412,7 +360,7 @@ function ZoneBody({ id }: { id: string }) {
         <p className="text-muted-foreground text-sm">{t("zones.localRoot.line")}</p>
       ) : null}
       {showsRecords ? (
-        <Records
+        <RecordsPart
           id={id}
           apex={zone.data.name}
           editing={editing}
@@ -425,8 +373,106 @@ function ZoneBody({ id }: { id: string }) {
           fetchNext={() => records.fetchNextPage({ cancelRefetch: false })}
           notice={recordsNotice}
           onNotice={setRecordsNotice}
+          onAdd={editable ? () => setDialog({ kind: "add" }) : undefined}
         />
       ) : null}
+      {anames && anames.length > 0 ? <AnameTable lines={anameLines(anames, zone.data.name)} /> : null}
+    </>
+  )
+  // The parts of the tabs. The transfers are what a catalog zone is for, so they stand with its members.
+  const parts: Record<ZoneTab, React.ReactNode> = {
+    members: (
+      <>
+        <MembersPanel zone={zone.data} tag={zone.etag} />
+        <TransfersPanel zone={zone.data} tag={zone.etag} />
+      </>
+    ),
+    records: recordsPart,
+    settings: (
+      <>
+        <TransfersPanel zone={zone.data} tag={zone.etag} />
+        <NsTtlPanel zone={zone.data} tag={zone.etag} />
+        <RecordExpiryPanel zone={zone.data} tag={zone.etag} />
+      </>
+    ),
+  }
+  return (
+    <Shell>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h1 className="font-mono text-2xl font-semibold break-all">{header.name}</h1>
+          <p className="text-muted-foreground text-sm">
+            {header.line}
+            {header.records ? ` ${header.records}` : ""}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {showsRecords ? <Download id={id} name={zone.data.name} /> : null}
+          <Button variant="outline" size="sm" disabled={reading} onClick={readAll}>
+            <RiRefreshLine aria-hidden="true" data-icon="inline-start" />
+            {t("zones.readAgain")}
+          </Button>
+          <ZoneMenu
+            items={menu}
+            disabled={change.busy || reading || imports.sending || convert.sending}
+            name={header.name}
+            onAsk={change.ask}
+            onTurnOn={change.turnOn}
+            onThaw={() => change.thaw.setOpen(true)}
+            onReplace={() => change.replace.setOpen(true)}
+            onImportRecords={() => imports.setOpen(true)}
+            onConvert={() => convert.setOpen(true)}
+          />
+        </div>
+      </header>
+      {header.reason ? <p className="text-muted-foreground text-sm">{header.reason}</p> : null}
+      <SweepState
+        line={sweepLine(zone.data.expiry, Math.floor(zone.at / 1000))}
+        resume={role !== null && canWrite(role) ? clock : undefined}
+      />
+      <StaleProblem problem={error} />
+      {resolving && resolved && convert.moveTo !== null ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-ochre text-sm">{t("zones.convert.moveUnknown", { id: convert.moveTo })}</p>
+          <NavLink
+            to="/zones/$id/"
+            params={{ id: convert.moveTo }}
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+          >
+            {t("zones.convert.openMoved", { id: convert.moveTo })}
+          </NavLink>
+        </div>
+      ) : null}
+      {stub && stubRow ? (
+        <StubPanel
+          panel={stubPanel(stubRow, i18n.language, { enabled: zone.data.enabled, at: zone.at })}
+          refresh={
+            canRefresh(zone.data, role)
+              ? { asking: refresh.asking, line: refresh.line, onAsk: () => void refresh.ask() }
+              : undefined
+          }
+        />
+      ) : null}
+      {rootPanel === null ? null : <LocalRootPanel panel={rootPanel} />}
+      {tabs.length === 0 ? (
+        recordsPart
+      ) : (
+        <Tabs value={tab} onValueChange={(value) => openTab(value as ZoneTab)} className="gap-4">
+          <TabsList aria-label={t("zones.tabs.label")}>
+            {tabs.map((each) => (
+              <PageTab key={each} value={each}>
+                {t(`zones.tabs.${each}`)}
+              </PageTab>
+            ))}
+          </TabsList>
+          {/* Each part stays mounted, so a move to the other tab keeps its page and its open rows. */}
+          {tabs.map((each) => (
+            <TabsContent key={each} value={each} keepMounted className={PANEL}>
+              {parts[each]}
+            </TabsContent>
+          ))}
+        </Tabs>
+      )}
       {count > 0 ? (
         <SaveBar
           count={count}
@@ -512,7 +558,7 @@ function ZoneBody({ id }: { id: string }) {
               blocked={
                 count > 0 || save.saving || imports.sending ? { key: "zones.convert.waitsRecords", values: {} } : null
               }
-              download={<Download id={id} name={zone.data.name} variant="outline" />}
+              download={<Download id={id} name={zone.data.name} />}
             />
           ) : null}
           <ReplaceDialog
@@ -522,7 +568,7 @@ function ZoneBody({ id }: { id: string }) {
             busy={change.busy || reading}
             shown={change.replace.shown}
             onReplace={change.replace.submit}
-            download={<Download id={id} name={zone.data.name} variant="outline" />}
+            download={<Download id={id} name={zone.data.name} />}
           />
           {editable ? (
             <RecordsImportDrawer
@@ -534,7 +580,7 @@ function ZoneBody({ id }: { id: string }) {
               sending={imports.sending}
               onSend={imports.send}
               onReadAgain={reload}
-              download={<Download id={id} name={zone.data.name} variant="outline" />}
+              download={<Download id={id} name={zone.data.name} />}
             />
           ) : null}
           <ThawDialog
@@ -576,72 +622,8 @@ function Gone({ text }: { text: string }) {
   )
 }
 
-// The records of the zone: the table, the line about a restart, and the
-// button for the next page. A failed page keeps the lines loaded and names
-// the problem above the button. The page of the zone reads the records and
-// passes the read down.
-type RecordsProps = {
-  id: string
-  apex: string
-  editing?: RecordsEditing
-  size: number
-  onSize: (size: number) => void
-  // Every line loaded, whether the server holds more, and the size of the
-  // last page.
-  view: RecordsView
-  // The problem of the last read, whether a read runs, and the time of the
-  // read in seconds since 1970.
-  problem: Problem | null
-  loading: boolean
-  readAt: number
-  // Reads the next page.
-  fetchNext: Parameters<typeof loadNextRecords>[2]
-  // The line after the records moved under a page. The page keeps it, so
-  // "Read again" and a save clear it.
-  notice: Phrase | null
-  onNotice: (notice: Phrase | null) => void
-}
-
-function Records(props: RecordsProps) {
-  const { id, apex, editing, size, onSize, view, problem, loading, readAt, fetchNext, notice, onNotice } = props
-  const { t } = useTranslation()
-  const client = useQueryClient()
-  const { records, more: next, pageSize } = view
-  // A failed first page offers the first page again.
-  const restart = () => void client.resetQueries({ queryKey: cacheKeys.records(id), exact: true })
-  // The line about a move goes when the next page loads, and a 409 brings it.
-  const loadNext = async () => {
-    onNotice(null)
-    onNotice(await loadNextRecords(client, id, fetchNext))
-  }
-  if (records.length === 0 && loading) return <Loading rows={6} className="h-10" />
-  if (records.length === 0 && problem) return <Failure problem={problem} onRetry={restart} busy={loading} />
-  return (
-    <>
-      {notice ? <p className="text-muted-foreground text-sm">{textOf(notice, t)}</p> : null}
-      <RecordsTable
-        records={records}
-        apex={apex}
-        more={next}
-        size={size}
-        onSize={onSize}
-        editing={editing}
-        readAt={readAt}
-      />
-      <StaleProblem problem={problem} />
-      {next ? (
-        <div>
-          <Button variant="outline" disabled={loading} onClick={() => void loadNext()}>
-            {t("zones.loadMore", { count: loadMoreCount(pageSize) })}
-          </Button>
-        </div>
-      ) : null}
-    </>
-  )
-}
-
 // Reads the zone file, then saves its text under `<name>.zone`.
-function Download({ id, name, variant = "default" }: { id: string; name: string; variant?: "default" | "outline" }) {
+function Download({ id, name }: { id: string; name: string }) {
   const { t } = useTranslation()
   const { mutateAsync, isPending: busy, reset } = useMutation(exportChange(id))
   const save = async () => {
@@ -652,7 +634,7 @@ function Download({ id, name, variant = "default" }: { id: string; name: string;
     downloadText(result.data, zoneFileName(name))
   }
   return (
-    <Button size="sm" variant={variant} disabled={busy} onClick={() => void save()}>
+    <Button size="sm" variant="outline" disabled={busy} onClick={() => void save()}>
       <RiDownloadLine aria-hidden="true" data-icon="inline-start" />
       {t("zones.download")}
     </Button>

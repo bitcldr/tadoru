@@ -46,6 +46,11 @@ test("a move that takes out ?panel= of the page of a zone does not ask, and a mo
   assert.ok(asksBeforeMove(2, at("/zones/a/"), at("/zones/b/", { panel: "transfers" })))
 })
 
+test("a move that changes only the tab or the search of the records of a zone does not ask", () => {
+  assert.ok(!asksBeforeMove(2, at("/zones/a/"), at("/zones/a/", { tab: "settings" })))
+  assert.ok(!asksBeforeMove(2, at("/zones/a/", { q: "nas" }), at("/zones/a/", { q: "nas", type: "AAAA" })))
+})
+
 test("a move to another zone asks, because the zone is in the path", () => {
   assert.ok(asksBeforeMove(1, at("/zones/a/"), at("/zones/b/")))
   assert.ok(asksBeforeMove(1, at("/zones/a/", { tab: "records" }), at("/zones/b/", { tab: "records" })))

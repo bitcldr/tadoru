@@ -8,6 +8,7 @@ import userEvent from "@testing-library/user-event"
 import { useState } from "react"
 import { test } from "vitest"
 
+import type { PageSize } from "@/features/zones/records/record-pages"
 import { type RecordsEditing, RecordsTable } from "@/features/zones/records/records-table"
 import type { RecordEdit } from "@/features/zones/records/records-draft"
 import type { RecordLine } from "@/lib/api/zones"
@@ -56,7 +57,7 @@ function Records({ records = RECORDS, draft }: { records?: readonly RecordLine[]
       records={records}
       apex="home.arpa."
       more={false}
-      size={10}
+      size={25}
       onSize={() => undefined}
       readAt={READ_AT}
       editing={draft}
@@ -172,22 +173,22 @@ test("on a phone, each record stacks in two lines with the labels of its values"
 
 test("Next shows the next page of records", async () => {
   const user = userEvent.setup()
-  const many = Array.from({ length: 12 }, (_, at) => ({
+  const many = Array.from({ length: 27 }, (_, at) => ({
     record: `host${at + 1}.home.arpa. 300 IN A 192.0.2.${at + 1}`,
     off: false,
   }))
   render(<Records records={many} />)
-  assert.equal(bodyRows().length, 10)
+  assert.equal(bodyRows().length, 25)
   await user.click(screen.getByRole("button", { name: words("pages.next") }))
   assert.deepEqual(
     bodyRows().map((row) => within(row).getAllByRole("cell")[0]?.textContent),
-    ["host11", "host12"],
+    ["host26", "host27"],
   )
 })
 
 // The records of a zone with the size in a state, as the page of the zone keeps it.
 function Sized({ records, more = false }: { records: readonly RecordLine[]; more?: boolean }) {
-  const [size, setSize] = useState(10)
+  const [size, setSize] = useState<PageSize>(25)
   return <RecordsTable records={records} apex="home.arpa." more={more} size={size} onSize={setSize} readAt={READ_AT} />
 }
 
@@ -199,25 +200,25 @@ const hosts = (count: number): RecordLine[] =>
 
 test("the pager says the place of its page, and turns off the move past each end", async () => {
   const user = userEvent.setup()
-  render(<Sized records={hosts(45)} />)
+  render(<Sized records={hosts(110)} />)
   const nav = screen.getByRole("navigation", { name: words("zones.pages.label") })
   const button = (key: string) => within(nav).getByRole("button", { name: words(key) })
   const off = () => [button("pages.previous"), button("pages.next")].map((each) => each.getAttribute("aria-disabled"))
   const place = () => nav.querySelector("[aria-live]")?.textContent
-  assert.equal(place(), "1–10 of 45")
+  assert.equal(place(), "1–25 of 110")
   assert.deepEqual(off(), ["true", "false"])
   assert.equal(within(nav).queryByRole("button", { name: words("pages.first") }), null)
   for (let move = 0; move < 4; move += 1) await user.click(button("pages.next"))
-  assert.equal(place(), "41–45 of 45")
+  assert.equal(place(), "101–110 of 110")
   assert.deepEqual(off(), ["false", "true"])
   await user.click(button("pages.previous"))
   await user.click(button("pages.previous"))
-  assert.equal(place(), "21–30 of 45")
-  // A new size keeps the first record of the page on the screen: host21 opens page 2 of 20.
+  assert.equal(place(), "51–75 of 110")
+  // A new size keeps the first record of the page on the screen: host51 opens page 2 of 50.
   await user.click(within(nav).getByRole("combobox", { name: words("zones.pages.size") }))
-  await user.click(await screen.findByRole("option", { name: "20" }))
-  assert.equal(place(), "21–40 of 45")
-  assert.equal(bodyRows()[0]?.querySelector("td")?.textContent, "host21")
+  await user.click(await screen.findByRole("option", { name: "50" }))
+  assert.equal(place(), "51–100 of 110")
+  assert.equal(bodyRows()[0]?.querySelector("td")?.textContent, "host51")
 })
 
 test("while the server holds more records, the place says how many loaded", () => {

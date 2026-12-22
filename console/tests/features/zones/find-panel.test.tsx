@@ -54,7 +54,7 @@ test("?panel=transfers focuses and marks the panel, and leaves the address with 
   await waitFor(() => assert.equal(document.activeElement === panel(), true))
   assert.equal(panel()?.hasAttribute("data-found"), true)
   assert.equal(router.state.location.pathname, "/zones/home/")
-  assert.equal(router.state.location.searchStr, "")
+  assert.equal(router.state.location.searchStr, "?tab=settings", "the panel is in the tab Settings")
   assert.equal(router.history.length, 1)
 })
 
@@ -85,7 +85,9 @@ test("a first read that failed drops the key, and a later Try again that reads t
   const retry = await screen.findByRole("button", { name: words("feedback.tryAgain") })
   await waitFor(() => assert.equal(router.state.location.searchStr, ""))
   down = false
-  await userEvent.setup().click(retry)
+  const user = userEvent.setup()
+  await user.click(retry)
+  await user.click(await screen.findByRole("tab", { name: words("zones.tabs.settings") }))
   await waitFor(() => assert.notEqual(panel(), null))
   // One frame more, where a scroll to the panel would run.
   await new Promise((done) => requestAnimationFrame(() => done(undefined)))

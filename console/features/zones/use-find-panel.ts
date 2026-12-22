@@ -6,7 +6,7 @@ import { useFoundMark } from "@/hooks/use-found-mark"
 import type { Problem } from "@/lib/api/problem"
 import type { ZoneRow } from "@/lib/api/zones"
 
-import { panelStep, TRANSFERS_PANEL_ID } from "./view"
+import { panelStep, TRANSFERS_PANEL_ID, transfersTab } from "./view"
 
 // Acts on ?panel= in the address of the page of a zone, which a link of
 // another page writes (panelStep in view.ts). Once the page knows whether the
@@ -23,14 +23,17 @@ export function useFindPanel(read: { zone: Pick<ZoneRow, "kind"> | null; problem
   const api = useApi().kind
   const mark = useFoundMark()
   const step = panelStep(panel, read, api)
+  const kind = read.zone?.kind
 
   useEffect(() => {
     if (step !== "show" && step !== "drop") return
     // A move of the query string alone: the page keeps its place, and the
     // leave guard does not ask, because panel is a view key.
+    // The panel is in a tab, so the same move opens that tab.
+    const tab = step === "show" ? { tab: transfersTab(kind) } : {}
     const moved = navigate({
       to: "./",
-      search: (old: Record<string, unknown>) => ({ ...old, panel: undefined }),
+      search: (old: Record<string, unknown>) => ({ ...old, ...tab, panel: undefined }),
       replace: true,
       resetScroll: false,
     })
@@ -47,5 +50,5 @@ export function useFindPanel(read: { zone: Pick<ZoneRow, "kind"> | null; problem
         mark(section)
       }),
     )
-  }, [step, navigate, mark])
+  }, [step, kind, navigate, mark])
 }

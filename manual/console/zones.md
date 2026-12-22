@@ -259,7 +259,7 @@ reads the list again.
 
 Click the name of a zone in the list. The page shows the name in a monospace font, and under it one
 line, such as "Primary. Takes updates. Serial 2026102103. 14 records." A zone with some records
-turned off says "9, 1 off." A stopped zone gives no count, so the line has none. The address of
+turned off says "9 records, 1 off." A stopped zone gives no count, so the line has none. The address of
 the page is `/zones/home-arpa/`, with the id of the zone, so you can keep it as a bookmark. A
 bookmark of the older form, `/zones/zone/?id=home-arpa`, opens the same page at the new address.
 The page is not in the sidebar, and "Zones" stays marked there while you read it. The top bar
@@ -296,13 +296,19 @@ The header has these buttons:
   again by itself.
 - "Download zone file" saves the zone as a text file named after the zone, such as `home.arpa.zone`.
   If the server refuses, a toast shows its words.
-- An operator and an admin also see "Add record" and a menu button there.
-  [Change the records](#change-the-records) and [Change a zone](#change-a-zone) describe them.
+- An operator and an admin also see a menu button there. [Change a zone](#change-a-zone) describes it.
+
+The page of a primary zone has two tabs under the header:
+
+- "Records" shows the records, with a search and "Add record" ([The records](#the-records)). The page
+  opens on this tab.
+- "Settings" has the panels "Transfers and NOTIFY", "NS records" and "Expiry times".
+
+The address keeps the open tab and the search, so you can send a link or keep a bookmark.
 
 A stub zone has the header, such as "Stub, learned from its primaries.", and the panel below. It
 has no records and no download. An operator and an admin see the menu button with one item,
-"Change kind" ([Change the kind of a zone](#change-the-kind-of-a-zone)). A primary zone has the panels "Transfers and NOTIFY", "NS
-records" and "Expiry times" under the header. A catalog zone has the panels "Members" and "Transfers and NOTIFY"
+"Change kind" ([Change the kind of a zone](#change-the-kind-of-a-zone)). A catalog zone has the tabs "Members" and "Records"
 ([A catalog zone](#a-catalog-zone)). A local root has the header, its panel, the gray line of its
 kind, and "Read again" alone ([A local root](#a-local-root)).
 
@@ -394,7 +400,7 @@ The header says, for example, "Catalog. 3 members. Serial 2026120401. 6 records.
 zone". A catalog has no "Add record", no "Freeze", no import and no "Change kind", because the server
 builds its records.
 
-The panel "Members" shows the count of the members beside its title, and one row for each member,
+The tab "Members" has the panels "Members" and "Transfers and NOTIFY". The panel "Members" shows the count of the members beside its title, and one row for each member,
 in the order of their labels:
 
 - "Zone": the name of the member. Click it to open the page of the member. If the id of the zone
@@ -437,7 +443,7 @@ inside `query_from` to transfer the catalog:
 
 The console cannot set `query_from` yet. Edit the `zone.toml` of the catalog on the server.
 
-The records of the catalog show under the panels, with the gray line "The server builds these
+The records of the catalog show in the tab "Records", with the gray line "The server builds these
 records from the members of the catalog." They have no menu, and the DNS client cannot add records
 to a catalog.
 
@@ -794,7 +800,7 @@ switch, and so does a refusal that the server gives again for a save that it alr
 ## ANAME records
 
 An ANAME record gives a name the addresses of another name. Only this server reads it. A zone that
-has ANAME records shows a table under the header, with one row for each name:
+has ANAME records shows a table under its records, with one row for each name:
 
 - "Name": the name, relative to the zone. `@` is the zone itself.
 - "State": "Fresh" in green, "Stale" and "Pending" in yellow-brown, "Missing" in red. "Stale" means
@@ -819,8 +825,8 @@ The table has one row for each record, in the order of the zone:
   a short description: tap it, click it, or press Enter on it. "TTL" in the header opens its
   description in the same way. A record of a class other than `IN`
   shows the class too, such as `CH TXT`.
-- "TTL": how many seconds a resolver keeps the record, with a short form under it, such as
-  `3600` and `(1h)`.
+- "TTL": how many seconds a resolver keeps the record, with a short form after it, such as
+  `3600 (1h)`.
 - "Data": the rest of the record. Long data wraps to more lines. For some types, the data shows
   as named parts:
   - SOA: "Primary name server", "Responsible person", "Serial", "Refresh", "Retry", "Expire" and
@@ -841,25 +847,40 @@ The table has one row for each record, in the order of the zone:
   leaves](../server/zones.md#when-a-record-leaves) says when the server holds removals. A record with a comment shows "Comment" and its
   words, such as `the NAS in the hall`. A record with neither shows nothing more.
 
-A record that is turned off shows in gray, with the word "Off" at the end of its row. The table has
-no filter. On a phone, each record has two lines: the name and the type, then the TTL and the data.
+A record that is turned off shows in gray, with the word "Off" at the end of its row. On a phone, each record has two lines: the name and the type, then the TTL and the data.
 The type, the TTL and the data each have a label. The page does not scroll sideways. The label
 "TTL" of each record opens its description, as the header does on a wider screen.
 
-The table shows 10 records at a time. If the zone has more, the pager under the table has "Rows per
-page" at the left. At the right, it says where you are, such as "11–20 of 230", with the buttons
+The table shows 25 records at a time. If the zone has more, the pager under the table has "Rows per
+page" at the left. At the right, it says where you are, such as "26–50 of 230", with the buttons
 "Previous" and "Next". On the first page "Previous" is gray, and on the last page "Next" is gray.
 Click "Next" to see the next records. If you scrolled down past the top of the table, the page
-scrolls back to it. To see more records at a time, pick 20, 50 or 100 in "Rows per page". The record
+scrolls back to it. To see more records at a time, pick 50 or 100 in "Rows per page". The record
 at the top of the table stays on the page that shows. The page keeps the choice until you leave the
 page.
 
 The server sends at most 1000 records at a time. If the zone has more, the pager says "loaded", such
-as "1–10 of 1000 loaded". The button "Load the next 1000 records" then shows under the table. Click
+as "1–25 of 1000 loaded". The button "Load the next 1000 records" then shows under the table. Click
 it to add the next records, then click "Next" to see them. If the records change while they load,
 the page says "The records changed while they loaded. They are read again from the start." and
 starts again at the first page. If one page fails, the page keeps the records it has and shows the
 words of the server above the button. Click the button again to ask for the same page.
+
+### Find a record
+
+Type a part of a name, of the data or of a comment in the field over the table, for example `nas` or
+`192.0.2.`. The table follows while you type. A name counts as the table shows it, without the name of
+the zone. To find a whole name, type it with the name of the zone, such as `nas.home.arpa`.
+
+Under the field, each type of the zone has a button with the count of its records. Click one, such as
+"AAAA", to see only the records of this type. Click it again to see every type. The line above the
+table says how many records match. To clear the search and the type, click "Show all records".
+
+If the page holds only a part of a large zone, a search first reads the rest. The line then says "The
+page reads the rest of the zone." until the search is complete.
+
+A search can hide a record that you changed and did not save. A line in yellow-brown then says how many
+such records the list leaves out. The review still shows every change.
 
 ## Change the records
 

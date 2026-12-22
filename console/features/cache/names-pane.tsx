@@ -228,7 +228,7 @@ function StateFilter({ state, on, count, onClick }: StateFilterProps) {
 }
 
 const ROW = "flex min-h-9 min-w-0 flex-1 items-center justify-between gap-3 rounded-md px-2 py-1 text-left text-sm"
-const ROW_LINK = `${ROW} cursor-pointer hover:bg-muted/50 aria-[current=true]:bg-muted focus-visible:outline-ring focus-visible:outline-2 focus-visible:-outline-offset-2`
+const ROW_LINK = `${ROW} hover:bg-muted/50 aria-[current=true]:bg-muted focus-visible:outline-ring focus-visible:outline-2 focus-visible:-outline-offset-2`
 
 type RowProps = {
   list: CacheList

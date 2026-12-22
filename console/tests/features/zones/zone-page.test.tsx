@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event"
 import { test } from "vitest"
 
 import { ZonePage } from "@/features/zones/zone-page"
+import i18n from "@/i18n"
 import { keys } from "@/lib/api/keys"
 
 import { english, headersOf, json, problem } from "../../helpers.ts"
@@ -54,8 +55,8 @@ const versionTag = (version: number) => `"v${version}"`
 // /api/zones/home/records gives every record in one page, with the tag of the version of the
 // records. POST /api/zones/home/records saves the change. The document is the fixture, unless a
 // test asks for another read.
-function playServer(document: DocumentRead = "loaded") {
-  const server = { version: 1, records: [WWW, MAIL] }
+function playServer(document: DocumentRead = "loaded", held: string[] = [WWW, MAIL]) {
+  const server = { version: 1, records: held }
   const { calls } = serve((request, path) => {
     if (path === "/api/openapi.json") return documentAnswer(document)
     if (path === "/api/zones/home") return json(ZONE, 200, { etag: '"7.zone"' })
@@ -101,6 +102,99 @@ test("a save right after a new first page of the records sends the tag of that p
   assert.deepEqual(JSON.parse(String(sent?.init.body)), { remove: [WWW] })
 })
 
+const tab = (name: string) => screen.getByRole("tab", { name: words(`zones.tabs.${name}`) })
+const openHome = (at = "/zones/home/") => renderPage(ZonePage, { route: "zones/$id", at })
+const owners = () =>
+  within(screen.getByRole("table", { name: words("zones.records") }))
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) => row.children[0]?.textContent)
+const search = () => screen.findByRole("searchbox", { name: words("zones.find.label") })
+
+test("a primary zone opens on its records, and its settings are in a second tab", async () => {
+  const user = userEvent.setup()
+  playServer()
+  const { router, queryClient } = openHome()
+  await documentSettled(queryClient, "loaded")
+  await search()
+  assert.deepEqual(
+    screen.getAllByRole("tab").map((each) => each.textContent),
+    [words("zones.tabs.records"), words("zones.tabs.settings")],
+  )
+  assert.equal(tab("records").getAttribute("aria-selected"), "true")
+  assert.equal(screen.queryByRole("heading", { name: words("zones.nsTtl.title") }), null)
+  await user.click(tab("settings"))
+  await screen.findByRole("heading", { name: words("zones.nsTtl.title") })
+  assert.equal(screen.queryByRole("searchbox"), null)
+  assert.equal(router.state.location.searchStr, "?tab=settings")
+  assert.equal(router.history.length, 1)
+})
+
+test("the search and a type narrow the records, and Show all records brings each one back", async () => {
+  const user = userEvent.setup()
+  playServer("loaded", [WWW, MAIL, "www.home.arpa. 300 IN AAAA 2001:db8::1"])
+  const { router } = openHome()
+  await user.type(await search(), "www")
+  assert.deepEqual(owners(), ["www", "www"])
+  assert.equal(screen.getByRole("status").textContent, i18n.t("zones.find.found", { count: 2 }))
+  const types = within(screen.getByRole("group", { name: words("zones.find.types") }))
+  assert.deepEqual(
+    types.getAllByRole("button").map((each) => each.textContent),
+    ["A1", "AAAA1"],
+  )
+  await user.click(types.getByRole("button", { name: /^AAAA/ }))
+  assert.deepEqual(owners(), ["www"])
+  await waitFor(() => assert.equal(router.state.location.searchStr, "?q=www&type=AAAA"))
+  // A second click takes the type off.
+  await user.click(types.getByRole("button", { name: /^AAAA/ }))
+  await waitFor(() => assert.deepEqual(owners(), ["www", "www"]))
+  await user.click(screen.getByRole("button", { name: words("zones.find.showAll") }))
+  await waitFor(() => assert.deepEqual(owners(), ["www", "mail", "www"]))
+  assert.equal(((await search()) as HTMLInputElement).value, "")
+  assert.equal(document.activeElement === (await search()), true, "the button went, so the field takes the focus")
+})
+
+test("a search that finds nothing says so", async () => {
+  const user = userEvent.setup()
+  playServer()
+  openHome()
+  await user.type(await search(), "nothing-here")
+  await screen.findByText(words("zones.find.none"))
+  assert.equal(screen.queryByRole("table"), null)
+})
+
+test("a search says how many changed records it hides", async () => {
+  const user = userEvent.setup()
+  playServer()
+  openHome()
+  await user.click(await screen.findByRole("button", { name: words("zones.edit.actions", { record: "www A" }) }))
+  await user.click(await screen.findByRole("menuitem", { name: words("zones.edit.remove") }))
+  await user.type(await search(), "mail")
+  assert.deepEqual(owners(), ["mail"])
+  screen.getByText(i18n.t("zones.find.hidden", { count: 1 }))
+})
+
+// A search over the loaded records alone looks complete and is not, so the page reads the rest.
+test("a search in a zone that the page holds in part reads the rest of the zone first", async () => {
+  const user = userEvent.setup()
+  const names = ["one", "two", "three"]
+  const { calls } = serve((request, path) => {
+    if (path === "/api/openapi.json") return documentAnswer("loaded")
+    if (path === "/api/zones/home") return json(ZONE, 200, { etag: '"7.zone"' })
+    if (path !== "/api/zones/home/records") return undefined
+    const from = Number(new URL(request.url).searchParams.get("from") ?? 0)
+    const record = `${names[from]}.home.arpa. 300 IN A 192.0.2.${from + 1}`
+    const next = from + 1 < names.length ? { next: from + 1 } : {}
+    return json({ records: [{ record, off: false }], version: "v1", zone: "home", ...next }, 200, { etag: '"v1"' })
+  })
+  openHome()
+  const field = await search()
+  assert.equal(callsTo(calls, "GET", "/api/zones/home/records").length, 1)
+  await user.type(field, "three")
+  await waitFor(() => assert.deepEqual(owners(), ["three"]))
+  assert.equal(callsTo(calls, "GET", "/api/zones/home/records").length, 3)
+})
+
 const PANELS = ["zones.nsTtl.title", "zones.transfers.title"]
 
 // The headings of the two panels, and their gray rows, for each read of the document.
@@ -114,8 +208,8 @@ for (const document of DOCUMENT_READS) {
   const shown = SHOWN[document]
   test(`the panels of the NS records and of the transfers ${shown.headings > 0 ? "show" : "do not show"}, ${DOCUMENT_WORDS[document]}`, async () => {
     playServer(document)
-    const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
-    await screen.findByRole("button", { name: words("zones.edit.actions", { record: "www A" }) })
+    const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/?tab=settings" })
+    await screen.findByRole("tabpanel", { name: words("zones.tabs.settings") })
     await documentSettled(queryClient, document)
     // Each panel shows one gray row while the document loads, and none once the page has its outcome.
     await waitFor(() => assert.equal(screen.queryAllByText(words("feedback.loading")).length, shown.grayRows))

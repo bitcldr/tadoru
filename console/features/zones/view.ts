@@ -327,6 +327,25 @@ export function zoneGone(problem: Problem): boolean {
   return problem.status === 404 || problem.status === 400
 }
 
+// The tabs of the page of a zone, the first one open. A kind with one part has none.
+export type ZoneTab = "members" | "records" | "settings"
+
+export function zoneTabs(kind: string): readonly ZoneTab[] {
+  if (kind === "primary") return ["records", "settings"]
+  return kind === "catalog" ? ["members", "records"] : []
+}
+
+// The tab of ?tab=. No parameter, and a word that no tab has, give the first tab.
+export function zoneTab(tabs: readonly ZoneTab[], word: string | undefined): ZoneTab | undefined {
+  return tabs.find((tab) => tab === word) ?? tabs[0]
+}
+
+// The tab in the address that holds the panel "Transfers and NOTIFY". A catalog zone has it in its
+// first tab, which stays out of the address.
+export function transfersTab(kind: string | undefined): ZoneTab | undefined {
+  return kind === "primary" ? "settings" : undefined
+}
+
 // The id of the panel "Transfers and NOTIFY" on the page of a zone, which a
 // link with ?panel=transfers opens.
 export const TRANSFERS_PANEL_ID = "zone-transfers"

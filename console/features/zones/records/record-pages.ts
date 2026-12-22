@@ -6,11 +6,12 @@ import type { PagePlace } from "../../../lib/pages.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
 
 // The records on one page of the table, until the user picks another count
-// in PAGE_SIZES. The maintainer asked for 10 on 2026-11-01.
-export const RECORDS_SHOWN = 10
+// in PAGE_SIZES.
+export const RECORDS_SHOWN = 25
 
 // The counts of records a page that the user can pick.
-export const PAGE_SIZES = [10, 20, 50, 100] as const
+export const PAGE_SIZES = [25, 50, 100] as const
+export type PageSize = (typeof PAGE_SIZES)[number]
 
 // The pager shows when the records fill more than one page of the smallest
 // size, or when the server holds more. So the choice of a size stays on

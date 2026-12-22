@@ -111,11 +111,12 @@ const dnsClient = createRoute({ ...inFrame, path: "tools/dns-client", component:
 // The page of one zone. A saved link of the old form, /zones/zone/?id=<id>, opens /zones/<id>/ in its
 // place, and Back does not return to it. The route declares id for that link only. It also reads
 // panel, a view key: a link of another page, such as one of Shared keys, names the panel that the
-// page scrolls to, focuses and marks, and the page then takes the key out of the address.
+// page scrolls to, focuses and marks, and the page then takes the key out of the address. The tab and
+// the search of the records (q and type) are view keys too.
 const zone = createRoute({
   ...inFrame,
   path: "zones/$id",
-  validateSearch: (search: Record<string, unknown>) => textKeys(search, ["id", "panel"]),
+  validateSearch: (search: Record<string, unknown>) => textKeys(search, ["id", "panel", "tab", "q", "type"]),
   beforeLoad: ({ params, search }) => {
     const target = zoneRedirect(params, search)
     if (target) throw redirect(target)
