@@ -1300,3 +1300,349 @@ async fn a_deferred_first_generation_logs_the_offer_when_it_serves() {
     assert_eq!(served_offer(&node.listeners), Some((ClientOffer::On, 0, 0)));
     assert_eq!(lines_of(&logged), [PENDING, NOW]);
 }
+
+/// The configuration of DoT that the slots install, which a new install replaces.
+fn installed(node: &Node) -> Arc<server::tls::Config> {
+    let slots = node.listeners.slots();
+    slots
+        .served
+        .as_ref()
+        .unwrap()
+        .lives
+        .dot
+        .load_full()
+        .unwrap()
+}
+
+/// A node whose renewal of the task a panic stopped after the store committed its generation,
+/// and before the slots settled on it, with the TLS address, the generation that serves still, the
+/// one in force and the wall clock of the run. The panic comes in the prune of the commit, once
+/// the store noted what it did: the hook after the write plants it, so the sweep at the start of
+/// the run does not meet it.
+struct CutOff {
+    node: Node,
+    /// The state root, which goes with the value.
+    _root: tempfile::TempDir,
+    tls: SocketAddr,
+    live: settings::Live,
+    old: Arc<Generation>,
+    new: Arc<Generation>,
+    wall: SystemTime,
+}
+
+async fn cut_off() -> CutOff {
+    let root = tempfile::tempdir().unwrap();
+    let gate = untrusted();
+    let node = node(root.path(), &gate);
+    let (plain, tls) = (free_address(), free_address());
+    let first = signed(1, plain, &[tls], "");
+    node.revision(&first).unwrap();
+    let live = settings::Live::new(first);
+    let old = node.serving();
+    assert!(serves(tls, &old).await);
+    gate.witness();
+    let store = node.store();
+    *node.listeners.self_signed.after_write.lock().unwrap() =
+        Some(Box::new(move || store.faults().panic_after(Step::List)));
+    let wall = floor() + Duration::from_secs(10 * DAY);
+    let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| node.renew(&live, wall)));
+    assert!(cut.is_err(), "the planted panic stops the run");
+    let new = node.serving();
+    assert_ne!(
+        new.serial, old.serial,
+        "the store committed before the panic"
+    );
+    assert!(!node.store().owes(), "the commit settled before the panic");
+    assert_eq!(first_line(root.path()), new.serial.as_str());
+    assert_eq!(
+        served_leaf(&node),
+        Some(old.loaded.leaf()),
+        "the unwind left the old certificate installed"
+    );
+    assert!(serves(tls, &old).await);
+    CutOff {
+        node,
+        _root: root,
+        tls,
+        live,
+        old,
+        new,
+        wall,
+    }
+}
+
+/// After a renewal cut off between its commit and its settling, the next run finds the generation
+/// in force fine, so it makes none, and it serves that generation, with a log line of both
+/// fingerprints. A run after that installs nothing.
+///
+/// Break: the run that makes nothing installs nothing, or logs no fingerprint.
+#[tokio::test]
+async fn a_renewal_cut_off_after_its_commit_serves_at_the_next_run() {
+    // `_root` by name, so the state root lives to the end of the test.
+    let CutOff {
+        node,
+        tls,
+        live,
+        new,
+        wall,
+        _root,
+        ..
+    } = cut_off().await;
+    let logged = crate::listeners::tests::Logged::at(tracing::Level::INFO);
+    node.renew(&live, wall);
+    assert_eq!(node.serving().serial, new.serial, "the run makes no other");
+    assert_eq!(served_leaf(&node), Some(new.loaded.leaf()));
+    let colons = Sha256::digest(new.loaded.leaf())
+        .iter()
+        .map(|octet| format!("{octet:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    let der = new.loaded.leaf();
+    let (_, parsed_leaf) = x509_parser::parse_x509_certificate(&der).unwrap();
+    let key = {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD
+            .encode(Sha256::digest(parsed_leaf.public_key().raw))
+    };
+    let text = logged.text();
+    assert!(
+        text.lines().any(|line| line.contains(IN_FORCE)
+            && line.contains(&format!("serial={}", new.serial))
+            && line.contains(&format!("certificate_sha256={colons}"))
+            && line.contains(&format!("key_sha256={key}"))),
+        "the install logs both fingerprints: {text}"
+    );
+    drop(logged);
+    assert!(serves(tls, &new).await);
+    let report = node.report();
+    assert_eq!(
+        report.fingerprints.unwrap().certificate,
+        <[u8; 32]>::from(Sha256::digest(new.loaded.leaf()))
+    );
+    assert_eq!(report.problem, None);
+
+    let settled = installed(&node);
+    node.renew(&live, wall);
+    assert!(
+        Arc::ptr_eq(&settled, &installed(&node)),
+        "a run with the slots in step installs nothing"
+    );
+}
+
+/// After a renewal cut off between its commit and its settling, a run whose build of the
+/// generation in force fails keeps the old certificate, and the health names the problem. The run
+/// after it serves the generation in force.
+///
+/// Break: the run that makes nothing installs nothing, or clears the problem of a failed build.
+#[tokio::test]
+async fn a_run_whose_build_fails_after_a_cut_off_renewal_keeps_its_problem() {
+    // `_root` by name, so the state root lives to the end of the test.
+    let CutOff {
+        node,
+        tls,
+        live,
+        old,
+        new,
+        wall,
+        _root,
+        ..
+    } = cut_off().await;
+    crate::listeners::offer::tests::fail_next_on();
+    node.renew(&live, wall);
+    assert_eq!(
+        served_leaf(&node),
+        Some(old.loaded.leaf()),
+        "it did not build"
+    );
+    assert!(serves(tls, &old).await);
+    let problem = node.report().problem.unwrap_or_default();
+    assert!(
+        problem.contains("a test failed the template of On"),
+        "a run that makes nothing keeps the problem of a build that failed: {problem}"
+    );
+    node.renew(&live, wall);
+    assert_eq!(served_leaf(&node), Some(new.loaded.leaf()));
+    assert!(serves(tls, &new).await);
+    assert_eq!(node.report().problem, None);
+}
+
+/// A run of the task that makes nothing, with the slots in step with the store, installs nothing:
+/// at a run where the certificate is fine, and at one where it cannot end later until the clock
+/// is trusted.
+///
+/// Break: the run that makes nothing installs the generation in force whatever the slots serve.
+#[tokio::test]
+async fn a_run_that_makes_nothing_installs_nothing_where_the_slots_are_in_step() {
+    let root = tempfile::tempdir().unwrap();
+    let node = node(root.path(), &untrusted());
+    let (plain, tls) = (free_address(), free_address());
+    let first = signed(1, plain, &[tls], "");
+    node.revision(&first).unwrap();
+    let live = settings::Live::new(first);
+    let serving = node.serving();
+    let before = installed(&node);
+    node.renew(&live, floor() + Duration::from_secs(10 * DAY));
+    assert_eq!(node.serving().serial, serving.serial);
+    assert_eq!(node.report().problem, None);
+    assert!(Arc::ptr_eq(&before, &installed(&node)), "fine");
+    node.renew(&live, floor() + Duration::from_secs(380 * DAY));
+    assert_eq!(node.serving().serial, serving.serial);
+    assert!(
+        node.report()
+            .problem
+            .unwrap()
+            .contains("until the clock is trusted")
+    );
+    assert!(Arc::ptr_eq(&before, &installed(&node)), "blocked");
+    assert!(serves(tls, &serving).await);
+}
+
+/// Commit a revision with new names through `live`, as the config manager does, with a panic
+/// planted in the prune of the commit of the store: the store commits, and the commit of the
+/// listeners unwinds before the slots settle and before `live` moves. Where the try of the flock
+/// met the flock that a forked process of another test held for a moment, the generation waits
+/// and nothing panics: the next revision tries again, up to five times. The plant stays armed
+/// meanwhile, and nothing lists the store before the next commit. The revision that unwound.
+fn revision_cut_off(node: &Node, live: &settings::Live, plain: SocketAddr, tls: SocketAddr) -> u64 {
+    for revision in 2..7 {
+        let name = format!("tls_server_name = \"n{revision}.example.net\"\n");
+        let next = signed(revision, plain, &[tls], &name);
+        node.prepare(&next).unwrap();
+        node.store().faults().panic_after(Step::List);
+        let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            live.publish_after(next, |snapshot| {
+                node.listeners.commit(snapshot, &node.service);
+            });
+        }));
+        if cut.is_err() {
+            assert_eq!(live.revision(), revision - 1, "live did not move");
+            assert!(!node.store().owes(), "the commit settled before the panic");
+            return revision;
+        }
+        assert!(
+            node.listeners.slots().deferred.is_some(),
+            "a commit that did not panic left its generation waiting"
+        );
+    }
+    panic!("no commit of five took the flock");
+}
+
+/// A revision whose commit a panic cut off after the store committed, and before the slots and
+/// `live` moved, serves at the next run of the task, which finds its generation fine. A later
+/// renewal commits: its stamp takes the revision of that commit, which `live` never named, so it
+/// is not stale against the mark of that commit.
+///
+/// Break: the renewal stamps the revision of `live` alone.
+#[tokio::test]
+async fn a_revision_cut_off_after_its_commit_serves_and_later_renewals_commit() {
+    let root = tempfile::tempdir().unwrap();
+    let node = node(root.path(), &trusted());
+    let (plain, tls) = (free_address(), free_address());
+    let first = signed(1, plain, &[tls], "");
+    node.revision(&first).unwrap();
+    let live = settings::Live::new(first);
+    let old = node.serving();
+    revision_cut_off(&node, &live, plain, tls);
+    let new = node.serving();
+    assert_ne!(
+        new.serial, old.serial,
+        "the store committed before the panic"
+    );
+    assert_eq!(first_line(root.path()), new.serial.as_str());
+    assert_eq!(
+        served_leaf(&node),
+        Some(old.loaded.leaf()),
+        "the unwind left the old certificate installed"
+    );
+
+    node.renew(&live, SystemTime::now());
+    assert_eq!(node.serving().serial, new.serial, "the run makes no other");
+    assert_eq!(served_leaf(&node), Some(new.loaded.leaf()));
+    assert!(serves(tls, &new).await);
+
+    let end = UNIX_EPOCH + Duration::from_secs(u64::try_from(parsed(&new).1).unwrap());
+    node.renew(&live, end - Duration::from_secs(29 * DAY));
+    let renewed = node.serving();
+    assert_ne!(
+        renewed.serial, new.serial,
+        "the renewal was refused as stale"
+    );
+    assert_eq!(first_line(root.path()), renewed.serial.as_str());
+    assert_eq!(served_leaf(&node), Some(renewed.loaded.leaf()));
+    assert_eq!(node.report().problem, None);
+}
+
+/// A revision cut off after its commit, then a run that cannot end the certificate later until
+/// the clock is trusted, and whose build of the generation in force fails: the old certificate
+/// keeps serving, and the health names the failed build, which says why, rather than the wait for
+/// the clock. The run after it serves the generation in force and names the wait.
+///
+/// Break: the problem of the run replaces that of a failed build.
+#[tokio::test]
+async fn a_blocked_run_keeps_the_problem_of_a_build_that_failed() {
+    let root = tempfile::tempdir().unwrap();
+    let node = node(root.path(), &untrusted());
+    let (plain, tls) = (free_address(), free_address());
+    let first = signed(1, plain, &[tls], "");
+    node.revision(&first).unwrap();
+    let live = settings::Live::new(first);
+    let old = node.serving();
+    revision_cut_off(&node, &live, plain, tls);
+    let new = node.serving();
+    assert_ne!(new.serial, old.serial);
+    let late = floor() + Duration::from_secs(380 * DAY);
+
+    crate::listeners::offer::tests::fail_next_on();
+    node.renew(&live, late);
+    assert_eq!(
+        node.serving().serial,
+        new.serial,
+        "blocked, so nothing is made"
+    );
+    assert_eq!(
+        served_leaf(&node),
+        Some(old.loaded.leaf()),
+        "it did not build"
+    );
+    let problem = node.report().problem.unwrap_or_default();
+    assert!(
+        problem.contains("a test failed the template of On"),
+        "the health names the failed build: {problem}"
+    );
+
+    node.renew(&live, late);
+    assert_eq!(served_leaf(&node), Some(new.loaded.leaf()));
+    assert!(serves(tls, &new).await);
+    let problem = node.report().problem.unwrap_or_default();
+    assert!(problem.contains("until the clock is trusted"), "{problem}");
+}
+
+/// Where the store names no generation, `settle` empties slots that serve, also where a clear
+/// that an unwind cut off already took the serial, and leaves empty slots as they are.
+///
+/// Break: clear whatever the slots hold, or judge them by the serial alone.
+#[tokio::test]
+async fn a_settle_on_a_store_that_names_none_clears_only_what_serves() {
+    let root = tempfile::tempdir().unwrap();
+    let node = node(root.path(), &trusted());
+    let (plain, tls) = (free_address(), free_address());
+    node.revision(&signed(1, plain, &[tls], "")).unwrap();
+    let empty_root = tempfile::tempdir().unwrap();
+    let (empty, _) = Store::open(empty_root.path()).unwrap();
+    assert!(empty.serving().is_none());
+    let mut guard = node.listeners.slots();
+    let offer = guard.offer;
+    let served = guard.served.as_mut().unwrap();
+    served.self_signed.as_mut().unwrap().serving = None;
+    assert!(served.current.is_some());
+    assert!(matches!(
+        settle(served, &empty, Vec::new(), offer),
+        Settled::Moved
+    ));
+    assert!(served.current.is_none());
+    assert!(served.lives.dot.load().is_none());
+    assert!(matches!(
+        settle(served, &empty, Vec::new(), offer),
+        Settled::Kept
+    ));
+}

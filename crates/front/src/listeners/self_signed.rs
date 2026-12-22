@@ -9,7 +9,9 @@
 //!   fails, or the commit of the store fails, the generation waits in the slots as `Deferred`, and
 //!   the renewal task commits it, with the flock taken before the slots.
 //! - Every path ends in [`settle`]: the slots serve the generation that the durable
-//!   `current` names, so no path serves an older one than the store.
+//!   `current` names, so no path serves an older one than the store. A run of the renewal task
+//!   that commits nothing settles too, so a commit whose settling an unwind cut off serves at the
+//!   next run.
 //!
 //! The lock order is that of the store: the flock, the publishing mutex, the slots, the mutex of
 //! the store. No wait for the flock happens under the publishing mutex or the slots.
@@ -32,6 +34,10 @@ const TARGET: &str = "tadoru::listeners::self_signed";
 
 /// The file the health report names for a certificate that the server made, under the state root.
 pub(super) const SELF_SIGNED_CURRENT: &str = tadoru_core::SELF_SIGNED_FILE;
+
+/// The reason of the log line where a run of the renewal task serves the generation in force,
+/// which the slots did not serve.
+const IN_FORCE: &str = "the store holds it in force, and the commit before did not settle";
 
 /// How often the renewal task looks while a generation waits or the clock is not trusted, and
 /// otherwise. Each look is an attempt: a backup that holds the store at each one delays it again.
@@ -436,17 +442,20 @@ impl Listeners {
         let locked = match store.lock(false, self.self_signed.bound()) {
             Ok(Some(locked)) => locked,
             Ok(None) => return,
-            Err(error) => return self.note_self_signed(None, Some(error.to_string())),
+            Err(error) => return self.note_self_signed(None, None, Some(error.to_string())),
         };
         #[cfg(test)]
         self.self_signed.run_hook(&self.self_signed.after_lock);
         if let Err(error) = locked.sweep() {
             tracing::warn!(target: TARGET, %error, "the generations that nothing names stay until the next run");
         }
-        let revision = live.revision();
         let look = {
             let mut guard = self.slots();
             let slots = &mut *guard;
+            // The revision of the stamp: that of `live`, or that of the last commit where it is
+            // newer, as after a commit that unwound before `live` moved. A stamp older than the
+            // mark of that commit is stale, so every later renewal loses to it.
+            let revision = live.revision().max(slots.revision);
             // The offer in force now, which the build below takes. A revision can change it before
             // the store, which then serves the templates of the new generation with the offer of
             // then.
@@ -467,10 +476,12 @@ impl Listeners {
                 }
                 self.report_on(slots.served.as_ref());
             }
-            (names, slots.generation, offer)
+            (names, slots.generation, offer, revision)
         };
-        let (names, generation, offer) = look;
-        let note = |problem| self.note_self_signed(Some(generation), problem);
+        let (names, generation, offer, revision) = look;
+        // A run that commits nothing first serves what the store holds in force, with the flock
+        // held, so a commit whose settling an unwind cut off serves at the next run.
+        let note = |problem| self.note_self_signed(Some(generation), Some(&store), problem);
         let serving = store.serving();
         let leaf = serving
             .as_ref()
@@ -573,7 +584,18 @@ impl Listeners {
     /// where `generation` is given, where it is still that source generation. A run whose source
     /// went to another one notes nothing, so it never puts a report of this source over that of
     /// the files or of ACME.
-    fn note_self_signed(&self, generation: Option<u64>, problem: Option<String>) {
+    ///
+    /// Where `in_force` is given, the slots first [`settle`] on the generation that it holds in
+    /// force: a commit that an unwind stopped before its settling, such as a panic under the
+    /// slots, left the old certificate installed, and this serves the new one. The caller holds
+    /// the flock, so `current` does not move meanwhile. Where the slots serve that generation
+    /// already, nothing is installed.
+    fn note_self_signed(
+        &self,
+        generation: Option<u64>,
+        in_force: Option<&Store>,
+        problem: Option<String>,
+    ) {
         let mut guard = self.slots();
         let slots = &mut *guard;
         if !matches!(slots.source, Some(SourceKey::SelfSigned(_)))
@@ -581,11 +603,31 @@ impl Listeners {
         {
             return;
         }
+        let offer = slots.offer;
         if let Some(served) = slots.served.as_mut() {
-            if problem.is_none() && slots.deferred.is_some() {
-                return;
+            let settled = in_force.map(|store| settle(served, store, Vec::new(), offer));
+            // A generation in force that does not build keeps its problem, which says why the old
+            // certificate still serves, whatever the run found. A generation that waits keeps its
+            // problem until it serves.
+            let unbuilt = matches!(settled, Some(Settled::Unbuilt));
+            let waits = unbuilt || (problem.is_none() && slots.deferred.is_some());
+            if !waits {
+                problem_of(served, problem);
             }
-            problem_of(served, problem);
+            if matches!(settled, Some(Settled::Moved))
+                && let Some((serial, leaf)) = served
+                    .self_signed
+                    .as_ref()
+                    .and_then(|signed| signed.serving.as_ref())
+            {
+                log_fingerprints(IN_FORCE, serial, leaf);
+            }
+            match settled {
+                Some(Settled::Moved) => super::offer::announce(slots),
+                Some(Settled::Unbuilt) => {}
+                Some(Settled::Kept) | None if waits => return,
+                Some(Settled::Kept) | None => {}
+            }
         }
         let served = slots.served.as_ref();
         self.report_on(served);
@@ -665,20 +707,34 @@ fn problem_of(served: &mut Served, problem: Option<String>) {
 /// already, the candidate of its serial where one is given, and one built from the store where
 /// none is. Nothing where the store names none.
 ///
-/// Every install serves `offer`, the offer in force.
-fn settle(served: &mut Served, store: &Store, candidates: Vec<Prepared>, offer: ClientOffer) {
+/// Every install serves `offer`, the offer in force. The serial goes in last, so an install that
+/// an unwind cut off is made again.
+fn settle(
+    served: &mut Served,
+    store: &Store,
+    candidates: Vec<Prepared>,
+    offer: ClientOffer,
+) -> Settled {
     let signed = served.self_signed.get_or_insert_with(Signed::default);
     let Some(generation) = store.serving() else {
-        signed.serving = None;
+        // Slots that hold nothing stay as they are. The serial goes last, so a clear that an
+        // unwind cut off is made again.
+        if signed.serving.is_none() && served.current.is_none() {
+            return Settled::Kept;
+        }
         served.clear();
-        return;
+        served
+            .self_signed
+            .get_or_insert_with(Signed::default)
+            .serving = None;
+        return Settled::Moved;
     };
     let served_now = signed
         .serving
         .as_ref()
         .is_some_and(|(serial, _)| *serial == generation.serial);
     if served_now && served.current.is_some() {
-        return;
+        return Settled::Kept;
     }
     let prepared = match candidates
         .into_iter()
@@ -690,7 +746,7 @@ fn settle(served: &mut Served, store: &Store, candidates: Vec<Prepared>, offer: 
             Err(problem) => {
                 tracing::error!(target: TARGET, %problem, "the self-signed certificate that the store names cannot serve");
                 signed.problem = Some(problem);
-                return;
+                return Settled::Unbuilt;
             }
         },
     };
@@ -715,6 +771,18 @@ fn settle(served: &mut Served, store: &Store, candidates: Vec<Prepared>, offer: 
         .self_signed
         .get_or_insert_with(Signed::default)
         .serving = Some((serial, leaf));
+    Settled::Moved
+}
+
+/// What [`settle`] did with the slots.
+enum Settled {
+    /// They served the generation in force already, or the store names none and they held none.
+    Kept,
+    /// They serve the generation in force now, or nothing, where the store names none.
+    Moved,
+    /// The generation in force does not build, so what served before keeps serving, with the
+    /// problem in the slots.
+    Unbuilt,
 }
 
 /// The log line of a certificate that serves, with both fingerprints.

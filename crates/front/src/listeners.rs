@@ -331,6 +331,11 @@ struct Slots {
     announced: offer::Announced,
     /// The source the generation belongs to.
     source: Option<SourceKey>,
+    /// The revision of the last commit, which writes it before any step of its source. A renewal
+    /// of the certificate that the server makes stamps its generation with at least this
+    /// revision: a commit that unwinds before `settings::Live` moves can leave the store marked by
+    /// a revision that `Live` never names.
+    revision: Revision,
     /// A generation of the certificate that the server makes, which a commit wrote and could not
     /// make the one that serves, for the renewal task. Kept here, under the source generation, so
     /// the task takes it out under the slots alone.
@@ -1373,7 +1378,13 @@ impl Listeners {
         if !matches!(source, Some(SourceKey::Pkcs12 { .. })) {
             self.pkcs12.forget_due();
         }
-        let lives = self.publish(certificate, file, source, offer::of(snapshot));
+        let lives = self.publish(
+            snapshot.revision,
+            certificate,
+            file,
+            source,
+            offer::of(snapshot),
+        );
         // The settings of the HTTP listeners, before any of them starts. The configuration checked
         // the header name, so a failure keeps the settings that run and says so.
         match server::https::Http::new(
@@ -1721,7 +1732,7 @@ impl Listeners {
         }
     }
 
-    /// Put the certificate of a revision in force, and return the pointers the encrypted listeners
+    /// Put the certificate of `revision` in force, and return the pointers the encrypted listeners
     /// read.
     ///
     /// `file` is the certificate file the revision names. The preflight read it, so a problem
@@ -1731,6 +1742,7 @@ impl Listeners {
     /// and nothing in the turn can fail.
     fn publish(
         &self,
+        revision: Revision,
         certificate: Certificate,
         file: Option<std::path::PathBuf>,
         source: Option<SourceKey>,
@@ -1738,6 +1750,7 @@ impl Listeners {
     ) -> Option<Lives> {
         let mut guard = self.slots();
         let slots = &mut *guard;
+        slots.revision = slots.revision.max(revision);
         slots.offer = offer;
         self.publish_source(slots, certificate, file, source);
         offer::reoffer(&mut slots.served, offer);
