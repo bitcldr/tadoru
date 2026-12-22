@@ -345,27 +345,43 @@ const CHILD: &str = "TADORU_PKCS12_CHILD_MARK";
 /// `cwd`, and in a user and mount namespace of its own where `namespace` says so. Gives false where
 /// this user makes no such namespace, and the test skips.
 fn in_a_child(test: &str, cwd: &Path, namespace: bool, check: impl FnOnce()) -> bool {
+    let unshare: &[&str] = match namespace {
+        true => &["-Urm"],
+        false => &[],
+    };
+    in_a_child_with(test, cwd, unshare, check)
+}
+
+/// [`in_a_child`], with the child run under `unshare` with the flags `unshare` where they are not
+/// empty, such as `-Urmpf` for a process namespace of its own too, in which a procfs mounts.
+pub(super) fn in_a_child_with(
+    test: &str,
+    cwd: &Path,
+    unshare: &[&str],
+    check: impl FnOnce(),
+) -> bool {
     if let Some(mark) = std::env::var_os(CHILD) {
         check();
         std::fs::write(mark, "ran\n").unwrap();
         return true;
     }
-    let mut child = match namespace {
-        true => {
+    let mut child = match unshare.is_empty() {
+        false => {
             let works = std::process::Command::new("unshare")
-                .args(["-Urm", "true"])
+                .args(unshare)
+                .arg("true")
                 .stderr(std::process::Stdio::null())
                 .status()
                 .is_ok_and(|status| status.success());
             if !works {
-                eprintln!("skipped: this user makes no user and mount namespace of its own");
+                eprintln!("skipped: this user makes no namespace of its own with {unshare:?}");
                 return false;
             }
             let mut child = std::process::Command::new("unshare");
-            child.arg("-Urm").arg(std::env::current_exe().unwrap());
+            child.args(unshare).arg(std::env::current_exe().unwrap());
             child
         }
-        false => std::process::Command::new(std::env::current_exe().unwrap()),
+        true => std::process::Command::new(std::env::current_exe().unwrap()),
     };
     let marks = tempfile::tempdir().unwrap();
     let mark = marks.path().join("mark");

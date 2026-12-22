@@ -47,6 +47,8 @@ mod dig;
 mod health;
 mod regex_test;
 mod restore;
+#[allow(dead_code, reason = "no check of a restore calls the walk yet")]
+mod restore_pkcs12;
 mod restore_query_log;
 mod restore_usable;
 mod restore_witness;

@@ -213,6 +213,11 @@ mod restore_mac;
 #[cfg(debug_assertions)]
 #[cfg(target_os = "linux")]
 mod restore_names;
+
+#[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
+mod restore_pkcs12;
+
 /// The notes of records and the zone clock over a backup and a restore.
 #[cfg(target_os = "linux")]
 mod restore_notes;
