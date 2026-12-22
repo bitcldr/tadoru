@@ -211,6 +211,7 @@ fn older_files(state: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
 /// `state::older_build::FILES`, and each side file of one, byte for byte. The older build then
 /// restores its archive into a fresh root and starts on it. Break: this build that opens, writes
 /// or deletes a file of an older build.
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs an older build, named by TADORU_OLD_BINARY"]
 fn the_way_back_takes_an_archive_of_the_older_build_and_a_fresh_root() {

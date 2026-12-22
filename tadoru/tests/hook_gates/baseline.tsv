@@ -1438,6 +1438,7 @@ call	crates/state/src/backup/self_signed.rs	copy_held	backup::self_signed::hooks
 call	crates/state/src/backup/self_signed.rs	copy_held	backup::self_signed::hooks::reading	all(debug_assertions, any(test, feature = "test-support")) | not(all(debug_assertions, any(test, feature = "test-support")))
 call	crates/state/src/backup/self_signed.rs	list	backup::self_signed::hooks::opening	all(debug_assertions, any(test, feature = "test-support")) | not(all(debug_assertions, any(test, feature = "test-support")))
 call	crates/state/src/backup/setup.rs	supported_setup	backup::hooks::setup::taken	all(debug_assertions, any(test, feature = "test-support")) | not(all(debug_assertions, any(test, feature = "test-support")))
+call	crates/state/src/backup/setup.rs	supported_setup_at	backup::hooks::setup::taken	all(debug_assertions, any(test, feature = "test-support")) | not(all(debug_assertions, any(test, feature = "test-support")))
 call	crates/state/src/backup/staging.rs	boot_id	backup::staging::hooks::proc	not(test)
 call	crates/state/src/backup/staging.rs	free_in	backup::staging::hooks::free_of	not(test)
 call	crates/state/src/backup/staging.rs	host_name	backup::staging::hooks::host	not(test)

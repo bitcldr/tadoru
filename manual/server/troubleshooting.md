@@ -3122,6 +3122,12 @@ tadoru: ./data/config/node.toml, setting tls_pkcs12_file: node.toml: tls_pkcs12_
 Each refusal of the file or of its password names `node.toml` as its `file` and `tls_pkcs12_file`
 as its `setting`.
 
+A restore also refuses a setup that it does not support, with `this restore is refused:` and `A
+restore supports this setup:`. Give each root to the user of the server, with no write for its group
+or others. Remove a mount point below a root, move one root out of the other, or move both roots to a
+volume that tells case apart, as [The supported setup](backup.md#the-supported-setup) says. Then run
+the restore again.
+
 The file takes the rules of a key file: root or the account that runs the server owns it, it gives
 nothing to other users and no write to its group, and it holds 64 KiB at most. The refusals of
 `which does not open`, `which is not a regular file`, `which uid ... owns` and `with mode ...` are

@@ -611,6 +611,7 @@ fn command(roots: &Roots, args: &[&str], variables: &[(&str, &str)]) -> std::pro
 /// copy.
 // The gates that end the restore are built only with debug assertions and the feature
 // `test-support`, which the tests of this crate turn on.
+#[cfg(target_os = "linux")]
 #[cfg(debug_assertions)]
 #[test]
 fn a_restore_ended_at_each_step_of_the_query_log_finishes_at_the_next_run() {

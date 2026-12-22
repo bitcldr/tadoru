@@ -302,6 +302,7 @@ fn dig_transfers_a_zone_to_an_allowed_address_and_not_to_another() {
 /// back the records of 100, and the zone transfers at the serial that its SOA answers, 106, past
 /// the one that it served, so a secondary at 105 takes it. Break: no witness at the start, and the
 /// zone transfers at 100, behind its secondary.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_restored_zone_transfers_with_its_moved_serial() {
     let dir = a_zone_at(100);
@@ -405,6 +406,7 @@ fn a_zone_at_the_bound_answers_a_transfer_with_servfail() {
 /// new machine cannot tell which serials the secondaries of the old one hold. After `tadoru zone
 /// witness accept`, the control, it transfers at the serial of the archive. Break: a transfer that
 /// skips the state of its zone sends the records at once.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_zone_fenced_after_a_restore_onto_an_empty_state_root_answers_servfail() {
     let old = a_zone_at(100);

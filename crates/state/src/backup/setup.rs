@@ -499,6 +499,211 @@ impl<'a> Held<'a> {
     }
 }
 
+/// Check by their paths that a restore into the state root `state_root` and the config root
+/// `config_root` runs in a setup that it supports, before the restore makes, narrows or locks
+/// anything: the rules of [`supported_setup`], for each root that stands. A root that is not there
+/// holds nothing yet, so only the path where the restore would make it is judged: it must not lie
+/// in the other root, by its path, by `..` from the directory above it that stands, or by its
+/// place in the mount table, the place of that directory with the rest of the path. So two
+/// missing roots that the restore would make as one directory, below two bind mounts of it, refuse.
+///
+/// Off Linux the check refuses at once, by the path of the state root, before it opens or makes
+/// anything: [`supported_setup`] refuses every root there, so a restore there is not supported.
+///
+/// The answers that a test gives with `set_setup_for_tests` answer this call too, in the same
+/// queue as the calls of [`supported_setup`].
+///
+/// # Errors
+///
+/// The [`Unsupported`] of the first rule that fails.
+pub fn supported_setup_at(state_root: &Path, config_root: &Path) -> Result<(), Unsupported> {
+    if let Some(answer) = super::hooks::setup::taken() {
+        return answer.map(drop);
+    }
+    checked_at(state_root, config_root)
+}
+
+/// [`supported_setup_at`] off Linux: refused by the path alone.
+#[cfg(not(target_os = "linux"))]
+fn checked_at(state_root: &Path, _config_root: &Path) -> Result<(), Unsupported> {
+    Err(Unsupported::NotSupportedHere {
+        root: Root::State,
+        path: state_root.to_path_buf(),
+    })
+}
+
+/// [`supported_setup_at`] on Linux, with no answer of a test.
+#[cfg(target_os = "linux")]
+fn checked_at(state_root: &Path, config_root: &Path) -> Result<(), Unsupported> {
+    let found = [
+        At::of(Root::State, state_root)?,
+        At::of(Root::Config, config_root)?,
+    ];
+    let held = [Root::State, Root::Config].map(|root| match found.get(root.index()) {
+        Some(At::Standing { requested, handle }) => {
+            Held::of(root, requested, handle.as_fd()).map(Some)
+        }
+        _ => Ok(None),
+    });
+    let [state, config] = held;
+    let (state, config) = (state?, config?);
+    let [state_at, config_at] = &found;
+    let path = |held: &Option<Held<'_>>, at: &At<'_>| match (held, at) {
+        (Some(held), _) => held.kernel.clone(),
+        (None, At::Absent { would_be, .. }) => would_be.clone(),
+        (None, At::Standing { requested, .. }) => requested.to_path_buf(),
+    };
+    let paths = [path(&state, state_at), path(&config, config_at)];
+    let [real_state, real_config] = &paths;
+    let refused = || overlap(real_state, real_config);
+    let standing: Vec<&Held<'_>> = [&state, &config].into_iter().flatten().collect();
+    for held in &standing {
+        held.owned()?;
+    }
+    let table = mounts::table().map_err(table_unreadable)?;
+    mounts_under(
+        table.iter().map(|mount| mount.point.as_path()),
+        [real_state, real_config],
+    )?;
+    overlapping_paths(real_state, real_config)?;
+    // The place of each root: where it stands, or where the restore would make it, below the
+    // directory above it that stands. Also where neither root stands.
+    let place = |held: &Option<Held<'_>>, at: &At<'_>| match (held, at) {
+        (Some(held), _) => Ok((held.kernel.clone(), held.mount, PathBuf::new())),
+        (
+            None,
+            At::Absent {
+                would_be,
+                above,
+                handle,
+            },
+        ) => {
+            let id = mounts::mount_id_of(handle.as_fd()).map_err(table_unreadable)?;
+            let rest = would_be.strip_prefix(above).map_err(|_| {
+                table_unreadable(std::io::Error::other(
+                    "the path of a root does not lie below the directory above it",
+                ))
+            })?;
+            Ok((above.clone(), id, rest.to_path_buf()))
+        }
+        (None, At::Standing { requested, .. }) => Ok((
+            requested.to_path_buf(),
+            mounts::mount_id_at(requested).map_err(table_unreadable)?,
+            PathBuf::new(),
+        )),
+    };
+    let (state_place, config_place) = (place(&state, state_at)?, place(&config, config_at)?);
+    let places =
+        [&state_place, &config_place].map(|(real, id, rest)| (real.as_path(), *id, rest.as_path()));
+    if mounts::places_overlap(&table, places).map_err(table_unreadable)? {
+        return Err(refused());
+    }
+    let above = |held: &Option<Held<'_>>, at: &At<'_>| match (held, at) {
+        (Some(held), _) => held.kernel.clone(),
+        (None, At::Absent { above, .. }) => above.clone(),
+        (None, At::Standing { requested, .. }) => requested.to_path_buf(),
+    };
+    for (one, other) in [
+        (above(&state, state_at), &config),
+        (above(&config, config_at), &state),
+    ] {
+        if let Some(other) = other
+            && holds(&one, other.identity).map_err(unreadable("the tree above a root"))?
+        {
+            return Err(refused());
+        }
+    }
+    for held in &standing {
+        held.still()?;
+    }
+    for held in &standing {
+        probed(held.descriptor, held.root, &held.kernel, &looked_up)?;
+    }
+    for held in &standing {
+        held.still()?;
+    }
+    Ok(())
+}
+
+/// A root as the check by path finds it.
+#[cfg(target_os = "linux")]
+enum At<'a> {
+    /// There, at `requested`, opened with no link followed.
+    Standing {
+        requested: &'a Path,
+        handle: OwnedFd,
+    },
+    /// Not there: `would_be` is the path where the restore makes it, below `above`, the directory
+    /// above it that stands, held as `handle` and named by the path that the kernel gives it.
+    Absent {
+        would_be: PathBuf,
+        above: PathBuf,
+        handle: OwnedFd,
+    },
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> At<'a> {
+    fn of(root: Root, path: &'a Path) -> Result<Self, Unsupported> {
+        let what = match root {
+            Root::State => "the state root",
+            Root::Config => "the config root",
+        };
+        let opened = |spelled: &Path| {
+            rustix::fs::openat(
+                rustix::fs::CWD,
+                spelled,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|errno| unreadable(what)(errno.into()))
+        };
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(unreadable(what)(error)),
+            Ok(_) => {
+                let spelled = std::fs::canonicalize(path).map_err(unreadable(what))?;
+                return Ok(Self::Standing {
+                    requested: path,
+                    handle: opened(&spelled)?,
+                });
+            }
+        }
+        for above in path.ancestors().skip(1) {
+            let named = match above.as_os_str().is_empty() {
+                true => Path::new("."),
+                false => above,
+            };
+            let spelled = match std::fs::canonicalize(named) {
+                Ok(spelled) => spelled,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(unreadable(what)(error)),
+            };
+            let rest = path.strip_prefix(above).unwrap_or(path);
+            if rest
+                .components()
+                .any(|part| !matches!(part, std::path::Component::Normal(_)))
+            {
+                return Err(unreadable(what)(std::io::Error::other(
+                    "its path holds `.` or `..` below the directories that stand",
+                )));
+            }
+            let handle = opened(&spelled)?;
+            let identity = identity_of(handle.as_fd())
+                .ok_or_else(|| unreadable(what)(std::io::Error::other("no identity")))?;
+            let real = kernel_path(handle.as_fd(), identity).map_err(unreadable(what))?;
+            return Ok(Self::Absent {
+                would_be: real.join(rest),
+                above: real,
+                handle,
+            });
+        }
+        Err(unreadable(what)(std::io::Error::other(
+            "no directory above it stands",
+        )))
+    }
+}
+
 pub(in crate::backup) fn overlap(state: &Path, config: &Path) -> Unsupported {
     Unsupported::Overlap {
         state: state.to_path_buf(),

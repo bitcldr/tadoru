@@ -146,6 +146,7 @@ fn an_allow_source_over_a_block_source_answers_its_name_normally() {
 /// The forwarder of the node answers nothing, so no answer comes from the network, and the fresh
 /// state root holds no compiled set before the start. Break: a backup that skips each file under
 /// `blocklists/` of a generation.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_restore_onto_a_fresh_root_serves_an_uploaded_list_with_no_network() {
     let dir = tempfile::tempdir().expect("a temporary directory");

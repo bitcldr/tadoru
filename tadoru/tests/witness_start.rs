@@ -192,6 +192,7 @@ fn a_fresh_state_root_takes_a_raise_after_one_start() {
 /// with no change after the backup, the restore moves nothing, and the zone answers 100. Break: no
 /// call of the witness at the start, so no witness exists to back up or to merge, and the zone
 /// answers 100.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_restore_answers_past_the_serial_that_the_zone_served_after_the_backup() {
     for changed in [true, false] {

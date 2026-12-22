@@ -490,6 +490,49 @@ fn the_words_of_a_table_escape_its_mount_points() {
     assert!(!words.contains('\n'), "{words}");
 }
 
+/// The check by path judges a root that is not there by where the restore would make it: two
+/// missing roots side by side pass, a missing config root below a state root that stands refuses,
+/// and so does one below a missing state root, by path. Two roots that stand pass, and the call
+/// leaves each as it was. Break: judge only the roots that stand, and the missing config root below
+/// the state root passes.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_check_by_path_judges_a_missing_root_by_where_it_would_be_made() {
+    let (dir, state, config) = two_roots();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let before = (top_of(&state), top_of(&config));
+    supported_setup_at(&state, &config).unwrap();
+    assert_eq!((top_of(&state), top_of(&config)), before);
+    supported_setup_at(&base.join("new/state"), &base.join("new/config")).unwrap();
+    for (state, config) in [
+        (state.clone(), state.join("pki/new/config")),
+        (base.join("new/state"), base.join("new/state/config")),
+    ] {
+        let refused = supported_setup_at(&state, &config).unwrap_err();
+        assert!(
+            matches!(refused, Unsupported::Overlap { .. }),
+            "{config:?}: {refused}"
+        );
+    }
+}
+
+/// Off Linux the check by path refuses at once, with the path of the state root and with no answer
+/// of the seam, also where neither root stands, and it makes neither root. Break: refuse only for
+/// a root that stands, and the two missing roots pass.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn off_linux_the_check_by_path_refuses_before_it_reads_a_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let (state, config) = (base.join("new/state"), base.join("new/config"));
+    let refused = supported_setup_at(&state, &config).unwrap_err();
+    assert!(
+        matches!(&refused, Unsupported::NotSupportedHere { root: Root::State, path } if *path == state),
+        "{refused}"
+    );
+    assert!(!base.join("new").exists());
+}
+
 /// The answer of the setup check for two roots that the operator names, for a manual test on a
 /// machine that can make what this one cannot, such as a parent directory that folds case:
 /// `TADORU_SETUP_STATE` and `TADORU_SETUP_CONFIG` name the roots, and `TADORU_SETUP_EXPECT` the

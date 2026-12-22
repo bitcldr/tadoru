@@ -120,6 +120,25 @@ pub(in crate::backup) fn mount_id_at(real: &Path) -> std::io::Result<u64> {
     mount_id(rustix::fs::CWD, real, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
 }
 
+/// Whether the places of two roots overlap, each given as a directory that stands, by its real
+/// path and the ID of its mount, and the rest of the path of the root below it, empty for a root
+/// that stands: one device, and one path is the other or lies below it, by parts. So two roots
+/// that a restore would make below two bind mounts of one directory overlap, as they would be one.
+pub(in crate::backup) fn places_overlap(
+    mounts: &[Mount],
+    roots: [(&Path, u64, &Path); 2],
+) -> std::io::Result<bool> {
+    let [one, other] = roots.map(|(real, id, rest)| {
+        place(mounts, id, real).map(|found| Place {
+            device: found.device,
+            path: found.path.join(rest),
+        })
+    });
+    let (one, other) = (one?, other?);
+    Ok(one.device == other.device
+        && (one.path.starts_with(&other.path) || other.path.starts_with(&one.path)))
+}
+
 /// The mount ID of the open directory `directory`, by `statx`.
 pub(in crate::backup) fn mount_id_of(directory: BorrowedFd<'_>) -> std::io::Result<u64> {
     mount_id(directory, Path::new(""), rustix::fs::AtFlags::EMPTY_PATH)

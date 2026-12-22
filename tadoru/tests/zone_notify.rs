@@ -270,6 +270,7 @@ fn transferred(listen: &str) -> u32 {
 /// whose serial must move waits stopped until its move lands, and the task leaves a stopped zone
 /// out, which the task test `a_stopped_zone_an_aname_zone_and_a_stub_send_none` holds. So the task
 /// started above the moves passes this test.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_start_notifies_the_serial_that_it_serves_once() {
     let secondary = Secondary::new(true);

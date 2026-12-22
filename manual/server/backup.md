@@ -650,9 +650,11 @@ and in the shell's history.
 
 ## What a restore does
 
-A restore checks the MAC of the archive first, where it has the passphrase. It then checks the
-names of the archive, as the rules above say, before it makes its staging folder. Before that
-check, it changes the disk only in these ways:
+A restore first checks that it runs in a setup that it supports, as [The supported
+setup](#the-supported-setup) says, before it makes or narrows a root or makes a lock file. It checks
+the MAC of the archive next, where it has the passphrase. It then checks the names of the archive,
+as the rules above say, before it makes its staging folder. Before that check, it changes the disk
+only in these ways:
 
 - It makes a missing root, the default one or one of `--data-dir` with its missing parents, and
   narrows the mode of each root that stands.
@@ -982,6 +984,51 @@ hour. It stamps the commands that have no stamp, up to 1,000 a batch from its fi
 command then waits 7 days and 1 hour from its own stamp. The start brings each stamp that is ahead
 of its own clock back to that clock. So a repeat of an id still gets its first answer for at least 7
 days. An archive with no ledger keeps the ledger here, with its stamps.
+
+## The supported setup
+
+A restore judges each file that it leaves by its path under the state root or the config root.
+Some setups give one file two paths, and then the judgement of one path does not hold for the file.
+So a restore supports this setup, and refuses any other before it changes anything:
+
+- The user of the restore owns each root, and neither its group nor other users can write it. Run
+  the restore as the user of the server, and give each root the mode 0700 or 0750.
+- No mount point lies below the state root or the config root. A root on a volume of its own is
+  fine.
+- The two roots do not overlap: neither is the other, lies inside the other, or is a bind mount of a
+  directory of the other.
+- The volumes of both roots tell case apart: `a` and `A` are two names.
+- The restore runs on Linux. On macOS it refuses for now: it cannot read the access control list of
+  a root from the open root, so it cannot tell whether another user can change the root. A volume
+  of macOS mounted with no owners refuses with its own reason.
+
+The refusal names the reason and the setup that is supported:
+
+```
+this restore is refused: /srv/tadoru/state/pki/m is a mount point under the state root /srv/tadoru/state. A restore supports this setup: two roots that the user of the restore owns and others cannot write, no mount point below the state root or the config root, two roots that do not overlap, and volumes that tell case apart. Nothing was changed.
+```
+
+The restore checks the setup four times: by the paths of the roots before it makes them, after it
+takes the lock of the state root, after it waits for a backup that still copies, and right before
+its mark. A refusal at the last two ends with `Nothing was replaced.`, or, where the mark of an
+earlier run of the restore stands, with the words that the mark stays and the server does not start
+until a run of the archive finishes. Off Linux the first check refuses by the path of the state
+root, before the restore makes a root. Two roots that the restore would make below two bind mounts
+of one directory refuse too, as they would be one directory. To tell case apart, the check
+makes a directory `.tadoru-probe-<16 hex digits>` at the top of each root, with one empty file in it,
+and removes both at once. It removes the directory only where it is empty, so it never removes a
+file that another put there, and a refusal names a probe that stays. A crash in between can leave
+one such directory. Delete it. The walk of the config root skips it.
+
+The check has limits:
+
+- It reads the mounts of its own mount namespace. Run the restore in the mount namespace of the
+  server. A unit with bind paths of its own runs the server in another one.
+- On Linux it needs a kernel of 5.8 or later, which gives the mount ID of an open directory.
+- A mount made after its last check is not seen. Make no mount under a root while a restore runs.
+- A FUSE file system that mirrors a root has a device of its own, and is not seen.
+- A directory inside a root that folds case of its own, as `chattr +F` makes on ext4, passes the
+  check.
 
 ## The serial witness
 

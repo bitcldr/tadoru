@@ -3053,7 +3053,7 @@ pub mod self_signed;
 mod setup;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use hooks::setup::set_setup_for_tests;
-pub use setup::{Root, Setup, Shared, Unsupported, supported_setup};
+pub use setup::{Root, Setup, Shared, Unsupported, supported_setup, supported_setup_at};
 pub mod staging;
 pub use staging::{Report, Stale, restore_staging_swept, room_before_mark};
 mod tree;

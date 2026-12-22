@@ -157,6 +157,7 @@ pub(super) fn import_zone(
 /// The hold of the lock of the prune by a backup beside a server and by a restore. Its hooks exist
 /// only with debug assertions.
 #[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
 mod archive_held;
 /// A backup takes the query log only from the state root.
 mod backup_query_log;
@@ -180,66 +181,94 @@ mod owner_lock_fork;
 /// The routes of `server.toml` in `config check`, `apply` and `edit`.
 mod proxy_routes;
 /// A restore against the commands that can run beside it.
+#[cfg(target_os = "linux")]
 mod restore_accounts;
 /// A restore on its build, with the files of the node kept until the mark.
 #[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
 mod restore_build;
+#[cfg(target_os = "linux")]
 mod restore_copies;
 /// What a restore leaves of the sessions of its archive.
+#[cfg(target_os = "linux")]
 mod restore_credentials;
 /// The era of record changes that a restore moves.
+#[cfg(target_os = "linux")]
 mod restore_era;
 /// The frozen journals here held to the rows of the serial witness after a restore.
 #[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
 mod restore_frozen;
 /// A place of a journal here that cannot be read, which refuses a restore without a wait.
+#[cfg(target_os = "linux")]
 mod restore_journal_place;
 #[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
 mod restore_ledger;
 /// A restore and the MAC of its archive.
+#[cfg(target_os = "linux")]
 mod restore_mac;
 /// The names and the pointer of an archive at a restore, and their way out under a mark. Its
 /// archives are made by a fixture of `state` that only a build with debug assertions has.
 #[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
 mod restore_names;
 /// The notes of records and the zone clock over a backup and a restore.
+#[cfg(target_os = "linux")]
 mod restore_notes;
 /// The restore of an archive with a forwarder under onion that an older build took.
 #[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
 mod restore_onion;
 /// The order of the report of a restore against its steps, and of its refusals before the mark.
+#[cfg(target_os = "linux")]
 mod restore_order;
 /// The record of the lists that a pass owes, which a restore deletes, and its way out.
+#[cfg(target_os = "linux")]
 mod restore_pending;
+#[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
+mod restore_pkcs12_paths;
 /// Its hooks exist only with debug assertions, so a release build of the tests leaves it out.
 #[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
 mod restore_query_log;
 /// A restore takes the query log only into the state root.
+#[cfg(target_os = "linux")]
 mod restore_query_log_place;
 /// The serial witness of a restore after the call: the dry run, the limit, and a stop at each
 /// step.
+#[cfg(target_os = "linux")]
 mod restore_runs;
 /// The serial witness of a restore over each kind of archive and of node, in one run and in a run
 /// again after a stop at the first publication.
+#[cfg(target_os = "linux")]
 mod restore_serials;
 /// The side files of a database that an archive must not hold.
+#[cfg(target_os = "linux")]
 mod restore_side_files;
 #[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
 mod restore_stub;
 /// The times of records that a restore deletes and a backup leaves out.
+#[cfg(target_os = "linux")]
 mod restore_times;
 /// The tree of the query log in a backup and a restore.
+#[cfg(target_os = "linux")]
 mod restore_tree;
 /// The frozen journals that the dry run of a restore leaves unjudged past a refusal of the run.
+#[cfg(target_os = "linux")]
 mod restore_unjudged;
 /// The serial witness of a restore: the ledger that it puts in place, and the claim of its dry
 /// run.
+#[cfg(target_os = "linux")]
 mod restore_witness;
 /// The commands of `tadoru zone witness` and `zone journal settle-freeze`.
 mod witness_commands;
 /// The crashes of an audited command of the witness. Its seam exists only with debug
 /// assertions, so a release build of the tests leaves it out.
 #[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
 mod witness_crashes;
 
 /// In a test build, `Held::open` names the state root by a descriptor number of 7 or more,

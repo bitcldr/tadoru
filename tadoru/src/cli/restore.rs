@@ -78,6 +78,7 @@ pub(super) fn restore_checking(
 ) -> Result<(), String> {
     // Bound whole: the state root, the lock of the accounts and the claim are held to the return.
     let claimed = claimed(roots)?;
+    setup_checked(&claimed.pinned, roots, "changed")?;
     let mut staged = staged_archive(
         (archive, &claimed.pinned, yes),
         passphrase_file,
@@ -153,6 +154,10 @@ fn rest_of_run(
                 .pinned
                 .still_at_its_path()
                 .map_err(|error| format!("{error}. Nothing was replaced"))?;
+            // The setup again, after the wait, before the publication on every path that writes:
+            // a mount made during the wait is seen, also on the way that finishes a publication of
+            // the same selection and builds nothing.
+            setup_checked(&claimed.pinned, roots, "replaced")?;
             prune
         }
         false => None,
@@ -232,6 +237,8 @@ fn rest_of_run(
         // publication that the preflight finished.
         state::backup::room_before_mark(staged, &claimed.pinned)
             .map_err(|refusal| format!("this restore is refused: {refusal}"))?;
+        // The setup once more, under the prune, right before the mark.
+        setup_checked(&claimed.pinned, roots, "replaced")?;
         marked(
             &claimed.pinned,
             (archive, preflown.mark),
@@ -410,6 +417,28 @@ struct Claimed {
     _claim: Owner,
 }
 
+/// What a refusal under the mark of an earlier run of a restore says of the node, in place of
+/// "Nothing was replaced.": that run replaced files already.
+pub(super) const MARK_STAYS: &str = "The mark of this restore stays. The server does not start, and \
+                                     `tadoru secret set` refuses, until a run of this archive \
+                                     finishes.";
+
+/// The setup that a restore supports, checked on the pinned state root and the config root. Its
+/// refusal says that nothing was `done`, or, where `done` is "replaced" and the mark of a run
+/// stands, that the mark stays.
+fn setup_checked(
+    pinned: &state::backup::PinnedRoot,
+    roots: &Roots,
+    done: &str,
+) -> Result<state::backup::Setup, String> {
+    state::backup::supported_setup(pinned, &roots.config.path).map_err(|unsupported| {
+        match done == "replaced" && state::backup::unfinished(pinned.path()) {
+            true => format!("this restore is refused: {unsupported} {MARK_STAYS}"),
+            false => format!("this restore is refused: {unsupported} Nothing was {done}."),
+        }
+    })
+}
+
 /// The claim of the state root, the lock of the accounts, and the state root held open.
 fn claimed(roots: &Roots) -> Result<Claimed, String> {
     // The lock of an older build first, before anything opens, makes or narrows a root: its
@@ -426,6 +455,11 @@ fn claimed(roots: &Roots) -> Result<Claimed, String> {
         ),
         Err(_) => None,
     };
+    // The setup that a restore supports, by the paths of the roots, before a root is made or
+    // narrowed and before a lock file is made: a refusal leaves the disk as it was.
+    state::backup::supported_setup_at(&roots.state.path, &roots.config.path).map_err(
+        |unsupported| format!("this restore is refused: {unsupported} Nothing was changed."),
+    )?;
     // The directories first, then the lock. A restore is the one command whose
     // whole point is that the state root may not be there, and the lock lives in it.
     config::make_roots(roots).map_err(|error| error.to_string())?;
@@ -2041,7 +2075,7 @@ pub(super) mod hooks {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "tests/restore.rs"]
 mod tests;

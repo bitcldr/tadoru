@@ -66,6 +66,41 @@ fn a_covered_mount_hides_no_overlap_since_the_mount_comes_from_its_id() {
     assert!(!covered(29).overlap());
 }
 
+/// The table of a system with one directory of a volume, `/data/shared`, mounted by bind at `/a`
+/// and at `/b`.
+const TWO_BINDS: &str = "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n\
+                         40 1 8:1 /data/shared /a rw - ext4 /dev/sda1 rw\n\
+                         41 1 8:1 /data/shared /b rw - ext4 /dev/sda1 rw\n";
+
+/// Two roots that a restore would make below two bind mounts of one directory overlap where their
+/// rests make one path, or one below the other, and not where they differ. A root that stands, with
+/// no rest, overlaps a missing root that would be made inside it through the other bind. Break:
+/// compare the paths alone, and the roots made through `/a` and `/b` pass.
+#[test]
+fn two_roots_made_below_two_binds_of_one_directory_overlap() {
+    let mounts = parsed(TWO_BINDS.as_bytes()).unwrap();
+    let (a, b) = (Path::new("/a"), Path::new("/b"));
+    let overlap = |one: (&Path, u64, &str), other: (&Path, u64, &str)| {
+        places_overlap(
+            &mounts,
+            [
+                (one.0, one.1, Path::new(one.2)),
+                (other.0, other.1, Path::new(other.2)),
+            ],
+        )
+        .unwrap()
+    };
+    assert!(overlap((a, 40, "state"), (b, 41, "state")));
+    assert!(overlap((a, 40, "state"), (b, 41, "state/config")));
+    assert!(overlap((a, 40, ""), (b, 41, "config")));
+    assert!(!overlap((a, 40, "state"), (b, 41, "config")));
+    assert!(!overlap((a, 40, "state"), (Path::new("/"), 1, "state")));
+    assert!(overlap(
+        (a, 40, "state"),
+        (Path::new("/data"), 1, "shared/state")
+    ));
+}
+
 /// A mount whose parent lies at a point that is not above its own, a chain that never reaches `/`,
 /// a mount ID that the table names twice or not at all, and a path outside the point of its mount
 /// each refuse: the table then does not say where the path is. A mount below `/` whose chain

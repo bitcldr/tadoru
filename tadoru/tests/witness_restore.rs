@@ -4,6 +4,8 @@
 //! pass by too much for one thaw refuses the restore before its mark, and the dry run says so
 //! first.
 
+// A restore runs on Linux alone today: elsewhere its setup check refuses every root.
+#![cfg(target_os = "linux")]
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
 #![allow(clippy::expect_used)]

@@ -684,6 +684,7 @@ fn accounts_change_while_the_server_runs() {
 /// state root to itself: the databases go through SQLite's own backup interface, and a
 /// generation never changes after it is written. Found by the maintainer, who
 /// did not want to stop the server to take a backup.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_backup_runs_while_the_server_runs() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -1015,6 +1016,7 @@ fn change(dir: &Path, runtime: &Path, running: &str, n: usize) -> (bool, String)
 /// What this proves is that the two run together and neither breaks the other. It does
 /// not prove that pruning took a revision the backup was copying: that timing is not a
 /// test's to arrange, and the rule for it is tested in `crates/state/src/backup.rs`.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_change_lands_while_a_backup_runs() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -1166,6 +1168,7 @@ fn queries_are_answered_while_a_backup_runs() {
 /// and a restore has none. One sentence for both told an operator to use an API route
 /// that does not exist. Found by reading what the command prints beside what `manual/server/cli.md`
 /// promises.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_restore_beside_a_running_server_says_to_stop_it() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -1593,6 +1596,7 @@ fn change_over_the_socket(
 /// same records. The entity tag of a read names the record as well, so a change written against a
 /// tag from before the restore is the conflict of a stale tag, and one written against a read after
 /// it applies.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_version_from_before_a_restore_is_a_conflict_after_it() {
     let dir = tempfile::tempdir().expect("a temporary directory");

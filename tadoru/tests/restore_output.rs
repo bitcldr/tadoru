@@ -4,6 +4,8 @@
 //! of a restore, which is standard output in the binary. Many lines go to standard output past it,
 //! so these hold the whole of both streams, and so their order.
 
+// A restore runs on Linux alone today: elsewhere its setup check refuses every root.
+#![cfg(target_os = "linux")]
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
 #![allow(clippy::expect_used)]

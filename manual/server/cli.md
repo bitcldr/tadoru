@@ -2346,6 +2346,12 @@ leaves out, and removes that revision here. A rollback to it is refused after th
 takes no pair in the revision that the archive restores: no restore takes that archive. A backup of
 this build leaves such a revision out by itself.
 
+`restore` refuses a setup that it does not support before it changes anything: a root that another
+user owns or can write, a mount point below the state root or the config root, two roots that
+overlap, or a volume that folds case. [The supported setup](backup.md#the-supported-setup) has the
+rules. A restore runs on Linux alone today. Elsewhere it refuses every root, since it cannot read
+the access control list of an open root there.
+
 `restore` without `--yes` lists the files it replaces and the files it deletes, and replaces
 nothing. That is the preview, and reading it is the point of having one. It does make the three
 roots and take the state root's lock before it prints. So a preview against a path that does not

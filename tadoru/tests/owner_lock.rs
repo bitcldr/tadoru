@@ -188,6 +188,7 @@ fn older(dir: &Path) -> PathBuf {
 /// build and delete the file, and change nothing in the data directory: no file, no root and no
 /// mode of a root. Break: a take that looks for `owner.lock` alone, a caller that words that
 /// refusal as a missing lock file, or a make of the roots before the look.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_lock_of_an_older_build_refuses_every_command() {
     for held in [false, true] {
@@ -245,6 +246,7 @@ fn the_lock_of_an_older_build_refuses_every_command() {
 /// where each reaches the lock. A restore makes it, with mode 0644, also where it refuses later.
 /// Breaks: a command that takes the state root with the make of the start, and a look for the
 /// state file that refuses a state root that holds one.
+#[cfg(target_os = "linux")]
 #[test]
 fn only_the_start_and_a_restore_make_the_lock_file() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -293,6 +295,7 @@ fn only_the_start_and_a_restore_make_the_lock_file() {
 /// a restore and every other command refuse, and no root is made or narrowed. It runs as a user
 /// other than root, whose reads ignore the mode. Break: a look by path that lets every failed open
 /// through, so a make of the roots comes first.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_unreadable_state_root_changes_no_root() {
     if rustix::process::geteuid().is_root() {
