@@ -128,3 +128,67 @@ fn a_backup_says_which_name_of_the_store_in_another_case_it_leaves_out() {
     );
     assert_eq!(said.contains(&line), !same, "{said}");
 }
+
+/// A name of the store of the client identity of transfers in another case is left out with a
+/// line of its own, beside the line of the store of the certificate, and each line names its own
+/// store. Where the volume ignores case an alias is the store, and its line does not come. Break:
+/// no line for the identity, or the words of the certificate for it.
+#[test]
+fn a_backup_says_which_name_of_the_identity_store_in_another_case_it_leaves_out() {
+    let (dir, roots) = adopted();
+    let (_, passphrase) = a_store(dir.path(), &roots);
+    let identity = roots.state.path.join("pki/transfer-client");
+    std::fs::create_dir_all(identity.join("0a01")).unwrap();
+    std::fs::write(identity.join("0a01/key.pem"), "key").unwrap();
+    std::fs::write(identity.join("0a01/chain.pem"), "chain").unwrap();
+    std::fs::write(identity.join("current"), "0a01\n").unwrap();
+    std::fs::write(identity.join("lock"), "").unwrap();
+    let alias = roots.state.path.join("pki/Transfer-Client");
+    std::fs::create_dir_all(&alias).unwrap();
+    std::fs::write(alias.join("x"), "beside").unwrap();
+    let certificate_alias = roots.state.path.join("pki/Self-Signed");
+    std::fs::create_dir_all(&certificate_alias).unwrap();
+    std::fs::write(certificate_alias.join("x"), "beside").unwrap();
+    let same = |one: &Path, other: &Path| {
+        use std::os::unix::fs::MetadataExt as _;
+        let (a, b) = (
+            std::fs::metadata(one).unwrap(),
+            std::fs::metadata(other).unwrap(),
+        );
+        (a.dev(), a.ino()) == (b.dev(), b.ino())
+    };
+    let mut report = Vec::new();
+    backup_reporting(
+        &roots,
+        Some(dir.path().join("archive.tar.gz")),
+        false,
+        Some(&passphrase),
+        "0.1.0",
+        &mut report,
+    )
+    .unwrap();
+    let said = String::from_utf8(report).unwrap();
+    let line = format!(
+        "{} has the name of the store of the client identity of transfers, pki/transfer-client, \
+         in another case, and is not that store. The archive does not carry it",
+        alias.display()
+    );
+    assert_eq!(said.contains(&line), !same(&alias, &identity), "{said}");
+    // The words of each line name its own store alone.
+    for said_line in said
+        .lines()
+        .filter(|said_line| said_line.contains("has the name of"))
+    {
+        let identity_line = said_line.contains("client identity of transfers");
+        assert_eq!(
+            identity_line,
+            said_line.contains("pki/transfer-client"),
+            "{said}"
+        );
+        assert_eq!(
+            !identity_line,
+            said_line.contains("pki/self-signed"),
+            "{said}"
+        );
+    }
+}

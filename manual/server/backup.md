@@ -227,8 +227,8 @@ moved while it copies writes nothing and says to run it again:
 - `pki/`.
 - `lock`.
 
-No archive carries `lock`. A name in `pki/` that spells `self-signed` in another case, and that is
-not the store, is left out of the archive, with a line that names it.
+No archive carries `lock`. A name in `pki/` that spells `self-signed` or `transfer-client` in another
+case, and that is not the store, is left out of the archive, with a line that names it.
 
 A backup that fails changes nothing in the state root, and removes its staging folder and its
 partial archive. Where a removal fails, the error names what stays. The archive is renamed onto its

@@ -390,6 +390,15 @@ pub(super) fn backup_reporting(
             path.display()
         ))?;
     }
+    // The same for the store of the client identity of transfers.
+    for path in &backed.transfer_client_left_out {
+        say(format!(
+            "{} has the name of the store of the client identity of transfers, \
+             pki/transfer-client, in another case, and is not that store. The archive does not \
+             carry it",
+            path.display()
+        ))?;
+    }
     // A copy of the ACME store whose `current` names no whole certificate, as the store stood when
     // the backup read it.
     if let Some(current) = &backed.acme_unserved {

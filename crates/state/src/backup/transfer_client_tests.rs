@@ -147,6 +147,10 @@ fn a_name_of_the_identity_in_another_case_is_the_store_or_is_left_out() {
     archived.sort();
     assert_eq!(archived, files);
     assert!(backed.self_signed_left_out.is_empty());
+    match same {
+        true => assert!(backed.transfer_client_left_out.is_empty()),
+        false => assert_eq!(backed.transfer_client_left_out, vec![alias.clone()]),
+    }
     let copied = super::copy(
         &what.state_root,
         Server::Stopped,

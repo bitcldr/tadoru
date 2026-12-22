@@ -112,6 +112,10 @@ pub struct Backed {
     /// Each directory or file in `pki/` whose name is that of the store of the certificate that
     /// the node makes in another case, and that is not the store. The archive does not carry it.
     pub self_signed_left_out: Vec<PathBuf>,
+    /// The same for the store of the client identity of transfers, `pki/transfer-client`: each
+    /// name in `pki/` that spells it in another case, and that is not the store. The archive does
+    /// not carry it.
+    pub transfer_client_left_out: Vec<PathBuf>,
     /// The path of `pki/acme/current` where the archive holds a copy of the ACME store in which
     /// `current` names no certificate whose files the copy holds: the last try of the copy that
     /// held still so, where no try held whole. It says what the archive holds, as the store stood
@@ -476,6 +480,7 @@ fn packed(
         .collect();
     let mut encrypted_auth = false;
     let mut self_signed_left_out = Vec::new();
+    let mut transfer_client_left_out = Vec::new();
     let mut acme_unserved = None;
     // With a passphrase, one run of Argon2id makes the key that seals and the key of the MAC, also
     // where nothing is sealed, so an archive with a passphrase always has its MAC.
@@ -539,6 +544,7 @@ fn packed(
                     Ok(())
                 })?;
             self_signed_left_out = copied.left_out;
+            transfer_client_left_out = copied.transfer_client_left_out;
             acme_unserved = copied.acme_unserved;
             if let Some(path) = &acme_unserved {
                 tracing::warn!(
@@ -722,6 +728,7 @@ fn packed(
         telemetry_left_out,
         query_log_left_out,
         self_signed_left_out,
+        transfer_client_left_out,
         acme_unserved,
         tree,
         clashing_left_out,
