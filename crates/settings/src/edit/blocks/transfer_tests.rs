@@ -148,8 +148,12 @@ fn the_rules_are_named_by_a_key_path() {
     )
     .unwrap_err()
     .to_string();
+    // The key is part of a setting of transfers over TLS, so the words repeat no key.
     assert!(
-        refused.contains("zones.transfer.allow[0]: holds the key \"note\""),
+        refused.contains(&format!(
+            "zones.transfer.allow[0]: {}",
+            crate::xot_input::WORDS
+        )),
         "{refused}"
     );
     // `key` is a key of a rule, so the blocks take it.
@@ -425,4 +429,177 @@ fn an_inline_list_keeps_the_conditions_of_each_rule() {
         "{changed}"
     );
     crate::check_file(Path::new(ZONE), &changed).unwrap();
+}
+
+/// The editor repeats no part of a value of a setting of transfers over TLS: a scalar list of
+/// rules, a key of a rule that the block refuses, a `member` or `group` that is no table, and a
+/// value that does not read or holds two values. Control: the same refusals outside those settings
+/// keep their words, with the value in them. Break: `{value}` left in `blocks_in_text`, or
+/// `{key:?}`, or the value in `entries_of` of `profiles.rs`, or in `set_in_text`.
+#[test]
+fn the_editor_gives_fixed_words_for_xot() {
+    const S: &str = "tadoru-sentinel-t48c";
+    let base = "name = \"home.arpa\"\nkind = \"secondary_catalog\"\n";
+    let refused = |file: &str, setting: &str, value: &str| {
+        let error = edit(file, base, setting, Some(value)).expect_err(value);
+        assert!(!error.to_string().contains(S), "{error}");
+        error
+    };
+    for (file, setting, value, place, words) in [
+        (
+            SERVER,
+            "zones.transfer.allow",
+            format!("\"{S}\""),
+            "zones.transfer.allow",
+            true,
+        ),
+        (
+            ZONE,
+            "transfer.allow",
+            format!("\"{S}\""),
+            "transfer.allow",
+            true,
+        ),
+        (
+            ZONE,
+            "transfer.allow",
+            format!("[{{ {S} = 1 }}]"),
+            "transfer.allow[0]",
+            true,
+        ),
+        (
+            SERVER,
+            "zones.transfer.allow",
+            format!("[{{ {S} = 1 }}]"),
+            "zones.transfer.allow[0]",
+            true,
+        ),
+        (ZONE, "member", format!("\"{S}\""), "member", false),
+        (ZONE, "group", format!("\"{S}\""), "group", false),
+        (
+            ZONE,
+            "primary_pins",
+            format!("[\"{S}\"]\nx = 1"),
+            "primary_pins",
+            true,
+        ),
+        (
+            ZONE,
+            "primary_pins",
+            format!("[\"{S}"),
+            "primary_pins",
+            true,
+        ),
+        (
+            ZONE,
+            "zonemd",
+            format!("\"{S}\"\nprimary_pins = 1"),
+            "zonemd",
+            true,
+        ),
+    ] {
+        let error = refused(file, setting, &value);
+        assert_eq!(error.setting.as_deref(), Some(place), "{value}");
+        if words {
+            assert_eq!(error.problem, crate::xot_input::WORDS, "{value}");
+        }
+    }
+    // The scope: the words of a list and of a value outside the settings of transfers stay.
+    for (setting, value) in [
+        ("forward", format!("\"{S}\"")),
+        ("forward", format!("[{{ {S} = 1 }}]")),
+        ("max_retries", format!("\"{S}\"\nx = 1")),
+        ("max_retries", format!("\"{S}")),
+    ] {
+        let error = edit(SERVER, "max_retries = 3\n", setting, Some(&value)).expect_err(&value);
+        assert!(error.problem.contains(S), "{error}");
+    }
+}
+
+/// Each refusal of the edit of a setting of transfers over TLS has fixed words at its place, also
+/// where the setting has more parts than any file, does not read, or holds a quoted key that reads
+/// as a key with an index: the editor copied the raw setting into the refusal, and from there into
+/// the row of the ledger. A setting past 64 bytes and three parts that does not read shows as one
+/// that does not read, so an index that the caller wrote in it does not show. Controls: a deep
+/// setting of another key keeps its number of parts and the start of its name, and a file whose
+/// text does not read keeps the refusal of its content. Breaks: `too_deep` with the raw setting
+/// and no choke in `edit_text`, and `withheld` that keeps the place of `too_deep`.
+#[test]
+fn every_refusal_of_an_edit_of_xot_names_its_place_alone() {
+    const S: &str = "tadoru-sentinel-t50a";
+    let base = "name = \"home.arpa\"\nkind = \"secondary_catalog\"\n";
+    for (file, setting, value, place) in [
+        (
+            SERVER,
+            format!("zones.transfer.allow.x.{S}"),
+            Some("1"),
+            Some("zones.transfer.allow"),
+        ),
+        (
+            ZONE,
+            format!("transfer.allow.{S}.x"),
+            None,
+            Some("transfer.allow"),
+        ),
+        (
+            ZONE,
+            format!("'transfer'.{S}.x.y"),
+            Some("1"),
+            Some("transfer"),
+        ),
+        (
+            ZONE,
+            String::from("member.'zones[123]'.transfer.x"),
+            Some("1"),
+            Some("member"),
+        ),
+        (
+            ZONE,
+            format!("transfer.allow.'{S}"),
+            Some("1"),
+            Some(crate::xot_input::UNREAD),
+        ),
+        // Past 64 bytes and three parts, so the editor names the start of the raw setting, with
+        // the index that the caller wrote in it.
+        (
+            SERVER,
+            format!("zones.transfer.allow[98765].{}{S}", "x.".repeat(40)),
+            Some("1"),
+            Some(crate::xot_input::UNREAD),
+        ),
+        (
+            ZONE,
+            format!("transfer.allow[98765].{}{S}", "x.".repeat(40)),
+            None,
+            Some(crate::xot_input::UNREAD),
+        ),
+        (
+            SERVER,
+            format!("zones.transfer.allow.{}.{S}", "x".repeat(80)),
+            Some("1"),
+            Some("zones.transfer.allow"),
+        ),
+    ] {
+        let error = edit(file, base, &setting, value).expect_err(&setting);
+        assert_eq!(error.setting.as_deref(), place, "{setting}");
+        assert_eq!(error.problem, crate::xot_input::EDIT_WORDS, "{setting}");
+        assert!(!error.to_string().contains(S), "{error}");
+        assert!(!error.to_string().contains("123"), "{error}");
+        assert!(!error.to_string().contains("98765"), "{error}");
+    }
+    let error = edit(SERVER, base, &format!("a.b.c.{S}"), Some("1")).unwrap_err();
+    assert!(error.problem.contains("has 4 parts"), "{error}");
+    assert!(error.to_string().contains(S), "{error}");
+    // A file whose own text does not read keeps the refusal of its content, which holds nothing
+    // of the edit.
+    let error = edit(
+        ZONE,
+        "name = \n",
+        "primary_pins",
+        Some(&format!("[\"{S}\"]")),
+    )
+    .unwrap_err();
+    assert_eq!(error.setting.as_deref(), Some("content"), "{error}");
+    assert!(error.problem.contains("TOML parse error"), "{error}");
+    assert!(!error.to_string().contains(S), "{error}");
 }

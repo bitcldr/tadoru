@@ -74,6 +74,7 @@ mod revision_answer_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod revision_log_tests;
 mod secondary_catalog;
+pub(crate) use secondary_catalog::NO_CHANNEL_OF_A_MEMBER;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod secondary_catalog_tests;
@@ -4320,10 +4321,12 @@ pub(crate) mod tests {
                 "transfer",
                 "a key of a primary zone",
             ),
+            // A rule of transfers is a setting of transfers over TLS, so its refusal repeats no
+            // part of the entry.
             (
                 "[[transfer.allow]]\nfrom = [\"10.0.0.0/33\"]\n",
                 "transfer.allow[0].from[0]",
-                "10.0.0.0/33",
+                "is not an address or a subnet. This error repeats no part of the value",
             ),
             // A stub has no serial to notify of, with `[]` too. The control is the same key on a
             // primary, which `the_keys_of_the_zone_defaults_are_read` reads.

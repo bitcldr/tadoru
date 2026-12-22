@@ -110,6 +110,48 @@ fn a_generation_whose_rules_do_not_read_is_an_error() {
     assert!(read.is_err(), "{read:?}");
 }
 
+/// The readers of the uses give fixed words for a value of a setting of transfers over TLS, and
+/// repeat no part of it: a `[transfer]` table of the wrong shape, and a `member` or a `group` with
+/// a rule whose `client_certificate` is a string. Control: a `member` with no such setting keeps
+/// the words of the parser. Break: no fixed words in `rules_in`, or in `profiles_in`.
+#[test]
+fn the_readers_of_the_uses_give_fixed_words_for_xot() {
+    const S: &str = "tadoru-sentinel-t48d";
+    let read = |text: &str| -> toml::Table { toml::from_str(text).unwrap() };
+    let testing = &super::super::tsig_uses::testing::rules_for_tests;
+    for text in [
+        format!("[transfer]\nallow = \"{S}\"\n"),
+        format!("[[transfer.allow]]\nclient_certificate = \"{S}\"\n"),
+    ] {
+        let error = testing(read(&text).get("transfer")).unwrap_err();
+        assert_eq!(error.problem, settings::xot_input::WORDS, "{text}");
+        assert!(!error.to_string().contains(S), "{error}");
+    }
+    let profiles = super::super::tsig_uses::testing::profiles_for_tests;
+    for (text, place) in [
+        (
+            format!("[member]\n[[member.transfer.allow]]\nclient_certificate = \"{S}\"\n"),
+            "member",
+        ),
+        (
+            format!(
+                "[[group]]\nname = \"a\"\n[[group]]\nname = \"b\"\n\
+                 [[group.transfer.allow]]\nclient_certificate = \"{S}\"\n"
+            ),
+            "group[1]",
+        ),
+    ] {
+        let error = profiles(&read(&text)).unwrap_err();
+        assert_eq!(error.setting.as_deref(), Some(place), "{text}");
+        assert_eq!(error.problem, settings::xot_input::WORDS, "{text}");
+        assert!(!error.to_string().contains(S), "{error}");
+    }
+    let error = profiles(&read(&format!("[member]\nprimaries = \"{S}\"\n"))).unwrap_err();
+    assert!(error.problem.contains(S), "{error}");
+    let named = profiles(&read("[member]\n[[group]]\nname = \"a\"\n")).unwrap();
+    assert_eq!(named, ["member", "group[0]"]);
+}
+
 /// The rules of updates name a key at `update.allow[N].key`, after the rules of transfers of the
 /// same file, with the index of each rule among all the rules of updates. The snapshot in force and
 /// the files of its generation give the same places. Breaks: the read of the snapshot that skips

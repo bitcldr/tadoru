@@ -15,6 +15,10 @@ use crate::node::Node;
 use crate::revision_warnings::WarningCode;
 use crate::zone_defaults::ZoneDefaults;
 
+/// The refusal of a pin that does not read, in words that repeat no part of its text.
+pub(crate) const NOT_A_PIN: &str = "is not a pin. A pin is the SHA-256 of the SubjectPublicKeyInfo \
+                                    of a certificate, in padded standard base64: 44 characters";
+
 /// The pins of a list at `place`, such as `transfer.allow[0].client_certificate`, whose key in the
 /// file is `key`: 1 to [`TransferRule::MAX_CLIENT_KEYS`], each read by [`KeyPin::from_text`], and
 /// each once. A refusal of one pin names its place in the list, such as
@@ -45,12 +49,9 @@ pub(crate) fn pins_of(
         let here = format!("{place}[{at}]");
         let pin = KeyPin::from_text(text).ok_or_else(|| {
             ConfigError::invalid(
-                file,
-                &here,
-                format!(
-                    "{text:?} is not a pin. A pin is the SHA-256 of the SubjectPublicKeyInfo of a \
-                     certificate, in padded standard base64: 44 characters"
-                ),
+                file, &here,
+                // The text can be a key pasted into the wrong field, so it is not repeated.
+                NOT_A_PIN,
             )
         })?;
         if pins.contains(&pin) {

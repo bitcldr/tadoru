@@ -230,9 +230,8 @@ async fn a_refusal_of_the_two_keys_is_at_its_place_on_both_routes() {
                 json!([{"client_certificate": [pin(1), "not a pin"]}]),
                 "[0].client_certificate[1]",
                 String::from(
-                    "\"not a pin\" is not a pin. A pin is the SHA-256 of the \
-                     SubjectPublicKeyInfo of a certificate, in padded standard base64: 44 \
-                     characters",
+                    "is not a pin. A pin is the SHA-256 of the SubjectPublicKeyInfo of a \
+                     certificate, in padded standard base64: 44 characters",
                 ),
             ),
         ] {

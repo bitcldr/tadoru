@@ -191,13 +191,17 @@ fn blocks_in_text(
     let path: Vec<&str> = setting.split('.').collect();
     let (name, parents) = path.split_last().unwrap_or((&setting, &[]));
     let refused = |why: &str| -> ConfigError { ConfigError::invalid(file, setting, why) };
+    // The value and its keys of a list of rules of a transfer are text of a setting of transfers
+    // over TLS, so its refusals repeat neither.
+    let xot = crate::xot_input::at_place(setting);
     let entries = match value {
         None => Vec::new(),
-        Some(value) => entries_of(value).ok_or_else(|| {
-            refused(&format!(
+        Some(value) => entries_of(value).ok_or_else(|| match xot {
+            true => refused(crate::xot_input::WORDS),
+            false => refused(&format!(
                 "is a list of [[{setting}]] tables, so it takes a list of tables, and {value} is \
                  not one"
-            ))
+            )),
         })?,
     };
     // A key that no rule of the table names is refused by its place, as the check of the file
@@ -211,14 +215,18 @@ fn blocks_in_text(
             // The key is text of the request, so it goes in the problem, which the caller who
             // sent it reads, and the setting names the place alone: the summary of a log line
             // names the setting.
-            return Err(ConfigError::invalid(
-                file,
-                &format!("{setting}[{at}]"),
-                format!(
+            let problem = match xot {
+                true => String::from(crate::xot_input::WORDS),
+                false => format!(
                     "holds the key {key:?}, which is not a key of a [[{setting}]] block. A block \
                      takes {}",
                     names.join(", ")
                 ),
+            };
+            return Err(ConfigError::invalid(
+                file,
+                &format!("{setting}[{at}]"),
+                problem,
             ));
         }
     }

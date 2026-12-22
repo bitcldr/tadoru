@@ -302,11 +302,15 @@ fn profiles_in(
     path: &Path,
     table: &toml::Table,
 ) -> Result<Vec<(String, raw::MemberSettings)>, ConfigError> {
+    // A table with a setting of transfers over TLS gets fixed words, which repeat no value.
     let read = |place: &str, value: &toml::Value| -> Result<raw::MemberSettings, ConfigError> {
-        value
-            .clone()
-            .try_into()
-            .map_err(|error: toml::de::Error| ConfigError::invalid(path, place, error.to_string()))
+        value.clone().try_into().map_err(|error: toml::de::Error| {
+            let problem = match settings::xot_input::in_toml(value) {
+                true => String::from(settings::xot_input::WORDS),
+                false => error.to_string(),
+            };
+            ConfigError::invalid(path, place, problem)
+        })
     };
     let mut out = Vec::new();
     if let Some(member) = table.get("member") {
@@ -387,10 +391,11 @@ fn rules_in(
     let Some(transfer) = transfer else {
         return Ok(None);
     };
+    // The table is a setting of transfers over TLS, so its refusal repeats no value.
     let table: raw::ZoneTransfer = transfer
         .clone()
         .try_into()
-        .map_err(|error: toml::de::Error| ConfigError::invalid(path, setting, error.to_string()))?;
+        .map_err(|_| ConfigError::invalid(path, setting, settings::xot_input::WORDS))?;
     settings::transfer::rules_of(path, setting, Some(&table))
 }
 
@@ -463,7 +468,7 @@ pub(crate) mod testing {
     use settings::error::ConfigError;
     use zone::TransferRules;
 
-    use super::{ZONE_RULES, forward_rules_in, rules_in, update_keys_in};
+    use super::{ZONE_RULES, forward_rules_in, profiles_in, rules_in, update_keys_in};
 
     /// [`super::forward_rules_in`] of a `zone.toml`, for a test of a table that does not read.
     pub(crate) fn forward_rules_for_tests(
@@ -484,5 +489,12 @@ pub(crate) mod testing {
         transfer: Option<&toml::Value>,
     ) -> Result<Option<TransferRules>, ConfigError> {
         rules_in(Path::new("zones/home/zone.toml"), ZONE_RULES, transfer)
+    }
+
+    /// The places of [`super::profiles_in`] of a `zone.toml`, for a test of a table that does not
+    /// read.
+    pub(crate) fn profiles_for_tests(table: &toml::Table) -> Result<Vec<String>, ConfigError> {
+        profiles_in(Path::new("zones/home/zone.toml"), table)
+            .map(|profiles| profiles.into_iter().map(|(place, _)| place).collect())
     }
 }

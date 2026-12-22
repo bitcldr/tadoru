@@ -389,7 +389,7 @@ impl TransferWarning {
             Self::PastDescendants { .. } => WarningCode::TransferPastDescendants,
             Self::Aname { .. } => WarningCode::TransferAname,
             Self::Oversized { .. } => WarningCode::TransferOversized,
-            Self::UnheldKey { .. } => WarningCode::TransferUnheldKey,
+            Self::UnheldKey { .. } | Self::UnheldRuleKey { .. } => WarningCode::TransferUnheldKey,
             Self::UnheldNotifyKey { .. } => WarningCode::TransferUnheldNotifyKey,
             Self::UnheldPrimaryKey { .. } => WarningCode::TransferUnheldPrimaryKey,
             // The code of the kind of the setting, so a reader of the codes knows what stops.

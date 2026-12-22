@@ -211,7 +211,7 @@ fn keys(names: &[&str]) -> TsigKeys {
 
 /// A `notify_key` that the set does not hold warns once for its file, in the words of a NOTIFY that
 /// stops: `[zones]` and a zone, a zone turned off too. A zone whose rule names the same key warns
-/// twice, once for the rule and once for the NOTIFY. A key that the set holds, in another case,
+/// twice, once for the rule, at its place and with no part of the name, and once for the NOTIFY. A key that the set holds, in another case,
 /// warns nothing. Break: no read of `notify_key` in the warnings.
 #[test]
 fn a_notify_key_that_the_set_does_not_hold_warns() {
@@ -257,8 +257,9 @@ fn a_notify_key_that_the_set_does_not_hold_warns() {
             ),
             (
                 PathBuf::from("zones/home/zone.toml"),
-                String::from(
-                    "zone home names the key lost.example, which this server does not hold"
+                crate::transfer::unheld_rule(
+                    Some(&ZoneId::new("home").unwrap()),
+                    "transfer.allow[0].key[0]"
                 )
             ),
             (

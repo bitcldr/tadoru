@@ -206,10 +206,11 @@ fn each_refusal_of_the_two_keys_names_its_place_in_both_files() {
     let good = "from = [\"192.0.2.53\"]\n";
     let bad =
         |at: usize, text: &str| format!("client_certificate = [{:?}, {text:?}]\n", pin(at as u8));
-    let not_a_pin = |text: &str| {
-        format!(
-            "{text:?} is not a pin. A pin is the SHA-256 of the SubjectPublicKeyInfo of a \
-             certificate, in padded standard base64: 44 characters"
+    // The words repeat no part of the text, which can be a key pasted into the wrong field.
+    let not_a_pin = |_: &str| {
+        String::from(
+            "is not a pin. A pin is the SHA-256 of the SubjectPublicKeyInfo of a certificate, in \
+             padded standard base64: 44 characters",
         )
     };
     let short = &pin(9)[..43];
@@ -273,17 +274,18 @@ fn each_refusal_of_the_two_keys_names_its_place_in_both_files() {
             );
             assert_eq!(refused.problem, words, "{file}: {lines}");
         }
-        // A wrong type is refused at the key of the rule, in the words of the parser.
+        // A wrong type is refused at the key of the rule, with the fixed words of a setting of
+        // transfers over TLS, since a rule is a part of `transfer`.
         for (lines, key, words) in [
             (
                 "from = [\"192.0.2.53\"]\nencrypted = \"yes\"\n",
                 "encrypted",
-                "invalid type: string \"yes\", expected a boolean",
+                crate::xot_input::WORDS,
             ),
             (
                 "client_certificate = \"x\"\n",
                 "client_certificate",
-                "invalid type: string \"x\", expected a sequence",
+                crate::xot_input::WORDS,
             ),
         ] {
             let refused = check(file, &text(head, table, &[good, lines])).unwrap_err();

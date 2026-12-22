@@ -117,17 +117,92 @@ fn each_refusal_of_a_rule_names_its_place() {
         .unwrap_err();
         assert!(refused.problem.contains("is named twice"), "{refused}");
 
-        // A key that a rule does not take is refused by the reader of the file, with its line.
+        // A key that a rule does not take is refused by the reader of the file, with its line,
+        // at the place of the rule, in fixed words that repeat no key of it.
         let refused = check(
             file,
             &text(head, table, &[format!("{ok}note = \"secondary\"\n")]),
         )
         .unwrap_err();
-        assert!(
-            refused.problem.contains("unknown field `note`"),
-            "{refused}"
+        assert_eq!(refused.problem, crate::xot_input::WORDS, "{refused}");
+        assert_eq!(
+            refused.setting.as_deref(),
+            Some(format!("{table}[0]").as_str())
         );
+        assert!(refused.line.is_some(), "{refused}");
     }
+}
+
+/// A refusal of one entry of `from` or one name of `key` of a rule names its place and repeats no
+/// part of the entry, in both files and in a profile of a secondary catalog zone, through the
+/// check of a whole file: an entry that is no network, a mapped address, `::/96`, a range twice, a
+/// name that does not read, and a name twice. Control: the rules of updates still name a key
+/// twice. Break: the words of the reader of client lists, or the name in the words of a key twice.
+#[test]
+fn a_refusal_of_a_rule_repeats_no_entry() {
+    const S: &str = "tadoru-sentinel-rule-7f3a";
+    let catalog = (
+        "zones/home/zone.toml",
+        "name = \"catalog.example\"\nkind = \"secondary_catalog\"\nprimaries = [\"192.0.2.55\"]\n\
+         member_names = [\"partner.example\"]\n[member]\n",
+        "member.transfer.allow",
+    );
+    let twice = format!("{S}.example");
+    for (file, head, table) in FILES.into_iter().chain([catalog]) {
+        for (lines, at, words) in [
+            (from(&[S]), "from[0]", "is not an address or a subnet"),
+            (
+                from(&["192.0.2.53", "::ffff:192.0.2.1"]),
+                "from[1]",
+                "writes an IPv4 address as an IPv6 one",
+            ),
+            (
+                from(&["::/100"]),
+                "from[0]",
+                "is ::/96 or a range inside it",
+            ),
+            (
+                from(&["192.0.2.53", "192.0.2.53/32"]),
+                "from[1]",
+                "is named twice in this rule",
+            ),
+            (
+                format!("key = [\"a.example\", \"{S}..x\"]\n"),
+                "key[1]",
+                "is not a domain name",
+            ),
+            (
+                format!("key = [\"{twice}\", \"{}\"]\n", twice.to_uppercase()),
+                "key[1]",
+                "is named twice in this rule, in some case",
+            ),
+        ] {
+            let text = text(head, table, &[lines]);
+            let refused = check(file, &text).unwrap_err();
+            assert_eq!(
+                refused.setting.as_deref(),
+                Some(format!("{table}[0].{at}").as_str()),
+                "{text}"
+            );
+            assert!(refused.problem.contains(words), "{text}: {refused}");
+            assert!(
+                refused
+                    .problem
+                    .ends_with("This error repeats no part of the value"),
+                "{refused}"
+            );
+            let shown = refused.to_string().to_lowercase();
+            for part in [S, "192.0.2", "ffff", "::/100"] {
+                assert!(!shown.contains(part), "{text}: {refused}");
+            }
+        }
+    }
+    let update = format!(
+        "name = \"home.arpa\"\n[[update.allow]]\nkey = [\"{twice}\", \"{}\"]\n",
+        twice.to_uppercase()
+    );
+    let refused = check("zones/home/zone.toml", &update).unwrap_err();
+    assert!(refused.problem.contains(&twice), "{refused}");
 }
 
 /// The rules of `[zones]` read in the order of the file, and a client is allowed where one rule
@@ -187,8 +262,10 @@ fn a_key_below_the_rules_is_a_key_of_the_rule() {
     let below = "[zones]\n[[zones.transfer.allow]]\nfrom = [\"10.0.0.53\"]\n\
                  query_from = [\"10.0.0.0/8\"]\n";
     let refused = check("server.toml", below).unwrap_err();
-    assert!(
-        refused.problem.contains("unknown field `query_from`"),
+    assert_eq!(refused.problem, crate::xot_input::WORDS, "{refused}");
+    assert_eq!(
+        refused.setting.as_deref(),
+        Some("zones.transfer.allow[0]"),
         "{refused}"
     );
 }

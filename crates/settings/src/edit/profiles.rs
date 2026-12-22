@@ -156,14 +156,15 @@ fn entries_of(
         return Ok(Vec::new());
     };
     let name = which.name();
+    // The value carries the rules of transfers of the members, so the words repeat no part of it.
     let shape = || {
         refused(
             file,
             name,
-            match which {
-                Which::Member => format!("takes one table, and {value} is not one"),
-                Which::Group => format!("takes a list of tables, and {value} is not one"),
-            },
+            String::from(match which {
+                Which::Member => "takes one table, and the value sent is not one",
+                Which::Group => "takes a list of tables, and the value sent is not one",
+            }),
         )
     };
     let parsed = crate::toml_text::editable(&format!("value = {value}")).map_err(|_| shape())?;

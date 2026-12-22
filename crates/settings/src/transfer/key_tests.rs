@@ -290,8 +290,9 @@ fn a_zone_of_a_key_alone_keeps_its_warnings() {
 }
 
 /// A name that the set does not hold warns once for each file that names it: `server.toml` first,
-/// then each zone, a zone turned off too. A name that the set holds, in another case, does not.
-/// Break: no read of the set, or one warning for each rule.
+/// then each zone, a zone turned off too, at the place of its first rule and with no part of the
+/// name. A name that the set holds, in another case, does not. Break: no read of the set, or one
+/// warning for each rule.
 #[test]
 fn a_key_that_the_set_does_not_hold_warns_once_for_each_file() {
     let defaults = defaults(&[
@@ -318,21 +319,20 @@ fn a_key_that_the_set_does_not_hold_warns_once_for_each_file() {
         [
             (
                 PathBuf::from("server.toml"),
-                String::from(
-                    "[[zones.transfer.allow]] names the key gone.example, which this server does \
-                     not hold"
-                )
+                super::unheld_rule(None, "zones.transfer.allow[0].key[0]")
             ),
             (
                 PathBuf::from("zones/home/zone.toml"),
-                String::from(
-                    "zone home names the key lost.example, which this server does not hold"
+                super::unheld_rule(
+                    Some(&ZoneId::new("home").unwrap()),
+                    "transfer.allow[0].key[1]"
                 )
             ),
             (
                 PathBuf::from("zones/off/zone.toml"),
-                String::from(
-                    "zone off names the key lost.example, which this server does not hold"
+                super::unheld_rule(
+                    Some(&ZoneId::new("off").unwrap()),
+                    "transfer.allow[0].key[0]"
                 )
             ),
         ]
@@ -382,7 +382,7 @@ fn the_line_of_a_missing_key_is_never_the_one_that_the_cap_drops() {
     });
     let first = logged.lines().next().unwrap_or_default();
     assert!(
-        first.contains("zone last names the key gone.example, which this server does not hold"),
+        first.contains("zone last names a TSIG key at transfer.allow[0].key[0]"),
         "{logged}"
     );
     assert_eq!(
@@ -416,7 +416,8 @@ fn the_warnings_of_a_revision_read_the_set_after_its_store() {
             )]),
         )
     };
-    let words = "zone home names the key xfr.example, which this server does not hold";
+    let words = "zone home names a TSIG key at transfer.allow[0].key[0] that this server does not \
+                 hold";
     let logged = crate::zones::tests::logged(|| live.publish(naming(2)));
     assert!(!logged.contains(words), "the control: {logged}");
     let removing = Arc::clone(&held);
@@ -428,7 +429,7 @@ fn the_warnings_of_a_revision_read_the_set_after_its_store() {
     // A `Live` that serves no key set names no key.
     let none = crate::Live::new(snapshot(1, set(Vec::new())));
     let logged = crate::zones::tests::logged(|| none.publish(naming(2)));
-    assert!(!logged.contains("names the key"), "{logged}");
+    assert!(!logged.contains("names a TSIG key"), "{logged}");
 }
 
 /// The warning of a NOTIFY target takes a target that a rule of a key alone reaches: the
@@ -458,6 +459,67 @@ fn a_notify_target_of_a_keyed_rule_is_reached() {
         warned("from = [\"198.51.100.1\"]\nkey = [\"xfr.example\"]\n").len(),
         1
     );
+}
+
+/// A key of a rule of transfers that the set does not hold warns at its place with its code, and
+/// no part of its name, which reads as a name though it can be a key pasted into `key`: in
+/// `server.toml` and in a `zone.toml`, in the list that the answers read and in the log of the
+/// revision. The rules are read from the text, as a whole file and a hand edit give them. Control:
+/// the words of a key of a rule of updates keep the name. Break: the name in the words of a rule
+/// of transfers.
+#[test]
+fn a_missing_key_of_a_rule_of_transfers_repeats_no_part_of_its_name() {
+    const S: &str = "s3ntinel-of-a-pasted-key";
+    let defaults = defaults(&[&format!("key = [\"{S}.a\"]\n")]);
+    let zones = set(vec![zone(
+        "home",
+        "",
+        None,
+        Some(&[
+            "from = [\"192.0.2.1\"]\n",
+            &format!("key = [\"held.example\", \"{S}.b\"]\n"),
+        ]),
+    )]);
+    let held = keys(&["held.example"]);
+    let warned = key_warnings(&defaults, &zones, &Default::default(), &held);
+    let said: Vec<(String, crate::revision_warnings::WarningCode)> = warned
+        .iter()
+        .map(|(_, warning)| (warning.to_string(), warning.code()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (
+                super::unheld_rule(None, "zones.transfer.allow[0].key[0]"),
+                crate::revision_warnings::WarningCode::TransferUnheldKey
+            ),
+            (
+                super::unheld_rule(
+                    Some(&ZoneId::new("home").unwrap()),
+                    "transfer.allow[1].key[1]"
+                ),
+                crate::revision_warnings::WarningCode::TransferUnheldKey
+            ),
+        ]
+    );
+    for (words, _) in &said {
+        assert!(!words.contains(S), "{words}");
+    }
+    let snapshot = snapshot(2, zones);
+    let listed = crate::revision_warnings::revision_warnings(None, &snapshot, Some(&held));
+    assert!(!listed.is_empty());
+    assert!(!format!("{listed:?}").contains(S), "{listed:?}");
+    let logged = crate::zones::tests::logged(|| {
+        super::log_revision_warnings(None, &snapshot, Some(&held));
+    });
+    assert!(logged.contains("transfer.allow[1].key[1]"), "{logged}");
+    assert!(!logged.contains(S), "{logged}");
+    // The control: the warning of a key of a rule of updates names it.
+    let update = TransferWarning::UnheldKey {
+        id: Some(ZoneId::new("home").unwrap()),
+        key: Name::from_text(&format!("{S}.c")).unwrap(),
+    };
+    assert!(update.to_string().contains(S), "{update}");
 }
 
 /// `UnheldKey` names its zone, or `[zones]`.

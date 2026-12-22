@@ -1086,6 +1086,17 @@ certificate. A pin of an authority above the certificate never matches. While a 
 the DoT and DoQ listeners ask each client for a certificate, as
 [Zone transfers](encrypted-dns.md#zone-transfers) of Encrypted DNS says.
 
+A value of `client_certificate`, `transfer.allow`, `primary_pins` or `primary_client_certificate`
+can be a key pasted into the wrong field. So a value of a wrong shape, such as a string where a
+list of pins belongs, is refused with fixed words that repeat no part of it. So is a pin that
+does not read, and an entry of `from` or a name of `key` of a rule that the rule cannot hold. That
+holds for a change through the API, a whole file and an edit by hand. The refusal names the place,
+such as `transfer.allow[1].client_certificate` or `transfer.allow[0].from[2]`. The list of
+revisions shows such a change with its value left out, and a key inside such a setting by the
+setting alone, such as `member.transfer`. The values before and after of a revision, and the
+difference of a rollback, show a pin, a network and a flag of such a setting where each reads, and
+fixed words in place of each other value and of each name of a TSIG key of a rule.
+
 A transfer over DoT with TLS 1.2 gets REFUSED with code 18 and the text `a zone transfer over TLS
 needs TLS 1.3`. A transfer over DoT with no ALPN gets `a zone transfer over TLS needs the ALPN dot`.
 Both come before any rule, and the ordinary queries of the connection go on.

@@ -105,10 +105,12 @@ pub struct FileChange {
     /// `added`, `replaced` or `removed`.
     pub change: Change,
     /// The settings that differ, by dotted name, for a file of settings whose texts both read as
-    /// TOML. A table that one side alone holds gives its keys, or its own name where it is empty,
-    /// because an empty table can mean something, as an empty `[update.aging]` turns aging on. An
-    /// empty list means that only comments or the layout changed. Absent for a master file, for a
-    /// file whose text did not read, and where the names did not fit in the row.
+    /// TOML. A key inside a setting of transfers over TLS that no file holds there shows by the
+    /// setting above it, such as `zones.transfer`. A table that one side alone holds gives its
+    /// keys, or its own name where it is empty, because an empty table can mean something, as an
+    /// empty `[update.aging]` turns aging on. An empty list means that only comments or the layout
+    /// changed. Absent for a master file, for a file whose text did not read, and where the names
+    /// did not fit in the row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub settings: Option<Vec<String>>,
@@ -300,10 +302,10 @@ pub fn setting_values(
     differing(before.map(Some), after.map(Some), |found| {
         found
             .into_iter()
-            .map(|(setting, before, after)| SettingValues {
-                setting,
-                before: before.map(json_of),
-                after: after.map(json_of),
+            .map(|one| SettingValues {
+                setting: one.name,
+                before: one.before.as_deref().map(json_of),
+                after: one.after.as_deref().map(json_of),
             })
             .collect()
     })
@@ -316,31 +318,54 @@ fn settings_between(
     after: Option<Option<&[u8]>>,
 ) -> Option<Vec<String>> {
     differing(before, after, |found| {
-        found.into_iter().map(|(name, _, _)| name).collect()
+        found.into_iter().map(|one| one.name).collect()
     })
 }
 
-/// A setting that differs: its name, and its value on each side that holds it.
-type Differing<'t> = (String, Option<&'t Value>, Option<&'t Value>);
+/// A setting that differs: the keys of its name as the tables hold them, and its value on each
+/// side that holds it. The keys go whole to the rule of a history, so it never reads a name back.
+type Differing<'t> = (Vec<&'t str>, Option<&'t Value>, Option<&'t Value>);
 
 /// `then` of the settings that differ between two texts, where a present side holds a text that
 /// reads as a TOML table, and `None` where one does not. An absent side is an empty table.
+///
+/// Each setting goes to `then` as a history shows it ([`crate::xot_input::shown`]), so neither a
+/// row nor the values of a revision repeat a value of transfers over TLS that does not decode, a
+/// TSIG key name of a rule, or a key inside such a setting that no file holds. Two names that
+/// show as one go as one.
 fn differing<R>(
     before: Option<Option<&[u8]>>,
     after: Option<Option<&[u8]>>,
-    then: impl FnOnce(Vec<Differing<'_>>) -> R,
+    then: impl FnOnce(Vec<crate::xot_input::Shown<'_>>) -> R,
 ) -> Option<R> {
     let empty = Table::new();
     let old = table_of(before)?;
     let new = table_of(after)?;
     let mut found = Vec::new();
     walk(
-        "",
+        &[],
         Some(old.as_ref().unwrap_or(&empty)),
         Some(new.as_ref().unwrap_or(&empty)),
         &mut found,
     );
-    Some(then(found))
+    let mut shown: Vec<crate::xot_input::Shown<'_>> = Vec::with_capacity(found.len());
+    let mut at: BTreeMap<String, usize> = BTreeMap::new();
+    for (keys, old, new) in found {
+        let one = crate::xot_input::shown(&keys, old, new);
+        match at.get(&one.name).and_then(|index| shown.get_mut(*index)) {
+            // Only two hidden names show as one, so the one that shows holds each side that
+            // either holds.
+            Some(held) => {
+                held.before = held.before.take().or(one.before);
+                held.after = held.after.take().or(one.after);
+            }
+            None => {
+                at.insert(one.name.clone(), shown.len());
+                shown.push(one);
+            }
+        }
+    }
+    Some(then(shown))
 }
 
 /// `Some(None)` for an absent side, `Some(Some(table))` for a text that reads, and `None` for a
@@ -360,7 +385,7 @@ fn table_of(side: Option<Option<&[u8]>>) -> Option<Option<Table>> {
 /// holds names its leaves, or its own name where it has none. A table against a value of another
 /// kind goes by its name.
 fn walk<'t>(
-    prefix: &str,
+    prefix: &[&'t str],
     before: Option<&'t Table>,
     after: Option<&'t Table>,
     found: &mut Vec<Differing<'t>>,
@@ -371,7 +396,8 @@ fn walk<'t>(
         .flat_map(Table::keys)
         .collect();
     for key in keys {
-        let name = name_of(prefix, key);
+        let mut name = prefix.to_vec();
+        name.push(key.as_str());
         let old = before.and_then(|table| table.get(key));
         let new = after.and_then(|table| table.get(key));
         match (old, new) {
@@ -393,7 +419,7 @@ fn walk<'t>(
 /// The walk into a table that one side alone holds, which names the table itself where it adds no
 /// leaf.
 fn alone<'t>(
-    name: String,
+    name: Vec<&'t str>,
     before: Option<&'t Value>,
     after: Option<&'t Value>,
     found: &mut Vec<Differing<'t>>,
@@ -427,17 +453,6 @@ fn json_of(value: &Value) -> serde_json::Value {
                 .map(|(key, value)| (key.clone(), json_of(value)))
                 .collect(),
         ),
-    }
-}
-
-/// The dotted name of `key` under `prefix`, with the key quoted as TOML quotes it where it is not
-/// a bare key, so `"home.arpa"` stays one key.
-fn name_of(prefix: &str, key: &str) -> String {
-    let key = toml_edit::Key::new(key).to_string();
-    if prefix.is_empty() {
-        key
-    } else {
-        format!("{prefix}.{key}")
     }
 }
 

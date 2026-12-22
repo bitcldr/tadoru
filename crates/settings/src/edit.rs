@@ -98,7 +98,40 @@ pub enum Edit<'a> {
 
 /// The text of a file after `edit`, with the rest of the text left alone. The path of the edit
 /// chooses the rules of the file, and `file` names the file in a refusal.
+///
+/// Where the setting or the value names a setting of transfers over TLS, each refusal of the edit
+/// has fixed words at the place of that setting ([`crate::xot_input::withheld`]): a key inside
+/// such a setting can be text of the value, and the words of the editor can repeat it. The editors
+/// of a list of tables and of `member` and `group` name the place of their own setting, and give
+/// fixed words of their own where they would repeat the value, so their refusals stay.
 pub fn edit_text(file: &Path, text: &str, edit: &Edit<'_>) -> Result<String, ConfigError> {
+    let (path, setting, value) = match *edit {
+        Edit::Set {
+            path,
+            setting,
+            value,
+        } => (path, setting, Some(value)),
+        Edit::Unset { path, setting } => (path, setting, None),
+    };
+    // Judged on a refusal alone, so an edit that passes reads its value once.
+    let xot = || {
+        profiles::named(path, setting).is_none()
+            && blocks::array_of(path, setting).is_none()
+            && (crate::xot_input::names_xot(setting)
+                || value.is_some_and(crate::xot_input::in_value))
+    };
+    // A refusal of the text of the file as it is holds nothing of the edit, so it stays.
+    let of_the_file = |error: &ConfigError| {
+        error.setting.as_deref() == Some("content") && crate::toml_text::editable(text).is_err()
+    };
+    edited(file, text, edit).map_err(|error| match xot() && !of_the_file(&error) {
+        true => crate::xot_input::withheld(error, setting),
+        false => error,
+    })
+}
+
+/// [`edit_text`], in the words of each check of the editor.
+fn edited(file: &Path, text: &str, edit: &Edit<'_>) -> Result<String, ConfigError> {
     let (Edit::Set { path, setting, .. } | Edit::Unset { path, setting }) = *edit;
     let parts = parts_of(setting);
     if parts > MOST_SETTING_PARTS {
@@ -176,11 +209,16 @@ pub fn set_in_text(
     // The value is parsed as TOML rather than taken as a string, so `3` is a
     // number and `"3"` is text, exactly as the file spells them. A caller that
     // sends nonsense finds out here rather than at the next start.
+    // A value of a setting of transfers over TLS is not repeated in a refusal.
+    let xot = || crate::xot_input::at_setting(setting) || crate::xot_input::in_value(value);
     let parsed = crate::toml_text::editable(&format!("value = {value}")).map_err(|error| {
         ConfigError::invalid(
             file,
             setting,
-            format!("{value} is not a value this file can hold: {error}"),
+            match xot() {
+                true => String::from(crate::xot_input::WORDS),
+                false => format!("{value} is not a value this file can hold: {error}"),
+            },
         )
     })?;
     // One value, and nothing after it. `4\nmax_udp_payload = 512` parses as two settings
@@ -191,7 +229,10 @@ pub fn set_in_text(
         return Err(ConfigError::invalid(
             file,
             setting,
-            format!("{value:?} is more than one value, and a change carries one"),
+            match xot() {
+                true => String::from(crate::xot_input::WORDS),
+                false => format!("{value:?} is more than one value, and a change carries one"),
+            },
         ));
     }
     let item = parsed

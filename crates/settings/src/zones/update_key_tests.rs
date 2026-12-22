@@ -109,8 +109,9 @@ fn keys(names: &[&str]) -> TsigKeys {
 }
 
 /// A key that only a rule of updates names, and that the set does not hold, warns once for its
-/// file. A key that a rule of transfers and a rule of updates of one file both name warns once.
-/// A key that the set holds does not warn. Break: the rules of updates are not read.
+/// file. A key that a rule of transfers and a rule of updates of one file both name warns once,
+/// at the place of the rule of transfers, which leaves out the name. A key that the set holds does
+/// not warn. Break: the rules of updates are not read.
 #[test]
 fn a_key_of_the_rules_of_updates_that_the_set_lacks_warns_once() {
     let records = "$TTL 300\n@ IN SOA ns.example. admin.example. ( 1 3600 600 604800 300 )\n\
@@ -152,7 +153,10 @@ fn a_key_of_the_rules_of_updates_that_the_set_lacks_warns_once() {
         [
             (
                 file.clone(),
-                String::from("zone home names the key both.test, which this server does not hold")
+                crate::transfer::unheld_rule(
+                    Some(&ZoneId::new("home").unwrap()),
+                    "transfer.allow[0].key[0]"
+                )
             ),
             (
                 file,

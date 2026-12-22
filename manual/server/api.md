@@ -6533,7 +6533,7 @@ What changed in one file.
 | `change` | [`Change`](#schema-change) | yes | `added`, `replaced` or `removed`. |
 | `file` | string | yes | The path in the config root. |
 | `more_settings` | integer | no | How many settings past the first 32 differ, with each name longer than 256 bytes. Absent at 0. |
-| `settings` | array of string | no | The settings that differ, by dotted name, for a file of settings whose texts both read as TOML. A table that one side alone holds gives its keys, or its own name where it is empty, because an empty table can mean something, as an empty `[update.aging]` turns aging on. An empty list means that only comments or the layout changed. Absent for a master file, for a file whose text did not read, and where the names did not fit in the row. |
+| `settings` | array of string | no | The settings that differ, by dotted name, for a file of settings whose texts both read as TOML. A key inside a setting of transfers over TLS that no file holds there shows by the setting above it, such as `zones.transfer`. A table that one side alone holds gives its keys, or its own name where it is empty, because an empty table can mean something, as an empty `[update.aging]` turns aging on. An empty list means that only comments or the layout changed. Absent for a master file, for a file whose text did not read, and where the names did not fit in the row. |
 
 <a id="schema-filedifference"></a>
 

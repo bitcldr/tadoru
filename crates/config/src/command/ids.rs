@@ -436,6 +436,24 @@ pub(crate) const SYNC_SUMMARY: &str = "sync the members of the secondary catalog
 /// What the audit log shows for a payload.
 pub(crate) fn summarize(payload: &Payload) -> String {
     match payload {
+        // A value of a setting of transfers over TLS is left out, by its setting or by a key
+        // inside it, before anything shows it: it can be a key pasted into the wrong field. The
+        // generation holds the file whole either way.
+        Payload::Set {
+            path,
+            setting,
+            value,
+        } if settings::xot_input::at_setting(setting) || settings::xot_input::in_value(value) => {
+            let set = format!(
+                "set {} in {}, with its value left out",
+                settings::xot_input::shown_setting(setting),
+                path.display()
+            );
+            match settings::edit::taken_out_places(path, setting, value) {
+                Some(words) => format!("{words}, and {set}"),
+                None => set,
+            }
+        }
         // A table of a secondary catalog zone that takes settings out shows them, and not the
         // member of the body that names them, which no file holds.
         Payload::Set {
@@ -444,9 +462,12 @@ pub(crate) fn summarize(payload: &Payload) -> String {
             value,
         } => settings::edit::taken_out_summary(path, setting, value)
             .unwrap_or_else(|| format!("set {setting} to {value} in {}", path.display())),
-        Payload::Unset { path, setting } => {
-            format!("put {setting} back to its default in {}", path.display())
-        }
+        // A key inside a setting of transfers over TLS is shown by the setting alone.
+        Payload::Unset { path, setting } => format!(
+            "put {} back to its default in {}",
+            settings::xot_input::shown_setting(setting),
+            path.display()
+        ),
         Payload::ReplaceFile { path, .. } => format!("replace {}", path.display()),
         Payload::CreateFile { path, .. } => format!("create {}", path.display()),
         Payload::ReplaceBytes { path, .. } => format!("replace {} with bytes", path.display()),
@@ -571,3 +592,7 @@ fn signer(sender: &zone::Sender, hasher: &mut sha2::Sha256) {
         hasher.update(b"relayed");
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

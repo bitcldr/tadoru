@@ -90,12 +90,24 @@ impl ConfigError {
     /// no span and a span outside any value name none. A key that the type does not know has the
     /// key itself for its span, and that key is text of the request, so the refusal names its
     /// table, such as `zones`, and never the key.
+    ///
+    /// A place of a setting of transfers over TLS gets the fixed words of
+    /// [`crate::xot_input::WORDS`], since the words of the parser repeat the value. A table whose
+    /// header holds the span, such as `[zones.transfer.allow]` where a list of tables belongs,
+    /// names that place where no key does.
     pub fn unparsable(file: &Path, source: &toml::de::Error, text: &str) -> Self {
+        let setting = source
+            .span()
+            .and_then(|span| setting_at(text, &span).or_else(|| xot_table_at(text, &span)));
+        let problem = match setting.as_deref().is_some_and(crate::xot_input::at_place) {
+            true => crate::xot_input::WORDS.to_owned(),
+            false => source.message().to_string(),
+        };
         Self {
             file: file.to_path_buf(),
-            setting: source.span().and_then(|span| setting_at(text, &span)),
+            setting,
             line: source.span().map(|span| line_at(text, span.start)),
-            problem: source.message().to_string(),
+            problem,
             rule: None,
         }
     }
@@ -137,6 +149,45 @@ fn setting_at(text: &str, span: &std::ops::Range<usize>) -> Option<String> {
     let document = crate::toml_text::spanned(text).ok()?;
     let path = find_in_table(document.as_table(), "", span)?;
     (!path.is_empty()).then_some(path)
+}
+
+/// The path of the deepest table of `text` whose header meets `span`, where it is a place of a
+/// setting of transfers over TLS, or `None`. An entry of an array of tables takes `[i]`, and a key
+/// that is not bare stops the walk, as in [`find_in_table`].
+fn xot_table_at(text: &str, span: &std::ops::Range<usize>) -> Option<String> {
+    fn header_in(
+        table: &toml_edit::Table,
+        at: &str,
+        span: &std::ops::Range<usize>,
+    ) -> Option<String> {
+        let meets = |table: &toml_edit::Table| {
+            table.span().is_some_and(|header| {
+                header.start < span.end.max(span.start + 1) && span.start < header.end
+            })
+        };
+        let below = |table: &toml_edit::Table, here: String| {
+            header_in(table, &here, span).or_else(|| meets(table).then_some(here))
+        };
+        table
+            .iter()
+            .filter(|(key, _)| bare(key))
+            .find_map(|(key, item)| {
+                let here = match at.is_empty() {
+                    true => key.to_owned(),
+                    false => format!("{at}.{key}"),
+                };
+                match item {
+                    toml_edit::Item::Table(inner) => below(inner, here),
+                    toml_edit::Item::ArrayOfTables(tables) => tables
+                        .iter()
+                        .enumerate()
+                        .find_map(|(index, inner)| below(inner, format!("{here}[{index}]"))),
+                    _ => None,
+                }
+            })
+    }
+    let document = crate::toml_text::spanned(text).ok()?;
+    header_in(document.as_table(), "", span).filter(|path| crate::xot_input::at_place(path))
 }
 
 /// Whether `outer` holds `inner`.
@@ -365,6 +416,176 @@ mod tests {
         let error = ConfigError::unparsable(Path::new("blocking.toml"), &source, blocking);
         assert_eq!(error.setting.as_deref(), Some("source[2].min_rules"));
         assert_eq!(error.line, Some(12));
+    }
+
+    /// A value of a setting of transfers over TLS of a wrong shape gets the fixed words at its
+    /// place, also where the parser puts its span on the header of a table, with the bad table in
+    /// the second entry and the second rule of an array of tables. A syntax error and a key named
+    /// twice keep the words of the parser, which repeat no part of the text. Controls: a value of
+    /// another key keeps the words of serde, and `[[member]]` of a wrong type names no setting.
+    /// Break: no call of `at_place` in `unparsable`, no `xot_table_at` (each header case names no
+    /// setting), a header outside the settings of transfers (`[[member]]` names one), or a walk of
+    /// the first table of an array of tables alone (the `[1]` cases fail).
+    #[test]
+    fn a_value_of_xot_gets_fixed_words() {
+        const S: &str = "tadoru-sentinel-t48b";
+        fn refused<T: serde::de::DeserializeOwned + std::fmt::Debug>(
+            file: &str,
+            text: &str,
+        ) -> ConfigError {
+            let source = toml::from_str::<T>(text).expect_err(text);
+            ConfigError::unparsable(Path::new(file), &source, text)
+        }
+        let zone = |rest: &str| format!("name = \"home.arpa\"\n{rest}");
+        let group = |second: &str| {
+            zone(&format!(
+                "[[group]]\nname = \"a\"\n[[group.transfer.allow]]\nfrom = [\"10.0.0.0/8\"]\n\
+                 [[group]]\nname = \"b\"\n{second}"
+            ))
+        };
+        let good_rule = "[[group.transfer.allow]]\nfrom = [\"10.0.0.0/8\"]\n";
+        let rules = |second: &str| {
+            format!("[[zones.transfer.allow]]\nclient_certificate = [\"a\"]\n{second}")
+        };
+        let cases: Vec<(&str, String, &str)> = vec![
+            (
+                "zone.toml",
+                zone(&format!("primary_pins = \"{S}\"\n")),
+                "primary_pins",
+            ),
+            (
+                "zone.toml",
+                zone("primary_pins = [\"a\", 1]\n"),
+                "primary_pins[1]",
+            ),
+            (
+                "zone.toml",
+                zone(&format!("primary_client_certificate = \"{S}\"\n")),
+                "primary_client_certificate",
+            ),
+            (
+                "zone.toml",
+                zone(&format!("transfer = \"{S}\"\n")),
+                "transfer",
+            ),
+            (
+                "zone.toml",
+                zone(&format!("transfer.allow = \"{S}\"\n")),
+                "transfer.allow",
+            ),
+            (
+                "zone.toml",
+                zone(&format!("transfer.allow = [\"{S}\"]\n")),
+                "transfer.allow[0]",
+            ),
+            (
+                "zone.toml",
+                zone(&format!(
+                    "[[transfer.allow]]\nclient_certificate = \"{S}\"\n"
+                )),
+                "transfer.allow[0].client_certificate",
+            ),
+            (
+                "zone.toml",
+                zone(&format!("[[transfer.allow]]\n{S} = 1\n")),
+                "transfer.allow[0]",
+            ),
+            (
+                "zone.toml",
+                zone(&format!(
+                    "[member]\n[[member.transfer.allow]]\nclient_certificate = \"{S}\"\n"
+                )),
+                "member.transfer.allow[0].client_certificate",
+            ),
+            (
+                "zone.toml",
+                zone(&format!(
+                    "[member.transfer.allow]\nclient_certificate = [\"{S}\"]\n"
+                )),
+                "member.transfer.allow",
+            ),
+            (
+                "zone.toml",
+                group(&format!(
+                    "[group.transfer.allow]\nclient_certificate = [\"{S}\"]\n"
+                )),
+                "group[1].transfer.allow",
+            ),
+            (
+                "zone.toml",
+                group(&format!(
+                    "{good_rule}[[group.transfer.allow]]\n\
+                     [group.transfer.allow.client_certificate]\n{S} = 1\n"
+                )),
+                "group[1].transfer.allow[1].client_certificate",
+            ),
+            (
+                "server.toml",
+                format!("[[zones.transfer.allow]]\nclient_certificate = \"{S}\"\n"),
+                "zones.transfer.allow[0].client_certificate",
+            ),
+            (
+                "server.toml",
+                format!("[zones.transfer.allow]\nclient_certificate = [\"{S}\"]\n"),
+                "zones.transfer.allow",
+            ),
+            (
+                "server.toml",
+                rules(&format!(
+                    "[[zones.transfer.allow]]\n[zones.transfer.allow.client_certificate]\n{S} = 1\n"
+                )),
+                "zones.transfer.allow[1].client_certificate",
+            ),
+            (
+                "server.toml",
+                String::from("[[zones.transfer]]\n"),
+                "zones.transfer[0]",
+            ),
+            (
+                "server.toml",
+                format!("zones.transfer.allow.client_certificate = [\"{S}\"]\n"),
+                "zones.transfer",
+            ),
+        ];
+        for (file, text, setting) in &cases {
+            let error = match *file {
+                "server.toml" => refused::<crate::raw::Server>(file, text),
+                _ => refused::<crate::raw::Zone>(file, text),
+            };
+            assert_eq!(error.setting.as_deref(), Some(*setting), "{text}");
+            assert_eq!(error.problem, crate::xot_input::WORDS, "{text}");
+            assert!(!error.to_string().contains(S), "{error}");
+        }
+        // A syntax error and a key named twice name no setting, and the parser's words repeat no
+        // byte of the text.
+        for text in [
+            zone(&format!("primary_pins = [\"{S}\n")),
+            rules(&format!("[[zones.transfer.allow]]\n{S} = 1\n{S} = 2\n")),
+        ] {
+            let source = toml::from_str::<crate::raw::Server>(&text).expect_err(&text);
+            let error = ConfigError::unparsable(Path::new("server.toml"), &source, &text);
+            assert_eq!(error.setting, None, "{text}");
+            assert!(!error.to_string().contains(S), "{error}");
+        }
+        // The scope: the words of another key stay.
+        for (text, setting) in [
+            (format!("max_retries = \"{S}\"\n"), "max_retries"),
+            (
+                format!("[zones]\ndefault_ttl = \"{S}\"\n"),
+                "zones.default_ttl",
+            ),
+        ] {
+            let source = toml::from_str::<crate::raw::Server>(&text).expect_err(&text);
+            let error = ConfigError::unparsable(Path::new("server.toml"), &source, &text);
+            assert_eq!(error.setting.as_deref(), Some(setting));
+            assert_eq!(error.problem, source.message());
+            assert!(error.problem.contains(S), "{error}");
+        }
+        let text = zone("[[member]]\nname = \"a\"\n");
+        let source = toml::from_str::<crate::raw::Zone>(&text).expect_err(&text);
+        let error = ConfigError::unparsable(Path::new("zone.toml"), &source, &text);
+        assert_eq!(error.setting, None);
+        assert_eq!(error.problem, source.message());
     }
 
     /// An unknown key is text of the request, so a refusal names its table and never the key, and

@@ -2475,7 +2475,7 @@ a record, also where a file that it includes holds the record.
 
 | What it means                                                       | Warning                                                                                 |
 | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| A rule names a key that the server does not hold, which allows nobody | `zone home names the key xfr.example.com, which this server does not hold`            |
+| A rule names a key that the server does not hold, which allows nobody | `zone home names a TSIG key at transfer.allow[0].key[1] that this server does not hold, ...` |
 | A rule needs TLS or QUIC, and another takes plain TCP, which permits transfers in clear text, subject to the other checks of a transfer | `zone home has a transfer rule that needs TLS or QUIC and a transfer rule that takes ...` |
 | A rule needs TLS or QUIC, with no pin and not both `from` and `key`  | `zone home has a transfer rule that needs TLS or QUIC and proves no client: ...`        |
 | A secondary takes its copy over TLS or QUIC, and a rule of it takes plain TCP, which sends in clear text what came encrypted | `zone home is configured to take its copy over TLS or QUIC, and its transfer rules allow ...` |
@@ -2492,8 +2492,11 @@ holders of a pinned key. So the two warnings of a family count the rules with ne
 of a node with no listener names `node.toml`. The warnings of `query_from` and of the zones below count every rule with
 `from`, keyed or not, and leave out a rule of a key alone, which names no network. A rule of
 `[[zones.transfer.allow]]` that names a key that the server does not hold warns once, as
-`[[zones.transfer.allow]] names the key ...`. A `zone.toml` warns once for each such name that its
-rules of transfers or of updates name, whichever list names it. The server
+`[[zones.transfer.allow]] names a TSIG key at zones.transfer.allow[0].key[0] ...`. A `zone.toml`
+warns once for each such name that its rules of transfers or of updates name, whichever list names
+it. The warning of a rule of transfers names the place of the key, such as
+`transfer.allow[0].key[1]` (the second key of the first rule), and leaves out its name, as a key
+pasted into `key` by mistake can read as a name. The warning of a rule of updates names the key. The server
 reads its keys when each revision starts to run, so a key removed later warns at the next revision.
 
 A list names 8 ranges and counts the rest, and the warning of the zones below names 8 zones with 4
@@ -3940,7 +3943,9 @@ most, each name of each rule counted. The name past them is refused at its place
 - Each revision warns of a key of a table that this server does not hold. It warns at the
   `zone.toml` of the catalog and the place of the key, such as "catalog `<id>` names the key `<name>` in
   `group[1].primary_key`, which this server does not hold, so each member that takes it rejects
-  NOTIFY and checks and transfers nothing". A member that takes the key does not warn of it.
+  NOTIFY and checks and transfers nothing". A key of a rule of transfers, such as
+  `member.transfer.allow[0].key`, is named by its place alone, with no part of the name. A member
+  that takes the key does not warn of it.
 - Each revision warns of a secondary catalog zone that is on and names no `primary_key` (code
   `catalog_unsigned`): "catalog `<id>` takes its members over an unsigned transfer". Where it names
   one and `[member]` names none, it warns `catalog_members_unsigned`: a member with no key of its own

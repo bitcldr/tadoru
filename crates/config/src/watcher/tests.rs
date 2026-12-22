@@ -10,6 +10,9 @@ mod pass;
 /// A list of bytes whose source the save takes away survives a stop.
 mod owed;
 
+/// A whole file and a hand edit with a setting of transfers over TLS of a wrong shape.
+mod xot_words;
+
 fn setup() -> (tempfile::TempDir, Arc<ConfigManager>, Reconciler) {
     let dir = tempfile::tempdir().unwrap();
     let decided = |name: &str| Decided {

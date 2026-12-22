@@ -74,7 +74,8 @@ fn member(label: &str) -> String {
 
 /// Each key of a table that the set does not hold warns once for each place, two rules of one key
 /// each at its own index, at the file of the catalog, in the words of what stops and with the code
-/// of its kind, after the warnings of the catalog's own keys. A member that takes the key warns
+/// of its kind, after the warnings of the catalog's own keys. A key of a rule of transfers leaves
+/// out its name. A member that takes the key warns
 /// nothing, and a profile that makes no member warns too. The control: every key held warns of no
 /// key. Breaks: the tables left out of the warnings, a member that warns of a key that it takes,
 /// and two rules of one key that warn once.
@@ -87,11 +88,17 @@ fn a_key_of_a_table_that_the_set_does_not_hold_warns_at_the_catalog() {
          notify_key = \"lost.example\"\n"
     );
     let (_dir, snapshot) = snapshot_of(&[("catalog", catalog), ("shop", member("shop"))]);
-    let words = |setting: &str, stops: &str| {
-        format!(
+    // A key of a rule of transfers names its place and leaves out the name, as a key pasted into
+    // the rule can read as a name.
+    let words = |setting: &str, stops: &str| match setting.contains(".transfer.") {
+        true => format!(
+            "catalog catalog names a TSIG key at {setting} that this server does not hold, so \
+             {stops}. This warning repeats no part of the name"
+        ),
+        false => format!(
             "catalog catalog names the key lost.example in {setting}, which this server does not \
              hold, so {stops}"
-        )
+        ),
     };
     let file = String::from("zones/catalog/zone.toml");
     let warned = said(&snapshot, &keys(&["held.example"]));

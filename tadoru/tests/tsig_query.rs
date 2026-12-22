@@ -288,7 +288,8 @@ fn a_signed_query_is_answered_signed_by_the_key_of_the_file() {
 }
 
 /// The built binary over a zone whose rule of transfers names the key of the file and a key that
-/// the file does not hold: the start warns of the missing key alone, the key holder transfers, an
+/// the file does not hold: the start warns of the missing key alone, by its place and with no part
+/// of its name, the key holder transfers, an
 /// unsigned client does not, and a remove of the key in use over the socket is refused with its
 /// place. Break: the binary hands the key set to no revision, so no warning comes.
 #[test]
@@ -298,14 +299,15 @@ fn a_rule_of_a_key_reads_the_keys_of_the_server() {
          key = [\"xfr.lab.test\", \"gone.lab.test\"]\n",
     );
     let server = roots.start();
-    let warned = "zone lab-test names the key gone.lab.test, which this server does not hold";
+    let warned = "zone lab-test names a TSIG key at transfer.allow[0].key[1] that this server does \
+                  not hold";
     let began = Instant::now();
     while !roots.log().contains(warned) {
         assert!(began.elapsed() < LIMIT, "no warning:\n{}", roots.log());
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(
-        !roots.log().contains("names the key xfr.lab.test"),
+        !roots.log().contains("transfer.allow[0].key[0]") && !roots.log().contains("gone.lab"),
         "{}",
         roots.log()
     );

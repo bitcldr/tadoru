@@ -37,6 +37,7 @@ pub mod skipped;
 pub mod telemetry;
 pub mod toml_text;
 pub mod transfer;
+pub mod xot_input;
 pub mod zone_defaults;
 pub mod zone_reach;
 pub mod zonemd_check;

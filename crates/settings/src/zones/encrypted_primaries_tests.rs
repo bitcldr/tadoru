@@ -218,7 +218,7 @@ fn the_pins_read_and_need_encrypted_primaries() {
         (
             format!("primary_pins = [{}, {}, \"nope\"]\n", pin(1), pin(2)),
             "primary_pins[2]",
-            "\"nope\" is not a pin",
+            "is not a pin",
         ),
         (
             format!("primary_pins = [{}, {}]\n", pin(1), pin(1)),
@@ -230,6 +230,10 @@ fn the_pins_read_and_need_encrypted_primaries() {
         let (setting, said) = refused(&secondary(&tls, &lines));
         assert_eq!(setting, place, "{lines}");
         assert!(said.contains(words), "{lines}: {said}");
+        assert!(
+            !said.contains("nope"),
+            "the text of a pin is not repeated: {said}"
+        );
     }
     let (setting, words) = refused(&secondary(
         &["10.0.0.53"],

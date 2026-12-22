@@ -80,8 +80,9 @@ fn each_kind_of_warning_logs_its_line_in_the_order_of_the_kinds() {
     assert_eq!(
         logged,
         [
-            "WARN config::transfer: zone keyed names the key gone.example, which this server does \
-             not hold path=zones/keyed/zone.toml",
+            "WARN config::transfer: zone keyed names a TSIG key at transfer.allow[0].key[0] that \
+             this server does not hold, so the rule allows nobody by it. This warning repeats no \
+             part of the name path=zones/keyed/zone.toml",
             "WARN config::transfer: zone open can be transferred by every address of IPv4 \
              path=zones/open/zone.toml",
             "WARN config::transfer: catalog catalog has no transfer rule, so no consumer can read \

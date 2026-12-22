@@ -106,17 +106,8 @@ pub fn rules_of(
         if rule.from.is_none() && rule.key.is_none() && rule.client_certificate.is_none() {
             // `encrypted` alone would allow every client of an encrypted channel.
             let words = match rule.encrypted {
-                Some(true) => {
-                    "names `encrypted` and no network, no key and no pin, so it would allow every \
-                     client over TLS or QUIC. A rule names who can transfer the zone: the \
-                     networks of `from`, the TSIG keys of `key`, the pins of \
-                     `client_certificate`, or more than one"
-                }
-                _ => {
-                    "names no network, no key and no pin. A rule names who can transfer the zone: \
-                     the networks of `from`, the TSIG keys of `key`, the pins of \
-                     `client_certificate`, or more than one"
-                }
+                Some(true) => ENCRYPTED_ALONE,
+                _ => NO_CONDITION,
             };
             return Err(ConfigError::invalid(
                 file,
@@ -130,7 +121,7 @@ pub fn rules_of(
         };
         let keys = match rule.key.as_deref() {
             None => Vec::new(),
-            Some(names) => keys_of_rule(file, &format!("{setting}[{at}].key"), names)?,
+            Some(names) => keys_in(file, &format!("{setting}[{at}].key"), names, Shown::Fixed)?,
         };
         let pins = match rule.client_certificate.as_deref() {
             None => Vec::new(),
@@ -144,19 +135,13 @@ pub fn rules_of(
         // The checks above leave `TransferRule::with_client_keys` nothing to refuse. Its guard
         // stays, so a rule of no condition, which would allow every client, cannot be built
         // anywhere else.
-        let checked = TransferRule::with_client_keys(networks, keys, pins).ok_or_else(|| {
-            ConfigError::invalid(
-                file,
-                &format!("{setting}[{at}]"),
-                "is not a rule: a rule holds 1 to 64 networks, 1 to 8 keys, 1 to 8 pins, or more \
-                 than one of them",
-            )
-        })?;
+        let checked = TransferRule::with_client_keys(networks, keys, pins)
+            .ok_or_else(|| ConfigError::invalid(file, &format!("{setting}[{at}]"), NOT_A_RULE))?;
         rules.push(checked.with_encrypted(rule.encrypted.unwrap_or(false)));
     }
     TransferRules::new(rules)
         .map(Some)
-        .ok_or_else(|| ConfigError::invalid(file, setting, "holds more than 16 rules"))
+        .ok_or_else(|| ConfigError::invalid(file, setting, TOO_MANY_RULES))
 }
 
 /// The networks of the `from` of one rule, at `place`.
@@ -166,12 +151,7 @@ fn networks_of_rule(
     entries: &[String],
 ) -> Result<Vec<IpNet>, ConfigError> {
     if entries.is_empty() {
-        return Err(ConfigError::invalid(
-            file,
-            place,
-            "names no network. A rule names the networks that can transfer the zone, one at \
-             least",
-        ));
+        return Err(ConfigError::invalid(file, place, NO_NETWORK));
     }
     // The bound of a rule, with the words that `client_ranges` uses for its own, so the two
     // bounds cannot drift apart.
@@ -186,23 +166,136 @@ fn networks_of_rule(
             ),
         ));
     }
-    crate::node::client_ranges(file, place, entries)
+    // A rule of transfers is a setting of transfers over TLS, and its value can be a key pasted
+    // into the wrong field. So each entry is judged here first, in words that repeat no part of
+    // it, and the reader of every client list stays the one that decides.
+    let mut ranges: Vec<IpNet> = Vec::with_capacity(entries.len());
+    for (at, entry) in entries.iter().enumerate() {
+        let here = format!("{place}[{at}]");
+        let words = match IpNet::parse(entry) {
+            None => "is not an address or a subnet",
+            Some(range) if crate::check::not_a_mapped_range(file, &here, "", range).is_err() => {
+                match dns_proto::ip_net::embeds_ipv4_address(range.address()) {
+                    true => {
+                        "writes an IPv4 address as an IPv6 one, so it matches no client. Write \
+                         the entry in the IPv4 form"
+                    }
+                    false => {
+                        "is ::/96 or a range inside it, which writes IPv4 addresses in IPv6 \
+                         form, so it matches no IPv4 client. Write each IPv4 range in the IPv4 \
+                         form"
+                    }
+                }
+            }
+            Some(range) if ranges.contains(&range) => {
+                "is named twice in this rule, and one range holds a client once"
+            }
+            Some(range) => {
+                ranges.push(range);
+                continue;
+            }
+        };
+        return Err(ConfigError::invalid(file, &here, fixed_words(words)));
+    }
+    crate::node::client_ranges(file, place, entries).map_err(|refused| {
+        let setting = refused.setting.unwrap_or_else(|| place.to_owned());
+        ConfigError::invalid(
+            file,
+            &setting,
+            fixed_words("is not an entry that a rule holds"),
+        )
+    })
+}
+
+/// The refusal of a rule of no condition.
+const NO_CONDITION: &str = "names no network, no key and no pin. A rule names who can transfer the \
+                            zone: the networks of `from`, the TSIG keys of `key`, the pins of \
+                            `client_certificate`, or more than one";
+/// The refusal of a rule of `encrypted` alone, which would allow every client of an encrypted
+/// channel.
+const ENCRYPTED_ALONE: &str = "names `encrypted` and no network, no key and no pin, so it would \
+                               allow every client over TLS or QUIC. A rule names who can transfer \
+                               the zone: the networks of `from`, the TSIG keys of `key`, the pins \
+                               of `client_certificate`, or more than one";
+/// The refusal of an empty `from`.
+const NO_NETWORK: &str = "names no network. A rule names the networks that can transfer the zone, \
+                          one at least";
+/// The refusal of an empty `key`.
+const NO_KEY: &str = "names no key. Write the names of 1 to 8 TSIG keys, or take out `key`";
+/// The refusal of a rule that the type of a rule does not build.
+const NOT_A_RULE: &str = "is not a rule: a rule holds 1 to 64 networks, 1 to 8 keys, 1 to 8 pins, \
+                          or more than one of them";
+/// The refusal of more rules than a list holds.
+const TOO_MANY_RULES: &str = "holds more than 16 rules";
+
+/// The refusal of the root as the name of a key.
+const ROOT_KEY: &str = "a key name cannot be the root";
+
+/// The refusals of a rule of transfers whose words are fixed, so they repeat no part of a request:
+/// those of a rule, of a key name, of a pin and of a rule of a table of a secondary catalog zone.
+/// [`crate::xot_input::is_fixed`] knows them.
+pub(crate) const RULE_WORDS: [&str; 9] = [
+    NO_CONDITION,
+    ENCRYPTED_ALONE,
+    NO_NETWORK,
+    NO_KEY,
+    NOT_A_RULE,
+    TOO_MANY_RULES,
+    ROOT_KEY,
+    channel::NOT_A_PIN,
+    crate::zones::NO_CHANNEL_OF_A_MEMBER,
+];
+
+/// `words`, the refusal of one entry of a rule of transfers, one of [`ENTRY_WORDS`], with the
+/// sentence that says it repeats no part of the entry ([`crate::xot_input::NO_PART`]).
+fn fixed_words(words: &str) -> String {
+    debug_assert!(ENTRY_WORDS.contains(&words), "{words}");
+    format!("{words}. {}", crate::xot_input::NO_PART)
+}
+
+/// The refusals of one entry of a rule of transfers, each in words of its own that repeat no
+/// part of the entry. [`crate::xot_input::is_fixed`] knows them.
+pub(crate) const ENTRY_WORDS: [&str; 7] = [
+    "is not an address or a subnet",
+    "writes an IPv4 address as an IPv6 one, so it matches no client. Write the entry in the IPv4 \
+     form",
+    "is ::/96 or a range inside it, which writes IPv4 addresses in IPv6 form, so it matches no \
+     IPv4 client. Write each IPv4 range in the IPv4 form",
+    "is named twice in this rule, and one range holds a client once",
+    "is not an entry that a rule holds",
+    "is not a domain name. Write it as labels joined by dots",
+    "is named twice in this rule, in some case",
+];
+
+/// How a refusal of one name of a list of keys reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// With the name, as the rules of updates show it.
+    Named,
+    /// In fixed words, as a rule of transfers, a setting of transfers over TLS, shows it.
+    Fixed,
 }
 
 /// The names of the `key` of one rule, at `place`, each in lower case. The rules of a name are
 /// those of a key of the set, so a rule never names a key that the set cannot hold. A refusal of
-/// one name names its place in the list, such as `transfer.allow[0].key[1]`.
+/// one name names its place in the list, such as `update.allow[0].key[1]`.
 pub fn keys_of_rule(
     file: &Path,
     place: &str,
     names: &[String],
 ) -> Result<Vec<Name<'static>>, ConfigError> {
+    keys_in(file, place, names, Shown::Named)
+}
+
+/// [`keys_of_rule`], whose refusal of one name reads as `shown` says.
+fn keys_in(
+    file: &Path,
+    place: &str,
+    names: &[String],
+    shown: Shown,
+) -> Result<Vec<Name<'static>>, ConfigError> {
     if names.is_empty() {
-        return Err(ConfigError::invalid(
-            file,
-            place,
-            "names no key. Write the names of 1 to 8 TSIG keys, or take out `key`",
-        ));
+        return Err(ConfigError::invalid(file, place, NO_KEY));
     }
     if names.len() > TransferRule::MAX_KEYS {
         return Err(ConfigError::invalid(
@@ -218,16 +311,24 @@ pub fn keys_of_rule(
     let mut keys: Vec<Name<'static>> = Vec::with_capacity(names.len());
     for (at, text) in names.iter().enumerate() {
         let here = format!("{place}[{at}]");
-        let name = key_name(text).map_err(|why| ConfigError::invalid(file, &here, why))?;
+        let name = key_name(text).map_err(|why| {
+            let words = match (shown, Name::from_text(text)) {
+                (Shown::Named, _) | (Shown::Fixed, Some(_)) => why,
+                (Shown::Fixed, None) => {
+                    fixed_words("is not a domain name. Write it as labels joined by dots")
+                }
+            };
+            ConfigError::invalid(file, &here, words)
+        })?;
         if keys.contains(&name) {
-            return Err(ConfigError::invalid(
-                file,
-                &here,
-                format!(
+            let words = match shown {
+                Shown::Named => format!(
                     "{} is named twice in this rule, in some case",
                     shown_key(&name)
                 ),
-            ));
+                Shown::Fixed => fixed_words("is named twice in this rule, in some case"),
+            };
+            return Err(ConfigError::invalid(file, &here, words));
         }
         keys.push(name);
     }
@@ -240,7 +341,7 @@ pub(crate) fn key_name(text: &str) -> Result<Name<'static>, String> {
         format!("{text:?} is not a domain name. Write it as labels joined by dots")
     })?;
     if name.is_root() {
-        return Err(String::from("a key name cannot be the root"));
+        return Err(String::from(ROOT_KEY));
     }
     if name.wire_len() > tadoru_core::TsigKey::NAME_MAX {
         return Err(format!(
@@ -452,6 +553,14 @@ pub enum TransferWarning {
         id: Option<ZoneId>,
         key: Name<'static>,
     },
+    /// A rule of transfers names, at `place`, a TSIG key that the key set does not hold, so the
+    /// rule allows nobody by it. `place` is the key in its file, such as
+    /// `transfer.allow[0].key[1]`, or `zones.transfer.allow[0].key[1]` where `id` is `None`. The
+    /// name stays out of the words: a rule of transfers is a setting of transfers over TLS, and a
+    /// key pasted into its `key` can read as a name. The rules of updates warn with
+    /// [`TransferWarning::UnheldKey`].
+    #[error("{}", unheld_rule(id.as_ref(), place))]
+    UnheldRuleKey { id: Option<ZoneId>, place: String },
     /// The `notify_key` of a zone, or of `[zones]` where `id` is `None`, names a TSIG key that the
     /// key set does not hold, so the zones that take it send no NOTIFY.
     #[error("{}", unheld_notify(id.as_ref(), key))]
@@ -467,7 +576,7 @@ pub enum TransferWarning {
     /// TSIG key that the key set does not hold, so each member that takes it fails closed:
     /// `setting` is `member.primary_key`, `group[1].notify_key` or the key of a rule of a table, such
     /// as `member.transfer.allow[0].key`.
-    #[error("{}", unheld_member(catalog, setting, key))]
+    #[error("{}", unheld_member_shown(catalog, setting, key))]
     UnheldMemberKey {
         catalog: ZoneId,
         setting: String,
@@ -485,6 +594,35 @@ pub fn unheld(id: Option<&ZoneId>, key: &Name<'_>) -> String {
         "{named} names the key {}, which this server does not hold",
         shown_key(key)
     )
+}
+
+/// The words of a key of a rule of transfers that the set does not hold, at `place` of the rules
+/// of `id`, or of `[zones]`. They name the place and leave out the name.
+pub fn unheld_rule(id: Option<&ZoneId>, place: &str) -> String {
+    let named = match id {
+        Some(id) => format!("zone {id}"),
+        None => String::from("[[zones.transfer.allow]]"),
+    };
+    format!(
+        "{named} names a TSIG key at {place} that this server does not hold, so the rule allows \
+         nobody by it. {LEFT_OUT}"
+    )
+}
+
+/// The last sentence of the warning of a key of a rule of transfers.
+const LEFT_OUT: &str = "This warning repeats no part of the name";
+
+/// The words of [`TransferWarning::UnheldMemberKey`]: a key of a rule of transfers of a table
+/// names its place and leaves out the name, as [`unheld_rule`] does, and every other key reads as
+/// [`unheld_member`] says.
+fn unheld_member_shown(catalog: &ZoneId, setting: &str, key: &Name<'_>) -> String {
+    match crate::xot_input::at_place(setting) {
+        true => format!(
+            "catalog {catalog} names a TSIG key at {setting} that this server does not hold, so \
+             the rule allows nobody by it. {LEFT_OUT}"
+        ),
+        false => unheld_member(catalog, setting, key),
+    }
 }
 
 /// The words of a `notify_key` that the set does not hold, of the zone `id`, or of `[zones]`.
@@ -547,21 +685,26 @@ pub fn key_warnings(
     let mut out = Vec::new();
     let of = |out: &mut Vec<(PathBuf, TransferWarning)>,
               id: Option<&ZoneId>,
-              named_keys: Vec<&Name<'static>>,
+              named_keys: Vec<(&Name<'static>, Option<String>)>,
               notify_key: Option<&Name<'static>>,
               primary_key: Option<&Name<'static>>,
               path: PathBuf| {
         let mut named: Vec<&Name<'static>> = Vec::new();
-        for key in named_keys {
+        for (key, place) in named_keys {
             if keys.get(key).is_none() && !named.contains(&key) {
                 named.push(key);
-                out.push((
-                    path.clone(),
-                    TransferWarning::UnheldKey {
+                let warning = match place {
+                    // A key of a rule of transfers, by its place alone.
+                    Some(place) => TransferWarning::UnheldRuleKey {
+                        id: id.cloned(),
+                        place,
+                    },
+                    None => TransferWarning::UnheldKey {
                         id: id.cloned(),
                         key: key.clone(),
                     },
-                ));
+                };
+                out.push((path.clone(), warning));
             }
         }
         if let Some(key) = notify_key.filter(|key| keys.get(key).is_none()) {
@@ -583,13 +726,28 @@ pub fn key_warnings(
             ));
         }
     };
-    fn transfer_keys(rules: &TransferRules) -> Vec<&Name<'static>> {
-        rules.rules().iter().flat_map(TransferRule::keys).collect()
+    // Each key of a rule of transfers with its place: the rules keep the order of the file, and
+    // the keys of a rule too, each once.
+    fn transfer_keys<'a>(
+        rules: &'a TransferRules,
+        table: &str,
+    ) -> Vec<(&'a Name<'static>, Option<String>)> {
+        rules
+            .rules()
+            .iter()
+            .enumerate()
+            .flat_map(|(rule, one)| {
+                one.keys()
+                    .iter()
+                    .enumerate()
+                    .map(move |(at, key)| (key, Some(format!("{table}.allow[{rule}].key[{at}]"))))
+            })
+            .collect()
     }
     of(
         &mut out,
         None,
-        transfer_keys(defaults.transfer()),
+        transfer_keys(defaults.transfer(), "zones.transfer"),
         defaults.notify_key(),
         None,
         PathBuf::from(crate::server::FILE),
@@ -603,13 +761,19 @@ pub fn key_warnings(
         let mut named = zone
             .overrides()
             .transfer_written()
-            .map(transfer_keys)
+            .map(|rules| transfer_keys(rules, "transfer"))
             .unwrap_or_default();
         if let Some(policy) = zone.policy() {
-            named.extend(policy.rules().iter().flat_map(zone::UpdateRule::keys));
+            named.extend(
+                policy
+                    .rules()
+                    .iter()
+                    .flat_map(zone::UpdateRule::keys)
+                    .map(|key| (key, None)),
+            );
         }
         if let Some(rules) = zone.overrides().update_forward() {
-            named.extend(crate::zones::update_forward::keys_alone(rules));
+            named.extend(crate::zones::update_forward::keys_alone(rules).map(|key| (key, None)));
         }
         let notify_key = zone.overrides().notify_key_written();
         let primary_key = zone.overrides().primary_key_written();

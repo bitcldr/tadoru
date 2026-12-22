@@ -481,8 +481,7 @@ fn settings_of(
             return Err(ConfigError::invalid(
                 meta,
                 &setting(&format!("transfer.allow[{at}].{key}")),
-                "a rule of a member names no channel and no client certificate in this build. \
-                 Write the rule in the zone.toml of the member",
+                NO_CHANNEL_OF_A_MEMBER,
             ));
         }
     }
@@ -712,3 +711,9 @@ pub(super) fn every_name_warning() -> String {
          that is not meant"
     )
 }
+
+/// The refusal of `encrypted` or `client_certificate` in a rule of a table of a secondary catalog
+/// zone, in words of its own.
+pub(crate) const NO_CHANNEL_OF_A_MEMBER: &str = "a rule of a member names no channel and no client \
+                                                 certificate in this build. Write the rule in the \
+                                                 zone.toml of the member";

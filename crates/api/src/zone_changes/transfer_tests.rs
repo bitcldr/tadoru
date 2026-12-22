@@ -424,8 +424,8 @@ async fn the_check_bounds_the_rules_of_a_patch() {
     let no_condition = "names no network, no key and no pin. A rule names who can transfer the \
                         zone: the networks of `from`, the TSIG keys of `key`, the pins of \
                         `client_certificate`, or more than one";
-    let unknown = "holds the key \"note\", which is not a key of a [[{list}]] block. A block takes from, key, \
-         encrypted, client_certificate";
+    // The key of a rule is part of a setting of transfers over TLS, so its words repeat no key.
+    let unknown = settings::xot_input::WORDS;
     // The list, the status, and for a rule case the setting under the list and the detail. In a
     // detail, `{list}` is the name of the list of the route.
     let cases = [
