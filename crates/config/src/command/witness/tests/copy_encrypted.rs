@@ -2,7 +2,6 @@
 //! read of the serial over the transport that the zone names, and never a plain `dig soa`. The
 //! transport comes from the validated revision, so a read of the settings that fails changes
 //! nothing of it.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::net::SocketAddr;
 

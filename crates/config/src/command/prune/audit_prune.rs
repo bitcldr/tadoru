@@ -77,22 +77,30 @@ impl ConfigManager {
 #[cfg(all(test, debug_assertions))]
 use hooks::{AROUND_DELETE, BASES_BUILT};
 
-#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use std::cell::RefCell;
+    #[cfg(debug_assertions)]
     use std::time::Instant;
+    #[cfg(debug_assertions)]
     use tadoru_core::Revision;
+    #[cfg(debug_assertions)]
     use tadoru_core::UnixSeconds;
 
+    #[cfg(debug_assertions)]
     use tadoru_core::CommandId;
 
     use super::*;
+    #[cfg(debug_assertions)]
     use crate::command::prune::prune_rounds::{PruneEvent, PruneKind};
-    use crate::command::prune::record_prune::tests::{DAY, of_kind, settled};
+    #[cfg(debug_assertions)]
+    use crate::command::prune::record_prune::tests::DAY;
+    #[cfg(debug_assertions)]
+    use crate::command::prune::record_prune::tests::{of_kind, settled};
 
     /// The age past which the audit takes a command, from its arrival at 50.
+    #[cfg(debug_assertions)]
     const OLD: i64 = 50 + 90 * DAY + 10;
 
     /// A command of a record change whose row left, kept as audit, of zone `example-test`, with
@@ -129,11 +137,13 @@ mod tests {
         command
     }
 
+    #[cfg(debug_assertions)]
     fn held(manager: &ConfigManager, command: &CommandId) -> bool {
         manager.control.get(command).unwrap().is_some()
     }
 
     /// The zone `example-test` served, with one update in its journal, and the id of that journal.
+    #[cfg(debug_assertions)]
     fn serving_a_journal() -> (tempfile::TempDir, ConfigManager, [u8; 16]) {
         use crate::command::journal::updates::tests::{add, command as update, serving};
         let (dir, manager, _live) = serving();

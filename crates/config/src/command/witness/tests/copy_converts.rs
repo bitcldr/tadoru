@@ -3,7 +3,6 @@
 //! the ZONEMD of its apex, and meets the gate as a new zone; a copy that expired or that the witness
 //! stopped is promoted past the row; the reader of a zone file judges the records; a primary made
 //! a secondary keeps its row; and a promotion moves to a new id under a trace of a journal.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use tadoru_core::Revision;
 use zone::zonemd::HashAlgorithm;

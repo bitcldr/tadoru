@@ -13,7 +13,6 @@
 //! running revision, the files of both zones in the generation and in the configuration root, the
 //! journal file and the rows of the history of journals as they were. A restore needs the command
 //! line and archives, so `tadoru/src/cli/tests/restore_stub.rs` holds it.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::stub_patch::{
     LEARNED, Trace, Untraced, create, delete, leave, leave_untraced, replace, running, set,

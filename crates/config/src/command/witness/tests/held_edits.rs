@@ -2,7 +2,6 @@
 //! the start adopts the edits that wait before the replay reads the journals, so without the hold
 //! an edit of a zone that a remake left in doubt reaches a revision before the start finds the
 //! doubt. Where the zone was frozen, that edit skips its thaw.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::freeze::seeded_pair;
 use super::start::a_start;

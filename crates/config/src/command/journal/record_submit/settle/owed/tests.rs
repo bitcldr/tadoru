@@ -575,6 +575,7 @@ pub(super) fn version_now(row: &Pending) -> Option<String> {
 }
 
 /// The version that the try reads for the change `served` of `row`.
+#[cfg(debug_assertions)]
 fn version_of(row: &Pending, served: Served) -> String {
     row.manager.locked_for_tests(|locked| {
         locked

@@ -1,5 +1,4 @@
 //! The first journal of a zone: how it is made and recorded in place, and a crash at each step.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 

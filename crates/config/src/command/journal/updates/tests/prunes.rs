@@ -1,5 +1,4 @@
 //! The prune of a journal through the applier: its copy, its locks and its failures.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 

@@ -1180,13 +1180,14 @@ mod stop_tests {
     }
 }
 
-#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     #[cfg(debug_assertions)]
     use super::super::tests::kept_at;
-    use super::super::tests::{stored, submission};
+    use super::super::tests::stored;
+    #[cfg(debug_assertions)]
+    use super::super::tests::submission;
     use super::fixture::{Pending, pending_row};
     use super::*;
     use crate::command::journal::updates::ZoneState;
@@ -1677,13 +1678,13 @@ mod tests {
     }
 }
 
-#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod landing {
     use super::super::tests::{landed, stored, submission};
     use super::super::{RECORD_LIMITS, RecordChangeOutcome};
     use super::*;
+    #[cfg(debug_assertions)]
     use crate::command::journal::updates::AppendStage;
     use crate::command::journal::updates::tests::{
         add, add_room_zone, command as update, restarted, serving,

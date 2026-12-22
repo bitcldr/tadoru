@@ -1,5 +1,4 @@
 //! The identifier of an update: a repeat, a reuse, and one id for each command.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 

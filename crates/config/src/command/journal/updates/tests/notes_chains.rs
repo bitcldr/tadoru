@@ -2,14 +2,12 @@
 //! rollback, each with a restart. No writer of
 //! this build writes a note yet, so the test writes three frames of notes alone into the journal by
 //! hand, in the places of updates, as `aging_chains` writes its frames of times alone.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
-#[cfg(debug_assertions)]
 use super::aging_chains::frames_of;
-use super::aging_chains::{address, checkpointed_text, files, host, renumbered, update_of};
+use super::aging_chains::host;
+use super::aging_chains::{address, checkpointed_text, files, renumbered, update_of};
 use dns_proto::Serial;
 // The writer of a journal by hand is a hook of a build with debug assertions alone.
-#[cfg(debug_assertions)]
 use super::aging_chains::rewrite;
 use super::*;
 use zone::journal::Noted;
@@ -96,7 +94,6 @@ fn alone(
 /// places, and the test writes them in after, as `timed_journal` does. Where `damaged`, the head
 /// mark holds another checksum, so a start stops the zone for its journal and a cut can take
 /// frames 0 to 4. Gives the directory and the revision that put the noted files in place.
-#[cfg(debug_assertions)]
 fn noted_journal(damaged: bool) -> (tempfile::TempDir, u64) {
     let (dir, manager) = manager();
     let live = Arc::new(Live::starting());
@@ -151,7 +148,6 @@ fn noted_journal(damaged: bool) -> (tempfile::TempDir, u64) {
 
 /// A start replays the five frames and gives the notes of the last, and a second start the same.
 /// Break: take no note in `Zone::folded`, and frames 1, 3 and 5 change nothing.
-#[cfg(debug_assertions)]
 #[test]
 fn a_start_gives_the_notes_of_the_journal() {
     let (dir, _) = noted_journal(false);
@@ -167,7 +163,6 @@ fn a_start_gives_the_notes_of_the_journal() {
 /// takes a zone that the start stops for its journal, so the head mark holds another checksum.
 /// Break: take no note in `Zone::folded`, which the start runs, and the notes of each point after
 /// 0 differ.
-#[cfg(debug_assertions)]
 #[test]
 fn a_cut_keeps_the_notes_of_its_point() {
     for at in 0..=4u64 {
@@ -195,7 +190,6 @@ fn a_cut_keeps_the_notes_of_its_point() {
 /// restart serves them all the same, from the file. Breaks: take no note in `Zone::folded`, and
 /// the text keeps `the web`; give the change of a checkpoint no notes in `change_between`, and the
 /// export comes in place of the kept text.
-#[cfg(debug_assertions)]
 #[test]
 fn a_checkpoint_and_a_prune_keep_the_notes_of_the_head() {
     let (dir, _) = noted_journal(false);
@@ -255,7 +249,6 @@ fn a_checkpoint_and_a_prune_keep_the_notes_of_the_head() {
 /// notes, serves the notes of those files exactly, and so does a restart. The frames of the journal
 /// replay over none of them. Break: keep no note of the files in `Zone::from_file`, and the
 /// rollback serves none.
-#[cfg(debug_assertions)]
 #[test]
 fn a_rollback_takes_the_notes_of_its_files() {
     let (dir, noted) = noted_journal(false);
@@ -293,7 +286,6 @@ fn expiry_in(live: &Live) -> Option<u64> {
 /// a restart still serves the time. `expiry_key` holds the checkpoint of a zone
 /// with the key, which writes the mark. Break: compare no expiry time in `same_checkpoint_state`, and the
 /// kept text, which has no mark, passes, so the checkpoint drops the time.
-#[cfg(debug_assertions)]
 #[test]
 fn a_checkpoint_that_would_lose_an_expiry_time_is_refused() {
     let (dir, manager) = manager();

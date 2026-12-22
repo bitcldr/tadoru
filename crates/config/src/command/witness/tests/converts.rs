@@ -1,7 +1,6 @@
 //! A change of the kind of a zone with the serial witness held: the freeze state of a primary that
 //! is in doubt or not read yet refuses it with the words of the check of a frozen zone, the row of
 //! the apex stays through a move, and a primary that a convert makes meets the gate as a new zone.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::freeze::{example_journal, seeded_pair};
 use super::*;
@@ -154,6 +153,7 @@ fn the_row_of_the_apex_stays_and_a_primary_made_meets_the_gate() {
 }
 
 /// The files of a new primary `lab.test` at serial 1, as `POST /api/zones` writes them.
+#[cfg(debug_assertions)]
 fn new_lab() -> Payload {
     let file = |name: &str, content: &str| Payload::CreateFile {
         path: std::path::PathBuf::from(format!("zones/lab-test/{name}")),
@@ -170,6 +170,7 @@ fn new_lab() -> Payload {
 }
 
 /// The files of a static stub `lab.test`, made again.
+#[cfg(debug_assertions)]
 fn lab_stub() -> Payload {
     let file = |name: &str, content: &str| Payload::CreateFile {
         path: std::path::PathBuf::from(format!("zones/lab-test/{name}")),
@@ -185,6 +186,7 @@ fn lab_stub() -> Payload {
 }
 
 /// The deletion of the zone `lab-test`, with the files that the running revision records for it.
+#[cfg(debug_assertions)]
 fn lab_gone(manager: &ConfigManager) -> Payload {
     let revision = manager.generations.current().unwrap().unwrap();
     let record = manager.recorded_generation(revision).unwrap().unwrap();

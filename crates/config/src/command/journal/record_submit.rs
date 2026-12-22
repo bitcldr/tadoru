@@ -1717,7 +1717,6 @@ fn repeat_of(row: Option<&state::RecordChange>, caller: &str, fingerprint: [u8; 
     record_answer::repeat_of(row, caller, fingerprint)
 }
 
-#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(in crate::command) mod tests;

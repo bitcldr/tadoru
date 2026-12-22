@@ -509,11 +509,9 @@ fn outcome_of(result: Result<UpdateDone, UpdateFailed>, removal: bool) -> AcmeOu
     }
 }
 
-#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod book_tests;
-#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests;

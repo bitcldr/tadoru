@@ -97,17 +97,17 @@ impl ConfigManager {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 mod clocks;
 #[cfg(test)]
 mod journals;
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 mod properties;
 #[cfg(test)]
 mod reads;
 #[cfg(test)]
 mod renewals;
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 mod rounds;
 #[cfg(test)]
 mod tests;

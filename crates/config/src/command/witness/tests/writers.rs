@@ -1,5 +1,4 @@
 //! The journal writers against the serial witness.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::generation::manager_rows;
 use super::thaws::frames_of;
@@ -38,6 +37,7 @@ fn row_serial(manager: &ConfigManager) -> Option<u32> {
 }
 
 /// Whether `live` serves the A record of `label.example.test`.
+#[cfg(debug_assertions)]
 fn holds(live: &Live, label: &str) -> bool {
     let name = dns_proto::Name::from_text(&format!("{label}.example.test")).unwrap();
     live.load()
@@ -564,6 +564,7 @@ fn a_change_of_records_counts_past_a_row_ahead_of_its_head() {
 }
 
 /// `example-test` with an order of `example.test` by dns-01 on the node, after a start.
+#[cfg(debug_assertions)]
 fn acme_example() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, _live) = serving();
     generation(
@@ -584,9 +585,11 @@ fn acme_example() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
 }
 
 /// The value of a challenge.
+#[cfg(debug_assertions)]
 const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
 
 /// Whether `live` serves a TXT record at the owner of the challenge of `example.test`.
+#[cfg(debug_assertions)]
 fn serves_challenge(live: &Live) -> bool {
     let owner = dns_proto::Name::from_text("_acme-challenge.example.test").unwrap();
     live.load()
@@ -667,6 +670,7 @@ fn a_failed_row_refuses_an_acme_record_for_a_retry() {
 }
 
 /// The id of `example-test`.
+#[cfg(debug_assertions)]
 fn example_id() -> zone::ZoneId {
     zone::ZoneId::new("example-test").unwrap()
 }

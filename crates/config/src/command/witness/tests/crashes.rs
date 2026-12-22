@@ -1,16 +1,20 @@
 //! The crashes and the interactions of a move.
 
 // The tests of the seams build with debug assertions alone, and their helpers with them.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+#[cfg(debug_assertions)]
 use super::super::hooks::CRASH;
+#[cfg(debug_assertions)]
 use super::super::serial_move::MoveCrash;
 #[cfg(debug_assertions)]
 use super::waits::lab_transactions;
+#[cfg(debug_assertions)]
 use super::waits::{add_lab, edit_lab, waiting};
 use super::*;
 use crate::command::journal::updates::tests::{add, command};
+#[cfg(debug_assertions)]
 use dns_proto::Serial;
+#[cfg(debug_assertions)]
 use tadoru_core::UnixSeconds;
 
 /// The serial that `lab.test` serves, the transactions of its journal and the states of the moves
@@ -60,6 +64,7 @@ fn after_a_start(
 }
 
 /// Copy the tree `from` into `to`, files and directories.
+#[cfg(debug_assertions)]
 fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
@@ -74,6 +79,7 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
 }
 
 /// The journal of `lab-test` in `dir`.
+#[cfg(debug_assertions)]
 fn lab_journal(dir: &std::path::Path) -> std::path::PathBuf {
     dir.join("state")
         .join(crate::ZONES_DIR)
@@ -82,6 +88,7 @@ fn lab_journal(dir: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// The wall clock of the moves of three steps, K.
+#[cfg(debug_assertions)]
 const CLOCK: i64 = 2_000_000_000;
 
 /// A start of `lab.test` that waits for a move of two steps: its row holds F = W = 1000, the zone
@@ -136,6 +143,7 @@ fn waiting_at(
 type Setup = fn() -> (tempfile::TempDir, ConfigManager, Arc<Live>);
 
 /// The first serial and the serial of the row of `lab.test` in `dir`.
+#[cfg(debug_assertions)]
 fn lab_row(dir: &tempfile::TempDir) -> (u32, u32) {
     row(&rows_of(dir), "lab.test")
         .map(|row| (row.first.value(), row.serial.value()))

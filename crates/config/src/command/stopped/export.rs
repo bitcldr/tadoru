@@ -145,18 +145,20 @@ pub fn zone_at_head(
     }))
 }
 
-#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    #[cfg(debug_assertions)]
+    use std::path::Path;
+    use std::path::PathBuf;
     use tadoru_core::UnixSeconds;
 
     use super::*;
     use crate::command::journal::updates::tests::{
-        add_host, generation, generation_of_files, journal, note, serving, thaw_not_appended,
-        update,
+        add_host, generation, generation_of_files, serving, thaw_not_appended, update,
     };
+    #[cfg(debug_assertions)]
+    use crate::command::journal::updates::tests::{journal, note};
     use crate::command::tests::{ZONE_RECORDS, roots_of};
 
     fn state_of(dir: &tempfile::TempDir) -> PathBuf {
@@ -292,11 +294,13 @@ mod tests {
 
     /// One entry as [`tree`] keeps it: its path, its bytes, its size, its mode, its owner and its
     /// two times of change.
+    #[cfg(debug_assertions)]
     type Entry = (PathBuf, Vec<u8>, u64, u32, u32, i64, i64);
 
     /// Every entry under `dir`, by its path, with its bytes, its size, its mode, its owner and its
     /// times of change, which a read must leave as they were. The time of the last read is left
     /// out.
+    #[cfg(debug_assertions)]
     fn tree(dir: &Path) -> Vec<Entry> {
         use std::os::unix::fs::MetadataExt as _;
         let mut all = Vec::new();
@@ -330,6 +334,7 @@ mod tests {
     /// The entries of `entries` that a read of the ledger holds: all but the `-shm` of the state
     /// file and an empty `-wal`. Beside a file in write-ahead logging, SQLite can make those two,
     /// or build the `-shm` of a log whose index is gone, and leave them.
+    #[cfg(debug_assertions)]
     fn held_by_a_read(entries: Vec<Entry>) -> Vec<Entry> {
         let wal = format!("{}-wal", state::STATE_FILE);
         let shm = format!("{}-shm", state::STATE_FILE);
@@ -345,6 +350,7 @@ mod tests {
     /// Zone `id` at its head, with the state root of `dir` held to every entry before and after,
     /// less what [`held_by_a_read`] leaves out: the export writes nothing and makes nothing,
     /// whether it reads or refuses. The lock is taken once before, so its file is there.
+    #[cfg(debug_assertions)]
     fn at_head_untouched(
         dir: &tempfile::TempDir,
         id: &zone::ZoneId,

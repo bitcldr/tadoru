@@ -2,17 +2,20 @@
 //! Most tests write a frame of notes alone into the journal by hand with `Transaction::change`, as
 //! `notes_chains` does. The tests at the end write their notes through the change of records of
 //! config.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 #[cfg(debug_assertions)]
+use super::aging_chains::checkpointed_text;
+#[cfg(debug_assertions)]
 use super::aging_chains::frames_of;
-use super::aging_chains::{checkpointed_text, files, host};
+use super::aging_chains::{files, host};
+#[cfg(debug_assertions)]
 use dns_proto::Serial;
 // The writer of a journal by hand is a hook of a build with debug assertions alone.
 #[cfg(debug_assertions)]
 use super::aging_chains::rewrite;
 use super::*;
 use settings::error::Rule;
+#[cfg(debug_assertions)]
 use zone::journal::Noted;
 
 /// 2027-01-15T08:00:00Z, the time of the checks of these tests.
@@ -144,6 +147,7 @@ fn journal_zone(
 }
 
 /// The notes of `comment`, with the expiry time `expiry` where there is one.
+#[cfg(debug_assertions)]
 fn notes(comment: &str, expiry: Option<u64>) -> Option<zone::Notes> {
     zone::Notes::new(
         zone::RecordComment::new(comment),
@@ -799,6 +803,7 @@ fn the_key_turned_off_over_a_mark_that_does_not_read_with_the_key_is_refused() {
 /// `record_expiry = false`, and an update past the base that the running revision marks, so the room of the set counts the bound
 /// of its head, which the writers keep. Turned on, each such comment counts 3 octets more: 42 for
 /// the time and `the web`, in place of 39 for the whole text. `zone.toml` loses one octet.
+#[cfg(debug_assertions)]
 fn ten_marks() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, live) = serving_manager();
     let mut records = String::from(ZONE_RECORDS);
@@ -827,6 +832,7 @@ fn ten_marks() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
 }
 
 /// The command that turns `record_expiry` of `example.test` on, as a `PATCH` does.
+#[cfg(debug_assertions)]
 fn turn_on(name: &str) -> crate::command::Command {
     crate::command::tests::command(
         name,
@@ -840,6 +846,7 @@ fn turn_on(name: &str) -> crate::command::Command {
 
 /// The room of the set after the key turns on, and the room before: the turn keeps the journal
 /// and counts the head as read with the key.
+#[cfg(debug_assertions)]
 fn rooms() -> (u64, u64) {
     let (_dir, manager, live) = ten_marks();
     let before = running_room(&manager, &live);

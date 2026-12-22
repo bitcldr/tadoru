@@ -1,6 +1,5 @@
 //! The lines of `tadoru zone journal settle-freeze`, its message for the flags, and the line of a
 //! cut or a remake that records `unread`.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::freeze::{ahead_by_five, example_journal, seeded_pair};
 use super::statement_steps::make;

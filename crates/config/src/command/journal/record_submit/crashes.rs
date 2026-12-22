@@ -6,7 +6,6 @@
 //! torn, once it cuts the torn frame.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::Arc;
 use tadoru_core::UnixSeconds;
@@ -570,6 +569,7 @@ fn an_applied_row_with_no_frame_stops_the_zone() {
 /// Every zone held for a row of a change of records that does not read: the one entry of every
 /// zone, `Owed::Unread`, each head `Unsettled`, no version of the records of either zone in the
 /// view, the barrier of each zone with no command, and a client update to each zone refused.
+#[cfg(debug_assertions)]
 fn every_zone_held_unread(manager: &ConfigManager, case: &str) {
     use crate::command::journal::updates::tests::{add, command as update, other_command};
     let owed = manager.owed.lock().unwrap().clone();

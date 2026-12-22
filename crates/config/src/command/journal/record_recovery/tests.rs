@@ -1,6 +1,5 @@
 //! The recovery of the changes of records at a start, through `recover` and the replay of the
 //! start, on the disk of a crash.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::Arc;
 use tadoru_core::Revision;

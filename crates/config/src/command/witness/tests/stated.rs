@@ -1,12 +1,12 @@
 //! The statements of a freeze state in the doubt of a start. The statements here are written into
 //! the ledger as the command writes them, so the tests hold the reading alone.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::freeze::{ahead_by_five, example_journal, remade, seeded_pair};
 use super::*;
 use crate::command::witness::freeze::ReplacedBy;
 use crate::command::witness::{MoveOutcome, STOP_FREEZE_UNCERTAIN};
-use tadoru_core::{Revision, UnixSeconds};
+use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 /// How a test states the freeze state of a zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,12 +346,14 @@ fn a_zone_made_again_over_a_stated_journal_takes_the_statement() {
 
 /// One link of a chain for the walk: a cut or a remake, the reading of its writer, and whether a
 /// statement binds the journal that it made.
+#[cfg(debug_assertions)]
 type Link = (bool, Option<state::FreezeRead>, bool);
 
 /// The doubt that a chain of `links` after a first journal gives, by a rule that folds forward: a
 /// statement makes the history certain at its journal, a remake starts the history again, in doubt
 /// where it did not read, and a cut that did not read puts the history in doubt from it on. The
 /// newest journal that put it in doubt is the one that the doubt names.
+#[cfg(debug_assertions)]
 fn folded(links: &[Link]) -> Option<(usize, ReplacedBy)> {
     let mut doubt = None;
     for (at, (remake, reading, stated)) in links.iter().enumerate() {

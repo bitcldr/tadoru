@@ -1,5 +1,4 @@
 //! A hand edit of a zone that takes updates.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 

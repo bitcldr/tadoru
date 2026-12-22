@@ -1,6 +1,6 @@
 //! The writer of the expiry sweep against the ledger, the journal and the serial witness.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+#[cfg(debug_assertions)]
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 use tadoru_core::UnixSeconds;
@@ -20,6 +20,7 @@ use zone_store::zone_clock::{Reading, Reliance, Sample, SharedClock, ZoneClock};
 /// 2027-03-01T00:00:00Z, the time of the zone clock in these tests.
 const CLOCK: u64 = 1_803_859_200;
 /// 2027-01-15T00:00:00Z, after the time of `old` alone.
+#[cfg(debug_assertions)]
 const EARLY: u64 = 1_799_971_200;
 /// 2027-07-01T00:00:00Z, after every time of the zone.
 const LATER: u64 = 1_814_400_000;
@@ -717,6 +718,7 @@ fn a_row_of_the_witness_that_does_not_write_writes_no_frame() {
 
 /// How an append of a sweep fails at the disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(debug_assertions)]
 enum Fault {
     /// The write fails before any octet, and the file is cut back.
     Write,
@@ -1127,6 +1129,7 @@ fn a_zone_at_its_files_unsettled_or_off_is_passed_over() {
 }
 
 /// 2027-03-01T00:00:05Z, five seconds past midnight, the wall clock of the date test.
+#[cfg(debug_assertions)]
 fn past_midnight() -> i64 {
     1_803_859_205
 }

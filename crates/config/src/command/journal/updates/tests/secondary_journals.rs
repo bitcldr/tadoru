@@ -3,7 +3,6 @@
 //! checkpoint, with the server running or stopped. Each answer lasts as long as the kind. None of
 //! them leaves a journal file under the id of the secondary. The sweep is with the tests of the
 //! sweep, and a move of the serial with the tests of the moves.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::secondaries::secondary;
 use super::*;

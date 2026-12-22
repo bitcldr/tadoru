@@ -2,7 +2,6 @@
 //! the key, a rollback, an update of RFC 2136, a start over a bad journal and over bad files, and a
 //! cut. A revision that breaks the rule is made inside `zone::testing::without_apex_ns_expiry`, as
 //! a build from before the rule took it, and every check of the test runs outside it.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::aging_chains::files;
 #[cfg(debug_assertions)]
@@ -14,6 +13,7 @@ use super::aging_chains::rewrite;
 use super::*;
 use dns_proto::RecordType;
 use settings::error::Rule;
+#[cfg(debug_assertions)]
 use zone::journal::Noted;
 
 /// The time of each mark of these tests, 2027-01-15T08:00:00Z, after each `now` of a check here.
@@ -82,6 +82,7 @@ fn served(live: &Live) -> zone::Zone {
 }
 
 /// The NS record of the apex of `example.test` that names `server`.
+#[cfg(debug_assertions)]
 fn ns(server: &str) -> dns_proto::Record<'static> {
     dns_proto::Record::new(
         dns_proto::Name::from_text("example.test").unwrap(),
@@ -300,6 +301,7 @@ fn journal_of(
 
 /// A frame of notes alone after `first`, at `sequence`, that gives `server` the expiry time
 /// [`LATER`], or clears it for `None`.
+#[cfg(debug_assertions)]
 fn alone(first: &Transaction, sequence: u64, server: &str, time: Option<u64>) -> Transaction {
     Transaction {
         kind: Kind::Change,

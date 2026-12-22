@@ -2,7 +2,6 @@
 //! read its copy on the disk as the next start reads it, `reset` deletes its row and its copy, and
 //! `list` names the copy of each row. Then each stop and each failure of a reset between its row
 //! and its copy, and the line of a restore for a secondary.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use dns_proto::Serial;
 use zone::zonemd::HashAlgorithm;

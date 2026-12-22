@@ -1,6 +1,5 @@
 //! The checkpoint of a journal through the applier: by hand, by the tick, when the zone is quiet,
 //! and with the server stopped.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 
@@ -1857,6 +1856,7 @@ fn a_live_snapshot_of_another_revision_is_not_taken() {
 /// Move the head `At` of `example-test` to the end of its journal as the file holds it, as a
 /// writer of this process does after its append, for a test whose frames [`append_marks`]
 /// wrote. A head left behind them reads as a journal that another process changed.
+#[cfg(debug_assertions)]
 fn head_to_the_file(dir: &tempfile::TempDir, manager: &ConfigManager) {
     let reading = zone::journal::read(&std::fs::read(journal(dir)).unwrap()).unwrap();
     let Some(Head::At { revision, .. }) = manager.head(&example_test()) else {

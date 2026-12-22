@@ -1,6 +1,6 @@
 //! The freeze of a zone through the applier, and how a frozen zone meets the other writers.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+#[cfg(debug_assertions)]
 use super::stub_patch::When;
 use super::*;
 
@@ -29,6 +29,7 @@ fn a_freeze_of_a_zone_whose_journal_differs_stops_it() {
 }
 
 /// The freeze at sequence 2 of `example-test`, after one update at `serial`.
+#[cfg(debug_assertions)]
 fn freeze_at(serial: u32) -> zone::journal::Frozen {
     zone::journal::Frozen {
         sequence: 2,
@@ -1957,6 +1958,7 @@ fn deleted_over_a_frozen_journal() -> (tempfile::TempDir, ConfigManager, u32) {
 
 /// The two writers that make `example-test` again: the rollback to revision 1, which held it, and
 /// a command that makes it, with the same files.
+#[cfg(debug_assertions)]
 fn makes_example() -> [(&'static str, Payload); 2] {
     let file = |name: &str, content: &str| Payload::CreateFile {
         path: zone_file("example-test", name),

@@ -2,7 +2,6 @@
 //! named pipe, a link or a socket. The start and the check of a generation stop the zone, the
 //! journal commands `cut`, `remake` and `settle-freeze` refuse it, and a hand edit is refused, each
 //! in the words of the place and its way out, and none of them waits on the pipe.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 
@@ -336,6 +335,7 @@ fn a_hand_edit_over_a_place_that_is_not_read_is_refused_in_its_words() {
 }
 
 /// The words of a link at `path`, where a directory of the state root belongs, with its way out.
+#[cfg(debug_assertions)]
 fn directory_link_words(path: &std::path::Path) -> String {
     format!(
         "{} is a symbolic link, which is not followed: it must be a directory of the state root. \
@@ -415,6 +415,7 @@ fn a_linked_folder_with_no_journal_makes_none_and_stops_the_zone() {
 }
 
 /// Every name under `root`, with no link followed, sorted.
+#[cfg(debug_assertions)]
 fn walk(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut found = Vec::new();
     let mut todo = vec![root.to_path_buf()];

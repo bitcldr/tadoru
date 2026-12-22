@@ -1,7 +1,6 @@
 //! The sender of an update with its key and its way, under the lock of the applier: the second
 //! check reads the key and the way that the query path read, the steps before the row read them
 //! too, and an unsigned update keeps the summary of its row of before.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 

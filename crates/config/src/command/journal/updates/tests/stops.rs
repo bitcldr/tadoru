@@ -1,5 +1,4 @@
 //! The stop of a zone for its journal or its files, and an update of a stopped zone.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 

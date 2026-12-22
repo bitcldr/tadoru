@@ -22,6 +22,7 @@ mod journal_readers;
 mod keys;
 mod log_fields;
 mod marks;
+#[cfg(debug_assertions)]
 mod notes_chains;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod outline;
@@ -1536,6 +1537,7 @@ fn forward_at_added_cut(manager: &ConfigManager) {
 }
 
 /// `zone.toml` of `example.test` with a second update rule, and the same apex.
+#[cfg(debug_assertions)]
 fn policy_meta() -> String {
     format!(
         "{ZONE_META}[[update.allow]]\nfrom = [\"192.0.2.0/24\"]\nnames = [\"*.example.test\"]\n\
@@ -1581,6 +1583,7 @@ fn left_staged(
 }
 
 /// The marks that `revision` records.
+#[cfg(debug_assertions)]
 fn marks_of(manager: &ConfigManager, revision: u64) -> crate::generation::Marks {
     let record = manager
         .recorded_generation(Revision::new(revision))
@@ -1822,6 +1825,7 @@ fn wanted(names: &[&str]) -> std::collections::HashSet<[u8; 16]> {
 /// A manager that serves ten zones of 100,000 records, `zone::MAX_SET_RECORDS` in all, for the
 /// measures below. Each zone holds the SOA, the NS of its apex and its address, and its hosts,
 /// and its policy lets [`sender`] change it. The first update of `zone0` made its journal.
+#[cfg(debug_assertions)]
 struct Million {
     _dir: tempfile::TempDir,
     manager: ConfigManager,
@@ -1830,6 +1834,7 @@ struct Million {
     clock: i64,
 }
 
+#[cfg(debug_assertions)]
 impl Million {
     const ZONES: usize = 10;
     const HOSTS: usize = zone::MAX_RECORDS - 3;
@@ -2021,7 +2026,6 @@ impl Million {
     /// Hold that the journal of `zone0` has `total` transactions, and `after_base` of them after
     /// the base that the live revision records for it, so a phase runs on the journal that its
     /// label names.
-    #[cfg(debug_assertions)]
     fn journal_holds(&self, total: usize, after_base: usize) {
         let zones = self.manager.roots.state.path.join(crate::ZONES_DIR);
         let (_, reading) =
@@ -2050,6 +2054,7 @@ impl Million {
 }
 
 /// Print the median and the most of `times`, under `label`.
+#[cfg(debug_assertions)]
 fn report(label: &str, mut times: Vec<std::time::Duration>) {
     times.sort_unstable();
     let middle = times[times.len() / 2];
@@ -2062,6 +2067,7 @@ fn report(label: &str, mut times: Vec<std::time::Duration>) {
 
 /// Run `step`, and give how long it took and what it gave. The clock stops before the caller
 /// looks at the output or drops it, so neither counts.
+#[cfg(debug_assertions)]
 fn timed<T>(step: impl FnOnce() -> T) -> (std::time::Duration, T) {
     let started = std::time::Instant::now();
     let output = step();

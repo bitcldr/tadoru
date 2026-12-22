@@ -1,12 +1,15 @@
 //! The start in its final order: the witness,
 //! the recovery, the adoption, the pass over the configuration root, the replay with the serve
 //! gate and its publish, then the moves of the serial witness, as `tadoru` runs them.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+#[cfg(debug_assertions)]
 use super::generation::records_at;
-use super::thaws::{frames_of, freeze, thaw};
+#[cfg(debug_assertions)]
+use super::thaws::frames_of;
+use super::thaws::{freeze, thaw};
 use super::*;
 use crate::command::witness::MoveOutcome;
+#[cfg(debug_assertions)]
 use dns_proto::Serial;
 
 /// A start over `dir` at `now` in the order of the binary: the witness, the recovery, the
@@ -43,6 +46,7 @@ pub(super) fn a_start(
 /// What a start may not change where nothing changed: each row of the witness, each journal of
 /// the state root byte for byte, the count of the commands of the ledger, and the serial that
 /// each zone serves, with whether it is stopped.
+#[cfg(debug_assertions)]
 type Kept = (
     Vec<WitnessRow>,
     Vec<(String, Vec<u8>)>,
@@ -84,6 +88,7 @@ fn kept(dir: &tempfile::TempDir, manager: &ConfigManager, live: &Live) -> Kept {
 
 /// The files of the zone `inc-test` at `inc.test`, whose `records.zone` an `$INCLUDE` line
 /// splits.
+#[cfg(debug_assertions)]
 fn included() -> Payload {
     let file = |name: &str, content: String| Payload::CreateFile {
         path: std::path::PathBuf::from(format!("zones/inc-test/{name}")),

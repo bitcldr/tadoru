@@ -1,5 +1,4 @@
 //! The marks of a generation and the ledger: what they say of a journal, and when they stop a zone.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 

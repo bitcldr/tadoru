@@ -2,14 +2,16 @@
 //! after the writer lock, and a panic in a clock leaves one frame for the process.
 
 #![allow(clippy::unwrap_used)]
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::cell::Cell;
+#[cfg(debug_assertions)]
 use std::panic::{AssertUnwindSafe, catch_unwind};
+#[cfg(debug_assertions)]
 use std::time::{Duration, Instant};
 
 use super::*;
 
+#[cfg(debug_assertions)]
 const NOW: i64 = 1_800_000_000;
 
 thread_local! {
@@ -23,6 +25,7 @@ thread_local! {
 
 /// A timer that counts its reads: the read `n` gives `start` plus `n` times 10 s, and panics where
 /// `PANIC_AT` names it.
+#[cfg(debug_assertions)]
 fn counted(start: Instant) -> impl Fn() -> Instant {
     move || {
         let read = READS.with(|reads| reads.get() + 1);

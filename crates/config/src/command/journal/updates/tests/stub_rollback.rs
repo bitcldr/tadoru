@@ -2,7 +2,6 @@
 //! changes such a stub, or turns it into a primary, is refused, and one that drops it, or leaves
 //! it, lands. The way out is the deletion of the stub, after which the rollback makes the zone
 //! again.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::stub_patch::{
     LEARNED, Trace, When, create, delete, frames, frozen_stub, leave, running, set, stub_of,

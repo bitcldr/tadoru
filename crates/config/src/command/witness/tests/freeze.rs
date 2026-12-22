@@ -1,11 +1,14 @@
 //! `freeze-uncertain`.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+#[cfg(debug_assertions)]
 use super::thaws::{freeze, thaw};
 use super::*;
+#[cfg(debug_assertions)]
 use crate::command::witness::freeze::ReplacedBy;
 use crate::command::witness::{MoveOutcome, STOP_FREEZE_UNCERTAIN};
-use tadoru_core::{Revision, UnixSeconds};
+#[cfg(debug_assertions)]
+use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 /// The journal of `example-test` in `dir`.
 pub(super) fn example_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
@@ -451,12 +454,14 @@ fn a_remake_of_an_older_build_reads_as_one_that_did_not_read() {
 
 /// One link of a chain of journals for the walk: a cut or a remake, and the reading of its writer,
 /// `None` as an older build left it.
+#[cfg(debug_assertions)]
 type Link = (bool, Option<state::FreezeRead>);
 
 /// The doubt that a chain of `links` after a first journal gives, by a second rule: from the
 /// first journal forward, a remake starts the history again, in doubt where it did not read, and
 /// a cut that did not read puts the history in doubt from it on. The newest journal that put it in
 /// doubt is the one that the doubt names.
+#[cfg(debug_assertions)]
 fn folded(links: &[Link]) -> Option<(usize, ReplacedBy)> {
     let mut doubt = None;
     for (at, (remake, reading)) in links.iter().enumerate() {

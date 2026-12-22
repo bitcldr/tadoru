@@ -1,5 +1,4 @@
 //! The serial that an update gives its zone, by the scheme of the table.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 
@@ -127,6 +126,7 @@ fn a_serial_bump_of_a_split_file_is_refused() {
 }
 
 /// The serial of the zone that `live` serves.
+#[cfg(debug_assertions)]
 fn served_serial(live: &Live) -> u32 {
     (live
         .load()

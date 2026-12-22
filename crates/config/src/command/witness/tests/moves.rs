@@ -1,13 +1,16 @@
 //! The write of a `SerialMove`.
 
 // The tests of the seams build with debug assertions alone, and their helpers with them.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 #[cfg(debug_assertions)]
+use super::waits::add_lab;
+#[cfg(debug_assertions)]
 use super::waits::lab_transactions;
-use super::waits::{add_lab, edit_lab, example_waiting, lab, waiting};
+use super::waits::{edit_lab, example_waiting, lab, waiting};
 use super::*;
+#[cfg(debug_assertions)]
 use dns_proto::Serial;
+#[cfg(debug_assertions)]
 use tadoru_core::UnixSeconds;
 
 /// The wall clock of the moves of a test of three steps.
@@ -211,6 +214,7 @@ fn a_generation_that_lifts_a_wait_times_no_record() {
 }
 
 /// The address of `ns.lab.test` as `live` serves it.
+#[cfg(debug_assertions)]
 fn lab_host(live: &Live) -> Option<String> {
     let name = dns_proto::Name::from_text("ns.lab.test").unwrap();
     live.load()

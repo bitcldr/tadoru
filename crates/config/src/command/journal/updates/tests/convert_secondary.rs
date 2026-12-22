@@ -4,7 +4,6 @@
 //! its label between a primary and a secondary and takes no convert into a stub, and `zonemd`,
 //! which a secondary takes from `[zones]` and which no other kind holds. The promotion of a copy
 //! is with the tests of the witness, whose helpers load copies.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::convert::{Was, convert_of, files_of, learned, made, rule_of, written};
 use super::secondaries::SECONDARY;

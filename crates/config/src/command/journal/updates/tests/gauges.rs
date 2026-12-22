@@ -1,5 +1,4 @@
 //! The gauges of the journals, and the count of the records of a zone.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 

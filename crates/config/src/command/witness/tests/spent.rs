@@ -2,9 +2,7 @@
 //! journal writer that finds no next serial inside the bound writes the mark before it publishes
 //! its stop, and each start stops the apex of a marked row, whichever zone serves it, until a reset
 //! with the server stopped.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
-#[cfg(debug_assertions)]
 use super::writers::fail_next;
 use super::writers::{example, records_with_a};
 use super::*;
@@ -88,7 +86,6 @@ fn made_again(manager: &ConfigManager, now: i64) {
 /// apex under another id stops too. The control: the same zone at its last serial with no refused
 /// change has no mark, and serves after the restart, as a thaw to the last serial does (10f), and
 /// so does the zone made again. Break: drop the write of the mark, and the restart serves.
-#[cfg(debug_assertions)]
 #[test]
 fn a_spent_history_stops_its_apex_across_a_restart() {
     for spent in [true, false] {
@@ -141,7 +138,6 @@ fn a_spent_history_stops_its_apex_across_a_restart() {
 /// zone, and the next update lands one serial past the last one, since the reset made that serial
 /// the first. The control is the first test, where no reset leaves the zone stopped. Break: a
 /// start that stops a row at its last serial with no mark.
-#[cfg(debug_assertions)]
 #[test]
 fn a_reset_with_the_server_stopped_lifts_the_spent_history() {
     let (dir, manager, live) = at_last();
@@ -168,7 +164,6 @@ fn a_reset_with_the_server_stopped_lifts_the_spent_history() {
 /// and the next start serves the zone. Where it committed and then failed, the rows read back hold
 /// the mark, and the next start stops the zone. Break: no read back after the failed write, and
 /// the rows held keep no mark that the store holds.
-#[cfg(debug_assertions)]
 #[test]
 fn a_failed_write_of_the_mark_stops_the_zone_and_reads_the_rows_back() {
     for committed in [false, true] {
@@ -195,7 +190,6 @@ fn a_failed_write_of_the_mark_stops_the_zone_and_reads_the_rows_back() {
 /// A mark on a row with room, which only a hand edit of the file makes, stops its zone all the
 /// same, with one warning that names the room and the line of the bound. The control: the same row
 /// with no mark serves. Break: read a mark only where the row has no room.
-#[cfg(debug_assertions)]
 #[test]
 fn a_mark_on_a_row_with_room_stops_its_zone_with_a_warning() {
     for marked in [true, false] {
@@ -242,7 +236,6 @@ fn a_mark_on_a_row_with_room_stops_its_zone_with_a_warning() {
 /// apex serves it there. The control of the first test holds too: a new id at the marked apex
 /// stops. Break: keep the stop by the id of the zone that the start stopped, which stops
 /// `other.test`.
-#[cfg(debug_assertions)]
 #[test]
 fn a_spent_history_holds_its_apex_and_not_the_zone_id() {
     let dir = super::freeze::seeded_pair();
@@ -294,7 +287,6 @@ fn a_spent_history_holds_its_apex_and_not_the_zone_id() {
 /// reason, the spent history and the failed read together, and a generation keeps that reason word
 /// for word. The control: where the rows read back, the reason is the spent history alone, and a
 /// generation keeps it too. Break: two stops with two ways out, which a generation flips.
-#[cfg(debug_assertions)]
 #[test]
 fn a_spent_zone_keeps_one_reason_when_its_rows_do_not_read_back() {
     for unread in [true, false] {
@@ -331,7 +323,6 @@ fn a_spent_zone_keeps_one_reason_when_its_rows_do_not_read_back() {
 /// that deletes `example-test` and makes `b-test` at the spent apex stops `b-test` with it, and
 /// `example-test` made again at another apex serves. Break: the stop by the zone id, which lets
 /// `b-test` serve.
-#[cfg(debug_assertions)]
 #[test]
 fn a_spent_zone_whose_rows_do_not_read_back_holds_its_apex() {
     let (_dir, manager, live) = at_last();

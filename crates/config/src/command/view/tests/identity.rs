@@ -5,7 +5,6 @@ use super::*;
 /// The identity of the record of the running revision comes from the view, and it is the one
 /// that the ledger gives. A record that changed under the view, which no code writes, is read
 /// again only by a view built again. A revision with no record has none.
-#[cfg(debug_assertions)]
 #[test]
 fn the_identity_of_a_record_comes_from_the_view_or_the_ledger() {
     let (_dir, manager) = serving();

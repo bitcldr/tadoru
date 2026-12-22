@@ -1,5 +1,4 @@
 //! The zones that an update holds, and the files that it reads for them.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 

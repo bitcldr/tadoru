@@ -4,7 +4,6 @@
 //! of it pass after its stamp and the start hold is over.
 
 #![allow(clippy::unwrap_used)]
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::time::{Duration, Instant};
 
@@ -21,7 +20,6 @@ const ORIGINS: [&str; 3] = ["dynamic-update", "acme", "aging"];
 
 /// One terminal row of each origin, tagged `tag`, as its writer leaves it: no stamp, the wall time
 /// of its finish, and for ACME an add that let itself go, which is not held.
-#[cfg(debug_assertions)]
 fn finish(manager: &ConfigManager, tag: &str, wall: i64) {
     let connection = manager.control.lock_for_tests();
     for origin in ORIGINS {
@@ -42,7 +40,6 @@ fn finish(manager: &ConfigManager, tag: &str, wall: i64) {
 }
 
 /// The origins whose row of `tag` stands.
-#[cfg(debug_assertions)]
 fn standing(manager: &ConfigManager, tag: &str) -> Vec<&'static str> {
     let connection = manager.control.lock_for_tests();
     ORIGINS
@@ -94,7 +91,6 @@ impl Wall {
 /// later, with the rows finished inside that minute; a clock of 1970, and one 10 days behind, then
 /// a sync; and a recovery of 3 hours under a wall clock that does not move, after which the rows
 /// finish. Breaks: the cutoff by the time of finish, and a batch that takes the rows of ACME alone.
-#[cfg(debug_assertions)]
 #[test]
 fn rows_stand_7_days_whatever_the_wall_clock_reads() {
     let day = i64::try_from(DAY).unwrap();
@@ -126,7 +122,6 @@ fn rows_stand_7_days_whatever_the_wall_clock_reads() {
 /// hour of it, though its cutoff is past their stamps at once, and go after that. Break: a frame
 /// kept across the restart, which ends the hold 7 days and 1 hour after the first start and takes
 /// the rows 89 s early.
-#[cfg(debug_assertions)]
 #[test]
 fn a_restart_with_a_clock_30_days_ahead_keeps_rows_through_its_hold() {
     let start = Instant::now();
@@ -153,7 +148,6 @@ fn a_restart_with_a_clock_30_days_ahead_keeps_rows_through_its_hold() {
 /// time. A restart with a right clock caps those stamps to its own frame time at its first batch,
 /// so the rows go once its hold is over and 7 days and 1 hour of it passed, not 30 days later.
 /// Break: the cap left out.
-#[cfg(debug_assertions)]
 #[test]
 fn a_frame_ahead_then_a_right_clock_caps_and_the_rows_go() {
     let start = Instant::now();

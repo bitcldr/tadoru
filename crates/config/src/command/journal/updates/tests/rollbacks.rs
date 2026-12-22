@@ -1,10 +1,10 @@
 //! A rollback or a staged generation over a zone that takes updates.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 
 /// Rewrite the `zone.toml` of `example.test` in the generation of `revision` on the disk, with
 /// the same apex, so it no longer matches its manifest.
+#[cfg(debug_assertions)]
 fn rewrite_zone_toml(manager: &ConfigManager, revision: u64) {
     let meta = manager
         .generations

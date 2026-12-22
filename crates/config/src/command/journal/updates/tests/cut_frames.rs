@@ -1,6 +1,5 @@
 //! The cut of a journal whose kept frames the writer of today would not write: a point past the
 //! highest sequence that the ledger records (a cut that keeps a frame past `MAX_FRAME`).
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 

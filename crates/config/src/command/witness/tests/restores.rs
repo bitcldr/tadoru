@@ -1,6 +1,5 @@
 //! The serial witness of a restore: the preflight
 //! before the mark, the order of the settles, the merge after the files and the mark.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use dns_proto::Serial;
 use state::{SerialWitness, StoreError, WitnessFound, WitnessWrite};

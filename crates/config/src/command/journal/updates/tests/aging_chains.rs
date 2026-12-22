@@ -2,16 +2,19 @@
 //! a cut, a rollback and a restore, each with a restart. The journal holds a carry and three
 //! changes of times alone, which no writer of this build writes. So the test writes those into the
 //! journal by hand, as `mended_four` writes its frames.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+#[cfg(debug_assertions)]
 use std::num::NonZeroU64;
 
+#[cfg(debug_assertions)]
 use dns_proto::Serial;
 
 use super::*;
+#[cfg(debug_assertions)]
 use zone::journal::{Added, Addition};
 
 /// `example.test` with `www` at 60 marked 2026-10-01T00:00:00Z and `web` marked 2026-10-02.
+#[cfg(debug_assertions)]
 const MARKED: &str = "$TTL 300\n\
      @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
      @   IN NS  ns.example.test.\n\
@@ -20,6 +23,7 @@ const MARKED: &str = "$TTL 300\n\
      web IN A   192.0.2.81 ;refreshed=2026-10-02T00:00:00Z\n";
 
 /// The same records, with `www` marked 2026-10-04 and `web` static.
+#[cfg(debug_assertions)]
 const OTHER_MARKS: &str = "$TTL 300\n\
      @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
      @   IN NS  ns.example.test.\n\
@@ -27,9 +31,13 @@ const OTHER_MARKS: &str = "$TTL 300\n\
      www 60 IN A 192.0.2.80 ;refreshed=2026-10-04T00:00:00Z\n\
      web IN A   192.0.2.81\n";
 
+#[cfg(debug_assertions)]
 const DAY_1: u64 = 1_790_812_800;
+#[cfg(debug_assertions)]
 const DAY_2: u64 = 1_790_899_200;
+#[cfg(debug_assertions)]
 const DAY_3: u64 = 1_790_985_600;
+#[cfg(debug_assertions)]
 const DAY_4: u64 = 1_791_072_000;
 
 pub(super) fn files(name: &str, content: &str) -> Payload {
@@ -40,6 +48,7 @@ pub(super) fn files(name: &str, content: &str) -> Payload {
 }
 
 /// One record of an update section: `label.example.test` A 192.0.2.`last` in `class` at `ttl`.
+#[cfg(debug_assertions)]
 pub(super) fn address(label: &str, last: u8, class: u16, ttl: u32) -> Vec<u8> {
     let mut out = vec![u8::try_from(label.len()).unwrap()];
     out.extend_from_slice(label.as_bytes());
@@ -52,6 +61,7 @@ pub(super) fn address(label: &str, last: u8, class: u16, ttl: u32) -> Vec<u8> {
 }
 
 /// The update of `example.test` whose update section holds `records`.
+#[cfg(debug_assertions)]
 pub(super) fn update_of(records: &[Vec<u8>]) -> Update<'static> {
     let count = u8::try_from(records.len()).unwrap();
     let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, count, 0, 0];
@@ -73,6 +83,7 @@ pub(super) fn host(label: &str, last: u8, ttl: u32) -> dns_proto::Record<'static
 }
 
 /// The times of the zone that `live` serves: `label ttl time` for each timed record, sorted.
+#[cfg(debug_assertions)]
 fn times_in(live: &Live) -> Vec<String> {
     let snapshot = live.load();
     let zone = snapshot
@@ -91,6 +102,7 @@ fn times_in(live: &Live) -> Vec<String> {
 
 /// The times after the first `frames` frames of [`timed_journal`], written out. Each frame changes
 /// them, so a point that keeps one frame too many or too few shows.
+#[cfg(debug_assertions)]
 fn after(frames: u64) -> Vec<String> {
     let www = |ttl: u32, time: u64| format!("www.example.test. {ttl} {time}");
     let web = |time: u64| format!("web.example.test. 300 {time}");
@@ -105,6 +117,7 @@ fn after(frames: u64) -> Vec<String> {
 }
 
 /// A change of times alone at `sequence` and `serial` that gives `record` the time `refreshed`.
+#[cfg(debug_assertions)]
 fn alone(
     sequence: u64,
     serial: u32,
@@ -129,6 +142,7 @@ fn alone(
 }
 
 /// `frame` at `sequence`, moved from its serials to `before` and `after`, its SOA records too.
+#[cfg(debug_assertions)]
 pub(super) fn renumbered(
     frame: &Transaction,
     sequence: u64,
@@ -275,6 +289,7 @@ fn a_start_gives_the_times_of_the_journal() {
 }
 
 /// The id of the journal of `example.test` in place.
+#[cfg(debug_assertions)]
 fn journal_id(dir: &tempfile::TempDir) -> [u8; 16] {
     let zones = dir.path().join("state").join(crate::ZONES_DIR);
     Journal::open(&zones, &example_test())
@@ -465,6 +480,7 @@ fn a_restore_takes_the_times_of_its_files() {
 }
 
 /// The SOA of [`MARKED`] at `serial`.
+#[cfg(debug_assertions)]
 fn soa_at(serial: u32) -> dns_proto::Record<'static> {
     let zone = zone::Zone::read(
         example_test(),
@@ -528,6 +544,7 @@ fn journal_of(changes: &[zone::Change]) -> tempfile::TempDir {
 }
 
 /// A change of `removed`, `added`, `off_removed` and `off_added`, with no time.
+#[cfg(debug_assertions)]
 fn change_of(
     removed: Vec<dns_proto::Record<'static>>,
     added: Vec<dns_proto::Record<'static>>,
@@ -544,6 +561,7 @@ fn change_of(
 }
 
 /// The text of `records.zone` of the revision of `applied`.
+#[cfg(debug_assertions)]
 pub(super) fn checkpointed_text(manager: &ConfigManager, applied: &crate::Applied) -> String {
     let files = manager.files_of(applied.revision).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];

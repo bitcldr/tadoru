@@ -1,5 +1,4 @@
 //! An update through the applier: its answer, its record and what it writes.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 

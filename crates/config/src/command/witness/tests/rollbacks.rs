@@ -1,5 +1,4 @@
 //! The rollback against the serial witness.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::generation::{manager_rows, records_at, replaced, running};
 use super::thaws::raise_row;

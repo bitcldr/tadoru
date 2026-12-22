@@ -1,6 +1,5 @@
 //! The frozen journals of a restore against the rows of its preflight. The preflight here is
 //! written by hand, with the rows that a merge leaves, so the tests hold the check alone.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::collections::BTreeMap;
 use tadoru_core::UnixSeconds;

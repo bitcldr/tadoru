@@ -1,6 +1,5 @@
 //! The decision of each pending change of records at a start, on the disk of a crash of its
 //! landing, with what an operator did with the server stopped.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 #[cfg(debug_assertions)]
 use crate::command::journal::record_submit::tests::DamageLedger as _;
@@ -12,6 +11,7 @@ use tadoru_core::{CommandId, CommandState};
 use super::super::decide::{DROPPED, NO_FRAME, OTHER_FRAME};
 use super::{answer, file_journal, id, state_of, stop_of, two_zones};
 use crate::command::ConfigManager;
+#[cfg(debug_assertions)]
 use crate::command::journal::hooks::recovery::{BEFORE_SETTLE, SETTLE_FAILS};
 use crate::command::journal::record_submit::tests::submission;
 use crate::command::journal::record_submit::{CRASH_AFTER, LandStep, RecordChangeAnswer};

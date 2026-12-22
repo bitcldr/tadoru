@@ -1,5 +1,4 @@
 //! The cut of a journal through the applier, at its point and across a start.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 

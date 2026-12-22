@@ -1,16 +1,24 @@
 #![allow(clippy::unwrap_used)]
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::cell::RefCell;
+#[cfg(debug_assertions)]
 use std::sync::Arc;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+#[cfg(debug_assertions)]
+use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant};
 
+#[cfg(debug_assertions)]
 use tadoru_core::ClockGate;
 
-use super::super::prune_rounds::{BatchFn, FAKE_ARMS, PruneEvent, PruneKind, RoundsEnd};
+#[cfg(debug_assertions)]
+use super::super::prune_rounds::{BatchFn, FAKE_ARMS, RoundsEnd};
+#[cfg(debug_assertions)]
+use super::super::prune_rounds::{PruneEvent, PruneKind};
 use super::*;
 
+#[cfg(debug_assertions)]
 const DAY: i64 = 24 * 60 * 60;
+#[cfg(debug_assertions)]
 const NOW: i64 = 1_800_000_000;
 
 /// The instant one second past the start hold of a frame set at `start`.
@@ -58,6 +66,7 @@ fn stamps(manager: &ConfigManager) -> Vec<Option<i64>> {
 }
 
 /// One ledger batch at the wall time `wall` and the instant `at`: the event and `more`.
+#[cfg(debug_assertions)]
 fn batch(manager: &ConfigManager, wall: i64, at: Instant) -> (PruneEvent, bool) {
     let done = manager
         .one_batch_at(ConfigManager::ledger_batch, &|| wall, &|| at)
@@ -71,6 +80,7 @@ fn batch(manager: &ConfigManager, wall: i64, at: Instant) -> (PruneEvent, bool) 
 }
 
 /// A batch of the ledger past the start hold that deleted `deleted` rows and stamped `stamped`.
+#[cfg(debug_assertions)]
 fn ledger(deleted: usize, stamped: usize) -> PruneEvent {
     PruneEvent {
         kind: PruneKind::Ledger,
@@ -84,6 +94,7 @@ fn ledger(deleted: usize, stamped: usize) -> PruneEvent {
 }
 
 /// A batch of the ledger inside the start hold that stamped `stamped` rows.
+#[cfg(debug_assertions)]
 fn held(stamped: usize) -> PruneEvent {
     let mut event = ledger(0, stamped);
     event.marked.hold = Some(HoldPhase::Held);

@@ -3,7 +3,6 @@
 //! and the barrier that a move of the serial and the sweep read first. None of them leaves a
 //! journal file under the id of the catalog. A catalog that the book stops holds no update of
 //! another zone.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::stub_patch::{create, submitted};
 use super::*;

@@ -1,5 +1,4 @@
 //! The serve gate of a generation.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 use dns_proto::Serial;

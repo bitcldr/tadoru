@@ -1,11 +1,11 @@
 //! The decision of a statement of a freeze state with the server stopped.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::freeze::{example_journal, remade, seeded_pair};
 use super::*;
 use crate::command::{JournalCommandError, Stated, StatementDecision};
 use dns_proto::Serial;
 use tadoru_core::Revision;
+#[cfg(debug_assertions)]
 use tadoru_core::UnixSeconds;
 
 /// The time of a statement in these tests.

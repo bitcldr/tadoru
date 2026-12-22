@@ -1,5 +1,4 @@
 //! The commands of `tadoru zone witness` with the server stopped: the open of a command and `list`.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 use crate::command::witness::command::WitnessCommandStop;

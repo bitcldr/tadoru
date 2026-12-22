@@ -2,7 +2,6 @@
 //! of a journal on the id that the zone leaves and on the new id, the freeze state of a primary,
 //! the gates of a hand edit that let the convert alone through, its dry run, and the lists that its
 //! row keeps.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::stub_patch::{
     HAND_WORDS, LEARNED, SERVERS, STATIC_STUB, STUB_WORDS, Trace, When, create, delete, empty,

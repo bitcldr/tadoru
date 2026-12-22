@@ -1,7 +1,6 @@
 //! The way out of a thaw that no frame from its head reaches past its row: the thaw with the server
 //! stopped, which holds no witness, and the `SerialMove` of the next start. A reset comes first
 //! where the history has no room.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::generation::{kept_frozen_journal, records_at, running, seat_row, zone_files};
 use super::thaws::{frames_of, freeze, raise_row, thaw};

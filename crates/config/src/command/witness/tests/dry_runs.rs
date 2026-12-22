@@ -1,5 +1,4 @@
 //! The dry run of the witness of a restore, its lines, and whether the restore holds the witness.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};

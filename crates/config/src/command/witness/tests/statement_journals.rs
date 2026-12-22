@@ -1,7 +1,6 @@
 //! The journal commands around a statement of a freeze state: a cut or a remake carries a statement
 //! only where it records `read`. A cut or a remake of a damaged journal records `unread`, so the
 //! zone needs a new statement, whether the cut keeps the place of the statement or not.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::freeze::{cut_after_damage, example_journal};
 use super::statement_steps::make;

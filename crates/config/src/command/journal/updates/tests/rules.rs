@@ -1,5 +1,4 @@
 //! The rules and the checks across files that an update or a start meets.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 

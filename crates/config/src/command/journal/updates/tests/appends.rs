@@ -1,5 +1,4 @@
 //! The append of an update to its journal, and frames and headers that do not match it.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 

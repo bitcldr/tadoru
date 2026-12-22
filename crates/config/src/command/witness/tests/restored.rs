@@ -1,6 +1,5 @@
 //! The revision of a restore over the merged rows of the serial witness, and the judgments of its
 //! preview.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::path::Path;
 use tadoru_core::Revision;

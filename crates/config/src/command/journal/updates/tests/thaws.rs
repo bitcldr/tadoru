@@ -1,5 +1,4 @@
 //! The thaw of a frozen zone through the applier, and what a start makes of a thaw.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 
@@ -91,6 +90,7 @@ fn a_thaw_of_a_zone_whose_journal_differs_stops_it() {
 
 /// The marks of a generation that thaws the frozen zone of [`frozen_start`], with its thaw at
 /// `time`, and the thaw. The journal ends in the freeze, so it does not hold the thaw yet.
+#[cfg(debug_assertions)]
 fn thawing(
     dir: &tempfile::TempDir,
     manager: &ConfigManager,
@@ -122,6 +122,7 @@ fn thawing(
 }
 
 /// The journal of `example-test` read for `marks`, as `reader` reads it.
+#[cfg(debug_assertions)]
 fn read_for(
     manager: &ConfigManager,
     marks: &crate::generation::Marks,

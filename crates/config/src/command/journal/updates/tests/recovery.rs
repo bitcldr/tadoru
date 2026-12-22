@@ -1,6 +1,5 @@
 //! The recovery and the replay of a start: the commands in a journal, their waits, and the replay
 //! of each zone.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 

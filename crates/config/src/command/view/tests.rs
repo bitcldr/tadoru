@@ -1,4 +1,3 @@
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::atomic::AtomicBool;
@@ -1194,4 +1193,5 @@ fn a_count_moves_at_each_change_alone() {
     );
 }
 
+#[cfg(debug_assertions)]
 mod identity;

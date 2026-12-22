@@ -3,7 +3,6 @@
 //! and its deletion always lands; the zone made again over a journal that ends in a freeze is
 //! published frozen. A hand edit of a stub's files, and a rollback over a stub, keep the checks
 //! that they had before.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 use dns_proto::Serial;

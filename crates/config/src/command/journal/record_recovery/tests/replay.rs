@@ -1,7 +1,6 @@
 //! The settlement of the changes of records that the recovery of a start leaves for its replay: a
 //! candidate of a zone that the start does not serve at its journal waits, and a held zone shows no
 //! head while the start settles.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::pending::{crashed, row};
 use crate::command::journal::hooks::recovery::AFTER_HEADS;
@@ -15,8 +14,10 @@ use crate::command::ConfigManager;
 use crate::command::journal::record_submit::tests::submission;
 use crate::command::journal::record_submit::{FAULT, Fault, LandStep, RecordChangeAnswer};
 use crate::command::journal::updates::Head;
+#[cfg(debug_assertions)]
+use crate::command::journal::updates::tests::note;
 use crate::command::journal::updates::tests::{
-    add, command as update, generation, note, restarted_recovered, restarted_with, serving,
+    add, command as update, generation, restarted_recovered, restarted_with, serving,
 };
 
 /// The zone of a candidate stops at the start, because a settled row of the zone and its journal

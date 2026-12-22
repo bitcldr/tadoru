@@ -4,7 +4,6 @@
 //! journal and the marks of a generation. Each one meets a named pipe, a link and a socket at the
 //! place of the journal or of the new journal, on a thread with a deadline, and none of them
 //! waits; each has a control, with the journal itself in its place.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 use zone_store::journal::held::Name;

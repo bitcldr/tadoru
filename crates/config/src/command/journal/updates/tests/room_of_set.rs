@@ -1,5 +1,4 @@
 //! The room of a zone file and of the set: the caps, the bounds and the dry runs.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 

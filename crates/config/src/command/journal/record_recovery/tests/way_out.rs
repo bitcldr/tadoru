@@ -1,23 +1,31 @@
 //! The way out of each stop that the recovery of a start makes for a change of records: with the
 //! server stopped, a cut below the place of the change and a remake of the journal take the zone,
 //! though the replay does not stop it, and the next start serves it.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 #[cfg(debug_assertions)]
 use crate::command::journal::record_submit::tests::DamageLedger as _;
+#[cfg(debug_assertions)]
 use dns_proto::Serial;
+#[cfg(debug_assertions)]
 use tadoru_core::CommandId;
+#[cfg(debug_assertions)]
 use tadoru_core::UnixSeconds;
 
-use super::pending::{crashed, journal_cut, journal_remake, pending_at, row};
-use super::{crashed_after_its_frame, file_journal, id, settled_by_another, stop_of, two_zones};
+use super::pending::{crashed, journal_cut, journal_remake};
+#[cfg(debug_assertions)]
+use super::pending::{pending_at, row};
+use super::two_zones;
+#[cfg(debug_assertions)]
+use super::{crashed_after_its_frame, file_journal, id, settled_by_another, stop_of};
 use crate::command::journal::record_submit::LandStep;
+#[cfg(debug_assertions)]
 use crate::command::journal::updates::tests::{
     add, command as update, journal, restarted_recovered,
 };
 
 /// The stops of the recovery, each on a disk of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(debug_assertions)]
 enum Stop {
     /// A `failed` row whose frame the journal holds.
     SettledWithItsFrame,

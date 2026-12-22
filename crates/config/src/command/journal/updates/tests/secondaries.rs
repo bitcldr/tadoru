@@ -1,7 +1,6 @@
 //! A secondary zone through the applier: a manager takes the kind, by a command and by a hand
 //! edit, the revision serves the zone with no copy, and a convert of a secondary whose payload does
 //! not match it.
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::stub_patch::{create, delete, replace, running, submitted};
 use super::*;
@@ -502,6 +501,7 @@ fn a_remake_and_a_cut_beside_a_secondary_over_a_journal_read_it_as_stopped() {
 
 /// Whether the record of the running revision of `manager` neither marks nor lists a journal of
 /// `example-test`.
+#[cfg(debug_assertions)]
 fn unmarked(manager: &ConfigManager) -> bool {
     let (marks, listed) = running_record(manager);
     !marks.iter().any(|marks| marks.zone == "example-test")

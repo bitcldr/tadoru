@@ -3,7 +3,6 @@
 //! zone can move between the read of the file and the lock, the key across the two routes, and the
 //! recovery of a merge from its row.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::Arc;
 use tadoru_core::UnixSeconds;

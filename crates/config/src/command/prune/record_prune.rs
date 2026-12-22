@@ -42,7 +42,6 @@ impl ConfigManager {
     }
 }
 
-#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 pub(in crate::command) mod tests {

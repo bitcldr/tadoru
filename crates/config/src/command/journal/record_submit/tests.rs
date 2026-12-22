@@ -1,9 +1,9 @@
 use super::*;
 use crate::Payload;
 use crate::command::journal::record_change::{CallerId, IdempotencyKey, Precondition};
-use crate::command::journal::updates::tests::{
-    add, command as update, generation, generation_of_files, journal, note, restarted, serving,
-};
+use crate::command::journal::updates::tests::{add, command as update, generation, note, serving};
+#[cfg(debug_assertions)]
+use crate::command::journal::updates::tests::{generation_of_files, journal, restarted};
 use dns_proto::{Name, RData};
 use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
@@ -3727,6 +3727,7 @@ pub(in crate::command) fn landed(answer: &RecordChangeAnswer) -> bool {
 
 /// A clock that gives `first` and then `second`, and panics at a third sample: the first
 /// before the lock of the applier, and the second under it. It keeps what it gave in `given`.
+#[cfg(debug_assertions)]
 fn two_samples<'a>(
     manager: &'a ConfigManager,
     (first, second): (i64, i64),
@@ -3753,6 +3754,7 @@ fn two_samples<'a>(
 
 /// `sent` under `limits`, with a clock that gives `first` before the lock and `second` under
 /// it, and the samples that it gave.
+#[cfg(debug_assertions)]
 fn sampled(
     manager: &ConfigManager,
     sent: &RecordSubmission,
