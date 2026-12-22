@@ -15,6 +15,7 @@ import {
 import type { AccountViewRow } from "@/features/accounts/view"
 import { ACCOUNT_PATH } from "@/lib/navigation"
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
+import { OpenRow } from "@/components/tables/open-row"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { textOf } from "@/lib/phrase"
 
@@ -63,7 +64,7 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
           const account = row.original
           return (
             <div className="flex min-w-0 flex-col">
-              <span className="font-mono max-md:break-all">{textOf(account.label, t)}</span>
+              <AccountName account={account} />
               {/* On a phone, the other columns follow on a second line. */}
               <span className="text-muted-foreground flex flex-wrap gap-x-3 text-sm md:hidden">
                 {account.display !== null ? (
@@ -135,9 +136,28 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
         label={t("accounts.title")}
         phone="stack"
         columns={COLUMN_CLASS}
+        opens={(row) => !row.original.mine && !actions.waiting}
         rowClass="align-middle max-md:items-start max-md:gap-x-3"
       />
     </RowActionsOf>
+  )
+}
+
+// The name of an account, which opens its form. The account of the user links to its own page.
+function AccountName({ account }: { account: AccountViewRow }) {
+  const { t } = useTranslation()
+  const actions = useContext(RowActionsOf)
+  const text = textOf(account.label, t)
+  if (account.mine || actions === null) return <span className="font-mono max-md:break-all">{text}</span>
+  return (
+    <OpenRow
+      label={t("accounts.open", { name: account.name })}
+      disabled={actions.waiting}
+      onClick={() => actions.onEdit(account.id)}
+      className="self-start font-mono max-md:break-all"
+    >
+      {text}
+    </OpenRow>
   )
 }
 

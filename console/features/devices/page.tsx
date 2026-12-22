@@ -298,6 +298,15 @@ export function Devices() {
     label: t("devices.searchLists"),
     onClick: () => void navigate(searchHref({ client })),
   })
+  const openDevice = (key: string) =>
+    forms.openForm({ list: "client", key, entry: devices.list.find((item) => item.key === key)?.entry })
+  // The built-in group has no key, so its form opens with the values of the built-in policy.
+  const openGroup = ({ key }: GroupRow) =>
+    forms.openForm({
+      list: "group",
+      key: key ?? BUILT_IN,
+      entry: key === null ? BUILT_IN_ENTRY : draftOf(state, "group").list.find((item) => item.key === key)?.entry,
+    })
   const actions = (row: DeviceRow) => {
     if (row.kind === "every-other") {
       return (
@@ -343,12 +352,7 @@ export function Devices() {
           items={[
             {
               label: t("devices.edit"),
-              onClick: () =>
-                forms.openForm({
-                  list: "client",
-                  key: row.key,
-                  entry: devices.list.find((item) => item.key === row.key)?.entry,
-                }),
+              onClick: () => openDevice(row.key),
             },
             ...(row.mark === null ? [searchItem(row.name)] : []),
             { label: t("devices.remove"), destructive: true, onClick: () => ask({ list: "client", key: row.key }) },
@@ -359,8 +363,7 @@ export function Devices() {
 
   // The menu of a group: "Edit" and "Remove". The menu of default holds
   // "Edit", and "Use the built-in policy" where the file holds a group
-  // default. The built-in group has no key, so its form opens with the
-  // values of the built-in policy.
+  // default.
   const groupActions = (row: GroupRow) => {
     const key = row.key
     const id = groupRowId(row)
@@ -383,10 +386,7 @@ export function Devices() {
         </div>
       )
     }
-    const entry = key === null ? BUILT_IN_ENTRY : draftOf(state, "group").list.find((item) => item.key === key)?.entry
-    const items: MenuItem[] = [
-      { label: t("devices.edit"), onClick: () => forms.openForm({ list: "group", key: key ?? BUILT_IN, entry }) },
-    ]
+    const items: MenuItem[] = [{ label: t("devices.edit"), onClick: () => openGroup(row) }]
     if (key !== null && row.name === DEFAULT_GROUP) {
       items.push({
         label: t("devices.useBuiltIn"),
@@ -539,7 +539,12 @@ export function Devices() {
                     aria-label={t("devices.title")}
                     className="focus-visible:ring-ring scroll-mt-4 rounded-lg outline-none focus-visible:ring-2"
                   >
-                    <DeviceTable rows={page.rows} actions={actions} rowRef={focus.rowRef} />
+                    <DeviceTable
+                      rows={page.rows}
+                      actions={actions}
+                      onOpen={writer ? (row) => openDevice(row.key) : undefined}
+                      rowRef={focus.rowRef}
+                    />
                   </div>
                 )}
                 {pagerShows(page.place.total) ? (
@@ -574,6 +579,7 @@ export function Devices() {
               rowRef={focus.rowRef}
               rows={groupRows(state, policy)}
               actions={writer ? groupActions : undefined}
+              onOpen={writer ? openGroup : undefined}
               devicesLink={(group) => groupDevicesHref(group, view.size)}
               // The link opens the tab "Devices", and its table takes the focus.
               onDevicesLink={(group) => aimTable({ tab: "devices", q: "", group, page: 0, size: view.size })}

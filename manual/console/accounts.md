@@ -75,7 +75,7 @@ password" on that row to give the account its password.
 
 ## Edit an account
 
-1. Open the menu of the row, and click "Edit".
+1. Click the row of the account, or open its menu and click "Edit".
 2. Change the name, the shown name or the role.
 3. Click "Save", or "Cancel" to stop.
 

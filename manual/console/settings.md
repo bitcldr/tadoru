@@ -793,7 +793,7 @@ To change the rules, you must be an `operator` or an `admin`:
    pin says "Add a network, a key or a pin."
 5. Click "Review and save" to send the change, as for any other setting.
 
-To change a rule, click "Edit" on its row. To take it out, click "Remove". The review names each
+To change a rule, click its row or "Edit" on it. To take it out, click "Remove". The review names each
 rule by its conditions, such as "The rule from 192.0.2.53, 2001:db8::53", "The rule of the key
 xfr.example.com" or "The rule of the pin" and its pin. If you remove the last rule, the review says
 "Nobody can transfer a zone." and the save takes every rule out of `server.toml`. The server takes
@@ -820,7 +820,7 @@ name under it.
 3. Click "Done". The entry goes into the list of the form.
 4. Click "Review and save" to send the change, as for any other setting.
 
-To change an entry, click "Edit" on its row. To take it out, click "Remove". A forward with
+To change an entry, click its row or "Edit" on it. To take it out, click "Remove". A forward with
 "DNSSEC" set to `insecure` also takes a note, which says why.
 
 "Pick a public forwarder" under "Servers" of a forward fills "Servers" from the list of public DNS

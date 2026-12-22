@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next"
 import { CodeTip } from "@/components/feedback/code-tip"
 import { NavLink } from "@/components/nav/link"
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
+import { OpenRow } from "@/components/tables/open-row"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import type { groupDevicesHref } from "@/features/devices/tabs"
 import { type DeviceRow, type GroupRow, groupRowId, type ListsCell } from "@/features/devices/view"
@@ -32,14 +33,20 @@ function markClass(mark: Mark | null, refused: boolean): string {
 }
 
 // The name of an entry, struck out where the draft removed it, and the word
-// of its mark after it.
-function MarkedName({ name, mark }: { name: string; mark: Mark | null }) {
+// of its mark after it. `onOpen` opens the form of the entry.
+function MarkedName({ name, mark, onOpen }: { name: string; mark: Mark | null; onOpen?: () => void }) {
   const { t } = useTranslation()
   return (
     <span className="flex flex-wrap items-baseline gap-x-2">
-      <span className={`font-mono break-all ${mark === "removed" ? "text-muted-foreground line-through" : ""}`}>
-        {name}
-      </span>
+      {onOpen ? (
+        <OpenRow label={t("devices.open", { name })} onClick={onOpen} className="font-mono break-all">
+          {name}
+        </OpenRow>
+      ) : (
+        <span className={`font-mono break-all ${mark === "removed" ? "text-muted-foreground line-through" : ""}`}>
+          {name}
+        </span>
+      )}
       {mark ? <span className="text-muted-foreground text-xs">{t(`devices.mark.${mark}`)}</span> : null}
     </span>
   )
@@ -48,6 +55,8 @@ function MarkedName({ name, mark }: { name: string; mark: Mark | null }) {
 type DeviceTableProps = {
   rows: DeviceRow[]
   actions?: (row: DeviceRow) => ReactNode
+  // Opens the form of a device, for an operator and an admin. A removed device has none.
+  onOpen?: (row: Named) => void
   // The ref of the element of each row, by the id of the row (useFocusTarget).
   rowRef?: (id: string) => RefCallback<HTMLElement>
 }
@@ -55,11 +64,16 @@ type DeviceTableProps = {
 // The actions of the rows of the devices table. The page makes a new function at each render, so
 // the cells read it here, and the columns stay the same. Each cell then stays mounted, with an open
 // menu and the menu button that opened a form.
-const DeviceActions = createContext<((row: DeviceRow) => ReactNode) | undefined>(undefined)
+const DeviceParts = createContext<Pick<DeviceTableProps, "actions" | "onOpen">>({})
 
 function ActionsCell({ device }: { device: DeviceRow }) {
-  const actions = useContext(DeviceActions)
-  return actions ? actions(device) : null
+  return useContext(DeviceParts).actions?.(device) ?? null
+}
+
+function DeviceName({ device }: { device: Named }) {
+  const { onOpen } = useContext(DeviceParts)
+  const opens = onOpen !== undefined && device.mark !== "removed"
+  return <MarkedName name={device.name} mark={device.mark} onOpen={opens ? () => onOpen(device) : undefined} />
 }
 
 // The devices of one page of the table, in the order of the file, and
@@ -70,7 +84,7 @@ function ActionsCell({ device }: { device: DeviceRow }) {
 // shows the words of the server under it. `actions` gives the menu or the
 // "Undo" of a device. An operator and an admin can change a device, and
 // every role can search the lists for it, Every other device too.
-export function DeviceTable({ rows, actions, rowRef }: DeviceTableProps) {
+export function DeviceTable({ rows, actions, onOpen, rowRef }: DeviceTableProps) {
   const { t } = useTranslation()
   const hasActions = actions !== undefined
   const columns = useMemo(
@@ -82,7 +96,7 @@ export function DeviceTable({ rows, actions, rowRef }: DeviceTableProps) {
           cell: ({ row }) => {
             const device = row.original
             return device.kind === "named" ? (
-              <MarkedName name={device.name} mark={device.mark} />
+              <DeviceName device={device} />
             ) : (
               <span className="text-muted-foreground">{t("devices.everyOther")}</span>
             )
@@ -119,12 +133,13 @@ export function DeviceTable({ rows, actions, rowRef }: DeviceTableProps) {
     getRowId: (device) => (device.kind === "named" ? device.key : "every-other"),
   })
   return (
-    <DeviceActions value={actions}>
+    <DeviceParts value={{ actions, onOpen }}>
       <DataTable
         table={table}
         label={t("devices.title")}
         phone="keep"
         columns={DEVICE_CLASS}
+        opens={(row) => onOpen !== undefined && row.original.kind === "named" && row.original.mark !== "removed"}
         group={(row) => {
           const device = row.original
           const picked = device.kind === "named" && pickedCount(device) > 0
@@ -159,7 +174,7 @@ export function DeviceTable({ rows, actions, rowRef }: DeviceTableProps) {
           }
         }}
       />
-    </DeviceActions>
+    </DeviceParts>
   )
 }
 
@@ -245,6 +260,8 @@ const COLUMN_CLASS: Readonly<Record<GroupColumn, ColumnClass>> = {
 type GroupTableProps = {
   rows: GroupRow[]
   actions?: (row: GroupRow) => ReactNode
+  // Opens the form of a group, for an operator and an admin. A removed group has none.
+  onOpen?: (row: GroupRow) => void
   // The link of the count of devices of a group, and what the page does as
   // the user follows it.
   devicesLink: (group: string) => ReturnType<typeof groupDevicesHref>
@@ -256,13 +273,19 @@ type GroupTableProps = {
 // What the cells of the groups table take from the page: the actions of a row, and the link of
 // the count of devices of a group. The page makes new functions at each render, so the cells read
 // them here, and the columns stay the same. Each cell then stays mounted, with an open menu.
-type GroupParts = Pick<GroupTableProps, "actions" | "devicesLink" | "onDevicesLink">
+type GroupParts = Pick<GroupTableProps, "actions" | "onOpen" | "devicesLink" | "onDevicesLink">
 const GroupPartsOf = createContext<GroupParts | null>(null)
 
 function useGroupParts(): GroupParts {
   const parts = useContext(GroupPartsOf)
   if (parts === null) throw new Error("A cell of the groups table needs its GroupTable.")
   return parts
+}
+
+function GroupName({ group }: { group: GroupRow }) {
+  const { onOpen } = useGroupParts()
+  const opens = onOpen !== undefined && group.mark !== "removed"
+  return <MarkedName name={group.name} mark={group.mark} onOpen={opens ? () => onOpen(group) : undefined} />
 }
 
 function GroupActionsCell({ group }: { group: GroupRow }) {
@@ -318,7 +341,7 @@ function GroupDevicesCell({ group }: { group: GroupRow }) {
 // has a mark at its left edge, and the row that a refusal names shows the
 // words of the server under it. `actions` gives the menu or the "Undo" of a
 // group, for an operator and an admin only.
-export function GroupTable({ rows, actions, devicesLink, onDevicesLink, rowRef }: GroupTableProps) {
+export function GroupTable({ rows, actions, onOpen, devicesLink, onDevicesLink, rowRef }: GroupTableProps) {
   // The words follow the language through t, and the counts read it in their cell.
   const { t } = useTranslation()
   const hasActions = actions !== undefined
@@ -330,7 +353,7 @@ export function GroupTable({ rows, actions, devicesLink, onDevicesLink, rowRef }
           header: t("devices.group"),
           cell: ({ row }) => (
             <div className={hasActions ? "max-md:pr-20" : undefined}>
-              <MarkedName name={row.original.name} mark={row.original.mark} />
+              <GroupName group={row.original} />
             </div>
           ),
         }),
@@ -410,12 +433,13 @@ export function GroupTable({ rows, actions, devicesLink, onDevicesLink, rowRef }
   // when the file starts to hold it.
   const table = useTable({ features, columns, data: rows, getRowId: groupRowId })
   return (
-    <GroupPartsOf value={{ actions, devicesLink, onDevicesLink }}>
+    <GroupPartsOf value={{ actions, onOpen, devicesLink, onDevicesLink }}>
       <DataTable
         table={table}
         label={t("devices.groupsTable")}
         phone="stack"
         columns={COLUMN_CLASS}
+        opens={(row) => onOpen !== undefined && row.original.mark !== "removed"}
         rowClass="max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1"
         group={(row) => {
           const { also, refused, mark } = row.original

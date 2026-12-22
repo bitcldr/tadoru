@@ -1474,6 +1474,7 @@
     "you": "{{name}} (you)",
     "yourAccount": "Your account",
     "actions": "Actions for {{name}}",
+    "open": "Edit {{name}}",
     "edit": "Edit",
     "setPassword": "Set password",
     "setPasswordOf": "Set the password of {{name}}",
@@ -3100,6 +3101,7 @@
     "remove": "Remove",
     "undo": "Undo",
     "rowActions": "Actions of {{name}}",
+    "open": "Edit {{name}}",
     "searchLists": "Search lists for this device",
     "tabs": "Devices, addresses without a name, and groups",
     "find": "Find a device by its name, an address or its group",
@@ -3678,6 +3680,7 @@
     "edit": {
       "add": "Add record",
       "actions": "More actions for {{record}}",
+      "open": "Edit {{record}}",
       "edit": "Edit",
       "remove": "Remove",
       "removed": "Removed",

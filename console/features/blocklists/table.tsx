@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
+import { OpenRow } from "@/components/tables/open-row"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { useSession } from "@/contexts/session"
 import type { SourceReport } from "@/lib/api/blocklists"
@@ -188,6 +189,7 @@ function Table({ rows, stateKnown, refusal = null, actions, busy = null, onOpen 
         label={t("blocklists.title")}
         phone="stack"
         columns={COLUMN_CLASS}
+        opens={() => true}
         // On a phone, an empty element after the name and the menu breaks the line.
         rowClass="max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1 max-md:after:order-1 max-md:after:h-0 max-md:after:basis-full"
         group={(row) => {
@@ -231,15 +233,14 @@ function NameButton({ row, struck }: { row: JoinedRow; struck: string }) {
   const parts = use(RowPartsOf)
   const id = String(row.entry.id ?? "")
   return (
-    <button
-      type="button"
+    <OpenRow
       data-open-list={row.key}
-      aria-label={t("blocklists.open", { id })}
+      label={t("blocklists.open", { id })}
       onClick={() => parts?.onOpen(row.key)}
-      className={`decoration-muted-foreground/50 hover:decoration-foreground focus-visible:outline-ring rounded-sm text-left break-all underline underline-offset-4 focus-visible:outline-2 ${struck}`}
+      className={`break-all ${struck}`}
     >
       {id}
-    </button>
+    </OpenRow>
   )
 }
 

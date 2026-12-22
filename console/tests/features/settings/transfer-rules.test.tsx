@@ -206,3 +206,21 @@ test("a new rule of a pin alone over TLS or QUIC holds no from, and the switch a
   await user.click(within(dialog).getByRole("button", { name: words("settings.table.done") }))
   assert.deepEqual(JSON.parse(inputs.at(-1) ?? "null"), [{ client_certificate: [PIN], encrypted: true }])
 })
+
+test("a click on the row of a rule opens it", async () => {
+  const user = userEvent.setup()
+  render(
+    <TableField
+      id="rules"
+      field={FIELD}
+      value={RULES}
+      input={JSON.stringify(RULES)}
+      writer
+      onInput={() => undefined}
+    />,
+  )
+  const row = screen.getAllByRole("listitem")[2]
+  assert.ok(row)
+  await user.click(row)
+  assert.equal((await screen.findByRole("dialog")).textContent?.includes("198.51.100.0/28"), true)
+})

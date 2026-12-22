@@ -93,3 +93,15 @@ test("a Revoke stays mounted while a read runs and ends, and revokes with the ne
   await user.click(button)
   assert.deepEqual(revoked, ["third tk_19be02"])
 })
+
+test("a click on the row of another account opens its form, and the row of the user opens nothing", async () => {
+  const user = userEvent.setup()
+  const log: string[] = []
+  const view = render(<AccountTable rows={ACCOUNTS} actions={actions(log, "page")} />)
+  await user.click(screen.getByRole("cell", { name: "Grace Hopper" }))
+  assert.deepEqual(log, ["page edit a2"])
+  assert.equal(screen.queryByRole("button", { name: "Edit ada" }), null)
+  view.rerender(<AccountTable rows={ACCOUNTS} actions={actions(log, "page", true)} />)
+  await user.click(screen.getByRole("cell", { name: "Grace Hopper" }))
+  assert.deepEqual(log, ["page edit a2"], "a row opens while the page reads")
+})

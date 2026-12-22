@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next"
 import { CodeTip } from "@/components/feedback/code-tip"
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { Pager } from "@/components/tables/pager"
+import { OpenRow } from "@/components/tables/open-row"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { Button } from "@/components/ui/button"
 import { type DataField, dataView, durationText } from "@/features/zones/records/data-fields"
@@ -216,9 +217,7 @@ function Rows({
         helper.accessor("owner", {
           id: "owner" satisfies ColumnId,
           header: t("zones.owner"),
-          cell: ({ row }) => (
-            <span className={row.original.removed ? "line-through" : undefined}>{row.original.owner}</span>
-          ),
+          cell: ({ row }) => <OwnerCell row={row.original} />,
         }),
         helper.display({
           id: "type" satisfies ColumnId,
@@ -287,12 +286,37 @@ function Rows({
           tableClass="table-fixed"
           headClass="bg-background sticky top-0 z-10"
           rowClass={ROW_CLASS}
+          opens={(row) => openItem(row.original, editing) !== null}
           group={(row) => ({
             className: row.original.source.off || row.original.removed ? "text-muted-foreground" : undefined,
           })}
         />
       </RowPartsOf>
     </div>
+  )
+}
+
+// What a click on a record opens: its form, or the form of its comment for a record that is off. Null
+// for a record that the draft removes, or that the user cannot change.
+function openItem(row: RecordRow, editing: RecordsEditing | undefined): RecordMenuItem | null {
+  if (editing === undefined || row.removed) return null
+  const menu = editing.menu(row.source)
+  return menu.includes("edit") ? "edit" : menu.includes("comment") ? "comment" : null
+}
+
+function OwnerCell({ row }: { row: RecordRow }) {
+  const { t } = useTranslation()
+  const { editing } = useRowParts()
+  const item = openItem(row, editing)
+  if (item === null) return <span className={row.removed ? "line-through" : undefined}>{row.owner}</span>
+  return (
+    <OpenRow
+      label={t("zones.edit.open", { record: `${row.owner} ${row.type}` })}
+      onClick={() => editing?.onAction(row.source, item)}
+      className="font-mono wrap-anywhere"
+    >
+      {row.owner}
+    </OpenRow>
   )
 }
 
