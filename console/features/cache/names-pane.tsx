@@ -25,6 +25,7 @@ import {
   rowMarks,
   searchText,
   topOf,
+  wholeHref,
 } from "@/features/cache/list"
 import { Marks } from "@/features/cache/marks"
 import { cacheQuery, searchQuery } from "@/features/cache/reads"
@@ -78,9 +79,15 @@ export function NamesPane({ ref, list, open, root, className }: PaneProps) {
   const exact = exactName(text, hidden)
   const invalid = find === null && text === list.text
 
+  // Back to the start: no open name, no search and no filter. The field drops a text that still waits.
+  const showWhole = () => {
+    setText("")
+    void navigate({ ...wholeHref(list), resetScroll: false })
+  }
+
   // The button goes with the search, so the field takes the focus.
   const showAll = () => {
-    move({ text: "", state: null })
+    showWhole()
     field.current?.focus()
   }
 
@@ -146,6 +153,18 @@ export function NamesPane({ ref, list, open, root, className }: PaneProps) {
           </Button>
         )}
       </form>
+      {/* A narrow page shows the list only while no name is open, so there the row has nothing to do. */}
+      <div className="hidden border-b p-1.5 @4xl:block">
+        <button
+          type="button"
+          aria-current={open === ROOT ? "true" : undefined}
+          onClick={showWhole}
+          className={cn(ROW_LINK, "w-full")}
+        >
+          <span>{t("cache.whole")}</span>
+          {root.data ? <NameCount count={root.data.totals.answers.names} /> : null}
+        </button>
+      </div>
       {/* In a wide page the list scrolls in its own box, which is as high as the open name beside it. */}
       <div className="p-1.5 @4xl:h-0 @4xl:min-h-[36rem] @4xl:grow @4xl:overflow-y-auto">
         {flat ? (
@@ -209,7 +228,7 @@ function StateFilter({ state, on, count, onClick }: StateFilterProps) {
 }
 
 const ROW = "flex min-h-9 min-w-0 flex-1 items-center justify-between gap-3 rounded-md px-2 py-1 text-left text-sm"
-const ROW_LINK = `${ROW} hover:bg-muted/50 aria-[current=true]:bg-muted focus-visible:outline-ring focus-visible:outline-2 focus-visible:-outline-offset-2`
+const ROW_LINK = `${ROW} cursor-pointer hover:bg-muted/50 aria-[current=true]:bg-muted focus-visible:outline-ring focus-visible:outline-2 focus-visible:-outline-offset-2`
 
 type RowProps = {
   list: CacheList
@@ -407,7 +426,8 @@ type FoundProps = {
   onAll: () => void
 }
 
-// The names that the search and the filter find, with their count.
+// The names that the search and the filter find, with their count. A wide page has the row "Whole
+// cache" above them in place of "Show all names".
 function Found({ query, list, open, onAll }: FoundProps) {
   const { t } = useTranslation()
   const { data } = query
@@ -424,7 +444,7 @@ function Found({ query, list, open, onAll }: FoundProps) {
         <p role="status" className="tabular-nums">
           {t(data.total === 0 ? "cache.foundNone" : words, { count: data.total })}
         </p>
-        <Button type="button" variant="link" size="sm" className="px-0" onClick={onAll}>
+        <Button type="button" variant="link" size="sm" className="px-0 @4xl:hidden" onClick={onAll}>
           {t("cache.showAll")}
         </Button>
       </div>

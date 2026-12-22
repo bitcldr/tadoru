@@ -2585,7 +2585,6 @@
     "readAgain": "Read again",
     "empty": "The cache holds nothing for this name.",
     "emptyHelp": "A device that asks for the name puts its answer here.",
-    "root": "All names",
     "rootHelp": "The root <dot>.</dot> is the top of DNS, above com, org and net. The cache holds this for the root itself.",
     "type": "Type",
     "ttl": "TTL",
@@ -2713,6 +2712,7 @@
     "noteTop_one": "{{count, number}} name in {{domains, number}} domain",
     "domainsInList": "Its domains are in the list of names.",
     "back": "Back to the list",
+    "close": "Close this name",
     "pick": "Pick a name in the list, or type one, to see its answers.",
     "facts": {
       "failed": "Names with a failed type",

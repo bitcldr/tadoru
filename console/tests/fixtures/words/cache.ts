@@ -8,7 +8,6 @@ export const CACHE_WORDS: readonly (readonly [string, string])[] = [
   ["cache.readAgain", "Read again"],
   ["cache.empty", "The cache holds nothing for this name."],
   ["cache.emptyHelp", "A device that asks for the name puts its answer here."],
-  ["cache.root", "All names"],
   [
     "cache.rootHelp",
     "The root <dot>.</dot> is the top of DNS, above com, org and net. The cache holds this for the root itself.",
@@ -115,6 +114,7 @@ export const CACHE_WORDS: readonly (readonly [string, string])[] = [
   ["cache.noteTop", "{{count, number}} names in {{domains, number}} domains"],
   ["cache.domainsInList", "Its domains are in the list of names."],
   ["cache.back", "Back to the list"],
+  ["cache.close", "Close this name"],
   ["cache.pick", "Pick a name in the list, or type one, to see its answers."],
   ["cache.facts.failed", "Names with a failed type"],
   ["cache.facts.stale", "Names with a stale answer"],
