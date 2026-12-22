@@ -41,7 +41,7 @@ export type TargetOutcome = "focused" | "missing" | "stopped"
 // under it. `actions` gives the buttons of a row, for an operator and an
 // admin only. The box of the buttons of each row gives its element to `focus`
 // (useFocusTarget), so the page and the list find the controls of a row by
-// its key.
+// its key. A click on a row opens it (`onOpen`). The keyboard reaches the same through the name.
 export function RuleRows({
   list,
   rows,
@@ -52,6 +52,7 @@ export function RuleRows({
   focus,
   onTarget,
   actions,
+  onOpen,
 }: {
   list: RuleList
   rows: readonly Row[]
@@ -62,6 +63,8 @@ export function RuleRows({
   focus?: FocusTarget
   onTarget?: (outcome: TargetOutcome) => void
   actions?: (row: Row) => ReactNode
+  // Opens the form of the row, for an operator and an admin. A removed row has none.
+  onOpen?: (row: Row) => void
 }) {
   const { t, i18n } = useTranslation()
   const box = useRef<HTMLDivElement>(null)
@@ -137,21 +140,45 @@ export function RuleRows({
           const note = typeof row.entry.note === "string" ? row.entry.note : ""
           const struck = row.mark === "removed" ? "text-muted-foreground line-through" : ""
           const refused = refusal !== null && refusal.key === row.key ? refusal.problem : null
+          const opens = onOpen !== undefined && row.mark !== "removed"
           const edge = refused ? "border-l-crimson" : row.mark ? MARK_CLASS[row.mark] : "border-l-transparent"
           return (
+            // The keyboard opens the row through the button of its name.
+            // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions
             <li
               key={item.key}
               ref={virtualizer.measureElement}
               data-index={item.index}
               aria-setsize={rows.length}
               aria-posinset={item.index + 1}
-              className={`flex min-h-10 items-start gap-3 border-l-2 px-3 py-2 ${edge} ${item.index > 0 ? "border-t" : ""}`}
+              // The name is a button, so a click on the rest of the row presses it: the form gives the focus
+              // back to it, and a screen reader hears one control.
+              onClick={(event) => {
+                if (!opens || (event.target as HTMLElement).closest("button, a, [role=menu]")) return
+                if (window.getSelection()?.type === "Range") return
+                const name = event.currentTarget.querySelector<HTMLElement>("[data-open-rule]")
+                name?.focus()
+                name?.click()
+              }}
+              className={`flex min-h-10 items-start gap-3 border-l-2 px-3 py-2 ${edge} ${item.index > 0 ? "border-t" : ""} ${opens ? "hover:bg-muted/50 cursor-pointer" : ""}`}
             >
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <div className="flex flex-col gap-0.5 md:flex-row md:items-baseline md:gap-6">
                   <span className="flex min-w-0 flex-col gap-0.5 md:w-1/2 md:shrink-0">
                     <span className="flex flex-wrap items-baseline gap-x-2">
-                      <span className={`font-mono wrap-anywhere ${struck}`}>{text(row.entry)}</span>
+                      {opens ? (
+                        <button
+                          type="button"
+                          data-open-rule=""
+                          aria-label={t("rules.open", { entry: text(row.entry) })}
+                          onClick={() => onOpen(row)}
+                          className="focus-visible:outline-ring rounded-sm text-left font-mono wrap-anywhere focus-visible:outline-2"
+                        >
+                          {text(row.entry)}
+                        </button>
+                      ) : (
+                        <span className={`font-mono wrap-anywhere ${struck}`}>{text(row.entry)}</span>
+                      )}
                       {row.mark ? (
                         <span className="text-muted-foreground text-xs">{t(`rules.mark.${row.mark}`)}</span>
                       ) : null}

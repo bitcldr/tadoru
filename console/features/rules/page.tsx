@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Page, PageHeader } from "@/components/shell/page-header"
 import { Ask } from "@/components/feedback/ask"
 import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/states"
 import { NameDialog } from "@/components/forms/name-dialog"
@@ -12,6 +13,7 @@ import { ConflictLine, EntryMenu, ListsReview, RefusalLines } from "@/components
 import { SaveBar } from "@/components/forms/save-bar"
 import { TabMarkIcon } from "@/components/forms/tab-mark"
 import { PageTab } from "@/components/shell/page-tab"
+import { SearchField } from "@/components/forms/search-field"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -21,7 +23,6 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
 import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
@@ -173,6 +174,7 @@ export function Rules() {
         focus={focus}
         onTargetDone={() => setTarget(null)}
         actions={writer ? rowActions : undefined}
+        onOpen={writer ? (list, row) => forms.openForm({ list, key: row.key, entry: row.entry }) : undefined}
         onAdd={(list) => forms.openForm({ list, key: "new" })}
         onPick={edit.pick}
       />
@@ -187,29 +189,31 @@ export function Rules() {
   const waits = waitingLists(state).length > 0
 
   return (
-    <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-          <h1 className="text-2xl font-semibold">{t("rules.title")}</h1>
-          {state.loaded ? (
-            <p className="text-muted-foreground flex flex-wrap gap-x-3 tabular-nums">
+    <Page>
+      <PageHeader
+        title={t("rules.title")}
+        about={
+          state.loaded ? (
+            <p className="flex flex-wrap gap-x-3">
               {totalsOf(state).map((total) => (
                 <span key={total.key}>{t(total.key, total.values)}</span>
               ))}
             </p>
-          ) : null}
-        </div>
-        {state.loaded ? (
-          <div className="flex flex-wrap gap-2">
-            <ExportMenu edited={edit.count > 0} />
-            {writer ? (
-              <Button variant="outline" size="sm" onClick={() => setImportOpen(active)}>
-                {t("rules.import.open")}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-      </header>
+          ) : null
+        }
+        actions={
+          state.loaded ? (
+            <>
+              <ExportMenu edited={edit.count > 0} />
+              {writer ? (
+                <Button variant="outline" size="sm" onClick={() => setImportOpen(active)}>
+                  {t("rules.import.open")}
+                </Button>
+              ) : null}
+            </>
+          ) : null
+        }
+      />
       {edit.panel.problem && state.loaded ? <ProblemLines problem={edit.panel.problem} /> : null}
       {above !== null ? <RefusalLines problem={above.problem} /> : null}
       {body}
@@ -298,7 +302,7 @@ export function Rules() {
         }}
         finalFocus={forms.askedFocus}
       />
-    </div>
+    </Page>
   )
 }
 
@@ -346,6 +350,7 @@ type TabsProps = {
   focus: FocusTarget
   onTargetDone: () => void
   actions?: (list: RuleList, row: Row) => React.ReactNode
+  onOpen?: (list: RuleList, row: Row) => void
   onAdd: (list: RuleList) => void
   onPick: (list: string, pick: "mine" | "theirs") => void
 }
@@ -355,7 +360,7 @@ type TabsProps = {
 // hidden list has no height to measure. A tab with a change, a conflict
 // or a refusal shows its mark.
 function RuleTabs(props: TabsProps) {
-  const { state, writer, filter, onFilter, target, focus, onTargetDone, actions, onAdd, onPick } = props
+  const { state, writer, filter, onFilter, target, focus, onTargetDone, actions, onOpen, onAdd, onPick } = props
   const { t, i18n } = useTranslation()
   const active = useAddressTab(ruleTab)
   const openTab = useOpenTab()
@@ -363,6 +368,7 @@ function RuleTabs(props: TabsProps) {
   // On a phone the tabs scroll sideways, so the active tab comes into view
   // when the page opens and when the tab changes.
   const strip = useRef<HTMLDivElement>(null)
+  const field = useRef<HTMLInputElement>(null)
   // A new mark makes the tab wider, so it comes into view again then.
   const activeMark = marks[active]
   useEffect(() => {
@@ -398,13 +404,12 @@ function RuleTabs(props: TabsProps) {
               />
             ) : null}
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <Input
-                type="search"
+              <SearchField
                 value={filter}
-                onChange={(event) => onFilter(event.target.value)}
-                placeholder={t("rules.find")}
-                aria-label={t("rules.find")}
-                className="max-w-sm"
+                onChange={onFilter}
+                inputRef={field}
+                words={{ label: t("rules.find"), hint: t("rules.find"), clear: t("rules.clearSearch") }}
+                className="max-w-sm min-w-48 flex-1"
               />
               {writer ? (
                 <Button size="sm" onClick={() => onAdd(tab.id)}>
@@ -426,6 +431,7 @@ function RuleTabs(props: TabsProps) {
                 onTargetDone()
               }}
               actions={actions ? (row) => actions(tab.id, row) : undefined}
+              onOpen={onOpen ? (row) => onOpen(tab.id, row) : undefined}
             />
           </TabsContent>
         )
@@ -443,9 +449,10 @@ type ListProps = {
   focus: FocusTarget
   onTarget: (outcome: TargetOutcome) => void
   actions?: (row: Row) => React.ReactNode
+  onOpen?: (row: Row) => void
 }
 
-function ListOf({ list, label, state, filter, target, focus, onTarget, actions }: ListProps) {
+function ListOf({ list, label, state, filter, target, focus, onTarget, actions, onOpen }: ListProps) {
   const { t } = useTranslation()
   const all = useMemo(() => rowsOf(state, list), [state, list])
   const rows = useMemo(() => filterRows(all, list, filter), [all, list, filter])
@@ -477,6 +484,7 @@ function ListOf({ list, label, state, filter, target, focus, onTarget, actions }
         focus={focus}
         onTarget={onTarget}
         actions={actions}
+        onOpen={onOpen}
       />
     </>
   )

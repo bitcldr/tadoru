@@ -3,6 +3,7 @@ import { useSearch } from "@tanstack/react-router"
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Page, PageHeader } from "@/components/shell/page-header"
 import { type Retry } from "@/components/feedback/states"
 import { Cards } from "@/features/overview/cards"
 import { DevicesChart } from "@/features/overview/devices-chart"
@@ -53,9 +54,9 @@ import { type Panel, panelOf, pollFailure } from "@/lib/polling/panel"
 // row on a wide screen.
 export function Overview() {
   return (
-    <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
+    <Page>
       <RangedOverview />
-    </div>
+    </Page>
   )
 }
 
@@ -165,10 +166,11 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   return (
     <>
       {/* The status icon of the health sits beside the title. */}
-      <div className="flex items-center gap-2">
-        <h1 className="text-2xl font-semibold">{t("nav.overview")}</h1>
-        <HealthStatus panel={health} retry={retry} />
-      </div>
+      <PageHeader
+        title={t("nav.overview")}
+        mark={<HealthStatus panel={health} retry={retry} />}
+        about={t("overview.intro")}
+      />
       {/* One row on a wide screen: the range at the left, the poll bar at
           the right. On a narrow screen, the poll bar goes under the range. */}
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">

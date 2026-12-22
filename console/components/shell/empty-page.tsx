@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next"
 
 import { Empty } from "@/components/feedback/states"
+import { Page, PageHeader } from "@/components/shell/page-header"
 
 type EmptyPageProps = {
   // The i18next key of the page title, such as "nav.queries".
@@ -18,9 +19,9 @@ type EmptyPageProps = {
 export function EmptyPage({ title, description, emptyTitle = "emptyPage.title" }: EmptyPageProps) {
   const { t } = useTranslation()
   return (
-    <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <h1 className="text-2xl font-semibold">{t(title)}</h1>
+    <Page>
+      <PageHeader title={t(title)} about={null} />
       <Empty title={t(emptyTitle)} description={description ? t(description) : undefined} />
-    </div>
+    </Page>
   )
 }

@@ -344,7 +344,7 @@ result word. The line under it gives the device, the type and the time, each wit
 example "Device laptop", "Type AAAA" and "Time 18:56:07". The table has no column names, so the
 filters "Device", "Type", "Result" and "Code" are buttons over the rows.
 
-The panel "Path of this answer" takes the whole width of the screen.
+The panel "Path of this answer" rises from the bottom.
 
 ## Pages
 

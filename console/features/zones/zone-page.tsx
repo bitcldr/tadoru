@@ -1,9 +1,9 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
-import { RiDownloadLine, RiRefreshLine } from "@remixicon/react"
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Page, PageHeader } from "@/components/shell/page-header"
 import { Ask } from "@/components/feedback/ask"
 import { Failure, Loading, StaleProblem } from "@/components/feedback/states"
 import { NavLink } from "@/components/nav/link"
@@ -398,33 +398,35 @@ function ZoneBody({ id }: { id: string }) {
   }
   return (
     <Shell>
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <h1 className="font-mono text-2xl font-semibold break-all">{header.name}</h1>
-          <p className="text-muted-foreground text-sm">
+      <PageHeader
+        title={header.name}
+        mono
+        about={
+          <>
             {header.line}
             {header.records ? ` ${header.records}` : ""}
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {showsRecords ? <Download id={id} name={zone.data.name} /> : null}
-          <Button variant="outline" size="sm" disabled={reading} onClick={readAll}>
-            <RiRefreshLine aria-hidden="true" data-icon="inline-start" />
-            {t("zones.readAgain")}
-          </Button>
-          <ZoneMenu
-            items={menu}
-            disabled={change.busy || reading || imports.sending || convert.sending}
-            name={header.name}
-            onAsk={change.ask}
-            onTurnOn={change.turnOn}
-            onThaw={() => change.thaw.setOpen(true)}
-            onReplace={() => change.replace.setOpen(true)}
-            onImportRecords={() => imports.setOpen(true)}
-            onConvert={() => convert.setOpen(true)}
-          />
-        </div>
-      </header>
+          </>
+        }
+        actions={
+          <>
+            {showsRecords ? <Download id={id} name={zone.data.name} /> : null}
+            <Button variant="outline" size="sm" disabled={reading} onClick={readAll}>
+              {t("zones.readAgain")}
+            </Button>
+            <ZoneMenu
+              items={menu}
+              disabled={change.busy || reading || imports.sending || convert.sending}
+              name={header.name}
+              onAsk={change.ask}
+              onTurnOn={change.turnOn}
+              onThaw={() => change.thaw.setOpen(true)}
+              onReplace={() => change.replace.setOpen(true)}
+              onImportRecords={() => imports.setOpen(true)}
+              onConvert={() => convert.setOpen(true)}
+            />
+          </>
+        }
+      />
       {header.reason ? <p className="text-muted-foreground text-sm">{header.reason}</p> : null}
       <SweepState
         line={sweepLine(zone.data.expiry, Math.floor(zone.at / 1000))}
@@ -599,7 +601,7 @@ function ZoneBody({ id }: { id: string }) {
 }
 
 function Shell({ children }: { children: React.ReactNode }) {
-  return <div className="flex flex-col gap-6 px-4 py-8 md:px-8">{children}</div>
+  return <Page>{children}</Page>
 }
 
 // A 404 or a 400 of the read: no zone has this id, and a new read cannot help.
@@ -635,7 +637,6 @@ function Download({ id, name }: { id: string; name: string }) {
   }
   return (
     <Button size="sm" variant="outline" disabled={busy} onClick={() => void save()}>
-      <RiDownloadLine aria-hidden="true" data-icon="inline-start" />
       {t("zones.download")}
     </Button>
   )

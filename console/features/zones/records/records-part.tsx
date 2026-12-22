@@ -1,4 +1,3 @@
-import { RiAddLine } from "@remixicon/react"
 import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
@@ -101,7 +100,6 @@ export function RecordsPart(props: PartProps) {
             )}
             {onAdd === undefined ? null : (
               <Button id="add-record" size="sm" onClick={onAdd}>
-                <RiAddLine aria-hidden="true" data-icon="inline-start" />
                 {t("zones.edit.add")}
               </Button>
             )}

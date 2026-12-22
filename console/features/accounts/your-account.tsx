@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next"
 
+import { Page, PageHeader } from "@/components/shell/page-header"
 import { OwnPassword } from "@/features/accounts/own-password"
 import { OwnTokens } from "@/features/accounts/own-tokens"
 import { PageTab } from "@/components/shell/page-tab"
@@ -21,15 +22,13 @@ export function YourAccount() {
   const { id, user, role } = session.identity
   const word = rolePhrase(role)
   return (
-    <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <header className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold">{t("yourAccount.title")}</h1>
-        <p className="text-muted-foreground text-sm">
-          {t("yourAccount.who", { name: user, role: t(word.key, word.values) })}
-        </p>
-      </header>
+    <Page>
+      <PageHeader
+        title={t("yourAccount.title")}
+        about={t("yourAccount.who", { name: user, role: t(word.key, word.values) })}
+      />
       <AccountTabs id={id} user={user} />
-    </div>
+    </Page>
   )
 }
 

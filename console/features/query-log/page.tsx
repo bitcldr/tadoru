@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
 
+import { Page, PageHeader } from "@/components/shell/page-header"
 import { Empty, Failure, Loading } from "@/components/feedback/states"
 import { PollBar } from "@/components/polling/poll-bar"
 import { ClearLog } from "@/features/query-log/clear-log"
@@ -51,13 +52,10 @@ import {
 export function QueryLog() {
   const { t } = useTranslation()
   return (
-    <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold">{t("nav.queries")}</h1>
-        <ClearLog />
-      </div>
+    <Page>
+      <PageHeader title={t("nav.queries")} about={t("queries.intro")} actions={<ClearLog />} />
       <FilteredLog />
-    </div>
+    </Page>
   )
 }
 

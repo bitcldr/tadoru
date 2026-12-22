@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
 
+import { Page, PageHeader } from "@/components/shell/page-header"
 import { Empty, Failure, Loading } from "@/components/feedback/states"
 import { PollBar } from "@/components/polling/poll-bar"
 import { Pager } from "@/components/tables/pager"
@@ -78,11 +79,8 @@ function ServerLog() {
     },
   }
   return (
-    <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <div className="flex flex-col gap-2">
-        <h1 className="text-2xl font-semibold">{t("serverLog.title")}</h1>
-        <p className="text-muted-foreground max-w-prose">{t("serverLog.intro")}</p>
-      </div>
+    <Page>
+      <PageHeader title={t("serverLog.title")} about={t("serverLog.intro")} />
       <Filters filters={filters} pollPlace={setPollPlace} />
       {/* New filters mount a new panel, so the read of the old filters never fills the new ones,
           and the walk, the pause and the note of a restart start again. The poll bar belongs to
@@ -93,7 +91,7 @@ function ServerLog() {
         pollPlace={pollPlace}
         sizing={sizing}
       />
-    </div>
+    </Page>
   )
 }
 

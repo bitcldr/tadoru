@@ -3,6 +3,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Page, PageHeader } from "@/components/shell/page-header"
 import { DeviceForm } from "@/features/devices/device-form"
 import { GroupForm } from "@/features/devices/group-form"
 import { InUseDialog } from "@/features/devices/in-use-dialog"
@@ -584,16 +585,16 @@ export function Devices() {
   }
 
   return (
-    <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h1 className="text-2xl font-semibold">{t("devices.title")}</h1>
-          <p className="text-muted-foreground max-w-prose text-sm">{t("devices.intro")}</p>
-        </div>
-        <Button variant="outline" size="sm" disabled={reading || edit.saving} onClick={readAgain}>
-          {t("devices.readAgain")}
-        </Button>
-      </div>
+    <Page>
+      <PageHeader
+        title={t("devices.title")}
+        about={t("devices.intro")}
+        actions={
+          <Button variant="outline" size="sm" disabled={reading || edit.saving} onClick={readAgain}>
+            {t("devices.readAgain")}
+          </Button>
+        }
+      />
       {body}
       {writer && edit.count > 0 ? (
         <SaveBar
@@ -727,7 +728,7 @@ export function Devices() {
         ) : null}
       </Ask>
       <InUseDialog group={inUse} onClose={() => setInUse(null)} finalFocus={forms.askedFocus} />
-    </div>
+    </Page>
   )
 }
 

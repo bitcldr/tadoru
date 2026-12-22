@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query"
 import { useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Page, PageHeader } from "@/components/shell/page-header"
 import { Ask } from "@/components/feedback/ask"
 import { Empty, Failure, Loading, StaleProblem } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
@@ -62,19 +63,19 @@ export function Zones() {
   }
 
   return (
-    <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h1 className="text-2xl font-semibold">{t("zones.title")}</h1>
-          <p className="text-muted-foreground text-sm">{t("zones.intro")}</p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" size="sm" disabled={reading} onClick={readAgain}>
-            {t("zones.readAgain")}
-          </Button>
-          {addButton}
-        </div>
-      </header>
+    <Page>
+      <PageHeader
+        title={t("zones.title")}
+        about={t("zones.intro")}
+        actions={
+          <>
+            <Button variant="outline" size="sm" disabled={reading} onClick={readAgain}>
+              {t("zones.readAgain")}
+            </Button>
+            {addButton}
+          </>
+        }
+      />
       {body}
       {writer ? (
         <>
@@ -97,6 +98,6 @@ export function Zones() {
           />
         </>
       ) : null}
-    </div>
+    </Page>
   )
 }

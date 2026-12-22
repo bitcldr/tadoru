@@ -1,4 +1,4 @@
-import { RiAddLine, RiMoreLine } from "@remixicon/react"
+import { RiMoreLine } from "@remixicon/react"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
 import { createContext, useContext, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -200,7 +200,6 @@ export function MembersPanel({ zone, tag }: { zone: ZoneRow; tag: string | undef
       aside={
         writer ? (
           <Button ref={addButton} size="sm" variant="outline" onClick={() => setAdding(true)}>
-            <RiAddLine aria-hidden="true" data-icon="inline-start" />
             {t("zones.catalog.add")}
           </Button>
         ) : null

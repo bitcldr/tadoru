@@ -1456,6 +1456,7 @@
     "account": "Your account"
   },
   "accounts": {
+    "intro": "Who can log in to this console, and the tokens of programs that use the server.",
     "title": "Accounts",
     "adminOnly": "Only an administrator can see this page",
     "readAgain": "Read again",
@@ -1661,6 +1662,7 @@
     "first": "Back to the first page"
   },
   "overview": {
+    "intro": "What this server answered and blocked, and whether it runs well.",
     "range": {
       "label": "Time range",
       "24h": "24 hours",
@@ -2193,6 +2195,7 @@
     }
   },
   "queries": {
+    "intro": "The questions that this server answered, newest first.",
     "range": {
       "label": "Time range",
       "1h": "Last hour",
@@ -4265,6 +4268,8 @@
     }
   },
   "rules": {
+    "open": "Edit {{entry}}",
+    "clearSearch": "Clear the search",
     "title": "Rules",
     "totalBlock": "{{count, number}} blocked names",
     "totalBlock_one": "{{count, number}} blocked name",
