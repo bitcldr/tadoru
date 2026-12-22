@@ -36,7 +36,7 @@ function revision(number: number, parts: Partial<Revision> = {}): Revision {
   }
 }
 
-// Revision 43 runs. Revision 42 changed four files, so its row shows three and "Show all changes".
+// Revision 43 runs. Revision 42 changed four files, so its row shows three.
 const REVISIONS: Revision[] = [
   revision(43, { running: true, restorable: false, tag: '"43.a"' }),
   revision(42, {
@@ -46,14 +46,17 @@ const REVISIONS: Revision[] = [
   }),
 ]
 
-// The server: the first page of the list, an empty page below it, and the preview of revision 42.
-function playServer({ list = REVISIONS, preview }: { list?: Revision[]; preview?: () => Response } = {}) {
+// The server: the first page of the list, an empty page below it, the preview of revision 42, and what
+// each revision changed.
+type Played = { list?: Revision[]; preview?: () => Response; changes?: () => Response }
+function playServer({ list = REVISIONS, preview, changes }: Played = {}) {
   return serve((request, path) => {
     if (path === "/api/revisions") {
       const before = new URL(request.url).searchParams.get("before")
       return json(before === null ? list : [])
     }
     if (path === "/api/revisions/42/difference") return preview?.()
+    if (path.endsWith("/changes")) return changes?.()
     return undefined
   })
 }
@@ -79,35 +82,108 @@ test("the page shows its title, its line, Read again and the columns of the tabl
     within(table())
       .getAllByRole("columnheader")
       .map((head) => head.textContent),
-    ["revisions.revision", "revisions.when", "revisions.who", "revisions.what", "revisions.state"].map((key) =>
-      words(key),
-    ),
+    [
+      ...["revisions.revision", "revisions.when", "revisions.who", "revisions.what", "revisions.state"].map((key) =>
+        words(key),
+      ),
+      "",
+    ],
   )
 })
 
-test("an older revision offers Roll back to this, and the running one does not", async () => {
-  playServer()
-  open()
-  await screen.findByRole("table", { name: words("revisions.title") })
-  const buttons = screen.getAllByRole("button", { name: words("revisions.rollBackTo") })
-  // Each revision is a group of the table with the id of its row, and the button sits under its row.
-  assert.deepEqual(
-    buttons.map((button) => button.closest("[id^='revision-']")?.id),
-    ["revision-42"],
-  )
-})
-
-test("a revision that changed many files shows its first files, and the rest on Show all changes", async () => {
+test("the menu of an older revision offers Roll back to this, and the running one has no menu", async () => {
   const user = userEvent.setup()
   playServer()
   open()
-  const all = await screen.findByRole("button", { name: words("revisions.change.showAll") })
-  const shown = () => ["a", "b", "c", "d"].filter((file) => screen.queryByText(`${file}.toml`) !== null)
-  assert.deepEqual(shown(), ["a", "b", "c"])
-  await user.click(all)
-  assert.deepEqual(shown(), ["a", "b", "c", "d"])
-  await user.click(screen.getByRole("button", { name: words("revisions.change.showFewer") }))
-  assert.deepEqual(shown(), ["a", "b", "c"])
+  await screen.findByRole("table", { name: words("revisions.title") })
+  assert.equal(screen.queryByRole("button", { name: words("revisions.rowActions", { revision: 43 }) }), null)
+  await user.click(screen.getByRole("button", { name: words("revisions.rowActions", { revision: 42 }) }))
+  assert.equal((await screen.findAllByRole("menuitem", { name: words("revisions.rollBackTo") })).length, 1)
+})
+
+test("a setting shows the words of its page, and a click on the row shows its values", async () => {
+  const user = userEvent.setup()
+  const { calls } = playServer({
+    list: [
+      revision(43, {
+        running: true,
+        restorable: false,
+        tag: '"43.a"',
+        changed: { files: [{ file: "server.toml", change: "replaced", settings: ["max_retries"] }] },
+      }),
+    ],
+    changes: () =>
+      json({
+        revision: 43,
+        before: 42,
+        files: [
+          {
+            file: "server.toml",
+            change: "replaced",
+            settings: [{ setting: "max_retries", before: 2, after: 4 }],
+          },
+          {
+            file: "blocking.toml",
+            change: "replaced",
+            settings: [{ setting: "block", after: [{ name: "ads.example.net", note: "banner" }] }],
+          },
+        ],
+      }),
+  })
+  open()
+  const label = words("settingsFields.server.max_retries.label")
+  const cell = (await screen.findByText(label)).closest("td")
+  assert.ok(cell)
+  assert.equal(cell.textContent?.includes("max_retries"), false, "the row shows the raw name")
+  await user.click(cell)
+  const panel = await screen.findByRole("dialog", { name: words("revisions.panel.title", { revision: 43 }) })
+  // The name of the setting in the file is beside its words.
+  const heading = await within(panel).findByRole("heading", { name: `${label} max_retries` })
+  assert.deepEqual(
+    [...(heading.closest("li")?.querySelectorAll("dt, dd") ?? [])].map((part) => part.textContent),
+    [words("revisions.panel.before"), "2", words("revisions.panel.after"), "4"],
+  )
+  const names = within(panel).getByRole("heading", { name: `${words("revisions.setting.blocking.block")} block` })
+  assert.deepEqual(
+    [...(names.closest("li")?.querySelectorAll("dt, dd") ?? [])].map((part) => part.textContent),
+    [words("revisions.panel.added"), 'ads.example.netnote: "banner"'],
+  )
+  assert.equal(callsTo(calls, "GET", "/api/revisions/43/changes").length, 1)
+  await user.keyboard("{Escape}")
+  await waitFor(() => assert.equal(screen.queryByRole("dialog"), null))
+  assert.equal(document.activeElement?.getAttribute("aria-label"), words("revisions.open", { revision: 43 }))
+})
+
+test("a revision that changed many files shows its first files, and the panel shows each of them", async () => {
+  const user = userEvent.setup()
+  playServer({ changes: () => problem(404, { type: "about:blank", title: "Not Found" }) })
+  open()
+  const table = await screen.findByRole("table", { name: words("revisions.title") })
+  const shown = (box: HTMLElement) => ["a", "b", "c", "d"].filter((file) => within(box).queryByText(`${file}.toml`))
+  assert.deepEqual(shown(table), ["a", "b", "c"])
+  await user.click(screen.getByRole("button", { name: words("revisions.open", { revision: 42 }) }))
+  const panel = await screen.findByRole("dialog", { name: words("revisions.panel.title", { revision: 42 }) })
+  // The server no longer has the values, so the panel has the names.
+  await within(panel).findByText(words("revisions.panel.namesOnly"))
+  assert.deepEqual(shown(panel), ["a", "b", "c", "d"])
+  // "Roll back to this" of the panel closes it, and the question opens.
+  await user.click(within(panel).getByRole("button", { name: words("revisions.rollBackTo") }))
+  await screen.findByRole("alertdialog", { name: words("revisions.askTitle", { revision: 42 }) })
+  await waitFor(() => assert.equal(screen.queryByRole("dialog"), null))
+})
+
+test("a refused revision asks for no values, and its panel says why the server refused it", async () => {
+  const user = userEvent.setup()
+  const { calls } = playServer({
+    list: [REVISIONS[0] as Revision, revision(42, { state: "failed", restorable: false, problem: "no such group" })],
+  })
+  open()
+  await user.click(await screen.findByRole("button", { name: words("revisions.open", { revision: 42 }) }))
+  const panel = await screen.findByRole("dialog", { name: words("revisions.panel.title", { revision: 42 }) })
+  assert.equal(within(panel).getByText("no such group").tagName, "P")
+  assert.equal(within(panel).getByText(words("revisions.panel.nothing")).tagName, "P")
+  assert.equal(within(panel).queryByRole("button", { name: words("revisions.rollBackTo") }), null)
+  assert.equal(callsTo(calls, "GET", "/api/revisions/42/changes").length, 0)
 })
 
 test("Load older revisions reads the page below, and an empty page ends the list with its line", async () => {
@@ -133,7 +209,8 @@ async function askRollBack(preview: () => Response, ready: string): Promise<HTML
   const user = userEvent.setup()
   playServer({ preview })
   open()
-  await user.click(await screen.findByRole("button", { name: words("revisions.rollBackTo") }))
+  await user.click(await screen.findByRole("button", { name: words("revisions.rowActions", { revision: 42 }) }))
+  await user.click(await screen.findByRole("menuitem", { name: words("revisions.rollBackTo") }))
   const dialog = await screen.findByRole("alertdialog", { name: words("revisions.askTitle", { revision: 42 }) })
   await within(dialog).findByText(ready)
   assert.equal(

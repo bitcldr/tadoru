@@ -4,7 +4,7 @@
 // rollback writes a new revision with the content of every settings file of
 // the older one. Tests give their own fetch as the last parameter.
 import { call, type Result } from "./client.ts"
-import { difference, revisions, rollback } from "./gen/sdk.gen.ts"
+import { changes, difference, revisions, rollback } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import type { Applied, Guard } from "./settings.ts"
 
@@ -21,6 +21,11 @@ export type FileChange = Gen.FileChange
 // rollback after the preview sends in If-Match.
 export type Difference = Gen.Difference
 export type FileDifference = Gen.FileDifference
+
+// What one revision changed, with the value before it and the value after it, one page of files in the
+// order of their paths. The server has it only while it keeps the revision and the one before it.
+export type MadeChange = Gen.MadeChange
+export type ChangedFile = Gen.ChangedFile
 
 // One page of the preview: `after` is the `next` of the page before, and
 // `limit` is from 1 to 1000.
@@ -51,6 +56,16 @@ export function readDifference(
   send?: typeof fetch,
 ): Promise<Result<Difference>> {
   return call(difference({ path: { revision }, query: page, signal, fetch: send }))
+}
+
+// One page of what the revision changed. A revision that the server no longer keeps gives a 404.
+export function readChanges(
+  revision: number,
+  page: DifferencePage,
+  signal?: AbortSignal,
+  send?: typeof fetch,
+): Promise<Result<MadeChange>> {
+  return call(changes({ path: { revision }, query: page, signal, fetch: send }))
 }
 
 // A rollback has no body. The client sends the forgery token.

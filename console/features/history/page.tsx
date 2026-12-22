@@ -6,10 +6,13 @@ import { useTranslation } from "react-i18next"
 import { Page, PageHeader } from "@/components/shell/page-header"
 import { OlderFooter } from "@/components/feedback/older-pages"
 import { Empty, Failure, Loading, StaleProblem } from "@/components/feedback/states"
+import { EntryMenu } from "@/components/forms/list-parts"
+import { RevisionPanel } from "@/features/history/revision-panel"
 import { RollBack } from "@/features/history/roll-back"
 import { rowId, RevisionTable } from "@/features/history/table"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
+import { useKept } from "@/hooks/use-kept"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { keys, restartPages } from "@/lib/api/keys"
 import { notify } from "@/lib/feedback/toast"
@@ -97,6 +100,28 @@ export function History() {
     })
   }
 
+  // The revision whose panel is open. The panel closes before the question of a rollback opens, which
+  // then takes the focus.
+  const [opened, setOpened] = useState<number | null>(null)
+  const last = useKept(opened)
+  const asks = useRef(false)
+  const busy = reading || rolling
+  const numbered = (revision: number | null) => revisions?.find((row) => row.revision === revision) ?? null
+  const offers = (revision: number) => {
+    const row = numbered(revision)
+    return role !== null && row !== null && revisions !== null && canRollBack(row, revisions, role)
+  }
+  const rowControl = (revision: number | null) =>
+    revision === null ? true : (document.querySelector<HTMLElement>(`#${rowId(revision)} [data-open-row]`) ?? true)
+  const ask = (revision: number) => {
+    asks.current = opened !== null
+    setOpened(null)
+    setAsked(revision)
+    setQuestions((count) => count + 1)
+    setAsking(true)
+  }
+  const inPanel = numbered(opened)
+
   let body: React.ReactNode
   if (rows === null || revisions === null || list === null) {
     body =
@@ -110,10 +135,8 @@ export function History() {
   } else {
     // The line when the marked revision is not in the rows loaded.
     const missing = marked !== null && !rows.some((row) => row.revision === marked) ? notInListPhrase(marked) : null
-    const byNumber = new Map(revisions.map((revision) => [revision.revision, revision]))
     // While the list reads again, its rows stay, and the actions wait. A
     // failed read again keeps the rows, with the problem above them.
-    const busy = reading || rolling
     body = (
       <div aria-busy={reading} className="flex flex-col gap-6">
         <StaleProblem problem={isRefetchError ? error : null} />
@@ -125,29 +148,15 @@ export function History() {
         <RevisionTable
           rows={rows}
           marked={marked}
-          actions={(row, describedBy) => {
-            const revision = byNumber.get(row.revision)
-            if (role === null || revision === undefined || !canRollBack(revision, revisions, role)) return null
-            return (
-              <Button
-                variant="outline"
-                size="sm"
-                className="shrink-0 self-start aria-disabled:opacity-50"
-                aria-describedby={describedBy}
-                // aria-disabled, not disabled: the button keeps the focus
-                // that the question gives back when it closes.
-                aria-disabled={busy}
-                onClick={() => {
-                  if (busy) return
-                  setAsked(row.revision)
-                  setQuestions((count) => count + 1)
-                  setAsking(true)
-                }}
-              >
-                {t("revisions.rollBackTo")}
-              </Button>
-            )
-          }}
+          onOpen={setOpened}
+          actions={(row) =>
+            offers(row.revision) ? (
+              <EntryMenu
+                label={t("revisions.rowActions", { revision: row.revision })}
+                items={[{ label: t("revisions.rollBackTo"), disabled: busy, onClick: () => ask(row.revision) }]}
+              />
+            ) : null
+          }
         />
         <OlderFooter
           list={list}
@@ -180,8 +189,21 @@ export function History() {
           listed={revisions ? listedRunning(revisions) : null}
           onConfirm={(tag) => run(asked, tag)}
           onReadList={readAgain}
+          finalFocus={() => rowControl(asked)}
         />
       ) : null}
+      <RevisionPanel
+        row={rows?.find((row) => row.revision === opened) ?? null}
+        kept={inPanel !== null && (inPanel.running || inPanel.restorable)}
+        onRollBack={opened !== null && offers(opened) ? () => ask(opened) : null}
+        busy={busy}
+        onClose={() => setOpened(null)}
+        finalFocus={() => {
+          const leaves = asks.current
+          asks.current = false
+          return leaves ? false : rowControl(last)
+        }}
+      />
     </Page>
   )
 }

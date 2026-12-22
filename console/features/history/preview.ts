@@ -149,32 +149,38 @@ const VERBS = new Set(["added", "replaced", "removed"])
 const DEFAULT: Phrase = { key: "revisions.preview.default", values: {} }
 
 export function previewFiles(files: readonly FileDifference[]): PreviewFile[] {
-  return files.map((change) => {
-    const { file, settings } = change
-    if (settings !== undefined && settings.length === 0 && change.change === "replaced") {
-      return { line: { text: { key: "revisions.change.layout", values: { file } }, more: null }, settings: [] }
-    }
-    const verb = VERBS.has(change.change) ? change.change : "other"
-    const values: Record<string, string> = verb === "other" ? { file, change: change.change } : { file }
-    return {
-      line: { text: { key: `revisions.change.${verb}`, values }, more: null },
-      settings:
-        settings?.map((difference) => ({
-          setting: difference.setting,
-          now: valueText(difference.running),
-          after: valueText(difference.restored),
-        })) ?? null,
-    }
-  })
+  return files.map((change) => ({
+    line: fileLineOf(change),
+    settings:
+      change.settings?.map((difference) => ({
+        setting: difference.setting,
+        now: valueText(difference.running),
+        after: valueText(difference.restored),
+      })) ?? null,
+  }))
 }
 
-function valueText(value: unknown): ValueText {
+// The line of a file with its settings under it, so the line names no setting: "Changed server.toml".
+export function fileLineOf({
+  file,
+  change,
+  settings,
+}: Pick<FileDifference, "file" | "change"> & { settings?: unknown[] }): FileLine {
+  if (settings !== undefined && settings.length === 0 && change === "replaced") {
+    return { text: { key: "revisions.change.layout", values: { file } }, more: null }
+  }
+  const verb = VERBS.has(change) ? change : "other"
+  const values: Record<string, string> = verb === "other" ? { file, change } : { file }
+  return { text: { key: `revisions.change.${verb}`, values }, more: null }
+}
+
+export function valueText(value: unknown): ValueText {
   return value === undefined ? DEFAULT : jsonText(value)
 }
 
 // JSON on one line, with a space after each comma, so a list breaks between
 // its items: ["10.0.0.0/8", "192.168.0.0/16"].
-function jsonText(value: unknown): string {
+export function jsonText(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(jsonText).join(", ")}]`
   if (value !== null && typeof value === "object") {
     const entries = Object.entries(value).map(([key, item]) => `${JSON.stringify(key)}: ${jsonText(item)}`)

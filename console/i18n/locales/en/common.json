@@ -1590,6 +1590,37 @@
     "stateInfo": {
       "refused": "The server checked this change and did not run it, so the settings did not change. The line under the row says why, and a rollback cannot go back to this revision. For example, a change that removes a list that a group of devices still names is refused."
     },
+    "open": "Show revision {{revision}}",
+    "rowActions": "Actions of revision {{revision}}",
+    "panel": {
+      "title": "Revision {{revision}}",
+      "about": "What this revision changed, with each value before and after it.",
+      "changes": "What changed",
+      "before": "Before",
+      "after": "After",
+      "added": "Added",
+      "removed": "Removed",
+      "changed": "Changed",
+      "same": "{{count, number}} entries stay the same.",
+      "same_one": "{{count, number}} entry stays the same.",
+      "namesOnly": "The server has the values of the newest changes only. This one shows its names.",
+      "nothing": "The server did not record what this change was.",
+      "serverWords": "In the words of the server"
+    },
+    "setting": {
+      "blocking": { "source": "Blocklists", "block": "Blocked names", "allow": "Allowed names", "regex": "Patterns" },
+      "clients": { "client": "Devices", "group": "Groups" },
+      "zone": {
+        "name": "Name",
+        "kind": "Kind",
+        "enabled": "Zone on",
+        "serial": "Serial numbers",
+        "primaries": "Primaries",
+        "members": "Members",
+        "notify": "NOTIFY to",
+        "record_expiry": "Expiry times of records"
+      }
+    },
     "rollBackTo": "Roll back to this",
     "askTitle": "Roll back to revision {{revision}}?",
     "askDescription": "Every settings file goes back to its content at revision {{revision}}, as a new revision. The changes after it are undone. Accounts do not change.",
@@ -1616,9 +1647,7 @@
       "moreFiles": "and {{count, number}} more files",
       "moreFiles_one": "and {{count, number}} more file",
       "filesCount": "{{count, number}} files changed",
-      "filesCount_one": "{{count, number}} file changed",
-      "showAll": "Show all changes",
-      "showFewer": "Show fewer changes"
+      "filesCount_one": "{{count, number}} file changed"
     },
     "preview": {
       "title": "What the rollback changes",

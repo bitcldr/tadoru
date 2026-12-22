@@ -122,6 +122,7 @@ test("a rollback resets each family of pages and marks every other family but th
     invalidate(["secrets"], false),
     restart(["revisions", "list"], false),
     reset(["revisions", "difference"], false),
+    reset(["revisions", "changes"], false),
     invalidate(["accounts", "list"], false),
     restart(["accounts", "history"], false),
     invalidate(["tokens"], false),

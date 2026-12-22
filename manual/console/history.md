@@ -56,11 +56,10 @@ next lines give who, then what changed.
 
 ## What changed
 
-The "What" column starts with what changed in the words of the server, such as "set max_retries
-to 4 in server.toml". Under it, a gray line names each settings file that the revision changed:
+The "What" column has a line for each settings file that the revision changed, with the settings in the
+words of their pages:
 
-- "Changed server.toml: max_retries, failure_ttl": the revision changed these settings in the file.
-  The line gives the names of the settings, not their values.
+- "Changed server.toml: Retries after a failure": the revision changed this setting in the file.
 - "Added zones/lab/records.zone" or "Removed zones/lab/records.zone": the revision added or
   removed the file. A file of records, or a file the server could not read, shows no settings.
 - "Changed server.toml: only comments or layout": the settings stay the same. Only the comments,
@@ -68,16 +67,33 @@ to 4 in server.toml". Under it, a gray line names each settings file that the re
 - "with 3 settings": the server counted the settings, but did not name them.
 - "70 files changed": the server counted the files, but did not name them.
 
-A refused revision names what it tried to change. The settings did not change.
+The row shows the first 3 files and the first 5 settings of each. Then "and 4 more
+settings" and "and 2 more files" count the rest.
 
-A long list shows the first 3 files and the first 5 settings of each. Then "and 4 more
-settings" and "and 2 more files" count the rest. Click "Show all changes" under the list to see
-every file and every setting. Click "Show fewer changes" to make the list short again. The server
-names at most 64 files and 32 settings of each, so a very large change still ends with "and N
-more".
-
-A revision from an older Tadoru server shows only the words of the server. So do some refused
+A revision from an older Tadoru server shows the words of the server instead. So do some refused
 revisions, such as a change that the server refused because another change came first.
+
+## One revision in full
+
+Click a row to open the panel of the revision. On a phone, it rises from the bottom. It shows when the
+revision came, who made it, its state, and each setting that it changed. Beside the words of a setting is
+its name in the file, such as `max_retries`, in gray.
+
+- A setting with one value shows "Before" and "After". "Default" means that the file did not hold the
+  setting, so the default value applied.
+- A list, such as the blocked names, shows the entries that were "Added", "Removed" and "Changed", and how
+  many entries stay the same.
+- A file of records or a blocklist shows its line only.
+
+A change of more than 200 files shows the first 200. Click "Show more files" to see the next 200.
+
+The server keeps the settings files of the running revision and of the 10 before it, so only the newest
+changes have their values. For an older revision, the panel shows the names of what changed, and says "The
+server has the values of the newest changes only. This one shows its names." A refused revision names what
+it tried to change. The settings did not change.
+
+At the end, "In the words of the server" is the text that the server recorded for the change. To close the
+panel, press Escape or click outside it.
 
 ## Older revisions
 
@@ -111,7 +127,7 @@ new revision. It does not remove the revisions after the older one. Accounts do 
 
 Only an operator and an administrator see "Roll back to this". A viewer reads the list only.
 
-A row shows "Roll back to this" under it only in this case:
+A row has the menu button with three dots, with "Roll back to this", only in this case:
 
 - The server says that a rollback can reach the revision. The server still keeps the settings
   files of that revision, the revision does not run, and the server did not refuse it.
@@ -120,16 +136,16 @@ A row shows "Roll back to this" under it only in this case:
   shows "Roll back to this".
 
 This works on every row that the page shows, also on the rows of "Load older revisions". The
-server keeps the 10 revisions before the running one, so an older row usually shows no button.
+server keeps the 10 revisions before the running one, so an older row usually has no menu.
 
 An older Tadoru server does not say which revisions a rollback can reach. With such a server, the
-page guesses: a row shows "Roll back to this" if its state is "Applied", it is older than the
+page guesses: a row offers "Roll back to this" if its state is "Applied", it is older than the
 running revision, and it is one of the 10 newest applied revisions under the running revision.
 
 To roll back:
 
 1. Find the revision that you want to go back to.
-2. Click "Roll back to this" under its row.
+2. Open the menu of its row and click "Roll back to this". The panel of the revision has the same button.
 3. Read the question, such as "Roll back to revision 38?". The text under it says what the
    rollback does.
 4. Read "What the rollback changes". See [What the rollback changes](#what-the-rollback-changes).
@@ -152,7 +168,7 @@ says "1 saved setting waits for a restart of the server.".
 The question shows what the rollback changes now, compared with the revision that runs. The
 line "Compared with revision 43, which runs now." names that revision. Under it, each settings
 file that the rollback changes has a line in the words of the "What" column, such as "Changed
-server.toml". Under the file, each setting shows its name and two values:
+server.toml". Under the file, each setting shows its words, its name in the file and two values:
 
 - "Now": the value that the server uses now.
 - "After": the value that comes back with the rollback.

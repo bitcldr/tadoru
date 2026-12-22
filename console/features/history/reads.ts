@@ -14,6 +14,8 @@ import { keys, startChange } from "../../lib/api/keys.ts"
 import {
   type Difference,
   FIRST_PAGE,
+  type MadeChange,
+  readChanges,
   readDifference,
   readRevisions,
   type Revision,
@@ -56,6 +58,20 @@ export function differenceQuery(revision: number, send?: typeof fetch) {
     },
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last: Difference) => last.next ?? undefined,
+  }
+}
+
+// What the revision changed, with the values: the pages of its files. A revision that is kept does not
+// change, so the read stays good while the page is open.
+export function madeChangeQuery(revision: number, send?: typeof fetch) {
+  return {
+    queryKey: keys.madeChange(String(revision)),
+    queryFn: async ({ pageParam, signal }: QueryFunctionContext<QueryKey, string | undefined>) => {
+      const page = pageParam === undefined ? PREVIEW_PAGE : { ...PREVIEW_PAGE, after: pageParam }
+      return unwrap(await readChanges(revision, page, signal, send))
+    },
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last: MadeChange) => last.next ?? undefined,
   }
 }
 

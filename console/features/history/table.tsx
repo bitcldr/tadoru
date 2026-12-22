@@ -1,9 +1,10 @@
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { type ReactNode, useId, useMemo } from "react"
+import { createContext, type ReactNode, useContext, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
+import { OpenRow } from "@/components/tables/open-row"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { WhatCell } from "@/features/history/what"
 import { textOf } from "@/lib/phrase"
@@ -15,7 +16,7 @@ const STATE_CLASS: Readonly<Record<StateWord["color"], string>> = {
   ochre: "text-ochre",
 }
 
-type ColumnId = "revision" | "when" | "who" | "what" | "state"
+type ColumnId = "revision" | "when" | "who" | "what" | "state" | "actions"
 
 // The class of the header and of the cells of each column. On a phone, the
 // header goes and each row stacks: the revision, the state and the time on
@@ -26,6 +27,11 @@ const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
   who: { head: "", cell: "break-words max-md:order-4 max-md:basis-full md:max-w-48" },
   what: { head: "", cell: "w-full min-w-0 break-words max-md:order-5 max-md:basis-full" },
   state: { head: "", cell: "whitespace-nowrap max-md:order-2" },
+  // On a phone, the menu sits at the right of the second line.
+  actions: {
+    head: "",
+    cell: "w-0 px-2 py-1.5 text-right whitespace-nowrap max-md:absolute max-md:top-7 max-md:right-2 max-md:w-auto",
+  },
 }
 
 const features = tableFeatures({})
@@ -40,18 +46,36 @@ type RevisionTableProps = {
   rows: RevisionRow[]
   // The revision of ?revision=, which the table marks.
   marked: number | null
-  // "Roll back to this" of a row, for an operator and an admin only, on the
-  // rows of canRollBack.
-  actions?: (row: RevisionRow, describedBy: string) => ReactNode
+  // The menu of a row, with "Roll back to this", for an operator and an admin only, on the rows of
+  // canRollBack.
+  actions: (row: RevisionRow) => ReactNode
+  // Opens the panel of the revision.
+  onOpen: (revision: number) => void
+}
+
+// The page makes new functions at each render, so the cells read them here, and the columns stay the
+// same. Each cell then stays mounted, with an open menu.
+const RowPartsOf = createContext<Pick<RevisionTableProps, "actions" | "onOpen"> | null>(null)
+
+function NumberCell({ revision }: { revision: number }) {
+  const { t } = useTranslation()
+  const parts = useContext(RowPartsOf)
+  return (
+    <OpenRow label={t("revisions.open", { revision })} onClick={() => parts?.onOpen(revision)}>
+      {revision}
+    </OpenRow>
+  )
+}
+
+function ActionsCell({ row }: { row: RevisionRow }) {
+  return useContext(RowPartsOf)?.actions(row) ?? null
 }
 
 // The revisions of the settings, newest first, in the order of the server.
-// A refused row shows the words of the server under it. A row that offers
-// "Roll back to this" shows the button under it.
-export function RevisionTable({ rows, marked, actions }: RevisionTableProps) {
+// A refused row shows the words of the server under it. A click on a row opens
+// the panel of the revision.
+export function RevisionTable({ rows, marked, actions, onOpen }: RevisionTableProps) {
   const { t } = useTranslation()
-  // The id of the revision number of each row, which its button points to.
-  const numberId = useId()
   const columns = useMemo(
     () =>
       helper.columns([
@@ -61,7 +85,7 @@ export function RevisionTable({ rows, marked, actions }: RevisionTableProps) {
           cell: ({ row }) => (
             <>
               <PhoneLabel text={t("revisions.revision")} />
-              <span id={`${numberId}-${row.original.revision}`}>{row.original.revision}</span>
+              <NumberCell revision={row.original.revision} />
             </>
           ),
         }),
@@ -88,13 +112,7 @@ export function RevisionTable({ rows, marked, actions }: RevisionTableProps) {
         helper.display({
           id: "what" satisfies ColumnId,
           header: t("revisions.what"),
-          cell: ({ row }) => (
-            <WhatCell
-              summary={row.original.summary}
-              what={row.original.what}
-              describedBy={`${numberId}-${row.original.revision}`}
-            />
-          ),
+          cell: ({ row }) => <WhatCell summary={row.original.summary} what={row.original.what} />,
         }),
         helper.display({
           id: "state" satisfies ColumnId,
@@ -109,41 +127,39 @@ export function RevisionTable({ rows, marked, actions }: RevisionTableProps) {
             )
           },
         }),
+        helper.display({
+          id: "actions" satisfies ColumnId,
+          header: "",
+          cell: ({ row }) => <ActionsCell row={row.original} />,
+        }),
       ]),
-    [t, numberId],
+    [t],
   )
   // The server gives each revision once, so its number names the row.
   const table = useTable({ features, columns, data: rows, getRowId: (row) => String(row.revision) })
   return (
-    <DataTable
-      table={table}
-      label={t("revisions.title")}
-      phone="stack"
-      columns={COLUMN_CLASS}
-      rowClass="max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1"
-      group={(row) => {
-        const revision = row.original
-        const action = actions ? actions(revision, `${numberId}-${revision.revision}`) : null
-        const isMarked = marked === revision.revision
-        return {
-          id: rowId(revision.revision),
-          "aria-current": isMarked ? "true" : undefined,
-          className: `scroll-mt-4 ${isMarked ? "bg-muted" : ""}`,
-          under:
-            revision.problem !== null || action !== null ? (
-              <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between md:gap-4">
-                {revision.problem !== null ? (
-                  <p className="text-muted-foreground max-w-prose text-sm [overflow-wrap:anywhere]">
-                    {revision.problem}
-                  </p>
-                ) : (
-                  <span />
-                )}
-                {action}
-              </div>
-            ) : null,
-        }
-      }}
-    />
+    <RowPartsOf value={{ actions, onOpen }}>
+      <DataTable
+        table={table}
+        label={t("revisions.title")}
+        phone="stack"
+        opens={() => true}
+        columns={COLUMN_CLASS}
+        rowClass="max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1"
+        group={(row) => {
+          const revision = row.original
+          const isMarked = marked === revision.revision
+          return {
+            id: rowId(revision.revision),
+            "aria-current": isMarked ? "true" : undefined,
+            className: `max-md:relative scroll-mt-4 ${isMarked ? "bg-muted" : ""}`,
+            under:
+              revision.problem !== null ? (
+                <p className="text-muted-foreground max-w-prose text-sm [overflow-wrap:anywhere]">{revision.problem}</p>
+              ) : null,
+          }
+        }}
+      />
+    </RowPartsOf>
   )
 }
