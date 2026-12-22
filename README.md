@@ -21,7 +21,8 @@ runtime, TLS, QUIC and HTTP.
   tokens and three roles.
 - A Prometheus metrics endpoint is built in.
 
-Tadoru is early. A release is a Linux binary for amd64 and arm64, and an image, but no package yet.
+Tadoru is early. A release is a Linux binary for amd64 and arm64, a macOS binary for Apple silicon, an image and a
+Homebrew formula. The macOS binary and the formula come with 0.1.0-alpha.2 and later.
 [Install and run](manual/server/install.md) says where a release is, or how to build it from source.
 
 The web console lives in the `console/` directory of this repository. [Tadoru Console](console/README.md) describes it.
