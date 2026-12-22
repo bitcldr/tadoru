@@ -179,7 +179,7 @@ test("a name of the address opens its folder and marks its domain", async () => 
     within(up)
       .getAllByRole("link")
       .map((link) => link.textContent),
-    [english_("cache.root"), "com", "example"],
+    [english_("cache.whole"), "com", "example"],
   )
 })
 
@@ -417,6 +417,84 @@ test("the servers of a zone are folded, and open with the time left and the addr
   assert.equal(left.parentElement?.textContent, `${english_("cache.timeLeft")}1 d`)
   const server = screen.getByText("a.gtld.example.").closest("li")
   assert.equal(server?.textContent, `a.gtld.example.${english_("cache.addresses")}192.0.2.53`)
+})
+
+const wholeRow = () => within(names()).getByRole("button", { name: new RegExp(`^${english_("cache.whole")}`) })
+const wholeShows = () => within(detail()).findByRole("heading", { level: 2, name: english_("cache.whole") })
+
+test("the row Whole cache is marked while no name is open, and closes a name of the tree", async () => {
+  const user = userEvent.setup()
+  await opened("/cache/")
+  await wholeShows()
+  assert.equal(wholeRow().getAttribute("aria-current"), "true")
+  await user.click(await within(names()).findByRole("button", { name: /^com/ }))
+  await user.click(await within(names()).findByRole("link", { name: /^example/ }))
+  await within(detail()).findByRole("heading", { level: 2, name: "example.com." })
+  assert.equal(wholeRow().getAttribute("aria-current"), null)
+  await user.click(wholeRow())
+  await wholeShows()
+  assert.equal(wholeRow().getAttribute("aria-current"), "true")
+})
+
+test("the row Whole cache clears the search and the filter with the open name", async () => {
+  const user = userEvent.setup()
+  await opened("/cache/?name=www.example.com.&find=example&state=failed")
+  await within(names()).findByText(words("cache.foundState.failed", { count: 2 }))
+  await user.click(wholeRow())
+  await wholeShows()
+  await within(names()).findByRole("button", { name: /^com/ })
+  assert.equal(field().value, "")
+  assert.equal(
+    within(names())
+      .getByRole("button", { name: /^Failed/ })
+      .getAttribute("aria-pressed"),
+    "false",
+  )
+})
+
+// The text did not reach the address yet, so the address alone cannot clear it.
+test("the row Whole cache drops a text that waits for its search", async () => {
+  const user = userEvent.setup()
+  const { calls } = await opened("/cache/")
+  await wholeShows()
+  await user.type(field(), "wai")
+  await user.click(wholeRow())
+  await new Promise((resolve) => setTimeout(resolve, 400))
+  assert.equal(field().value, "")
+  assert.deepEqual(searches(calls), [])
+})
+
+test("the first link above the open name shows the whole cache, with no search", async () => {
+  const user = userEvent.setup()
+  await opened("/cache/?name=example.com.&find=example")
+  const up = await within(detail()).findByRole("navigation", { name: english_("cache.crumbs") })
+  await user.click(within(up).getByRole("link", { name: english_("cache.whole") }))
+  await wholeShows()
+  assert.equal(field().value, "")
+})
+
+test("the cross of the open name closes it and keeps the search", async () => {
+  const user = userEvent.setup()
+  await opened("/cache/?name=www.example.com.&find=example")
+  await user.click(await within(detail()).findByRole("link", { name: english_("cache.close") }))
+  await wholeShows()
+  assert.equal(field().value, "example")
+  await within(names()).findByText(words("cache.found", { count: 2 }))
+})
+
+// jsdom has no layout, so the test says that both parts show, as in a wide page.
+test("in a wide page, the focus goes to the open part when its cross goes", async (context) => {
+  const layout = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetParent")
+  Object.defineProperty(HTMLElement.prototype, "offsetParent", { configurable: true, get: () => document.body })
+  context.onTestFinished(() => {
+    if (layout) Object.defineProperty(HTMLElement.prototype, "offsetParent", layout)
+    else Reflect.deleteProperty(HTMLElement.prototype, "offsetParent")
+  })
+  const user = userEvent.setup()
+  await opened("/cache/?name=www.example.com.")
+  await user.click(await within(detail()).findByRole("link", { name: english_("cache.close") }))
+  await wholeShows()
+  await waitFor(() => assert.equal(document.activeElement === detail(), true))
 })
 
 // In a narrow page one part shows at a time: the class of the other one hides it.

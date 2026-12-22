@@ -51,13 +51,15 @@ export function CacheBrowser() {
 
   // In a narrow page, a click on a name hides the list with the link that had the focus, and "Back
   // to the list" hides the name. The part that shows then takes the focus. In a wide page both
-  // parts show, and the focus stays on the link.
+  // parts show, and the focus stays on the link. A link of the open name goes with that name, so the
+  // open part takes the focus that the link had.
   const shown = useRef(open)
   useEffect(() => {
     if (shown.current === open) return
     shown.current = open
     const [part, other] = open === ROOT ? [names, detail] : [detail, names]
     if (other.current?.offsetParent === null) part.current?.focus()
+    else if (document.activeElement === document.body) detail.current?.focus({ preventScroll: true })
   }, [open])
 
   const readAgain = async () => {

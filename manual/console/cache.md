@@ -28,7 +28,8 @@ when a filter hides it from the list. If the cache holds nothing for the name, t
 cache holds nothing for this name.". The server puts an answer in the cache the next time a device
 asks for the name.
 
-To see the whole list again, click "Show all names" or the cross in the field.
+To clear the search and keep the open name, click the cross in the field. To go back to the start,
+click "Whole cache" above the names.
 
 You can type a whole name with letters that are not ASCII, such as `bücher.example`. The page
 changes it to the form that DNS uses, such as `xn--bcher-kva.example`, before it asks the server. A
@@ -47,6 +48,10 @@ text. Click the filter again to see every name.
 
 ## The list
 
+The first row, "Whole cache", stays above the names. Click it to close the open name and to clear
+the search and the filter. The row is marked while no name is open. On a phone or in a narrow
+window, the row does not show. There, "Show all names" clears the search and the filter.
+
 Without a search and a filter, the list shows the last part of each name, such as `com` and `org`.
 Click one to see its domains, such as `cedar-news`. The number at the end of a row says how many
 names the cache holds there. It counts the name itself and the names below it.
@@ -63,8 +68,10 @@ shows `example` under "Names below".
 
 ## The open name
 
-The heading is the name. Above it, the page shows the names above it, such as "All names" and `com`.
-Click one to open it. The address of the page keeps the open name, the search and the filter, so you
+The heading is the name. Above it, the page shows the names above it, such as "Whole cache" and
+`com`. Click one to open it. "Whole cache" does the same as the row in the list.
+
+To close the name and keep the search, click the cross in the corner. The address of the page keeps the open name, the search and the filter, so you
 can send a link or keep a bookmark.
 
 The page shows only the parts that the cache holds.

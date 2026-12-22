@@ -35,6 +35,11 @@ export function listHref(list: CacheList, name: string, fromServer = false) {
   return { to: "/cache/", search } as const
 }
 
+// The link to the whole cache: no open name, no search and no filter. The order stays.
+export function wholeHref(list: CacheList) {
+  return listHref({ ...list, text: "", state: null }, ROOT)
+}
+
 // Printable ASCII with no space, which is what a name in the text form holds.
 const GRAPHIC = /^[\x21-\x7e]*$/
 

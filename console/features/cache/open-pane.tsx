@@ -1,4 +1,4 @@
-import { RiArrowLeftSLine, RiArrowRightSLine } from "@remixicon/react"
+import { RiArrowLeftSLine, RiArrowRightSLine, RiCloseLine } from "@remixicon/react"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
 import { useQuery } from "@tanstack/react-query"
 import { Fragment, useId, useMemo, useState } from "react"
@@ -18,7 +18,7 @@ import {
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Answers, Delegation, ForwardLine } from "@/features/cache/entries"
 import { type Flushes, NameFlushes } from "@/features/cache/flush"
-import { type CacheList, listHref, marksOf, noteOf } from "@/features/cache/list"
+import { type CacheList, listHref, marksOf, noteOf, wholeHref } from "@/features/cache/list"
 import { Marks } from "@/features/cache/marks"
 import { cacheQuery } from "@/features/cache/reads"
 import { answerCount, childName, crumbsAbove, nameFlushes } from "@/features/cache/view"
@@ -99,10 +99,22 @@ function NameHeading({ list, name, view, flushes }: HeadingProps) {
   const note = view ? noteOf(view) : null
   return (
     <div className="flex flex-col items-start gap-3">
-      <div className="flex min-w-0 flex-col gap-1">
-        <Crumbs list={list} name={name} />
-        <h2 className="font-mono text-lg font-semibold break-all">{view?.name ?? name}</h2>
-        {note ? <p className="text-muted-foreground text-sm tabular-nums">{t(note.key, note.values)}</p> : null}
+      <div className="flex w-full items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <Crumbs list={list} name={name} />
+          <h2 className="font-mono text-lg font-semibold break-all">{view?.name ?? name}</h2>
+          {note ? <p className="text-muted-foreground text-sm tabular-nums">{t(note.key, note.values)}</p> : null}
+        </div>
+        {/* A narrow page has "Back to the list" in its place. */}
+        <NavLink
+          {...listHref(list, ROOT)}
+          resetScroll={false}
+          aria-label={t("cache.close")}
+          title={t("cache.close")}
+          className={cn(buttonVariants({ variant: "ghost", size: "icon-sm" }), "hidden @4xl:inline-flex")}
+        >
+          <RiCloseLine aria-hidden="true" />
+        </NavLink>
       </div>
       {view ? <NameFlushes flushes={flushes} name={view.name} kinds={nameFlushes(view)} /> : null}
     </div>
@@ -110,7 +122,8 @@ function NameHeading({ list, name, view, flushes }: HeadingProps) {
 }
 
 // The names above the open name, from the root down, as links: the way up. The heading under them
-// names the name itself. The root shows as "All names", not as its dot.
+// names the name itself. The root shows as "Whole cache", not as its dot, and its link also clears the
+// search and the filter, as the row of that name in the list does.
 function Crumbs({ list, name }: { list: CacheList; name: string }) {
   const { t } = useTranslation()
   return (
@@ -122,9 +135,14 @@ function Crumbs({ list, name }: { list: CacheList; name: string }) {
             <BreadcrumbItem>
               <BreadcrumbLink
                 className={index === 0 ? "font-sans" : undefined}
-                render={<NavLink {...listHref(list, crumb.name, true)} resetScroll={false} />}
+                render={
+                  <NavLink
+                    {...(crumb.name === ROOT ? wholeHref(list) : listHref(list, crumb.name, true))}
+                    resetScroll={false}
+                  />
+                }
               >
-                {crumb.name === ROOT ? t("cache.root") : crumb.label}
+                {crumb.name === ROOT ? t("cache.whole") : crumb.label}
               </BreadcrumbLink>
             </BreadcrumbItem>
           </Fragment>
