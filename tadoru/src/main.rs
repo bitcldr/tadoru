@@ -293,6 +293,16 @@ enum Command {
         #[command(subcommand)]
         what: cli::TsigCommand,
     },
+    /// The client identity of zone transfers: the key and certificate that this node shows to a
+    /// primary that asks for mutual TLS.
+    ///
+    /// While the server runs, it asks the server over the socket, as root or as the user of the
+    /// server. With the server stopped, it reads the files and writes nothing, as the account that
+    /// owns the state root.
+    Transfer {
+        #[command(subcommand)]
+        what: cli::TransferCommand,
+    },
     /// Say what a pattern matches, before you write it or after it is running.
     ///
     /// With a pattern first, it tests that pattern against the names after it, and the
@@ -587,6 +597,20 @@ fn main() -> std::process::ExitCode {
         return cli::tsig(what, &roots);
     }
 
+    // The client identity of transfers: over the socket while the server runs, and read from the
+    // files under the state root's lock with it stopped.
+    if let Some(Command::Transfer { what }) = args.command.clone() {
+        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
+            Ok(bootstrap) => bootstrap,
+            Err(error) => {
+                eprintln!("tadoru transfer: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let roots = Roots::resolve(&args.roots(), &bootstrap);
+        return cli::transfer(what, &roots);
+    }
+
     // A record that a tool computes from a file, which reads no root, and the export and the import
     // of a zone, which read `bootstrap.toml` for the roots. Only those two read it, so a damaged
     // file does not stop `zone tlsa`.
@@ -732,6 +756,7 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
         | Command::Acme { .. }
         | Command::Secret { .. }
         | Command::Tsig { .. }
+        | Command::Transfer { .. }
         | Command::RegexTest { .. }
         | Command::Zone { .. }
         | Command::Health { .. }

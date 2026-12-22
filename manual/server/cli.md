@@ -15,7 +15,7 @@ the server is reading.
 
 ```
 tadoru [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
-        [config|accounts|blocklist|blocking|cache|acme|secret|tsig|regex-test|zone|health|dig|backup|restore|rewrite] ...
+        [config|accounts|blocklist|blocking|cache|acme|secret|tsig|transfer|regex-test|zone|health|dig|backup|restore|rewrite] ...
 ```
 
 ## The flags every command takes
@@ -82,6 +82,7 @@ one command's own.
 | `secret clear`      | Works. The server clears the secret                             |
 | `secret list`       | Needs it. It reads which secrets the server holds               |
 | `tsig list`, `tsig add`, `tsig remove` | Works. The server lists, adds or removes the TSIG key, sent over its socket |
+| `transfer identity` | Works. It asks the server over its socket, or reads the files with the server stopped. `--make` and `--replace` need the server running |
 | `health`            | Needs it. It reads the running server over the socket           |
 | `dig`               | Works. It asks from its own process, and needs no server        |
 | `backup`            | Works. With the lock where it is free, and live where it is not |
@@ -140,7 +141,8 @@ state root yet. Start the server once, and run the command again.
 With the server stopped, `tadoru backup` and each command that takes the lock also look for
 `state.sqlite`, the state file that a start makes. They look before they make a directory and
 before they read standard input. Five commands do not look: `tadoru restore`, `tadoru rewrite`,
-`tadoru secret`, `tadoru zone export` and `tadoru zone witness list`. Where the file is not there,
+`tadoru secret`, `tadoru zone export` and `tadoru zone witness list`. Neither does `tadoru transfer
+identity`, which takes the lock as `tadoru secret` does. Where the file is not there,
 the command refuses, makes no directory and no file, and says that no server made it yet. Where
 the marker `state.sqlite.aside` of a cut-short publication stands, it says to start the server to
 finish it. `tadoru restore` takes a state root with no state file, and the next start makes the
@@ -1915,6 +1917,82 @@ came. It ends with 1 where a change was refused, failed or is not certain:
   the key, remove it and make it again.
 - A made secret that did not reach standard output, as through a closed pipe, is lost with it: the
   key is in place, so remove it and make it again.
+
+## `tadoru transfer`
+
+The client identity of zone transfers is the key and the certificate that this node shows to a
+primary that asks for mutual TLS, when a secondary zone names `primary_client_certificate = true`
+([Zones](zones.md)). A primary allows this node by the pin of the key. `tadoru transfer identity`
+prints that pin, and makes the identity where the node has none.
+
+```bash
+sudo -u tadoru tadoru transfer identity
+sudo -u tadoru tadoru transfer identity --make
+```
+
+| Command             | Argument | Options               |
+| ------------------- | -------- | --------------------- |
+| `transfer identity` | None     | `--make`, `--replace` |
+
+Without an option, the command prints two lines. The first is the pin of the key and the fingerprint
+of the certificate:
+
+```text
+key SHA-256 mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8=, certificate SHA-256 3F:9A:...:C1
+valid from 2026-11-30 00:53:20 UTC until 2036-11-27 00:53:20 UTC
+```
+
+Give the key SHA-256 to each primary, as an entry of `client_certificate` of its transfer rule. The
+certificate is valid for ten years, and nothing renews it: the pin stays until a replace.
+
+- `--make` makes the identity where the node has none, and is refused where it has one. A zone that
+  names `primary_client_certificate = true` makes it too.
+- `--replace` makes a new identity, with a new pin, in place of the one in force, or makes the first
+  one where none is. Each primary that pinned the old key then refuses this node until it gets the
+  new pin, so run it on purpose. The two options are refused together, with exit code 2.
+
+Both ask the server, which makes the identity. The key never leaves the server and is not printed.
+
+### While the server runs
+
+The command goes over the socket, as root or as the user of the server, and needs no account. The
+server takes the word of the operating system for these two users on the socket, as for an admin on
+these routes alone ([Accounts](accounts.md)). The command finds the server, and checks the process
+that answers, as [`tadoru secret`](#while-the-server-runs) does. Once the command has asked the
+server, it never reads or writes the files itself.
+
+A read asks once and never tries again. Where the server answers that a backup or a change of the
+identity holds its store, the command says so, shows no pin, and ends with exit code 1: the server
+never shows the old pin while a change is not settled. Run it again in a few seconds. If it stays
+busy, an earlier change did not settle: the next change of the identity tries the put-back that it
+owes first, and a restart of the server loads the store again.
+[A client identity that the API will not show or make](troubleshooting.md#a-client-identity-that-the-api-will-not-show-or-make)
+gives each answer.
+
+A make is never sent twice. A refusal says `nothing changed` only where the server made nothing. An
+answer that does not come, or that the command does not know, such as a request that outlasted its
+bound, says `it is not known whether the client identity changed`. Then run `tadoru transfer
+identity` and compare the key with the one you had, before you run the make again.
+
+The reason that the server gives for an identity that does not read, or a store that does not open,
+is printed after the words of the command, with each character outside printable ASCII written as
+`\u{..}` and at most 512 characters.
+
+### With the server stopped
+
+With no option, the command reads `pki/transfer-client/` and writes nothing: it removes no directory,
+syncs nothing and takes no lock of the store. It runs as the account that owns the state root,
+usually `tadoru`, and holds the lock of the state root until it ends, as `tadoru secret` does, with
+the same refusals. It judges the files as the server does at its start, so an identity that the
+server calls unreadable is unreadable here too. A third line says that the files were read. `--make`
+and `--replace` are refused with `nothing changed`: start the server first.
+
+### Exit codes
+
+Exit code 0 where the command printed an identity, or made or replaced one. Exit code 1 for every
+refusal, failure or answer that is not known: no identity yet, an identity that does not read, a
+store that does not open, a busy store, an identity that exists, a server that refused the user, an
+older server, and a make whose result is not known. Exit code 2 for options that cannot go together.
 
 ## `tadoru health`
 

@@ -26,6 +26,7 @@ pub use health::health;
 pub use regex_test::{regex_pattern, regex_running};
 pub use rewrite::{RewriteStore, rewrite, selection_refusal};
 pub use secret::{SecretCommand, secret};
+pub use transfer::{TransferCommand, transfer};
 pub use tsig::{TsigCommand, tsig};
 pub use zone_command::{ZoneCommand, zone};
 
@@ -52,6 +53,7 @@ mod restore_witness;
 mod restore_zones;
 mod rewrite;
 mod secret;
+mod transfer;
 mod tsig;
 mod witness;
 mod zone_change;
