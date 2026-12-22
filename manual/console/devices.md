@@ -117,9 +117,10 @@ come in the order of the file.
 - "Blocking": "On" means that the group blocks names. "Off" in yellow-brown means that the group
   blocks nothing.
 - "Lists": the blocklists that the group uses.
-  - "All lists": the group uses every blocklist of the server. Under it, in small text, are the
-    names of the lists that the server has now.
-  - The names of the lists: the group uses only these lists.
+  - "All 12 lists": the group uses every blocklist of the server, also one that you add later. The number
+    is the count of the lists now. To see their names, click it or put the pointer on it.
+  - One or two names, or a count such as "5 lists": the group uses only these lists. Click the count to
+    see their names.
   - "No lists": the group uses no blocklist.
 - "Own rules": the rules that `clients.toml` gives to this group only, for example "2 blocked, 1
   allowed". "None" means that the group has no rules of its own.
