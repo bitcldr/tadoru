@@ -35,7 +35,7 @@ test("a primary zone gives the kind, the state, the serial and the records", () 
 
 test("one record uses the singular, and records that are off show their count", () => {
   assert.equal(zoneHeader(zone({ serial: 1, records: 1 }), NOW, "en", t).records, "1 record.")
-  assert.equal(zoneHeader(zone({ serial: 1, records: 9, records_off: 1 }), NOW, "en", t).records, "9, 1 off.")
+  assert.equal(zoneHeader(zone({ serial: 1, records: 9, records_off: 1 }), NOW, "en", t).records, "9 records, 1 off.")
 })
 
 test("a zone with no count has no records line, and a zone with no serial shows a dash", () => {

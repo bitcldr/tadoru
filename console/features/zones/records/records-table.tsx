@@ -13,7 +13,7 @@ import { RecordActions } from "@/features/zones/records/record-actions"
 import type { RecordLine } from "@/lib/api/zones"
 import { textOf } from "@/lib/phrase"
 import { pageMoves, pageOfStart, pagePlace } from "@/lib/pages"
-import { changedPages, PAGE_SIZES, pagerShows, placePhrase } from "@/features/zones/records/record-pages"
+import { changedPages, PAGE_SIZES, type PageSize, pagerShows, placePhrase } from "@/features/zones/records/record-pages"
 import { editedData, editOnto, type RecordEdit, setOfLine } from "@/features/zones/records/records-draft"
 import { rowMark, type RowMark } from "@/features/zones/records/row-marks"
 import { type NoteLine, noteLines, notesOfLine } from "@/features/zones/records/notes"
@@ -59,6 +59,7 @@ export type RecordsEditing = {
 // lives in the page of the zone, so it stays.
 export function RecordsTable({
   records,
+  every = records,
   apex,
   more,
   size,
@@ -66,7 +67,9 @@ export function RecordsTable({
   editing,
   readAt,
 }: {
+  // The records that the table shows, which a search narrows, and every loaded one.
   records: readonly RecordLine[]
+  every?: readonly RecordLine[]
   // The time of the read, in seconds since 1970, for an expiry time that has
   // passed.
   readAt: number
@@ -74,8 +77,8 @@ export function RecordsTable({
   // The server holds more records than the page loaded.
   more: boolean
   // The records a page, one of PAGE_SIZES, and the change of it.
-  size: number
-  onSize: (size: number) => void
+  size: PageSize
+  onSize: (size: PageSize) => void
   editing?: RecordsEditing
 }) {
   const { t } = useTranslation()
@@ -102,9 +105,9 @@ export function RecordsTable({
   }
   return (
     <div ref={box} className="flex scroll-mt-4 flex-col gap-3">
-      <Rows ref={table} lines={lines} apex={apex} editing={editing} readAt={readAt} records={records} />
+      <Rows ref={table} lines={lines} apex={apex} editing={editing} readAt={readAt} records={every} />
       {pagerShows(records.length, more) ? (
-        <Pager<number>
+        <Pager<PageSize>
           words={{ label: t("zones.pages.label"), size: t("zones.pages.size") }}
           place={textOf(placePhrase(place, more), t)}
           sizes={PAGE_SIZES}
@@ -163,7 +166,7 @@ const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
   },
   type: { head: "w-24", cell: "max-md:order-1 max-md:shrink-0 max-md:self-center max-md:text-muted-foreground" },
   ttl: {
-    head: "w-24 text-right",
+    head: "w-36 text-right",
     cell: "text-right [&>span]:items-end max-md:order-3 max-md:mt-0.5 max-md:flex max-md:shrink-0 max-md:items-baseline max-md:text-left max-md:[&>span]:items-start",
   },
   data: { cell: "max-md:order-3 max-md:mt-0.5 max-md:min-w-0 max-md:flex-1" },
@@ -347,12 +350,12 @@ function ActionsCell({ row }: { row: RecordRow }) {
   )
 }
 
-// A count of seconds with its short form under it, such as 3600 and (1h).
+// A count of seconds with its short form after it, such as 3600 (1h).
 function Seconds({ value, className = "" }: { value: string; className?: string }) {
   const { i18n } = useTranslation()
   const short = durationText(Number(value), i18n.language)
   return (
-    <span className={`flex flex-col tabular-nums ${className}`}>
+    <span className={`flex flex-wrap justify-end gap-x-1.5 tabular-nums max-md:justify-start ${className}`}>
       <span>{value}</span>
       {short === null ? null : <span className="text-muted-foreground">({short})</span>}
     </span>
@@ -389,9 +392,14 @@ function DataValue({
     )
   }
   return (
-    <dl className={`grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 ${className}`}>
+    // The fields stand one after the other, so most records take one line. A phone has a line for each.
+    <dl
+      className={`grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 md:flex md:flex-wrap md:gap-x-5 ${className}`}
+    >
       {view.fields.map((field) => (
-        <Field key={field.label} field={field} />
+        <div key={field.label} className="contents md:flex md:min-w-0 md:gap-x-2">
+          <Field field={field} />
+        </div>
       ))}
     </dl>
   )

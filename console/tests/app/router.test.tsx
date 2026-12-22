@@ -55,10 +55,10 @@ test("the route of a zone opens another address as it is, also a zone whose id i
   }
 })
 
-test("the route of a zone keeps id and panel of the search as text, and drops every other key", () => {
+test("the route of a zone keeps id, panel, tab, q and type of the search as text, and drops every other key", () => {
   const validate = makeRouter(makeQueryClient()).routesById["/dashboard/zones/$id"].options.validateSearch
   assert.equal(typeof validate, "function")
   const run = validate as (search: Record<string, unknown>) => unknown
-  assert.deepEqual(run({ id: "a", panel: "transfers", tab: "x", n: 1 }), { id: "a", panel: "transfers" })
+  assert.deepEqual(run({ id: "a", panel: "transfers", tab: "x", n: 1 }), { id: "a", panel: "transfers", tab: "x" })
   assert.deepEqual(run({ panel: 2 }), {})
 })

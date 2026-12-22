@@ -71,7 +71,7 @@ test("the panel shows a rule of the zone with a key alone, and a rule with netwo
     notify: [],
   }
   playServer(replication)
-  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/?tab=settings" })
   await documentSettled(queryClient, "loaded")
   await screen.findByRole("heading", { name: words("zones.transfers.title") })
   assert.equal(await lineOf("xfr.example"), words("settings.table.ruleKey_one", { keys: "xfr.example" }))
@@ -87,7 +87,7 @@ test("the panel shows a rule of the DNS settings with from null and a key", asyn
     { from: null, key: ["dns.example"] },
     { from: ["198.51.100.0/28"], key: null },
   ])
-  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/?tab=settings" })
   await documentSettled(queryClient, "loaded")
   assert.equal(await lineOf("dns.example"), words("settings.table.ruleKey_one", { keys: "dns.example" }))
   assert.equal(await lineOf("198.51.100.0/28"), words("settings.table.ruleFrom", { networks: "198.51.100.0/28" }))
@@ -106,7 +106,7 @@ test("the drawer adds, changes and removes keys, and a rule of keys alone sends 
     notify: [],
   }
   const { calls } = playServer(replication)
-  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/?tab=settings" })
   await documentSettled(queryClient, "loaded")
   await user.click(await screen.findByRole("button", { name: words("zones.edit.edit") }))
   const drawer = await screen.findByRole("dialog")
@@ -162,7 +162,7 @@ test("the drawer adds, changes and removes keys, and a rule of keys alone sends 
 test("Review on a rule with no network and no key asks for one under its networks", async () => {
   const user = userEvent.setup()
   const { calls } = playServer({ transfer: { allow: [{ key: ["xfr.example"] }] }, notify: [] })
-  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/?tab=settings" })
   await documentSettled(queryClient, "loaded")
   await user.click(await screen.findByRole("button", { name: words("zones.edit.edit") }))
   const drawer = await screen.findByRole("dialog")
@@ -180,7 +180,7 @@ test("Review on a rule with no network and no key asks for one under its network
 async function openedDrawer(saved?: () => Response) {
   const user = userEvent.setup()
   const { calls } = playServer({ transfer: { allow: [{ key: ["xfr.example"] }] }, notify: [] }, [], saved)
-  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/?tab=settings" })
   await documentSettled(queryClient, "loaded")
   await user.click(await screen.findByRole("button", { name: words("zones.edit.edit") }))
   const drawer = await screen.findByRole("dialog")
@@ -232,7 +232,7 @@ test("the drawer edits the pins and the switch of TLS or QUIC, and a rule of pin
     notify: [],
   }
   const { calls } = playServer(replication)
-  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/?tab=settings" })
   await documentSettled(queryClient, "loaded")
   // The panel shows the pin and the channel of rule 1.
   assert.equal(
@@ -286,7 +286,7 @@ test("a 422 at transfer.allow[0].client_certificate[0] shows the words of the se
       setting: "transfer.allow[0].client_certificate[0]",
     }),
   )
-  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/?tab=settings" })
   await documentSettled(queryClient, "loaded")
   await user.click(await screen.findByRole("button", { name: words("zones.edit.edit") }))
   const drawer = await screen.findByRole("dialog")

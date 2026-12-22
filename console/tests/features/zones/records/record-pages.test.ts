@@ -13,14 +13,14 @@ import { pagePlace } from "../../../../lib/pages.ts"
 const line = (n: number) => ({ record: `r${n}.home.arpa. 300 IN A 192.168.1.${n}`, off: false })
 const lines = (count: number) => Array.from({ length: count }, (_, n) => line(n))
 
-test("a page shows 10 records until the user picks 20, 50 or 100", () => {
-  assert.equal(RECORDS_SHOWN, 10)
-  assert.deepEqual(PAGE_SIZES, [10, 20, 50, 100])
+test("a page shows 25 records until the user picks 50 or 100", () => {
+  assert.equal(RECORDS_SHOWN, 25)
+  assert.deepEqual(PAGE_SIZES, [25, 50, 100])
 })
 
-test("the pager shows for more than one page of 10, or when the server holds more", () => {
-  assert.equal(pagerShows(10, false), false)
-  assert.equal(pagerShows(11, false), true)
+test("the pager shows for more than one page of 25, or when the server holds more", () => {
+  assert.equal(pagerShows(25, false), false)
+  assert.equal(pagerShows(26, false), true)
   assert.equal(pagerShows(10, true), true)
   assert.equal(pagerShows(0, false), false)
 })

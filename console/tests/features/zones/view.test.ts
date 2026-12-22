@@ -17,9 +17,12 @@ import {
   needsAddresses,
   oneLabel,
   panelStep,
+  transfersTab,
   readsRecords,
   zoneRows,
   zoneState,
+  zoneTab,
+  zoneTabs,
 } from "../../../features/zones/view.ts"
 
 const NOW = Date.UTC(2026, 9, 21, 12, 0, 0)
@@ -550,4 +553,21 @@ test("a local root takes no change of records and shows no transfers panel", () 
   assert.equal(turnOnToEdit(localRoot({ enabled: false }), "admin"), false)
   assert.equal(draftWaits(localRoot(), "admin", 1), "kind")
   assert.equal(panelStep("transfers", { zone: localRoot(), problem: null, reading: false }, "ready"), "drop")
+})
+
+test("a primary zone opens on its records, a catalog zone on its members, and another kind has no tab", () => {
+  assert.deepEqual(zoneTabs("primary"), ["records", "settings"])
+  assert.deepEqual(zoneTabs("catalog"), ["members", "records"])
+  for (const kind of ["secondary", "stub", "local_root", "secondary_catalog"]) assert.deepEqual(zoneTabs(kind), [])
+})
+
+test("the tab of the address opens, and a word that no tab has opens the first one", () => {
+  assert.equal(zoneTab(zoneTabs("primary"), "settings"), "settings")
+  assert.equal(zoneTab(zoneTabs("primary"), undefined), "records")
+  assert.equal(zoneTab(zoneTabs("catalog"), "settings"), "members")
+})
+
+test("the transfers panel is in the settings of a primary zone, and in the first tab of a catalog zone", () => {
+  assert.equal(transfersTab("primary"), "settings")
+  assert.equal(transfersTab("catalog"), undefined)
 })

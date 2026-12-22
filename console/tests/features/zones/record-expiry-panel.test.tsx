@@ -61,7 +61,7 @@ async function panel(): Promise<HTMLElement> {
 async function moveAndSave(recordExpiry: boolean | (() => Record<string, unknown>), saved?: () => Response) {
   const user = userEvent.setup()
   const { calls } = playServer(recordExpiry, saved)
-  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/?tab=settings" })
   await documentSettled(queryClient, "loaded")
   await user.click(within(await panel()).getByRole("button", { name: words("zones.edit.edit") }))
   const drawer = await screen.findByRole("dialog", { name: words("zones.recordExpiry.titleOf", { name: "home.arpa" }) })
@@ -76,7 +76,7 @@ async function moveAndSave(recordExpiry: boolean | (() => Record<string, unknown
 
 test("the panel shows the switch of the zone, on or off, with its line", async () => {
   playServer(true)
-  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/?tab=settings" })
   await documentSettled(queryClient, "loaded")
   const shown = await panel()
   assert.equal(within(shown).getAllByText(words("settings.on")).length, 1)
@@ -90,7 +90,7 @@ test("a zone whose read has no record_expiry shows no panel", async () => {
     if (path === "/api/zones/home/records") return json({ records: [], version: "v1", zone: "home" }, 200)
     return undefined
   })
-  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/?tab=settings" })
   await documentSettled(queryClient, "loaded")
   await screen.findByRole("heading", { name: words("zones.transfers.title") })
   assert.equal(screen.queryAllByRole("heading", { name: words("zones.recordExpiry.title") }).length, 0)
@@ -168,7 +168,7 @@ test("another refusal of the switch shows the words of the server under it", asy
 
 test("a viewer sees the panel with no Edit and no line about a thaw", async () => {
   playServer(false)
-  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/?tab=settings" })
   session.set({ identity: { id: "2", user: "vic", role: "viewer" }, csrf: "token-2" })
   await documentSettled(queryClient, "loaded")
   const shown = await panel()
@@ -179,7 +179,7 @@ test("a viewer sees the panel with no Edit and no line about a thaw", async () =
 
 test("a writer of a frozen zone sees Thaw the zone first in place of Edit", async () => {
   playServer(() => ({ record_expiry: true, state: "frozen" }))
-  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/?tab=settings" })
   await documentSettled(queryClient, "loaded")
   const shown = await panel()
   assert.equal(within(shown).getAllByText(words("zones.thawFirst")).length, 1)
@@ -190,7 +190,7 @@ test("a new read moves a switch that the user did not move onto it", async () =>
   const user = userEvent.setup()
   const server = { record_expiry: false }
   playServer(() => ({ ...server }))
-  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/?tab=settings" })
   await documentSettled(queryClient, "loaded")
   await user.click(within(await panel()).getByRole("button", { name: words("zones.edit.edit") }))
   const drawer = await screen.findByRole("dialog", { name: words("zones.recordExpiry.titleOf", { name: "home.arpa" }) })

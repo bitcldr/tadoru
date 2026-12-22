@@ -212,6 +212,11 @@
   body {
     @apply bg-background text-foreground;
   }
+  /* Each control that a click works on shows the hand, not only a link. */
+  button:not(:disabled, [data-disabled], [aria-disabled="true"]),
+  summary {
+    cursor: pointer;
+  }
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
@@ -220,6 +225,12 @@
       transition-duration: 0.01ms !important;
     }
   }
+}
+
+/* The items of a menu and of a choice show the hand as the buttons do. The rule is outside the
+   layers, so it wins over the arrow of the shadcn parts, which the console does not edit. */
+:is([role^="menuitem"], [role="option"]):not([data-disabled], [aria-disabled="true"]) {
+  cursor: pointer;
 }
 
 /* The backdrop of a form drawer dims the page a little and does not blur it, so the table

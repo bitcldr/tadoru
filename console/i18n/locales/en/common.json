@@ -3288,7 +3288,7 @@
     "headerStatic": "Stub, from its files.",
     "headerRecords_one": "{{count}} record.",
     "headerRecords": "{{count}} records.",
-    "headerRecordsOff": "{{records}}, {{off}} off.",
+    "headerRecordsOff": "{{records}} records, {{off}} off.",
     "addTitle": "Add a zone",
     "idHelp": "The name of its folder on the server. If the name changes, the id stays the same.",
     "nameServer": "Name server",
@@ -3323,6 +3323,27 @@
     "loadMore_one": "Load the next {{count}} record",
     "loadMore": "Load the next {{count}} records",
     "recordsMoved": "The records changed while they loaded. They are read again from the start.",
+    "tabs": {
+      "label": "Parts of the zone",
+      "members": "Members",
+      "records": "Records",
+      "settings": "Settings"
+    },
+    "find": {
+      "label": "Find a record",
+      "hint": "Name, data or comment",
+      "clear": "Clear the search",
+      "types": "Show only one type",
+      "count": "{{total, number}}",
+      "found_one": "{{count, number}} record matches",
+      "found": "{{count, number}} records match",
+      "reading_one": "{{count, number}} record matches so far. The page reads the rest of the zone.",
+      "reading": "{{count, number}} records match so far. The page reads the rest of the zone.",
+      "none": "No record matches",
+      "showAll": "Show all records",
+      "hidden_one": "This list leaves out {{count, number}} record that you changed.",
+      "hidden": "This list leaves out {{count, number}} records that you changed."
+    },
     "pages": {
       "label": "Pages of records",
       "place": "{{first}}–{{last}} of {{total}}",
