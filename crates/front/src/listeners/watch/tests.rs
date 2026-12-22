@@ -1326,15 +1326,12 @@ mod pkcs12 {
         );
     }
 
-    /// The file is replaced between the try and the publish. The value is committed, the reload
-    /// fails with the cause, the old certificate serves, and the health names it. Break: publish
-    /// what the try read, with no second read.
+    /// The file is replaced between the try and the write: the value was tried on another file, so
+    /// the write is refused, and nothing changes. The old certificate serves. Break: write with no
+    /// check that the path still names the file that the try read.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_file_replaced_after_the_try_fails_the_reload() {
-        for (replacement, failure) in [
-            ("p256-empty.p12", tadoru_core::ReloadFailure::DoesNotOpen),
-            ("mismatch.p12", tadoru_core::ReloadFailure::Refused),
-        ] {
+    async fn a_file_replaced_after_the_try_refuses_the_write() {
+        for replacement in ["p256-empty.p12", "mismatch.p12"] {
             let task = task12(|parts| {
                 let file = parts.file.clone();
                 after_try(move || replace(&file, &fixture(replacement), 0o600))
@@ -1345,13 +1342,13 @@ mod pkcs12 {
                 .await;
             assert_eq!(
                 done,
-                Ok(crate::secrets::Done::Committed {
-                    reload: tadoru_core::Reload::Failed(failure)
-                }),
+                Err(crate::secrets::Failure::Unwritten(crate::secrets::Failed {
+                    step: crate::secrets::Step::FileMoved,
+                    cause: crate::secrets::Cause::System(None),
+                })),
                 "{replacement}"
             );
-            assert_eq!(task.parts.content(), Some((digest_of("p256.p12"), true)));
-            assert!(task.parts.problem().is_some(), "{replacement}");
+            assert_eq!(task.parts.content(), Some((digest_of("p256.p12"), false)));
         }
     }
 

@@ -17,6 +17,7 @@ fn tried(book: &Book, path: &str, command: Option<&str>) -> &'static str {
         Tries::One(Password::Set(value)) if value.expose() == "other" => "stage",
         Tries::One(_) => "in place",
         Tries::StageThen(..) => "both",
+        Tries::Pinned(..) => "pinned",
         Tries::NotDurable => "refused",
     }
 }

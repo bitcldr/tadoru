@@ -2176,6 +2176,10 @@ const PART_WRITES: &[PartWrite] = &[
                 "the steps of each command that the applier runs, in the one write path of the configuration, and their tests",
             ),
             (
+                "crates/front/src/secrets/pair/tests.rs",
+                "a test of a change of the PKCS #12 file whose save fails the write of activated in the ledger of its state root",
+            ),
+            (
                 "crates/tasks/src/record_prune/tests/rounds.rs",
                 "a test of the prune of records that fills a ledger",
             ),

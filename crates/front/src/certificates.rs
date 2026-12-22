@@ -188,6 +188,12 @@ pub(crate) enum Refusal {
         path.display()
     )]
     Pkcs12NotDurable { path: PathBuf },
+    #[error(
+        "node.toml: tls_pkcs12_file names {}, which is no longer the file whose password was \
+         tried. Nothing changed. Send the change again",
+        path.display()
+    )]
+    Pkcs12Moved { path: PathBuf },
 }
 
 impl Refusal {
@@ -213,7 +219,8 @@ impl Refusal {
             | Self::SecretUnreadable { .. }
             | Self::Pkcs12Unopened { .. }
             | Self::Pkcs12Judged { .. }
-            | Self::Pkcs12NotDurable { .. } => PKCS12_SETTING,
+            | Self::Pkcs12NotDurable { .. }
+            | Self::Pkcs12Moved { .. } => PKCS12_SETTING,
         }
     }
 
@@ -393,6 +400,11 @@ impl Stamp {
             .map(|metadata| Self::of(&metadata))
     }
 
+    /// The device and the inode of the file that the stamp names.
+    pub(crate) fn identity(&self) -> (u64, u64) {
+        (self.device, self.inode)
+    }
+
     fn of(metadata: &std::fs::Metadata) -> Self {
         Self {
             device: metadata.dev(),
@@ -413,6 +425,11 @@ pub(crate) struct Observed {
 }
 
 impl Observed {
+    /// The device and the inode of the certificate file that the read opened.
+    pub(crate) fn certificate_identity(&self) -> FileJudged {
+        self.certificate.map(|stamp| stamp.identity())
+    }
+
     /// The metadata of the two PEM paths now, by `stat`, which opens no file and reads no key. A
     /// path that does not stat is `None`.
     pub(crate) fn of(files: &TlsFiles) -> Self {
@@ -480,6 +497,25 @@ pub(crate) fn see_source(source: Source<'_>, book: &Book, command: Option<&Comma
             let entry = book.entry(NodeSecret::TlsPkcs12Password);
             let mut seen = match tries_for(book, file, command) {
                 Tries::One(password) => see_pkcs12(file, password),
+                Tries::Pinned(_, pinned) if identity_at(file) != Some(pinned.identity) => Seen {
+                    observed: Observed::default(),
+                    loaded: Err(Refusal::Pkcs12Moved {
+                        path: file.to_owned(),
+                    }),
+                    password_generation: None,
+                    attempt: 0,
+                },
+                Tries::Pinned(stage, pinned) => {
+                    let mut observed = Observed::default();
+                    let loaded =
+                        see_pinned(pinned, Password::Set(stage), &mut observed.certificate);
+                    Seen {
+                        observed,
+                        loaded,
+                        password_generation: None,
+                        attempt: 0,
+                    }
+                }
                 Tries::StageThen(stage, then) => {
                     let mut observed = Observed::default();
                     let loaded = load_pkcs12_any(
@@ -513,6 +549,9 @@ pub(crate) fn see_source(source: Source<'_>, book: &Book, command: Option<&Comma
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Tries<'a> {
     One(Password<'a>),
+    /// The staged password alone, on the descriptor of the file that its try judged. A path whose
+    /// file is no longer that one, by its device and inode, is refused, and no read opens it.
+    Pinned(&'a Secret, &'a Pinned),
     /// The staged password, then this one, on one read of the file.
     StageThen(&'a Secret, Password<'a>),
     /// A promote is not durable yet, and this read is of another file: refused.
@@ -534,7 +573,10 @@ pub(crate) fn tries_for<'a>(book: &'a Book, path: &Path, command: Option<&Comman
     match &book.staging {
         Staging::Promoting { path: staged, .. } if staged != path => Tries::NotDurable,
         Staging::Staged(stage) if command == Some(&stage.record.command) => {
-            Tries::One(Password::Set(&stage.value))
+            match stage.pinned.as_deref() {
+                Some(pinned) => Tries::Pinned(&stage.value, pinned),
+                None => Tries::One(Password::Set(&stage.value)),
+            }
         }
         Staging::Staged(stage) if stage.activated_at.is_some() && stage.record.path == path => {
             Tries::StageThen(&stage.value, in_place)
@@ -543,13 +585,258 @@ pub(crate) fn tries_for<'a>(book: &'a Book, path: &Path, command: Option<&Comman
     }
 }
 
-/// Which of the two passwords opens the PKCS #12 file at `path`, and serves from it: `first`,
-/// then `then`, on one read of the file.
-pub(crate) fn pkcs12_opens(path: &Path, first: &Secret, then: Password<'_>) -> Opens {
+/// A PKCS #12 file that a change names, opened once with no wait and judged a regular file, before
+/// any lock. The try, the save of the change and its end read this descriptor, so no read of the
+/// live change opens the path again under the locks.
+#[derive(Debug)]
+pub(crate) struct Pinned {
+    file: File,
+    path: PathBuf,
+    /// The device and the inode of the descriptor.
+    pub(crate) identity: (u64, u64),
+}
+
+/// Open the PKCS #12 file at `path` with no wait for a writer, and refuse it where it is not a
+/// regular file: a pipe, a socket, a device or a directory. The open follows links, as every read
+/// of the file does.
+pub(crate) fn pkcs12_kind(path: &Path) -> Result<Pinned, Refusal> {
     let mut stamp = None;
-    let Ok(buffer) = pkcs12_read(path, None, &mut stamp) else {
-        return Opens::Neither;
+    let (file, metadata) = Named::new(PKCS12_SETTING, path).opened(&mut stamp)?;
+    Ok(Pinned {
+        file,
+        path: path.to_owned(),
+        identity: (metadata.dev(), metadata.ino()),
+    })
+}
+
+impl Pinned {
+    /// Sync the file, then each directory of its path from the one that holds it up to the root,
+    /// so a power cut after the change keeps the bytes that its try judged at the path that its
+    /// revision names, new directories of the path included. A file that does not sync fails the
+    /// change. A directory that does not open or sync, as one of mode 0710 that the server can
+    /// pass and not read, is skipped, and the answer names it with its error, for a warning: the
+    /// operator keeps that entry durable. Where the path is a link, its directories are synced,
+    /// and not those of the file it names.
+    pub(crate) fn make_durable(&self) -> std::io::Result<Vec<(PathBuf, std::io::Error)>> {
+        self.file.sync_all()?;
+        #[cfg(test)]
+        tests::synced(&self.path);
+        let mut skipped = Vec::new();
+        for directory in self.path.ancestors().skip(1) {
+            if directory.as_os_str().is_empty() {
+                continue;
+            }
+            let synced = rustix::fs::open(
+                directory,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(std::io::Error::from)
+            .and_then(|opened| File::from(opened).sync_all());
+            match synced {
+                Ok(()) => {
+                    #[cfg(test)]
+                    tests::synced(directory);
+                }
+                Err(error) => skipped.push((directory.to_owned(), error)),
+            }
+        }
+        Ok(skipped)
+    }
+}
+
+/// Whether an open of a file follows a link at its last name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follow {
+    Links,
+    NoLink,
+}
+
+/// Why [`regular_open`] gave no file.
+#[derive(Debug)]
+pub enum Unregular {
+    /// The path names something that is not a regular file, with its metadata.
+    Kind(Box<std::fs::Metadata>),
+    Io(std::io::Error),
+    /// The read needs the pinned reopen, which is not available here.
+    Unpinned,
+}
+
+/// Whether [`regular_open`] may fall back to an open by the path where the pinned reopen through
+/// `/proc/self/fd` is not available.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pinning {
+    /// The read of a PKCS #12 file: with no pinned reopen, the file is not opened.
+    Required,
+    /// The read of a PEM file, as before the pinned reopen.
+    ByPathToo,
+}
+
+/// The words of a PKCS #12 file that is not opened, because no pinned reopen is available.
+pub const UNPINNED: &str = "the file is not opened, because a PKCS #12 file is read only through \
+                            /proc/self/fd of a handle that does no I/O: the PKCS #12 file needs \
+                            Linux with /proc mounted";
+
+/// Open the regular file at `path` for reading, with no I/O on anything else at the path. On
+/// Linux the path is opened once with `O_PATH`, which does no I/O on the object it names, and
+/// that handle is judged by `fstat`: a device, whose driver can block in an open, a FIFO, a socket
+/// or a directory is refused there. Then the same object is opened for reading through
+/// `/proc/self/fd` of the handle, with `O_NONBLOCK` and `O_NOCTTY`, so a swap of the path between
+/// the two steps reaches nothing, and the descriptor is judged again. Where `/proc` is not
+/// mounted, and on other systems, a read with [`Pinning::Required`] is refused with
+/// [`Unregular::Unpinned`]. With [`Pinning::ByPathToo`] the path is judged by its metadata and
+/// then opened, and the descriptor must be the file that was judged.
+pub fn regular_open(
+    path: &Path,
+    follow: Follow,
+    pinning: Pinning,
+) -> Result<(File, std::fs::Metadata), Unregular> {
+    let nofollow = match follow {
+        Follow::Links => OFlags::empty(),
+        Follow::NoLink => OFlags::NOFOLLOW,
     };
+    let reading = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC | nofollow;
+    let judged = |file: &File| file.metadata().map_err(Unregular::Io);
+    let fallback = |path: &Path| match pinning {
+        Pinning::Required => Err(Unregular::Unpinned),
+        Pinning::ByPathToo => by_path(path, reading),
+    };
+    #[cfg(target_os = "linux")]
+    let opened = {
+        use std::os::fd::AsRawFd as _;
+        let handle = rustix::fs::open(
+            path,
+            OFlags::PATH | OFlags::CLOEXEC | nofollow,
+            Mode::empty(),
+        )
+        .map_err(|errno| Unregular::Io(errno.into()))?;
+        let handle = File::from(handle);
+        let found = judged(&handle)?;
+        if !found.is_file() {
+            return Err(Unregular::Kind(Box::new(found)));
+        }
+        #[cfg(test)]
+        tests::handled(path);
+        let through = PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd()));
+        #[cfg(test)]
+        let through = tests::proc_of(through);
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+        match rustix::fs::open(&through, flags, Mode::empty()) {
+            Ok(descriptor) => (File::from(descriptor), found),
+            Err(rustix::io::Errno::NOENT) => fallback(path)?,
+            Err(errno) => return Err(Unregular::Io(errno.into())),
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let opened = fallback(path)?;
+    let (file, found) = opened;
+    let metadata = judged(&file)?;
+    if !metadata.is_file() || (metadata.dev(), metadata.ino()) != (found.dev(), found.ino()) {
+        return Err(Unregular::Kind(Box::new(metadata)));
+    }
+    Ok((file, metadata))
+}
+
+/// [`regular_open`] by the path: judged by its metadata, then opened with `flags`.
+fn by_path(path: &Path, flags: OFlags) -> Result<(File, std::fs::Metadata), Unregular> {
+    let found = match flags.contains(OFlags::NOFOLLOW) {
+        true => std::fs::symlink_metadata(path),
+        false => std::fs::metadata(path),
+    }
+    .map_err(Unregular::Io)?;
+    if !found.is_file() {
+        return Err(Unregular::Kind(Box::new(found)));
+    }
+    let descriptor = rustix::fs::open(path, flags, Mode::empty())
+        .map_err(|errno| Unregular::Io(errno.into()))?;
+    Ok((File::from(descriptor), found))
+}
+
+/// The device and the inode of the file at `path` by its metadata alone, links followed, with no
+/// open. `None` where it does not stat.
+pub(crate) fn identity_at(path: &Path) -> Option<(u64, u64)> {
+    std::fs::metadata(path)
+        .ok()
+        .map(|metadata| (metadata.dev(), metadata.ino()))
+}
+
+/// Read the pinned file from its start with `password`, with every check of a read of a PKCS #12
+/// file, and build its key. `stamp` takes the metadata of the descriptor.
+pub(crate) fn see_pinned(
+    pinned: &Pinned,
+    password: Password<'_>,
+    stamp: &mut Option<Stamp>,
+) -> Result<Loaded, Refusal> {
+    let path = pinned.path.as_path();
+    let secret = resolved(path, password)?;
+    let buffer = pinned_read(pinned, stamp)?;
+    let bytes = buffer.content().ok_or_else(|| Refusal::Pkcs12TooLarge {
+        path: path.to_owned(),
+    })?;
+    let empty = Secret::new(String::new());
+    pkcs12_built(path, bytes, secret.unwrap_or(&empty))
+}
+
+/// The bytes of the pinned file from its start, with the checks of the descriptor of a read of a
+/// PKCS #12 file.
+fn pinned_read(pinned: &Pinned, stamp: &mut Option<Stamp>) -> Result<FileBuffer, Refusal> {
+    use std::io::Seek as _;
+    let path = pinned.path.as_path();
+    let named = Named::new(PKCS12_SETTING, path);
+    let mut file = &pinned.file;
+    file.rewind().map_err(|error| named.unopened(error))?;
+    let metadata = file.metadata().map_err(|error| named.unopened(error))?;
+    *stamp = Some(Stamp::of(&metadata));
+    let service = rustix::process::geteuid().as_raw();
+    named.permit(metadata.uid(), metadata.mode(), KEY_MODE, service)?;
+    if metadata.size() > MAX_FILE as u64 {
+        return Err(Refusal::Pkcs12TooLarge {
+            path: path.to_owned(),
+        });
+    }
+    let mut buffer = FileBuffer::new();
+    buffer.fill(file).map_err(|error| named.unopened(error))?;
+    Ok(buffer)
+}
+
+/// The device and the inode of the file that a read judged, which an act on its answer checks
+/// that the path still names.
+pub(crate) type FileJudged = Option<(u64, u64)>;
+
+/// [`pkcs12_opens`] on the pinned file of a live change, read from its descriptor.
+pub(crate) fn pinned_opens(
+    pinned: &Pinned,
+    first: &Secret,
+    then: Password<'_>,
+) -> (Opens, FileJudged) {
+    let mut stamp = None;
+    let opens = match pinned_read(pinned, &mut stamp) {
+        Ok(buffer) => opens_of(&pinned.path, &buffer, first, then),
+        Err(_) => Opens::Neither,
+    };
+    (opens, stamp.map(|stamp| stamp.identity()))
+}
+
+/// Which of the two passwords opens the PKCS #12 file at `path`, and serves from it: `first`,
+/// then `then`, on one read of the file, with the device and the inode of the file that it read.
+pub(crate) fn pkcs12_opens(path: &Path, first: &Secret, then: Password<'_>) -> (Opens, FileJudged) {
+    let mut stamp = None;
+    let opens = match pkcs12_read(path, None, &mut stamp) {
+        Ok(buffer) => opens_of(path, &buffer, first, then),
+        Err(_) => Opens::Neither,
+    };
+    (opens, stamp.map(|stamp| stamp.identity()))
+}
+
+/// Whether the path still names the file that a read judged, right before an act on what the
+/// read found deletes or replaces a password. A read that judged no file proves nothing.
+pub(crate) fn still_judged(path: &Path, judged: FileJudged) -> bool {
+    judged.is_some() && identity_at(path) == judged
+}
+
+/// Which of `first`, then `then`, opens the bytes of `buffer`, read from the PKCS #12 file at
+/// `path`.
+fn opens_of(path: &Path, buffer: &FileBuffer, first: &Secret, then: Password<'_>) -> Opens {
     let Some(bytes) = buffer.content() else {
         return Opens::Neither;
     };
@@ -1009,27 +1296,33 @@ impl<'a> Named<'a> {
         Ok((file, metadata.size()))
     }
 
-    /// Open the file and check that it is a regular file, with its metadata from the descriptor.
-    /// `stamp` takes that metadata once the file opens, whatever the check then says.
+    /// Open the file by [`regular_open`] and check that it is a regular file, with its metadata
+    /// from the descriptor. `stamp` takes that metadata, whatever the check then says.
     fn opened(&self, stamp: &mut Option<Stamp>) -> Result<(File, std::fs::Metadata), Refusal> {
-        let descriptor = rustix::fs::open(
-            self.path,
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|errno| self.unopened(errno.into()))?;
-        let file = File::from(descriptor);
-        let metadata = file.metadata().map_err(|error| self.unopened(error))?;
-        *stamp = Some(Stamp::of(&metadata));
-        #[cfg(test)]
-        tests::opened(self.setting);
-        if !metadata.is_file() {
-            return Err(Refusal::NotAFile {
-                setting: self.setting,
-                path: self.path.to_owned(),
-            });
+        let pinning = match self.setting {
+            PKCS12_SETTING => Pinning::Required,
+            _ => Pinning::ByPathToo,
+        };
+        match regular_open(self.path, Follow::Links, pinning) {
+            Ok((file, metadata)) => {
+                *stamp = Some(Stamp::of(&metadata));
+                #[cfg(test)]
+                tests::opened(self.setting);
+                Ok((file, metadata))
+            }
+            Err(Unregular::Kind(metadata)) => {
+                *stamp = Some(Stamp::of(&metadata));
+                Err(Refusal::NotAFile {
+                    setting: self.setting,
+                    path: self.path.to_owned(),
+                })
+            }
+            Err(Unregular::Io(error)) => Err(self.unopened(error)),
+            Err(Unregular::Unpinned) => Err(self.unopened(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                UNPINNED,
+            ))),
         }
-        Ok((file, metadata))
     }
 
     fn unopened(&self, error: std::io::Error) -> Refusal {

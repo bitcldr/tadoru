@@ -327,6 +327,7 @@ pub(super) fn staged_book(path: &str, command: &str, activated_at: Option<u64>) 
             path: PathBuf::from(path),
         },
         activated_at,
+        pinned: None,
     };
     book_with(Some("secret"), Staging::Staged(Arc::new(stage)))
 }

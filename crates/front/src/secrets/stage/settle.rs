@@ -22,6 +22,9 @@ pub(crate) enum Opens {
     Stage,
     InPlace,
     Neither,
+    /// The path no longer names the file that the live pair tried, by its device and inode. It is
+    /// not opened under the locks.
+    Moved,
 }
 
 /// Why a stage stays.
@@ -37,6 +40,9 @@ pub(crate) enum Kept {
     Landing,
     /// The command is in force with its file, and neither password opens the file.
     NeitherOpens,
+    /// The path names another file than the one that the live pair tried. The next start judges
+    /// the file at the path.
+    Moved,
 }
 
 /// Why a stage went.
@@ -113,6 +119,7 @@ pub(crate) fn decide(
         Opens::Stage => Decision::Promote(pointer),
         Opens::InPlace => Decision::Remove(Removed::FileChanged),
         Opens::Neither => Decision::Keep(Kept::NeitherOpens),
+        Opens::Moved => Decision::Keep(Kept::Moved),
     }
 }
 
@@ -185,6 +192,10 @@ impl Kept {
                 "its change is in force and neither the staged password nor the password in place \
                  opens the file",
             ),
+            Self::Moved => String::from(
+                "its change is in force and the file at its path is no longer the file that the \
+                 change tried",
+            ),
         }
     }
 }
@@ -202,6 +213,9 @@ impl Kept {
             Self::NeitherOpens => {
                 "Put a file at its path that one of them opens, or write alone the password that \
                  opens the file in force"
+            }
+            Self::Moved => {
+                "A restart of the server judges the file at the path, and settles the stage"
             }
         };
         format!(
@@ -314,9 +328,33 @@ impl Settling<'_> {
         }
         let book = self.book.load();
         let in_place = &book.entry(NodeSecret::TlsPkcs12Password).held;
+        // The live pair of this stage still holds the descriptor of the file that it tried.
+        let pinned = match (&book.staging, &looked.found) {
+            (Staging::Staged(stage), OnDisk::Stage { record, .. }) if stage.record == *record => {
+                stage.pinned.clone()
+            }
+            _ => None,
+        };
+        let mut judged = None;
         let decision = decide(&looked.found, &book.staging, facts, |path, value| {
-            self.opens(path, value, in_place)
+            let (opens, identity) = self.opens(path, value, in_place, pinned.as_deref());
+            judged = identity;
+            opens
         });
+        #[cfg(test)]
+        tests::before_the_act();
+        // A promote replaces the password in place, and a removal of row 9 deletes the stage: each
+        // acts on what the read of the file found. Right before it, under the lock that the settle
+        // holds, the path must still name the file that the read judged, or the stage stays.
+        let decision = match (&decision, &looked.found) {
+            (
+                Decision::Promote(_) | Decision::Remove(Removed::FileChanged),
+                OnDisk::Stage { record, .. },
+            ) if !crate::certificates::still_judged(&record.path, judged) => {
+                Decision::Keep(Kept::Moved)
+            }
+            _ => decision,
+        };
         match decision {
             Decision::Nothing => {
                 if book.staging.kept() {
@@ -338,7 +376,7 @@ impl Settling<'_> {
                     _ => None,
                 };
                 self.book
-                    .publish_staging(None, kept_staging(&looked.found, activated_at));
+                    .publish_staging(None, kept_staging(&looked.found, activated_at, pinned));
                 Settled::Kept(kept)
             }
             Decision::Remove(removed) => self.remove(looked, removed),
@@ -347,11 +385,26 @@ impl Settling<'_> {
     }
 
     /// Whether the stage, then the password in place, opens the file at `path`, on one read of it.
-    fn opens(&self, path: &Path, value: &Secret, in_place: &Held) -> Opens {
+    /// Where the path still names the file of `pinned`, the descriptor of the live pair, that
+    /// descriptor is read. Else the path is opened with no wait and judged before any read.
+    fn opens(
+        &self,
+        path: &Path,
+        value: &Secret,
+        in_place: &Held,
+        pinned: Option<&crate::certificates::Pinned>,
+    ) -> (Opens, crate::certificates::FileJudged) {
         let then = crate::certificates::Password::of(in_place);
-        match self.listeners {
-            Some(listeners) => listeners.pkcs12_opens(path, value, then),
-            None => crate::certificates::pkcs12_opens(path, value, then),
+        if let Some(tried) = pinned
+            && crate::certificates::identity_at(path) != Some(tried.identity)
+        {
+            return (Opens::Moved, None);
+        }
+        match (self.listeners, pinned) {
+            (Some(listeners), Some(pinned)) => listeners.pkcs12_opens_pinned(pinned, value, then),
+            (None, Some(pinned)) => crate::certificates::pinned_opens(pinned, value, then),
+            (Some(listeners), None) => listeners.pkcs12_opens(path, value, then),
+            (None, None) => crate::certificates::pkcs12_opens(path, value, then),
         }
     }
 
@@ -381,6 +434,7 @@ impl Settling<'_> {
             value: value.clone(),
             record: record.clone(),
             activated_at: Some(revision),
+            pinned: None,
         }));
         self.book.publish_staging(None, activated);
         match self.files.promote_rename(record.transaction) {
@@ -441,13 +495,19 @@ impl Settling<'_> {
     }
 }
 
-/// The book of a stage that a settle keeps.
-fn kept_staging(found: &OnDisk, activated_at: Option<Revision>) -> Staging {
+/// The book of a stage that a settle keeps. The descriptor of the live pair stays with it, so a
+/// later settle of this process still reads that file, or keeps the stage.
+fn kept_staging(
+    found: &OnDisk,
+    activated_at: Option<Revision>,
+    pinned: Option<Arc<crate::certificates::Pinned>>,
+) -> Staging {
     match found {
         OnDisk::Stage { record, value } => Staging::Staged(Arc::new(Stage {
             value: value.clone(),
             record: record.clone(),
             activated_at,
+            pinned,
         })),
         found => Staging::of(found),
     }

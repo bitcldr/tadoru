@@ -1,6 +1,3 @@
-finding	a	crates/front/src/secrets/stage.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the pair writes a stage"))]
-finding	a	crates/front/src/secrets/stage.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the pair writes a stage"))]
-finding	a	crates/front/src/secrets/stage.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the pair writes a stage"))]
 finding	b	crates/acme/src/client.rs	-	a field under cfg(test): Fixture
 finding	b	crates/acme/src/client.rs	lookup	a statement under cfg(test): Self::Fixture
 finding	b	crates/acme/src/client.rs	open	a statement under cfg(test): Self::Fixture
@@ -171,7 +168,11 @@ finding	b	crates/dns-proto/src/compress.rs	-	a field under cfg(test): on: bool
 finding	b	crates/dns-proto/src/svcb.rs	value	a statement under cfg(test): tests::VALUES_BUILT.with
 finding	b	crates/front/src/certificates.rs	drop	a statement under cfg(test): tests::wiped
 finding	b	crates/front/src/certificates.rs	load_pkcs12_any	a statement under cfg(test): let _probe
+finding	b	crates/front/src/certificates.rs	make_durable	a statement under cfg(test): tests::synced
+finding	b	crates/front/src/certificates.rs	make_durable	a statement under cfg(test): tests::synced
 finding	b	crates/front/src/certificates.rs	opened	a statement under cfg(test): tests::opened
+finding	b	crates/front/src/certificates.rs	regular_open	a statement under cfg(test): let through
+finding	b	crates/front/src/certificates.rs	regular_open	a statement under cfg(test): tests::handled
 finding	b	crates/front/src/listeners.rs	-	a field under cfg(test): after_read: Mutex<Option<Box<dyn FnOnce
 finding	b	crates/front/src/listeners.rs	-	a field under cfg(test): before_wait: Mutex<Option<Box<dyn FnOnce
 finding	b	crates/front/src/listeners.rs	-	a field under cfg(test): changes: usize
@@ -243,17 +244,22 @@ finding	b	crates/front/src/release_check/task.rs	run	a statement under cfg(any(t
 finding	b	crates/front/src/release_check/task.rs	run	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if let Some
 finding	b	crates/front/src/secrets.rs	-	a field under cfg(test): Scripted
 finding	b	crates/front/src/secrets.rs	-	a field under cfg(test): hooks: tests::Hooks
+finding	b	crates/front/src/secrets.rs	-	a field under cfg(test): pair_hooks: pair::Hooks
 finding	b	crates/front/src/secrets.rs	-	a field under cfg(test): script: Option<Arc<tests::Script>>
 finding	b	crates/front/src/secrets.rs	clear	a statement under cfg(test): self.hooks.after_try
 finding	b	crates/front/src/secrets.rs	commit	a statement under cfg(test): self.hooks.after_commit
 finding	b	crates/front/src/secrets.rs	readers	a statement under cfg(test): if let Some
 finding	b	crates/front/src/secrets.rs	reload	a statement under cfg(test): Self::Scripted
 finding	b	crates/front/src/secrets.rs	spawn_with	a statement under cfg(test): hooks: tests::Hooks::default
+finding	b	crates/front/src/secrets.rs	spawn_with	a statement under cfg(test): pair_hooks: pair::Hooks::default
 finding	b	crates/front/src/secrets.rs	spawn_with	a statement under cfg(test): script: None
 finding	b	crates/front/src/secrets.rs	try_candidate	a statement under cfg(test): Self::Scripted
 finding	b	crates/front/src/secrets.rs	write	a statement under cfg(test): self.hooks.after_try
 finding	b	crates/front/src/secrets/files.rs	-	a field under cfg(any(test, all(debug_assertions, feature = "test-support"))): pub faults: std::sync::Arc<hooks::Faults>
 finding	b	crates/front/src/secrets/files.rs	of	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): faults: std::sync::Arc::default
+finding	b	crates/front/src/secrets/pair.rs	run	a statement under cfg(test): self.inner
+finding	b	crates/front/src/secrets/pair.rs	run	a statement under cfg(test): self.inner
+finding	b	crates/front/src/secrets/stage/settle.rs	act	a statement under cfg(test): tests::before_the_act
 finding	b	crates/front/src/self_signed.rs	-	a field under cfg(test): faults: tests::Faults
 finding	b	crates/front/src/self_signed.rs	-	a field under cfg(test): faults: tests::Faults
 finding	b	crates/front/src/self_signed.rs	beneath	a statement under cfg(test): if let Some

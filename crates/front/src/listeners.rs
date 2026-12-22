@@ -36,6 +36,7 @@ mod dns_leases;
 mod gate;
 mod help;
 mod offer;
+mod pkcs12;
 mod self_signed;
 mod watch;
 
@@ -1241,20 +1242,6 @@ impl Listeners {
         self.certificate_seen(snapshot, seen)
     }
 
-    /// Which of the two passwords opens the PKCS #12 file at `path`: `first`, then `then`, on one
-    /// read of the file, inside the gate of one read at a time.
-    pub(crate) fn pkcs12_opens(
-        &self,
-        path: &std::path::Path,
-        first: &tadoru_core::Secret,
-        then: certificates::Password<'_>,
-    ) -> crate::secrets::Opens {
-        let entered = self.pkcs12.enter();
-        let opens = certificates::pkcs12_opens(path, first, then);
-        drop(entered);
-        opens
-    }
-
     /// Read the files of `source` with the next attempt number. A PKCS #12 file is read inside
     /// the gate, which the caller entered as `entered`. The PEM files take no gate.
     fn read_source(
@@ -1896,11 +1883,29 @@ impl Listeners {
     /// running revision, before the secret task writes anything. Every check of the file and the
     /// judge run, through the gate, and nothing is stored. The answer is what the try looked at,
     /// for the reload after the commit. A revision that reads no PKCS #12 file tries nothing.
+    #[cfg(test)]
     pub(crate) fn try_password(
         &self,
         live: &settings::Live,
         candidate: Option<&tadoru_core::Secret>,
     ) -> Result<Under, tadoru_core::Refusal> {
+        self.try_password_judged(live, candidate)
+            .map(|(under, _)| under)
+    }
+
+    /// [`Listeners::try_password`], with the PKCS #12 file that the try read and its device and
+    /// inode, which a write of the password checks that the path still names right before it.
+    pub(crate) fn try_password_judged(
+        &self,
+        live: &settings::Live,
+        candidate: Option<&tadoru_core::Secret>,
+    ) -> Result<
+        (
+            Under,
+            Option<(std::path::PathBuf, certificates::FileJudged)>,
+        ),
+        tadoru_core::Refusal,
+    > {
         let generation = self.source_generation();
         let snapshot = live.snapshot();
         let source = certificates::Source::of(&snapshot.node);
@@ -1910,17 +1915,18 @@ impl Listeners {
             pkcs12: source.is_some_and(certificates::Source::is_pkcs12),
         };
         let Some(certificates::Source::Pkcs12(file)) = source else {
-            return Ok(under);
+            return Ok((under, None));
         };
         let password = match candidate {
             Some(value) => certificates::Password::Set(value),
             None => certificates::Password::Unset,
         };
         let entered = self.pkcs12.enter();
-        let loaded = certificates::see_pkcs12(file, password).loaded;
+        let seen = certificates::see_pkcs12(file, password);
         drop(entered);
-        match loaded {
-            Ok(_) => Ok(under),
+        let judged = seen.observed.certificate_identity();
+        match seen.loaded {
+            Ok(_) => Ok((under, Some((file.to_owned(), judged)))),
             Err(refused) if refused.by_password() => Err(tadoru_core::Refusal::DoesNotOpen),
             Err(_) => Err(tadoru_core::Refusal::CannotServe),
         }

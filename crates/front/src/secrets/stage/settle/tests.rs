@@ -13,6 +13,19 @@ use crate::secrets::files::hooks::When;
 use crate::secrets::stage::tests::Node;
 use crate::secrets::stage::{RECORD, Record, Transaction};
 
+thread_local! {
+    /// What a test of this thread runs between the read of the file in force and the act.
+    static BEFORE_THE_ACT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run the hook of this thread once, between the read of the decision and its act.
+pub(super) fn before_the_act() {
+    if let Some(hook) = BEFORE_THE_ACT.with(|hook| hook.borrow_mut().take()) {
+        hook();
+    }
+}
+
 /// Settle the stage of `node`, with no listeners and no hold of `prune.lock`.
 fn settle(node: &Node) -> Settled {
     Settling {
@@ -398,4 +411,52 @@ fn a_start_settles_under_prune_lock() {
     assert_eq!(settle(&node, &mut || None), Ok(()));
     assert_eq!(node.stage_names(), Vec::<String>::new());
     assert_eq!(node.on_disk().as_deref(), Some("other"));
+}
+
+/// The file at the path of a stage opens with the password in place alone, so the read decides
+/// row 9, a removal. Before the act, a rotation puts at the path a file that only the staged
+/// password opens. The removal would leave that file with no password: the settle keeps the stage,
+/// and the next settle promotes it. The same holds for a promote whose file is swapped for one that
+/// only the password in place opens. Break: act on the decision with no check of the file that
+/// the read judged.
+#[test]
+fn a_file_swapped_between_the_read_and_the_act_keeps_the_stage() {
+    let mut node = Node::new();
+    let path = node.p12("p256.p12");
+    node.staged("secret", "pair", &path, "other");
+    node.name("pair", &path);
+    let swapped = path.clone();
+    BEFORE_THE_ACT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            let bytes = crate::certificates::testing::fixture("p256-other.p12");
+            let next = swapped.with_extension("next");
+            std::fs::write(&next, bytes).unwrap();
+            std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::fs::rename(&next, &swapped).unwrap();
+        }));
+    });
+    assert_eq!(settle(&node), Settled::Kept(Kept::Moved));
+    assert_eq!(node.stage_names().len(), 2);
+    assert_eq!(node.on_disk().as_deref(), Some("secret"));
+    assert!(matches!(settle(&node), Settled::Promoted(_)));
+    assert_eq!(node.on_disk().as_deref(), Some("other"));
+
+    let mut node = Node::new();
+    let path = node.p12("p256-other.p12");
+    node.staged("secret", "pair", &path, "other");
+    node.name("pair", &path);
+    let swapped = path.clone();
+    BEFORE_THE_ACT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            let bytes = crate::certificates::testing::fixture("p256.p12");
+            let next = swapped.with_extension("next");
+            std::fs::write(&next, bytes).unwrap();
+            std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::fs::rename(&next, &swapped).unwrap();
+        }));
+    });
+    assert_eq!(settle(&node), Settled::Kept(Kept::Moved));
+    assert_eq!(node.on_disk().as_deref(), Some("secret"));
+    assert_eq!(settle(&node), Settled::Removed(Removed::FileChanged));
+    assert_eq!(node.on_disk().as_deref(), Some("secret"));
 }

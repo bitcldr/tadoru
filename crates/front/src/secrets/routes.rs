@@ -12,8 +12,8 @@
 use std::time::UNIX_EPOCH;
 
 use api::node_secrets::{
-    ChangeAnswer, ChangeAsk, ChangeDone, ChangeFailed, SecretAsk, SecretChange, SecretListing,
-    SecretState,
+    ChangeAnswer, ChangeAsk, ChangeDone, ChangeFailed, Pkcs12Answer, Pkcs12Ask, Pkcs12Failed,
+    SecretAsk, SecretChange, SecretListing, SecretState,
 };
 use tadoru_core::{NodeSecret, UnixSeconds};
 use tokio::sync::{mpsc, oneshot};
@@ -70,6 +70,9 @@ async fn run(
                 Some(SecretAsk::Change(ask)) => {
                     changes.spawn(change(secrets.clone(), ask));
                 }
+                Some(SecretAsk::Pkcs12(ask)) => {
+                    changes.spawn(pkcs12(secrets.clone(), *ask));
+                }
                 None => break,
             },
         }
@@ -92,6 +95,20 @@ async fn run(
                 } = ask;
                 let answer = Err(ChangeFailed::Stopping);
                 logged(secret, &actor, Kind::of(&change), &answer);
+                drop((permit, keep));
+                let _ = reply.send(answer);
+            }
+            SecretAsk::Pkcs12(ask) => {
+                let Pkcs12Ask {
+                    file,
+                    actor,
+                    reply,
+                    permit,
+                    keep,
+                    ..
+                } = *ask;
+                let answer = Err(Pkcs12Failed::Stopping);
+                logged_pkcs12(&file, &actor, &answer);
                 drop((permit, keep));
                 let _ = reply.send(answer);
             }
@@ -169,6 +186,95 @@ async fn change(secrets: Secrets, ask: ChangeAsk) {
     drop((permit, keep));
     // An error is a caller that stopped waiting. The line above already says what happened.
     let _ = reply.send(answer);
+}
+
+/// One change of the PKCS #12 file and its password, to its end: the secret task, the log line,
+/// the permit, the answer. A caller that goes away does not stop it.
+async fn pkcs12(secrets: Secrets, ask: Pkcs12Ask) {
+    let Pkcs12Ask {
+        file,
+        password,
+        payload,
+        origin,
+        caller,
+        against,
+        actor,
+        deadline,
+        reply,
+        permit,
+        keep,
+    } = ask;
+    let shown = file.clone();
+    let answer = secrets
+        .pkcs12(super::pair::PairAsk {
+            file,
+            password,
+            payload,
+            origin,
+            caller,
+            against,
+            deadline: deadline.into_std(),
+        })
+        .await;
+    logged_pkcs12(&shown, &actor, &answer);
+    drop((permit, keep));
+    let _ = reply.send(answer);
+}
+
+/// The one line of a change of the PKCS #12 file and its password, with its actor. Never the
+/// password.
+fn logged_pkcs12(file: &std::path::Path, actor: &str, answer: &Pkcs12Answer) {
+    let file = file.to_string_lossy();
+    let file: &str = &file;
+    match answer {
+        Ok(done) => tracing::info!(
+            target: TARGET,
+            file, revision = done.revision.value(), command = done.command.as_ref().map_or("", config::CommandId::as_str), caller = actor,
+            "a change of the PKCS #12 file and its password is in place"
+        ),
+        Err(Pkcs12Failed::Uncertain { command }) => tracing::warn!(
+            target: TARGET,
+            file, command = command.as_ref().map_or("", config::CommandId::as_str), caller = actor,
+            "a change of the PKCS #12 file and its password is not certain"
+        ),
+        Err(Pkcs12Failed::Lost) => tracing::warn!(
+            target: TARGET,
+            file, caller = actor,
+            "a change of the PKCS #12 file and its password is not certain"
+        ),
+        Err(Pkcs12Failed::Pending(_)) => tracing::warn!(
+            target: TARGET,
+            file, caller = actor,
+            "a change of the PKCS #12 file and its password waits for the settle of an earlier one"
+        ),
+        Err(Pkcs12Failed::Superseded { file_changed }) => tracing::warn!(
+            target: TARGET,
+            file, caller = actor, file_changed,
+            "a change of the PKCS #12 file and its password was superseded"
+        ),
+        Err(failed) => tracing::warn!(
+            target: TARGET,
+            file, caller = actor, result = pkcs12_word(failed),
+            "a change of the PKCS #12 file and its password was not made"
+        ),
+    }
+}
+
+fn pkcs12_word(failed: &Pkcs12Failed) -> &'static str {
+    match failed {
+        Pkcs12Failed::Refused(_) => "refused",
+        Pkcs12Failed::InPlace { .. } => "in_place",
+        Pkcs12Failed::SameFile => "same_file",
+        Pkcs12Failed::Superseded { .. } => "superseded",
+        Pkcs12Failed::Pending(_) => "pending",
+        Pkcs12Failed::Busy => "busy",
+        Pkcs12Failed::LockMissing => "lock_missing",
+        Pkcs12Failed::Unwritten => "unwritten",
+        Pkcs12Failed::Uncertain { .. } => "uncertain",
+        Pkcs12Failed::Command(_) => "command",
+        Pkcs12Failed::Stopping => "stopping",
+        Pkcs12Failed::Lost => "lost",
+    }
 }
 
 /// What the secret task answered, in the words of the API.

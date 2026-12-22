@@ -22,6 +22,50 @@ pub(crate) fn opened(setting: &'static str) {
     });
 }
 
+/// What a test runs between the two opens of [`regular_open`], with the path.
+type HandleHook = Box<dyn FnMut(&Path)>;
+
+thread_local! {
+    /// What this thread runs after [`regular_open`] judged its handle.
+    static ON_HANDLE: std::cell::RefCell<Option<HandleHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run the hook of this thread for `path`, which [`regular_open`] calls between its two opens.
+pub(crate) fn handled(path: &Path) {
+    ON_HANDLE.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(path);
+        }
+    });
+}
+
+thread_local! {
+    /// Set by a test to read as if `/proc` were not mounted on this thread.
+    static NO_PROC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The path of the pinned reopen, or one that is not there where a test of this thread asks.
+pub(crate) fn proc_of(through: PathBuf) -> PathBuf {
+    match NO_PROC.with(std::cell::Cell::get) {
+        true => PathBuf::from("/proc-is-not-mounted-for-this-test/self/fd/0"),
+        false => through,
+    }
+}
+
+/// Each path that [`Pinned::make_durable`] synced, the file and its directory.
+static SYNCED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Note that `path` synced.
+pub(crate) fn synced(path: &Path) {
+    SYNCED.lock().unwrap().push(path.to_owned());
+}
+
+/// Whether `path` synced since the start of the run.
+pub(crate) fn was_synced(path: &Path) -> bool {
+    SYNCED.lock().unwrap().iter().any(|synced| synced == path)
+}
+
 /// The hook of [`on_open`], which ends when this drops.
 pub(crate) struct OnOpen;
 
@@ -1097,4 +1141,87 @@ fn the_buffer_is_wiped_whole_with_a_clear_key_in_it() {
     );
     drop(buffer);
     assert_eq!(take_wiped(), [(MAX_FILE + 1, true)]);
+}
+
+/// A FIFO at the path of a PKCS #12 file is refused by its metadata before any open, so no I/O
+/// reaches it, as none must reach a device whose driver can block in an open. Break: leave the
+/// check of the metadata before the open out of `Named::opened`.
+#[test]
+fn a_path_that_is_no_regular_file_is_refused_before_its_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("fifo.p12");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .unwrap();
+    let opens = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = std::rc::Rc::clone(&opens);
+    let _hook = on_open(move |_| counted.set(counted.get() + 1));
+    let seen = see_pkcs12(&fifo, Password::Unset);
+    assert!(
+        matches!(seen.loaded, Err(Refusal::NotAFile { .. })),
+        "{:?}",
+        seen.loaded.err()
+    );
+    assert_eq!(opens.get(), 0, "the FIFO was opened");
+}
+
+/// The path of a PKCS #12 file swapped for a FIFO with no writer between the two opens of
+/// [`regular_open`]: the read opens the object that the first open judged, through its handle, so
+/// it reads the file, and nothing opens the FIFO. Break: open the path again for the read.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_swap_between_the_two_opens_reaches_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = placed(dir.path(), "server.p12", &fixture("p256.p12"), 0o600);
+    let swapped = file.clone();
+    ON_HANDLE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |path: &Path| {
+            if path == swapped {
+                std::fs::remove_file(path).unwrap();
+                rustix::fs::mknodat(
+                    rustix::fs::CWD,
+                    path,
+                    rustix::fs::FileType::Fifo,
+                    rustix::fs::Mode::from_raw_mode(0o600),
+                    0,
+                )
+                .unwrap();
+            }
+        }));
+    });
+    let opened = regular_open(&file, Follow::Links, Pinning::Required);
+    ON_HANDLE.with(|hook| hook.borrow_mut().take());
+    let (mut read, metadata) = opened.unwrap();
+    assert!(metadata.is_file());
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut read, &mut bytes).unwrap();
+    assert_eq!(bytes, fixture("p256.p12"));
+}
+
+/// With no pinned reopen, as where `/proc` is not mounted, a PKCS #12 file is not opened, and the
+/// words say that it needs Linux with `/proc`. A PEM file is still read by its path. Break: fall
+/// back to the open by the path for a PKCS #12 file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pkcs12_file_with_no_pinned_reopen_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = placed(dir.path(), "server.p12", &fixture("p256.p12"), 0o600);
+    let pem = placed(dir.path(), "server.crt", &fixture("p256.crt"), 0o600);
+    NO_PROC.with(|off| off.set(true));
+    let seen = see_pkcs12(&file, Password::Set(&Secret::new("secret")));
+    let by_path = regular_open(&pem, Follow::Links, Pinning::ByPathToo);
+    NO_PROC.with(|off| off.set(false));
+    let Err(refused) = seen.loaded else {
+        panic!("it opened");
+    };
+    assert!(
+        refused.to_string().contains("needs Linux with /proc"),
+        "{refused}"
+    );
+    assert!(by_path.is_ok());
 }

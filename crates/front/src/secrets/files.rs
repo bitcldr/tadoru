@@ -70,6 +70,8 @@ pub enum Step {
     /// The pointer of the configuration, which a change of `tls_pkcs12_password` alone needs read,
     /// synced and served before it writes.
     Pointer,
+    /// The PKCS #12 file in force changed at its path after the try of the value.
+    FileMoved,
 }
 
 impl Step {
@@ -97,6 +99,9 @@ impl Step {
                 "secrets/node did not sync after the record of the staged password went"
             }
             Self::Ended => "the work of the change ended without its answer",
+            Self::FileMoved => {
+                "the PKCS #12 file in force changed at its path after the value was tried on it"
+            }
             Self::Pointer => {
                 "the pointer of the configuration did not read or sync, or is not the revision \
                  that the server serves, so a power cut could bring back a revision that the new \

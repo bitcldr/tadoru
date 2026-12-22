@@ -15,6 +15,7 @@
 
 mod files;
 mod hold;
+mod pair;
 pub mod routes;
 mod stage;
 pub mod tsig;
@@ -35,7 +36,7 @@ use files::Opened;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use files::hooks::{INJECTED, When};
 pub use files::{Cause, Failed, Held, Outcome, PlacedRead, Step, read_placed};
-pub(crate) use stage::{Opens, Settled, Settling, Staging};
+pub(crate) use stage::{Opens, Removed, Settled, Settling, Staging};
 pub use stage::{Record, Transaction, stage_seen};
 #[cfg(test)]
 pub(crate) use tests::Hooks;
@@ -220,6 +221,10 @@ enum Ask {
         name: dns_proto::Name<'static>,
         reply: oneshot::Sender<Result<tsig::KeyRemoved, tsig::KeyFailure>>,
     },
+    Pkcs12 {
+        ask: Box<pair::PairAsk>,
+        reply: oneshot::Sender<api::node_secrets::Pkcs12Answer>,
+    },
 }
 
 /// A change of a secret of the node.
@@ -264,6 +269,9 @@ impl Ask {
             Self::RemoveKey { reply, .. } => {
                 let _ = reply.send(Err(tsig::KeyFailure::Stopping));
             }
+            Self::Pkcs12 { reply, .. } => {
+                let _ = reply.send(Err(api::node_secrets::Pkcs12Failed::Stopping));
+            }
         }
     }
 }
@@ -289,6 +297,8 @@ enum Readers {
     Certificate {
         certificate: Certificate,
         under: crate::listeners::Under,
+        /// The PKCS #12 file that the try read, and its device and inode.
+        judged: Option<(std::path::PathBuf, crate::certificates::FileJudged)>,
     },
     /// The proxy of the revision in force, which reads `outbound_proxy_password`: the proxy that
     /// the try met, `None` where no proxy was set, and the handles that the reload reads again.
@@ -333,10 +343,14 @@ impl Readers {
                 let _ = candidate;
                 Ok(())
             }
-            Self::Certificate { certificate, under } => {
-                *under = certificate
+            Self::Certificate {
+                certificate,
+                under,
+                judged,
+            } => {
+                (*under, *judged) = certificate
                     .listeners
-                    .try_password(&certificate.live, candidate)?;
+                    .try_password_judged(&certificate.live, candidate)?;
                 Ok(())
             }
             // A clear is not refused: HTTP then sends the empty password, and each request
@@ -352,17 +366,29 @@ impl Readers {
         }
     }
 
+    /// Right before a write or a clear of the password: the path must still name the PKCS #12 file
+    /// that the try read, or the value is refused, as it was tried on another file.
+    fn still_judged(&self) -> bool {
+        match self {
+            Self::Certificate {
+                judged: Some((path, judged)),
+                ..
+            } => crate::certificates::still_judged(path, *judged),
+            _ => true,
+        }
+    }
+
     fn reload(&self, secret: NodeSecret, generation: u64) -> Reload {
         match self {
             Self::Nothing => {
                 let _ = (secret, generation);
                 Reload::None
             }
-            Self::Certificate { certificate, under } => {
-                certificate
-                    .listeners
-                    .reload_password(&certificate.live, *under, generation)
-            }
+            Self::Certificate {
+                certificate, under, ..
+            } => certificate
+                .listeners
+                .reload_password(&certificate.live, *under, generation),
             Self::Proxy { ways, .. } => match ways.running_proxy() {
                 Some(RunningProxy { user: true, .. }) => Reload::NextRequest,
                 Some(RunningProxy { user: false, .. }) | None => Reload::None,
@@ -391,6 +417,8 @@ struct Inner {
     /// book and the reload.
     #[cfg(test)]
     hooks: tests::Hooks,
+    #[cfg(test)]
+    pair_hooks: pair::Hooks,
     /// The manager of the applier, which a change of the PKCS #12 file submits to and which every
     /// settle of a stage reads, or `None` for a task with no configuration, as in a test of the
     /// files.
@@ -418,6 +446,7 @@ impl Inner {
             (NodeSecret::TlsPkcs12Password, Some(certificate)) => Readers::Certificate {
                 under: certificate.listeners.under(&certificate.live),
                 certificate: certificate.clone(),
+                judged: None,
             },
             (NodeSecret::TlsPkcs12Password, None) => Readers::Nothing,
             (NodeSecret::OutboundProxyPassword, _) => match &self.ways {
@@ -653,9 +682,19 @@ impl Inner {
                 .map_err(Failure::Refused)?;
             #[cfg(test)]
             self.hooks.after_try();
+            if !readers.still_judged() {
+                return Err(Failure::Unwritten(Failed {
+                    step: Step::FileMoved,
+                    cause: Cause::System(None),
+                }));
+            }
             match self.files.write(secret, &value) {
                 Outcome::Committed { done, synced } => {
-                    self.replace_stage(hold.as_ref());
+                    // The stage goes only where the path still names the file that the value
+                    // opened; else the next settle decides it.
+                    if readers.still_judged() {
+                        self.replace_stage(hold.as_ref());
+                    }
                     let held = Held::Set {
                         value,
                         changed_at: done,
@@ -685,6 +724,12 @@ impl Inner {
             readers.try_candidate(None).map_err(Failure::Refused)?;
             #[cfg(test)]
             self.hooks.after_try();
+            if !readers.still_judged() {
+                return Err(Failure::Unwritten(Failed {
+                    step: Step::FileMoved,
+                    cause: Cause::System(None),
+                }));
+            }
             match self.files.clear(secret) {
                 Outcome::Committed { done, synced } => {
                     let reload = match done || !unset {
@@ -884,6 +929,18 @@ impl Secrets {
         .unwrap_or_else(|unanswered| Err(unanswered.of(Failure::Stopping, Failure::Lost)))
     }
 
+    /// A change of the PKCS #12 file and its password in one revision, to its answer.
+    async fn pkcs12(&self, ask: pair::PairAsk) -> api::node_secrets::Pkcs12Answer {
+        use api::node_secrets::Pkcs12Failed;
+        let (reply, answer) = oneshot::channel();
+        let ask = Box::new(ask);
+        self.ask(Ask::Pkcs12 { ask, reply }, answer)
+            .await
+            .unwrap_or_else(|unanswered| {
+                Err(unanswered.of(Pkcs12Failed::Stopping, Pkcs12Failed::Lost))
+            })
+    }
+
     /// Add a key of TSIG: the whole key file written, then the new set in place, before the
     /// answer.
     pub async fn add_key(&self, key: tsig::NewKey) -> Result<tsig::KeyAdded, tsig::KeyFailure> {
@@ -1028,6 +1085,8 @@ fn spawn_with(
         script: None,
         #[cfg(test)]
         hooks: tests::Hooks::default(),
+        #[cfg(test)]
+        pair_hooks: pair::Hooks::default(),
         config: None,
         settle_every: SETTLE_EVERY,
     };
@@ -1073,6 +1132,15 @@ async fn run(inner: Arc<Inner>, mut asks: mpsc::Receiver<Ask>, mut stopped: ones
                 let joined =
                     tokio::task::spawn_blocking(move || working.keys().remove(&name)).await;
                 let _ = reply.send(keyed(&inner, joined).await);
+            }
+            Ask::Pkcs12 { ask, reply } => {
+                let joined = tokio::task::spawn_blocking(move || working.pair(*ask)).await;
+                let answer = joined.unwrap_or_else(|error| {
+                    // No payload: the panic hook writes it, and a password can be in it.
+                    tracing::error!(target: TARGET, error = %crate::ended(&error), "a change of the PKCS #12 file and its password ended without its answer");
+                    Err(api::node_secrets::Pkcs12Failed::Lost)
+                });
+                let _ = reply.send(answer);
             }
         }
     }
@@ -1162,6 +1230,11 @@ async fn keyed<T>(
         _ => {}
     }
     answer
+}
+
+/// The wall clock in seconds since the Unix epoch, as the ledger stamps a command.
+fn now_seconds_signed() -> i64 {
+    i64::try_from(now_seconds()).unwrap_or(i64::MAX)
 }
 
 /// The wall clock in seconds since the Unix epoch, 0 before it.

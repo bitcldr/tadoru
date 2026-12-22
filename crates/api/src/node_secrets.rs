@@ -102,6 +102,91 @@ pub enum SecretAsk {
     /// What each name holds, from the book of now.
     List(oneshot::Sender<Vec<SecretListing>>),
     Change(ChangeAsk),
+    /// A new PKCS #12 file and its password, in one revision.
+    Pkcs12(Box<Pkcs12Ask>),
+}
+
+/// A change of the PKCS #12 file and its password together. The secret task stages the password,
+/// submits the command of `payload`, and ends the transaction, so both come into force in one
+/// revision, also across a crash. The payload holds the path and no password.
+#[derive(Debug)]
+pub struct Pkcs12Ask {
+    /// The PKCS #12 file, an absolute path.
+    pub file: std::path::PathBuf,
+    pub password: Secret,
+    /// The change of `node.toml`: the file set, and the other sources of the certificate taken out.
+    pub payload: config::Payload,
+    /// Who asked, as the audit row of the command names them.
+    pub origin: config::ChangeOrigin,
+    /// The account or the socket word that the id of the command is keyed on, with the id of the
+    /// transaction, so each pair has a command of its own.
+    pub caller: String,
+    /// The `If-Match` of the request.
+    pub against: Option<config::Against>,
+    /// Who asked, as the log line names them.
+    pub actor: String,
+    /// The end of the wait of the route. The task starts no write past it.
+    pub deadline: tokio::time::Instant,
+    pub reply: oneshot::Sender<Pkcs12Answer>,
+    /// Held until the change is answered and logged, as for a change of one secret.
+    pub permit: OwnedSemaphorePermit,
+    /// The charge of the body that the password was read from.
+    pub keep: Option<Arc<Charge>>,
+}
+
+/// What a change of the PKCS #12 file and its password answers.
+pub type Pkcs12Answer = Result<Pkcs12Done, Pkcs12Failed>;
+
+/// The file and its password are in force, and durable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pkcs12Done {
+    /// The revision in force at the end: the one of the pair, or a later one of the same file.
+    pub revision: tadoru_core::Revision,
+    /// The command of the pair, or `None` where the file and its password were in force already.
+    pub command: Option<config::CommandId>,
+    /// What the reload after the change did.
+    pub reload: Reload,
+}
+
+/// The change did not happen, or is not known to have happened. No variant holds a byte of the
+/// password.
+#[derive(Debug)]
+pub enum Pkcs12Failed {
+    /// The path is not a regular file, or the file with the password fails a check. The words name
+    /// `tls_pkcs12_file` and the file, and nothing changed.
+    Refused(String),
+    /// The file and this password are in force at `revision` already, and `If-Match` names
+    /// another revision or record.
+    InPlace {
+        revision: tadoru_core::Revision,
+    },
+    /// The path opens the file in force, with another password or a file that does not open.
+    SameFile,
+    /// The revision landed, and a later one took the file out, or the file changed by hand and
+    /// opens with the password of before. That password stays.
+    Superseded {
+        file_changed: bool,
+    },
+    /// A staged password of an earlier change waits for its settle. The words say why.
+    Pending(String),
+    /// `prune.lock` stayed held for the wait, as by a backup.
+    Busy,
+    /// `prune.lock` is missing in a running server. Nothing changed.
+    LockMissing,
+    /// A step of the disk before the submit failed: the read of the pointer, the sync of the
+    /// file, or the write of the stage. Nothing changed.
+    Unwritten,
+    /// The end kept the stage after an error, or a sync of the promote failed. `command` is the
+    /// command of the pair, where one was made.
+    Uncertain {
+        command: Option<config::CommandId>,
+    },
+    /// The command write path refused the command, or a revision landed after the check, or the
+    /// `If-Match` is stale. The stage went with it.
+    Command(config::CommandError),
+    Stopping,
+    /// The writer took the change and ended before it answered.
+    Lost,
 }
 
 /// A write or a clear of one secret.

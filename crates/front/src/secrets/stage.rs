@@ -51,7 +51,6 @@ pub struct Transaction([u8; 16]);
 
 impl Transaction {
     /// A new id.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the pair writes a stage"))]
     pub(crate) fn new() -> Self {
         use rand::Rng as _;
         let mut octets = [0u8; 16];
@@ -85,7 +84,6 @@ pub struct Record {
 }
 
 impl Record {
-    #[cfg_attr(not(test), expect(dead_code, reason = "the pair writes a stage"))]
     fn encode(&self) -> Vec<u8> {
         format!(
             "{RECORD_VERSION} {} {} {}\n",
@@ -234,7 +232,6 @@ impl Files {
 
     /// Write the stage of `record` with `value`: the value, synced, then the record, synced. A step
     /// that fails removes what was written, record first, and answers the step.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the pair writes a stage"))]
     pub(crate) fn write_stage(&self, record: &Record, value: &Secret) -> Result<(), Failed> {
         let written = |name: &str, temporary: &str, bytes: &[u8]| match self.replace(
             Leaf::Node,
@@ -417,6 +414,9 @@ pub(crate) struct Stage {
     pub(crate) record: Record,
     /// The revision where its command came into force, which only a settle sets.
     pub(crate) activated_at: Option<tadoru_core::Revision>,
+    /// The descriptor of the file that the pair tried, which the save of its command and the end
+    /// of the pair read again. `None` for a stage that a start or a settle read from the disk.
+    pub(crate) pinned: Option<Arc<crate::certificates::Pinned>>,
 }
 
 impl Staging {
@@ -434,6 +434,7 @@ impl Staging {
                 value: value.clone(),
                 record: record.clone(),
                 activated_at: None,
+                pinned: None,
             })),
             OnDisk::Unreadable(words) => Self::Unreadable(Arc::clone(words)),
         }
@@ -463,7 +464,7 @@ impl Staging {
 }
 
 mod settle;
-pub(crate) use settle::{Kept, Opens, Settled, Settling};
+pub(crate) use settle::{Kept, Opens, Removed, Settled, Settling};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
