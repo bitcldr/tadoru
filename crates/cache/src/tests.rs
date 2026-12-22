@@ -6,6 +6,8 @@ use dns_proto::{Class, Name, RData, Record};
 use std::net::Ipv4Addr;
 use tadoru_core::{Denial, Generation, NegativeAnswer};
 
+mod held;
+
 fn name(wire: &[u8]) -> Name<'static> {
     Name::parse(wire, 0).unwrap().0.into_owned()
 }
@@ -4401,6 +4403,26 @@ fn measure_a_browse_and_a_flush() {
         })
         .max()
         .unwrap_or_default();
+    // The walk that says the state of each type, with every name kept, as a search with no text
+    // keeps them. It makes one list for each name under the lock.
+    let shown = Shown::new(&[Partition::from(Generation::INITIAL)]);
+    let longest_walk = cache
+        .shards
+        .iter()
+        .map(|shard| {
+            let mut kept = Vec::new();
+            let held = Instant::now();
+            let lock = reading(shard);
+            for (key, entry) in lock.entries() {
+                if shown.holds(key) {
+                    kept.push((key.name.clone(), entry.held(now, window)));
+                }
+            }
+            drop(lock);
+            held.elapsed()
+        })
+        .max()
+        .unwrap_or_default();
     let names = cache.len();
     // The same clear `Cache::flush` calls, with the lock timed apart from the freeing.
     let longest_flush = cache
@@ -4424,7 +4446,7 @@ fn measure_a_browse_and_a_flush() {
     let whole_flush = started.elapsed();
     assert_eq!(flushed, names, "the refill held what the first fill did");
     println!(
-        "MEASURE names={names} shards={} browse={whole_browse:?} longest_browse_hold={longest_browse:?} longest_browse_hold_33_parts={longest_stubs:?} flush={whole_flush:?} longest_flush_hold={longest_flush:?}",
+        "MEASURE names={names} shards={} browse={whole_browse:?} longest_browse_hold={longest_browse:?} longest_browse_hold_33_parts={longest_stubs:?} longest_walk_hold={longest_walk:?} flush={whole_flush:?} longest_flush_hold={longest_flush:?}",
         cache.shards.len(),
     );
 }

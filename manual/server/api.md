@@ -4012,6 +4012,7 @@ names this network asked. A name the cache holds nothing at answers 200 with emp
 | query | `name` | string | no | The name to look at, in ASCII. An internationalized name is sent as its A-label. The root, `.`, by default. |
 | query | `limit` | integer | no | The most labels `below` lists, from 1 to 1000, and 100 by default. |
 | query | `after` | string | no | List the labels after this one, which is the `more` of the page before. |
+| query | `order` | [`LabelOrder`](#schema-labelorder) | no | The order of the labels: `name` by default, or `most-names` for the label with the most names first. The order `most-names` has one page, so it takes no `after`, and `below_total` says how many labels there are. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -4023,7 +4024,7 @@ names this network asked. A name the cache holds nothing at answers 200 with emp
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
-  "http://localhost/api/cache?name=example.com&limit=100&after=www"
+  "http://localhost/api/cache?name=example.com&limit=100&after=www&order=name"
 ```
 
 ### POST /api/cache/flush
@@ -4073,6 +4074,34 @@ curl -s -X POST --unix-socket $S -H "$A" \
     "tailored": 1
   }
 }
+```
+
+### GET /api/cache/names
+
+Find a text in every cached name, and keep to the names with a failed or a stale type.
+
+A reader's credentials, because the cache holds the same kind of fact as the query log: which
+names this network asked. It walks the whole cache, as `GET /api/cache` does, so one of the two
+runs at a time.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| query | `text` | string | no | The text to find anywhere in a name, in any case. A name ends in a dot, so `example.com.` finds the names that end so. ASCII with no space, and 253 characters at most. Every name where it is left out. |
+| query | `state` | [`TroubleState`](#schema-troublestate) | no | Only the names with a type in this state. For `stale`, a stale denial of the whole name counts too. |
+| query | `limit` | integer | no | The most names of a page, from 1 to 1000, and 100 by default. |
+| query | `after` | string | no | List the names after this one, which is the `more` of the page before. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`CachedNames`](#schema-cachednames) as `application/json` | The names, each with its types and their states |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | `text` holds a character that no name does or is too long, `state` is not a state, `after` is not a name, or `limit` is outside 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another browse or search is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers cache requests, or the search outlasted the wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  "http://localhost/api/cache/names?text=example&state=failed&limit=100&after=www.example.com."
 ```
 
 ## DNS client
@@ -4896,8 +4925,10 @@ How much the answer cache holds.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `bytes` | integer | yes |  |
+| `failed` | integer | yes | How many of `names` have a type that failed. |
 | `names` | integer | yes | Owner names of the configuration running now, in the shared part and in the part of each stub zone at its trust epoch, each once. |
 | `older` | integer | yes | Owner names of another part, each once: an older configuration, or an older trust epoch of a stub zone, which moves where the stub gets a new chain of trust. No query reaches them. They stay until eviction or their time to live removes them. |
+| `stale` | integer | yes | How many of `names` hold something stale. |
 
 <a id="schema-applied"></a>
 
@@ -4947,8 +4978,10 @@ One label below the name, and how many names at or below it hold something.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `does_not_exist` | [`NameState`](#schema-namestate) | no | The state of the denial of the name of the label, `live` or `stale`, and `null` where the cache holds none. |
 | `label` | string | yes |  |
 | `names` | integer | yes |  |
+| `types` | array of [`TypeState`](#schema-typestate) | yes | What the answer cache holds at the name of the label itself, one per type. Empty where it holds nothing there, as where only the names below the label are cached. |
 
 <a id="schema-blockedmode"></a>
 
@@ -5190,7 +5223,8 @@ What the cache holds at one name, and which labels below it hold something.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `below` | array of [`BelowEntry`](#schema-belowentry) | yes | The labels directly below the name, in canonical order. |
+| `below` | array of [`BelowEntry`](#schema-belowentry) | yes | The labels directly below the name, in the order that `order` asks for. |
+| `below_total` | integer | yes | How many labels are directly below the name, on this page or not. 0 where `store_names` is off. |
 | `delegation` | [`CutEntry`](#schema-cutentry) | no | The zone cut at this exact name, from the walk of its route: the walk of its stub zone, or the walk from the root. Absent where neither holds one, as where the server forwards and no stub routes the name. |
 | `denied_by` | string | no | The closest name above that holds a denial of the whole name, which answers this name too. |
 | `does_not_exist` | [`NameDenied`](#schema-namedenied) | no |  |
@@ -5202,6 +5236,33 @@ What the cache holds at one name, and which labels below it hold something.
 | `stub` | string | no | The apex of the stub zone whose part of the cache holds the name, where a stub routes it. The entries, the denial above and the cut are then those that the walk of the stub stored, which a query of the name reads. Absent for the shared part, and where `store_names` is off, because it is a name the caller did not send. |
 | `tailored` | array of [`TailoredEntry`](#schema-tailoredentry) | yes |  |
 | `totals` | [`CacheTotals`](#schema-cachetotals) | yes |  |
+
+<a id="schema-cachedname"></a>
+
+### CachedName
+
+One cached name.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `does_not_exist` | [`NameState`](#schema-namestate) | no | The state of the denial of the whole name, `live` or `stale`, and `null` where the cache holds none. |
+| `name` | string | yes |  |
+| `types` | array of [`TypeState`](#schema-typestate) | yes | What the answer cache holds at the name, one per type. Empty where only the answers for client networks or the zone cuts hold the name. |
+
+<a id="schema-cachednames"></a>
+
+### CachedNames
+
+The names that a search found.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `failed` | integer | yes | How many of the names that the text finds have a type that failed, whatever `state` is. |
+| `more` | string | no | The `after` of the next page, or `null` on the last page. |
+| `names` | array of [`CachedName`](#schema-cachedname) | yes | One page of the names, in canonical order, so the names of one zone stand together. |
+| `names_hidden` | boolean | yes | `true` where `store_names` is off. Then the rest is empty and the counts are 0, because a count would say whether a text is in a name. |
+| `stale` | integer | yes | How many of the names that the text finds hold something stale, whatever `state` is. |
+| `total` | integer | yes | How many names the text finds and the state keeps, over every page. |
 
 <a id="schema-catalogentry"></a>
 
@@ -6715,6 +6776,14 @@ other N reads `one_in` with that N.
 
 One of `all`, `one_in`, `mixed`, `counts_alone`.
 
+<a id="schema-labelorder"></a>
+
+### LabelOrder
+
+The order in which a browse lists the labels below a name.
+
+One of `name`, `most-names`.
+
 <a id="schema-lastattempt"></a>
 
 ### LastAttempt
@@ -7152,6 +7221,14 @@ The denial of the whole name: it does not exist, for any type.
 | `stale` | boolean | yes |  |
 | `ttl` | integer | yes |  |
 | `validation` | [`ValidationState`](#schema-validationstate) | yes |  |
+
+<a id="schema-namestate"></a>
+
+### NameState
+
+The state of one type at a name, or of the denial of a whole name.
+
+One of `live`, `stale`, `failed`.
 
 <a id="schema-negativetrustanchor"></a>
 
@@ -9096,6 +9173,14 @@ it is.
 | `from` | array of string | no | The networks that a client comes from, in the order of the file: 1 to 64, each an address alone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`. Absent where the rule names no network, so a client of any address matches it. |
 | `key` | array of string | no | The TSIG keys that sign the request, in the order of the file: 1 to 8 names, each in lower case without its last dot. Absent where the rule names no key, so an unsigned request matches it. |
 
+<a id="schema-troublestate"></a>
+
+### TroubleState
+
+The state that a search can keep to.
+
+One of `failed`, `stale`.
+
 <a id="schema-tryoutcome"></a>
 
 ### TryOutcome
@@ -9211,6 +9296,17 @@ Why the key file of TSIG does not read. The words that start with `directory_` a
 `secrets/` or `secrets/tsig/` under the state root.
 
 One of `link`, `not_a_file`, `wrong_owner`, `wrong_mode`, `too_large`, `unread`, `not_toml`, `version`, `bad_entry`, `duplicate`, `too_many`, `directory_link`, `directory_not_a_directory`, `directory_wrong_owner`, `directory_wrong_mode`, `directory_unread`, `unsettled`.
+
+<a id="schema-typestate"></a>
+
+### TypeState
+
+One record type at a name, and its state.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `state` | [`NameState`](#schema-namestate) | yes |  |
+| `type` | string | yes | The record type, such as `A` or `TYPE65280`. |
 
 <a id="schema-uncountedbound"></a>
 

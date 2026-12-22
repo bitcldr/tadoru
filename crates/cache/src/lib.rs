@@ -10,6 +10,7 @@
 //! dependency on the clock and makes a 24 hour maximum time to live (TTL)
 //! testable in microseconds.
 
+mod held;
 mod shard;
 mod sketch;
 pub mod snapshot;
@@ -46,6 +47,7 @@ use shard::{Denied, Failure, Incoming, Moment, Shard};
 /// to depend on `dns-proto` for one type it does not otherwise use.
 pub use dns_proto::Ttl;
 
+pub use held::Visit;
 pub use spans::{Fill, MAX_SPAN_TTL, Span, ZoneSpans};
 
 /// The longest an Indeterminate answer lives, and the longest a Secure one lives while the clock is

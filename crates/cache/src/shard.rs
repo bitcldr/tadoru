@@ -693,6 +693,11 @@ impl Shard {
         self.names.get(key).map(|held| &held.entry)
     }
 
+    /// Every key and its entry, for a walk over the names.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&CacheKey<'static>, &NameEntry)> {
+        self.names.iter().map(|(key, held)| (&**key, &held.entry))
+    }
+
     /// Add each name in the class IN strictly below `name` that a browse shows: a name of one of
     /// the parts of `shown`, the shared part and the part of each stub and of each validating
     /// forward at its trust epoch.

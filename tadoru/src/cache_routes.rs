@@ -1,10 +1,11 @@
-//! The task that answers the two cache routes of the API.
+//! The task that answers the cache routes of the API.
 //!
 //! The API holds one end of a channel and the query path is at the other. Each request runs on a
 //! blocking thread, because a browse and a flush of everything take each shard's lock in turn. A
 //! flush then waits for the snapshot task to delete the file, so no later start loads what it
 //! removed. The permit each request carries is dropped when its work ends, and not before.
 
+use api::cache::names::SearchAsk;
 use api::cache::{CacheAsk, FlushAsk, FlushOutcome, OnDisk, SurveyAsk};
 use tadoru_core::cached::Flush;
 use tokio::sync::mpsc;
@@ -41,6 +42,29 @@ pub(crate) async fn answer(
                         }
                         Err(error) => {
                             tracing::error!(error = %crate::ended(&error), "a cache browse failed")
+                        }
+                    }
+                });
+            }
+            CacheAsk::Search(SearchAsk {
+                search,
+                reply,
+                permit,
+            }) => {
+                let service = service.clone();
+                tokio::spawn(async move {
+                    let found = tokio::task::spawn_blocking(move || {
+                        service.cached_names(&search, std::time::Instant::now())
+                    })
+                    .await;
+                    // Before the answer, as for a browse.
+                    drop(permit);
+                    match found {
+                        Ok(found) => {
+                            let _ = reply.send(found);
+                        }
+                        Err(error) => {
+                            tracing::error!(error = %crate::ended(&error), "a search of the cache failed")
                         }
                     }
                 });
