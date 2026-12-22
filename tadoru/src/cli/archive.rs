@@ -52,6 +52,11 @@ pub enum ArchiveCommand {
         /// reads. Save a copy of the password and of the file first.
         #[arg(long)]
         replace_pkcs12_password: bool,
+        /// Go on where the password of the PKCS #12 file that the restore leaves is proven not to
+        /// open the file that the next start reads. The node then needs that password set, with
+        /// `tadoru secret set tls_pkcs12_password`, before it starts: the start stops until then.
+        #[arg(long)]
+        restore_needs_pkcs12_password: bool,
     },
 }
 
@@ -79,6 +84,7 @@ pub fn archive(command: ArchiveCommand, roots: &Roots) -> std::process::ExitCode
             without_mac,
             leave_out_clashing_revisions,
             replace_pkcs12_password,
+            restore_needs_pkcs12_password,
         } => restore_checking(
             roots,
             &archive,
@@ -94,10 +100,10 @@ pub fn archive(command: ArchiveCommand, roots: &Roots) -> std::process::ExitCode
                     true => state::backup::names::Leave::Clashing,
                     false => state::backup::names::Leave::Refuse,
                 },
-                match replace_pkcs12_password {
-                    true => super::restore_pkcs12::Pkcs12Password::Replace,
-                    false => super::restore_pkcs12::Pkcs12Password::Keep,
-                },
+                super::restore_pkcs12::Pkcs12Password::of(
+                    replace_pkcs12_password,
+                    restore_needs_pkcs12_password,
+                ),
             ),
             &mut std::io::stdout(),
         )
@@ -231,6 +237,11 @@ pub(super) fn backup_reporting(
             state::backup::unfinished_path(&roots.state.path).display()
         ));
     }
+
+    // No staged password of a change of the PKCS #12 file: under the share, or the lock of the
+    // state root, no writer of the password runs, so a stage seen now stays to the end. An archive
+    // holds no stage, and before the pin, so nothing is written.
+    stage_refused(&roots.state.path, online)?;
 
     // Beside a running server this opens the store as a reader, which is what keeps it
     // from sweeping the staging directory of a change that server is writing right now.
@@ -661,3 +672,53 @@ pub(super) fn read_passphrase(file: Option<&Path>) -> Result<Option<tadoru_core:
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "tests/archive.rs"]
 mod tests;
+
+/// The refusal of a backup of a state root where a staged password of a change of the PKCS #12
+/// file is there, readable or not, or where `secrets/node/` does not list. `online` says that a
+/// server runs, which settles the stage itself.
+fn stage_refused(state_root: &std::path::Path, online: bool) -> Result<(), String> {
+    #[cfg(test)]
+    if STAGE_CHECK_OFF.with(std::cell::Cell::get) {
+        return Ok(());
+    }
+    let root = rustix::fs::open(
+        state_root,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|errno| {
+        format!(
+            "the state root does not open: {}",
+            std::io::Error::from(errno)
+        )
+    })?;
+    match front::secrets::stage_seen(std::os::fd::AsFd::as_fd(&root)) {
+        Ok(None) => Ok(()),
+        Ok(Some(file)) => {
+            let way_on = match online {
+                true => {
+                    "The running server settles it, and tries every 30 seconds: its log names \
+                     each settle and what keeps a stage. Back up again once it is gone"
+                }
+                false => {
+                    "Start the server once, or run tadoru secret set tls_pkcs12_password with the \
+                     server stopped, and back up again"
+                }
+            };
+            Err(format!(
+                "{file} is a staged password of a change of the PKCS #12 file that waits for its \
+                 settle, and no archive holds one. Nothing was written. {way_on}"
+            ))
+        }
+        Err(error) => Err(format!(
+            "secrets/node does not list, so whether a staged password is there is not known, and \
+             nothing was written: {error}"
+        )),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test that makes an archive by hand that holds a stage, as no backup writes one.
+    pub(crate) static STAGE_CHECK_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}

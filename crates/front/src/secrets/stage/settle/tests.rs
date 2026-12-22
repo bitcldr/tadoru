@@ -460,3 +460,32 @@ fn a_file_swapped_between_the_read_and_the_act_keeps_the_stage() {
     assert_eq!(settle(&node), Settled::Removed(Removed::FileChanged));
     assert_eq!(node.on_disk().as_deref(), Some("secret"));
 }
+
+/// With the server stopped, a `set` of a value that opens a file that neither password opened goes
+/// through, and the file at the path is then replaced by hand before the removal of the stage: the
+/// removal says that the value is written and that the stage stays, and the stage stays. Break:
+/// say that nothing changed there.
+#[test]
+fn an_offline_removal_after_a_moved_file_says_the_write_and_keeps_the_stage() {
+    let mut node = Node::new();
+    let path = node.p12("p256.p12");
+    node.staged("secret", "pair", &path, "other");
+    node.name("pair", &path);
+    let third = crate::certificates::testing::fixture("p256-canary-a.p12");
+    std::fs::write(&path, third).unwrap();
+    let value = Secret::new("canary-a-7f3e9b21d4c6");
+    let hold = crate::secrets::settle_offline(&node.files, &node.manager, Some(&value), || {})
+        .unwrap_or_else(|refused| panic!("{refused}"));
+    let next = path.with_extension("next");
+    std::fs::write(&next, crate::certificates::testing::fixture("p256.p12")).unwrap();
+    std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::rename(&next, &path).unwrap();
+    let warned = hold.replaced(&node.files).unwrap_err();
+    assert!(
+        warned
+            .starts_with("the value is written, and the staged password of tls_pkcs12_file stays"),
+        "{warned}"
+    );
+    assert!(!warned.contains("Nothing changed"), "{warned}");
+    assert_eq!(node.stage_names().len(), 2);
+}

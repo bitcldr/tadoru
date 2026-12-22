@@ -5,7 +5,10 @@
 //! reads, as the restore leaves it, and tries the password of the archive and the password here on
 //! the same bytes. It refuses where only the password here opens that file. Where the check cannot
 //! tell what the next start reads, and a password here is at stake, it asks for
-//! `--replace-pkcs12-password`. Where no password is set here, it never stops a run.
+//! `--replace-pkcs12-password`. It also refuses every proven mismatch of that file and the password
+//! that the restore leaves, a kept one or an empty one included, because the next start then
+//! stops: `--restore-needs-pkcs12-password` lets the run go on, and its words say that the start
+//! stops until the password is set.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -20,11 +23,35 @@ use state::backup::{Left, PinnedRoot, Root, Setup, Staged, Why};
 use tadoru_core::{NodeSecret, SecretFault};
 
 /// Whether the restore replaces the password here where the check asks for consent, as
-/// `--replace-pkcs12-password` says.
+/// `--replace-pkcs12-password` says, and whether it goes on where the password that it leaves is
+/// proven not to open the restored file, as `--restore-needs-pkcs12-password` says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Pkcs12Password {
     Keep,
     Replace,
+    /// The node needs its password set before it starts.
+    Repair,
+    ReplaceAndRepair,
+}
+
+impl Pkcs12Password {
+    /// The answer of the two flags.
+    pub(crate) fn of(replace: bool, repair: bool) -> Self {
+        match (replace, repair) {
+            (false, false) => Self::Keep,
+            (true, false) => Self::Replace,
+            (false, true) => Self::Repair,
+            (true, true) => Self::ReplaceAndRepair,
+        }
+    }
+
+    fn replaces(self) -> bool {
+        matches!(self, Self::Replace | Self::ReplaceAndRepair)
+    }
+
+    fn repairs(self) -> bool {
+        matches!(self, Self::Repair | Self::ReplaceAndRepair)
+    }
 }
 
 /// The most links that the walk of the path follows: the lower of the bounds of Linux and macOS.
@@ -48,7 +75,14 @@ pub(super) enum Rank {
     Nothing,
     Line,
     Consent,
+    /// A consent where the password of the archive was tried and does not open the file: a proven
+    /// mismatch too, so the run needs `--restore-needs-pkcs12-password` as well.
+    ConsentAndRepair,
     Refused,
+    /// The password that the restore leaves is proven not to open the file, so the next start
+    /// stops. Only `--restore-needs-pkcs12-password` lets the run go on. A refusal is such a
+    /// mismatch too, as the password of the archive does not open the file.
+    Repair,
 }
 
 /// What one password did to one file, for the rule.
@@ -96,6 +130,7 @@ impl Row {
         match (self, stake) {
             (Self::Opens, _) => Rank::Nothing,
             (Self::OnlyHere, true) => Rank::Refused,
+            (Self::OnlyHere, false) | (Self::Neither, _) => Rank::Repair,
             (Self::CannotTell | Self::HereUnreadable, true) => Rank::Consent,
             _ => Rank::Line,
         }
@@ -414,9 +449,8 @@ fn password_path() -> PathBuf {
         .join(NodeSecret::TlsPkcs12Password.name())
 }
 
-/// What the check found: its rank, and each reason with its rank, the worst first.
+/// What the check found: each reason with its rank, the worst first.
 pub(super) struct Found {
-    pub(super) rank: Rank,
     reasons: Vec<(Rank, String)>,
     file: Option<PathBuf>,
 }
@@ -485,17 +519,26 @@ pub(super) fn found(checked: &Checked<'_>) -> Result<Found, String> {
     };
     let stake = matches!(here, Held::Set { .. } | Held::Unreadable(_));
     let shown_file = file.as_deref().map(shown).unwrap_or_default();
-    // The password stays: only a file that the restore changes is looked at, and it gives a line
-    // at most.
+    // The password stays, set or not. A file that the next start reads and that the password here
+    // does not open is a proven mismatch: the start stops. A file that the restore changes and
+    // that does not read gives a line.
     if let Password::Stays = left {
-        let reasons = match file.as_deref() {
-            Some(path) => candidates(checked, path)
-                .iter()
-                .filter_map(|candidate| changed_line(candidate, &here, &shown_file))
-                .map(|reason| (Rank::Line, reason))
-                .collect(),
-            None => Vec::new(),
+        let Some(path) = file.as_deref() else {
+            return Ok(finished(Vec::new(), file));
         };
+        let candidates = candidates(checked, path);
+        let sealed = checked.staged.sealed.contains(&password_path());
+        let reasons: Vec<(Rank, String)> = candidates
+            .iter()
+            .filter_map(
+                |candidate| match kept_reason(candidate, &here, &shown_file, sealed) {
+                    Some(reason) => Some((Rank::Repair, reason)),
+                    None => {
+                        changed_line(candidate, &here, &shown_file).map(|line| (Rank::Line, line))
+                    }
+                },
+            )
+            .collect();
         return Ok(finished(reasons, file));
     }
     let Some(path) = file.as_deref() else {
@@ -519,15 +562,11 @@ pub(super) fn found(checked: &Checked<'_>) -> Result<Found, String> {
     Ok(finished(reasons, file))
 }
 
-/// The reasons, the worst first, and the worst rank.
+/// The reasons, the worst first.
 fn finished(mut reasons: Vec<(Rank, String)>, file: Option<PathBuf>) -> Found {
     reasons.sort_by_key(|one| std::cmp::Reverse(one.0));
     reasons.dedup();
-    Found {
-        rank: reasons.first().map_or(Rank::Nothing, |(rank, _)| *rank),
-        reasons,
-        file,
-    }
+    Found { reasons, file }
 }
 
 /// Whether two reads of the password hold the same value, or are both unset.
@@ -737,24 +776,20 @@ pub(super) fn same_bytes(one: &Path, other: &Path) -> bool {
 /// The bytes of the regular file at `path` of at most [`MOST_COMPARED`] bytes, in a buffer that is
 /// wiped when it drops.
 fn small_file(path: &Path) -> Option<zeroize::Zeroizing<Vec<u8>>> {
-    use rustix::fs::{FileType, Mode, OFlags};
     use std::io::Read as _;
-    let opened = rustix::fs::open(
+    let (opened, found) = front::certificates::regular_open(
         path,
-        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
+        front::certificates::Follow::NoLink,
+        front::certificates::Pinning::Required,
     )
     .ok()?;
-    let found = rustix::fs::fstat(&opened).ok()?;
-    if FileType::from_raw_mode(found.st_mode) != FileType::RegularFile
-        || u64::try_from(found.st_size).map_or(true, |size| size > MOST_COMPARED)
-    {
+    if found.len() > MOST_COMPARED {
         return None;
     }
     // Room for the whole read up front, so no copy of the bytes is left behind by a growth.
     let mut bytes =
         zeroize::Zeroizing::new(Vec::with_capacity(usize::try_from(MOST_COMPARED + 1).ok()?));
-    std::fs::File::from(opened)
+    opened
         .take(MOST_COMPARED + 1)
         .read_to_end(&mut bytes)
         .ok()?;
@@ -958,9 +993,7 @@ fn changed_line(candidate: &Candidate, here: &Held, file: &str) -> Option<String
                 return None;
             }
             match pkcs12_tried(path, *placed, [here, here]) {
-                FileRead::Read {
-                    tries: [_, Tried::Accepted],
-                } => None,
+                FileRead::Read { .. } => None,
                 _ => Some(format!(
                     "the restore puts {} at the PKCS #12 file {file}, and the password here does \
                      not open it",
@@ -977,6 +1010,32 @@ fn changed_line(candidate: &Candidate, here: &Held, file: &str) -> Option<String
         )),
         _ => None,
     }
+}
+
+/// The reason of a candidate that reads, where the restore keeps the password here and it does
+/// not open the candidate.
+fn kept_reason(candidate: &Candidate, here: &Held, file: &str, sealed: bool) -> Option<String> {
+    let Candidate::File { path, placed, what } = candidate else {
+        return None;
+    };
+    let FileRead::Read {
+        tries: [_, Tried::Refused | Tried::Malformed],
+    } = pkcs12_tried(path, *placed, [here, here])
+    else {
+        return None;
+    };
+    let kept = match here {
+        Held::Set { .. } => "the restore keeps the password here, which does not open",
+        _ => "no password is set here, and the empty password does not open",
+    };
+    let sealed = match sealed {
+        true => ", and the restore leaves the password of the archive sealed",
+        false => "",
+    };
+    Some(format!(
+        "{kept} {} at the PKCS #12 file {file}{sealed}",
+        what_said(*what)
+    ))
 }
 
 /// The rank of one candidate and its reason.
@@ -1054,7 +1113,7 @@ fn judged(
                     let (restored, now) = tries(read, left);
                     let row = row(restored, now);
                     (
-                        row.rank(stake),
+                        tried_rank(row.rank(stake), restored),
                         row_said(row, (restored, now), (left, here), *what, file),
                     )
                 }
@@ -1146,19 +1205,52 @@ fn ways_on(checked: &Checked<'_>, password: &str, file: &str) -> String {
     ways
 }
 
-/// The words of what the check found, where it refuses or asks.
-fn stop_said(checked: &Checked<'_>, found: &Found) -> String {
-    let file = found.file.as_deref().map(shown).unwrap_or_default();
-    let password = shown(&checked.pinned.path().join(password_path()));
+/// The reasons of `found` whose rank `keep` takes, joined.
+fn joined(found: &Found, keep: impl Fn(Rank) -> bool) -> String {
     let reasons: Vec<&str> = found
         .reasons
         .iter()
+        .filter(|(rank, _)| keep(*rank))
         .map(|(_, reason)| reason.as_str())
         .collect();
-    let reasons = reasons.join(". ");
+    reasons.join(". ")
+}
+
+/// Whether a reason of this rank needs `--replace-pkcs12-password`.
+fn asks_replace(rank: Rank) -> bool {
+    matches!(rank, Rank::Consent | Rank::ConsentAndRepair | Rank::Refused)
+}
+
+/// Whether a reason of this rank is a proven mismatch, which needs
+/// `--restore-needs-pkcs12-password`: the password that the restore leaves does not open the file.
+fn asks_repair(rank: Rank) -> bool {
+    matches!(rank, Rank::ConsentAndRepair | Rank::Refused | Rank::Repair)
+}
+
+/// The rank of a row whose file reads, where `restored` is what the password that the restore
+/// leaves did: a consent where that password was tried and refused is a proven mismatch too.
+fn tried_rank(rank: Rank, restored: Try) -> Rank {
+    match (rank, restored) {
+        (Rank::Consent, Try::Refused | Try::Malformed) => Rank::ConsentAndRepair,
+        (rank, _) => rank,
+    }
+}
+
+/// The words of what the check found, where it refuses or asks for `--replace-pkcs12-password`,
+/// from every reason but those of a proven mismatch.
+fn stop_said(checked: &Checked<'_>, found: &Found) -> String {
+    let file = found.file.as_deref().map(shown).unwrap_or_default();
+    let password = shown(&checked.pinned.path().join(password_path()));
+    let reasons = joined(found, |rank| rank != Rank::Repair);
     let ways = ways_on(checked, &password, &file);
-    match found.rank {
-        Rank::Refused => format!(
+    let worst = found
+        .reasons
+        .iter()
+        .map(|(rank, _)| *rank)
+        .filter(|rank| *rank != Rank::Repair)
+        .max();
+    let said = match worst {
+        Some(Rank::Refused) => format!(
             "this restore is refused: the restored revision names the PKCS #12 file {file}, and \
              the password here, {password}, is the only one that opens it: {reasons}. Nothing \
              was replaced.{ways}"
@@ -1168,26 +1260,96 @@ fn stop_said(checked: &Checked<'_>, found: &Found) -> String {
              the password here, {password}, which it replaces, is the only one that opens the \
              PKCS #12 file {file}: {reasons}. Nothing was replaced.{ways}"
         ),
+    };
+    let mismatches = joined(found, |rank| rank == Rank::Repair);
+    match (
+        found.reasons.iter().any(|(rank, _)| asks_repair(*rank)),
+        mismatches.is_empty(),
+    ) {
+        (true, true) => format!(
+            "{said} The next start then stops until the password is set, so a run also needs \
+             --restore-needs-pkcs12-password."
+        ),
+        (true, false) => format!(
+            "{said} The next start then stops until the password is set, so a run also needs \
+             --restore-needs-pkcs12-password: {mismatches}."
+        ),
+        (false, _) => said,
     }
+}
+
+/// The words of a refusal of a proven mismatch: the password that the restore leaves does not open
+/// a file that the next start reads.
+fn repair_stop_said(checked: &Checked<'_>, found: &Found) -> String {
+    let file = found.file.as_deref().map(shown).unwrap_or_default();
+    let password = shown(&checked.pinned.path().join(password_path()));
+    let reasons = joined(found, asks_repair);
+    let passphrase = match checked.staged.sealed.contains(&password_path()) {
+        true => {
+            " Run again with --passphrase-file, so the restore puts back the password of the \
+             archive with the file. Or"
+        }
+        false => " To go on,",
+    };
+    let marked = match state::backup::unfinished(checked.pinned.path()) {
+        true => format!(" {}", super::restore::MARK_STAYS),
+        false => String::new(),
+    };
+    format!(
+        "this restore is refused: the restored revision names the PKCS #12 file {file}, and the \
+         password that the restore leaves at {password} does not open it, so the next start stops \
+         until the password is set: {reasons}. Nothing was replaced.{passphrase} run again with \
+         --restore-needs-pkcs12-password, and set the password that opens {file} with `tadoru \
+         secret set tls_pkcs12_password`, or clear it with `tadoru secret clear \
+         tls_pkcs12_password` where the file has none, before the start.{marked}"
+    )
 }
 
 /// The line of a run with `--replace-pkcs12-password`, where the check refused or asked.
 fn replaced_said(checked: &Checked<'_>, found: &Found) -> String {
     let file = found.file.as_deref().map(shown).unwrap_or_default();
     let password = shown(&checked.pinned.path().join(password_path()));
-    let reasons: Vec<&str> = found
-        .reasons
-        .iter()
-        .map(|(_, reason)| reason.as_str())
-        .collect();
     format!(
         "as --replace-pkcs12-password asks, the restore replaces the password here, {password} \
          ({}). Once the restore finishes, start the server. If the start stops because no \
          password opens {file}, put your saved copy of {file} back at {file}. Then set your saved \
          password with `tadoru secret set tls_pkcs12_password`, and start the server again. \
          `tadoru secret set` does not check the file",
-        reasons.join(". ")
+        joined(found, |rank| rank != Rank::Repair)
     )
+}
+
+/// The line of a run with `--restore-needs-pkcs12-password`, where the check found a proven
+/// mismatch.
+fn repaired_said(found: &Found) -> String {
+    let file = found.file.as_deref().map(shown).unwrap_or_default();
+    format!(
+        "as --restore-needs-pkcs12-password asks, the restore goes on, and the next start stops \
+         until the password that opens {file} is set with `tadoru secret set \
+         tls_pkcs12_password`, or cleared where the file has none ({})",
+        joined(found, asks_repair)
+    )
+}
+
+/// What the check says to a run with `flag`: the refusal that stops it, or the lines that it
+/// writes and goes on.
+fn said(checked: &Checked<'_>, found: &Found, flag: Pkcs12Password) -> Result<Vec<String>, String> {
+    let replace = found.reasons.iter().any(|(rank, _)| asks_replace(*rank));
+    let repair = found.reasons.iter().any(|(rank, _)| asks_repair(*rank));
+    if replace && !flag.replaces() {
+        return Err(stop_said(checked, found));
+    }
+    if repair && !flag.repairs() {
+        return Err(repair_stop_said(checked, found));
+    }
+    let mut lines: Vec<String> = match replace {
+        true => vec![replaced_said(checked, found)],
+        false => lines(found).map(str::to_owned).collect(),
+    };
+    if repair {
+        lines.push(repaired_said(found));
+    }
+    Ok(lines)
 }
 
 /// The lines of what the check found that does not stop a run.
@@ -1230,18 +1392,11 @@ pub(super) fn checked_early(
         }
     }
     let found = found(checked)?;
-    let stops = found.rank >= Rank::Consent;
+    let said = said(checked, &found, flag);
     if yes {
-        return match (stops, flag) {
-            (true, Pkcs12Password::Keep) => Err(stop_said(checked, &found)),
-            _ => Ok(()),
-        };
+        return said.map(drop);
     }
-    let said: Vec<String> = match (stops, flag) {
-        (true, Pkcs12Password::Keep) => vec![stop_said(checked, &found)],
-        (true, Pkcs12Password::Replace) => vec![replaced_said(checked, &found)],
-        (false, _) => lines(&found).map(str::to_owned).collect(),
-    };
+    let said = said.unwrap_or_else(|stop| vec![stop]);
     for line in said {
         writeln!(report, "with --yes, {line}")
             .map_err(|error| format!("the preview failed: {error}"))?;
@@ -1259,16 +1414,8 @@ pub(super) fn checked_before_mark(
     let found = found(checked)?;
     let failed =
         |error: std::io::Error| format!("the report failed: {error}. Nothing was replaced");
-    match (found.rank >= Rank::Consent, flag) {
-        (true, Pkcs12Password::Keep) => return Err(stop_said(checked, &found)),
-        (true, Pkcs12Password::Replace) => {
-            writeln!(report, "{}", replaced_said(checked, &found)).map_err(failed)?;
-        }
-        (false, _) => {
-            for line in lines(&found) {
-                writeln!(report, "{line}").map_err(failed)?;
-            }
-        }
+    for line in said(checked, &found, flag)? {
+        writeln!(report, "{line}").map_err(failed)?;
     }
     report.flush().map_err(failed)
 }

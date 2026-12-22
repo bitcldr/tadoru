@@ -23,7 +23,7 @@
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rustix::fs::{AtFlags, Mode, OFlags};
@@ -266,11 +266,8 @@ impl Files {
     pub(crate) fn stage_listed(&self) -> bool {
         match self.walk(Leaf::Node, false) {
             Ok(Found::Missing) => false,
-            Ok(Found::Walked(walk)) => names_in(walk.leaf.as_fd()).map_or(true, |names| {
-                names.iter().any(|name| {
-                    name == RECORD || is_value_name(name) || TEMPORARIES.contains(&name.as_str())
-                })
-            }),
+            Ok(Found::Walked(walk)) => names_in(walk.leaf.as_fd())
+                .map_or(true, |names| names.iter().any(|name| is_stage_name(name))),
             Err(_) => true,
         }
     }
@@ -300,6 +297,23 @@ pub(super) fn failed(step: Step, errno: Errno) -> Failed {
         step,
         cause: Cause::System(Some(errno.raw_os_error())),
     }
+}
+
+/// Whether `path`, relative to a state root, is a file of a stage: the record, a value, or a
+/// temporary file of the write of either in `secrets/node/`. A restore refuses an archive whose
+/// manifest lists one.
+pub fn is_stage_file(path: &Path) -> bool {
+    path.parent() == Some(Path::new("secrets/node"))
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(is_stage_name)
+}
+
+/// Whether `name` in `secrets/node/` is the record, a value, or a temporary file of the write of
+/// either, which holds the new password where a write of the value stopped.
+fn is_stage_name(name: &str) -> bool {
+    name == RECORD || is_value_name(name) || TEMPORARIES.contains(&name)
 }
 
 /// Whether `name` is the name of a staged value: the prefix and 32 hex digits.
@@ -359,7 +373,7 @@ fn read_record(walk: &Walk) -> Result<Record, SecretFault> {
 }
 
 /// Whether `secrets/node/` of the state root that `root` holds open shows a stage: the value or the
-/// record of one, readable or not. It opens `secrets` and `node` relative to `root`, with no link
+/// record of one, readable or not, or a temporary file of the write of either. It opens `secrets` and `node` relative to `root`, with no link
 /// followed, and lists the names alone, so nothing in the directory can block it. A backup and a
 /// restore ask it before they copy or change anything.
 ///
@@ -384,7 +398,7 @@ pub fn stage_seen(root: BorrowedFd<'_>) -> std::io::Result<Option<String>> {
     let names = names_in(node.as_fd())?;
     Ok(names
         .into_iter()
-        .find(|name| name == RECORD || is_value_name(name))
+        .find(|name| is_stage_name(name))
         .map(|name| format!("secrets/node/{name}")))
 }
 

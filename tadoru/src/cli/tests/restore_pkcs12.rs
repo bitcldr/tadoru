@@ -39,10 +39,10 @@ const RULE: &[(Try, Try, Row)] = &[
 /// set. A password here that does not read is always at stake.
 const RANKS: &[(Row, Rank, Option<Rank>)] = &[
     (Row::Opens, Rank::Nothing, Some(Rank::Nothing)),
-    (Row::OnlyHere, Rank::Refused, Some(Rank::Line)),
+    (Row::OnlyHere, Rank::Refused, Some(Rank::Repair)),
     (Row::CannotTell, Rank::Consent, Some(Rank::Line)),
     (Row::HereUnreadable, Rank::Consent, None),
-    (Row::Neither, Rank::Line, Some(Rank::Line)),
+    (Row::Neither, Rank::Repair, Some(Rank::Repair)),
 ];
 
 /// Every pair of tries gives the row of the table, and each row its rank, where a password is at
@@ -76,6 +76,7 @@ fn every_pair_of_tries_gives_the_row_and_the_rank_of_the_rule() {
             assert_eq!(row.rank(false), *unset, "{row:?} with no password here");
         }
     }
+    assert!(Rank::Repair > Rank::Refused);
     assert!(Rank::Refused > Rank::Consent && Rank::Consent > Rank::Line);
     assert!(Rank::Line > Rank::Nothing);
 }

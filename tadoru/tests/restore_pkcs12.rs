@@ -85,7 +85,7 @@ fn the_binary_refuses_the_restore_and_takes_the_flag() {
     written(&file, &fixture("p256-other.p12"), 0o600);
     password(&dir, "other");
 
-    let restore = |flag: Option<&str>| {
+    let restore = |flags: &[&str]| {
         let mut words = vec![
             String::from("restore"),
             path(&archive),
@@ -93,11 +93,11 @@ fn the_binary_refuses_the_restore_and_takes_the_flag() {
             path(&passphrase),
             String::from("--yes"),
         ];
-        words.extend(flag.map(str::to_owned));
+        words.extend(flags.iter().map(|flag| (*flag).to_owned()));
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         command(&dir, &words)
     };
-    let refused = restore(None);
+    let refused = restore(&[]);
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert_eq!(refused.status.code(), Some(1), "{}", said(&refused));
     assert!(
@@ -106,7 +106,19 @@ fn the_binary_refuses_the_restore_and_takes_the_flag() {
             && stderr.contains("--replace-pkcs12-password"),
         "{stderr}"
     );
-    let ran = restore(Some("--replace-pkcs12-password"));
+    // The password of the archive does not open the file either, so the next start stops until the
+    // password is set: the run needs both flags.
+    let asked = restore(&["--replace-pkcs12-password"]);
+    assert_eq!(asked.status.code(), Some(1), "{}", said(&asked));
+    assert!(
+        String::from_utf8_lossy(&asked.stderr).contains("--restore-needs-pkcs12-password"),
+        "{}",
+        said(&asked)
+    );
+    let ran = restore(&[
+        "--replace-pkcs12-password",
+        "--restore-needs-pkcs12-password",
+    ]);
     assert!(ran.status.success(), "{}", said(&ran));
     assert_eq!(
         std::fs::read_to_string(dir.join("state/secrets/node/tls_pkcs12_password"))
@@ -116,7 +128,8 @@ fn the_binary_refuses_the_restore_and_takes_the_flag() {
 
     let help = command(&dir, &["restore", "--help"]);
     assert!(
-        String::from_utf8_lossy(&help.stdout).contains("--replace-pkcs12-password"),
+        String::from_utf8_lossy(&help.stdout).contains("--replace-pkcs12-password")
+            && String::from_utf8_lossy(&help.stdout).contains("--restore-needs-pkcs12-password"),
         "{}",
         said(&help)
     );

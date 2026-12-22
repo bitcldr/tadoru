@@ -37,7 +37,7 @@ use files::Opened;
 pub use files::hooks::{INJECTED, When};
 pub use files::{Cause, Failed, Held, Outcome, PlacedRead, Step, read_placed};
 pub(crate) use stage::{Opens, Removed, Settled, Settling, Staging};
-pub use stage::{Record, Transaction, stage_seen};
+pub use stage::{Record, Transaction, is_stage_file, stage_seen};
 #[cfg(test)]
 pub(crate) use tests::Hooks;
 
@@ -868,6 +868,180 @@ pub fn settle_at_start<S>(
         }
     }
     Ok(())
+}
+
+/// The longest that `tadoru secret` with the server stopped waits for `prune.lock`, the bound of a
+/// backup.
+const OFFLINE_WAIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// Before `tadoru secret set` or `clear` of `tls_pkcs12_password` with the server stopped: take
+/// `prune.lock` exclusive, by tries of 50 ms for 15 minutes at most, and settle a stage with the
+/// facts of the verified pointer of `manager`, which has no `Live`. `waiting` runs once, where a
+/// backup that a stopped server left running holds the share. A lock file that is missing is held
+/// by nobody under the owner claim of the command, so it goes on with no lock. The answer is the
+/// hold, which the caller keeps to its write. `Err` holds the words of a refusal: the lock stayed
+/// held, or the settle keeps the stage, and nothing changed. A `set` of a value, `value`, is let
+/// through one kept stage, as in the server: a stage whose command is in force with its file where
+/// neither password opens the file, where `value` opens it. The caller then removes the stage
+/// after its write, through [`OfflineHold::replaced`].
+pub fn settle_offline(
+    files: &Files,
+    manager: &config::ConfigManager,
+    value: Option<&Secret>,
+    mut waiting: impl FnMut(),
+) -> Result<OfflineHold, String> {
+    let state_root = files.state_root();
+    let until = std::time::Instant::now() + OFFLINE_WAIT;
+    let mut said = false;
+    let held = loop {
+        match state::prune_lock::PruneLock::try_take_if_made(&state_root) {
+            Ok(state::prune_lock::Taken::Held(held)) => break Some(held),
+            Ok(state::prune_lock::Taken::Missing) => break None,
+            Ok(state::prune_lock::Taken::Busy) if std::time::Instant::now() < until => {
+                if !std::mem::replace(&mut said, true) {
+                    waiting();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Ok(state::prune_lock::Taken::Busy) => {
+                return Err(String::from(
+                    "prune.lock stayed held for 15 minutes, as by a backup that copies. Nothing \
+                     changed",
+                ));
+            }
+            Err(error) => return Err(format!("prune.lock did not open: {error}. Nothing changed")),
+        }
+    };
+    let book = SecretBook::new(open(files));
+    let settling = Settling {
+        files,
+        book: &book,
+        listeners: None,
+    };
+    let settled = settling.settle(manager, held.as_ref());
+    let replaced = match (&settled, value, files.look_stage().found) {
+        (
+            Ok(Settled::Kept(stage::Kept::NeitherOpens)),
+            Some(value),
+            stage::OnDisk::Stage { record, .. },
+        ) => match crate::certificates::pkcs12_opens(
+            &record.path,
+            value,
+            crate::certificates::Password::Unset,
+        ) {
+            (Opens::Stage, judged) => Some(Replaced {
+                transaction: record.transaction,
+                path: record.path,
+                judged,
+            }),
+            _ => None,
+        },
+        _ => None,
+    };
+    if replaced.is_some() {
+        return Ok(OfflineHold {
+            _held: held,
+            replaced,
+        });
+    }
+    match settled {
+        Ok(Settled::Kept(kept)) => Err(offline_kept(&kept)),
+        Ok(Settled::Uncertain(failed)) => Err(format!(
+            "the staged password of tls_pkcs12_file did not settle: {failed}. Nothing changed. Fix \
+             the disk, and run this again"
+        )),
+        Ok(_) => Ok(OfflineHold {
+            _held: held,
+            replaced: None,
+        }),
+        Err(error) => Err(format!("{}. Nothing changed", error.logged())),
+    }
+}
+
+/// What `tadoru secret set` and `clear` with the server stopped hold to their write: `prune.lock`
+/// where it is there, and the stage that a `set` replaces.
+pub struct OfflineHold {
+    _held: Option<state::prune_lock::PruneLock>,
+    replaced: Option<Replaced>,
+}
+
+/// The stage that a `set` replaces, and the file that its value was tried on.
+struct Replaced {
+    transaction: Transaction,
+    path: std::path::PathBuf,
+    judged: crate::certificates::FileJudged,
+}
+
+impl OfflineHold {
+    /// Nothing held, for a name that has no stage.
+    pub fn nothing() -> Self {
+        Self {
+            _held: None,
+            replaced: None,
+        }
+    }
+
+    /// Right before the write of a value that replaces a stage: the path must still name the file
+    /// that the value was tried on. `Err` holds the words of a refusal, and nothing changed.
+    pub fn still_judged(&self) -> Result<(), String> {
+        match &self.replaced {
+            Some(replaced)
+                if !crate::certificates::still_judged(&replaced.path, replaced.judged) =>
+            {
+                Err(format!(
+                    "the PKCS #12 file {} changed at its path after the value was tried on it, so \
+                     the staged password stays. Nothing changed. Run this again",
+                    replaced.path.display()
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// After the write of the value over a stage that neither password opened: remove the stage,
+    /// where the path still names the file that the value was tried on. `Err` holds words for a
+    /// warning: the value is written, the stage stays, and the next settle decides it.
+    pub fn replaced(&self, files: &Files) -> Result<(), String> {
+        let Some(replaced) = &self.replaced else {
+            return Ok(());
+        };
+        if !crate::certificates::still_judged(&replaced.path, replaced.judged) {
+            return Err(format!(
+                "the value is written, and the staged password of tls_pkcs12_file stays, because \
+                 the PKCS #12 file {} changed at its path after the value was tried on it. The next \
+                 start of the server decides the staged password",
+                replaced.path.display()
+            ));
+        }
+        files.remove_stage(replaced.transaction).map_err(|failed| {
+            format!(
+                "the staged password of tls_pkcs12_file that the value replaced was not removed: \
+                 {failed}. The next start removes it"
+            )
+        })
+    }
+}
+
+/// The words of a stage that the settle with the server stopped keeps, with the way out.
+fn offline_kept(kept: &stage::Kept) -> String {
+    let out = match kept {
+        stage::Kept::Landing => {
+            "Start the server once, so its recovery finishes the change, and run this again"
+        }
+        stage::Kept::Unreadable(_) => "Fix the file that it names, and run this again",
+        stage::Kept::Disk(_) => "Fix the disk, and run this again",
+        stage::Kept::NeitherOpens => {
+            "Run tadoru secret set with the password that opens the PKCS #12 file of the running \
+             revision, or put a file there that one of the two passwords opens, and run this again"
+        }
+        stage::Kept::Serving | stage::Kept::Moved => {
+            "Fix the PKCS #12 file of the running revision, and run this again"
+        }
+    };
+    format!(
+        "the staged password of tls_pkcs12_file stays, because {}. Nothing changed. {out}",
+        kept.words()
+    )
 }
 
 /// The handle of the task that sends it changes and reads the book.

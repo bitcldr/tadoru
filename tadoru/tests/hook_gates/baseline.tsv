@@ -925,6 +925,7 @@ finding	b	tadoru/src/cli.rs	take_existing	a statement under cfg(not(test)): let 
 finding	b	tadoru/src/cli.rs	take_existing	a statement under cfg(test): let taken
 finding	b	tadoru/src/cli/acme.rs	rotate_held	a statement under cfg(test): after_the_opens
 finding	b	tadoru/src/cli/acme.rs	rotate_held	a statement under cfg(test): after_the_routes
+finding	b	tadoru/src/cli/archive.rs	stage_refused	a statement under cfg(test): if STAGE_CHECK_OFF.with
 finding	b	tadoru/src/cli/blocklist_status.rs	pass_over_held	a statement under cfg(test): after_the_opens
 finding	b	tadoru/src/cli/blocklist_status.rs	pass_over_held	a statement under cfg(test): after_the_routes
 finding	b	tadoru/src/cli/restore.rs	accounts_lock	a statement under cfg(test): RESTORE_WAITS.with
@@ -1132,6 +1133,7 @@ finding	c	crates/zone/src/testing.rs	-	thread_local!
 finding	c	tadoru/src/accounts.rs	-	thread_local!
 finding	c	tadoru/src/cli.rs	-	thread_local!
 finding	c	tadoru/src/cli.rs	-	thread_local!
+finding	c	tadoru/src/cli/archive.rs	-	thread_local!
 finding	c	tadoru/src/cli/restore.rs	-	thread_local!
 finding	c	tadoru/src/cli/restore_usable.rs	-	thread_local!
 finding	c	tadoru/src/cli/restore_usable.rs	-	thread_local!

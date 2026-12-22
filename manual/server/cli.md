@@ -2316,7 +2316,7 @@ tadoru restore tadoru-backup.tar.gz --data-dir ./data --runtime-dir ./data/run \
 | Command             | Argument   | Options                                                                                                           |
 | ------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------- |
 | `backup`            |            | `--output PATH`, `--include-telemetry`, `--passphrase-file PATH`                                                  |
-| `restore <archive>` | An archive | `--passphrase-file PATH`, `--yes`, `--without-mac`, `--leave-out-clashing-revisions`, `--replace-pkcs12-password` |
+| `restore <archive>` | An archive | `--passphrase-file PATH`, `--yes`, `--without-mac`, `--leave-out-clashing-revisions`, `--replace-pkcs12-password`, `--restore-needs-pkcs12-password` |
 
 `backup` without `--output` writes a name with the date in the current directory. It works with the
 server running and says so in its output. It refuses a state root with no `state.sqlite` until the
@@ -2349,9 +2349,11 @@ this build leaves such a revision out by itself.
 `--replace-pkcs12-password` lets a restore replace the password `tls_pkcs12_password` here where
 the password may be the only one that opens the PKCS #12 file of the restored revision. Without
 it, such a restore refuses, or asks for the flag where it cannot tell what the next start reads.
-Save a copy of the password and of the file first. [The PKCS #12 file and its
-password](backup.md#the-pkcs-12-file-and-its-password) says what the restore checks and what to do
-after a run with the flag.
+Save a copy of the password and of the file first. It does not let a restore go on where the
+password that it leaves is proven not to open that file: `--restore-needs-pkcs12-password` does,
+and then the next start stops until the password is set with `tadoru secret set
+tls_pkcs12_password`. [The PKCS #12 file and its password](backup.md#the-pkcs-12-file-and-its-password)
+says what the restore checks and what to do after a run with either flag.
 
 `restore` refuses a setup that it does not support before it changes anything: a root that another
 user owns or can write, a mount point below the state root or the config root, two roots that

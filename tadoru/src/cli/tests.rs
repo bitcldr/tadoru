@@ -268,6 +268,11 @@ mod restore_unjudged;
 /// run.
 #[cfg(target_os = "linux")]
 mod restore_witness;
+/// A staged password of a change of the PKCS #12 file stops a backup, a restore over it, a restore
+/// of an archive that holds one, and `tadoru secret` with the server stopped until a settle.
+#[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
+mod stage_archive;
 /// The commands of `tadoru zone witness` and `zone journal settle-freeze`.
 mod witness_commands;
 /// The crashes of an audited command of the witness. Its seam exists only with debug

@@ -196,10 +196,18 @@ pub(crate) fn set(
             hook(&files);
         }
     });
-    let result = match files {
-        Ok(files) => said_of_write(secret, &roots.state.path, files.write(secret, &value)),
-        Err(stop) => Err(stop),
-    };
+    // The value is read: only now is `prune.lock` taken, so no wait for input holds it.
+    let result = files.and_then(|files| {
+        let held = bound.settled(roots, &files, secret, Some(&value))?;
+        held.still_judged().map_err(Stop::failed)?;
+        let said = said_of_write(secret, &roots.state.path, files.write(secret, &value));
+        if said.is_ok()
+            && let Err(warning) = held.replaced(&files)
+        {
+            eprintln!("tadoru secret: {warning}");
+        }
+        said
+    });
     drop(value);
     drop(bound);
     Said { result, after }
@@ -219,10 +227,10 @@ pub(crate) fn clear(roots: &Roots, secret: NodeSecret) -> Said {
             hook(&files);
         }
     });
-    let result = match files {
-        Ok(files) => said_of_clear(secret, &roots.state.path, files.clear(secret)),
-        Err(stop) => Err(stop),
-    };
+    let result = files.and_then(|files| {
+        let _held = bound.settled(roots, &files, secret, None)?;
+        said_of_clear(secret, &roots.state.path, files.clear(secret))
+    });
     drop(bound);
     Said::of(result)
 }
@@ -623,6 +631,53 @@ impl Bound {
             active,
             _held: held,
         })
+    }
+
+    /// Before a write or a clear of `tls_pkcs12_password`: `prune.lock` exclusive, held to the
+    /// write, and the settle of a staged password of a change of the PKCS #12 file, with a manager
+    /// that writes through the held root and has no `Live`. A stage that the settle keeps refuses,
+    /// and nothing changes. Nothing for another name.
+    pub(super) fn settled(
+        &self,
+        roots: &Roots,
+        files: &Files,
+        secret: NodeSecret,
+        value: Option<&tadoru_core::Secret>,
+    ) -> Result<front::secrets::OfflineHold, Stop> {
+        use std::os::fd::AsRawFd as _;
+        if secret != NodeSecret::TlsPkcs12Password {
+            return Ok(front::secrets::OfflineHold::nothing());
+        }
+        let held = rustix::io::fcntl_dupfd_cloexec(&self.root, 7).map_err(|errno| {
+            Stop::failed(format!(
+                "nothing changed: the state root could not be held: {}",
+                std::io::Error::from(errno)
+            ))
+        })?;
+        let through = std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+        let mut held_roots = roots.clone();
+        held_roots.state.path = through.clone();
+        let shown = |problem: String| {
+            Stop::failed(problem.replace(
+                &through.display().to_string(),
+                &roots.state.path.display().to_string(),
+            ))
+        };
+        let pointer = config::Generations::new(&held_roots.state.path)
+            .current()
+            .map_err(|error| shown(error.to_string()))?;
+        if pointer.is_none() {
+            // No revision ever ran here, so no change of the PKCS #12 file can have staged one.
+            return Ok(front::secrets::OfflineHold::nothing());
+        }
+        let manager =
+            config::ConfigManager::open(&held_roots).map_err(|error| shown(error.to_string()))?;
+        front::secrets::settle_offline(files, &manager, value, || {
+            eprintln!(
+                "tadoru secret: waiting for prune.lock, which a backup holds, before the change"
+            );
+        })
+        .map_err(shown)
     }
 
     /// The files of the secrets of this root, through a descriptor of their own.

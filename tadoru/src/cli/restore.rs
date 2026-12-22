@@ -92,6 +92,11 @@ pub(super) fn restore_checking(
     // Bound whole: the state root, the lock of the accounts and the claim are held to the return.
     let claimed = claimed(roots)?;
     let setup = setup_checked(&claimed.pinned, roots, "changed")?;
+    // A staged password of a change of the PKCS #12 file here is a password that the next start
+    // can put in place, so the check of the password below cannot judge what the next start
+    // reads. Refused before the passphrase, the stage of the archive, a kept list or a wait for
+    // the lock of the prune. The claim keeps every writer of a stage out to the return.
+    stage_checked(&claimed.pinned)?;
     let mut staged = staged_archive(
         (archive, &claimed.pinned, yes),
         passphrase_file,
@@ -99,6 +104,20 @@ pub(super) fn restore_checking(
         choices,
         report,
     )?;
+    // An archive made by hand can carry one too. Its stage would land beside a ledger that can
+    // lack its command, so it is refused before the mark.
+    if let Some(entry) = staged
+        .manifest
+        .entries
+        .iter()
+        .find(|entry| front::secrets::is_stage_file(&entry.path))
+    {
+        return Err(format!(
+            "this restore is refused: the archive holds {}, a staged password of a change of the \
+             PKCS #12 file, and no backup writes one. Nothing was changed.",
+            entry.path.display()
+        ));
+    }
     let (retry, line) = mark_checked(&claimed.pinned, &staged, roots)?;
 
     // Intact is not the same as usable. The checksums say the archive is what it was
@@ -466,6 +485,23 @@ fn setup_checked(
             false => format!("this restore is refused: {unsupported} Nothing was {done}."),
         }
     })
+}
+
+/// The refusal of a restore over a staged password of a change of the PKCS #12 file, readable or
+/// not, or over a `secrets/node/` that does not list.
+fn stage_checked(pinned: &state::backup::PinnedRoot) -> Result<(), String> {
+    match front::secrets::stage_seen(pinned.descriptor()) {
+        Ok(None) => Ok(()),
+        Ok(Some(file)) => Err(format!(
+            "this restore is refused: {file} is a staged password of a change of the PKCS #12 \
+             file that waits for its settle. Start the server once, or run tadoru secret set \
+             tls_pkcs12_password with the server stopped. Nothing was changed."
+        )),
+        Err(error) => Err(format!(
+            "this restore is refused: secrets/node does not list, so whether a staged password is \
+             there is not known: {error}. Nothing was changed."
+        )),
+    }
 }
 
 /// The claim of the state root, the lock of the accounts, and the state root held open.

@@ -388,6 +388,11 @@ enum Command {
         /// Save a copy of the password and of the file first.
         #[arg(long)]
         replace_pkcs12_password: bool,
+        /// Go on where the password of the PKCS #12 file that the restore leaves is proven not to
+        /// open the file that the next start reads. The node then needs that password set, with
+        /// `tadoru secret set tls_pkcs12_password`, before it starts: the start stops until then.
+        #[arg(long)]
+        restore_needs_pkcs12_password: bool,
     },
     /// Rewrite the state file whole, with the server stopped, so the old copies of deleted and
     /// cleared values that the file still holds go. Every row stays.
@@ -785,6 +790,7 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
             without_mac,
             leave_out_clashing_revisions,
             replace_pkcs12_password,
+            restore_needs_pkcs12_password,
         } => Some(cli::ArchiveCommand::Restore {
             archive,
             passphrase_file,
@@ -792,6 +798,7 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
             without_mac,
             leave_out_clashing_revisions,
             replace_pkcs12_password,
+            restore_needs_pkcs12_password,
         }),
     }
 }

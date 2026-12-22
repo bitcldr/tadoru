@@ -184,7 +184,7 @@ fn a_restore_that_replaces_the_only_password_that_opens_the_file_is_refused_earl
 fn the_flag_replaces_the_password_and_says_so_before_the_mark() {
     let node = only_here_opens();
     RESTORE_STOPS_AT.with(|stop| stop.set(Some("after the mark")));
-    let (ran, report) = run(&node, true, Pkcs12Password::Replace);
+    let (ran, report) = run(&node, true, Pkcs12Password::ReplaceAndRepair);
     RESTORE_STOPS_AT.with(|stop| stop.set(None));
     assert_eq!(
         ran.unwrap_err(),
@@ -196,7 +196,7 @@ fn the_flag_replaces_the_password_and_says_so_before_the_mark() {
             .contains("as --replace-pkcs12-password asks, the restore replaces the password here"),
         "{report}"
     );
-    let (ran, report) = run(&node, true, Pkcs12Password::Replace);
+    let (ran, report) = run(&node, true, Pkcs12Password::ReplaceAndRepair);
     ran.unwrap();
     assert!(report.contains("put your saved copy of"), "{report}");
     assert_eq!(here(&node.roots).as_deref(), Some("old"));
@@ -269,12 +269,13 @@ fn a_restore_that_deletes_the_only_password_that_opens_the_file_is_refused() {
     assert_eq!(here(&node.roots).as_deref(), Some("secret"));
 }
 
-/// Where no password is set here, the check never stops a run. On a fresh machine with no F, the
-/// line says to put the file there. Where only the empty password opens F, the line says to clear
-/// the password after the restore. Breaks: ask for consent on a missing file; take an unset
-/// password as one at stake.
+/// Where no password is set here, a missing file gives a line alone: on a fresh machine with no F,
+/// the line says to put the file there. Where only the empty password opens F, the password that
+/// the restore leaves is proven not to open it, so the run is refused, and with
+/// `--restore-needs-pkcs12-password` it goes on and says to clear the password after the restore.
+/// Breaks: ask for consent on a missing file; take that mismatch as a line.
 #[test]
-fn with_no_password_here_the_check_gives_lines_alone() {
+fn with_no_password_here_a_missing_file_gives_a_line_and_a_mismatch_needs_the_flag() {
     let node = node_with(|base, _| base.join("x/server.p12"), Some("secret"), |_| {});
     let fresh = tempfile::tempdir().unwrap();
     let elsewhere = |name: &str| Decided {
@@ -305,7 +306,14 @@ fn with_no_password_here_the_check_gives_lines_alone() {
         |_| {},
     );
     std::fs::remove_file(empty.roots.state.path.join(P)).unwrap();
-    let (ran, report) = run(&empty, true, Pkcs12Password::Keep);
+    let (ran, _) = run(&empty, true, Pkcs12Password::Keep);
+    let refused = ran.unwrap_err();
+    assert!(
+        refused.contains("--restore-needs-pkcs12-password")
+            && refused.contains("only the empty password opens the PKCS #12 file"),
+        "{refused}"
+    );
+    let (ran, report) = run(&empty, true, Pkcs12Password::Repair);
     ran.unwrap();
     assert!(
         report.contains("only the empty password opens the PKCS #12 file")
@@ -316,9 +324,11 @@ fn with_no_password_here_the_check_gives_lines_alone() {
 
 /// `secrets/node` at mode 02700 now: the placement leaves the set-group bit, so the start refuses
 /// the directory, and what the restore leaves of the password cannot be told, with that reason.
-/// The password here does not read either. The run asks, and with the flag it finishes. It skips
-/// where the volume drops the bit. Break: judge the directory by `found & 0o777`, and the run
-/// finishes with no word.
+/// The password here does not read either. The run asks, and with `--replace-pkcs12-password`
+/// alone it finishes: nothing proves that the password that the restore leaves does not open the
+/// file, so no line asks for repair. It skips where the volume drops the bit. Breaks: judge the
+/// directory by `found & 0o777`, and the run finishes with no word; count a consent as a proven
+/// mismatch.
 #[test]
 fn directories_of_the_secrets_that_a_start_refuses_ask_with_their_reason() {
     let node = node_with(
@@ -344,8 +354,12 @@ fn directories_of_the_secrets_that_a_start_refuses_ask_with_their_reason() {
             ),
         "{asked}"
     );
-    let (ran, _) = run(&node, true, Pkcs12Password::Replace);
+    let (ran, report) = run(&node, true, Pkcs12Password::Replace);
     ran.unwrap();
+    assert!(
+        !report.contains("--restore-needs-pkcs12-password"),
+        "{report}"
+    );
 }
 
 /// F in the state root, in a directory that the archive carries: the file of the archive is what
@@ -459,8 +473,12 @@ fn a_restore_that_deletes_the_file_that_the_password_here_opens_asks() {
             && asked.contains("save both the file and the password here"),
         "{asked}"
     );
-    let (ran, _) = run(&node, true, Pkcs12Password::Replace);
+    let (ran, report) = run(&node, true, Pkcs12Password::Replace);
     ran.unwrap();
+    assert!(
+        !report.contains("--restore-needs-pkcs12-password"),
+        "{report}"
+    );
     assert!(!node.roots.state.path.join("pki/server.p12").exists());
 }
 
@@ -530,7 +548,7 @@ fn no_password_reaches_the_words_or_another_file() {
     for (yes, flag) in [
         (true, Pkcs12Password::Keep),
         (false, Pkcs12Password::Keep),
-        (true, Pkcs12Password::Replace),
+        (true, Pkcs12Password::ReplaceAndRepair),
     ] {
         let (ran, report) = run(&node, yes, flag);
         said.push(format!("{ran:?}\n{report}"));
@@ -595,7 +613,7 @@ fn a_report_that_fails_after_the_line_of_the_flag_leaves_no_mark() {
         (
             state::backup::WithoutMac::Refuse,
             state::backup::names::Leave::Refuse,
-            Pkcs12Password::Replace,
+            Pkcs12Password::ReplaceAndRepair,
         ),
         &mut report,
     );
@@ -1116,8 +1134,10 @@ fn a_file_of_the_state_root_that_stays_is_judged_as_it_is() {
 }
 
 /// The password here does not read, at mode 0644, and the password of the archive does not open
-/// F: the run asks, with the fault of the password here, and keeps it. With the flag it finishes.
-/// Break: take a password here that does not read as one that is not set.
+/// F: the run asks, with the fault of the password here, and keeps it. The password of the archive
+/// was tried and refused, so `--replace-pkcs12-password` alone is refused before the mark, with
+/// the words of a proven mismatch. With both flags it finishes. Breaks: take a password here that
+/// does not read as one that is not set; leave the refused try out of the rank of a consent.
 #[test]
 fn a_password_here_that_does_not_read_asks() {
     let node = only_here_opens();
@@ -1133,6 +1153,15 @@ fn a_password_here_that_does_not_read_asks() {
     assert!(!marked(&node));
     assert_eq!(here(&node.roots).as_deref(), Some("secret"));
     let (ran, _) = run(&node, true, Pkcs12Password::Replace);
+    let refused = ran.unwrap_err();
+    assert!(
+        refused.starts_with("this restore is refused:")
+            && refused.contains("--restore-needs-pkcs12-password"),
+        "{refused}"
+    );
+    assert!(!marked(&node));
+    assert_eq!(here(&node.roots).as_deref(), Some("secret"));
+    let (ran, _) = run(&node, true, Pkcs12Password::ReplaceAndRepair);
     ran.unwrap();
     assert_eq!(here(&node.roots).as_deref(), Some("old"));
 }
@@ -1333,7 +1362,7 @@ fn a_projection_that_stops_before_the_file_leaves_the_file_here() {
             std::fs::create_dir(&earlier).unwrap();
             std::fs::set_permissions(&earlier, std::fs::Permissions::from_mode(0o000)).unwrap();
         }
-        let (ran, report) = run(&node, true, Pkcs12Password::Replace);
+        let (ran, report) = run(&node, true, Pkcs12Password::ReplaceAndRepair);
         if stops {
             std::fs::set_permissions(&earlier, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
@@ -1415,7 +1444,7 @@ fn a_directory_that_folds_case_asks() {
 fn a_run_again_after_the_mark_is_checked_again() {
     let node = only_here_opens();
     RESTORE_STOPS_AT.with(|stop| stop.set(Some("after the mark")));
-    let (ran, _) = run(&node, true, Pkcs12Password::Replace);
+    let (ran, _) = run(&node, true, Pkcs12Password::ReplaceAndRepair);
     RESTORE_STOPS_AT.with(|stop| stop.set(None));
     assert!(ran.is_err());
     assert!(marked(&node));
@@ -1428,7 +1457,7 @@ fn a_run_again_after_the_mark_is_checked_again() {
         "{refused}"
     );
     assert!(marked(&node));
-    let (ran, _) = run(&node, true, Pkcs12Password::Replace);
+    let (ran, _) = run(&node, true, Pkcs12Password::ReplaceAndRepair);
     ran.unwrap();
     assert_eq!(here(&node.roots).as_deref(), Some("old"));
 }
@@ -1457,16 +1486,17 @@ fn a_run_again_with_the_passphrase_says_the_way_of_the_first_run() {
     assert_eq!(here(&node.roots).as_deref(), Some("secret"));
 }
 
-/// A run with the flag stops right before the publication, after its files, or right after the
-/// publication: the password of the archive is in place. A run again without the flag finishes
-/// with no word of PKCS #12, since the password that it puts in place is the one here, and the
-/// password of the archive stays. Break: take two equal passwords as two.
+/// A run with the flags stops right before the publication, after its files, or right after the
+/// publication: the password of the archive is in place. A run again with
+/// `--restore-needs-pkcs12-password` alone finishes, since the password that it puts in place is
+/// the one here, and says that the start stops until the password is set. Break: take two equal
+/// passwords as two, and the run again asks for `--replace-pkcs12-password`.
 #[test]
 fn a_run_again_after_the_files_finishes_with_no_word() {
     for step in ["before the publication", "after the publication"] {
         let node = only_here_opens();
         RESTORE_STOPS_AT.with(|stop| stop.set(Some(step)));
-        let (ran, _) = run(&node, true, Pkcs12Password::Replace);
+        let (ran, _) = run(&node, true, Pkcs12Password::ReplaceAndRepair);
         RESTORE_STOPS_AT.with(|stop| stop.set(None));
         assert_eq!(
             ran.unwrap_err(),
@@ -1474,9 +1504,16 @@ fn a_run_again_after_the_files_finishes_with_no_word() {
         );
         assert!(marked(&node), "{step}");
         assert_eq!(here(&node.roots).as_deref(), Some("old"), "{step}");
-        let (ran, report) = run(&node, true, Pkcs12Password::Keep);
+        let (ran, report) = run(&node, true, Pkcs12Password::Repair);
         ran.unwrap();
-        assert!(!report.contains("PKCS #12"), "{step}: {report}");
+        assert!(
+            report.contains("the next start stops until the password that opens"),
+            "{step}: {report}"
+        );
+        assert!(
+            !report.contains("replaces the password here"),
+            "{step}: {report}"
+        );
         assert_eq!(here(&node.roots).as_deref(), Some("old"), "{step}");
         assert!(!marked(&node), "{step}");
     }
@@ -1609,7 +1646,7 @@ fn a_marker_of_a_start_is_finished_and_then_the_check_refuses() {
 fn a_marker_of_another_selection_is_finished_and_then_the_check_refuses() {
     let node = only_here_opens();
     state::publish::stop_after_the_marker();
-    let (ran, _) = run(&node, true, Pkcs12Password::Replace);
+    let (ran, _) = run(&node, true, Pkcs12Password::ReplaceAndRepair);
     assert!(ran.is_err());
     let marker = node.roots.state.path.join(state::publish::MARKER);
     let mut text: serde_json::Value =
