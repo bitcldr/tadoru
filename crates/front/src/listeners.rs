@@ -1223,10 +1223,20 @@ impl Listeners {
     /// compares with the paths from the commit on. A refusal names the setting of the file that
     /// failed, such as `tls_pkcs12_file`.
     pub fn certificate_for(&self, snapshot: &Snapshot) -> Result<Built, SettingRefusal> {
+        self.certificate_for_command(snapshot, None)
+    }
+
+    /// [`Listeners::certificate_for`] in the save or the recovery of `command`, which a password
+    /// staged with that command opens the PKCS #12 file of.
+    pub fn certificate_for_command(
+        &self,
+        snapshot: &Snapshot,
+        command: Option<&tadoru_core::CommandId>,
+    ) -> Result<Built, SettingRefusal> {
         let seen = certificates::Source::of(&snapshot.node).map(|source| {
             // The preflight waits for a read of the file in progress.
             let entered = source.is_pkcs12().then(|| self.pkcs12.enter());
-            self.read_source(source, entered)
+            self.read_source_for(source, entered, command)
         });
         self.certificate_seen(snapshot, seen)
     }
@@ -1238,6 +1248,16 @@ impl Listeners {
         source: certificates::Source<'_>,
         entered: Option<gate::Entered<'_>>,
     ) -> certificates::Seen {
+        self.read_source_for(source, entered, None)
+    }
+
+    /// [`Listeners::read_source`] in the save or the recovery of `command`.
+    fn read_source_for(
+        &self,
+        source: certificates::Source<'_>,
+        entered: Option<gate::Entered<'_>>,
+        command: Option<&tadoru_core::CommandId>,
+    ) -> certificates::Seen {
         #[cfg(test)]
         if source.is_pkcs12() {
             self.pkcs12_reads
@@ -1246,7 +1266,7 @@ impl Listeners {
         let attempt = self
             .attempts
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut seen = certificates::see_source(source, &self.secrets.load());
+        let mut seen = certificates::see_source(source, &self.secrets.load(), command);
         seen.attempt = attempt;
         drop(entered);
         seen

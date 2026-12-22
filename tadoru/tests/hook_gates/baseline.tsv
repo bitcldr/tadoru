@@ -1,3 +1,9 @@
+finding	a	crates/front/src/secrets.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the settle reads it"))]
+finding	a	crates/front/src/secrets/stage.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the pair writes a stage"))]
+finding	a	crates/front/src/secrets/stage.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the pair writes a stage"))]
+finding	a	crates/front/src/secrets/stage.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the pair writes a stage"))]
+finding	a	crates/front/src/secrets/stage.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the settle reads it"))]
+finding	a	crates/front/src/secrets/stage.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the settle reads it"))]
 finding	b	crates/acme/src/client.rs	-	a field under cfg(test): Fixture
 finding	b	crates/acme/src/client.rs	lookup	a statement under cfg(test): Self::Fixture
 finding	b	crates/acme/src/client.rs	open	a statement under cfg(test): Self::Fixture
@@ -167,7 +173,7 @@ finding	b	crates/dns-proto/src/compress.rs	-	a field under cfg(test): octets: st
 finding	b	crates/dns-proto/src/compress.rs	-	a field under cfg(test): on: bool
 finding	b	crates/dns-proto/src/svcb.rs	value	a statement under cfg(test): tests::VALUES_BUILT.with
 finding	b	crates/front/src/certificates.rs	drop	a statement under cfg(test): tests::wiped
-finding	b	crates/front/src/certificates.rs	load_pkcs12	a statement under cfg(test): let _probe
+finding	b	crates/front/src/certificates.rs	load_pkcs12_any	a statement under cfg(test): let _probe
 finding	b	crates/front/src/certificates.rs	opened	a statement under cfg(test): tests::opened
 finding	b	crates/front/src/listeners.rs	-	a field under cfg(test): after_read: Mutex<Option<Box<dyn FnOnce
 finding	b	crates/front/src/listeners.rs	-	a field under cfg(test): before_wait: Mutex<Option<Box<dyn FnOnce
@@ -189,7 +195,7 @@ finding	b	crates/front/src/listeners.rs	new	a statement under cfg(test): device_
 finding	b	crates/front/src/listeners.rs	new	a statement under cfg(test): device_prepared: Mutex::new
 finding	b	crates/front/src/listeners.rs	new	a statement under cfg(test): pkcs12_reads: std::sync::atomic::AtomicUsize::new
 finding	b	crates/front/src/listeners.rs	publish_source	a statement under cfg(test): watch::tests::held
-finding	b	crates/front/src/listeners.rs	read_source	a statement under cfg(test): if source.is_pkcs12
+finding	b	crates/front/src/listeners.rs	read_source_for	a statement under cfg(test): if source.is_pkcs12
 finding	b	crates/front/src/listeners.rs	reload_password	a statement under cfg(test): if let Some
 finding	b	crates/front/src/listeners.rs	store	a statement under cfg(test): -
 finding	b	crates/front/src/listeners.rs	wait_for_asked	a statement under cfg(test): if let Some
@@ -1073,17 +1079,17 @@ finding	b	tadoru/src/logging/pipe.rs	report	a statement under cfg(test): -
 finding	b	tadoru/src/logging/pipe.rs	reserve	a statement under cfg(test): self.full_bytes.fetch_add
 finding	b	tadoru/src/logging/pipe.rs	reserve	a statement under cfg(test): self.high.fetch_max
 finding	b	tadoru/src/logging/pipe.rs	start	a statement under cfg(debug_assertions): if std::env::var_os
-finding	b	tadoru/src/main.rs	check_for	a statement under cfg(test): CHECKS.with
+finding	b	tadoru/src/main.rs	check_for_command	a statement under cfg(test): CHECKS.with
 finding	b	tadoru/src/main.rs	commit	a statement under cfg(test): tests::update_check::around_routes
 finding	b	tadoru/src/main.rs	commit	a statement under cfg(test): tests::update_check::around_routes
-finding	b	tadoru/src/main.rs	held_for_tests_async	a statement under cfg(debug_assertions): -
-finding	b	tadoru/src/main.rs	held_for_tests_async	a statement under cfg(not(debug_assertions)): let _
 finding	b	tadoru/src/main.rs	observed_for_tests	a statement under cfg(all(debug_assertions, unix)): -
 finding	b	tadoru/src/main.rs	owned_and_whole	a statement under cfg(test): BEFORE_THE_CLAIM.with
 finding	b	tadoru/src/main.rs	owned_and_whole	a statement under cfg(test): UNDER_THE_CLAIM.with
 finding	b	tadoru/src/main.rs	start	a statement under cfg(debug_assertions): if std::env::var_os
 finding	b	tadoru/src/socket/held.rs	pid	a statement under cfg(test): if let Some
 finding	b	tadoru/src/socket/held.rs	uid	a statement under cfg(test): if let Some
+finding	b	tadoru/src/test_holds.rs	held_for_tests_async	a statement under cfg(debug_assertions): -
+finding	b	tadoru/src/test_holds.rs	held_for_tests_async	a statement under cfg(not(debug_assertions)): let _
 finding	c	crates/api/src/routes.rs	-	thread_local!
 finding	c	crates/api/src/tsig_keys.rs	-	thread_local!
 finding	c	crates/api/src/zone_consumer.rs	-	thread_local!

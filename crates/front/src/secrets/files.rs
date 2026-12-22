@@ -59,6 +59,12 @@ pub enum Step {
     CleanUp,
     /// The read of the key file of TSIG, a point where a test makes it fail.
     Read,
+    /// The rename of a staged password over the password, which commits the new password.
+    Promote,
+    /// The removal of the record of a staged password.
+    UnlinkRecord,
+    /// The sync of `secrets/node/` after the record of a staged password went.
+    SyncUnlinked,
     /// The work of a change ended without its answer, such as by a panic.
     Ended,
 }
@@ -82,6 +88,11 @@ impl Step {
             Self::SyncRoot => "the state root did not sync",
             Self::CleanUp => "the temporary file could not be removed after a failure",
             Self::Read => "the file could not be read",
+            Self::Promote => "the staged password could not be renamed over the password",
+            Self::UnlinkRecord => "the record of the staged password could not be removed",
+            Self::SyncUnlinked => {
+                "secrets/node did not sync after the record of the staged password went"
+            }
             Self::Ended => "the work of the change ended without its answer",
         }
     }
@@ -214,6 +225,19 @@ impl Files {
         Self::of(Root::Opened(std::sync::Arc::new(root)))
     }
 
+    /// The path of the state root, for the lock of the prune beside it. A root that a descriptor
+    /// holds names it through `/proc/self/fd`.
+    #[expect(dead_code, reason = "the settle reads it")]
+    pub(crate) fn state_root(&self) -> PathBuf {
+        match &self.root {
+            Root::Path(path) => path.clone(),
+            Root::Opened(root) => {
+                use std::os::fd::AsRawFd as _;
+                PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd()))
+            }
+        }
+    }
+
     fn of(root: Root) -> Self {
         Self {
             root,
@@ -249,6 +273,14 @@ impl Files {
                 Ok(true) => opened.removed.push(secret),
                 Ok(false) => {}
                 Err(failed) => opened.left.push((secret, failed)),
+            }
+        }
+        // The temporary files of a write of a stage, which no read takes either.
+        for temporary in super::stage::TEMPORARIES {
+            match self.remove_leftover(&walk, temporary) {
+                Ok(true) => opened.removed.push(NodeSecret::TlsPkcs12Password),
+                Ok(false) => {}
+                Err(failed) => opened.left.push((NodeSecret::TlsPkcs12Password, failed)),
             }
         }
         if !opened.removed.is_empty() {
@@ -516,7 +548,7 @@ impl Files {
     /// Whether the rename took after it gave an error: the name holds the staged file, by its
     /// device and inode. Any other file there, or none, proves that it did not. An error of the
     /// look proves nothing.
-    fn took(&self, walk: &Walk, name: &str, staged: &Staged) -> Result<bool, Failed> {
+    pub(super) fn took(&self, walk: &Walk, name: &str, staged: &Staged) -> Result<bool, Failed> {
         self.before(Step::Look)?;
         match rustix::fs::statat(&walk.leaf, name, AtFlags::SYMLINK_NOFOLLOW) {
             // The widths differ between systems, so the casts are not needless everywhere.
@@ -547,13 +579,13 @@ impl Files {
         }
     }
 
-    fn sync_chain(&self, walk: &Walk) -> Result<(), Failed> {
+    pub(super) fn sync_chain(&self, walk: &Walk) -> Result<(), Failed> {
         self.sync(&walk.leaf, walk.sync)?;
         self.sync(&walk.secrets, Step::SyncSecrets)?;
         self.sync(&walk.root, Step::SyncRoot)
     }
 
-    fn sync(&self, directory: &OwnedFd, step: Step) -> Result<(), Failed> {
+    pub(super) fn sync(&self, directory: &OwnedFd, step: Step) -> Result<(), Failed> {
         self.before(step)?;
         rustix::fs::fsync(directory).map_err(|errno| Failed::system(step, errno))
     }
@@ -570,13 +602,13 @@ impl Files {
     }
 
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    fn after(&self, step: Step) -> Result<(), Failed> {
+    pub(super) fn after(&self, step: Step) -> Result<(), Failed> {
         self.faults.after(step)
     }
 
     #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
     #[inline]
-    fn after(&self, _step: Step) -> Result<(), Failed> {
+    pub(super) fn after(&self, _step: Step) -> Result<(), Failed> {
         Ok(())
     }
 }
@@ -590,10 +622,10 @@ pub struct Opened {
 }
 
 /// The identity of a staged file, which proves a rename that gave an error.
-struct Staged {
-    device: u64,
-    inode: u64,
-    changed_at: Option<SystemTime>,
+pub(super) struct Staged {
+    pub(super) device: u64,
+    pub(super) inode: u64,
+    pub(super) changed_at: Option<SystemTime>,
 }
 
 /// The one temporary name of a secret.
@@ -604,12 +636,17 @@ pub(crate) fn temporary_name(secret: NodeSecret) -> String {
 /// Read the file of `secret`. Each check runs on the descriptor that is read, and a file that fails
 /// one is unreadable with its word, never read.
 fn read(walk: &Walk, secret: NodeSecret) -> Held {
-    let opened = rustix::fs::openat(&walk.leaf, secret.name(), READ_FLAGS, Mode::empty());
-    read_opened(opened, || is_link(&walk.leaf, secret.name()), secret, None)
+    read_named(walk, secret.name(), secret)
+}
+
+/// [`read`] of the file `name`, which holds a value of `secret`, such as a staged value.
+pub(super) fn read_named(walk: &Walk, name: &str, secret: NodeSecret) -> Held {
+    let opened = rustix::fs::openat(&walk.leaf, name, READ_FLAGS, Mode::empty());
+    read_opened(opened, || is_link(&walk.leaf, name), secret, None)
 }
 
 /// The flags of the open of the file of a secret: no link followed, and no wait for a writer.
-const READ_FLAGS: OFlags = OFlags::RDONLY
+pub(super) const READ_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::NONBLOCK)
     .union(OFlags::NOCTTY)

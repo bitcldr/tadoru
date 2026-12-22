@@ -627,6 +627,7 @@ fn a_reader_runs_only_while_its_generation_holds() {
             generation: 0,
             held: Held::Unset,
         }),
+        staging: Staging::None,
     });
     assert_eq!(
         book.while_current(SECRET, 0, |entry| entry.generation),

@@ -15,6 +15,7 @@
 
 mod files;
 pub mod routes;
+mod stage;
 pub mod tsig;
 
 use std::sync::{Arc, PoisonError, RwLock};
@@ -33,6 +34,8 @@ use files::Opened;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use files::hooks::{INJECTED, When};
 pub use files::{Cause, Failed, Held, Outcome, PlacedRead, Step, read_placed};
+pub(crate) use stage::Staging;
+pub use stage::{Record, Transaction, stage_seen};
 #[cfg(test)]
 pub(crate) use tests::Hooks;
 
@@ -51,10 +54,13 @@ pub struct Entry {
     pub held: Held,
 }
 
-/// Each name of [`NodeSecret::ALL`], with its entry.
+/// Each name of [`NodeSecret::ALL`], with its entry, and the stage of `tls_pkcs12_password`.
 #[derive(Clone, Debug)]
 pub struct Book {
     entries: [Entry; NodeSecret::ALL.len()],
+    /// A password staged with the command that names a new PKCS #12 file. Each change of it moves
+    /// the generation of `tls_pkcs12_password`, as a change of the password does.
+    pub(crate) staging: Staging,
 }
 
 impl Book {
@@ -98,6 +104,7 @@ impl SecretBook {
                 generation: 0,
                 held: Held::Unset,
             }),
+            staging: Staging::None,
         }))
     }
 
@@ -134,6 +141,29 @@ impl SecretBook {
         let entry = &mut next.entries[secret.index()];
         entry.generation += 1;
         entry.held = held;
+        let generation = entry.generation;
+        let problems = next.problems();
+        *book = Arc::new(next);
+        (generation, problems)
+    }
+
+    /// Put `staging` in place, with `held` as the password in place where it is given, and move
+    /// the generation of `tls_pkcs12_password`, so a read of the book before is installed by no
+    /// commit and no watch. The settle of a stage is its one caller outside the tests.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the settle reads it"))]
+    pub(crate) fn publish_staging(
+        &self,
+        held: Option<Held>,
+        staging: Staging,
+    ) -> (u64, Vec<SecretProblem>) {
+        let mut book = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        let mut next = Book::clone(&book);
+        next.staging = staging;
+        let entry = &mut next.entries[NodeSecret::TlsPkcs12Password.index()];
+        entry.generation += 1;
+        if let Some(held) = held {
+            entry.held = held;
+        }
         let generation = entry.generation;
         let problems = next.problems();
         *book = Arc::new(next);
@@ -513,11 +543,24 @@ pub fn open(files: &Files) -> Book {
             );
         }
     }
+    // A stage of a pair that the last run left, offered to the recovery of its own command. The
+    // settle after the recovery decides it.
+    let looked = files.look_stage();
+    match &looked.found {
+        stage::OnDisk::None => {}
+        stage::OnDisk::Unreadable(words) => {
+            tracing::warn!(target: TARGET, "a staged password of tls_pkcs12_file does not read, so it stays and no read takes it: {words}");
+        }
+        stage::OnDisk::Stage { .. } | stage::OnDisk::Spent { .. } => {
+            tracing::info!(target: TARGET, "a staged password of tls_pkcs12_file is there; the start settles it after its recovery");
+        }
+    }
     Book {
         entries: held.map(|held| Entry {
             generation: 0,
             held,
         }),
+        staging: Staging::of(&looked.found),
     }
 }
 

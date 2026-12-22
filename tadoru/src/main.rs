@@ -34,8 +34,10 @@ use tasks::record_prune;
 mod search_route;
 mod secondary_refresh;
 mod secret_tasks;
+mod test_holds;
 use front::secrets;
 use tasks::snapshots;
+use test_holds::{held_for_tests, held_for_tests_async, marked_for_tests, walk_held_for_tests};
 mod socket;
 mod state_open;
 mod telemetry_place;
@@ -3195,6 +3197,17 @@ impl config::command::Preflight for Served {
     fn preflight(&self, snapshot: &settings::Snapshot) -> Result<(), config::MachineRefusal> {
         self.0.bind_for(snapshot)
     }
+
+    /// The save and the recovery of a command name it, so a password staged with that command
+    /// opens the PKCS #12 file of its revision.
+    fn preflight_for(
+        &self,
+        snapshot: &settings::Snapshot,
+        command: &tadoru_core::CommandId,
+    ) -> Result<(), config::MachineRefusal> {
+        let checked = self.0.check_for_command(snapshot, Some(command))?;
+        self.0.bind_checked(snapshot, checked)
+    }
 }
 
 impl config::command::Check for Served {
@@ -3250,6 +3263,15 @@ impl Reload {
     /// their sockets at once. It leaves what an earlier preflight bound as it is, so a dry run
     /// moves nothing.
     fn check_for(&self, snapshot: &settings::Snapshot) -> Result<Checked, config::MachineRefusal> {
+        self.check_for_command(snapshot, None)
+    }
+
+    /// [`Reload::check_for`] in the save or the recovery of `command`.
+    fn check_for_command(
+        &self,
+        snapshot: &settings::Snapshot,
+        command: Option<&tadoru_core::CommandId>,
+    ) -> Result<Checked, config::MachineRefusal> {
         #[cfg(test)]
         CHECKS.with(|checks| checks.set(checks.get() + 1));
         // Before the sockets, because this one is refused rather than bound.
@@ -3272,7 +3294,7 @@ impl Reload {
         // than a failed handshake.
         let certificate = self
             .listeners
-            .certificate_for(snapshot)
+            .certificate_for_command(snapshot, command)
             .map_err(config::MachineRefusal::Certificate)?;
         // Each device that the binds of now do not hold, on port 0 and closed at once, so a dry
         // run probes it too.
@@ -4368,84 +4390,6 @@ fn stopped_early(
     drop(telemetry);
     Ok(())
 }
-
-/// [`held_for_tests`] for a future, which waits without holding its thread, so a `select!` beside
-/// it still runs. A release build has no such hold.
-async fn held_for_tests_async(variable: &str) {
-    #[cfg(debug_assertions)]
-    {
-        let Some(path) = std::env::var_os(variable).map(std::path::PathBuf::from) else {
-            return;
-        };
-        if std::fs::write(&path, b"held").is_err() {
-            return;
-        }
-        let until = tokio::time::Instant::now() + Duration::from_secs(60);
-        while path.exists() && tokio::time::Instant::now() < until {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-    #[cfg(not(debug_assertions))]
-    let _ = variable;
-}
-
-/// A hold of the start or of the stop for a test of the built binary, in a debug build alone.
-/// Where the variable `variable` names a path, this writes a file there and waits until the test
-/// removes it, a minute at most. A release build has no such hold.
-#[cfg(debug_assertions)]
-fn held_for_tests(variable: &str) {
-    let Some(path) = std::env::var_os(variable).map(std::path::PathBuf::from) else {
-        return;
-    };
-    if std::fs::write(&path, b"held").is_err() {
-        return;
-    }
-    let until = std::time::Instant::now() + Duration::from_secs(60);
-    while path.exists() && std::time::Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-#[cfg(not(debug_assertions))]
-fn held_for_tests(_variable: &str) {}
-
-/// A mark for a test of the built binary, in a debug build alone: where the variable `variable`
-/// names a path, this writes a file there and goes on. It tells a test that the start reached the
-/// step after it, such as the lock of the walk, where a hold of another thread keeps it.
-#[cfg(debug_assertions)]
-fn marked_for_tests(variable: &str) {
-    if let Some(path) = std::env::var_os(variable) {
-        let _ = std::fs::write(path, b"marked");
-    }
-}
-
-#[cfg(not(debug_assertions))]
-fn marked_for_tests(_variable: &str) {}
-
-/// A hold of the lock of the walk for a test of the built binary, in a debug build alone, as a
-/// reconcile of the watcher holds it. Where `TADORU_TEST_HOLD_WALK` names a path, a thread takes
-/// the lock, then holds it as [`held_for_tests`] holds, and this returns once the lock is taken.
-#[cfg(debug_assertions)]
-fn walk_held_for_tests(reload: &Arc<Reload>) {
-    const VARIABLE: &str = "TADORU_TEST_HOLD_WALK";
-    if std::env::var_os(VARIABLE).is_none() {
-        return;
-    }
-    let reload = Arc::clone(reload);
-    let (taken, waiting) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _walking = reload
-            .walking
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ = taken.send(());
-        held_for_tests(VARIABLE);
-    });
-    let _ = waiting.recv();
-}
-
-#[cfg(not(debug_assertions))]
-fn walk_held_for_tests(_reload: &Arc<Reload>) {}
 
 /// A revision as a gauge value.
 ///

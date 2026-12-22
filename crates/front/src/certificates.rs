@@ -30,7 +30,8 @@ use settings::TlsFiles;
 use sha2::{Digest, Sha256};
 use tadoru_core::{NodeSecret, Secret, SecretFault};
 
-use crate::secrets::{Book, Held};
+use crate::secrets::{Book, Held, Staging};
+use tadoru_core::CommandId;
 use zeroize::Zeroize;
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
@@ -181,6 +182,12 @@ pub(crate) enum Refusal {
         leaf: usize,
         judgment: Judgment,
     },
+    #[error(
+        "node.toml: tls_pkcs12_file names {}, and the password of the PKCS #12 file of the last \
+         change is not durable yet. Try again in a minute",
+        path.display()
+    )]
+    Pkcs12NotDurable { path: PathBuf },
 }
 
 impl Refusal {
@@ -205,7 +212,8 @@ impl Refusal {
             Self::Pkcs12TooLarge { .. }
             | Self::SecretUnreadable { .. }
             | Self::Pkcs12Unopened { .. }
-            | Self::Pkcs12Judged { .. } => PKCS12_SETTING,
+            | Self::Pkcs12Judged { .. }
+            | Self::Pkcs12NotDurable { .. } => PKCS12_SETTING,
         }
     }
 
@@ -462,17 +470,76 @@ pub(crate) fn see(files: &TlsFiles) -> Seen {
 }
 
 /// Read the files of `source` and build the key that a handshake signs with. A PKCS #12 file takes
-/// the password `tls_pkcs12_password` of `book`, and the read notes its generation. The caller
-/// holds `book` to the end of the read, so the password is borrowed and not copied.
-pub(crate) fn see_source(source: Source<'_>, book: &Book) -> Seen {
+/// the passwords that [`tries_for`] gives for `command`, the command whose save or recovery reads,
+/// and the read notes the generation of `tls_pkcs12_password`. The caller holds `book` to the end
+/// of the read, so each password is borrowed and not copied.
+pub(crate) fn see_source(source: Source<'_>, book: &Book, command: Option<&CommandId>) -> Seen {
     match source {
         Source::Pem(files) => see(files),
         Source::Pkcs12(file) => {
             let entry = book.entry(NodeSecret::TlsPkcs12Password);
-            let mut seen = see_pkcs12(file, Password::of(&entry.held));
+            let mut seen = match tries_for(book, file, command) {
+                Tries::One(password) => see_pkcs12(file, password),
+                Tries::StageThen(stage, then) => {
+                    let mut observed = Observed::default();
+                    let loaded = load_pkcs12_any(
+                        file,
+                        &[Password::Set(stage), then],
+                        &mut observed.certificate,
+                    );
+                    Seen {
+                        observed,
+                        loaded,
+                        password_generation: None,
+                        attempt: 0,
+                    }
+                }
+                Tries::NotDurable => Seen {
+                    observed: Observed::default(),
+                    loaded: Err(Refusal::Pkcs12NotDurable {
+                        path: file.to_owned(),
+                    }),
+                    password_generation: None,
+                    attempt: 0,
+                },
+            };
             seen.password_generation = Some(entry.generation);
             seen
         }
+    }
+}
+
+/// Which passwords a read of the PKCS #12 file `path` tries, by the stage of the book.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Tries<'a> {
+    One(Password<'a>),
+    /// The staged password, then this one, on one read of the file.
+    StageThen(&'a Secret, Password<'a>),
+    /// A promote is not durable yet, and this read is of another file: refused.
+    NotDurable,
+}
+
+/// The passwords of a read of `path` in the save or the recovery of `command`, where one runs:
+///
+/// - the save and the recovery of the command of a stage try the stage alone
+/// - once that command is in force, a read of its file tries the stage, then the password in place
+/// - while a promote is not durable, a read of another file is refused
+/// - every other read tries the password in place alone.
+///
+/// So the revision of a pair is proven to open with the new password, a revision of another
+/// writer that names the new file before the end is refused, and no revision of another file
+/// commits on a password that a power cut can still take back.
+pub(crate) fn tries_for<'a>(book: &'a Book, path: &Path, command: Option<&CommandId>) -> Tries<'a> {
+    let in_place = Password::of(&book.entry(NodeSecret::TlsPkcs12Password).held);
+    match &book.staging {
+        Staging::Promoting { path: staged, .. } if staged != path => Tries::NotDurable,
+        Staging::Staged(stage) if command == Some(&stage.record.command) => {
+            Tries::One(Password::Set(&stage.value))
+        }
+        Staging::Staged(stage) if stage.activated_at.is_some() && stage.record.path == path => {
+            Tries::StageThen(&stage.value, in_place)
+        }
+        _ => Tries::One(in_place),
     }
 }
 
@@ -637,26 +704,65 @@ fn load_pkcs12(
     password: Password<'_>,
     stamp: &mut Option<Stamp>,
 ) -> Result<Loaded, Refusal> {
-    let empty;
-    let password = match password {
-        Password::Set(secret) => secret,
-        Password::Unset => {
-            empty = Secret::new(String::new());
-            &empty
-        }
-        Password::Unreadable(fault) => {
-            return Err(Refusal::SecretUnreadable {
-                path: path.to_owned(),
-                fault,
-            });
-        }
-    };
+    load_pkcs12_any(path, &[password], stamp)
+}
+
+/// A password of a read, or `None` for the empty one where none is set, or the refusal of an
+/// unreadable one.
+fn resolved<'a>(path: &Path, password: Password<'a>) -> Result<Option<&'a Secret>, Refusal> {
+    match password {
+        Password::Set(secret) => Ok(Some(secret)),
+        Password::Unset => Ok(None),
+        Password::Unreadable(fault) => Err(Refusal::SecretUnreadable {
+            path: path.to_owned(),
+            fault,
+        }),
+    }
+}
+
+/// [`load_pkcs12`] with each of `passwords` in turn, on one read of the file: the key of the first
+/// that opens it. A refusal that no password can cause ends the tries, and the last refusal is
+/// the answer. An unreadable first password refuses before the file opens.
+fn load_pkcs12_any(
+    path: &Path,
+    passwords: &[Password<'_>],
+    stamp: &mut Option<Stamp>,
+) -> Result<Loaded, Refusal> {
+    let first = passwords.first().copied().unwrap_or(Password::Unset);
+    resolved(path, first)?;
     #[cfg(test)]
     let _probe = tests::reading(path);
     let buffer = pkcs12_read(path, None, stamp)?;
     let bytes = buffer.content().ok_or_else(|| Refusal::Pkcs12TooLarge {
         path: path.to_owned(),
     })?;
+    let empty = Secret::new(String::new());
+    let mut last = None;
+    for password in passwords {
+        let built = match resolved(path, *password) {
+            Ok(secret) => pkcs12_built(path, bytes, secret.unwrap_or(&empty)),
+            Err(refused) => Err(refused),
+        };
+        match built {
+            Ok(loaded) => return Ok(loaded),
+            Err(refused) if refused.by_password() || refused_secret(&refused) => {
+                last = Some(refused);
+            }
+            Err(refused) => return Err(refused),
+        }
+    }
+    Err(last.unwrap_or(Refusal::SecretUnreadable {
+        path: path.to_owned(),
+        fault: SecretFault::Unread,
+    }))
+}
+
+fn refused_secret(refused: &Refusal) -> bool {
+    matches!(refused, Refusal::SecretUnreadable { .. })
+}
+
+/// Open the bytes of the PKCS #12 file at `path` with `password`, and build and judge its key.
+fn pkcs12_built(path: &Path, bytes: &[u8], password: &Secret) -> Result<Loaded, Refusal> {
     let password = cert_files::Password::new(password.expose());
     let opened =
         cert_files::pkcs12::open(bytes, &password).map_err(|unopened| Refusal::Pkcs12Unopened {
