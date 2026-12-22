@@ -90,7 +90,8 @@ fn a_start_past_its_deadline_removes_nothing() {
             true => Instant::now(),
             false => Instant::now() + FAR,
         };
-        let opened = Store::open_kind_until(Kind::SelfSigned, root.path(), deadline);
+        let opened =
+            Store::open_kind_until(Kind::SelfSigned, root.path(), deadline, Entering::Start);
         match late {
             true => assert!(matches!(opened, Err(StoreError::Busy { .. })), "{opened:?}"),
             false => assert!(opened.is_ok(), "{opened:?}"),

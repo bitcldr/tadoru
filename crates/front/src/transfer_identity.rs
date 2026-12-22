@@ -45,7 +45,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::self_signed::make::{self, Leaf};
 use crate::self_signed::{
-    CommitError, Generation, InForce, Kind, LOCK_BOUND, LockFailure, Store, StoreError,
+    CommitError, Entering, Generation, InForce, Kind, LOCK_BOUND, LockFailure, Store, StoreError,
 };
 
 mod door;
@@ -572,11 +572,20 @@ impl TransferIdentity {
                 deadline,
                 faults,
             ),
-            None => Store::open_kind_until(Kind::TransferClient, &self.shared.state_root, deadline),
+            None => Store::open_kind_until(
+                Kind::TransferClient,
+                &self.shared.state_root,
+                deadline,
+                Entering::Start,
+            ),
         };
         #[cfg(not(test))]
-        let opened =
-            Store::open_kind_until(Kind::TransferClient, &self.shared.state_root, deadline);
+        let opened = Store::open_kind_until(
+            Kind::TransferClient,
+            &self.shared.state_root,
+            deadline,
+            Entering::Start,
+        );
         let (store, opened) = match opened {
             Ok(found) => found,
             Err(error) => {
@@ -601,12 +610,7 @@ impl TransferIdentity {
                 if let Some(store) = slot.as_ref() {
                     return Ok(store.clone());
                 }
-                *self.shared.state() = match error {
-                    StoreError::Busy { .. } | StoreError::Failed { .. } => {
-                        IdentityState::Unopened(error.to_string())
-                    }
-                    _ => IdentityState::Unreadable(unread_words(&error)),
-                };
+                *self.shared.state() = state_of_error(&error);
                 return Err(error);
             }
         };
@@ -614,14 +618,7 @@ impl TransferIdentity {
         if let Some(store) = slot.as_ref() {
             return Ok(store.clone());
         }
-        let state = match (&opened.unread_serving, &opened.serving) {
-            (Some(error), _) => IdentityState::Unreadable(unread_words(error)),
-            (None, Some(generation)) => match Identity::of(generation) {
-                Ok(identity) => IdentityState::Ready(Arc::new(identity)),
-                Err(reason) => IdentityState::Unreadable(reason),
-            },
-            (None, None) => IdentityState::Absent,
-        };
+        let state = state_of_found(&opened);
         *slot = Some(store.clone());
         #[cfg(test)]
         self.shared.run(&self.shared.between_the_writes);
@@ -1079,6 +1076,41 @@ impl Shared {
         if let Some(probes) = probes {
             let _ = probes.send(probe);
         }
+    }
+}
+
+/// The state that a store which did not open gives: busy or a failed call is `Unopened`, the rest
+/// does not read.
+fn state_of_error(error: &StoreError) -> IdentityState {
+    match error {
+        StoreError::Busy { .. } | StoreError::Failed { .. } => {
+            IdentityState::Unopened(error.to_string())
+        }
+        _ => IdentityState::Unreadable(unread_words(error)),
+    }
+}
+
+/// The state that what a start or a read found gives.
+fn state_of_found(opened: &crate::self_signed::Opened) -> IdentityState {
+    match (&opened.unread_serving, &opened.serving) {
+        (Some(error), _) => IdentityState::Unreadable(unread_words(error)),
+        (None, Some(generation)) => match Identity::of(generation) {
+            Ok(identity) => IdentityState::Ready(Arc::new(identity)),
+            Err(reason) => IdentityState::Unreadable(reason),
+        },
+        (None, None) => IdentityState::Absent,
+    }
+}
+
+/// What the client identity under `state_root` is, read with the server stopped: the same state
+/// that a start gives, by the same reader of the store, and nothing written. It removes no
+/// directory, syncs nothing and takes no flock of the store, so the caller holds the state root
+/// alone, as the lock of the state root does for a command. The words of an identity that does not
+/// read are those of the start.
+pub fn read_stopped(state_root: &Path) -> IdentityState {
+    match Store::read_only(Kind::TransferClient, state_root) {
+        Ok(found) => state_of_found(&found),
+        Err(error) => state_of_error(&error),
     }
 }
 

@@ -1559,6 +1559,7 @@ fn a_start_syncs_the_store_before_it_trusts_current_or_removes_anything() {
         Kind::SelfSigned,
         root.path(),
         Instant::now() + LOCK_BOUND,
+        Entering::Start,
         faults,
     ) {
         Err(StoreError::Failed {

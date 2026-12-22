@@ -638,6 +638,13 @@ impl Wait {
     }
 }
 
+/// How a store is entered: the start, which sweeps and syncs it, or a read that writes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Entering {
+    Start,
+    Peek,
+}
+
 impl Store {
     /// [`Store::open_within`] with a wait of [`LOCK_BOUND`], for the tests.
     #[cfg(test)]
@@ -661,20 +668,23 @@ impl Store {
         state_root: &Path,
         within: Duration,
     ) -> Result<(Self, Opened), StoreError> {
-        Self::open_kind_until(kind, state_root, Instant::now() + within)
+        Self::open_kind_until(kind, state_root, Instant::now() + within, Entering::Start)
     }
 
     /// [`Store::open_kind`] with a wait for the flock until `deadline`, a deadline of the caller
-    /// that the steps of the start before the flock do not move.
+    /// that the steps of the start before the flock do not move. With [`Entering::Peek`] the store is
+    /// only read and `deadline` is not used.
     pub(crate) fn open_kind_until(
         kind: Kind,
         state_root: &Path,
         deadline: Instant,
+        entry: Entering,
     ) -> Result<(Self, Opened), StoreError> {
         Self::open_with(
             kind,
             state_root,
             deadline,
+            entry,
             #[cfg(test)]
             tests::Faults::default(),
         )
@@ -691,6 +701,7 @@ impl Store {
             Kind::SelfSigned,
             state_root,
             Instant::now() + within,
+            Entering::Start,
             faults,
         )
     }
@@ -703,13 +714,14 @@ impl Store {
         deadline: Instant,
         faults: tests::Faults,
     ) -> Result<(Self, Opened), StoreError> {
-        Self::open_with(kind, state_root, deadline, faults)
+        Self::open_with(kind, state_root, deadline, Entering::Start, faults)
     }
 
     fn open_with(
         kind: Kind,
         state_root: &Path,
         deadline: Instant,
+        entry: Entering,
         #[cfg(test)] faults: tests::Faults,
     ) -> Result<(Self, Opened), StoreError> {
         let store = Self {
@@ -726,8 +738,18 @@ impl Store {
                 faults,
             }),
         };
-        let opened = store.shared.start(deadline)?;
+        let opened = match entry {
+            Entering::Start => store.shared.start(deadline)?,
+            Entering::Peek => store.shared.peek()?,
+        };
         Ok((store, opened))
+    }
+
+    /// Read the store of `kind` under `state_root` and change nothing: see [`Shared::peek`]. The
+    /// caller holds the state root alone, as a command with the server stopped does.
+    pub(crate) fn read_only(kind: Kind, state_root: &Path) -> Result<Opened, StoreError> {
+        Self::open_kind_until(kind, state_root, Instant::now(), Entering::Peek)
+            .map(|(_, opened)| opened)
     }
 
     /// The path of the store, for the words of a log line.
@@ -1378,31 +1400,7 @@ impl Shared {
                 owed: false,
             });
         };
-        let pointer_path = walk.store_path.join(POINTER);
-        let pointer = self
-            .read_file(&walk.store, POINTER, &pointer_path, POINTER_BOUND)
-            .and_then(|bytes| {
-                let Some(bytes) = bytes else {
-                    return Ok(None);
-                };
-                // Only the store of the client identity writes the mark, so only it reads it so.
-                if self.kind.one_generation() && bytes == UNSETTLED.as_bytes() {
-                    return Err(StoreError::damaged(
-                        &pointer_path,
-                        "holds the mark of a replace that stopped before it settled, over an \
-                         identity that did not read. Only a replace makes a new one",
-                    ));
-                }
-                let pointer = Pointer::read(&bytes)
-                    .map_err(|reason| StoreError::damaged(&pointer_path, reason))?;
-                if self.kind.one_generation() && pointer.previous.is_some() {
-                    return Err(StoreError::damaged(
-                        &pointer_path,
-                        "names more than one generation",
-                    ));
-                }
-                Ok(Some(pointer))
-            });
+        let pointer = self.read_pointer(&walk);
         let pointer = match pointer {
             Ok(pointer) => pointer,
             Err(error) if self.opens_unread(&error) => {
@@ -1476,6 +1474,67 @@ impl Shared {
         self.clean(&walk, kept.as_ref(), &mut opened);
         state.durable = kept;
         state.serving = opened.serving.clone();
+        Ok(opened)
+    }
+
+    /// `current` of the store of `walk`, read and judged as a start judges it: `None` where there
+    /// is none, an error where it holds the mark of a replace that did not settle, or does not read.
+    fn read_pointer(&self, walk: &Walk) -> Result<Option<Pointer>, StoreError> {
+        let pointer_path = walk.store_path.join(POINTER);
+        self.read_file(&walk.store, POINTER, &pointer_path, POINTER_BOUND)
+            .and_then(|bytes| {
+                let Some(bytes) = bytes else {
+                    return Ok(None);
+                };
+                // Only the store of the client identity writes the mark, so only it reads it so.
+                if self.kind.one_generation() && bytes == UNSETTLED.as_bytes() {
+                    return Err(StoreError::damaged(
+                        &pointer_path,
+                        "holds the mark of a replace that stopped before it settled, over an \
+                         identity that did not read. Only a replace makes a new one",
+                    ));
+                }
+                let pointer = Pointer::read(&bytes)
+                    .map_err(|reason| StoreError::damaged(&pointer_path, reason))?;
+                if self.kind.one_generation() && pointer.previous.is_some() {
+                    return Err(StoreError::damaged(
+                        &pointer_path,
+                        "names more than one generation",
+                    ));
+                }
+                Ok(Some(pointer))
+            })
+    }
+
+    /// What the store holds, read and nothing else: no sweep, no sync, no lock and no write, so a
+    /// reader with the server stopped changes nothing on the disk. It judges `current` and the
+    /// generation that it names as a start does, and a store of a kind that opens with an
+    /// identity that does not read gives that as `unread_serving`, as the start does.
+    fn peek(&self) -> Result<Opened, StoreError> {
+        let mut opened = Opened::default();
+        let Some(walk) = self.walk(false, None)? else {
+            return Ok(opened);
+        };
+        let pointer = match self.read_pointer(&walk) {
+            Ok(Some(pointer)) => pointer,
+            Ok(None) => return Ok(opened),
+            Err(error) if self.opens_unread(&error) => {
+                opened.unread_serving = Some(error);
+                return Ok(opened);
+            }
+            Err(error) => return Err(error),
+        };
+        let path = walk.store_path.join(pointer.serving.as_str());
+        let serving = self
+            .read_generation(&walk, &pointer.serving)
+            .and_then(|read| {
+                read.ok_or_else(|| StoreError::damaged(&path, "is missing, and current names it"))
+            });
+        match serving {
+            Ok(serving) => opened.serving = Some(Arc::new(serving)),
+            Err(error) if self.opens_unread(&error) => opened.unread_serving = Some(error),
+            Err(error) => return Err(error),
+        }
         Ok(opened)
     }
 
