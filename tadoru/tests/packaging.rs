@@ -5686,6 +5686,18 @@ mod homebrew {
         }
     }
 
+    /// `build-macos` runs cargo on the commit of the run, never on one that another job names, and
+    /// refuses it before the build where it is not the planned commit.
+    #[test]
+    fn the_macos_build_takes_the_commit_of_the_run_and_holds_it_to_the_plan() {
+        let job = job("build-macos");
+        assert!(job.contains("ref: ${{ github.sha }}") && !job.contains("ref: ${{ needs."));
+        let held = job
+            .find("[ \"$head\" = \"$SHA\" ] || {")
+            .expect("the commit is held");
+        assert!(held < job.find("cargo build").expect("a build"));
+    }
+
     /// `build` packs what `console` and `build-macos` made, so every binary of a release embeds one
     /// console and one list of sums names every archive.
     #[test]
