@@ -186,6 +186,15 @@ impl TcpRelay {
         self.cut.store(true, Ordering::SeqCst);
     }
 
+    /// Stop accepting: the listener closes, so a later dial is refused. The connections that it
+    /// holds go on.
+    pub(super) async fn refuse_new(&self) {
+        self.tasks[0].abort();
+        while !self.tasks[0].is_finished() {
+            tokio::task::yield_now().await;
+        }
+    }
+
     /// Each connection accepted so far.
     pub(super) fn accepted(&self) -> Vec<Accepted> {
         self.accepted.lock().unwrap().clone()

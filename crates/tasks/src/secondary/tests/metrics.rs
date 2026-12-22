@@ -21,13 +21,13 @@ const STATES: [&str; 7] = [
 ];
 
 /// A recorder of the metrics, the default of the thread of the test while it lives.
-struct Meters {
+pub(super) struct Meters {
     handle: PrometheusHandle,
     _local: ::metrics::LocalRecorderGuard<'static>,
 }
 
 impl Meters {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         // The recorder lives to the end of the test run, so the guard can borrow it.
         let recorder: &'static _ = Box::leak(Box::new(PrometheusBuilder::new().build_recorder()));
         Self {
@@ -38,27 +38,40 @@ impl Meters {
 
     /// The value of `series`, its name and labels as the exporter writes them, or 0 where the
     /// exporter shows none.
-    fn value(&self, series: &str) -> u64 {
+    pub(super) fn value(&self, series: &str) -> u64 {
         let text = self.handle.render();
         text.lines()
             .find_map(|line| line.strip_prefix(series)?.strip_prefix(' '))
             .map_or(0, |value| value.trim().parse::<f64>().unwrap() as u64)
     }
 
-    fn tries(&self, outcome: &str) -> u64 {
+    pub(super) fn tries(&self, outcome: &str) -> u64 {
         self.value(&format!(
             "dns_secondary_tries_total{{outcome=\"{outcome}\"}}"
         ))
     }
 
+    /// The transfers of `kind` and `outcome` over plain DNS.
     fn transfers(&self, kind: &str, outcome: &str) -> u64 {
-        self.value(&format!(
-            "dns_secondary_transfers_total{{kind=\"{kind}\",outcome=\"{outcome}\"}}"
-        ))
+        self.over("tcp", kind, outcome)
+    }
+
+    /// The transfers of `kind` and `outcome` over `transport`, whatever the order of the labels.
+    pub(super) fn over(&self, transport: &str, kind: &str, outcome: &str) -> u64 {
+        let wanted = [
+            format!("kind=\"{kind}\""),
+            format!("transport=\"{transport}\""),
+            format!("outcome=\"{outcome}\""),
+        ];
+        self.every_transfer()
+            .iter()
+            .filter(|line| wanted.iter().all(|label| line.contains(label)))
+            .filter_map(|line| line.rsplit(' ').next()?.parse::<u64>().ok())
+            .sum()
     }
 
     /// Every series of the transfers, as the exporter writes them.
-    fn every_transfer(&self) -> Vec<String> {
+    pub(super) fn every_transfer(&self) -> Vec<String> {
         self.handle
             .render()
             .lines()

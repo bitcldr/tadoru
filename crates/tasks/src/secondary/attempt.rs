@@ -62,7 +62,7 @@ use super::zonemd::{self, Judged, Refusal, Verification};
 use super::{BOOK_WAIT, Definition, PER_PRIMARY, Seen, Shared, TRY_LIMIT, on_manager, seconds};
 use crate::signing::Signing;
 
-mod linked;
+pub(super) mod linked;
 
 use linked::Over;
 #[cfg(test)]
@@ -329,7 +329,7 @@ impl Tried {
 
 /// How the try with one primary ended where it worked.
 /// Each holds the copy that the book holds after the commit.
-enum Done {
+pub(in crate::secondary) enum Done {
     Loaded {
         serial: Serial,
         warnings: usize,
@@ -508,19 +508,27 @@ fn socket_class(error: &UpstreamError) -> Ended {
 
 /// How a transfer ended whose link failed as `failed`, at the new link after a copy that this side
 /// refused or on the link itself. A revision is `local`, and a socket of this side counts as the
-/// socket of a plain transfer does ([`failure_class`]), so a full budget is `local`. Every other
-/// failure of the link is `stream`.
+/// socket of a plain transfer does ([`failure_class`]), so a full budget is `local`. A failure whose
+/// reason starts with `tls-` is `tls`. Every other failure of the link is `stream`, so a fault of
+/// QUIC itself counts `stream`.
 pub(super) fn link_class(failed: &resolver::xot::LinkFailed) -> Ended {
     match failed {
         resolver::xot::LinkFailed::Withdrawn { .. } => Ended::Local,
         resolver::xot::LinkFailed::Socket(error) => socket_class(error),
+        other
+            if other
+                .reason()
+                .is_some_and(|reason| reason.starts_with("tls-")) =>
+        {
+            Ended::Tls
+        }
         _ => Ended::Stream,
     }
 }
 
 /// What a transfer leaves the try with: its end with this primary, or AXFR from the same primary,
 /// with why the answer gave no copy. A try over TLS or QUIC keeps that reason in its detail.
-enum Turn {
+pub(in crate::secondary) enum Turn {
     Done(Result<Done, Stop>),
     Whole(Why),
 }
@@ -1010,7 +1018,7 @@ impl With<'_> {
                     self.turn(transferred, incremental, start, copy).await
                 }
             };
-            meters::transferred(kind, ended);
+            meters::transferred(kind, self.over.transport(), ended);
             match turn {
                 Turn::Done(done) => return done,
                 // A try over TLS or QUIC keeps why in its detail, also where the AXFR loads.

@@ -124,7 +124,7 @@ fn link_stop(failed: &LinkFailed) -> Stop {
 /// What a transfer of a link that failed as `failed` leaves the try with, and how it ended. An
 /// IXFR refused in one whole first frame asks the AXFR next on the same link, with the words of
 /// the refusal.
-fn transfer_turn(failed: XotTransferFailed) -> (Turn, Ended) {
+pub(in crate::secondary) fn transfer_turn(failed: XotTransferFailed) -> (Turn, Ended) {
     let words = failed.to_string();
     let (stop, ended) = match failed {
         XotTransferFailed::Link(failed) => (link_stop(&failed), link_class(&failed)),

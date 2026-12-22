@@ -404,7 +404,7 @@ impl<'a> With<'a> {
                     .await
             };
             let (turn, ended) = self.turn(transferred, incremental).await;
-            meters::transferred(word, ended);
+            meters::transferred(word, "tcp", ended);
             match turn {
                 Turn::Done(done) => return done,
                 Turn::Whole => incremental = None,

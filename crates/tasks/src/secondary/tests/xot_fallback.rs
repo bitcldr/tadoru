@@ -515,8 +515,8 @@ impl Counted {
 /// The series of the transfers of a try that loaded by AXFR, then a try whose IXFR gave a copy
 /// that this side refused, and no transfer after it.
 const LOADED_THEN_REFUSED: [&str; 2] = [
-    "dns_secondary_transfers_total{kind=\"axfr\",outcome=\"ok\"} 1",
-    "dns_secondary_transfers_total{kind=\"ixfr\",outcome=\"build\"} 1",
+    "dns_secondary_transfers_total{kind=\"axfr\",transport=\"tls\",outcome=\"ok\"} 1",
+    "dns_secondary_transfers_total{kind=\"ixfr\",transport=\"tls\",outcome=\"build\"} 1",
 ];
 
 /// Entries A and B, the copy at 12 from A, and A ahead at 13 with an IXFR whose differences do not
@@ -663,10 +663,10 @@ async fn a_new_link_with_no_place_counts_no_transfer() {
 
 /// A new link that failed counts its transfer as a plain transfer counts its socket: a revision,
 /// a full socket budget, a source of no address of the family of the primary and a bind of this
-/// side are `local`, a wait that ran out is `timeout`, and a failure of the primary or of its
+/// side are `local`, a wait that ran out is `timeout`, a failure of TLS with a reason that starts with `tls-` is `tls`, and any other failure of the primary or of its
 /// connection is `stream`. Break: a full socket budget counted as `stream`.
 #[test]
-fn a_failed_new_link_counts_as_a_plain_transfer_does() {
+fn a_failed_link_counts_its_class_as_a_plain_transfer_does() {
     use crate::secondary::meters::Ended;
     use resolver::UpstreamError;
     use resolver::xot::LinkFailed;
@@ -702,8 +702,8 @@ fn a_failed_new_link_counts_as_a_plain_transfer_does() {
             LinkFailed::Socket(socket(std::io::ErrorKind::ConnectionReset)),
             Ended::Stream,
         ),
-        (LinkFailed::Refused { primary }, Ended::Stream),
-        (LinkFailed::Pin { primary }, Ended::Stream),
+        (LinkFailed::Refused { primary }, Ended::Tls),
+        (LinkFailed::Pin { primary }, Ended::Tls),
     ];
     for (failed, ended) in cases {
         let class = crate::secondary::attempt::link_class(&failed);

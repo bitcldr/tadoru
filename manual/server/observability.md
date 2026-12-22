@@ -1048,7 +1048,7 @@ primary, and transfers the zone in where the serial moved ahead.
 | Metric                                | Type    | Labels            | What it counts                                       |
 | ------------------------------------- | ------- | ----------------- | ---------------------------------------------------- |
 | `dns_secondary_tries_total`           | counter | `outcome`         | Each try of the refresh task that ended: `loaded` where a new copy loaded, `current` where a primary holds the serial of the copy, and `failed` where every primary failed |
-| `dns_secondary_transfers_total`       | counter | `kind`, `outcome` | Each transfer in, by `ixfr` or `axfr`, and by how it ended. The outcomes are below |
+| `dns_secondary_transfers_total`       | counter | `kind`, `transport`, `outcome` | Each transfer in, by `ixfr` or `axfr`, by `tcp`, `tls` or `quic`, and by how it ended. The outcomes are below |
 | `dns_secondary_transfer_octets_total` | counter |                   | The octets of the messages of each transfer in, without the length of two octets before each message |
 | `dns_secondary_zones`                 | gauge   | `state`           | The secondary zones of the revision in force, by state. The states are below |
 
@@ -1063,11 +1063,14 @@ counts no transfer. The outcomes of `dns_secondary_transfers_total`:
 - `ok`: the copy loaded, or the transfer found the copy current.
 - `refused`: the primary answered with an error code, such as REFUSED or NOTAUTH.
 - `timeout`: a wait ran out. This is a pause of 30 seconds before a message, the end of the time
-  of the transfer, a connect that did not end in time, or a build of the copy past the time of
+  of the transfer, a connect over plain DNS that did not end in time, or a build of the copy past the time of
   its try. A copy that could not be saved before the end of the time of its try counts here too.
 - `stream`: the primary sent a stream that this server refused, such as a record outside the
-  zone, a stream past a bound, or a stream that ended early. A connection that the primary
-  refused or reset counts here too.
+  zone, a stream past a bound, or a stream that ended early. A connection over plain DNS that
+  the primary refused or reset counts here too.
+- `tls`: a link over TLS or QUIC failed for a reason that starts with `tls-`: a connect that was
+  refused or did not end in time, the handshake, the certificate, a pin of `primary_pins`, the
+  ALPN or the client certificate. A fault of QUIC itself counts `stream`.
 - `build`: the copy did not build, the changes of an IXFR did not apply to the copy, or the
   ZONEMD check refused the copy.
 - `witness`: the primary serves a serial behind the copy, or it changed the zone and kept its
@@ -1079,6 +1082,15 @@ counts no transfer. The outcomes of `dns_secondary_transfers_total`:
   addresses of `outbound_addresses` name no address of the family of the primary, every socket
   of the client is in use, or the source names an address that this machine does not hold, or a
   port in use. A query that did not write counts here too.
+
+The label `transport` is `tcp` for each transfer over plain DNS, `tls` for a link over TLS and
+`quic` for a link over QUIC. Each series of `dns_secondary_transfers_total` now splits by
+`transport`. A selector on `kind` and `outcome` alone matches every transport, so a panel or an
+alert with no `sum` shows one line per transport, and `sum by (kind, outcome)` gives the numbers of
+before. This build asks plain primaries alone, so it shows `transport="tcp"` and no `tls` or
+`quic`. Those values, and the outcome `tls`, show once the refresh task asks encrypted primaries.
+The reason of a failed link, such as `tls-pin` or `tls-certificate`, is in the detail of the last
+try of the zone and in the log of the refresh task.
 
 `dns_secondary_transfer_octets_total` counts each message that came in, also the messages of a
 stream that this server refused.

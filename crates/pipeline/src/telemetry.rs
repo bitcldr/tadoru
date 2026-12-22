@@ -138,9 +138,10 @@ pub const NOTIFY_WAITING: &str = "dns_notify_waiting";
 /// cancels counts nothing. The binary records it, in the refresh task of the secondary zones.
 pub const SECONDARY_TRIES: &str = "dns_secondary_tries_total";
 
-/// The transfers into a secondary zone, by `kind` (`ixfr` or `axfr`) and `outcome`: `ok`,
-/// `refused` where the primary answered with an error code, `timeout`, `stream` for a fault of
-/// the stream or of the connection with the primary, `build` where the copy did not build or its
+/// The transfers into a secondary zone, by `kind` (`ixfr` or `axfr`), `transport` (`tcp`, `tls` or
+/// `quic`) and `outcome`: `ok`, `refused` where the primary answered with an error code,
+/// `timeout`, `stream` for a fault of the stream or of the connection with the primary, `tls`
+/// where a link over TLS or QUIC failed for a reason that starts with `tls-`, `build` where the copy did not build or its
 /// ZONEMD refused it, `witness` where the serial witness refused it, and `local` for a fault of
 /// this server. An IXFR that asks for AXFR after it is a transfer of its own.
 pub const SECONDARY_TRANSFERS: &str = "dns_secondary_transfers_total";

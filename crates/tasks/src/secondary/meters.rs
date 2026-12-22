@@ -35,6 +35,10 @@ pub(super) enum Ended {
     Timeout,
     /// A fault of the stream or of the connection with the primary.
     Stream,
+    /// A link over TLS or QUIC failed for a reason that starts with `tls-`: the connect, the
+    /// handshake, the certificate, a pin, the ALPN or the client identity. A fault of QUIC itself
+    /// counts `stream`.
+    Tls,
     /// The copy did not build, its differences did not apply, or its ZONEMD refused it.
     Build,
     /// The serial witness refused the copy, or the primary serves a serial behind it.
@@ -51,6 +55,7 @@ impl Ended {
             Self::Refused => "refused",
             Self::Timeout => "timeout",
             Self::Stream => "stream",
+            Self::Tls => "tls",
             Self::Build => "build",
             Self::Witness => "witness",
             Self::Local => "local",
@@ -58,9 +63,16 @@ impl Ended {
     }
 }
 
-/// Count a transfer in of `kind`, `ixfr` or `axfr`, that ended as `ended`.
-pub(super) fn transferred(kind: &'static str, ended: Ended) {
-    counter!(SECONDARY_TRANSFERS, "kind" => kind, "outcome" => ended.as_str()).increment(1);
+/// Count a transfer in of `kind`, `ixfr` or `axfr`, over `transport`, `tcp`, `tls` or `quic`, that
+/// ended as `ended`.
+pub(super) fn transferred(kind: &'static str, transport: &'static str, ended: Ended) {
+    counter!(
+        SECONDARY_TRANSFERS,
+        "kind" => kind,
+        "transport" => transport,
+        "outcome" => ended.as_str()
+    )
+    .increment(1);
 }
 
 /// The labels of [`SECONDARY_ZONES`]: the states of the report, and `off` for a zone that its
