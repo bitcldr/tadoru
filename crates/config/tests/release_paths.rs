@@ -114,16 +114,20 @@ fn a_save_a_pass_and_a_start_go_through_every_fallback_of_the_applier() {
 /// A save over a hand edit that no pass read yet, a save of a file in a new directory, a listing of
 /// the generations and a pass of the watcher cross the hooks of the store, of the walk and of the
 /// record of the lists that a pass owes (`generation::hooks`, `walk::hooks`,
-/// `watcher::pending::hooks`): the step before the pointer, a listing whose entries read, each point
-/// of a step of the walk, the sync of the directory of the copy that the projection keeps of the
-/// edit, and the write, the flush and the read of the record. With each fallback, the edit has its
-/// copy, the file is in the config root, every revision lists, and the pass applies the edit.
+/// `watcher::pending::hooks`) that a save and a pass reach: the step before the pointer, a listing
+/// whose entries read, each point of a step of the walk, the sync of the directory of the copy that
+/// the projection keeps of the edit, and the read and the flush of the record. With each fallback,
+/// the edit has its copy, the file is in the config root, every revision lists, and the pass
+/// applies the edit.
+/// Not reached: the faults of a discard (`discard_fails`, `removal_fails`), which only a discard
+/// of a generation reaches, and no save here discards one. The write of the record of the lists
+/// that a pass owes is in the next test.
 /// Break: a fallback of `listing_fails` that gives an error fails the listing. A fallback of
 /// `sync_fails` of the walk that says yes fails the copy of the edit, so the save leaves the config
 /// root behind. A fallback of `flush_fails` of the record that gives an error fails the pass, and
 /// a fallback of `before_pointer` that panics fails the save.
 #[test]
-fn the_store_the_walk_and_a_pass_go_through_every_fallback_of_the_crate() {
+fn the_store_the_walk_and_a_pass_go_through_the_fallbacks_that_they_reach() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
     config::prepare(&roots).unwrap();
@@ -195,4 +199,86 @@ fn the_store_the_walk_and_a_pass_go_through_every_fallback_of_the_crate() {
         vec![first, over.revision, applied.revision, passed]
     );
     assert_eq!(manager.verified_current().unwrap(), Some(passed));
+}
+
+/// A pass of the watcher over a hand edit that changes `blocking.toml` and a list of bytes that is
+/// not text writes the record of the lists that the pass owes before its commands, and deletes it
+/// after them (`watcher::pending::hooks`): the write, the flush and the read of the record. With
+/// each fallback, the pass applies both commands, the running revision holds the bytes of the list,
+/// and no record is left on the state root.
+/// Break: a fallback of `publish_fails` that gives an error fails the write of the record, so the
+/// pass applies nothing.
+#[test]
+fn a_pass_that_owes_a_list_writes_its_record_through_the_fallbacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
+    let manager = Arc::new(ConfigManager::open(&roots).unwrap());
+    manager
+        .adopt(UnixSeconds::new(100))
+        .unwrap()
+        .expect("the first start adopts the root");
+    let list = "blocklists/x.txt";
+    let made = |name: &str, path: &str, content: &str| Command {
+        id: CommandId::new(name).unwrap(),
+        origin: ChangeOrigin::Api {
+            user: String::from("admin"),
+        },
+        revision: None,
+        payload: Payload::CreateFile {
+            path: PathBuf::from(path),
+            content: content.to_owned(),
+        },
+    };
+    manager
+        .submit(made("list", list, "old.example\n"), UnixSeconds::new(150))
+        .unwrap();
+    let blocking = roots.config.path.join(settings::blocking::FILE);
+    let source = format!("[[source]]\nid = \"home\"\npath = \"{list}\"\n");
+    let payload = match blocking.exists() {
+        true => Payload::ReplaceFile {
+            path: PathBuf::from(settings::blocking::FILE),
+            content: source,
+        },
+        false => Payload::CreateFile {
+            path: PathBuf::from(settings::blocking::FILE),
+            content: source,
+        },
+    };
+    manager
+        .submit(
+            Command {
+                id: CommandId::new("source").unwrap(),
+                origin: ChangeOrigin::Api {
+                    user: String::from("admin"),
+                },
+                revision: None,
+                payload,
+            },
+            UnixSeconds::new(160),
+        )
+        .unwrap();
+
+    // One edit by hand takes the source away and writes the list as Latin-1 bytes, so the list is
+    // owed from the change of `blocking.toml` to its own command.
+    let latin = b"caf\xe9.example\n";
+    std::fs::write(&blocking, b"").unwrap();
+    std::fs::write(roots.config.path.join(list), latin).unwrap();
+    let reconciled = config::watcher::Reconciler::new(Arc::clone(&manager))
+        .reconcile(UnixSeconds::new(200))
+        .unwrap();
+    assert_eq!(reconciled.applied.len(), 2, "{:?}", reconciled.refused);
+    let running = manager.verified_current().unwrap().unwrap();
+    assert_eq!(
+        manager
+            .file_of(running, std::path::Path::new(list))
+            .unwrap()
+            .as_deref(),
+        Some(&latin[..])
+    );
+    assert!(
+        !roots.state.path.join(state::backup::PENDING_LISTS).exists(),
+        "no record is left"
+    );
 }

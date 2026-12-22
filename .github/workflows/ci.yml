@@ -471,12 +471,13 @@ jobs:
       # runs the real body of each hook and never its fallback. These tests build each crate as a
       # library with neither `cfg(test)` nor debug assertions, so each fallback runs, and they fail
       # where a fallback turns a fault on or a real hook reaches a release build. The run of the
-      # three crates together has the feature `test-support` on, which the dev-dependencies of
-      # `config` turn on in `state` and `zone-store`, and the run of each crate alone has it off.
+      # three crates together has the feature `test-support` on in each: the flag turns it on in
+      # `config`, and the dev-dependencies of `config` turn it on in `state` and `zone-store`. The
+      # run of each crate alone has it off.
       # `tadoru/tests/ci_release_steps.rs` fails where this step stops naming them.
       - name: cargo test --release of the fallbacks of the test hooks
         run: |
-          cargo test --release -p config -p state -p zone-store --test release_paths
+          cargo test --release -p config -p state -p zone-store --features config/test-support --test release_paths
           cargo test --release -p config --test release_paths
           cargo test --release -p state --test release_paths
           cargo test --release -p zone-store --test release_paths

@@ -4,9 +4,9 @@
 //! never its fallback. The integration tests `release_paths` of each crate of the hooks, and
 //! `release_hooks` of the binary, build the code with neither `cfg(test)` nor debug assertions,
 //! so each fallback runs there. They run only where a command names them with `--release`. The
-//! run of the three crates together has the feature `test-support` on in each, because the
-//! dev-dependencies of `config` turn it on in `state` and `zone-store`, so each crate also runs
-//! alone, with the feature off. This test holds that the workflow of CI names each command, that
+//! run of the three crates together has the feature `test-support` on in each: its flag turns it on
+//! in `config`, and the dev-dependencies of `config` turn it on in `state` and `zone-store`. So each
+//! crate also runs alone, with the feature off. This test holds that the workflow of CI names each command, that
 //! each crate of the run together runs alone too, and that each crate named has the test.
 
 #![allow(clippy::expect_used)]
@@ -16,7 +16,8 @@ use std::path::Path;
 /// The commands, as the step of `ci.yml` runs them: the release tests of the three crates together,
 /// with the feature `test-support` on, then of each alone, with it off, then of the binary.
 const COMMANDS: [&str; 5] = [
-    "cargo test --release -p config -p state -p zone-store --test release_paths",
+    "cargo test --release -p config -p state -p zone-store --features config/test-support \
+     --test release_paths",
     "cargo test --release -p config --test release_paths",
     "cargo test --release -p state --test release_paths",
     "cargo test --release -p zone-store --test release_paths",
@@ -68,6 +69,16 @@ fn ci_runs_the_release_tests_of_the_fallbacks() {
             assert!(test.is_file(), "{command} names no test {}", test.display());
         }
     }
+    // The run together turns the feature `test-support` of `config` on, which no dev-dependency
+    // turns on, so the fallbacks of `config` run with it on too.
+    assert!(
+        COMMANDS[0]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|pair| pair == ["--features", "config/test-support"]),
+        "the run together leaves the feature test-support of config off"
+    );
     // Each crate of the run together runs alone too, with the feature `test-support` off.
     for name in crates_of(COMMANDS[0]) {
         let alone = format!("cargo test --release -p {name} --test release_paths");
@@ -103,4 +114,9 @@ fn a_command_on_another_line_or_with_another_flag_is_not_run() {
         command
     ));
     assert!(!runs(&format!("        # {command}\n"), command));
+    // The run together with no flag leaves the feature of `config` off, so it runs no command of
+    // the list.
+    let together = COMMANDS[0];
+    let bare = together.replace(" --features config/test-support", "");
+    assert!(!runs(&format!("        run: {bare}\n"), together));
 }
