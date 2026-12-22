@@ -2206,8 +2206,17 @@
     "deviceInvalid": "Type one IPv4 or IPv6 address.",
     "deviceApply": "Apply",
     "name": "Name",
-    "nameAny": "Any name",
-    "nameHelp": "Shows each name that holds this text, in any case. For example, ads finds ads.example.com and myads.example.net.",
+    "find": {
+      "label": "Find a name",
+      "hint": "Part of a name",
+      "clear": "Clear the search"
+    },
+    "on": {
+      "label": "Filters that are on",
+      "filter": "{{name}}: {{value}}",
+      "remove": "Take this filter off",
+      "clear": "Clear filters"
+    },
     "nameInvalid": "Type part of a name with no space, 255 characters at most, such as ads. Write letters outside ASCII as the log shows them: in the xn-- form, or as escapes such as \\195.",
     "busy": "The server is busy with other searches of the query log. Try again in a moment.",
     "type": "Type",
@@ -2224,7 +2233,7 @@
       "filtered": "{{name}}, filtered"
     },
     "policyLabel": "Blocking",
-    "policyAny": "Any",
+    "policyAny": "Any blocking",
     "policy": {
       "applied": "Blocking ran",
       "bypassed": "The device skips blocking",
@@ -2241,6 +2250,7 @@
     "dropped": "The log is missing {{count}} queries of this time range. A burst filled the queue of the log, so their rows were not written. The devices still got their answers.",
     "dropped_one": "The log is missing {{count}} query of this time range. A burst filled the queue of the log, so its row was not written. The device still got its answer.",
     "empty": "No queries in this time range.",
+    "emptyFiltered": "No query in this time range matches the filters.",
     "offered": {
       "label": "Busiest devices in this range",
       "none": "No busy device matches."

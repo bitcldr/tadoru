@@ -1,6 +1,7 @@
 // The query log, QueryLog of features/query-log/page.tsx, rendered with its filters, its table and
 // its poll bar. The bar holds Blocking and Group alone, as choice boxes, and the filters of the
-// columns sit in the head of the table. A pick in a head mounts a new panel, and that head takes
+// columns sit in the head of the table, but the name, which has a field over it. Each filter that is
+// on shows its value over the table. A pick in a head mounts a new panel, and that head takes
 // the focus once in it. A refused text, of the page or of the server, shows its error in the place
 // of the rows under the head, and its field names it. A read that got no place shows the words of
 // the page. The heads alone are in heads.test.tsx. Each assert compares a text, a number or a
@@ -90,7 +91,7 @@ test("the bar holds no filter of a column, and Blocking and Group are choice box
   playLog(() => json(page([])))
   mount("/queries/?group=lab")
   // A page with no row shows its state in the table, under the head.
-  const empty = await screen.findByText(words("queries.empty"))
+  const empty = await screen.findByText(words("queries.emptyFiltered"))
   assert.ok(table().contains(empty), "the state of no row is outside the table")
   const names = outsideTable("combobox").map((control) => control.getAttribute("aria-label") ?? control.id)
   for (const key of ["queries.type", "queries.resultLabel", "queries.code", "queries.device", "queries.name"]) {
@@ -131,12 +132,6 @@ test("the head of a move takes the focus once in the new panel", async () => {
   await waitFor(() => assert.equal(shownSearch(router).type, "AAAA"))
   const type = words("queries.head.filtered", { name: words("queries.type") })
   await waitFor(() => assert.equal(document.activeElement?.getAttribute("aria-label"), type))
-  // An Apply in the head Name.
-  await user.click(head(words("queries.name")))
-  await user.type(await screen.findByRole("textbox", { name: words("queries.name") }), "exam{Enter}")
-  await waitFor(() => assert.equal(shownSearch(router).name, "exam"))
-  const name = words("queries.head.filtered", { name: words("queries.name") })
-  await waitFor(() => assert.equal(document.activeElement?.getAttribute("aria-label"), name))
   // A pick in the bar mounts a new panel too, and no head takes the focus there: the focus was
   // taken once.
   const blocking = screen.getByRole("combobox", { name: words("queries.policyLabel") })
@@ -144,7 +139,7 @@ test("the head of a move takes the focus once in the new panel", async () => {
   await user.click((await screen.findAllByRole("option"))[1] as HTMLElement)
   await waitFor(() => assert.notEqual(shownSearch(router).policy, undefined))
   await waitFor(() => assert.ok(document.activeElement === blocking, "the focus left the box of Blocking"))
-  assert.equal(document.activeElement?.getAttribute("aria-label") === name, false)
+  assert.equal(document.activeElement?.getAttribute("aria-label") === type, false)
 })
 
 test("a refused device shows its error under the head, reads nothing, and its field names it", async () => {
@@ -192,35 +187,92 @@ test("a move to a refused device gives the focus to the head Device of the refus
   await waitFor(() => assert.equal(document.activeElement?.getAttribute("aria-label"), device))
 })
 
-test("a close of the head Name with no Apply drops the typed text", async () => {
+const nameField = () => screen.getByRole("searchbox", { name: words("queries.find.label") }) as HTMLInputElement
+const logReads = (calls: Parameters<typeof callsTo>[0]) => callsTo(calls, "GET", "/api/queries")
+
+// The field stands over the table, so a new panel does not mount it again and it keeps the focus.
+test("the field of the name searches once after a pause, and keeps the focus", async () => {
   const user = userEvent.setup()
-  playLog(() => json(page([ROW])))
-  mount("/queries/?name=exam")
-  const name = words("queries.head.filtered", { name: words("queries.name") })
+  const { calls } = playLog(() => json(page([ROW])))
+  const { router } = mount("/queries/?type=A")
   await screen.findByRole("button", { name: /the answer to example\.com$/ })
-  await user.click(head(name))
-  const field = await screen.findByRole("textbox", { name: words("queries.name") })
-  await user.type(field, "ple")
-  await user.keyboard("{Escape}")
-  await waitFor(() => assert.ok(screen.queryByRole("dialog") === null, "the field of Name is still open"))
-  await user.click(head(name))
-  assert.equal(
-    ((await screen.findByRole("textbox", { name: words("queries.name") })) as HTMLInputElement).value,
-    "exam",
-  )
+  assert.equal(table().contains(nameField()), false)
+  await user.type(nameField(), "exam")
+  assert.equal(shownSearch(router).name, undefined, "the page searched before the end of the typing")
+  await waitFor(() => assert.deepEqual(shownSearch(router), { type: "A", name: "exam" }))
+  const searched = () =>
+    logReads(calls).map((call) => new URL(call.url, "http://node").searchParams.get("name_contains"))
+  await waitFor(() => assert.deepEqual([...new Set(searched())], [null, "exam"], "not one search for the whole text"))
+  assert.equal(document.activeElement === nameField(), true)
+  assert.equal(router.history.length, 1, "Back leaves the page")
+  await user.click(screen.getByRole("button", { name: words("queries.find.clear") }))
+  await waitFor(() => assert.deepEqual(shownSearch(router), { type: "A" }))
 })
 
 test("a 400 of a read with a part of a name shows the words of the server under the head, and the field names them", async () => {
-  const user = userEvent.setup()
   playLog(() => problem(400, { type: "/problems/bad-request", title: "Bad Request", detail: "the part is too short" }))
   mount("/queries/?name=ex")
   const error = await screen.findByText(/the part is too short/)
   assert.ok(error.closest("td") !== null && table().contains(error), "the refusal is not in the place of the rows")
-  await user.click(head(words("queries.head.filtered", { name: words("queries.name") })))
-  const field = await screen.findByRole("textbox", { name: words("queries.name") })
-  const described = (field.getAttribute("aria-describedby") ?? "").split(" ")
-  assert.equal(described.length, 2)
-  assert.equal(document.getElementById(described[1] ?? "")?.textContent, error.textContent)
+  assert.equal(nameField().value, "ex")
+  const described = document.getElementById(nameField().getAttribute("aria-describedby") ?? "")
+  assert.equal(described?.textContent, error.textContent)
+})
+
+const chips = () =>
+  within(screen.getByRole("group", { name: words("queries.on.label") }))
+    .getAllByRole("button")
+    .map((chip) => chip.firstElementChild?.textContent ?? chip.textContent)
+
+test("each filter that is on shows its value over the table, and a click takes it off", async () => {
+  const user = userEvent.setup()
+  playLog(() => json(page([ROW])))
+  const { router } = mount(
+    "/queries/?range=24h&device=192.168.1.20&type=AAAA&result=blocked&code=NXDOMAIN&policy=applied&group=kids",
+  )
+  await screen.findByRole("group", { name: words("queries.on.label") })
+  assert.deepEqual(chips(), [
+    "Device: 192.168.1.20",
+    "Type: AAAA",
+    "Result: Blocked",
+    "Response code: NXDOMAIN",
+    "Blocking ran",
+    "Group: kids",
+    words("queries.on.clear"),
+  ])
+  await user.click(screen.getByRole("button", { name: /^Result: Blocked/ }))
+  await waitFor(() => assert.equal(shownSearch(router).result, undefined))
+  assert.equal(shownSearch(router).type, "AAAA")
+  assert.equal(chips().includes("Result: Blocked"), false)
+})
+
+test("Clear filters takes off every filter and the name, and keeps the time range", async () => {
+  const user = userEvent.setup()
+  playLog(() => json(page([ROW])))
+  const { router } = mount("/queries/?range=24h&name=exam&type=AAAA&group=kids")
+  await user.click(await screen.findByRole("button", { name: words("queries.on.clear") }))
+  await waitFor(() => assert.deepEqual(shownSearch(router), { range: "24h" }))
+  assert.equal(nameField().value, "")
+  assert.equal(screen.queryByRole("group", { name: words("queries.on.label") }), null)
+  assert.equal(document.activeElement === document.body, false, "the button went, and the focus with it")
+})
+
+test("a log with no filter shows no filter that is on", async () => {
+  playLog(() => json(page([ROW])))
+  mount()
+  await screen.findByRole("button", { name: /the answer to example\.com$/ })
+  assert.equal(screen.queryByRole("button", { name: words("queries.on.clear") }), null)
+})
+
+test("filters that find nothing say so, and do not say that the time range is empty", async () => {
+  const user = userEvent.setup()
+  playLog(() => json(page([])))
+  const { router } = mount("/queries/?name=nothing-here")
+  await screen.findByText(words("queries.emptyFiltered"))
+  assert.equal(screen.queryByText(words("queries.empty")), null)
+  await user.click(within(table()).getByRole("button", { name: words("queries.on.clear") }))
+  await waitFor(() => assert.deepEqual(shownSearch(router), {}))
+  await screen.findByText(words("queries.empty"))
 })
 
 test("a read that got no place gets the words of the page in the place of the rows", async () => {

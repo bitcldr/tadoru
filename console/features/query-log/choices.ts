@@ -6,6 +6,7 @@
 import type { DevicePolicy } from "../../lib/api/devices.ts"
 import type { QueryPolicy } from "../../lib/api/queries.ts"
 import { type LogFilters, type LogResult, logHref, parseFilters } from "../../lib/polling/log-filters.ts"
+import type { Phrase } from "../../lib/phrase.ts"
 import { rcodeName, RESPONSE_CODES } from "../../lib/query-rows.ts"
 import { rcodeInfoKey } from "./path.ts"
 
@@ -70,7 +71,7 @@ export function itemMatches(item: HeadItem, query: string): boolean {
 
 // The filters that sit in a header of the table. Response code shares the
 // header Result, because the column Result names the code of a failure.
-export type FilterHead = "device" | "name" | "type" | "result" | "code"
+export type FilterHead = "device" | "type" | "result" | "code"
 
 // Whether a change of a head gives new filters. The page keys its panel by
 // the filters that it reads from the address, so only new filters mount a new
@@ -78,6 +79,39 @@ export type FilterHead = "device" | "name" | "type" | "result" | "code"
 export function movesFilters(filters: LogFilters, next: Partial<LogFilters>): boolean {
   const target = parseFilters(logHref({ ...filters, ...next }).search)
   return JSON.stringify(target) !== JSON.stringify(filters)
+}
+
+// A filter that is on: its key, the key of its name, and its value, a text or words of the console.
+// The words of a policy say what they are about, such as "Blocking was off", so they have no name.
+export type ActiveFilter = {
+  key: "device" | "type" | "result" | "code" | "policy" | "group"
+  label: string | null
+  value: string | Phrase
+}
+
+// The filters that are on, in the order of the columns, then the two that have no column. The part of
+// a name is not one, because its field shows it. `deviceName` is the name of the device at the
+// address of the filter, or null.
+export function activeFilters(filters: LogFilters, deviceName: string | null): ActiveFilter[] {
+  const { device, type, result, code, policy, group } = filters
+  const words = (key: string): Phrase => ({ key, values: {} })
+  const on: ActiveFilter[] = []
+  if (device !== null) on.push({ key: "device", label: "queries.device", value: deviceName ?? device })
+  if (type !== null) on.push({ key: "type", label: "queries.type", value: type })
+  if (result !== null) on.push({ key: "result", label: "queries.resultLabel", value: words(RESULT_KEYS[result]) })
+  if (code !== null) on.push({ key: "code", label: "queries.code", value: code })
+  if (policy !== null) on.push({ key: "policy", label: null, value: words(POLICY_KEYS[policy]) })
+  if (group !== null) on.push({ key: "group", label: "queries.group", value: group })
+  return on
+}
+
+// The filters of the page with none on. The time range, the sort and the size stay.
+export function withoutFilters(filters: LogFilters): LogFilters {
+  return { ...filters, device: null, name: null, type: null, result: null, code: null, policy: null, group: null }
+}
+
+export function anyFilter(filters: LogFilters): boolean {
+  return filters.name !== null || activeFilters(filters, null).length > 0
 }
 
 // Whether the filter of a header holds a value, so its header has the dot.

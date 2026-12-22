@@ -83,7 +83,7 @@ function mount(rows: readonly Query[] = ROWS) {
         state={null}
         box={createRef<HTMLDivElement>()}
         filters={FILTERS}
-        refusals={{ device: null, name: null }}
+        refusals={{ device: null }}
         focus={{ head: null, onFocused: () => undefined, onMove: () => undefined }}
         onSort={() => undefined}
       />
@@ -105,16 +105,16 @@ test("the head of each column holds its filter or its sort, and the column that 
   await opener("example.com")
   const heads = screen.getAllByRole("columnheader")
   // Each head holds one control: a button that sorts Time and Time taken, and the filter of each
-  // of the five others, a combobox of its choices or a button that opens its field.
+  // of four others, a combobox of its choices. Name has a field over the table.
   const controls = heads.map((head) => [
     ...within(head).queryAllByRole("button"),
     ...within(head).queryAllByRole("combobox"),
   ])
   assert.deepEqual(
     controls.map((found) => found.length),
-    [1, 1, 1, 1, 1, 1, 1],
+    [1, 1, 0, 1, 1, 1, 1],
   )
-  // A filter opens its choices or its field, so it says whether it is open. A sort opens nothing.
+  // A filter opens its choices, so it says whether it is open. A sort opens nothing.
   assert.deepEqual(
     controls.map(([control]) => [
       control?.getAttribute("role") ?? "button",
@@ -124,7 +124,7 @@ test("the head of each column holds its filter or its sort, and the column that 
     [
       ["button", "Time", false],
       ["combobox", "Device", true],
-      ["button", "Name", true],
+      ["button", undefined, undefined],
       ["combobox", "Type", true],
       ["combobox", "Result", true],
       ["combobox", "Code", true],

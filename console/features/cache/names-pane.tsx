@@ -7,7 +7,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { type FormEvent, useEffect, useId, useRef, useState } from "react"
+import { type FormEvent, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Failure, Loading } from "@/components/feedback/states"
@@ -30,6 +30,7 @@ import {
 import { Marks } from "@/features/cache/marks"
 import { cacheQuery, searchQuery } from "@/features/cache/reads"
 import { childName } from "@/features/cache/view"
+import { useSearchText } from "@/hooks/use-search-text"
 import type { BelowEntry, CachedName, CachedNames, CacheView, TroubleState } from "@/lib/api/cache"
 import type { Problem } from "@/lib/api/problem"
 import { isBusy } from "@/lib/busy-retry"
@@ -38,10 +39,6 @@ import { failed } from "@/lib/feedback/toast"
 import type { Translate } from "@/lib/feedback/problem-message"
 import { withoutFinalDot } from "@/lib/record-line"
 import { cn } from "@/lib/utils"
-
-// How long the field waits after the last key before the server searches. Each search walks the
-// whole cache, so the page does not start one for each letter.
-const SEARCH_WAIT_MS = 300
 
 type PaneProps = {
   ref: React.Ref<HTMLElement>
@@ -64,7 +61,7 @@ export function NamesPane({ ref, list, open, root, className }: PaneProps) {
   const name = open ?? ROOT
   const move = (next: Partial<CacheList>) =>
     void navigate({ ...listHref({ ...list, ...next }, name, true), replace: true, resetScroll: false })
-  const [text, setText] = useSearchField(list.text, name, (value) => move({ text: value }))
+  const [text, setText] = useSearchText(list.text, name, (value) => move({ text: value }))
 
   const hidden = root.data?.names_hidden ?? false
   const find = searchText(list.text)
@@ -177,41 +174,6 @@ export function NamesPane({ ref, list, open, root, className }: PaneProps) {
       </div>
     </section>
   )
-}
-
-// The text of the field, and the text of the address after a pause. The address takes the last text
-// alone. A text that comes from the address, such as with Back, takes the field. So does the text of
-// the address when another name opens: a text that still waits belongs to the place before.
-function useSearchField(value: string, place: string, onSettled: (text: string) => void) {
-  const [text, setText] = useState(value)
-  const [seen, setSeen] = useState(value)
-  const [sent, setSent] = useState(value)
-  const [at, setAt] = useState(place)
-  if (place !== at) {
-    setAt(place)
-    setSeen(value)
-    setSent(value)
-    setText(value)
-  } else if (value !== seen) {
-    setSeen(value)
-    if (value !== sent) {
-      setSent(value)
-      setText(value)
-    }
-  }
-  const settle = useRef(onSettled)
-  useEffect(() => {
-    settle.current = onSettled
-  })
-  useEffect(() => {
-    if (text === sent) return
-    const timer = setTimeout(() => {
-      setSent(text)
-      settle.current(text)
-    }, SEARCH_WAIT_MS)
-    return () => clearTimeout(timer)
-  }, [text, sent])
-  return [text, setText] as const
 }
 
 type StateFilterProps = { state: TroubleState; on: boolean; count: number | undefined; onClick: () => void }

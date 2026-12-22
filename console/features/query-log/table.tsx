@@ -410,8 +410,10 @@ function RowTable({ rows, state, box, phone, filters, refusals, focus, onSort, o
             end={id === "elapsed"}
             onClick={() => onSort(by)}
           />
-        ) : id === "time" || id === "elapsed" ? null : (
-          // The other columns have their filter in the head.
+        ) : id === "time" || id === "elapsed" || id === "name" ? (
+          String(header.column.columnDef.header)
+        ) : (
+          // The other columns have their filter in the head, and Name has a field over the table.
           <ColumnHead column={id} filters={filters} refusals={refusals} focus={focus} chip={false} />
         )
       }}
