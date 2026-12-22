@@ -439,9 +439,7 @@ impl Writer {
     fn first_part(&self, cleared: &Cleared, place: Place, number: u64) -> segment::Known {
         let sealed = Sealed {
             place,
-            number,
             entries: cleared.entries.clone(),
-            size: u64::try_from(cleared.bytes.len()).unwrap_or(u64::MAX),
             damaged: false,
         };
         let mut known = of_sealed(
@@ -821,9 +819,7 @@ impl Writer {
             }
             let sealed = Sealed {
                 place: at,
-                number: part_number,
                 entries: part.entries.clone(),
-                size: part.bytes.len() as u64,
                 damaged: false,
             };
             self.retain.stage_part(of_sealed(

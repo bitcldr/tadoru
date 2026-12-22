@@ -872,11 +872,12 @@ fn damage_then_metadata_in_a_resumed_segment_counts_as_input_through_its_seal_an
     assert_eq!(log.open.number(), 1);
     assert!(log.segments.is_empty());
     assert!(!log.report.damaged.is_empty());
+    let number = log.open.number();
     let sealed = log.open.seal(Rule::Size).unwrap();
     assert!(sealed.damaged);
     let head = Head {
         store: STORE,
-        segment: sealed.number,
+        segment: number,
         opened_at: T0,
         bound: HeadBound::Unknown,
     };

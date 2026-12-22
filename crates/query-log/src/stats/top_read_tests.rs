@@ -169,7 +169,7 @@ fn a_read_holds_its_segment_and_the_segments_that_went() {
         let mut held = Held::default();
         let before = frame(&mut held).is_some();
         let gone = held.gone().to_vec();
-        reads.catalog().sealed(&sealed);
+        reads.catalog().sealed(&sealed, 1);
         let still_gone = frame(&mut held).is_some();
         let mut fresh = Held::default();
         let found = frame(&mut fresh).is_some();

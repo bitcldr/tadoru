@@ -223,7 +223,11 @@ impl TestLog {
         let open =
             OpenSegment::open(&self.tree, place, number, [7; 16], at, segment_bytes(1024)).unwrap();
         match sealed {
-            Some(sealed) => self.reads.catalog().rolled(&sealed, number, place),
+            Some((sealed_number, sealed)) => {
+                self.reads
+                    .catalog()
+                    .rolled(&sealed, sealed_number, number, place);
+            }
             None => self.reads.catalog().opened(number, place),
         }
         self.open = Some(open);
@@ -236,15 +240,18 @@ impl TestLog {
     /// Seal the open segment with no segment after it. The snapshot keeps its frames until the
     /// next open, as the writer publishes them.
     pub(crate) fn seal(&mut self) {
-        if let Some(sealed) = self.seal_open() {
-            self.reads.catalog().sealed(&sealed);
+        if let Some((number, sealed)) = self.seal_open() {
+            self.reads.catalog().sealed(&sealed, number);
         }
     }
 
-    fn seal_open(&mut self) -> Option<Sealed> {
-        let sealed = self.open.take()?.seal(Rule::Size).unwrap();
-        self.sealed.push((sealed.number, sealed.place));
-        Some(sealed)
+    /// Seal the open segment: its number and what the seal gave.
+    fn seal_open(&mut self) -> Option<(u64, Sealed)> {
+        let open = self.open.take()?;
+        let number = open.number();
+        let sealed = open.seal(Rule::Size).unwrap();
+        self.sealed.push((number, sealed.place));
+        Some((number, sealed))
     }
 
     /// A frame that a write lost: the rows of the last chunk go, and the last id of the snapshot
@@ -341,7 +348,7 @@ impl TestLog {
             );
         }
         self.sealed.push((number, place));
-        self.reads.catalog().sealed(&sealed);
+        self.reads.catalog().sealed(&sealed, number);
     }
 
     /// Stop as a process stops: the open segment closes with no seal, and the rows that wait go.
@@ -503,13 +510,14 @@ pub(crate) fn catalog_of(tree: &Tree) -> Catalog {
         ) else {
             panic!("the index of segment {number} did not read");
         };
-        catalog.sealed(&Sealed {
-            place: known.place,
+        catalog.sealed(
+            &Sealed {
+                place: known.place,
+                entries: loaded.entries,
+                damaged: false,
+            },
             number,
-            entries: loaded.entries,
-            size: 0,
-            damaged: false,
-        });
+        );
     }
     catalog
 }

@@ -179,9 +179,14 @@ pub(crate) struct Started {
     pub part: Part,
     pub store: StoreId,
     pub ids: Ids,
-    #[cfg_attr(not(test), allow(dead_code, reason = "the tests read it"))]
+}
+
+/// What a start of the part says of itself beside [`Started`], which only the tests read: how the
+/// ids began, and when the part was made.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct Noted {
     pub began: Began,
-    #[cfg_attr(not(test), allow(dead_code, reason = "the tests read it"))]
     pub made: Made,
 }
 
@@ -402,6 +407,35 @@ impl Part {
         log: Log,
         now_ms: i64,
     ) -> Result<Started, PartError> {
+        Self::start_with(state_root, queue, log, now_ms, |_, _| ()).map(|(started, ())| started)
+    }
+
+    /// [`Part::start`], with what it says of itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`Part::start`].
+    #[cfg(test)]
+    pub(crate) fn start_noted(
+        state_root: &Path,
+        queue: &'static WriteQueue,
+        log: Log,
+        now_ms: i64,
+    ) -> Result<(Started, Noted), PartError> {
+        Self::start_with(state_root, queue, log, now_ms, |began, made| Noted {
+            began,
+            made,
+        })
+    }
+
+    /// [`Part::start`], with `note` taking how the ids began and when the part was made.
+    fn start_with<N>(
+        state_root: &Path,
+        queue: &'static WriteQueue,
+        log: Log,
+        now_ms: i64,
+        note: impl FnOnce(Began, Made) -> N,
+    ) -> Result<(Started, N), PartError> {
         let (reader, version) =
             part::open_part_read_only(state_root, part::Part::QueryLog, MIGRATIONS)?;
         // A part at another version refuses at the open to write below, which reads it alone too
@@ -471,13 +505,14 @@ impl Part {
             tracing::warn!(target: TARGET, ?why, first,
                 "the ids of the query log may begin again: an id that a reader saw can come twice");
         }
-        Ok(Started {
-            part,
-            store,
-            ids: Ids::starting(first, end),
-            began,
-            made,
-        })
+        Ok((
+            Started {
+                part,
+                store,
+                ids: Ids::starting(first, end),
+            },
+            note(began, made),
+        ))
     }
 
     /// Reserve the next range of ids after `end`, the end that the intake holds now, in one write

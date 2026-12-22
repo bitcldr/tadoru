@@ -83,7 +83,7 @@ fn overlapping(log: &TestLog, segments: u64, frames: u64) -> Vec<i64> {
         )
         .unwrap();
         match last.take() {
-            Some(sealed) => catalog.rolled(&sealed, number, place),
+            Some(sealed) => catalog.rolled(&sealed, number - 1, number, place),
             None => catalog.opened(number, place),
         }
         for frame in 0..frames {
@@ -95,7 +95,7 @@ fn overlapping(log: &TestLog, segments: u64, frames: u64) -> Vec<i64> {
         open.sync().unwrap();
         last = Some(open.seal(Rule::Size).unwrap());
     }
-    catalog.sealed(&last.expect("a segment"));
+    catalog.sealed(&last.expect("a segment"), segments);
     let issued = segments * frames;
     *log.snapshots.lock().unwrap() = Arc::new(Published {
         open: None,

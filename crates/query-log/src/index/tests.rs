@@ -41,23 +41,24 @@ fn head() -> IndexEntry {
 fn sealed(number: u64, frames: Vec<IndexEntry>) -> Sealed {
     Sealed {
         place: Place::of_day(1_796_256_000_000, u32::try_from(number).unwrap()).unwrap(),
-        number,
         entries: frames,
-        size: 0,
         damaged: false,
     }
 }
 
 #[test]
 fn the_entry_of_a_sealed_segment_holds_the_ranges_of_its_rows_alone() {
-    let entry = SegmentEntry::of_sealed(&sealed(
+    let entry = SegmentEntry::of_sealed(
+        &sealed(
+            3,
+            vec![
+                head(),
+                frame(1, (10, 19), (5_000, 9_000), 0b01),
+                frame(2, (20, 24), (2_000, 6_000), 0b10),
+            ],
+        ),
         3,
-        vec![
-            head(),
-            frame(1, (10, 19), (5_000, 9_000), 0b01),
-            frame(2, (20, 24), (2_000, 6_000), 0b10),
-        ],
-    ));
+    );
     assert_eq!(entry.number, 3);
     assert!(entry.sealed);
     assert_eq!((entry.first_id, entry.last_id), (10, 24));
@@ -65,7 +66,7 @@ fn the_entry_of_a_sealed_segment_holds_the_ranges_of_its_rows_alone() {
     assert_eq!((entry.min_elapsed_us, entry.max_elapsed_us), (10, 22));
     assert_eq!(entry.client_bloom, [0b11; crate::frame::BLOOM_BYTES]);
     assert_eq!(entry.rows, 15);
-    let empty = SegmentEntry::of_sealed(&sealed(4, vec![head()]));
+    let empty = SegmentEntry::of_sealed(&sealed(4, vec![head()]), 4);
     assert_eq!(empty.rows, 0);
     assert!(std::mem::size_of::<SegmentEntry>() <= ENTRY_BYTES);
 }
@@ -75,15 +76,18 @@ fn a_copy_holds_the_segments_with_rows_of_its_range_and_a_delete_frees_its_entry
     let catalog = Catalog::default();
     for number in 1..=5 {
         let at = i64::try_from(number).unwrap() * 1_000;
-        catalog.sealed(&sealed(
+        catalog.sealed(
+            &sealed(
+                number,
+                vec![
+                    head(),
+                    frame(1, (number * 10, number * 10 + 9), (at, at + 500), 0),
+                ],
+            ),
             number,
-            vec![
-                head(),
-                frame(1, (number * 10, number * 10 + 9), (at, at + 500), 0),
-            ],
-        ));
+        );
     }
-    catalog.sealed(&sealed(6, vec![head()]));
+    catalog.sealed(&sealed(6, vec![head()]), 6);
     let open = Place::of_day(1_796_256_000_000, 7).unwrap();
     catalog.opened(7, open);
     assert_eq!(catalog.len(), 6);
@@ -183,17 +187,13 @@ fn an_index_counts_until_its_last_read_lets_it_go_and_holds_alone_fill_the_cache
     assert_eq!(cache.charged(), bytes_of(10) * 2);
     drop((also, third));
     assert_eq!(cache.charged(), bytes_of(10));
-    assert_eq!(third_number(&cache), Some(3));
+    assert!(holds_third(&cache));
 }
 
-/// The one index that the cache holds, if it holds one.
-fn third_number(cache: &Cache) -> Option<u64> {
-    (cache.len() == 1).then(|| {
-        cache
-            .get::<CacheFull>(3, || unreachable!())
-            .unwrap()
-            .number()
-    })
+/// Whether the one index that the cache holds is the index of the segment 3: a get of it loads
+/// nothing.
+fn holds_third(cache: &Cache) -> bool {
+    cache.len() == 1 && cache.get::<CacheFull>(3, || unreachable!()).is_ok()
 }
 
 #[test]
@@ -229,7 +229,11 @@ fn a_delete_during_a_load_leaves_no_index_of_the_segment_in_the_cache() {
         cache.forget(1);
         deleted.wait();
         let index = load.join().unwrap();
-        assert_eq!(index.number(), 1, "the read that loaded it still has it");
+        assert_eq!(
+            index.entries().len(),
+            10,
+            "the read that loaded it still has it"
+        );
         assert_eq!(
             cache.len(),
             0,
@@ -272,6 +276,7 @@ fn a_roll_seals_a_segment_and_opens_the_next_in_one_change() {
     catalog.opened(1, first);
     catalog.rolled(
         &sealed(1, vec![head(), frame(1, (1, 10), (1_000, 2_000), 0)]),
+        1,
         2,
         next,
     );
@@ -426,11 +431,12 @@ fn the_largest_indexes_of_every_read_thread_fit_in_the_cache_at_once() {
     drop(held.next());
     let next = cache.get::<CacheFull>(more, || Ok(largest())).unwrap();
     assert!(cache.charged() <= INDEX_CACHE);
-    // The segment of a held index goes: it counts until its read lets it go.
+    // The segment of a held index goes: it counts until its read lets it go. The reads loaded the
+    // segments 1 to `READ_THREADS` in this order, so the second held index is the segment 2.
     let second = held.next().unwrap();
     let bytes = second.bytes();
     let before = cache.charged();
-    cache.forget(second.number());
+    cache.forget(2);
     assert_eq!(cache.charged(), before);
     drop(second);
     assert_eq!(cache.charged(), before - bytes);
@@ -457,7 +463,7 @@ fn carrying(number: u64, ids: (u64, u64), bloom: u8) -> SegmentEntry {
     let mut rows = frame(1, ids, (1_000, 2_000), bloom);
     rows.with_name = rows.rows;
     rows.with_client = rows.rows;
-    SegmentEntry::of_sealed(&sealed(number, vec![head(), rows]))
+    SegmentEntry::of_sealed(&sealed(number, vec![head(), rows]), number)
 }
 
 /// A put of the entry of a segment that the catalog holds takes its place, as after a rewrite

@@ -430,13 +430,14 @@ pub(super) fn catalog_at_its_most(catalog: &Catalog, before: i64) {
             client_bloom: [0; BLOOM_BYTES],
             bands: [0; BANDS],
         };
-        catalog.sealed(&Sealed {
-            place: Place::of_day(at, u32::try_from(number).unwrap()).unwrap(),
+        catalog.sealed(
+            &Sealed {
+                place: Place::of_day(at, u32::try_from(number).unwrap()).unwrap(),
+                entries: vec![entry],
+                damaged: false,
+            },
             number,
-            entries: vec![entry],
-            size: 4_096,
-            damaged: false,
-        });
+        );
     }
     assert_eq!(catalog.len(), usize::try_from(MOST_SEGMENTS).unwrap());
 }

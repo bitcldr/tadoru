@@ -60,9 +60,9 @@ impl SegmentEntry {
     /// The entry of a segment that the writer just sealed.
     #[must_use]
     #[cfg(any(test, feature = "bench-internals"))]
-    pub fn of_sealed(sealed: &Sealed) -> Self {
+    pub fn of_sealed(sealed: &Sealed, number: u64) -> Self {
         let mut entry = Self {
-            number: sealed.number,
+            number,
             place: sealed.place,
             sealed: true,
             first_id: 0,
@@ -213,18 +213,18 @@ impl Catalog {
         self.lock().open = Some((number, place));
     }
 
-    /// The writer sealed a segment with no segment after it, as at a stop: it is no longer the
-    /// open one.
+    /// The writer sealed the segment `number` with no segment after it, as at a stop: it is no
+    /// longer the open one.
     #[cfg(any(test, feature = "bench-internals"))]
-    pub fn sealed(&self, sealed: &Sealed) {
-        self.put(SegmentEntry::of_sealed(sealed));
+    pub fn sealed(&self, sealed: &Sealed, number: u64) {
+        self.put(SegmentEntry::of_sealed(sealed, number));
     }
 
-    /// The writer sealed a segment and opened the segment `next` at `place`, in one change,
-    /// before it publishes the snapshot that names `next`.
+    /// The writer sealed the segment `number` and opened the segment `next` at `place`, in one
+    /// change, before it publishes the snapshot that names `next`.
     #[cfg(any(test, feature = "bench-internals"))]
-    pub fn rolled(&self, sealed: &Sealed, next: u64, place: Place) {
-        let entry = SegmentEntry::of_sealed(sealed);
+    pub fn rolled(&self, sealed: &Sealed, number: u64, next: u64, place: Place) {
+        let entry = SegmentEntry::of_sealed(sealed, number);
         let mut entries = self.lock();
         entries.segments.insert(entry.number, entry);
         entries.open = Some((next, place));

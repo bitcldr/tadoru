@@ -64,7 +64,6 @@ fn a_sealed_segment_ends_with_its_trailer_and_its_footer_and_each_entry_names_it
     assert!(!sealed.damaged);
     let path = root.path().join("telemetry/log/2026/12/03/001.seg");
     let file = std::fs::read(&path).unwrap();
-    assert_eq!(file.len() as u64, sealed.size);
     let at = file.len() - frame::FOOTER_BYTES;
     assert!(
         !frame::Footer::parse(file[at..].try_into().unwrap())

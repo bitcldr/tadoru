@@ -16,7 +16,7 @@ use crate::Column;
 use crate::durable::Tree;
 use crate::part::hooks;
 use crate::part::{
-    Again, Began, Exhausted, FoundRecord, Log, Part, PartError, Redaction, Started, StoreId,
+    Again, Began, Exhausted, FoundRecord, Log, Noted, Part, PartError, Redaction, Started, StoreId,
     judge_record,
 };
 use crate::{Hold, KeepBackupsOut, StoreError};
@@ -47,6 +47,11 @@ fn state(tree: &Tree) -> &Path {
 
 fn start(tree: &Tree, log: Log, now_ms: i64) -> Result<Started, PartError> {
     Part::start(state(tree), WriteQueue::of_the_process(), log, now_ms)
+}
+
+/// [`start`], with how the ids began and when the part was made.
+fn start_noted(tree: &Tree, log: Log, now_ms: i64) -> (Started, Noted) {
+    Part::start_noted(state(tree), WriteQueue::of_the_process(), log, now_ms).unwrap()
 }
 
 /// The state file that holds the part.
@@ -134,10 +139,10 @@ fn lose(tree: &Tree) {
 #[test]
 fn a_first_start_makes_the_part_and_reserves_its_range_at_the_clock_line() {
     let (_root, tree) = root();
-    let started = start(&tree, Log::default(), NOW).unwrap();
-    assert_eq!(started.began, Began::Above);
-    assert_eq!(started.made.at_ms, NOW);
-    assert!(!started.made.lost);
+    let (started, noted) = start_noted(&tree, Log::default(), NOW);
+    assert_eq!(noted.began, Began::Above);
+    assert_eq!(noted.made.at_ms, NOW);
+    assert!(!noted.made.lost);
     assert_eq!(started.ids.next(), NOW_LINE);
     assert_eq!(started.ids.end(), NOW_LINE + 1_048_576);
     drop(started.part);
@@ -195,11 +200,11 @@ fn a_restart_goes_on_at_the_reserved_end() {
         made: None,
         remade: false,
     };
-    let again = start(&tree, segment, NOW).unwrap();
+    let (again, noted) = start_noted(&tree, segment, NOW);
     assert_eq!(again.ids.next(), 1_807_051_981_848_576);
     assert_eq!(again.ids.next(), end);
     assert_eq!(again.store, store);
-    assert_eq!(again.began, Began::Above);
+    assert_eq!(noted.began, Began::Above);
 }
 
 /// A step of the clock back by a day keeps the ids above every reserved one, also those of a
@@ -214,9 +219,9 @@ fn a_step_of_the_clock_back_keeps_the_ids_apart() {
     let store = first.store;
     drop(first);
 
-    let back = start(&tree, log(store, NOW_LINE + 3), NOW - 86_400_000).unwrap();
+    let (back, noted) = start_noted(&tree, log(store, NOW_LINE + 3), NOW - 86_400_000);
     assert_eq!(back.ids.next(), 1_807_051_982_897_152);
-    assert_eq!(back.began, Began::Above);
+    assert_eq!(noted.began, Began::Above);
 }
 
 /// The loss of the part alone: the ids go on a whole range past the newest frame of the log, the
@@ -233,10 +238,10 @@ fn the_loss_of_the_part_goes_on_above_the_newest_frame_and_says_so() {
     drop(first);
     lose(&tree);
 
-    let again = start(&tree, log(store, 5_000_000), 0).unwrap();
+    let (again, noted) = start_noted(&tree, log(store, 5_000_000), 0);
     assert_eq!(again.ids.next(), 6_048_577);
-    assert_eq!(again.began, Began::Again(Again::Lost));
-    assert!(again.made.lost);
+    assert_eq!(noted.began, Began::Again(Again::Lost));
+    assert!(noted.made.lost);
     assert_eq!(again.store, store);
     drop(again);
     assert_eq!(store_row(&tree), store.bytes());
@@ -253,10 +258,10 @@ fn the_loss_of_the_newest_frames_alone_goes_on_at_the_reserved_end() {
     let store = first.store;
     drop(first);
     // The frames are cut back to id 10, far below the ids given.
-    let again = start(&tree, log(store, 10), 0).unwrap();
+    let (again, noted) = start_noted(&tree, log(store, 10), 0);
     assert_eq!(again.ids.next(), 2_097_153);
-    assert_eq!(again.began, Began::Above);
-    assert!(!again.made.lost);
+    assert_eq!(noted.began, Began::Above);
+    assert!(!noted.made.lost);
 }
 
 /// A part that holds a reserved end at or below the newest id of the log is older than the log.
@@ -267,9 +272,9 @@ fn a_part_behind_the_log_says_that_the_ids_can_begin_again() {
     let first = start(&tree, Log::default(), 0).unwrap();
     let store = first.store;
     drop(first);
-    let again = start(&tree, log(store, 1_048_577), 0).unwrap();
+    let (again, noted) = start_noted(&tree, log(store, 1_048_577), 0);
     assert_eq!(again.ids.next(), 2_097_154);
-    assert_eq!(again.began, Began::Again(Again::Behind));
+    assert_eq!(noted.began, Began::Again(Again::Behind));
 }
 
 /// The store is that of the segments, and a new one where no segment names one, whatever the part
@@ -613,15 +618,15 @@ fn a_start_made_again_from_damage_says_lost() {
         remade: true,
         ..Log::default()
     };
-    let started = start(&tree, remade, NOW).unwrap();
-    assert!(started.made.lost);
+    let (started, noted) = start_noted(&tree, remade, NOW);
+    assert!(noted.made.lost);
     drop(started);
     let lost: i64 = raw(&tree)
         .query_row("SELECT lost FROM query_log_store", [], |row| row.get(0))
         .unwrap();
     assert_eq!(lost, 1);
     // The next start keeps the row of the make.
-    assert!(start(&tree, Log::default(), NOW).unwrap().made.lost);
+    assert!(start_noted(&tree, Log::default(), NOW).1.made.lost);
 }
 
 /// A queue of the write queue of a test, which lives as long as the process.
@@ -767,8 +772,8 @@ fn a_list_of_deleted_files_that_does_not_read_keeps_its_record() {
     let records = crate::part::read_redactions(state(&tree), None).unwrap();
     assert_eq!(records.len(), 2);
     assert_eq!(records[0].deleted, None);
-    let again = start(&tree, log(store, 0), 0).unwrap();
-    assert!(!again.made.lost);
+    let (again, noted) = start_noted(&tree, log(store, 0), 0);
+    assert!(!noted.made.lost);
     assert_eq!(again.part.redactions().unwrap().len(), 2);
     drop(again);
     assert!(reserved(&tree) > 1_048_577);
@@ -915,8 +920,8 @@ fn the_records_are_keyed_by_job_request_and_column() {
 #[test]
 fn a_fresh_part_passes_the_check_of_its_records() {
     let (_root, tree, store) = started_with_a_record();
-    let again = start(&tree, log(store, 0), 0).unwrap();
-    assert!(!again.made.lost);
+    let (again, noted) = start_noted(&tree, log(store, 0), 0);
+    assert!(!noted.made.lost);
     assert_eq!(again.part.redactions().unwrap(), [redaction("admin")]);
 }
 

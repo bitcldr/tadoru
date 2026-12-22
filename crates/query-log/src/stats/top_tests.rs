@@ -111,7 +111,8 @@ pub(super) fn sealed_log(tree: Tree, open: OpenSegment, cache: usize) -> LogOf {
 fn sealed_log_of(tree: Tree, opens: Vec<OpenSegment>, cache: usize) -> LogOf {
     let catalog = Catalog::default();
     for open in opens {
-        catalog.sealed(&open.seal(Rule::Size).unwrap());
+        let number = open.number();
+        catalog.sealed(&open.seal(Rule::Size).unwrap(), number);
     }
     let reads = Reads::with_cache(Arc::new(tree), catalog, cache);
     (Arc::new(reads), empty_published())
@@ -659,13 +660,14 @@ fn an_interrupted_walk_of_an_index_is_busy() {
         .collect();
     test.stop();
     let catalog = Catalog::default();
-    catalog.sealed(&Sealed {
-        place: Place::of_day(DAY, 1).unwrap(),
-        number: 1,
-        entries: entries.clone(),
-        size: 0,
-        damaged: false,
-    });
+    catalog.sealed(
+        &Sealed {
+            place: Place::of_day(DAY, 1).unwrap(),
+            entries: entries.clone(),
+            damaged: false,
+        },
+        1,
+    );
     let reads = Arc::new(Reads::with_cache(
         Arc::clone(&test.tree),
         catalog,

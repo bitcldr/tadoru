@@ -571,7 +571,7 @@ const SITES: &[(&str, &str, Role)] = &[
     // The open of the part of the query log in the state file, which the step of a start made.
     (
         "crates/query-log/src/part.rs",
-        "start",
+        "start_with",
         Role::Part("query_log"),
     ),
     // The read of the redaction records of the part, read only, for the list of a restore and for
@@ -1767,7 +1767,7 @@ fn the_part_of_the_query_log_opens_its_part_alone() {
     let part = "crates/query-log/src/part.rs";
     let scan = |file: &str, text: &str| site_problems(file, text, SITES, &MAKERS).0;
     let open =
-        "fn start(r: &Path) {\n    part::open_part_made(r, part::Part::QueryLog, M, B);\n}\n";
+        "fn start_with(r: &Path) {\n    part::open_part_made(r, part::Part::QueryLog, M, B);\n}\n";
     let read = "fn read_redactions(r: &Path) {\n    \
         part::open_part_read_only(r, part::Part::QueryLog, M);\n}\n";
     assert_eq!(scan(part, &format!("{open}{read}")), Vec::<String>::new());
@@ -1795,18 +1795,18 @@ fn the_part_of_the_query_log_opens_its_part_alone() {
     );
     fails(
         part,
-        "fn start(r: &Path) {\n    part::open_part_made(r, part::Part::Auth, M, B);\n}\n",
-        "start opens the part auth, and its row says query_log",
+        "fn start_with(r: &Path) {\n    part::open_part_made(r, part::Part::Auth, M, B);\n}\n",
+        "start_with opens the part auth, and its row says query_log",
     );
     fails(
         part,
-        "fn start(r: &Path) {\n    part::open_part_made(r, part::Part::QueryLog, M, B);\n    \
+        "fn start_with(r: &Path) {\n    part::open_part_made(r, part::Part::QueryLog, M, B);\n    \
          r.join(part::FILE);\n}\n",
-        "start names the state file with `part::FILE`",
+        "start_with names the state file with `part::FILE`",
     );
     fails(
         part,
-        "use sqlite_base::part::open_part_made;\nfn start(r: &Path) {\n    \
+        "use sqlite_base::part::open_part_made;\nfn start_with(r: &Path) {\n    \
          part::open_part_made(r, part::Part::QueryLog, M, B);\n}\n",
         "open_part_made",
     );

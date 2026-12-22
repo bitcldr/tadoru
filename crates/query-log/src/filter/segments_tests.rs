@@ -326,13 +326,14 @@ fn a_bloom_or_a_dictionary_never_passes_over_a_frame_that_holds_a_row_of_the_fil
             .collect();
         let every: Vec<Row<'_>> = views.iter().flatten().cloned().collect();
         let names = dictionary(&every);
-        let segment = SegmentEntry::of_sealed(&Sealed {
-            place: Place::of_day(1_796_256_000_000, 1).unwrap(),
-            number: 1,
-            entries: entries.iter().map(|(_, entry)| entry.clone()).collect(),
-            size: 0,
-            damaged: false,
-        });
+        let segment = SegmentEntry::of_sealed(
+            &Sealed {
+                place: Place::of_day(1_796_256_000_000, 1).unwrap(),
+                entries: entries.iter().map(|(_, entry)| entry.clone()).collect(),
+                damaged: false,
+            },
+            1,
+        );
         for mask in 0..1024u16 {
             let filter = filter_of(&mut rng, mask);
             let held = filter.names_of(Some(&names), &mut || false).unwrap();

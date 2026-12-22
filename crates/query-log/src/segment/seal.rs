@@ -28,22 +28,12 @@ const ENTRY_BYTES: usize = 1 + 11 * 10 + NAME_BLOOM_BYTES + frame::BLOOM_BYTES +
 /// An upper bound of the bytes of a name in a trailer part, past the bytes of the name: its length.
 const NAME_OVERHEAD: usize = 10;
 
-/// A segment sealed: its place, its number and its index.
+/// A segment sealed: its place and its index. Its caller knows its number from the open segment
+/// that it sealed.
 #[derive(Debug)]
 pub struct Sealed {
     pub place: Place,
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
-    pub number: u64,
     pub entries: Vec<IndexEntry>,
-    /// The bytes of the file.
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
-    pub size: u64,
     /// Its trailer marks a range before it that no entry covers, which can be input.
     pub damaged: bool,
 }
@@ -112,9 +102,7 @@ impl OpenSegment {
         );
         Ok(Sealed {
             place: self.place,
-            number: self.number,
             entries: self.entries,
-            size,
             damaged,
         })
     }

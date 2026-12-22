@@ -41,11 +41,6 @@ impl From<Vec<IndexEntry>> for Loaded {
 /// The index of a sealed segment, as a read holds it.
 #[derive(Debug)]
 pub struct SegmentIndex {
-    #[cfg_attr(
-        not(any(test, feature = "bench-internals")),
-        allow(dead_code, reason = "the tests and the benches read it")
-    )]
-    number: u64,
     entries: Vec<IndexEntry>,
     names: Option<Dictionary>,
     file: Option<(u64, u64)>,
@@ -58,13 +53,6 @@ impl SegmentIndex {
     #[must_use]
     pub const fn file(&self) -> Option<(u64, u64)> {
         self.file
-    }
-
-    /// The number of its segment.
-    #[must_use]
-    #[cfg(any(test, feature = "bench-internals"))]
-    pub const fn number(&self) -> u64 {
-        self.number
     }
 
     /// The entries of its frames, in their order.
@@ -268,7 +256,6 @@ impl Cache {
         }
         self.charged.fetch_add(bytes, Ordering::AcqRel);
         let index = Arc::new(SegmentIndex {
-            number,
             entries,
             names,
             file,
