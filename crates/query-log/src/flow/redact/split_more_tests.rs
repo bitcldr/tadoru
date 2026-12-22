@@ -17,15 +17,17 @@ use super::split_tests::{
 };
 use crate::Column;
 use crate::durable::Tree;
-use crate::flow::testing::{HOUR, NOW, Run, free, send, taken};
+use crate::flow::testing::{HOUR, NOW, Run, free, send, step_shown, taken};
 use crate::frame::{Body, Split};
 use crate::rollup::Runs;
 use crate::segment::Place;
 
-/// Step the clock of `run` by `hours` hours, with no row, each with the writer at its end.
+/// Step the clock of `run` by `hours` hours, with no new row, each with the writer at its end. The
+/// rows that the intake took before show first, so none of them counts after its hour closed.
 pub(super) fn idle(run: &Run, hours: u64) {
     for _ in 0..hours {
-        for _ in 0..60 {
+        step_shown(run, Duration::from_secs(60));
+        for _ in 1..60 {
             run.step(Duration::from_secs(60));
         }
         settled(run);

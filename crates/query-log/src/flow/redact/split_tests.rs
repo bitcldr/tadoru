@@ -166,7 +166,9 @@ pub(super) fn waits(job: &Job, number: u64) -> bool {
     job.split.iter().any(|split| split.segment == number)
 }
 
-/// Ask a redaction of `column` on `run`, and step until its reserve is in the job file.
+/// Ask a redaction of `column` on `run`, and step until its reserve is in the job file and the turn
+/// that wrote it ended. The writer sets its next look from the clock after that write, so a test
+/// that moves the clock before the end of the turn moves the look too.
 pub(super) fn reserved(run: &Run, column: Column, purge: bool) -> (super::Ticket, Job) {
     let ticket = run
         .flow()
@@ -174,6 +176,9 @@ pub(super) fn reserved(run: &Run, column: Column, purge: bool) -> (super::Ticket
         .unwrap();
     open_gate(run);
     let job = step_until_job(run, "the reserve", |job| !job.split.is_empty());
+    // The writer waits at a moment past the write only once the turn of the write ended.
+    run.step(Duration::from_millis(1));
+    settled(run);
     (ticket, job)
 }
 
@@ -188,8 +193,8 @@ pub(super) fn until_parts(run: &Run, number: u64, from: u64) -> u64 {
         let now = run.clock.wall_ms();
         send(run, from + hour, 1, now);
         taken(run);
-        // A flush of the row, then the end of the hour, each with the writer at its end.
-        run.step(Duration::from_secs(61));
+        // The row shows, then its flush, then the end of the hour, each with the writer at its end.
+        step_shown(run, Duration::from_secs(61));
         settled(run);
         run.step(Duration::from_secs(3_600 - 61));
         settled(run);
