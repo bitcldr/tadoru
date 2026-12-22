@@ -1,10 +1,9 @@
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
-import { InfiniteQueryObserver, MutationObserver } from "@tanstack/query-core"
+import { InfiniteQueryObserver, MutationObserver, QueryObserver } from "@tanstack/query-core"
 
-import { cacheQuery, flushChange } from "../../../features/cache/reads.ts"
-import { alertProblem } from "../../../features/cache/view.ts"
+import { cacheQuery, flushChange, searchQuery } from "../../../features/cache/reads.ts"
 import type { CacheView } from "../../../lib/api/cache.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import * as session from "../../../lib/session/store.ts"
@@ -43,33 +42,13 @@ function server(...answers: (() => Response | Promise<Response>)[]) {
 
 const busy = () => problem(429, { type: "/problems/busy", title: "A browse runs", status: 429 })
 const pause = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms))
+const NAME = "GET /api/cache?name=example.com.&limit=1000&order=most-names"
 
-function watch(send: typeof fetch) {
-  const client = makeQueryClient()
-  const observer = new InfiniteQueryObserver(client, cacheQuery("example.com.", send))
+function watch(send: typeof fetch, name = "example.com.", client = makeQueryClient()) {
+  const observer = new QueryObserver(client, cacheQuery(name, "most-names", send))
   const stop = observer.subscribe(() => undefined)
   return { client, observer, stop }
 }
-
-test("the cache reads the next page of the names below with the more of the page before", async () => {
-  const { urls, send } = server(
-    () => json(view(["a"], "a")),
-    () => json(view(["b"], null)),
-  )
-  const { observer, stop } = watch(send)
-  await pause()
-  assert.equal(observer.getCurrentResult().hasNextPage, true)
-  await observer.fetchNextPage()
-  assert.deepEqual(urls, ["GET /api/cache?name=example.com.", "GET /api/cache?name=example.com.&after=a"])
-  const joined = observer.getCurrentResult().data
-  assert.deepEqual(
-    joined?.below.map((entry) => entry.label),
-    ["a", "b"],
-  )
-  assert.equal(joined?.more, null)
-  assert.equal(observer.getCurrentResult().hasNextPage, false)
-  stop()
-})
 
 // A browse that the page stopped still runs on the server, so the next browse can get a 429.
 test("a 429 of a read is read once more after a second, and a second 429 shows", async () => {
@@ -84,79 +63,122 @@ test("a 429 of a read is read once more after a second, and a second 429 shows",
 const labels = (observer: ReturnType<typeof watch>["observer"]) =>
   observer.getCurrentResult().data?.below.map((entry) => entry.label)
 
-// "Read again" reads the first page, then each next page with the more of the new page before.
-test("Read again reads each page again with the more of the new pages", async () => {
+// The server reads the cache for one request at a time. So the reads of the list and of the open
+// name go one after the other, and none of them is refused.
+test("two reads of the page go one after the other", async () => {
+  let release: (response: Response) => void = () => undefined
   const { urls, send } = server(
-    () => json(view(["a"], "a")),
+    () => new Promise<Response>((resolve) => (release = resolve)),
     () => json(view(["b"], null)),
-    () => json(view(["a", "a2"], "a2")),
-    () => json(view(["c"], null)),
   )
-  const { observer, stop } = watch(send)
+  const first = watch(send, "com.")
+  const second = watch(send, "example.com.", first.client)
   await pause()
-  await observer.fetchNextPage()
-  await observer.refetch()
-  assert.deepEqual(urls.slice(2), ["GET /api/cache?name=example.com.", "GET /api/cache?name=example.com.&after=a2"])
-  assert.deepEqual(labels(observer), ["a", "a2", "c"])
-  stop()
+  assert.equal(urls.length, 1, "the second read waits")
+  release(json(view(["a"], null)))
+  await pause()
+  assert.equal(urls.length, 2)
+  assert.deepEqual([labels(first.observer), labels(second.observer)], [["a"], ["b"]])
+  first.stop()
+  second.stop()
 })
 
-test("Read again stops after the first page when the new first page has no more", async () => {
+// A read that the user left must not hold the reads after it, also where its answer never comes.
+test("a read that the page stopped lets the next read go", async () => {
   const { urls, send } = server(
-    () => json(view(["a"], "a")),
+    () => new Promise<Response>(() => undefined),
     () => json(view(["b"], null)),
-    () => json(view(["a"], null)),
   )
-  const { observer, stop } = watch(send)
+  const left = watch(send, "com.")
+  await pause()
+  left.stop()
+  const next = watch(send, "example.com.", left.client)
+  await pause()
+  assert.equal(urls.length, 2)
+  assert.deepEqual(labels(next.observer), ["b"])
+  next.stop()
+})
+
+// A read whose answer never comes ends at its deadline while the page still wants it, so it holds
+// neither the reads after it nor "Read again".
+test("a read with no answer ends at its deadline and lets the next read go", async () => {
+  const { urls, send } = server(
+    () => new Promise<Response>(() => undefined),
+    () => json(view(["b"], null)),
+  )
+  const client = makeQueryClient()
+  const stuck = new QueryObserver(client, cacheQuery("com.", "most-names", send, 60))
+  const next = new QueryObserver(client, cacheQuery("example.com.", "most-names", send, 60))
+  const stops = [stuck, next].map((each) => each.subscribe(() => undefined))
+  await pause(120)
+  assert.equal(stuck.getCurrentResult().error?.type, "console/network")
+  assert.equal(urls.length, 2)
+  assert.deepEqual(
+    next.getCurrentResult().data?.below.map((entry) => entry.label),
+    ["b"],
+  )
+  stops.forEach((stop) => stop())
+})
+
+const found = (names: string[], more: string | null) =>
+  json({ names: names.map((name) => ({ name, types: [] })), more, total: 3, failed: 1, stale: 0, names_hidden: false })
+
+test("a search reads its next page with the more of the page before, and joins the names", async () => {
+  const { urls, send } = server(
+    () => found(["a.example."], "a.example."),
+    () => found(["b.example."], null),
+  )
+  const observer = new InfiniteQueryObserver(makeQueryClient(), searchQuery("example", "failed", send))
+  const stop = observer.subscribe(() => undefined)
   await pause()
   await observer.fetchNextPage()
-  await observer.refetch()
-  assert.equal(urls.length, 3)
-  assert.deepEqual(labels(observer), ["a"])
+  assert.deepEqual(urls, [
+    "GET /api/cache/names?text=example&state=failed",
+    "GET /api/cache/names?text=example&state=failed&after=a.example.",
+  ])
+  const joined = observer.getCurrentResult().data
+  assert.deepEqual(
+    joined?.names.map((each) => each.name),
+    ["a.example.", "b.example."],
+  )
+  assert.equal(joined?.total, 3)
   assert.equal(observer.getCurrentResult().hasNextPage, false)
   stop()
 })
 
-test("a failed Show more keeps the view, and its problem shows in no alert, also while Read again runs", async () => {
-  const failure = () => problem(500, { type: "about:blank", title: "Broken" })
-  let release: (response: Response) => void = () => undefined
-  const held = () => new Promise<Response>((resolve) => (release = resolve))
-  const { send } = server(() => json(view(["a"], "a")), failure, held)
-  const { observer, stop } = watch(send)
-  await pause()
-  await observer.fetchNextPage()
-  const failed = observer.getCurrentResult()
-  assert.equal(failed.isFetchNextPageError, true)
-  assert.equal(failed.hasNextPage, true)
-  assert.deepEqual(labels(observer), ["a"])
-  assert.equal(alertProblem(failed), null)
-
-  const again = observer.refetch()
-  await pause()
-  assert.equal(observer.getCurrentResult().isRefetching, true)
-  assert.equal(alertProblem(observer.getCurrentResult()), null, "the old problem hides while the read runs")
-  release(json(view(["a"], null)))
-  await again
-  stop()
-})
-
-test("a 429 of Show more is read once more after a second", async () => {
-  const { urls, send } = server(
-    () => json(view(["a"], "a")),
-    busy,
-    () => json(view(["b"], null)),
+// The setting of the privacy can change between two pages. The names of the pages before must go.
+test("a page that hides the names drops the names of the pages before", async () => {
+  const hidden = { names: [], more: null, total: 0, failed: 0, stale: 0, names_hidden: true }
+  const { send } = server(
+    () => found(["a.example."], "a.example."),
+    () => json(hidden),
   )
-  const { observer, stop } = watch(send)
+  const observer = new InfiniteQueryObserver(makeQueryClient(), searchQuery("example", null, send))
+  const stop = observer.subscribe(() => undefined)
   await pause()
   await observer.fetchNextPage()
-  assert.equal(urls.length, 3)
-  assert.deepEqual(labels(observer), ["a", "b"])
+  assert.deepEqual(observer.getCurrentResult().data, hidden)
   stop()
 })
 
-test("the alert shows the problem of a failed read of the name", () => {
-  const error = { type: "console/network", title: "No answer", status: 0 }
-  assert.equal(alertProblem({ error, isFetchNextPageError: false, isRefetching: false }), error)
+// The list of before the change still holds names, so it goes too, and the page reads it again.
+test("an answer that hides the names drops the other answers that hold names", async () => {
+  const hiddenView = { ...view([], null), names_hidden: true }
+  const { urls, send } = server(
+    () => json(view(["a"], null)),
+    () => json({ names: [], more: null, total: 0, failed: 0, stale: 0, names_hidden: true }),
+    () => json(hiddenView),
+  )
+  const list = watch(send)
+  await pause()
+  assert.deepEqual(labels(list.observer), ["a"])
+  const search = new InfiniteQueryObserver(list.client, searchQuery("example", null, send))
+  const stop = search.subscribe(() => undefined)
+  await pause(60)
+  assert.deepEqual(labels(list.observer), [])
+  assert.deepEqual(urls, [NAME, "GET /api/cache/names?text=example", NAME], "each is read once more, and no more")
+  stop()
+  list.stop()
 })
 
 function flushing(...answers: (() => Response)[]) {
@@ -171,18 +193,16 @@ function flushing(...answers: (() => Response)[]) {
   return { ...watched, urls, change, told }
 }
 
-test("a flush tells its answer, then reads the name again from its first page", async () => {
+test("a flush tells its answer, then reads the name again", async () => {
   const { observer, change, told, urls, stop } = flushing(
-    () => json(view(["b"], null)),
     () => json(FLUSHED),
     () => json(view(["c"], null)),
   )
   await pause()
-  await observer.fetchNextPage()
   await change.mutate({ kind: "all" })
   await pause()
   assert.deepEqual(told, [true])
-  assert.deepEqual(urls.slice(2), ["POST /api/cache/flush", "GET /api/cache?name=example.com."])
+  assert.deepEqual(urls.slice(1), ["POST /api/cache/flush", NAME])
   assert.deepEqual(
     observer.getCurrentResult().data?.below.map((entry) => entry.label),
     ["c"],

@@ -38,7 +38,8 @@ export const keys = {
   logs: ["logs"],
   logPage: (filters: Readonly<Record<string, unknown>>) => ["logs", filters],
   cache: ["cache"],
-  cacheName: (name: string) => ["cache", name],
+  cacheName: (name: string, order: string) => ["cache", "name", name, order],
+  cacheSearch: (text: string, state: string | null) => ["cache", "search", text, state],
   settings: (file: SettingsFile) => ["settings", file],
   // A save of server.toml or of node.toml marks it: `in_use` follows
   // server.toml, and the mark on each profile, whether this node can reach it

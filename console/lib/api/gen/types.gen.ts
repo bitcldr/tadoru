@@ -189,6 +189,10 @@ export type AnchorsHealth = {
 export type AnswerTotals = {
     bytes: number;
     /**
+     * How many of `names` have a type that failed.
+     */
+    failed: number;
+    /**
      * Owner names of the configuration running now, in the shared part and in the part of each
      * stub zone at its trust epoch, each once.
      */
@@ -199,6 +203,10 @@ export type AnswerTotals = {
      * They stay until eviction or their time to live removes them.
      */
     older: number;
+    /**
+     * How many of `names` hold something stale.
+     */
+    stale: number;
 };
 
 /**
@@ -261,8 +269,14 @@ export type AttemptState = 'read' | 'unchanged' | 'recompiled' | 'refused' | 'un
  * One label below the name, and how many names at or below it hold something.
  */
 export type BelowEntry = {
+    does_not_exist?: NameState | null;
     label: string;
     names: number;
+    /**
+     * What the answer cache holds at the name of the label itself, one per type. Empty where it
+     * holds nothing there, as where only the names below the label are cached.
+     */
+    types: Array<TypeState>;
 };
 
 /**
@@ -809,9 +823,14 @@ export type CacheTotals = {
  */
 export type CacheView = {
     /**
-     * The labels directly below the name, in canonical order.
+     * The labels directly below the name, in the order that `order` asks for.
      */
     below: Array<BelowEntry>;
+    /**
+     * How many labels are directly below the name, on this page or not. 0 where `store_names` is
+     * off.
+     */
+    below_total: number;
     delegation?: CutEntry | null;
     /**
      * The closest name above that holds a denial of the whole name, which answers this name too.
@@ -847,6 +866,50 @@ export type CacheView = {
     stub?: string | null;
     tailored: Array<TailoredEntry>;
     totals: CacheTotals;
+};
+
+/**
+ * One cached name.
+ */
+export type CachedName = {
+    does_not_exist?: NameState | null;
+    name: string;
+    /**
+     * What the answer cache holds at the name, one per type. Empty where only the answers for
+     * client networks or the zone cuts hold the name.
+     */
+    types: Array<TypeState>;
+};
+
+/**
+ * The names that a search found.
+ */
+export type CachedNames = {
+    /**
+     * How many of the names that the text finds have a type that failed, whatever `state` is.
+     */
+    failed: number;
+    /**
+     * The `after` of the next page, or `null` on the last page.
+     */
+    more?: string | null;
+    /**
+     * One page of the names, in canonical order, so the names of one zone stand together.
+     */
+    names: Array<CachedName>;
+    /**
+     * `true` where `store_names` is off. Then the rest is empty and the counts are 0, because a
+     * count would say whether a text is in a name.
+     */
+    names_hidden: boolean;
+    /**
+     * How many of the names that the text finds hold something stale, whatever `state` is.
+     */
+    stale: number;
+    /**
+     * How many names the text finds and the state keeps, over every page.
+     */
+    total: number;
 };
 
 /**
@@ -3457,6 +3520,11 @@ export type Info = {
 export type Kept = 'all' | 'one_in' | 'mixed' | 'counts_alone';
 
 /**
+ * The order in which a browse lists the labels below a name.
+ */
+export type LabelOrder = 'name' | 'most-names';
+
+/**
  * What the last pass over one source did.
  */
 export type LastAttempt = {
@@ -4277,6 +4345,11 @@ export type NameDenied = {
     ttl: number;
     validation: ValidationState;
 };
+
+/**
+ * The state of one type at a name, or of the denial of a whole name.
+ */
+export type NameState = 'live' | 'stale' | 'failed';
 
 /**
  * One `[[negative_trust_anchor]]`: a suffix that is not validated until a time.
@@ -9050,6 +9123,11 @@ export type TransferRuleRow = {
 };
 
 /**
+ * The state that a search can keep to.
+ */
+export type TroubleState = 'failed' | 'stale';
+
+/**
  * How a try of a learned stub ended.
  */
 export type TryOutcome = 'succeeded' | 'failed';
@@ -9209,6 +9287,17 @@ export type TsigKeysHealth = {
  * `secrets/` or `secrets/tsig/` under the state root.
  */
 export type TsigKeysReason = 'link' | 'not_a_file' | 'wrong_owner' | 'wrong_mode' | 'too_large' | 'unread' | 'not_toml' | 'version' | 'bad_entry' | 'duplicate' | 'too_many' | 'directory_link' | 'directory_not_a_directory' | 'directory_wrong_owner' | 'directory_wrong_mode' | 'directory_unread' | 'unsettled';
+
+/**
+ * One record type at a name, and its state.
+ */
+export type TypeState = {
+    state: NameState;
+    /**
+     * The record type, such as `A` or `TYPE65280`.
+     */
+    type: string;
+};
 
 /**
  * Where the last hour with no count came from. The set is closed.
@@ -11737,6 +11826,12 @@ export type BrowseData = {
          * List the labels after this one, which is the `more` of the page before.
          */
         after?: string | null;
+        /**
+         * The order of the labels: `name` by default, or `most-names` for the label with the most names
+         * first. The order `most-names` has one page, so it takes no `after`, and `below_total` says
+         * how many labels there are.
+         */
+        order?: LabelOrder | null;
     };
     url: '/api/cache';
 };
@@ -11834,6 +11929,63 @@ export type FlushResponses = {
 };
 
 export type FlushResponse = FlushResponses[keyof FlushResponses];
+
+export type FindData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * The text to find anywhere in a name, in any case. A name ends in a dot, so `example.com.`
+         * finds the names that end so. ASCII with no space, and 253 characters at most. Every name
+         * where it is left out.
+         */
+        text?: string | null;
+        /**
+         * Only the names with a type in this state. For `stale`, a stale denial of the whole name
+         * counts too.
+         */
+        state?: TroubleState | null;
+        /**
+         * The most names of a page, from 1 to 1000, and 100 by default.
+         */
+        limit?: number | null;
+        /**
+         * List the names after this one, which is the `more` of the page before.
+         */
+        after?: string | null;
+    };
+    url: '/api/cache/names';
+};
+
+export type FindErrors = {
+    /**
+     * `text` holds a character that no name does or is too long, `state` is not a state, `after` is not a name, or `limit` is outside 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * Another browse or search is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * Nothing answers cache requests, or the search outlasted the wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type FindError = FindErrors[keyof FindErrors];
+
+export type FindResponses = {
+    /**
+     * The names, each with its types and their states
+     */
+    200: CachedNames;
+};
+
+export type FindResponse = FindResponses[keyof FindResponses];
 
 export type ClientsData = {
     body?: never;
@@ -14742,7 +14894,7 @@ export type PatchData = {
     };
     headers?: {
         /**
-         * The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409
+         * The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409. A change that weakens how a secondary asks its primaries needs a strong tag here, and with no header, `*` or weak tags alone it is refused with 428 before the check of the tag. A 409 of a stale tag is kept under the key, so send the change again with the tag of a new read and a new key
          */
         'if-match'?: string | null;
         /**
@@ -14786,7 +14938,7 @@ export type PatchErrors = {
      */
     408: Problem;
     /**
-     * The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none
+     * The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none. A `428` of a weaker channel is not kept: it records nothing, so the same key goes again with the tag of a read
      */
     409: Problem;
     /**
@@ -14801,6 +14953,10 @@ export type PatchErrors = {
      * `name` or `kind` (`zone-key`), or `member_of`, `member_label` or `member_groups`, which only the sync of a secondary catalog zone writes (`zone-key`, with the key in `setting`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use, such as a key of a primary on a stub zone or of a stub on a primary, a key of a primary or of a stub on a secondary zone, or a `zonemd` that is not `off`, `verify` or `require`. Or `record_expiry` turned on where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`), or turned off while it holds one (`expiry-held`), each with `setting` `record_expiry` and the records in `detail`. A turn on while the clock gate does not trust the clock, or over a zone stopped for its journal, is `invalid-configuration` with the same `setting`. A turn on over files whose every NS record of the apex has an expiry time is `apex-ns-expiry`, with `setting` `zones` and the file `records.zone`. A stub zone that holds the journal of a primary zone under its id takes no change of its settings, not even one that changes nothing; a stub made again under that id holds the same journal, and keeps the settings that it was made with
      */
     422: Problem;
+    /**
+     * The change weakens how a secondary asks its primaries, from TLS or QUIC to plain DNS, or from pins to the chain of a certificate, whatever key of the body causes it, and the request names no strong entity tag (`channel-downgrade`). `If-Match` absent, `*` or weak tags alone confirm nothing. Nothing is recorded, so the same change with the same key goes again with `If-Match` of a read of the configuration. A stale tag then gets the `409`, which the key keeps, so the change goes again with a new key
+     */
+    428: Problem;
     /**
      * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
@@ -14914,7 +15070,7 @@ export type CheckZoneData = {
     };
     headers?: {
         /**
-         * The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is
+         * The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is. A change that weakens how a secondary asks its primaries needs a strong tag here, and with no header, `*` or weak tags alone it is refused with 428 before the check of the tag, as its save is
          */
         'if-match'?: string | null;
         /**
@@ -14973,6 +15129,10 @@ export type CheckZoneErrors = {
      * A key that the `PATCH` refuses, such as `name`, `kind` or a key that only the sync of a secondary catalog zone writes (`zone-key`), a key that does not read (`unreadable-key`), or a setting the server cannot use, with its file, setting and line, as the `PATCH` refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `"results_owed": true`, because the save can answer otherwise
      */
     422: Problem;
+    /**
+     * The change weakens how a secondary asks its primaries, from TLS or QUIC to plain DNS, or from pins to the chain of a certificate, and the request names no strong entity tag (`channel-downgrade`), as its `PATCH` is. Send it again with `If-Match` of a read of the configuration
+     */
+    428: Problem;
     /**
      * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */

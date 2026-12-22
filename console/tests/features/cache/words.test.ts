@@ -12,7 +12,7 @@ import {
   VALIDATION_STATES,
   validationOf,
 } from "../../../features/cache/view.ts"
-import { tabsOf } from "../../../features/cache/tabs.ts"
+import { marksOf, noteOf } from "../../../features/cache/list.ts"
 import { labeledParts, splitRecord } from "../../../lib/record-line.ts"
 import { CACHE_WORDS } from "../../fixtures/words/cache.ts"
 import { english } from "../../helpers.ts"
@@ -48,7 +48,7 @@ test("each text with a count has a form for one", () => {
 test("each key that the helpers give has a text", () => {
   const view = { name: "example.com.", totals: { answers: { names: 3 } } } as CacheView
   const phrases = [
-    ...["records", "no-records", "failed", "something-new"].map((kind) => entryWhat(kind as never)),
+    ...["no-records", "no-name", "failed", "something-new"].map((kind) => entryWhat(kind as never)),
     ...["unchecked", "secure", "insecure", "bogus", "indeterminate", "something-new"].map((state) =>
       validationOf(state as never),
     ),
@@ -58,15 +58,15 @@ test("each key that the helpers give has a text", () => {
     }),
     ...flushSummary({ answers: 1, tailored: 1, delegations: 1, links: 1, spans: 1 }),
   ]
-  // The label and the count of each tab, with a count that says more come.
-  const parts = { ...view, below: [{ label: "www", names: 1 }], entries: [], tailored: [], names_hidden: false }
-  const cut = { ttl: 60, failing: false, servers: [] }
-  for (const tab of tabsOf({ ...parts, more: "www", denied_by: "com.", delegation: cut })) {
-    phrases.push({ key: tab.label, values: {} })
-    if (tab.count) phrases.push(tab.count)
-  }
-  phrases.push(...tabsOf({ ...parts, more: null }).flatMap((tab) => (tab.count ? [tab.count] : [])))
-  phrases.push({ key: "cache.tabs", values: {} })
+  // The states of a row, and the line under the open name.
+  const failed = { type: "A", state: "failed" } as const
+  const stale = { type: "MX", state: "stale" } as const
+  phrases.push(...marksOf({ types: [failed, stale], does_not_exist: "live" }))
+  phrases.push(...marksOf({ types: [], does_not_exist: "stale" }))
+  const parts = { ...view, below: [{ label: "www", names: 2, types: [] }], below_total: 1, entries: [], tailored: [] }
+  const notes = [parts, { ...parts, name: "com." }, { ...parts, denied_by: "com." }].map((each) => noteOf(each))
+  assert.equal(notes.includes(null), false)
+  phrases.push(...notes.filter((note) => note !== null))
   phrases.push({ key: "cache.flushed", values: {} }, { key: "cache.flushedNone", values: {} })
   // toAsciiName of lib/dns-name.ts gives no words, so the page gives its own for a refused name.
   phrases.push({ key: "cache.nameInvalid", values: {} })

@@ -5,6 +5,7 @@ import { Trans, useTranslation } from "react-i18next"
 import { CodeTip } from "@/components/feedback/code-tip"
 import { LabeledRecord } from "@/components/records/labeled-record"
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
+import { PhoneLabel } from "@/components/tables/phone-label"
 import type { CacheEntry, CacheView, ValidationState } from "@/lib/api/cache"
 import { DnssecTip } from "@/features/cache/dnssec-tip"
 import { denialSoa, entryPart, entryWhat, spanText, validationOf, type ValidationWord } from "@/features/cache/view"
@@ -19,13 +20,14 @@ const VALIDATION_CLASS: Readonly<Record<NonNullable<ValidationWord["color"]>, st
 const features = tableFeatures({})
 const helper = createColumnHelper<typeof features, CacheEntry>()
 
-// The class of the cells of each column of the entries. The records take the rest of the width.
+// The class of the cells of each column of the entries. On a phone the cells of an entry stand in a
+// line, and the answer goes under them.
 const ENTRY_CLASS: Readonly<Record<string, ColumnClass>> = {
   type: { cell: "whitespace-nowrap font-mono" },
-  what: { cell: "whitespace-nowrap" },
+  answer: { cell: "w-full max-md:order-last max-md:basis-full" },
   ttl: { cell: "whitespace-nowrap" },
+  state: { cell: "whitespace-nowrap" },
   dnssec: { cell: "whitespace-nowrap" },
-  records: { cell: "w-full" },
 }
 
 // The line that names the validating forwarder whose part of the cache
@@ -38,15 +40,12 @@ export function ForwardLine({ forward }: { forward: string }) {
   )
 }
 
-// The tab "Answers": the validating forwarder that keeps the answers of the
+// The answers at the name: the validating forwarder that keeps the answers of the
 // name apart, a denial of a name above, a denial of the whole name with the
 // SOA that came with it, the entries of each type and the answers for client
 // networks. It shows only the parts that the answer holds, so a denial that
 // came with no SOA shows no SOA row.
-// `level` is the level of the heading "Answers for client networks": 4 under
-// the tabs, below the heading of the name, and 5 under the label of the one
-// tab.
-export function Answers({ view, level }: { view: CacheView; level: 4 | 5 }) {
+export function Answers({ view }: { view: CacheView }) {
   const { t } = useTranslation()
   const { entries, tailored, does_not_exist: denial, denied_by: deniedBy } = view
   const soa = denial ? denialSoa(denial) : null
@@ -90,7 +89,7 @@ export function Answers({ view, level }: { view: CacheView; level: 4 | 5 }) {
         </div>
       ) : null}
       {entries.length > 0 ? <EntryTable view={view} /> : null}
-      {tailored.length > 0 ? <Tailored view={view} level={level} /> : null}
+      {tailored.length > 0 ? <Tailored view={view} /> : null}
     </div>
   )
 }
@@ -122,15 +121,26 @@ function Span({ seconds }: { seconds: number }) {
   return <>{spanText(seconds, t)}</>
 }
 
-// The time to live that is left, and "Stale" in ochre for a value past it.
+// The time left of an entry. The time of a stale entry is over, and the server sends it with the TTL
+// of a stale answer.
 function Ttl({ ttl, stale }: { ttl: number; stale: boolean }) {
   const { t } = useTranslation()
-  return (
-    <span className="tabular-nums">
-      <Span seconds={ttl} />
-      {stale ? <span className="text-ochre ml-2">{t("cache.stale")}</span> : null}
-    </span>
-  )
+  if (!stale) {
+    return (
+      <span className="tabular-nums">
+        <Span seconds={ttl} />
+      </span>
+    )
+  }
+  return <CodeTip info={t("cache.staleTtlInfo")}>{t("cache.over", { span: spanText(ttl, t) })}</CodeTip>
+}
+
+// The state of an entry in one word: Live, Stale in ochre, or Failed in crimson.
+function State({ entry }: { entry: CacheEntry }) {
+  const { t } = useTranslation()
+  if (entry.kind === "failed") return <span className="text-crimson">{t("cache.failed")}</span>
+  if (entry.stale) return <span className="text-ochre">{t("cache.stale")}</span>
+  return <span className="text-muted-foreground">{t("cache.live")}</span>
 }
 
 // The DNSSEC word: Secure in pine, Bogus in crimson, the others plain.
@@ -140,37 +150,48 @@ function Validation({ state }: { state: ValidationState }) {
   return <span className={word.color ? VALIDATION_CLASS[word.color] : undefined}>{t(word.key, word.values)}</span>
 }
 
-// The records of an entry. An entry with no records shows the SOA that came
-// with the denial, in gray.
-function RecordLines({ entry }: { entry: CacheEntry }) {
-  const lines = entry.kind === "records" ? (entry.records ?? []) : entry.soa ? [entry.soa] : []
-  return <RecordList lines={lines} muted={entry.kind !== "records"} stale={entry.stale} />
+// What an entry answers: the data of each record, one line each, because the page names the owner and
+// the row names the type. An entry with no records says so, and its tip holds the SOA that came with
+// the answer.
+function Answer({ entry }: { entry: CacheEntry }) {
+  const { t } = useTranslation()
+  if (entry.kind === "records") {
+    return (
+      <ul className="flex flex-col gap-1 font-mono">
+        {(entry.records ?? []).map((line, index) => (
+          <li key={index} className="wrap-anywhere">
+            {splitRecord(line, null).data}
+          </li>
+        ))}
+      </ul>
+    )
+  }
+  const what = entryWhat(entry.kind)
+  const words = t(what.key, what.values)
+  return (
+    <span className="text-muted-foreground">
+      {entry.soa ? <CodeTip info={t("cache.soaInfo", { soa: entry.soa })}>{words}</CodeTip> : words}
+    </span>
+  )
 }
 
-type RecordListProps = { lines: readonly string[]; muted?: boolean; stale?: boolean }
+type RecordListProps = { lines: readonly string[] }
 
-// Master file lines, one record each, with a label on each part.
-// The cache names no zone, so each name stays
-// whole. The TTL of a line is the time to live that is left. A stale value
-// goes out with the TTL of a stale answer, so its lines carry that TTL, and
-// the tip says so.
-function RecordList({ lines, muted = false, stale = false }: RecordListProps) {
+// The records of an answer for a client network as master file lines, with a label on each part. The
+// cache names no zone, so each name stays whole. The TTL of a line is the time to live that is left.
+function RecordList({ lines }: RecordListProps) {
   const { t } = useTranslation()
   return (
-    <div className={`flex flex-col gap-1 ${muted ? "text-muted-foreground" : ""}`}>
+    <div className="flex flex-col gap-1">
       {lines.map((line, index) => (
-        <LabeledRecord
-          key={index}
-          record={splitRecord(line, null)}
-          ttlInfo={stale ? t("cache.staleTtlInfo") : t("cache.ttlInfo")}
-        />
+        <LabeledRecord key={index} record={splitRecord(line, null)} ttlInfo={t("cache.ttlInfo")} />
       ))}
     </div>
   )
 }
 
 // An entry in another part of the cache than the name names that part under
-// its kind.
+// its answer.
 function EntryTable({ view }: { view: CacheView }) {
   const { t } = useTranslation()
   const columns = useMemo(
@@ -178,14 +199,13 @@ function EntryTable({ view }: { view: CacheView }) {
       helper.columns([
         helper.accessor("type", { header: t("cache.type"), cell: (info) => <TypeCode type={info.getValue()} /> }),
         helper.display({
-          id: "what",
-          header: t("cache.what"),
+          id: "answer",
+          header: t("cache.answer"),
           cell: ({ row }) => {
-            const what = entryWhat(row.original.kind)
             const part = entryPart(row.original, view)
             return (
               <>
-                {t(what.key, what.values)}
+                <Answer entry={row.original} />
                 {part ? (
                   <span className="text-muted-foreground block text-xs">
                     {part.kind === "forward" ? (
@@ -205,18 +225,30 @@ function EntryTable({ view }: { view: CacheView }) {
         }),
         helper.display({
           id: "ttl",
-          header: () => <CodeTip info={t("cache.ttlInfo")}>{t("cache.ttl")}</CodeTip>,
-          cell: ({ row }) => <Ttl ttl={row.original.ttl} stale={row.original.stale} />,
+          header: () => <CodeTip info={t("cache.ttlInfo")}>{t("cache.timeLeft")}</CodeTip>,
+          cell: ({ row }) => (
+            <>
+              <PhoneLabel text={t("cache.timeLeft")} info={t("cache.ttlInfo")} />
+              <Ttl ttl={row.original.ttl} stale={row.original.stale} />
+            </>
+          ),
+        }),
+        helper.display({
+          id: "state",
+          header: t("cache.state"),
+          cell: ({ row }) => <State entry={row.original} />,
         }),
         helper.display({
           id: "dnssec",
           header: () => <DnssecTip />,
-          cell: ({ row }) => <Validation state={row.original.validation} />,
-        }),
-        helper.display({
-          id: "records",
-          header: t("cache.records"),
-          cell: ({ row }) => <RecordLines entry={row.original} />,
+          cell: ({ row }) => (
+            <>
+              <span className="text-muted-foreground mr-1 md:hidden">
+                <DnssecTip />
+              </span>
+              <Validation state={row.original.validation} />
+            </>
+          ),
         }),
       ]),
     [t, view],
@@ -227,26 +259,22 @@ function EntryTable({ view }: { view: CacheView }) {
     <DataTable
       table={table}
       label={view.name}
-      phone="keep"
+      phone="stack"
       columns={ENTRY_CLASS}
+      rowHeader="type"
       box="overflow-x-auto rounded-lg border"
-      tableClass="min-w-2xl"
-      rowClass="align-top"
+      rowClass="align-top max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1"
     />
   )
 }
 
 // The answers that the server keeps for one client network each. The
 // network is absent when the privacy settings keep no client address.
-function Tailored({ view, level }: { view: CacheView; level: 4 | 5 }) {
+function Tailored({ view }: { view: CacheView }) {
   const { t } = useTranslation()
   return (
     <div className="flex flex-col gap-2">
-      {level === 4 ? (
-        <h4 className="text-sm font-semibold">{t("cache.tailored")}</h4>
-      ) : (
-        <h5 className="text-sm font-semibold">{t("cache.tailored")}</h5>
-      )}
+      <h4 className="text-sm font-semibold">{t("cache.tailored")}</h4>
       <ul className="flex flex-col divide-y rounded-lg border text-sm">
         {view.tailored.map((answer, index) => (
           <li key={index} className="flex flex-col gap-1 px-3 py-2.5">
@@ -284,8 +312,8 @@ type DelegationProps = {
   namesHidden: boolean
 }
 
-// The tab "Zone cut": the time left of the cut at the name, the servers of
-// the zone and their addresses. Where the privacy settings keep no names,
+// The servers of the zone at the name: the time left of the cut, and each server
+// with its addresses. Where the privacy settings keep no names,
 // the servers say so in place of an empty list.
 export function Delegation({ delegation, namesHidden }: DelegationProps) {
   const { t } = useTranslation()

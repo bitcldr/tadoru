@@ -11,9 +11,10 @@ import { flushedMessage, flushQuestion, type NameFlush } from "@/features/cache/
 import { failed, saved } from "@/lib/feedback/toast"
 import { canWrite } from "@/lib/session/store"
 
-// The flushes of the page: the whole cache beside the title, and the name
-// with its two flushes beside the heading of the name. One
-// flush runs at a time, so both parts share one state and one question.
+// The flushes of the page: the whole cache beside the title, and the open name
+// with its two flushes. One flush runs at a time, so both parts share one state
+// and one question. A flush does not wait for a read, because the server runs the
+// two side by side.
 export type Flushes = {
   // Only an operator and an admin see the buttons, because the server
   // refuses a flush from a viewer.
@@ -26,10 +27,12 @@ export type Flushes = {
 }
 
 // Each button asks first with the words of flushQuestion. After the flush, a
-// toast counts what went, and the page reads the name again (flushChange).
+// toast counts what went, and the page reads the cache again (flushChange).
 // The question of "Flush all" counts the names of `view`, so it waits for
 // the first read.
-export function useFlushes(view: CacheView | undefined): Flushes {
+// `onNameFlushed` runs after a flush of a name: its buttons can go with what
+// they removed, so the page gives the focus a new place.
+export function useFlushes(view: CacheView | null, onNameFlushed: () => void): Flushes {
   const { t, i18n } = useTranslation()
   const session = useSession()
   const [asked, setAsked] = useState<FlushTarget | null>(null)
@@ -42,8 +45,12 @@ export function useFlushes(view: CacheView | undefined): Flushes {
   // flush happened.
   const { mutate, isPending: running } = useMutation(
     flushChange((result) => {
-      if (result.ok) saved(flushedMessage(result.data.flushed, t, i18n.language))
-      else failed(result.problem, t)
+      if (!result.ok) {
+        failed(result.problem, t)
+        return
+      }
+      saved(flushedMessage(result.data.flushed, t, i18n.language))
+      if (shown?.kind !== "all") onNameFlushed()
     }),
   )
 
@@ -74,24 +81,14 @@ export function useFlushes(view: CacheView | undefined): Flushes {
   }
 }
 
-type FlushProps = {
-  flushes: Flushes
-  // A read of the name runs. The server refuses a flush during a browse with
-  // a 429, so the buttons wait for it.
-  busy: boolean
-}
+type FlushProps = { flushes: Flushes }
 
 // "Flush all", in the red style, beside the title of the page.
-export function FlushAll({ flushes, busy }: FlushProps) {
+export function FlushAll({ flushes }: FlushProps) {
   const { t } = useTranslation()
   if (!flushes.allowed) return null
   return (
-    <Button
-      variant="destructive"
-      size="sm"
-      disabled={flushes.running || busy}
-      onClick={() => flushes.ask({ kind: "all" })}
-    >
+    <Button variant="destructive" size="sm" disabled={flushes.running} onClick={() => flushes.ask({ kind: "all" })}>
       {t("cache.flushAll")}
     </Button>
   )
@@ -104,9 +101,9 @@ const NAME_FLUSH_KEYS: Readonly<Record<NameFlush, string>> = {
 
 type NameFlushesProps = FlushProps & { name: string; kinds: readonly NameFlush[] }
 
-// "Flush this name" and "Flush with below", beside the heading of the name,
+// "Flush this name" and "Flush with names below", under the heading of the name,
 // for each kind that nameFlushes gives.
-export function NameFlushes({ flushes, busy, name, kinds }: NameFlushesProps) {
+export function NameFlushes({ flushes, name, kinds }: NameFlushesProps) {
   const { t } = useTranslation()
   if (!flushes.allowed) return null
   return (
@@ -116,7 +113,7 @@ export function NameFlushes({ flushes, busy, name, kinds }: NameFlushesProps) {
           key={kind}
           variant="outline"
           size="sm"
-          disabled={flushes.running || busy}
+          disabled={flushes.running}
           onClick={() => flushes.ask({ kind, name })}
         >
           {t(NAME_FLUSH_KEYS[kind])}

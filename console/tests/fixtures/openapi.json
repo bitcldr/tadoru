@@ -3333,6 +3333,23 @@
               "type": ["string", "null"]
             },
             "example": "www"
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "The order of the labels: `name` by default, or `most-names` for the label with the most names\nfirst. The order `most-names` has one page, so it takes no `after`, and `below_total` says\nhow many labels there are.",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/LabelOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "example": "name"
           }
         ],
         "responses": {
@@ -3522,6 +3539,117 @@
           },
           "503": {
             "description": "Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cache/names": {
+      "get": {
+        "tags": ["cache"],
+        "summary": "Find a text in every cached name, and keep to the names with a failed or a stale type.",
+        "description": "A reader's credentials, because the cache holds the same kind of fact as the query log: which\nnames this network asked. It walks the whole cache, as `GET /api/cache` does, so one of the two\nruns at a time.",
+        "operationId": "find",
+        "parameters": [
+          {
+            "name": "text",
+            "in": "query",
+            "description": "The text to find anywhere in a name, in any case. A name ends in a dot, so `example.com.`\nfinds the names that end so. ASCII with no space, and 253 characters at most. Every name\nwhere it is left out.",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            },
+            "example": "example"
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Only the names with a type in this state. For `stale`, a stale denial of the whole name\ncounts too.",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/TroubleState"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "example": "failed"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most names of a page, from 1 to 1000, and 100 by default.",
+            "required": false,
+            "schema": {
+              "type": ["integer", "null"],
+              "format": "int32",
+              "minimum": 0
+            },
+            "example": 100
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "List the names after this one, which is the `more` of the page before.",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            },
+            "example": "www.example.com."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The names, each with its types and their states",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CachedNames"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`text` holds a character that no name does or is too long, `state` is not a state, `after` is not a name, or `limit` is outside 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Another browse or search is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nothing answers cache requests, or the search outlasted the wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9990,7 +10118,7 @@
           {
             "name": "if-match",
             "in": "header",
-            "description": "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409",
+            "description": "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409. A change that weakens how a secondary asks its primaries needs a strong tag here, and with no header, `*` or weak tags alone it is refused with 428 before the check of the tag. A 409 of a stale tag is kept under the key, so send the change again with the tag of a new read and a new key",
             "required": false,
             "schema": {
               "type": ["string", "null"]
@@ -10097,7 +10225,7 @@
             }
           },
           "409": {
-            "description": "The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none",
+            "description": "The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none. A `428` of a weaker channel is not kept: it records nothing, so the same key goes again with the tag of a read",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10128,6 +10256,16 @@
           },
           "422": {
             "description": "`name` or `kind` (`zone-key`), or `member_of`, `member_label` or `member_groups`, which only the sync of a secondary catalog zone writes (`zone-key`, with the key in `setting`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use, such as a key of a primary on a stub zone or of a stub on a primary, a key of a primary or of a stub on a secondary zone, or a `zonemd` that is not `off`, `verify` or `require`. Or `record_expiry` turned on where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`), or turned off while it holds one (`expiry-held`), each with `setting` `record_expiry` and the records in `detail`. A turn on while the clock gate does not trust the clock, or over a zone stopped for its journal, is `invalid-configuration` with the same `setting`. A turn on over files whose every NS record of the apex has an expiry time is `apex-ns-expiry`, with `setting` `zones` and the file `records.zone`. A stub zone that holds the journal of a primary zone under its id takes no change of its settings, not even one that changes nothing; a stub made again under that id holds the same journal, and keeps the settings that it was made with",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "The change weakens how a secondary asks its primaries, from TLS or QUIC to plain DNS, or from pins to the chain of a certificate, whatever key of the body causes it, and the request names no strong entity tag (`channel-downgrade`). `If-Match` absent, `*` or weak tags alone confirm nothing. Nothing is recorded, so the same change with the same key goes again with `If-Match` of a read of the configuration. A stale tag then gets the `409`, which the key keeps, so the change goes again with a new key",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10369,7 +10507,7 @@
           {
             "name": "if-match",
             "in": "header",
-            "description": "The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is",
+            "description": "The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is. A change that weakens how a secondary asks its primaries needs a strong tag here, and with no header, `*` or weak tags alone it is refused with 428 before the check of the tag, as its save is",
             "required": false,
             "schema": {
               "type": ["string", "null"]
@@ -10508,6 +10646,16 @@
           },
           "422": {
             "description": "A key that the `PATCH` refuses, such as `name`, `kind` or a key that only the sync of a secondary catalog zone writes (`zone-key`), a key that does not read (`unreadable-key`), or a setting the server cannot use, with its file, setting and line, as the `PATCH` refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `\"results_owed\": true`, because the save can answer otherwise",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "The change weakens how a secondary asks its primaries, from TLS or QUIC to plain DNS, or from pins to the chain of a certificate, and the request names no strong entity tag (`channel-downgrade`), as its `PATCH` is. Send it again with `If-Match` of a read of the configuration",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12788,10 +12936,15 @@
       "AnswerTotals": {
         "type": "object",
         "description": "How much the answer cache holds.",
-        "required": ["names", "older", "bytes"],
+        "required": ["names", "older", "bytes", "failed", "stale"],
         "properties": {
           "bytes": {
             "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "description": "How many of `names` have a type that failed.",
             "minimum": 0
           },
           "names": {
@@ -12802,6 +12955,11 @@
           "older": {
             "type": "integer",
             "description": "Owner names of another part, each once: an older configuration, or an older trust epoch of\na stub zone, which moves where the stub gets a new chain of trust. No query reaches them.\nThey stay until eviction or their time to live removes them.",
+            "minimum": 0
+          },
+          "stale": {
+            "type": "integer",
+            "description": "How many of `names` hold something stale.",
             "minimum": 0
           }
         }
@@ -12862,14 +13020,32 @@
       "BelowEntry": {
         "type": "object",
         "description": "One label below the name, and how many names at or below it hold something.",
-        "required": ["label", "names"],
+        "required": ["label", "names", "types"],
         "properties": {
+          "does_not_exist": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NameState",
+                "description": "The state of the denial of the name of the label, `live` or `stale`, and `null` where the\ncache holds none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "label": {
             "type": "string"
           },
           "names": {
             "type": "integer",
             "minimum": 0
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TypeState"
+            },
+            "description": "What the answer cache holds at the name of the label itself, one per type. Empty where it\nholds nothing there, as where only the names below the label are cached."
           }
         }
       },
@@ -13550,14 +13726,19 @@
       "CacheView": {
         "type": "object",
         "description": "What the cache holds at one name, and which labels below it hold something.",
-        "required": ["name", "entries", "tailored", "below", "names_hidden", "totals"],
+        "required": ["name", "entries", "tailored", "below", "below_total", "names_hidden", "totals"],
         "properties": {
           "below": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/BelowEntry"
             },
-            "description": "The labels directly below the name, in canonical order."
+            "description": "The labels directly below the name, in the order that `order` asks for."
+          },
+          "below_total": {
+            "type": "integer",
+            "description": "How many labels are directly below the name, on this page or not. 0 where `store_names` is\noff.",
+            "minimum": 0
           },
           "delegation": {
             "oneOf": [
@@ -13618,6 +13799,71 @@
           },
           "totals": {
             "$ref": "#/components/schemas/CacheTotals"
+          }
+        }
+      },
+      "CachedName": {
+        "type": "object",
+        "description": "One cached name.",
+        "required": ["name", "types"],
+        "properties": {
+          "does_not_exist": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NameState",
+                "description": "The state of the denial of the whole name, `live` or `stale`, and `null` where the cache\nholds none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TypeState"
+            },
+            "description": "What the answer cache holds at the name, one per type. Empty where only the answers for\nclient networks or the zone cuts hold the name."
+          }
+        }
+      },
+      "CachedNames": {
+        "type": "object",
+        "description": "The names that a search found.",
+        "required": ["names", "total", "failed", "stale", "names_hidden"],
+        "properties": {
+          "failed": {
+            "type": "integer",
+            "description": "How many of the names that the text finds have a type that failed, whatever `state` is.",
+            "minimum": 0
+          },
+          "more": {
+            "type": ["string", "null"],
+            "description": "The `after` of the next page, or `null` on the last page."
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CachedName"
+            },
+            "description": "One page of the names, in canonical order, so the names of one zone stand together."
+          },
+          "names_hidden": {
+            "type": "boolean",
+            "description": "`true` where `store_names` is off. Then the rest is empty and the counts are 0, because a\ncount would say whether a text is in a name."
+          },
+          "stale": {
+            "type": "integer",
+            "description": "How many of the names that the text finds hold something stale, whatever `state` is.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "description": "How many names the text finds and the state keeps, over every page.",
+            "minimum": 0
           }
         }
       },
@@ -16691,6 +16937,11 @@
         "description": "What the rows behind a figure were kept as, under `keep_one_row_in` of `server.toml`.\n\nA log that keeps one question in N as a row counts every other question, so the counts stay\nexact. A list, a count of devices and the percentiles of an hour rest on the rows, and a row\nkept one in N stands for N questions, so those figures are estimates.\n\n- `all`: every question is a row, so nothing is estimated.\n- `one_in`: each row was kept as one question in `one_in`, and weighs that many.\n- `mixed`: the rows were kept under more than one N, or beside questions skipped under an N that\n  no row shows, or in an hour that an older build counted while it kept one question in N.\n- `counts_alone`: no row holds an N, so the questions are counted and no list names them. They\n  are in `other` alone. Such an hour has no devices, and its percentiles come from the counts.\n\nA change between two N above 1 does not start the count of the questions again. So at each such\nchange, at most (old N - 1) + (new N - 1) questions, on both sides of the change, can be counted\nin an hour whose rows show the other N, or in an hour of counts alone. The first hour reads\n`one_in` with the N of its rows. A range that holds the hour of counts alone and hours of the\nother N reads `one_in` with that N.",
         "enum": ["all", "one_in", "mixed", "counts_alone"]
       },
+      "LabelOrder": {
+        "type": "string",
+        "description": "The order in which a browse lists the labels below a name.",
+        "enum": ["name", "most-names"]
+      },
       "LastAttempt": {
         "type": "object",
         "description": "What the last pass over one source did.",
@@ -17645,6 +17896,11 @@
             "$ref": "#/components/schemas/ValidationState"
           }
         }
+      },
+      "NameState": {
+        "type": "string",
+        "description": "The state of one type at a name, or of the denial of a whole name.",
+        "enum": ["live", "stale", "failed"]
       },
       "NegativeTrustAnchor": {
         "type": "object",
@@ -22620,6 +22876,11 @@
           }
         }
       },
+      "TroubleState": {
+        "type": "string",
+        "description": "The state that a search can keep to.",
+        "enum": ["failed", "stale"]
+      },
       "TryOutcome": {
         "type": "string",
         "description": "How a try of a learned stub ended.",
@@ -22835,6 +23096,20 @@
           "directory_unread",
           "unsettled"
         ]
+      },
+      "TypeState": {
+        "type": "object",
+        "description": "One record type at a name, and its state.",
+        "required": ["type", "state"],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/NameState"
+          },
+          "type": {
+            "type": "string",
+            "description": "The record type, such as `A` or `TYPE65280`."
+          }
+        }
       },
       "UncountedBound": {
         "type": "string",

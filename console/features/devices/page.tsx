@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next"
 import { DeviceForm } from "@/features/devices/device-form"
 import { GroupForm } from "@/features/devices/group-form"
 import { InUseDialog } from "@/features/devices/in-use-dialog"
-import { ChangedPages, DevicePager, GroupChip, HiddenLine, SearchField } from "@/features/devices/parts"
+import { ChangedPages, DevicePager, GroupChip, HiddenLine } from "@/features/devices/parts"
 import {
   changedPages,
   hiddenChanges,
@@ -33,6 +33,7 @@ import { Ask } from "@/components/feedback/ask"
 import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/states"
 import { ConflictLine, EntryMenu, ListsReview, type MenuItem, RefusalLines } from "@/components/forms/list-parts"
 import { SaveBar } from "@/components/forms/save-bar"
+import { SearchField } from "@/components/forms/search-field"
 import { TabMarkIcon } from "@/components/forms/tab-mark"
 import { NavLink } from "@/components/nav/link"
 import { PageTab } from "@/components/shell/page-tab"
@@ -457,7 +458,13 @@ export function Devices() {
               <>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                    <SearchField value={text} onChange={onSearch} inputRef={field} />
+                    <SearchField
+                      value={text}
+                      onChange={onSearch}
+                      inputRef={field}
+                      words={{ label: t("devices.find"), hint: t("devices.findHint"), clear: t("devices.clearSearch") }}
+                      className="max-w-sm"
+                    />
                     {view.group === "" ? null : (
                       <GroupChip
                         group={view.group}

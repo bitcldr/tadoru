@@ -6,14 +6,11 @@ import i18next from "i18next"
 
 import type { CacheView, FlushCounts } from "../../../lib/api/cache.ts"
 import {
-  appendBelow,
-  cacheHref,
   cacheSearch,
   childName,
   crumbsAbove,
   crumbsOf,
   denialSoa,
-  rootHelp,
   entryPart,
   entryWhat,
   flushQuestion,
@@ -25,7 +22,6 @@ import {
   spanText,
   validationOf,
 } from "../../../features/cache/view.ts"
-import { parseSearch, stringifySearch } from "../../../lib/nav-target.ts"
 
 const INVALID = { ok: false }
 
@@ -62,10 +58,10 @@ test("crumbsOf of the root gives the root only", () => {
   assert.deepEqual(crumbsOf(""), [{ label: ".", name: "." }])
 })
 
-test("entryWhat gives the key of each entry kind", () => {
-  assert.deepEqual(entryWhat("records"), { key: "cache.records", values: {} })
+test("entryWhat gives the words of each kind that holds no record", () => {
   assert.deepEqual(entryWhat("no-records"), { key: "cache.noRecords", values: {} })
-  assert.deepEqual(entryWhat("failed"), { key: "cache.failed", values: {} })
+  assert.deepEqual(entryWhat("no-name"), { key: "cache.noName", values: {} })
+  assert.deepEqual(entryWhat("failed"), { key: "cache.lookupFailed", values: {} })
 })
 
 test("entryWhat names a kind that a newer server sends", () => {
@@ -97,6 +93,7 @@ function view(names: number): CacheView {
     name: "example.com.",
     entries: [],
     below: [],
+    below_total: 0,
     tailored: [],
     names_hidden: false,
     totals: {
@@ -142,88 +139,10 @@ test("flushSummary leaves out the parts of 0", () => {
   assert.deepEqual(flushSummary(counts({})), [])
 })
 
-// The address that a link target of the cache page gives, as the router writes it.
-const cacheAddress = (name: string, fromServer?: boolean) => {
-  const { to, search } = cacheHref(name, fromServer)
-  return `${to}${stringifySearch(search)}`
-}
-
-test("cacheHref opens the root with no query string, and a name with one", () => {
-  assert.equal(cacheAddress("."), "/cache/")
-  assert.equal(cacheAddress("example.com."), "/cache/?name=example.com.")
-  assert.equal(cacheAddress("_dns.resolver.arpa"), "/cache/?name=_dns.resolver.arpa")
-})
-
-test("cacheHref marks a name of the server that the field would refuse", () => {
-  assert.equal(cacheAddress("a\\032b.example.", true), "/cache/?name=a%5C032b.example.&server=1")
-  assert.equal(cacheAddress("example.com.", true), "/cache/?name=example.com.")
-  assert.equal(cacheAddress(".", true), "/cache/")
-})
-
-// The router replaces the whole query string with the search of a link. So a
-// link of the list of names below, or of the breadcrumb, opens its name on
-// the default tab of that name, not on the tab of the name that was open.
-test("cacheHref carries no tab, so a link to a name below opens its default tab", () => {
-  for (const [name, fromServer] of [
-    [childName("example.com.", "www"), true],
-    [childName("example.com.", "a\\032b"), true],
-    ["example.com.", false],
-    [".", true],
-  ] as const) {
-    const { search } = cacheHref(name, fromServer)
-    assert.ok(!("tab" in search), name)
-    assert.deepEqual(
-      Object.keys(search).filter((key) => key !== "name" && key !== "server"),
-      [],
-      name,
-    )
-  }
-})
-
-test("cacheSearch keeps the name, the mark of the server and the tab, as text", () => {
-  assert.deepEqual(cacheSearch(parseSearch("?name=example.com.&server=1&tab=cut&next=/x")), {
-    name: "example.com.",
-    server: "1",
-    tab: "cut",
-  })
-  // A bad tab stays as text, and the page gives the default in its place
-  // (activeTab of features/cache/tabs.ts).
-  assert.deepEqual(cacheSearch(parseSearch("?tab=nothing")), { tab: "nothing" })
-  assert.deepEqual(cacheSearch({ tab: 3, name: ["a"] }), {})
-  assert.deepEqual(cacheSearch({}), {})
-})
-
 test("childName puts a label in front of its name", () => {
   assert.equal(childName(".", "com"), "com.")
   assert.equal(childName("example.com.", "www"), "www.example.com.")
   assert.equal(childName("example.com", "www"), "www.example.com")
-})
-
-test("appendBelow adds the next page of labels, and takes its more", () => {
-  const first = { ...view(10), below: [{ label: "a", names: 1 }], more: "a" }
-  const next = { ...view(12), below: [{ label: "b", names: 2 }], more: null }
-  const joined = appendBelow(first, next)
-  assert.deepEqual(joined.below, [
-    { label: "a", names: 1 },
-    { label: "b", names: 2 },
-  ])
-  assert.equal(joined.more, null)
-  assert.equal(joined.totals.answers.names, 10)
-})
-
-test("appendBelow takes names_hidden from the next page, and a missing more as null", () => {
-  const first = { ...view(10), below: [{ label: "a", names: 1 }], more: "a", names_hidden: false }
-  const next = { ...view(10), below: [], names_hidden: true } as CacheView
-  delete (next as { more?: unknown }).more
-  const joined = appendBelow(first, next)
-  assert.equal(joined.names_hidden, true)
-  assert.equal(joined.more, null)
-})
-
-test("appendBelow keeps the view when the next page is of another name", () => {
-  const first = { ...view(10), below: [{ label: "a", names: 1 }], more: "a" }
-  const other = { ...view(10), name: "other.example.", below: [{ label: "b", names: 2 }], more: null }
-  assert.equal(appendBelow(first, other), first)
 })
 
 // A stub of i18next: the key and its values, so a test sees what the page asks for.
@@ -278,13 +197,6 @@ test("denialSoa gives the SOA of a denial, and nothing for a denial with none", 
   assert.equal(denialSoa({ soa: "" }), null)
 })
 
-test("rootHelp names the list below only when the page shows it", () => {
-  const below = [{ label: "com", names: 3 }]
-  assert.equal(rootHelp({ below, names_hidden: false }), "cache.rootHelp")
-  assert.equal(rootHelp({ below: [], names_hidden: true }), "cache.rootHelp")
-  assert.equal(rootHelp({ below: [], names_hidden: false }), "cache.rootHelpAlone")
-})
-
 test("spanPhrases gives a key of common.json for each part of a time left", () => {
   assert.deepEqual(spanPhrases(86_200), [
     { key: "cache.span.hour", values: { n: 23 } },
@@ -322,14 +234,6 @@ test("crumbsAbove gives the names above the name, from the root down", () => {
 
 test("crumbsAbove of the root gives nothing, so the page shows no breadcrumb", () => {
   assert.deepEqual(crumbsAbove("."), [])
-})
-
-// "Flush all" sits beside the title. At the root, "Flush with below" would
-// flush the whole cache too, so only "Flush this name" shows there.
-test("nameFlushes gives both flushes of a name, and only Flush this name at the root", () => {
-  assert.deepEqual(nameFlushes("."), ["name"])
-  assert.deepEqual(nameFlushes("com."), ["name", "below"])
-  assert.deepEqual(nameFlushes("www.example.com."), ["name", "below"])
 })
 
 // The server writes a dot inside a label as `\.`, a backslash as `\\`, and a
@@ -431,4 +335,34 @@ test("serverName keeps a plain name of 253 characters and refuses one of 254, wi
   assert.equal(over.length, 254)
   assert.deepEqual(serverName(over), INVALID)
   assert.deepEqual(serverName(`${over}.`), INVALID)
+})
+
+// Each key of the address that the page reads, as text. `tab` of an old link goes.
+test("cacheSearch keeps the open name and the list, as text", () => {
+  assert.deepEqual(
+    cacheSearch({ name: "example.com.", server: "1", find: "news", state: "failed", order: "name", tab: "cut" }),
+    {
+      name: "example.com.",
+      server: "1",
+      find: "news",
+      state: "failed",
+      order: "name",
+    },
+  )
+  assert.deepEqual(cacheSearch({}), {})
+})
+
+// Each flush shows only where it has something to remove. At the root, the flush of the names below
+// would be "Flush all". Where the names are hidden, the page cannot know what is below.
+test("nameFlushes gives each flush only where there is something to flush", () => {
+  const parts = { entries: [], tailored: [], names_hidden: false }
+  const held = { ...parts, denied_by: "com." }
+  assert.deepEqual(nameFlushes({ ...held, name: "example.com.", below_total: 6 }), ["name", "below"])
+  assert.deepEqual(nameFlushes({ ...held, name: "www.example.com.", below_total: 0 }), ["name"])
+  assert.deepEqual(nameFlushes({ ...parts, name: "com.", below_total: 60 }), ["below"])
+  assert.deepEqual(nameFlushes({ ...parts, name: "shop.example.com.", below_total: 0 }), [])
+  assert.deepEqual(nameFlushes({ ...parts, name: "example.com.", below_total: 0, names_hidden: true }), ["below"])
+  assert.deepEqual(nameFlushes({ ...held, name: ".", below_total: 24 }), ["name"])
+  const cut = { ttl: 60, failing: false, servers: [] }
+  assert.deepEqual(nameFlushes({ ...parts, name: "example.com.", below_total: 0, delegation: cut }), ["name"])
 })
