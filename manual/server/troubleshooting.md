@@ -3125,8 +3125,14 @@ as its `setting`.
 A restore refuses to replace the only password that opens the file, before it replaces anything:
 
 ```
-tadoru: this restore is refused: the restored revision names the PKCS #12 file /etc/tadoru/tls/server.p12, and the password here, ./data/state/secrets/node/tls_pkcs12_password, is the only one that opens it: the password of the archive does not open the file there now, which the restore leaves at the PKCS #12 file /etc/tadoru/tls/server.p12. The password here opens it, and the restore replaces it. Nothing was replaced. Restore without --passphrase-file: the secrets here stay, and so does this password. Or save a copy of ./data/state/secrets/node/tls_pkcs12_password, and of /etc/tadoru/tls/server.p12, in a directory that only you can read, with mode 0600 on each file. Then run again with --replace-pkcs12-password.
+tadoru: this restore is refused: the restored revision names the PKCS #12 file /etc/tadoru/tls/server.p12, and the password here, ./data/state/secrets/node/tls_pkcs12_password, is the only one that opens it: the password of the archive does not open the file there now, which the restore leaves at the PKCS #12 file /etc/tadoru/tls/server.p12. The password here opens it, and the restore replaces it. Nothing was replaced. Restore without --passphrase-file: the secrets here stay, and so does this password. Or save a copy of ./data/state/secrets/node/tls_pkcs12_password, and of /etc/tadoru/tls/server.p12, in a directory that only you can read, with mode 0600 on each file. Then run again with --replace-pkcs12-password. The next start then stops until the password is set, so a run also needs --restore-needs-pkcs12-password.
 ```
+
+Where the password that the restore leaves is proven not to open the file, as a password here that
+a restore without the passphrase keeps after a change of the file and its password since the
+backup, the refusal names `--restore-needs-pkcs12-password`. Give the passphrase where the archive
+holds the password of that file. Or run again with the flag, and set the password that opens the
+file with `tadoru secret set tls_pkcs12_password` before the start.
 
 Where the restore cannot tell what the next start reads, it says `this restore asks for
 --replace-pkcs12-password`, with the reason. Restore without `--passphrase-file` where the words
@@ -3261,6 +3267,45 @@ The answers of the writer of the secrets:
 | 503 `secret-unwritten` | The change did not reach the writer: the server is stopping, or the writer was busy for 20 seconds | The value of before stands, and no line is written. The detail says which. Send it again, after the start where the server stopped |
 | 503 `secret-uncertain` | It is not known whether the change took, also where the writer took it and ended before it answered, or whether it lasts a crash | Read `GET /api/node/secrets`, and send the change again                                                       |
 | 503 `secret-uncertain` | The writer took the change, and its result did not come: 20 seconds passed, or the task that hands it on ended | Read `GET /api/node/secrets`. The change may still finish, with its line, or it may not |
+
+A write or a clear of `tls_pkcs12_password` also holds `prune.lock`, and waits for a staged
+password of a change of the PKCS #12 file:
+
+| Answer                 | Means                                                                 | What to do                                                                                                   |
+| ---------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| 409 `pkcs12-pending`   | A change of the PKCS #12 file and its password waits for its settle  | The detail says what keeps it. A sync that failed: the server tries again every 30 seconds. A change that can still land: restart the server. A file of the stage that does not read: fix the file that it names. A file that neither password opens: put a file there that one opens, or write alone the password that opens it. A file that changed at its path since the change tried it: restart the server, which judges the file there. Then send the change again |
+| 429 `busy`             | `prune.lock` stayed held, as by a backup that copies                  | Send it again when the backup ends                                                                           |
+| 503 `secret-unwritten` | `prune.lock` is missing from the state root                           | Let a backup that runs finish, then restart the server, which makes the file again                          |
+| 503 `secret-unwritten` | The pointer of the configuration did not read or sync, or is not the revision that the server serves | Fix the disk, as the log of the server says, and send the change again. Nothing changed |
+
+`PUT /api/node/pkcs12` changes the PKCS #12 file and its password in one revision. Its line names the
+file, the revision, the command and the caller, and never the password:
+
+```
+INFO tadoru::secrets::routes: a change of the PKCS #12 file and its password is in place file="/etc/tadoru/tls/next.p12" revision=12 command="api:4f1c0e2a9b7d3c51e8a6f402" caller="7f3a9c01"
+```
+
+Its answers beside those of the table above:
+
+| Answer                     | Means                                                                                     | What to do                                                                 |
+| -------------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| 422 `invalid-configuration` | `setting` `tls_pkcs12_file`: the path is not a regular file, or the file does not open with the password, or changed since its try | Fix the file or the password. Nothing changed                              |
+| 409 `pkcs12-same-file`     | The path is the file in force                                                             | Change the password alone, with `tadoru secret set tls_pkcs12_password`    |
+| 409 `pkcs12-in-place`      | The file and the password are in force already, and `If-Match` names another revision    | Read `GET /api/node` for its tag                                           |
+| 409 `pkcs12-superseded`    | The revision landed, and a later one took the file out, or the file changed by hand       | The password of before stays. Send the change again if you still want it  |
+| 409 `pkcs12-pending`       | An earlier change waits for its settle                                                    | As the table above says                                                    |
+| 503 `secret-uncertain`     | Whether the change is in force is not known                                               | Read `GET /api/node` and `GET /api/node/secrets`, or send the same file and password again |
+
+A start that finds a staged password settles it right after its recovery, and says what it did:
+
+```
+INFO tadoru::secrets::stage::settle: the staged password of tls_pkcs12_file is in place, for revision 12
+INFO tadoru::secrets::stage::settle: removed the staged password of tls_pkcs12_file: its change did not land
+WARN tadoru::secrets::stage::settle: the staged password of tls_pkcs12_file stays, because its change can still land
+```
+
+A staged password that stays stops a backup and a restore, as
+[Back up and restore](backup.md#a-staged-password) says.
 
 A change that is in place answers 200 with `reload`. For `tls_pkcs12_password` while
 `tls_pkcs12_file` serves, the server reads the file again with the new value after the change:

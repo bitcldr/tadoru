@@ -142,6 +142,7 @@ pub fn router() -> Router<ApiState> {
         .route("/server/check", post(crate::dry_run::check_server))
         .route("/node/check", post(crate::dry_run::check_node))
         .route("/node/secrets", get(crate::node_secrets::read_node_secrets))
+        .route("/node/pkcs12", put(crate::node_pkcs12::change_node_pkcs12))
         .route(
             "/node/transfer-identity",
             get(crate::transfer_identity::read_transfer_identity)
@@ -279,6 +280,7 @@ const OTHER_PATHS: &[&str] = &[
     "/api/node/secrets",
     "/api/node/secrets/{name}",
     "/api/node/transfer-identity",
+    "/api/node/pkcs12",
     "/api/tsig-keys",
     "/api/tsig-keys/{name}",
     "/api/blocking",
@@ -1263,6 +1265,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::node_secrets::clear_node_secret,
         crate::transfer_identity::read_transfer_identity,
         crate::transfer_identity::make_transfer_identity,
+        crate::node_pkcs12::change_node_pkcs12,
         crate::tsig_keys::read_tsig_keys,
         crate::tsig_keys::add_tsig_key,
         crate::tsig_keys::remove_tsig_key,
@@ -1273,6 +1276,9 @@ pub(crate) fn now_seconds() -> i64 {
         crate::node_secrets::SecretValue,
         crate::node_secrets::SecretChanged,
         crate::node_secrets::SecretReload,
+        crate::node_pkcs12::Pkcs12Change,
+        crate::node_pkcs12::Pkcs12Changed,
+        crate::node_pkcs12::Pkcs12Reload,
         crate::node_secrets::SecretReloadReason,
         crate::transfer_identity::TransferIdentity,
         crate::transfer_identity::MadeTransferIdentity,

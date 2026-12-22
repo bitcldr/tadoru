@@ -180,6 +180,11 @@ make the first administrator.
 for it. It has the same limits, and a revision changes it with no restart. Under `/api`, it answers as `api_listen`
 does. Every other path is a page or a file of the console. An address and port cannot be in both lists.
 
+On **This node**, the **Encryption** tab changes a PKCS #12 file and its password with one request,
+`PUT /api/node/pkcs12`, so both come into force in one revision
+([A new file with a new password](encrypted-dns.md#a-new-file-with-a-new-password)). After each
+answer, the console reads the node and its secrets again.
+
 A binary built without the console refuses a revision that names an address in `console_listen`. It says that this
 build holds no console, so build it with the console or use `api_listen`.
 

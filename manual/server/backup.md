@@ -174,7 +174,8 @@ tadoru backup: waiting for the exclusive hold on /var/lib/tadoru/state/prune.loc
 ```
 
 Each of the two waits for 15 minutes at most. Then it refuses, with nothing written, and says to
-run it again once the lock is free. Where the path of the state root names another directory after
+run it again once the lock is free. Every writer of the password `tls_pkcs12_password` holds the
+lock too, for a short time each, so a backup can wait for one of them as well. Where the path of the state root names another directory after
 the wait, or before the rename, as where somebody moved the state root, the backup refuses and
 writes no archive. The prune of old revisions of the configuration deletes none while a backup
 holds the lock, and the next change deletes them.
@@ -1058,8 +1059,15 @@ restore leaves it, and tries the password of the archive and the password here o
   leaves them, fail the start, or where the password here or the file does not read.
 - Where the restore deletes the file, and the password here opens it or does not read, it asks too:
   save both.
-- Where no password is set here, the check never stops the restore. It says what it found on a
-  line, such as that no file is there, or that only the empty password opens it.
+- Where the password that the restore leaves is proven not to open the file, the restore is
+  refused too: the next start would stop. That holds for a password here that the restore keeps,
+  for no password at all where the file needs one, for one where only the empty password opens the
+  file, and for a password of the archive that does not open it. It holds at a path outside the
+  roots, which the restore leaves as it is. `--replace-pkcs12-password` does not let such a run go
+  on. `--restore-needs-pkcs12-password` does, and its line says that the start stops until the
+  password that opens the file is set, with `tadoru secret set tls_pkcs12_password`, or cleared
+  where the file has none.
+- Where no password is set here and no file is there, a line says so, and the restore goes on.
 
 A file in the config root has two outcomes: the file that the projection of the restored
 configuration writes, and the file there now, which stays if the projection stops before it. The
@@ -1095,12 +1103,41 @@ A refusal, and a request for the flag, say why, and give the ways on:
   in a directory that only you can read, with mode 0600 on each file. Then run again with
   `--replace-pkcs12-password`.
 
-A run with `--replace-pkcs12-password` replaces the password and says why, before its mark. Once it
-finishes, start the server. If the start stops because no password opens the file, put your saved
+A run with `--replace-pkcs12-password` replaces the password and says why, before its mark. Where
+only the password here opens the file, the password of the archive does not, so that run needs
+`--restore-needs-pkcs12-password` as well. Once it finishes, start the server. If the start stops because no password opens the file, put your saved
 copy of the file back at its path. Then set your saved password with
 `tadoru secret set tls_pkcs12_password`, and start the server again. `tadoru secret set` does not
 check the file. The projection or the archive can leave a file that the password of the archive
 opens: then the start works, and the saved copies are not needed.
+
+### A staged password
+
+A change of the PKCS #12 file and its password through `PUT /api/node/pkcs12` keeps the new password
+beside the one in place, in `secrets/node/.tls_pkcs12_password.staged.<id>` and
+`secrets/node/.tls_pkcs12_password.pair`, until the revision is in force. The server settles a
+staged password that a crash left at its next start, and every 30 seconds while it runs. While one
+is there:
+
+- A backup refuses, and writes nothing, so no archive holds a staged password.
+- A restore refuses at the start of its run, before it reads its passphrase, and changes nothing.
+  A restore of an archive that holds one is refused too.
+
+Beside a running server, wait for it to settle the staged password. It tries every 30 seconds, and
+its log says what it did, or why the staged password stays. With the server stopped, start it once,
+so it settles it, or run `tadoru secret set tls_pkcs12_password`, which settles it first. Then run the
+backup or the restore again.
+
+A restore without the passphrase keeps the password here. Where the restored revision names a PKCS
+#12 file that this password does not open, after a change of the file and its password since the
+backup, the restore is refused: the next start would stop. Give the passphrase, so the password of
+the archive comes back with the file. Or give `--restore-needs-pkcs12-password`, and set the
+password that opens the file with `tadoru secret set tls_pkcs12_password` before the start.
+
+`prune.lock` stays in the state root while the server runs. Where somebody removed it, a change of
+the password refuses with 503 `secret-unwritten`. Let a backup that runs finish, because it can
+still hold the lock of the file that was removed. Then restart the server, which makes the file
+again.
 
 ## The serial witness
 

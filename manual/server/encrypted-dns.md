@@ -133,6 +133,18 @@ Windows and many routers export a certificate and its key as one PKCS #12 file, 
 `tls_certificate_file` and `tls_private_key_file`. The password is a secret of the node: it is
 never in `node.toml`, and no route gives it back.
 
+A PKCS #12 file needs Linux with `/proc` mounted. The server opens the path once with no I/O,
+checks that it names a regular file, and reads that same file through `/proc/self/fd`, so nothing
+that takes the place of the file at its path in the meantime is ever opened. Where `/proc` is not
+mounted, or on another system, the server does not open the file, and a start or a change that
+reads it is refused with words that say so. A certificate in two PEM files has no such need.
+
+Change the PKCS #12 file only through `PUT /api/node/pkcs12` while the server runs, or with the
+server stopped. Right before the server puts a password in place or removes a staged one, it checks
+that the path still names the file that it read. A file that you replace by hand in the short span
+after that check can still be left with no password that opens it, so the next start stops. A
+change through the route, or with the server stopped, never meets that span.
+
 1. Put the file where the server reads it, owned by root or by `tadoru`, with nothing for other
    users and no write for its group:
 
@@ -165,10 +177,59 @@ lists each file that it refuses and how to write it again.
 
 A new file at the path serves at the next look, as a renewed PEM file does. A new password reads
 the file again at once: the server tries the value on the file first, and a value that does not
-open it is refused with 422, so the old one stays. Where the file and the password both change, set
-the password after the new file is in place. The answer says what the reload did, as
+open it is refused with 422, so the old one stays. The answer says what the reload did, as
 [A change of a secret of the node that is refused](troubleshooting.md#a-change-of-a-secret-of-the-node-that-is-refused)
 explains.
+
+### A new file with a new password
+
+Where a new file at a new path comes with a new password, send both in one request, so they come
+into force in one revision:
+
+```bash
+IFS= read -rs PASSWORD
+printf '%s' "$PASSWORD" |
+  jq -Rs --arg file /etc/tadoru/tls/next.p12 '{file: $file, password: .}' |
+  curl -X PUT https://dns.example.net:5380/api/node/pkcs12 \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    --data-binary @-
+unset PASSWORD
+```
+
+`IFS= read -rs` takes the password with no echo, and keeps each space at its start and its end.
+`printf` is a command of the shell itself, and `jq` reads the password from its input and writes
+it as a JSON string, `"` and `\` included. So the password goes to `curl` through two pipes, and no
+file and no list of processes holds it.
+
+The server opens the new file with the new password first, and refuses a file that is not a regular
+file or does not open with it, with 422 and `setting` `tls_pkcs12_file`, and nothing changes. It
+syncs the file, and each directory of its path up to the root. Then it keeps the new password
+beside the one in place, saves the revision that names the new file and takes the other
+certificate settings out, and puts the new password in place once the revision is in force. A
+crash or a power cut at any point leaves a start that serves the old file with the old password, or
+the new file with the new password, where the path stays on the disk.
+
+The server cannot sync every entry of the path, so you keep these durable before you send the
+change, for example with `sync` after you put the file in place:
+
+- A directory that the server can pass and not read, such as a key directory of mode 0710 of
+  another group. The server skips it, and says so in a warning that names it.
+- Where the path is a link, the directory of the file that the link names, and the directories
+  above it. The server syncs the directories of the path as written.
+
+Send the same file and password again where an answer did not come: a change that landed answers
+with no change. Where the file at its path changes after the save of the change and before its end,
+the server keeps the staged password, and the next start of the server judges the file there.
+
+A request to change the file in force, by any of its paths, with a new password is refused with
+409 `pkcs12-same-file`: change the password alone, with `tadoru secret set tls_pkcs12_password`.
+Where a change landed and neither its password nor the one before opens the file at its path, as
+after a change of that file by hand, the server keeps the staged password and refuses other
+changes with 409 `pkcs12-pending`. A write of the password alone that opens the file there goes
+through, and takes the place of the staged one: `PUT /api/node/secrets/tls_pkcs12_password` while
+the server runs, or `tadoru secret set tls_pkcs12_password` with it stopped. A write or a clear of
+the password alone answers 503 `secret-unwritten`, and changes nothing, where the pointer of the
+configuration did not sync to the disk. [API reference](api.md) lists every answer.
 
 ## A certificate that the server makes
 

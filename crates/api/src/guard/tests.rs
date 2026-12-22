@@ -1282,6 +1282,7 @@ fn the_socket_counts_for_viewer_and_operator_rows_and_the_secret_changes() {
         [
             (Method::PUT, "/api/node/secrets/{name}"),
             (Method::DELETE, "/api/node/secrets/{name}"),
+            (Method::PUT, "/api/node/pkcs12"),
             (Method::POST, "/api/tsig-keys"),
             (Method::DELETE, "/api/tsig-keys/{name}"),
             (Method::POST, "/api/node/transfer-identity"),
@@ -1289,8 +1290,9 @@ fn the_socket_counts_for_viewer_and_operator_rows_and_the_secret_changes() {
     );
 }
 
-/// The body of one row alone goes through the wiped path: the `POST` of a TSIG key, whose body
-/// holds a secret, at 4 KiB. Break: set `wiped` on another row, or take it from this one.
+/// The bodies of two rows alone go through the wiped path: the change of the PKCS #12 file and its
+/// password, at 16 KiB, and the `POST` of a TSIG key, at 4 KiB, whose bodies hold a secret. Break:
+/// set `wiped` on another row, or take it from one of these.
 #[test]
 fn only_the_body_of_a_new_tsig_key_is_wiped() {
     let wiped: Vec<_> = ROUTES
@@ -1298,7 +1300,13 @@ fn only_the_body_of_a_new_tsig_key_is_wiped() {
         .filter(|route| route.wiped)
         .map(|route| (route.method.clone(), route.path, route.body))
         .collect();
-    assert_eq!(wiped, [(Method::POST, "/api/tsig-keys", KEY_BODY)]);
+    assert_eq!(
+        wiped,
+        [
+            (Method::PUT, "/api/node/pkcs12", SMALL_BODY),
+            (Method::POST, "/api/tsig-keys", KEY_BODY),
+        ]
+    );
     assert_eq!(KEY_BODY, 4096);
 }
 

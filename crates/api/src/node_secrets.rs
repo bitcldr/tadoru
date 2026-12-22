@@ -58,6 +58,16 @@ impl SecretControl {
         (control, received)
     }
 
+    /// The one permit of a change, which every clone shares.
+    pub(crate) fn changing(&self) -> &Arc<Semaphore> {
+        &self.changing
+    }
+
+    /// How long a handler waits for its answer.
+    pub(crate) fn wait(&self) -> Duration {
+        self.wait
+    }
+
     /// The same, waiting `wait` for an answer, for the tests of a change that outlasts it.
     #[must_use]
     pub fn with_wait(mut self, wait: Duration) -> Self {
@@ -70,7 +80,7 @@ impl SecretControl {
     /// room stayed full for the whole wait. Either way the ask and its permit are dropped, and
     /// nothing of it ran. An ask that the channel took and that got no reply is not answered: the
     /// wait passed, or the task dropped the reply, and the task may still run it or may not.
-    async fn ask<T>(&self, ask: SecretAsk, answer: oneshot::Receiver<T>) -> Asked<T> {
+    pub(crate) async fn ask<T>(&self, ask: SecretAsk, answer: oneshot::Receiver<T>) -> Asked<T> {
         let deadline = tokio::time::Instant::now() + self.wait;
         match tokio::time::timeout_at(deadline, self.asks.send(ask)).await {
             Ok(Ok(())) => {}
@@ -86,7 +96,7 @@ impl SecretControl {
 
 /// What became of one ask.
 #[derive(Debug, PartialEq, Eq)]
-enum Asked<T> {
+pub(crate) enum Asked<T> {
     Answered(T),
     /// The channel is closed: nothing reads it any more, as at a stop. Nothing of the ask ran.
     Closed,
@@ -712,7 +722,7 @@ pub(crate) fn lock_missing() -> Problem {
     )
 }
 
-fn nobody_answers() -> Problem {
+pub(crate) fn nobody_answers() -> Problem {
     Problem::unavailable(
         "nothing answers the routes of the secrets of the node, so there is nothing to read or change",
     )
@@ -726,7 +736,7 @@ fn no_such_secret() -> Problem {
     ))
 }
 
-fn not_json() -> Problem {
+pub(crate) fn not_json() -> Problem {
     Problem::new(
         StatusCode::UNSUPPORTED_MEDIA_TYPE,
         "wrong-content-type",
@@ -745,7 +755,7 @@ fn unreadable() -> Problem {
     )
 }
 
-fn bad_value(bad: BadValue) -> Problem {
+pub(crate) fn bad_value(bad: BadValue) -> Problem {
     match bad {
         BadValue::TooLong => Problem::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -781,7 +791,7 @@ pub(crate) fn uncertain(detail: impl Into<String>) -> Problem {
 }
 
 /// A refusal because another change of a secret is running.
-fn busy() -> axum::response::Response {
+pub(crate) fn busy() -> axum::response::Response {
     let mut response = Problem::new(
         StatusCode::TOO_MANY_REQUESTS,
         "busy",

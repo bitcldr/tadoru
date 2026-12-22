@@ -1334,6 +1334,46 @@ curl -s -X POST --unix-socket $S -H "$A" \
 }
 ```
 
+### PUT /api/node/pkcs12
+
+Change the PKCS #12 file of the node and its password together, so both change in one
+revision, also across a crash. No route returns the password.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `If-Match` | string | no | The `ETag` of a read of `GET /api/node`. A stale one refuses the change |
+| body | `file` | string | yes | An absolute path, 1 to 4,096 bytes of UTF-8 with no NUL. The reader counts bytes. |
+| body | `password` | string | yes | 1 to 1,024 bytes of UTF-8, with no NUL and no line break. The reader counts bytes. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Pkcs12Changed`](#schema-pkcs12changed) as `application/json` | The file and its password are in force and durable |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | `unreadable-body`: the body is not the object of two strings. The problem holds nothing of the body. `bad-request`: a bad `If-Match`, or an `Idempotency-Key`. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | `stale-revision`: `If-Match` does not name the revision in force, and nothing was written. `pkcs12-in-place`: the file and the password are in force already, and `If-Match` names another revision or record. `pkcs12-same-file`: the path is the file in force, and the retry does not hold; a new password for it goes through `PUT /api/node/secrets/tls_pkcs12_password`. `pkcs12-superseded`: the revision landed and a later one took the file out, or the file changed, and the password of before stays. `pkcs12-pending`: an earlier change waits for its settle |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-too-long`: the password is over 1,024 bytes. `body-too-large`: the body is past 16 KiB. Or: The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | `invalid-secret`: the password is empty, or holds a NUL or a line break. `invalid-configuration`: the file is no regular file, or does not open with the password, or the change refuses another setting. Nothing changed |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | `busy`: another change of a secret runs, or `prune.lock` stayed held, as by a backup. `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-unwritten`: nothing changed, as where `prune.lock` is missing. `secret-uncertain`: whether the change is in force is not known; read `GET /api/node` and `GET /api/node/secrets`, or send the same file and password again. `configuration-moving`: a revision landed after the check, and nothing changed. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X PUT --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"file":"/etc/tadoru/tls/node.p12","password":"the password of the file"}' \
+  http://localhost/api/node/pkcs12
+```
+
+```json
+{
+  "command": "api:4f1c0e2a9b7d3c51e8a6f402",
+  "reload": "served",
+  "revision": 12
+}
+```
+
 ### GET /api/node/secrets
 
 Which secrets of the node are set and readable. No value: no route returns one.
@@ -7842,6 +7882,40 @@ One new root key that waits out its 30 days.
 | --- | --- | --- | --- |
 | `tag` | integer | yes | The key tag. |
 | `trusted_from` | integer | yes | The earliest time the key becomes trusted, in seconds since the Unix epoch. The first refresh that works after it makes the key trusted. A stop of the server longer than one refresh interval moves it later, because the server counts one interval of a stop at the most. |
+
+<a id="schema-pkcs12change"></a>
+
+### Pkcs12Change
+
+The body of a change of the PKCS #12 file and its password. The reader counts bytes, and the
+lengths of the schema count characters.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `file` | string | yes | An absolute path, 1 to 4,096 bytes of UTF-8 with no NUL. The reader counts bytes. |
+| `password` | string | yes | 1 to 1,024 bytes of UTF-8, with no NUL and no line break. The reader counts bytes. |
+
+<a id="schema-pkcs12changed"></a>
+
+### Pkcs12Changed
+
+What a change of the PKCS #12 file and its password answers, once both are in force and
+durable.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `command` | string | no | The command of the change, or absent where the file and its password were in force already, and nothing changed. |
+| `reason` | [`SecretReloadReason`](#schema-secretreloadreason) | no | Why the reload failed. Present with `reload: failed` alone. |
+| `reload` | [`Pkcs12Reload`](#schema-pkcs12reload) | yes |  |
+| `revision` | integer | yes | The revision in force at the end: the one of the change, or a later one of the same file. |
+
+<a id="schema-pkcs12reload"></a>
+
+### Pkcs12Reload
+
+What the reload after the change did.
+
+One of `served`, `failed`.
 
 <a id="schema-portentry"></a>
 

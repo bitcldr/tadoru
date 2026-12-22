@@ -670,6 +670,13 @@ pub const ROUTES: &[Route] = &[
         true,
         SMALL_BODY,
     ),
+    secret_change(
+        Method::PUT,
+        "/api/node/pkcs12",
+        Needs::Admin,
+        true,
+        SMALL_BODY,
+    ),
     read("/api/tsig-keys", Needs::Operator, true),
     secret_change(Method::POST, "/api/tsig-keys", Needs::Admin, true, KEY_BODY),
     change(
