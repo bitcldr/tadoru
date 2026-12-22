@@ -291,7 +291,9 @@ function LogPanel({ filters, pollPlace, onSort, sizing, heads, nameError }: LogP
     const parts = pageParts(data, onNewest)
     if (parts === "empty" && anyFilter(filters)) {
       state = <Empty title={t("queries.emptyFiltered")} action={<ClearFilters filters={filters} />} />
-    } else if (parts !== "rows") state = <Empty title={t(PART_KEYS[parts])} />
+    } else if (parts !== "rows") {
+      state = <Empty title={t(PART_KEYS[parts])} description={parts === "empty" ? t("queries.emptyHelp") : undefined} />
+    }
     lines = (
       <>
         {data.dropped > 0 ? (

@@ -31,7 +31,7 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["setup.token", "Setup token"],
   [
     "setup.tokenHelp",
-    "The server writes this token to a file in its state root, the directory that holds the revisions, the databases and the secrets of the server",
+    "The server writes this token to the file setup-token in its state root, for example /var/lib/tadoru/setup-token. Read it on the machine that runs the server.",
   ],
   ["setup.user", "User name"],
   ["setup.password", "Password"],
@@ -41,7 +41,7 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["setup.done", "Administrator made. Log in with the new name and password."],
   ["setup.loginLink", "Have an account? Log in"],
   ["setup.exists", "This server has an administrator. Log in with an account that it has."],
-  ["setup.newToken", "The setup token in the state root no longer works. Restart the server, and it writes a new one."],
+  ["setup.newToken", "The token in the file setup-token no longer works. Restart the server, and it writes a new one."],
 ]
 
 test("each key of the table has the text of the table", () => {

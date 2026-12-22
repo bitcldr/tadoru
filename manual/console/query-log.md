@@ -152,7 +152,8 @@ The rows scroll in their own box, and the column names stay at the top of the bo
 A privacy setting of the server can stop it from keeping the name or the address of a query. The
 row then says "Hidden by privacy settings" in that column.
 
-If the range has no queries, the page says "No queries in this time range.".
+If the range has no queries, the page says "No queries in this time range.", and how to send the questions of
+your network to this server.
 
 ## Sort the rows
 

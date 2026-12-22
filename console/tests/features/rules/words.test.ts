@@ -32,6 +32,12 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["rules.askRemove", "Remove {{entry}}?"],
   ["rules.undo", "Undo"],
   ["rules.emptyBlock", "No blocked names yet."],
+  ["rules.emptyHelp.block", "Add a name to block it on every device, for example ads.example.net."],
+  ["rules.emptyHelp.allow", "Add a name that a blocklist blocks and that you need, for example shop.example.com."],
+  [
+    "rules.emptyHelp.regex",
+    "Add a pattern to block each name that matches it. For most cases, a blocked name is enough.",
+  ],
   ["rules.emptyAllow", "No allowed names yet."],
   ["rules.emptyRegex", "No patterns yet."],
   ["rules.noMatch", "No entry holds {{text}}."],

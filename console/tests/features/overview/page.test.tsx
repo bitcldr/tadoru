@@ -132,6 +132,32 @@ test("the status icon of the health sits beside the title of the page", async ()
   assert.equal(title.nextElementSibling?.contains(icon), true, "the icon is not beside the title")
 })
 
+// A server that no device asks yet, with the lists that it has.
+function silentServer(lists: unknown[]) {
+  return serve((_request, path) => {
+    if (path === "/api/openapi.json") return documentAnswer("loaded")
+    if (path === "/api/stats/hourly") return json([])
+    if (path === "/api/blocking/sources") return json(lists)
+    return undefined
+  })
+}
+
+test("a range with no query shows what to do next, and a range with queries does not", async () => {
+  silentServer([])
+  const { unmount } = renderPage(Overview, { route: "/", at: "/" })
+  const box = await screen.findByRole("region", { name: words("overview.nextSteps.title") })
+  const links = within(box).getAllByRole("link")
+  assert.deepEqual(
+    links.map((link) => link.textContent),
+    [words("overview.nextSteps.addList"), words("overview.nextSteps.ask")],
+  )
+  unmount()
+  playServer("loaded")
+  renderPage(Overview, { route: "/", at: "/" })
+  await drawn(words("overview.donut.answered"), () => undefined)
+  assert.equal(screen.queryByRole("region", { name: words("overview.nextSteps.title") }), null)
+})
+
 // The reads that say more of their counts: a failure in each hour, top lists that lost the names
 // of some hours, and response times that can be behind.
 function notedServer() {

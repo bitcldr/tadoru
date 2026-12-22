@@ -9,6 +9,10 @@ the time range. Under the cards are the chart "Queries per hour, by answer" and 
 devices per hour". Under them are three top lists. At the bottom are four rings: "How answered",
 "Record types", "Response codes" and "Transports". On a wide screen, they stand two to a row.
 
+On a new server, or when no device asked it in the time range, a box above the cards says what to do
+next: set the address of the server on your router, add a blocklist, and ask a name with the DNS client.
+The step "Add a blocklist" shows only while the server has no list.
+
 ## Choose the time range
 
 At the left of the poll bar are three buttons: "24 hours", "7 days" and "30 days". The page starts with

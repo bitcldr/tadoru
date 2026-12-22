@@ -506,7 +506,7 @@ of a problem come after that. The panel of a list rises from the bottom.
   page cannot show the state of the lists. The words of the server follow. You can still change the
   lists.
 - "No blocklists yet.": `blocking.toml` names no list. An `operator` and an `admin` click "Add a
-  list". A `viewer` sees "An operator can add a list."
+  known list" or "Add a list". A `viewer` sees "An operator can add a list."
 
 ## Errors
 
