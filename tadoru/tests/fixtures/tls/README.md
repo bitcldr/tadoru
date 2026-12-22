@@ -32,6 +32,9 @@ the two `keybag` files, which encrypt nothing.
 | `p256.p12`            | `p256.key` with `p256.crt`                                           |
 | `p256-empty.p12`      | The same with the empty password                                     |
 | `p256-keybag.p12`     | The same with nothing encrypted: a clear key bag in a safe of data   |
+| `p256-other.p12`      | The same with the password `other`                                   |
+| `p256-canary-a.p12`, `p256-canary-b.p12` | The same with the passwords `canary-a-7f3e9b21d4c6` and `canary-b-0a58c2e6f913`, which no word of a restore holds |
+| `p256-nokey.p12`      | `p256.crt` with no key, under `secret`                               |
 | `rsa-1024.p12`        | `rsa-1024.key` with `rsa-1024.crt`                                   |
 | `rsa-2047.p12`        | `rsa-2047.key` with `rsa-2047.crt`                                   |
 | `mismatch.p12`        | `ca.key` with `p256.crt`. The leaf of the file is the P-256 leaf     |

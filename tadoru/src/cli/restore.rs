@@ -3,6 +3,7 @@
 
 use super::archive::read_passphrase;
 use super::config_command::setting_off_line;
+use super::restore_pkcs12::{Checked as Pkcs12Checked, Pkcs12Password};
 use super::restore_query_log::{query_log_source, redactions_reported, tree_lines};
 use super::restore_usable::usable;
 use super::restore_zones::{
@@ -56,14 +57,20 @@ pub(super) fn restore_reporting(
         passphrase_file,
         yes,
         version,
-        (refuse, state::backup::names::Leave::Refuse),
+        (
+            refuse,
+            state::backup::names::Leave::Refuse,
+            Pkcs12Password::Keep,
+        ),
         report,
     )
 }
 
 /// [`restore_reporting`], where `without_mac` says whether a passphrase takes an archive that
-/// carries no MAC, `tadoru restore --without-mac`, and `leave` whether the restore leaves out an
-/// older revision whose names clash in case, `--leave-out-clashing-revisions`.
+/// carries no MAC, `tadoru restore --without-mac`, `leave` whether the restore leaves out an
+/// older revision whose names clash in case, `--leave-out-clashing-revisions`, and `pkcs12`
+/// whether it replaces the only password that may open the PKCS #12 file,
+/// `--replace-pkcs12-password`.
 ///
 /// It runs its steps in order, each named for what it leaves done. A dry run stops at the dry run
 /// of the serial witness, and a run with `--yes` goes on to the mark, the files and the revision.
@@ -73,12 +80,18 @@ pub(super) fn restore_checking(
     passphrase_file: Option<&Path>,
     yes: bool,
     version: &str,
-    choices: (state::backup::WithoutMac, state::backup::names::Leave),
+    choices: (
+        state::backup::WithoutMac,
+        state::backup::names::Leave,
+        Pkcs12Password,
+    ),
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
+    let (without_mac, leave, pkcs12) = choices;
+    let choices = (without_mac, leave);
     // Bound whole: the state root, the lock of the accounts and the claim are held to the return.
     let claimed = claimed(roots)?;
-    setup_checked(&claimed.pinned, roots, "changed")?;
+    let setup = setup_checked(&claimed.pinned, roots, "changed")?;
     let mut staged = staged_archive(
         (archive, &claimed.pinned, yes),
         passphrase_file,
@@ -101,6 +114,15 @@ pub(super) fn restore_checking(
     let (query_log, query_log_lines) =
         query_log_planned(&mut staged, &claimed.pinned, roots, yes, report)?;
     warnings_reported(&staged, report)?;
+    // Whether the restore replaces the only password that opens the PKCS #12 file of the restored
+    // revision: a preview says it, and a run with `--yes` stops here before the wait for the prune.
+    let pkcs12_checked = Pkcs12Checked {
+        staged: &staged,
+        pinned: &claimed.pinned,
+        config_root: &roots.config.path,
+        setup: &setup,
+    };
+    super::restore_pkcs12::checked_early(&pkcs12_checked, (yes, pkcs12), report)?;
     // The list of the redactions whose values the tree of the archive brings back, said and
     // flushed, and kept whole beside the place of the mark, before any change of the run.
     let kept = redactions_reported(
@@ -115,7 +137,7 @@ pub(super) fn restore_checking(
         (roots, archive, &claimed, &marked),
         &staged,
         (query_log.as_ref(), &query_log_lines),
-        (yes, retry, line),
+        (yes, retry, line, pkcs12),
         report,
     );
     // A refusal of a first run before its mark takes the list that it kept away again. While a
@@ -132,7 +154,7 @@ fn rest_of_run(
     (roots, archive, claimed, made): (&Roots, &Path, &Claimed, &std::cell::Cell<bool>),
     staged: &state::backup::Staged,
     (query_log, query_log_lines): (Option<&state::backup::QueryLogPlan>, &[String]),
-    (yes, retry, line): (bool, bool, Option<state::NodeMark>),
+    (yes, retry, line, pkcs12): (bool, bool, Option<state::NodeMark>, Pkcs12Password),
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     // The marker of a publication that stands: a preview reports it and stops, and a run finishes
@@ -237,8 +259,15 @@ fn rest_of_run(
         // publication that the preflight finished.
         state::backup::room_before_mark(staged, &claimed.pinned)
             .map_err(|refusal| format!("this restore is refused: {refusal}"))?;
-        // The setup once more, under the prune, right before the mark.
-        setup_checked(&claimed.pinned, roots, "replaced")?;
+        // The setup and the PKCS #12 file once more, under the prune, right before the mark.
+        let setup = setup_checked(&claimed.pinned, roots, "replaced")?;
+        let pkcs12_checked = Pkcs12Checked {
+            staged,
+            pinned: &claimed.pinned,
+            config_root: &roots.config.path,
+            setup: &setup,
+        };
+        super::restore_pkcs12::checked_before_mark(&pkcs12_checked, pkcs12, report)?;
         marked(
             &claimed.pinned,
             (archive, preflown.mark),

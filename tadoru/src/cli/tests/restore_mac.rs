@@ -38,7 +38,11 @@ fn restored(
         passphrase,
         yes,
         "0.1.0",
-        (without_mac, state::backup::names::Leave::Refuse),
+        (
+            without_mac,
+            state::backup::names::Leave::Refuse,
+            crate::cli::restore_pkcs12::Pkcs12Password::Keep,
+        ),
         &mut report,
     );
     (result, String::from_utf8(report).unwrap())

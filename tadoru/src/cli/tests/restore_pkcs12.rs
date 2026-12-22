@@ -1,10 +1,157 @@
-//! The walk of the path of the PKCS #12 file in the restore check: the paths that the walk cannot
-//! tell, and the walk against the kernel.
+//! The rule of the restore check of the PKCS #12 file, and the walk of its path: the row and the
+//! rank of every pair of tries, the tries of real files, and the paths that the walk cannot tell.
 
 use std::path::{Path, PathBuf};
 
-use crate::cli::restore_pkcs12::{Cannot, Identities, RootId, Walked, same_bytes, walked};
-use front::certificates::testing::fixture;
+use crate::cli::restore_pkcs12::{
+    Cannot, Identities, Rank, RootId, Row, Try, Walked, node_named, row, same_bytes, walked,
+};
+use front::certificates::testing::{fixture, placed};
+use front::certificates::{FileRead, Tried, pkcs12_tried};
+use front::secrets::Held;
+
+/// The rule, written by hand: the row of each pair of tries, the password that the restore leaves
+/// first and the password here second.
+const RULE: &[(Try, Try, Row)] = &[
+    (Try::Accepted, Try::Accepted, Row::Opens),
+    (Try::Accepted, Try::Refused, Row::Opens),
+    (Try::Accepted, Try::Malformed, Row::Opens),
+    (Try::Accepted, Try::Unreadable, Row::Opens),
+    (Try::Refused, Try::Accepted, Row::OnlyHere),
+    (Try::Malformed, Try::Accepted, Row::OnlyHere),
+    (Try::Unreadable, Try::Accepted, Row::OnlyHere),
+    (Try::Unknown, Try::Accepted, Row::CannotTell),
+    (Try::Unknown, Try::Refused, Row::CannotTell),
+    (Try::Unknown, Try::Malformed, Row::CannotTell),
+    (Try::Unknown, Try::Unreadable, Row::CannotTell),
+    (Try::Refused, Try::Unreadable, Row::HereUnreadable),
+    (Try::Malformed, Try::Unreadable, Row::HereUnreadable),
+    (Try::Unreadable, Try::Unreadable, Row::HereUnreadable),
+    (Try::Refused, Try::Refused, Row::Neither),
+    (Try::Refused, Try::Malformed, Row::Neither),
+    (Try::Malformed, Try::Refused, Row::Neither),
+    (Try::Malformed, Try::Malformed, Row::Neither),
+    (Try::Unreadable, Try::Refused, Row::Neither),
+    (Try::Unreadable, Try::Malformed, Row::Neither),
+];
+
+/// The rank of each row, by hand: where a password is set here or does not read, and where none is
+/// set. A password here that does not read is always at stake.
+const RANKS: &[(Row, Rank, Option<Rank>)] = &[
+    (Row::Opens, Rank::Nothing, Some(Rank::Nothing)),
+    (Row::OnlyHere, Rank::Refused, Some(Rank::Line)),
+    (Row::CannotTell, Rank::Consent, Some(Rank::Line)),
+    (Row::HereUnreadable, Rank::Consent, None),
+    (Row::Neither, Rank::Line, Some(Rank::Line)),
+];
+
+/// Every pair of tries gives the row of the table, and each row its rank, where a password is at
+/// stake here and where none is set. A refusal ranks above a consent, a consent above a line, and a
+/// line above nothing. Breaks: take what the restore leaves cannot be told, with a password here
+/// that does not open the file, as a line; rank a consent above a refusal.
+#[test]
+fn every_pair_of_tries_gives_the_row_and_the_rank_of_the_rule() {
+    let all = [
+        Try::Accepted,
+        Try::Refused,
+        Try::Malformed,
+        Try::Unreadable,
+        Try::Unknown,
+    ];
+    let mut seen = 0;
+    for restored in all {
+        for here in all.into_iter().filter(|here| *here != Try::Unknown) {
+            let (.., expected) = RULE
+                .iter()
+                .find(|(r, l, _)| *r == restored && *l == here)
+                .unwrap_or_else(|| panic!("no row of the table for {restored:?}, {here:?}"));
+            assert_eq!(row(restored, here), *expected, "{restored:?}, {here:?}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, RULE.len());
+    for (row, at_stake, unset) in RANKS {
+        assert_eq!(row.rank(true), *at_stake, "{row:?} at stake");
+        if let Some(unset) = unset {
+            assert_eq!(row.rank(false), *unset, "{row:?} with no password here");
+        }
+    }
+    assert!(Rank::Refused > Rank::Consent && Rank::Consent > Rank::Line);
+    assert!(Rank::Line > Rank::Nothing);
+}
+
+/// The try of each password on five real files, by hand: the three files of one chain under
+/// `secret`, `other` and the empty password, the chain with no key, whose MAC opens with `secret`,
+/// and bytes that are no PKCS #12 file. Each pair of the three passwords is tried on each file
+/// once, and the result of each try and the row of the pair are those of the tables. Break: map
+/// `Refused` to `Malformed` in `pkcs12_tried`, and the tries of the files that a wrong password
+/// meets fail, even where the row stays.
+#[test]
+fn the_tries_of_real_files_give_the_rows_of_the_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let passwords = ["secret", "other", ""];
+    let files: [(&str, Vec<u8>, [Tried; 3]); 5] = [
+        (
+            "p256",
+            fixture("p256.p12"),
+            [Tried::Accepted, Tried::Refused, Tried::Refused],
+        ),
+        (
+            "other",
+            fixture("p256-other.p12"),
+            [Tried::Refused, Tried::Accepted, Tried::Refused],
+        ),
+        (
+            "empty",
+            fixture("p256-empty.p12"),
+            [Tried::Refused, Tried::Refused, Tried::Accepted],
+        ),
+        (
+            "nokey",
+            fixture("p256-nokey.p12"),
+            [Tried::Malformed, Tried::Refused, Tried::Refused],
+        ),
+        (
+            "bytes",
+            b"these bytes are no PKCS #12 file".to_vec(),
+            [Tried::Malformed, Tried::Malformed, Tried::Malformed],
+        ),
+    ];
+    let held = |password: &str| match password {
+        "" => Held::Unset,
+        value => Held::Set {
+            value: tadoru_core::Secret::new(value.to_owned()),
+            changed_at: None,
+        },
+    };
+    let of = |tried: Tried| match tried {
+        Tried::Accepted => Try::Accepted,
+        Tried::Refused => Try::Refused,
+        Tried::Malformed => Try::Malformed,
+        Tried::NotTried => Try::Unreadable,
+    };
+    for (name, bytes, expected) in &files {
+        let path = placed(dir.path(), &format!("{name}.p12"), bytes, 0o600);
+        for (r, restored) in passwords.iter().enumerate() {
+            for (l, here) in passwords.iter().enumerate() {
+                let read = pkcs12_tried(&path, None, [&held(restored), &held(here)]);
+                let FileRead::Read { tries } = read else {
+                    panic!("{name}: {read:?}");
+                };
+                assert_eq!(
+                    tries,
+                    [expected[r], expected[l]],
+                    "{name}: {restored:?}, {here:?}"
+                );
+                let (.., wanted) = RULE
+                    .iter()
+                    .find(|(one, other, _)| *one == of(expected[r]) && *other == of(expected[l]))
+                    .unwrap();
+                assert_eq!(row(of(tries[0]), of(tries[1])), *wanted, "{name}");
+            }
+        }
+    }
+}
 
 /// The identities of two roots that no walk of these tests meets.
 fn far_roots() -> (tempfile::TempDir, Identities) {
@@ -321,4 +468,31 @@ fn two_files_are_the_same_only_where_both_read_whole() {
             .expect("a compare waited past its deadline");
         assert_eq!(found, same, "{one:?}, {other:?}");
     }
+}
+
+/// The `node.toml` of the restored revision names no PKCS #12 file only where it is not there. A
+/// `node.toml` whose path does not read, here below a file, refuses with the error and says that
+/// nothing was replaced, and one that names a file gives it. Break: take any error of the look at
+/// the file as no file.
+#[test]
+fn only_a_node_toml_that_is_not_there_names_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    assert_eq!(node_named(&base.join("node.toml")), Ok(None));
+    std::fs::write(base.join("file"), b"x").unwrap();
+    let refused = node_named(&base.join("file/node.toml")).unwrap_err();
+    assert!(
+        refused.starts_with("the node.toml of the restored revision does not read: ")
+            && refused.ends_with(". Nothing was replaced"),
+        "{refused}"
+    );
+    std::fs::write(
+        base.join("node.toml"),
+        "tls_pkcs12_file = '/etc/tadoru/server.p12'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        node_named(&base.join("node.toml")),
+        Ok(Some(PathBuf::from("/etc/tadoru/server.p12")))
+    );
 }

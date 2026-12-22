@@ -271,7 +271,11 @@ fn restored_with(
         None,
         yes,
         "0.1.0",
-        (state::backup::WithoutMac::Refuse, leave),
+        (
+            state::backup::WithoutMac::Refuse,
+            leave,
+            crate::cli::restore_pkcs12::Pkcs12Password::Keep,
+        ),
         &mut report,
     );
     (ran, String::from_utf8(report).unwrap())

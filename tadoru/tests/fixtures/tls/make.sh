@@ -46,6 +46,13 @@ p12() {
 p12 p256.p12 -inkey p256.key -in p256.crt -passout pass:secret
 p12 p256-empty.p12 -inkey p256.key -in p256.crt -passout pass:
 p12 p256-keybag.p12 -inkey p256.key -in p256.crt -keypbe NONE -certpbe NONE -passout pass:secret
+# The same chain under the password `other`, and under two passwords that no word of a restore
+# holds, for the tests of a restore that can replace the password of the file.
+p12 p256-other.p12 -inkey p256.key -in p256.crt -passout pass:other
+p12 p256-canary-a.p12 -inkey p256.key -in p256.crt -passout pass:canary-a-7f3e9b21d4c6
+p12 p256-canary-b.p12 -inkey p256.key -in p256.crt -passout pass:canary-b-0a58c2e6f913
+# The chain with no key: its MAC opens with `secret`, and the reader finds no key in it.
+p12 p256-nokey.p12 -nokeys -in p256.crt -passout pass:secret
 p12 rsa-1024.p12 -inkey rsa-1024.key -in rsa-1024.crt -passout pass:secret
 p12 rsa-2047.p12 -inkey rsa-2047.key -in rsa-2047.crt -passout pass:secret
 # The key of the CA beside the P-256 chain. OpenSSL pairs the key with the CA certificate, and the

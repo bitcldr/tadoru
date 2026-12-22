@@ -47,6 +47,11 @@ pub enum ArchiveCommand {
         /// takes the rest. A rollback to such a revision is refused after the restore.
         #[arg(long)]
         leave_out_clashing_revisions: bool,
+        /// Replace the password of the PKCS #12 file here, `tls_pkcs12_password`, where the
+        /// restore finds that it may be the only password that opens the file that the next start
+        /// reads. Save a copy of the password and of the file first.
+        #[arg(long)]
+        replace_pkcs12_password: bool,
     },
 }
 
@@ -73,6 +78,7 @@ pub fn archive(command: ArchiveCommand, roots: &Roots) -> std::process::ExitCode
             yes,
             without_mac,
             leave_out_clashing_revisions,
+            replace_pkcs12_password,
         } => restore_checking(
             roots,
             &archive,
@@ -87,6 +93,10 @@ pub fn archive(command: ArchiveCommand, roots: &Roots) -> std::process::ExitCode
                 match leave_out_clashing_revisions {
                     true => state::backup::names::Leave::Clashing,
                     false => state::backup::names::Leave::Refuse,
+                },
+                match replace_pkcs12_password {
+                    true => super::restore_pkcs12::Pkcs12Password::Replace,
+                    false => super::restore_pkcs12::Pkcs12Password::Keep,
                 },
             ),
             &mut std::io::stdout(),

@@ -603,8 +603,9 @@ and the Extended DNS Error 18. A restore of one archive onto two nodes gives bot
 second node stopped, or its encrypted zones turned off, until a replace gave it its own identity.
 
 A restore of an older archive can put back an older password beside a PKCS #12 file that changed
-since. Once the server reads a PKCS #12 file, the start then fails, because the file does not open
-with that password.
+since. The start would then fail, because the file does not open with that password. So the restore
+checks the file first, as [The PKCS #12 file and its password](#the-pkcs-12-file-and-its-password)
+says.
 
 The credentials database is the one exception. Without a passphrase it travels in the clear,
 because a backup nobody can take is a backup nobody has. It holds password verifiers and
@@ -1028,7 +1029,78 @@ The check has limits:
 - A mount made after its last check is not seen. Make no mount under a root while a restore runs.
 - A FUSE file system that mirrors a root has a device of its own, and is not seen.
 - A directory inside a root that folds case of its own, as `chattr +F` makes on ext4, passes the
-  check.
+  check. The check of the PKCS #12 file reads that flag on the directories of the file and of its
+  password.
+
+## The PKCS #12 file and its password
+
+A restore with the passphrase replaces the secrets here with those of the archive, and so the
+password `tls_pkcs12_password`. The PKCS #12 file that `tls_pkcs12_file` names is not in the
+archive, unless it lies in a directory of the state root that the archive carries, or in the
+config root. Where the file changed since the backup, the password of the archive may not open it,
+and the next start stops.
+
+So before its mark, the restore reads the file that the next start will read at that path, as the
+restore leaves it, and tries the password of the archive and the password here on it:
+
+- Where the password of the archive opens it, the restore goes on.
+- Where only the password here opens it, the restore is refused.
+- Where the restore cannot tell what the next start reads, it asks for `--replace-pkcs12-password`.
+  It cannot tell where the path passes more than 32 links or a loop, or depends on the process that
+  reads it (`/proc`, `/dev/fd`, or a procfs mounted at another path), or reaches a directory of a
+  root by another path, such as a bind mount of a directory of a root or of the whole root. It also
+  cannot tell where the path lies inside a root through a link or `..`, or where a step of the
+  restore writes, moves or deletes the name. Nor can it tell where a link, or an entry that is
+  neither a file nor a directory, stands at the name of a file that the archive puts in the state
+  root, or on the way to it: the restore refuses to write there after its mark. It cannot tell a name that the walk of the config root skips,
+  a directory that folds case, or a name outside ASCII on a volume that takes two Unicode forms of
+  one name for one name. Nor can it tell where the directories of the secrets, as the restore
+  leaves them, fail the start, or where the password here or the file does not read.
+- Where the restore deletes the file, and the password here opens it or does not read, it asks too:
+  save both.
+- Where no password is set here, the check never stops the restore. It says what it found on a
+  line, such as that no file is there, or that only the empty password opens it.
+
+A file in the config root has two outcomes: the file that the projection of the restored
+configuration writes, and the file there now, which stays if the projection stops before it. The
+restore judges both, unless both are regular files of at most 64 KiB with the same bytes. A file
+there that the generation lacks can be deleted by the projection, so a line says that the restore
+can delete it. A projection that replaces a file that the server did not write keeps a copy in
+`overwritten/` of the state root, but none of a file that the server wrote.
+
+The check reads the file and the passwords again right before the mark, after any wait for a
+backup, and a run again of the same archive checks again. The check covers the file of the restored
+revision alone. Pause every job that rotates the file, a link on its path, or its password, from
+the start of the restore to the next start of the server.
+
+A restore changes `secrets/node/tls_pkcs12_password` last, after every other file that it puts in
+the state root is in place and on disk, a PKCS #12 file in `secrets/` too. So where a run stops
+before its end, by a crash or a write that fails, the old password stays beside the old PKCS #12
+file, and the run again checks that pair again. The check of the free room before the mark counts
+the blocks of that password as taken, since the restore frees them after every other write.
+
+A name that ends in `.restoring`, in any case, is the temporary name of a file that a restore
+places. A backup leaves out no file by its name: it refuses a secret with such a name, and a
+revision that holds a file of the configuration with such a name. It refuses before it writes or
+replaces the archive. If the file is the leftover of a restore that stopped, run that restore again,
+which clears it, or remove the file. Else rename it. Then back up again. A restore refuses an archive
+that holds such a name, before it changes anything. So the restore clears that name only of a
+leftover of a run that stopped.
+
+A refusal, and a request for the flag, say why, and give the ways on:
+
+- Where the archive allows it, restore without `--passphrase-file`: the secrets here stay, and so
+  does this password.
+- Or save a copy of `secrets/node/tls_pkcs12_password` of the state root, and of the PKCS #12 file,
+  in a directory that only you can read, with mode 0600 on each file. Then run again with
+  `--replace-pkcs12-password`.
+
+A run with `--replace-pkcs12-password` replaces the password and says why, before its mark. Once it
+finishes, start the server. If the start stops because no password opens the file, put your saved
+copy of the file back at its path. Then set your saved password with
+`tadoru secret set tls_pkcs12_password`, and start the server again. `tadoru secret set` does not
+check the file. The projection or the archive can leave a file that the password of the archive
+opens: then the start works, and the saved copies are not needed.
 
 ## The serial witness
 

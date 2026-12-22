@@ -381,6 +381,11 @@ enum Command {
         /// takes the rest. A rollback to such a revision is refused after the restore.
         #[arg(long)]
         leave_out_clashing_revisions: bool,
+        /// Replace the password of the PKCS #12 file here, `tls_pkcs12_password`, where the restore
+        /// finds that it may be the only password that opens the file that the next start reads.
+        /// Save a copy of the password and of the file first.
+        #[arg(long)]
+        replace_pkcs12_password: bool,
     },
     /// Rewrite the state file whole, with the server stopped, so the old copies of deleted and
     /// cleared values that the file still holds go. Every row stays.
@@ -777,12 +782,14 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
             yes,
             without_mac,
             leave_out_clashing_revisions,
+            replace_pkcs12_password,
         } => Some(cli::ArchiveCommand::Restore {
             archive,
             passphrase_file,
             yes,
             without_mac,
             leave_out_clashing_revisions,
+            replace_pkcs12_password,
         }),
     }
 }

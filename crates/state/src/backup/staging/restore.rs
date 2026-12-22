@@ -126,6 +126,7 @@ const PLACE_BYTES: u64 = 4096;
 /// the staging folder, which stays until the end, and `telemetry.place`, with [`SLACK`] to spare.
 /// A run calls it after the build of the new state file in the state root, so the free room
 /// already counts that file. The blocks that the sweep surely frees count as free: see [`freed`].
+/// The password that the restore removes after every other write does not.
 /// The refusal says that nothing was replaced.
 pub fn room_before_mark(
     staged: &crate::backup::Staged,
@@ -142,8 +143,12 @@ pub fn room_before_mark(
                 && !under_parts(&entry.path)
         })
         .fold(PLACE_BYTES, |sum, entry| sum.saturating_add(entry.bytes));
+    // The password that the restore changes last goes after every other write, so its blocks free
+    // nothing that those writes can use, and they count as taken.
+    let last = root.path().join(crate::backup::changed_last());
     let removed = crate::backup::would_remove(staged, root.path())?
         .iter()
+        .filter(|path| **path != last)
         .fold(0u64, |sum, path| sum.saturating_add(freed(path)));
     let needed = written.saturating_add(SLACK).saturating_sub(removed);
     let free = free_of_root(root)?;

@@ -509,6 +509,8 @@ fn packed(
         for root in secret_roots.iter().filter(|root| **root != pki) {
             found.extend(walk(root, &what.state_root)?);
         }
+        // A name of the reserved form refuses: no name alone tells a leftover of a cut restore.
+        last::refused_in_a_backup(&found)?;
         for (relative, full) in found {
             // Under its own relative path, not its base name. Two zones with a file
             // called `key` shared one staged name, so both entries in the archive
@@ -1334,9 +1336,14 @@ pub fn put_in_place(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, 
     // run before made and did not flush is made durable by the next run, which no longer finds
     // it. Review found both: the removals went by the path, through any link swapped in after the
     // listing, and a removal that a run before made was never flushed.
-    let sweep = Sweep::of(staged, state_root);
+    //
+    // The password of the PKCS #12 file goes last, after every other file is durable, so a cut
+    // leaves the old password beside the old file ([`last`]).
+    let last = changed_last();
+    let sweep = Sweep::of(staged, state_root).deferring(&last);
     let state = root.handle();
-    for owned in owned_names(staged) {
+    let owned = owned_names(staged);
+    for owned in &owned {
         let relative = Path::new(owned);
         match open_directory(state, relative, &state_root.join(relative)) {
             Ok(opened) => sweep.directory(&opened, relative)?,
@@ -1346,21 +1353,7 @@ pub fn put_in_place(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, 
     }
     flush_directory(state, Path::new(""))?;
 
-    let mut written = Vec::new();
-    for entry in &staged.manifest.entries {
-        // A secret nobody could open stays in the archive rather than being written
-        // back as ciphertext, which would look like a key and not be one. A query log that the
-        // plan leaves out stays there too. The copy of the serial witness is merged, and the parts
-        // of the state file go in through the copy of a part: neither is ever put in place.
-        if !left::placed(staged, &entry.path) {
-            continue;
-        }
-        hooks::writing(&entry.path);
-        hooks::stops::reached(&entry.path, hooks::stops::Side::Before)?;
-        put_file(staged, root, entry)?;
-        written.push(entry.path.clone());
-        hooks::stops::reached(&entry.path, hooks::stops::Side::After)?;
-    }
+    let written = last::put_placed(staged, root, (&sweep, &last), &owned)?;
     // What comes after the files goes by the path: the databases open there, and the revision
     // that records the restore is written there. So the restore stops where the path no longer
     // names the root that holds the files.
@@ -1434,6 +1427,7 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
     // link there is not followed: a planted `.restoring` link was a second way to write outside
     // the roots. Whatever holds the name is removed first, which removes a link itself and not
     // what it points at. Found by review.
+    // No archive carries a path in that form ([`temporary_form`]), so this clears a leftover alone.
     let temporary = Path::new(name).with_extension(left::TEMPORARY);
     match rustix::fs::unlinkat(&directory, temporary.as_os_str(), AtFlags::empty()) {
         Ok(()) | Err(rustix::io::Errno::NOENT) => {}
@@ -1844,6 +1838,8 @@ struct Sweep {
     carried: std::collections::BTreeSet<PathBuf>,
     /// The state root as the operator named it, for the paths that a refusal names.
     root: PathBuf,
+    /// The file that the sweep leaves to [`Sweep::last`], with the directories on its way.
+    deferred: Option<PathBuf>,
 }
 
 /// Why a directory of the sweep did not open, and whether it is missing.
@@ -2041,6 +2037,7 @@ impl Sweep {
                 .map(|entry| entry.path.clone())
                 .collect(),
             root: state_root.to_path_buf(),
+            deferred: None,
         }
     }
 
@@ -2140,7 +2137,7 @@ impl Sweep {
                 kind = FileType::from_raw_mode(stat.st_mode);
             }
             match kind {
-                FileType::RegularFile if !self.removes_file(&path) => {}
+                FileType::RegularFile if !self.removes_file(&path) || self.defers_file(&path) => {}
                 FileType::RegularFile => {
                     rustix::fs::unlinkat(directory, name.as_os_str(), AtFlags::empty()).map_err(
                         |error| {
@@ -2158,7 +2155,7 @@ impl Sweep {
                         open_directory(directory, Path::new(&name), &self.root.join(&path))?;
                     self.directory(&child, &path)?;
                     drop(child);
-                    if !self.keeps(&path) {
+                    if !self.keeps(&path) && !self.defers_above(&path) {
                         rustix::fs::unlinkat(directory, name.as_os_str(), AtFlags::REMOVEDIR)
                             .map_err(|error| {
                                 failed_at(
@@ -2279,6 +2276,10 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
     // as a prefix.
     let mut buffer = [0u8; FIRST_PART_BYTES];
     let first = folded_first(first_raw, &mut buffer);
+
+    if temporary_form(path) {
+        return Err(refused(last::TEMPORARY_REFUSAL));
+    }
 
     // A first part that only a node writes, which no archive holds ([`reserved`]), and any path
     // below the name of the old query log, which an archive holds as one file at most.
@@ -3024,6 +3025,8 @@ pub use hooks::stops;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use hooks::{names as names_testing, older_archive};
 pub mod kept_list;
+mod last;
+use last::{changed_last, temporary_form};
 mod left;
 pub use left::{Left, Why, directory_mode_left, left_at, passphrase_can_be_left_out};
 mod mac;

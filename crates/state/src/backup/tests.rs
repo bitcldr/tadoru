@@ -2711,3 +2711,195 @@ fn a_start_that_replaces_the_state_file_waits_for_a_backup() {
     assert_ne!(std::fs::metadata(&file).unwrap().ino(), inode);
     assert!(root.join("state.sqlite.damaged").exists());
 }
+
+/// The password of the PKCS #12 file goes last. Where the archive does not carry it, it stands
+/// while the restore writes each other file, and goes at the end with `secrets/node`, which the
+/// archive does not carry either, while another file there that the archive does not carry is gone
+/// before the first write. Where the archive carries it, it keeps its bytes of here until it is the
+/// last file written. Break: sweep and place the password with the rest.
+#[test]
+fn a_restore_changes_the_password_of_the_pkcs12_file_last() {
+    for carried in [false, true] {
+        let (dir, what) = a_server();
+        let node = what.state_root.join("secrets/node");
+        let password = what.state_root.join(changed_last());
+        std::fs::create_dir_all(&node).unwrap();
+        if carried {
+            std::fs::write(&password, "the password of the archive").unwrap();
+        }
+        let archive = dir.path().join("backup.tar.gz");
+        write(&what, &archive).unwrap();
+        let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+        std::fs::write(&password, "the password here").unwrap();
+        let extra = node.join("extra");
+        std::fs::write(&extra, "a file that the archive does not carry").unwrap();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let record = {
+            let (seen, password, extra) =
+                (std::rc::Rc::clone(&seen), password.clone(), extra.clone());
+            move |relative: &Path| {
+                seen.borrow_mut().push((
+                    relative.to_path_buf(),
+                    std::fs::read_to_string(&password).ok(),
+                    extra.exists(),
+                ));
+            }
+        };
+        hooks::WRITING.with(|hook| *hook.borrow_mut() = Some(Box::new(record)));
+        let pinned = PinnedRoot::open(&what.state_root).unwrap();
+        let placed = put_in_place(&staged, &pinned);
+        hooks::WRITING.with(|hook| *hook.borrow_mut() = None);
+        placed.unwrap();
+        let seen = seen.borrow();
+        let (last, others) = match carried {
+            true => seen
+                .split_last()
+                .map(|(last, others)| (Some(last), others))
+                .unwrap(),
+            false => (None, &seen[..]),
+        };
+        assert!(!others.is_empty(), "{carried}: {seen:?}");
+        for (path, held, there) in others {
+            assert_ne!(*path, changed_last(), "{carried}: {seen:?}");
+            assert_eq!(
+                held.as_deref(),
+                Some("the password here"),
+                "{carried}: {path:?}"
+            );
+            assert!(!there, "{carried}: {path:?}");
+        }
+        match last {
+            Some((path, ..)) => {
+                assert_eq!(*path, changed_last());
+                assert_eq!(
+                    std::fs::read_to_string(&password).unwrap(),
+                    "the password of the archive"
+                );
+            }
+            None => assert!(!node.exists(), "{seen:?}"),
+        }
+    }
+}
+
+/// The form of a temporary name of a restore is reserved, in any case. The check of an archive
+/// refuses a path with a part in it, as the temporary name of the password, a directory at it with
+/// a file below, the name of the fallback of an older build beside it, the same in upper or mixed
+/// case, which a directory that folds case takes for it, and `ſ` for `s` under `generations/`. So no
+/// placement clears a carried path. A name with `restoring` that is not its extension passes.
+/// Breaks: drop the refusal of the check; compare the extension in lower case alone.
+#[test]
+fn the_temporary_form_is_reserved_in_an_archive() {
+    for refused in [
+        "secrets/node/tls_pkcs12_password.restoring",
+        "secrets/node/tls_pkcs12_password.restoring/x",
+        "secrets/node/tls_pkcs12_password.1.restoring",
+        "pki/server.restoring",
+        "generations/1/server.restoring",
+        "secrets/node/tls_pkcs12_password.RESTORING/x",
+        "secrets/node/tls_pkcs12_password.Restoring",
+        "generations/1/server.re\u{17f}toring",
+    ] {
+        let error = check_path(Path::new(refused)).expect_err(refused);
+        assert!(
+            error.to_string().contains(last::TEMPORARY_REFUSAL),
+            "{refused}: {error}"
+        );
+    }
+    for passes in [
+        "secrets/node/restoring.txt",
+        "generations/1/restoring",
+        "generations/1/server.restorings",
+        "generations/1/server.restorin",
+    ] {
+        check_path(Path::new(passes)).unwrap();
+    }
+}
+
+/// A directory at the path of the password of the PKCS #12 file, empty, where the archive owns
+/// `secrets/` and carries no password: the first sweep removes it as any directory that the
+/// archive does not carry, so the last step has nothing to remove and each run finishes. Break:
+/// keep a directory at the path of the deferred file in the first sweep, and the last step fails.
+#[test]
+fn a_directory_at_the_path_of_the_password_does_not_stop_the_restore() {
+    let (dir, what) = a_server();
+    let archive = dir.path().join("backup.tar.gz");
+    write(&what, &archive).unwrap();
+    let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+    let password = what.state_root.join(changed_last());
+    std::fs::create_dir_all(&password).unwrap();
+    for run in 0..2 {
+        let pinned = PinnedRoot::open(&what.state_root).unwrap();
+        put_in_place(&staged, &pinned).unwrap_or_else(|error| panic!("run {run}: {error}"));
+        assert!(!password.exists(), "run {run}");
+    }
+}
+
+/// The room check before the mark counts the blocks of a file that the sweep removes as free, but
+/// not those of the password of the PKCS #12 file, which goes after every other write. Here a
+/// password of 1 MiB that the archive does not carry leaves the room needed as it is, while a
+/// file of 1 MiB beside it lowers it by its blocks. Break: count the blocks of the password too.
+#[test]
+fn the_room_check_does_not_count_the_password_that_goes_last() {
+    use crate::backup::staging::hooks::FREE;
+    const MIB: usize = 1024 * 1024;
+    let (dir, what) = a_server();
+    let archive = dir.path().join("backup.tar.gz");
+    write(&what, &archive).unwrap();
+    let node = what.state_root.join("secrets/node");
+    std::fs::create_dir_all(&node).unwrap();
+    let pinned = PinnedRoot::open(&what.state_root).unwrap();
+    let needed = |files: &[&str]| {
+        for name in ["tls_pkcs12_password", "extra"] {
+            let _ = std::fs::remove_file(node.join(name));
+        }
+        for name in files {
+            std::fs::write(node.join(name), vec![7u8; MIB]).unwrap();
+        }
+        let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+        FREE.with(|hook| *hook.borrow_mut() = vec![(what.state_root.clone(), 0)]);
+        let refused = room_before_mark(&staged, &pinned).unwrap_err().to_string();
+        FREE.with(|hook| hook.borrow_mut().clear());
+        let words = refused.split("needs ").nth(1).unwrap_or_default();
+        words
+            .split(' ')
+            .next()
+            .and_then(|count| count.parse::<u64>().ok())
+            .unwrap_or_else(|| panic!("{refused}"))
+    };
+    let alone = needed(&[]);
+    assert_eq!(needed(&["tls_pkcs12_password"]), alone);
+    let blocks = {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::write(node.join("extra"), vec![7u8; MIB]).unwrap();
+        std::fs::metadata(node.join("extra")).unwrap().blocks() * 512
+    };
+    assert!(blocks > 0, "the file system of the test");
+    assert_eq!(needed(&["extra"]), alone.saturating_sub(blocks));
+}
+
+/// A secret whose name has the reserved form, in lower case as `server.restoring`, which can be a
+/// bundle that the node uses, or in another case as `other.RESTORING`, makes the backup refuse with
+/// words that name it and say what to do. The archive that stood at the path keeps its bytes. A
+/// name alone tells no leftover of a cut restore, so nothing is left out by its name. Break: leave
+/// out a name in lower case, and the backup replaces the archive with one that lacks the bundle.
+#[test]
+fn a_backup_refuses_a_secret_of_the_reserved_form() {
+    for name in ["server.restoring", "other.RESTORING"] {
+        let (dir, what) = a_server();
+        let archive = dir.path().join("backup.tar.gz");
+        write(&what, &archive).unwrap();
+        let before = std::fs::read(&archive).unwrap();
+        std::fs::write(
+            what.state_root.join("secrets/dnssec").join(name),
+            "a bundle",
+        )
+        .unwrap();
+        let refused = write(&what, &archive).unwrap_err().to_string();
+        assert!(
+            refused.contains(&format!("secrets/dnssec/{name}"))
+                && refused.contains(last::RESERVED_IN_A_BACKUP),
+            "{name}: {refused}"
+        );
+        assert_eq!(std::fs::read(&archive).unwrap(), before, "{name}");
+    }
+}

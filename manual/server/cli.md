@@ -2313,10 +2313,10 @@ tadoru restore tadoru-backup.tar.gz --data-dir ./data --runtime-dir ./data/run \
   --passphrase-file ./passphrase --yes
 ```
 
-| Command             | Argument   | Options                                                                                    |
-| ------------------- | ---------- | ------------------------------------------------------------------------------------------ |
-| `backup`            |            | `--output PATH`, `--include-telemetry`, `--passphrase-file PATH`                           |
-| `restore <archive>` | An archive | `--passphrase-file PATH`, `--yes`, `--without-mac`, `--leave-out-clashing-revisions`       |
+| Command             | Argument   | Options                                                                                                           |
+| ------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------- |
+| `backup`            |            | `--output PATH`, `--include-telemetry`, `--passphrase-file PATH`                                                  |
+| `restore <archive>` | An archive | `--passphrase-file PATH`, `--yes`, `--without-mac`, `--leave-out-clashing-revisions`, `--replace-pkcs12-password` |
 
 `backup` without `--output` writes a name with the date in the current directory. It works with the
 server running and says so in its output. It refuses a state root with no `state.sqlite` until the
@@ -2345,6 +2345,13 @@ flag. With it, the restore writes no file of such a revision, says on a line whi
 leaves out, and removes that revision here. A rollback to it is refused after the restore. It
 takes no pair in the revision that the archive restores: no restore takes that archive. A backup of
 this build leaves such a revision out by itself.
+
+`--replace-pkcs12-password` lets a restore replace the password `tls_pkcs12_password` here where
+the password may be the only one that opens the PKCS #12 file of the restored revision. Without
+it, such a restore refuses, or asks for the flag where it cannot tell what the next start reads.
+Save a copy of the password and of the file first. [The PKCS #12 file and its
+password](backup.md#the-pkcs-12-file-and-its-password) says what the restore checks and what to do
+after a run with the flag.
 
 `restore` refuses a setup that it does not support before it changes anything: a root that another
 user owns or can write, a mount point below the state root or the config root, two roots that

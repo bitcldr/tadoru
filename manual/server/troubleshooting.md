@@ -3122,6 +3122,17 @@ tadoru: ./data/config/node.toml, setting tls_pkcs12_file: node.toml: tls_pkcs12_
 Each refusal of the file or of its password names `node.toml` as its `file` and `tls_pkcs12_file`
 as its `setting`.
 
+A restore refuses to replace the only password that opens the file, before it replaces anything:
+
+```
+tadoru: this restore is refused: the restored revision names the PKCS #12 file /etc/tadoru/tls/server.p12, and the password here, ./data/state/secrets/node/tls_pkcs12_password, is the only one that opens it: the password of the archive does not open the file there now, which the restore leaves at the PKCS #12 file /etc/tadoru/tls/server.p12. The password here opens it, and the restore replaces it. Nothing was replaced. Restore without --passphrase-file: the secrets here stay, and so does this password. Or save a copy of ./data/state/secrets/node/tls_pkcs12_password, and of /etc/tadoru/tls/server.p12, in a directory that only you can read, with mode 0600 on each file. Then run again with --replace-pkcs12-password.
+```
+
+Where the restore cannot tell what the next start reads, it says `this restore asks for
+--replace-pkcs12-password`, with the reason. Restore without `--passphrase-file` where the words
+offer it, so the password here stays. Or save both files and run again with the flag, as
+[The PKCS #12 file and its password](backup.md#the-pkcs-12-file-and-its-password) says.
+
 A restore also refuses a setup that it does not support, with `this restore is refused:` and `A
 restore supports this setup:`. Give each root to the user of the server, with no write for its group
 or others. Remove a mount point below a root, move one root out of the other, or move both roots to a
@@ -4374,6 +4385,8 @@ server makes it at its start, as its own user, with mode 0644. These refusals na
 | `is a side file of a database, which no backup writes` | The archive is not one that `tadoru backup` wrote: a backup copies each database through SQLite as one file, with no `-wal`, `-shm` or `-journal` beside it. Use an archive that it wrote |
 | `holds a part outside ASCII outside generations/` | The archive is not one that `tadoru backup` wrote: outside `generations/`, every name that a backup writes is ASCII, and a volume that folds Unicode reads some other names as those names. Use an archive that it wrote |
 | `is beside the state root in the archive, where a backup writes nothing but its manifest` | The archive is not one that `tadoru backup` wrote. Use one that it wrote |
+| `has a name that ends in .restoring in some case, the form of the temporary name of a file that a restore places, which no archive may hold` | A backup found a secret with such a name, such as `server.restoring` or `x.RESTORING`. No restore takes an archive that holds it, and a name alone cannot show that the file is a leftover. If it is the leftover of a restore that stopped, run that restore again, which clears it, or remove it. Else rename it. Then back up again. The archive that stood at the path stays |
+| `has a part that ends in .restoring, the form of the temporary name of a file that a restore places, which no backup writes` | A restore writes each file under that name first, so no archive may hold one, in any case. In a backup, a file of the configuration has such a name: rename it, and back up again. In a restore, use an archive that `tadoru backup` wrote |
 | `is a link, which no backup writes` | The archive is not one that `tadoru backup` wrote: a backup writes no link. Use one that it wrote |
 | `is a hard link, which no backup writes` | The archive is not one that `tadoru backup` wrote: a backup writes plain files alone. Use one that it wrote |
 | `is in the archive and not in its manifest, which no backup writes` | The archive holds a file or a directory that its manifest does not list. A backup lists every file it writes, so somebody added it. Use another archive |
