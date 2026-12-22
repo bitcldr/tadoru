@@ -13,6 +13,7 @@ use tadoru_core::UnixSeconds;
 use dns_proto::Serial;
 use tadoru_core::ChangeOrigin;
 
+use super::hooks;
 use crate::command::StoppedHandle;
 use crate::command::ZonesHandle;
 use crate::command::journal::updates::{Head, ZoneRecord};
@@ -894,8 +895,7 @@ impl ConfigManager {
     /// read: the scan then reads the marks as not known, and keeps every waiting command. The
     /// recovery tries the thaws again after its loop, where the generation reads again.
     pub(in crate::command) fn finish_running_thaws(&self) -> Vec<zone::ZoneId> {
-        #[cfg(test)]
-        if FAIL_RUNNING_THAWS.with(|fail| fail.replace(false)) {
+        if hooks::running_thaws_fail() {
             return Vec::new();
         }
         let Ok(Some(revision)) = self.generations.current() else {
@@ -956,14 +956,10 @@ impl ConfigManager {
         thaw: &ThawRecord,
         generation: &crate::generation::ConfigGeneration,
     ) -> Result<Waits, String> {
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-        if FAIL_THAW_APPEND.with(|fail| fail.replace(false)) {
-            return Err("a write that fails, for a test".to_string());
+        if let Some(problem) = hooks::thaw_append_fails() {
+            return Err(problem);
         }
-        #[cfg(test)]
-        if REPLACE_BEFORE_THAW_APPEND.with(|replace| replace.replace(false)) {
-            replace_journal_for_a_test(&self.journal_path(zone));
-        }
+        hooks::before_thaw_append(self, zone);
         let Some(marks) = generation
             .journals
             .iter()
@@ -1326,64 +1322,11 @@ fn holds_thaw(
         })
 }
 
+// The hooks of the thaws that the tests of this crate name here.
 #[cfg(test)]
-thread_local! {
-    /// Set by a test to put another journal of the zone, with the same transactions and another
-    /// id, in place of its journal before the next append of a thaw.
-    pub(in crate::command) static REPLACE_BEFORE_THAW_APPEND: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-}
-
-/// The journal at `path` written again with another id, for a test.
-#[cfg(test)]
-pub(in crate::command) fn replace_journal_for_a_test(path: &std::path::Path) {
-    let Ok(bytes) = std::fs::read(path) else {
-        return;
-    };
-    let Ok(reading) = zone::journal::read(&bytes) else {
-        return;
-    };
-    let mut out = Vec::new();
-    zone::journal::Header {
-        id: zone::journal::JournalId::new([0x55; 16]),
-        ..reading.header
-    }
-    .write(&mut out);
-    for (transaction, _) in &reading.transactions {
-        if transaction.write(&mut out).is_err() {
-            return;
-        }
-    }
-    let _ = std::fs::write(path, out);
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Whether the next read of the running generation before the scan of the recovery fails on
-    /// this thread, as a read error of a moment fails it, for a test.
-    pub(in crate::command) static FAIL_RUNNING_THAWS: std::cell::Cell<bool> = const {
-        std::cell::Cell::new(false)
-    };
-}
-
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-thread_local! {
-    /// Set by a test to fail the next append of a thaw.
-    pub(in crate::command) static FAIL_THAW_APPEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Fail the next append of a thaw on this thread, for a test of the binary, which cannot fill a
-/// disk.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub fn fail_next_thaw_append_for_tests() {
-    FAIL_THAW_APPEND.with(|fail| fail.set(true));
-}
-
-/// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-fn fail_next_thaw_append_for_tests() {}
+pub(in crate::command) use hooks::{
+    FAIL_RUNNING_THAWS, FAIL_THAW_APPEND, REPLACE_BEFORE_THAW_APPEND, replace_journal_for_a_test,
+};
 
 /// The text of `document`, the `records.zone` of `read`, with the serial of its SOA record moved to
 /// `serial` and nothing else changed ([`zone::Document::apply`]): the thaw with `--serial-bump` and

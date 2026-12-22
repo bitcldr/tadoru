@@ -14,6 +14,7 @@ pub use zone_store::journal::prune::{
 
 use tadoru_core::ChangeOrigin;
 
+use super::hooks;
 use crate::command::StoppedHandle;
 use crate::command::UpdateFailed;
 use crate::command::ZonesHandle;
@@ -297,10 +298,7 @@ impl StoppedHandle<'_> {
         if let Some(refused) = self.manager.serving_refusal(live) {
             return Err(refused);
         }
-        #[cfg(test)]
-        if let Some(hook) = BEFORE_STOPPED_LOCK.with(|hook| hook.borrow_mut().take()) {
-            hook();
-        }
+        hooks::before_stopped_lock();
         // Right after the lock: the same check again, so a writer that published while this waited
         // for the lock is seen before anything is tried, then a zone that owes the result of a
         // change of records, and then the try of every other result.
@@ -776,10 +774,7 @@ impl crate::command::Locked<'_> {
         head: JournalMark,
         current: Option<Revision>,
     ) -> Result<CheckpointFiles, CommandError> {
-        #[cfg(test)]
-        if PANIC_BEFORE_STAGING.with(|panic| panic.replace(false)) {
-            panic!("a staging that panics before it takes the build, for a test");
-        }
+        hooks::before_staging();
         let prepared = self
             .checkpoints
             .lock()
@@ -807,8 +802,7 @@ impl crate::command::Locked<'_> {
         current: Option<u64>,
         asked: Asked,
     ) -> Result<CheckpointFiles, CommandError> {
-        #[cfg(test)]
-        CHECKPOINT_BUILDS.with(|builds| builds.set(builds.get() + 1));
+        hooks::checkpoint_built();
         let Some(revision) = current else {
             return Err(refused(self, zone, "no revision runs"));
         };
@@ -971,8 +965,7 @@ impl crate::command::Locked<'_> {
         parts: &settings::zones::Parts<'_>,
         asked: Asked,
     ) -> Result<zone::Zone, CommandError> {
-        #[cfg(test)]
-        CHECKPOINT_REPLAYS.with(|replays| replays.set(replays.get() + 1));
+        hooks::checkpoint_replayed();
         let root = &self.roots.config.path;
         let served = settings::zones::one(root, zone, parts)?;
         let recorded = crate::command::journal::updates::ZoneRecord::in_generation(record, zone);
@@ -1009,24 +1002,12 @@ impl crate::command::Locked<'_> {
     }
 }
 
+// The hooks of the checkpoints that the tests of this crate name here.
 #[cfg(test)]
-thread_local! {
-    /// How many times a checkpoint on this thread replayed its journal, for the tests that hold
-    /// it to the zone served at the head.
-    pub(in crate::command) static CHECKPOINT_REPLAYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// How many times a checkpoint on this thread built its files.
-    pub(in crate::command) static CHECKPOINT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// How many times a trigger on this thread counted the records of a zone one by one.
-    pub(in crate::command) static RECORD_COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Whether the next staging of a checkpoint on this thread panics before it takes the build.
-    pub(in crate::command) static PANIC_BEFORE_STAGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// What a test runs once in a checkpoint with the server stopped on this thread, after its
-    /// first check that no server runs and before it takes the lock of the applier.
-    pub(in crate::command) static BEFORE_STOPPED_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-    /// How many times the tick on this thread read a zone for its trigger.
-    pub(in crate::command) static TRIGGER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
+pub(in crate::command) use hooks::{
+    BEFORE_STOPPED_LOCK, CHECKPOINT_BUILDS, CHECKPOINT_REPLAYS, GAUGE_READS, PANIC_BEFORE_STAGING,
+    RECORD_COUNTS, TRIGGER_READS,
+};
 
 /// Clears the build of the checkpoint that runs when it is dropped, on every way out of the
 /// checkpoint.
@@ -1191,7 +1172,7 @@ fn retry_step(limits: Limits, records: u64) -> u64 {
 pub(in crate::command) struct Limits {
     pub(in crate::command) transactions: u64,
     pub(in crate::command) bytes: u64,
-    replay: u64,
+    pub(super) replay: u64,
 }
 
 impl Default for Limits {
@@ -1442,15 +1423,6 @@ impl ConfigManager {
         self.clocks().0
     }
 
-    /// Make the wall clock of the quiet triggers `wall`, for a test.
-    #[cfg(test)]
-    pub(in crate::command) fn set_wall_clock_for_tests(&self, wall: fn() -> i64) {
-        self.checkpoints
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .wall = wall;
-    }
-
     /// The journal file of `zone` in the state root.
     pub(in crate::command) fn journal_path(&self, zone: &zone::ZoneId) -> std::path::PathBuf {
         self.roots
@@ -1467,26 +1439,6 @@ impl ConfigManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .limits
-    }
-
-    /// Make the bound that a read of the gauge settles past `settle`, for a test that counts the
-    /// reads of samples a few milliseconds apart.
-    #[cfg(test)]
-    pub(in crate::command) fn set_gauge_settle_for_tests(&self, settle: std::time::Duration) {
-        self.checkpoints
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .gauge_settle = settle;
-    }
-
-    /// Make the limit of the replay `replay`, for a test whose zone holds a few records.
-    #[cfg(test)]
-    pub(in crate::command) fn set_checkpoint_replay_for_tests(&self, replay: u64) {
-        self.checkpoints
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .limits
-            .replay = replay;
     }
 
     /// The size of `zone` in records as this process serves it, which the work of the replay
@@ -1544,8 +1496,7 @@ impl ConfigManager {
 
     /// The records of `zone` as this process serves it, counted one by one.
     fn served_records(&self, zone: &zone::ZoneId) -> u64 {
-        #[cfg(test)]
-        RECORD_COUNTS.with(|counts| counts.set(counts.get() + 1));
+        hooks::records_counted();
         self.live.as_ref().map_or(0, |live| {
             live.load()
                 .zones
@@ -1573,8 +1524,7 @@ impl ConfigManager {
     /// What a trigger reads of `zone` under revision `revision`, where `policy` says whether the
     /// zone has an update policy.
     fn trigger_reading(&self, zone: &zone::ZoneId, revision: Revision, policy: bool) -> Trigger {
-        #[cfg(test)]
-        TRIGGER_READS.with(|reads| reads.set(reads.get() + 1));
+        hooks::trigger_read();
         let Ok(Some(record)) = self.recorded_generation(revision) else {
             return Trigger::Unread;
         };
@@ -1853,8 +1803,7 @@ impl ConfigManager {
         let mut read = match cached {
             Some(GaugeEntry::File(read)) if read.key == key && read.settled => read,
             _ => {
-                #[cfg(test)]
-                GAUGE_READS.with(|reads| reads.set(reads.get() + 1));
+                hooks::gauge_read();
                 GaugeRead {
                     key,
                     settled: key.changed_before(started, settle),
@@ -2451,12 +2400,6 @@ fn whole_journal(zone: &zone::ZoneId, bytes: &[u8]) -> Option<(zone::journal::He
     Some((reading.header, sequences))
 }
 
-#[cfg(test)]
-thread_local! {
-    /// How many times this thread read a journal file for the gauge, for a test.
-    pub(in crate::command) static GAUGE_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
 /// The checkpoints of the zones: those that are due, and those that failed, with the limits and
 /// the wall clock of the triggers, and the reads that the gauge `dns_journal_transactions` keeps
 /// between two samples.
@@ -2469,13 +2412,13 @@ pub(in crate::command) struct Checkpoints {
     /// What the gauge keeps of the journal of each zone between two samples.
     pub(in crate::command) gauge: std::collections::HashMap<zone::ZoneId, GaugeEntry>,
     /// [`GAUGE_SETTLE`], or another bound for a test.
-    gauge_settle: std::time::Duration,
+    pub(super) gauge_settle: std::time::Duration,
     /// The bound of the text of each zone at its head, carried the same way.
     pub(in crate::command) texts: std::collections::HashMap<zone::ZoneId, super::room::TextBound>,
     /// The caps that the room of every zone is held to.
     pub(in crate::command) caps: super::room::Caps,
     pub(in crate::command) limits: Limits,
-    wall: fn() -> i64,
+    pub(super) wall: fn() -> i64,
     /// The build of the checkpoint that runs, for the staging of its command.
     pub(in crate::command) prepared: Option<Prepared>,
 }

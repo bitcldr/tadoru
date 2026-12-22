@@ -147,7 +147,7 @@ fn a_release_account_command_ignores_the_stop_before_a_cut() {
 
 /// The texts that only a hook of a test holds: the variables that a hook reads, and the words of
 /// a fault, a stop or a panic of a hook. A release binary holds none of them.
-const HOOK_TEXTS: [&str; 31] = [
+const HOOK_TEXTS: [&str; 33] = [
     "TADORU_TEST_REWRITE_FAULT",
     "TADORU_TEST_REWRITE_EUID",
     "TADORU_TEST_AUTH_STOP_BEFORE_CUT",
@@ -179,6 +179,8 @@ const HOOK_TEXTS: [&str; 31] = [
     "an entry that does not read, for a test",
     "(a failure of a test)",
     "a crash before the ",
+    "a step that fails, for a test",
+    "a failure after the record, for a test",
 ];
 
 /// Whether `bytes` holds `text`.

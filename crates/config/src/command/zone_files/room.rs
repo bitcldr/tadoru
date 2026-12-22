@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tadoru_core::Revision;
 
+use super::hooks;
 use crate::command::journal::updates::Head;
 use crate::command::{ConfigManager, UpdateFailed};
 use crate::generation::{ConfigGeneration, FileEntry, FileSet};
@@ -37,7 +38,7 @@ impl Default for Caps {
 /// zone served is a function of these, so a revision that changes none of them keeps the bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::command) struct BoundKey {
-    place: Option<(state::JournalPlace, [u8; 32])>,
+    pub(super) place: Option<(state::JournalPlace, [u8; 32])>,
     records: [u8; 32],
     meta: [u8; 32],
 }
@@ -45,8 +46,8 @@ pub(in crate::command) struct BoundKey {
 /// [`zone::Zone::text_bound`] of a zone as this process served it, under the key it was counted for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::command) struct TextBound {
-    key: BoundKey,
-    octets: u64,
+    pub(super) key: BoundKey,
+    pub(super) octets: u64,
 }
 
 /// The bound of a zone after a change, with the files it was counted for, which the place of the
@@ -54,15 +55,7 @@ pub(in crate::command) struct TextBound {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::command) struct Carried {
     key: BoundKey,
-    octets: u64,
-}
-
-impl Carried {
-    /// The bound that the change carries, for a test.
-    #[cfg(test)]
-    pub(in crate::command) fn octets(&self) -> u64 {
-        self.octets
-    }
+    pub(super) octets: u64,
 }
 
 /// Why a change leaves no room for a checkpoint.
@@ -147,8 +140,7 @@ impl<'a> Index<'a> {
 
 /// [`zone::Zone::text_bound`] of `zone`, counted record by record, which a test counts.
 fn counted(zone: &zone::Zone) -> u64 {
-    #[cfg(test)]
-    TEXT_COUNTS.with(|counts| counts.set(counts.get() + 1));
+    hooks::text_counted();
     zone.text_bound()
 }
 
@@ -240,15 +232,6 @@ impl ConfigManager {
             .caps
     }
 
-    /// Make the caps of the room `file` and `set`, for a test whose zones hold a few records.
-    #[cfg(test)]
-    pub(in crate::command) fn set_room_for_tests(&self, file: u64, set: u64) {
-        self.checkpoints
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .caps = Caps { file, set };
-    }
-
     /// [`zone::Zone::text_bound`] of `served`, the zone `id` as the snapshot serves it, which the
     /// files and the place of `key` give. Counted record by record once, and kept for that key where `keep` says so.
     fn text_bound_of(
@@ -277,45 +260,6 @@ impl ConfigManager {
             .get(id)
             .filter(|kept| kept.key == key)
             .map(|kept| kept.octets)
-    }
-
-    /// The bound of the text of zone `id` that this process keeps, for a test.
-    #[cfg(test)]
-    pub(in crate::command) fn kept_text_bound(&self, id: &zone::ZoneId) -> Option<u64> {
-        self.checkpoints
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .texts
-            .get(id)
-            .map(|kept| kept.octets)
-    }
-
-    /// The digest of the journal in the key of the bound of `id` that this process keeps, for a
-    /// test.
-    #[cfg(test)]
-    pub(in crate::command) fn kept_history(&self, id: &zone::ZoneId) -> Option<[u8; 32]> {
-        self.checkpoints
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .texts
-            .get(id)
-            .and_then(|kept| kept.key.place)
-            .map(|(_, history)| history)
-    }
-
-    /// Keep `octets` as the bound of `id` at its head and its files, for a test that makes the
-    /// kept bound drift.
-    #[cfg(test)]
-    pub(in crate::command) fn set_text_bound_for_tests(&self, id: &zone::ZoneId, octets: u64) {
-        if let Some(kept) = self
-            .checkpoints
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .texts
-            .get_mut(id)
-        {
-            kept.octets = octets;
-        }
     }
 
     /// Move the key of the cached text bound of zone `id` at `place` from the history `old` to
@@ -931,8 +875,7 @@ impl crate::command::Locked<'_> {
                  same, and each update that grows a zone is refused until there is room again.",
             );
             tracing::warn!(needs = total, holds = caps.set, "{problem}");
-            #[cfg(test)]
-            ROOM_WARNINGS.with(|warnings| warnings.set(warnings.get() + 1));
+            hooks::room_warned();
             return Ok(());
         }
         Err(crate::command::CommandError::Invalid(
@@ -945,10 +888,6 @@ impl crate::command::Locked<'_> {
     }
 }
 
+// The counts of the room that the tests of this crate name here.
 #[cfg(test)]
-thread_local! {
-    /// How many times this thread counted the bound of a zone record by record.
-    pub(in crate::command) static TEXT_COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// How many times this thread warned that a rollback or a restore passes the room of the set.
-    pub(in crate::command) static ROOM_WARNINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
+pub(in crate::command) use super::hooks::{ROOM_WARNINGS, TEXT_COUNTS};

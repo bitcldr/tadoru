@@ -8,6 +8,7 @@ use tadoru_core::{CommandId, CommandState};
 use zone::Origin;
 use zone::journal::Header;
 
+use super::hooks;
 use crate::command::StoppedHandle;
 use crate::command::secondaries::Journalless;
 use crate::command::{CommandError, ConfigManager};
@@ -943,12 +944,8 @@ impl ConfigManager {
         let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let directory = zones_dir.join(zone.as_str());
         let path = directory.join(FILE);
-        if step_fails_for_a_test(3) {
-            return Err(work.unfinished(
-                zone,
-                "move its old journal aside",
-                &"a step that fails, for a test",
-            ));
+        if let Some(problem) = hooks::step_fails(3) {
+            return Err(work.unfinished(zone, "move its old journal aside", &problem));
         }
         if std::fs::symlink_metadata(&path).is_ok() {
             crate::command::journal::updates::move_aside(
@@ -972,8 +969,8 @@ impl ConfigManager {
             .map_err(|error| work.placed(zone, &error))?;
         // A test makes the step fail after the record in place landed, as an error that comes
         // after the update of the ledger does.
-        if step_fails_for_a_test(5) {
-            return Err(work.placed(zone, &"a failure after the record, for a test"));
+        if let Some(problem) = hooks::step_fails(5) {
+            return Err(work.placed(zone, &problem));
         }
         match work {
             Work::Remake => {
@@ -1050,56 +1047,12 @@ impl Work {
     }
 }
 
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-thread_local! {
-    /// The step of the order of a new journal at which a test makes the next cut or remake of this
-    /// thread fail.
-    static FAIL_STEP: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
-}
-
-/// Make step `step` of the order of a new journal of the next cut or remake of this thread fail,
-/// for a test of the binary, which cannot make the ledger or the disk fail at a given step. At step
-/// 2 the ledger refuses the id of zeros, which it records for no journal, inside the transaction of
-/// the record, as a ledger that fails before its commit does. At step 3 the move of the old journal
-/// aside fails. At step 5 the record in place lands, and the step fails after it. No other step
-/// takes it.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub fn fail_journal_step_for_tests(step: u8) {
-    FAIL_STEP.with(|fail| fail.set(Some(step)));
-}
-
-/// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-fn fail_journal_step_for_tests() {}
-
-/// Whether a test asked step `step` of the next cut or remake to fail, which takes the request.
-/// Never in a build without the hook.
-fn step_fails_for_a_test(step: u8) -> bool {
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    {
-        FAIL_STEP.with(|fail| {
-            let asked = fail.get() == Some(step);
-            if asked {
-                fail.set(None);
-            }
-            asked
-        })
-    }
-    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-    {
-        let _ = step;
-        false
-    }
-}
-
 /// The id of the new journal `journal` that step 2 records, or the id of zeros, which the ledger
 /// refuses inside the transaction of the record, where a test asked step 2 to fail.
 pub(in crate::command) fn recorded(journal: [u8; 16]) -> [u8; 16] {
-    match step_fails_for_a_test(2) {
-        true => [0; 16],
-        false => journal,
+    match hooks::step_fails(2) {
+        Some(_) => [0; 16],
+        None => journal,
     }
 }
 

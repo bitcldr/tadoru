@@ -15,6 +15,7 @@ use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 use tadoru_core::{CommandId, CommandState};
 
+use super::hooks;
 use super::remake::{JournalCommandError, Prepared, Work, hex};
 use crate::command::ConfigManager;
 use crate::command::StoppedHandle;
@@ -594,8 +595,8 @@ pub enum NextStart {
     Unknown,
 }
 
-/// Where a test stops the steps of a statement, as a crash there leaves them.
-#[cfg(test)]
+/// Where a test stops the steps of a statement, as a crash there leaves them. A build without the
+/// hooks of the statement names each point and stops at none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::command) enum StatementStop {
     /// After the command is recorded at `received`, before the append.
@@ -610,35 +611,9 @@ pub(in crate::command) enum StatementStop {
     AfterActivate,
 }
 
-#[cfg(test)]
-thread_local! {
-    /// The stop of the next statement of this thread.
-    static STOP: std::cell::Cell<Option<StatementStop>> = const { std::cell::Cell::new(None) };
-}
-
-/// Stop the next statement of this thread at `stop`.
+// The setter of the stops that the tests of this crate name here.
 #[cfg(all(test, debug_assertions))]
-pub(in crate::command) fn stop_next_statement(stop: StatementStop) {
-    STOP.with(|next| next.set(Some(stop)));
-}
-
-/// The stop that the test set for this point, taken.
-#[cfg(test)]
-fn stop_here(point: StatementStop) -> bool {
-    STOP.with(|next| {
-        let here = next.get() == Some(point);
-        if here {
-            next.set(None);
-        }
-        here
-    })
-}
-
-/// The error of a stop of a test, as a crash there leaves the steps.
-#[cfg(test)]
-fn stopped(point: StatementStop) -> JournalCommandError {
-    JournalCommandError::Unfinished(format!("the test stops the statement at {point:?}"))
-}
+pub(in crate::command) use hooks::stop_next_statement;
 
 impl StoppedHandle<'_> {
     /// Make the statement that [`StoppedHandle::decide_statement`] decided, as `command` by
@@ -684,9 +659,8 @@ impl StoppedHandle<'_> {
         };
         match statement.write {
             Write::Activate => {
-                #[cfg(test)]
-                if stop_here(StatementStop::BeforeActivate) {
-                    return Err(stopped(StatementStop::BeforeActivate));
+                if let Some(stop) = hooks::statement_stops(StatementStop::BeforeActivate) {
+                    return Err(stop);
                 }
                 match self
                     .manager
@@ -697,9 +671,8 @@ impl StoppedHandle<'_> {
                     state::Outcome::Recorded(()) => {}
                     state::Outcome::AlreadyRecorded(_) => return Err(recorded_before()),
                 }
-                #[cfg(test)]
-                if stop_here(StatementStop::AfterActivate) {
-                    return Err(stopped(StatementStop::AfterActivate));
+                if let Some(stop) = hooks::statement_stops(StatementStop::AfterActivate) {
+                    return Err(stop);
                 }
             }
             Write::Append => self
@@ -768,9 +741,8 @@ impl ConfigManager {
                 )));
             }
         }
-        #[cfg(test)]
-        if stop_here(StatementStop::AfterRecord) {
-            return Err(stopped(StatementStop::AfterRecord));
+        if let Some(stop) = hooks::statement_stops(StatementStop::AfterRecord) {
+            return Err(stop);
         }
         let fail = |problem: String| -> JournalCommandError {
             match self.control.set_state(
@@ -809,16 +781,12 @@ impl ConfigManager {
                 statement.sequence
             )));
         }
-        #[cfg(test)]
-        if stop_here(StatementStop::AfterAppend) {
-            return Err(stopped(StatementStop::AfterAppend));
+        if let Some(stop) = hooks::statement_stops(StatementStop::AfterAppend) {
+            return Err(stop);
         }
         let settle = || {
-            #[cfg(test)]
-            if STOP.with(|next| next.get() == Some(StatementStop::SettleFails)) {
-                return Err(state::StoreError::Refused {
-                    problem: String::from("a settle that fails, for a test"),
-                });
+            if let Some(failed) = hooks::settle_fails(StatementStop::SettleFails) {
+                return Err(failed);
             }
             self.control.finish_in_journals(
                 command,
@@ -829,8 +797,7 @@ impl ConfigManager {
             )
         };
         if let Err(error) = settle().or_else(|_| settle()) {
-            #[cfg(test)]
-            stop_here(StatementStop::SettleFails);
+            hooks::spend_stop(StatementStop::SettleFails);
             self.control.record_highest(place)?;
             return Err(JournalCommandError::Unfinished(format!(
                 "the freeze frame is in the journal, and the ledger did not settle the \

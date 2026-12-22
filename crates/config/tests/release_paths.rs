@@ -201,6 +201,236 @@ fn the_store_the_walk_and_a_pass_go_through_the_fallbacks_that_they_reach() {
     assert_eq!(manager.verified_current().unwrap(), Some(passed));
 }
 
+/// The files of `example.test`: its `zone.toml`, which lets the address `192.0.2.1` update it, and
+/// its `records.zone` at `serial`, with `extra` lines.
+fn zone_files(serial: u32, extra: &str) -> (String, String) {
+    let meta = "name = \"example.test\"\nkind = \"primary\"\n\
+                query_from = [\"0.0.0.0/0\", \"::/0\"]\n\
+                [[update.allow]]\nfrom = [\"192.0.2.1\"]\n\
+                names = [\"example.test\", \"*.example.test\"]\ntypes = [\"*\"]\n";
+    let records = format!(
+        "$TTL 300\n\
+         @  IN SOA ns.example.test. admin.example.test. ( {serial} 3600 600 604800 300 )\n\
+         @  IN NS  ns.example.test.\n\
+         ns IN A   192.0.2.1\n{extra}"
+    );
+    (meta.to_owned(), records)
+}
+
+/// A command `name` from the operator with `payload`.
+fn operator_command(name: &str, payload: Payload) -> Command {
+    Command {
+        id: CommandId::new(name).unwrap(),
+        origin: operator(),
+        revision: None,
+        payload,
+    }
+}
+
+/// The operator at the command line.
+fn operator() -> ChangeOrigin {
+    ChangeOrigin::Api {
+        user: String::from("operator"),
+    }
+}
+
+/// An update of `example.test` from `192.0.2.1` that adds `label.example.test A 192.0.2.9`.
+fn add_host(name: &str, label: &[u8]) -> Command {
+    let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+    bytes.extend_from_slice(b"\x07example\x04test\x00\x00\x06\x00\x01");
+    bytes.push(u8::try_from(label.len()).unwrap());
+    bytes.extend_from_slice(label);
+    bytes.extend_from_slice(b"\x07example\x04test\x00");
+    bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 9]);
+    let zone = zone::ZoneId::new("example-test").unwrap();
+    Command {
+        id: CommandId::new(name).unwrap(),
+        origin: ChangeOrigin::DynamicUpdate {
+            zone: zone.as_str().into(),
+        },
+        revision: None,
+        payload: Payload::ZoneUpdate {
+            zone,
+            update: dns_proto::Update::parse(&bytes).unwrap().into_owned(),
+            sender: zone::Sender::new(
+                std::net::IpAddr::from([192, 0, 2, 1]),
+                zone::Transport::Stream,
+            ),
+            transport: tadoru_core::Transport::Tcp,
+        },
+    }
+}
+
+/// An update, a read of the gauge of the journals, a freeze, a thaw, a checkpoint, a remake of the
+/// journal, a checkpoint with the server stopped, and a statement over the journal once it is gone
+/// cross the hooks of the files of a zone and of the commands that run with the server stopped
+/// (`command::zone_files::hooks`, `command::stopped::hooks`): the counts of the reads of the gauge,
+/// of the reads of `files_held`, of the builds and the replays of a checkpoint and of the records,
+/// the step between the two locks of a freeze, the faults of the append of a thaw and of the read
+/// of the running thaws, the journal of a test before the append of a thaw, the staging that
+/// panics, the step before the lock of a checkpoint with the server stopped, the steps of a new
+/// journal that fail, and the stops of a statement that writes no frame. With each fallback, the
+/// gauge counts the update, the thaw is in the journal, each checkpoint is made, the remake puts
+/// its journal in place, and the statement is made.
+/// Not reached: the count of the reads of a trigger (`trigger_read`), which only a due checkpoint
+/// of a quiet zone with no update policy reaches, the count of the warnings of the room
+/// (`room_warned`), which only a rollback past the room of the set reaches, and the stops of a
+/// statement that appends a frame.
+/// Break: a fallback of `thaw_append_fails` that gives an error leaves the thaw unfinished, one of
+/// `step_fails` that gives words fails the remake, one of `gauge_read` that panics fails the read
+/// of the gauge, and one of `statement_stops` that gives an error fails the statement.
+#[test]
+fn a_zone_frozen_thawed_checkpointed_and_remade_goes_through_every_fallback_of_its_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
+    let live = Arc::new(settings::live::Live::starting());
+    let manager = ConfigManager::open(&roots)
+        .unwrap()
+        .with_live(Arc::clone(&live));
+    let (meta, records) = zone_files(1, "");
+    let file = |name: &str, content: String| Payload::CreateFile {
+        path: PathBuf::from(format!("zones/example-test/{name}")),
+        content,
+    };
+    manager
+        .submit(
+            operator_command(
+                "add-zone",
+                Payload::Batch(vec![file("zone.toml", meta), file("records.zone", records)]),
+            ),
+            UnixSeconds::new(100),
+        )
+        .unwrap();
+    let zone = zone::ZoneId::new("example-test").unwrap();
+    manager
+        .zones()
+        .submit_update(add_host("u1", b"a"), UnixSeconds::new(200))
+        .unwrap();
+    let counts = manager.zones().journal_transactions();
+    assert_eq!(
+        counts.get(&zone),
+        Some(&config::JournalCount::Count(1)),
+        "{counts:?}"
+    );
+
+    let config::Freeze::Made(frozen) = manager
+        .zones()
+        .freeze(
+            &zone,
+            CommandId::new("freeze-1").unwrap(),
+            operator(),
+            UnixSeconds::new(300),
+        )
+        .unwrap()
+    else {
+        panic!("a freeze is made");
+    };
+    let records = roots.config.path.join("zones/example-test/records.zone");
+    let (_, thawed) = zone_files(frozen.serial.plus(1).value(), "b IN A 192.0.2.10\n");
+    std::fs::write(&records, &thawed).unwrap();
+    let thaw = manager
+        .zones()
+        .thaw(
+            &zone,
+            CommandId::new("thaw-1").unwrap(),
+            operator(),
+            UnixSeconds::new(400),
+            config::ThawSerial::AsWritten,
+        )
+        .unwrap();
+    assert!(matches!(thaw, config::Thaw::Made(_)), "{thaw:?}");
+
+    manager
+        .zones()
+        .submit_update(add_host("u2", b"c"), UnixSeconds::new(500))
+        .unwrap();
+    let checkpointed = manager
+        .zones()
+        .checkpoint(&zone, operator(), UnixSeconds::new(600))
+        .unwrap();
+    assert!(
+        matches!(checkpointed, config::Checkpointed::Made(_)),
+        "{checkpointed:?}"
+    );
+    manager
+        .zones()
+        .submit_update(add_host("u3", b"d"), UnixSeconds::new(650))
+        .unwrap();
+    drop(manager);
+
+    let manager = ConfigManager::open(&roots)
+        .unwrap()
+        .with_live(Arc::new(settings::live::Live::starting()));
+    assert!(
+        manager.recover(UnixSeconds::new(655)).unwrap().is_empty(),
+        "nothing to recover"
+    );
+    let stopped = manager
+        .stopped()
+        .checkpoint_with_server_stopped(&zone, operator(), UnixSeconds::new(660))
+        .unwrap();
+    assert!(
+        matches!(stopped.checkpointed, config::Checkpointed::Made(_)),
+        "{:?}",
+        stopped.checkpointed
+    );
+    manager
+        .zones()
+        .submit_update(add_host("u4", b"e"), UnixSeconds::new(670))
+        .unwrap();
+    drop(manager);
+
+    // The journal goes with the update past the checkpoint, as a disk that lost it, so the start
+    // stops the zone for its journal and a remake makes it again from the files.
+    let journal = roots.state.path.join("zones/example-test/updates.jnl");
+    std::fs::remove_file(&journal).unwrap();
+    let manager = ConfigManager::open(&roots).unwrap();
+    let config::RemakeDecision::Remake(remake) = manager.stopped().decide_remake(&zone).unwrap()
+    else {
+        panic!("a remake is decided");
+    };
+    let origin = operator();
+    let id = CommandId::new("remake-1").unwrap();
+    let command = state::JournalCommand {
+        id: &id,
+        origin: &origin,
+        summary: "zone journal remake example-test",
+        now: UnixSeconds::new(700),
+    };
+    let made = manager.stopped().make_remake(remake, &command).unwrap();
+    let reading = zone::journal::read(&std::fs::read(&journal).unwrap()).unwrap();
+    assert_eq!(
+        reading.header.id.octets(),
+        made,
+        "the new journal is in place"
+    );
+    drop(manager);
+
+    // The journal goes again, so its freeze state is in doubt, and a statement that it is not
+    // frozen writes no frame.
+    std::fs::remove_file(&journal).unwrap();
+    let manager = ConfigManager::open(&roots).unwrap();
+    let config::StatementDecision::Statement(statement) = manager
+        .stopped()
+        .decide_statement(&zone, config::Stated::NotFrozen, UnixSeconds::new(900))
+        .unwrap()
+    else {
+        panic!("a statement is decided");
+    };
+    let made = manager
+        .stopped()
+        .make_statement(
+            statement,
+            &CommandId::new("statement-1").unwrap(),
+            "uid:1000",
+            UnixSeconds::new(900),
+        )
+        .unwrap();
+    assert_eq!(made.zone, zone);
+}
+
 /// A pass of the watcher over a hand edit that changes `blocking.toml` and a list of bytes that is
 /// not text writes the record of the lists that the pass owes before its commands, and deletes it
 /// after them (`watcher::pending::hooks`): the write, the flush and the read of the record. With

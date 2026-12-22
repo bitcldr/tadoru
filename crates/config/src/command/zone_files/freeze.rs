@@ -13,6 +13,7 @@ use tadoru_core::{ChangeOrigin, CommandState};
 use zone::journal::Frozen;
 
 use super::checkpoint::Asked;
+use super::hooks;
 use crate::command::StoppedHandle;
 use crate::command::ZonesHandle;
 use crate::command::journal::updates::{Append, Bound, Head};
@@ -28,16 +29,9 @@ pub enum Freeze {
     Already(Frozen),
 }
 
+// The step between the two locks of a freeze that the tests of this crate name here.
 #[cfg(test)]
-thread_local! {
-    /// What a test runs once in a freeze, between its two locks of the applier.
-    pub(in crate::command) static BETWEEN_LOCKS: std::cell::RefCell<Option<BetweenLocks>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// The work of [`BETWEEN_LOCKS`].
-#[cfg(test)]
-type BetweenLocks = Box<dyn FnOnce(&ConfigManager)>;
+pub(in crate::command) use super::hooks::BETWEEN_LOCKS;
 
 impl ZonesHandle<'_> {
     /// Freeze zone `zone` with the command `id` from `origin` at the time `now`.
@@ -107,10 +101,7 @@ impl ConfigManager {
         }
         let _closed = self.close_updates(zone);
         self.wait_for_updates(zone);
-        #[cfg(test)]
-        if let Some(between) = BETWEEN_LOCKS.with(|hook| hook.borrow_mut().take()) {
-            between(self);
-        }
+        hooks::between_locks(self);
         // Every owed result is tried again with the lock, as for every generation, a result that
         // the zone came to owe between the two locks included.
         let mut tried = self.hold_applying_tried()?;
@@ -489,8 +480,7 @@ impl ConfigManager {
                 None => self.doubt_held(zone).map_or(Held::Free, Held::Doubted),
             };
         }
-        #[cfg(test)]
-        JOURNAL_READS.with(|reads| reads.set(reads.get() + 1));
+        hooks::journal_read();
         // Through held directories, so a link, a named pipe or a socket at the place of the
         // journal holds the files, and no writer waits on the place for ever.
         let bytes = match zone_store::journal::held::read(&self.roots.state.path, zone) {
@@ -828,12 +818,6 @@ fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> Comma
         "freeze",
         format!("zone {zone} takes no freeze: {problem}"),
     ))
-}
-
-#[cfg(test)]
-thread_local! {
-    /// How many times this thread read a journal for [`ConfigManager::files_held`], for a test.
-    pub(crate) static JOURNAL_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// What the files of a zone wait for, by which each wait is logged once in a process: the freeze of

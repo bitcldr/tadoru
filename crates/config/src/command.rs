@@ -495,7 +495,7 @@ use settings::live::ZonesCommitted;
 pub use stopped::cut::{Cut, CutDecision};
 pub use stopped::export;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub use stopped::remake::fail_journal_step_for_tests;
+pub use stopped::hooks::fail_journal_step_for_tests;
 pub use stopped::remake::{Gone, JournalCommandError, Remake, RemakeDecision};
 pub use stopped::statement::{
     NextStart, Stated, StatedFlagsError, Statement, StatementDecision, StatementMade,
@@ -524,11 +524,11 @@ pub use zone_files::checkpoint::{
     StoppedCheckpoint,
 };
 pub use zone_files::freeze::Freeze;
-#[cfg(test)]
-pub(crate) use zone_files::freeze::JOURNAL_READS;
 pub(crate) use zone_files::freeze::{Held, Waiting};
+#[cfg(test)]
+pub(crate) use zone_files::hooks::JOURNAL_READS;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub use zone_files::thaw::fail_next_thaw_append_for_tests;
+pub use zone_files::hooks::fail_next_thaw_append_for_tests;
 pub use zone_files::thaw::{Thaw, ThawSerial};
 
 /// The one writer of every config file.
