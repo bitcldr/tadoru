@@ -98,34 +98,24 @@ export function lastLine(
 // month and the day too where the ring can hold more than one day. `full` is for the hover.
 export function lineTime(at: number, range: ServerLogRange): { text: string; full: string } {
   const text = range === "15m" || range === "1h" ? formatClock(at) : formatDayClock(at)
-  return { text, full: format(at, "yyyy-MM-dd HH:mm:ss.SSS") }
+  return { text, full: fullTime(at) }
 }
 
-// The longest part of a line that shows folded, in characters, and in lines inside it.
-export const FOLD_CHARACTERS = 600
-export const FOLD_LINES = 5
+// The date and the time of a line with its milliseconds, in the zone of the browser.
+export function fullTime(at: number): string {
+  return format(at, "yyyy-MM-dd HH:mm:ss.SSS")
+}
 
-// The two parts of a line: `shown`, and `hidden`, the rest that the fold hides, which is "" for a
-// line that does not fold. A line folds past 600 characters or past 5 lines inside it, at the
-// shorter of the two. The cut never splits a character of two UTF-16 units.
-export function foldOf(line: string): { shown: string; hidden: string } {
-  let cut = line.length
-  let ends = 0
-  for (let index = 0; index < line.length; index++) {
-    if (line[index] === "\n" && ++ends === FOLD_LINES) {
-      cut = index
-      break
-    }
-  }
-  const characters = Array.from(line.slice(0, cut))
-  if (characters.length <= FOLD_CHARACTERS) return { shown: line.slice(0, cut), hidden: line.slice(cut) }
-  // The cut of 600 characters goes back to the last space within them, so no word is split and
-  // the find of the browser finds it whole on one side. A run of 600 characters with no space
-  // keeps the cut at 600.
-  const first = characters.slice(0, FOLD_CHARACTERS).join("")
-  const space = first.lastIndexOf(" ")
-  const shown = space > 0 ? first.slice(0, space + 1) : first
-  return { shown, hidden: line.slice(shown.length) }
+// The message of a line. The form "text" of the log writes the time, the level and the source before
+// the message, and the page has a column for each of them, so the message leaves them out. What the
+// log writes between the level and the source, such as the request that the line is about, stays. A
+// line in another form, such as JSON, is its own message.
+export function messageOf({ target, line }: LogLine): string {
+  const head = /^\d{4}-\d\d-\d\dT\S+ +(?:ERROR|WARN|INFO|DEBUG|TRACE) /.exec(line)
+  if (head === null) return line
+  const rest = line.slice(head[0].length)
+  const source = `${target}: `
+  return rest.startsWith(source) ? rest.slice(source.length) : rest
 }
 
 // A count of new lines: the lines since `after`, at most `limit`, so the count stops at the size
@@ -195,13 +185,12 @@ export function restartedAt(before: LogPage | undefined, after: LogPage): boolea
   return held !== undefined && fresh !== undefined && fresh < held
 }
 
-// The key of the word of a level, and its state color: crimson for an error and ochre for a
-// warning. Info has the color of the text, and Debug and Trace are gray.
-export function levelWord(level: LogLevel): { key: string; color: "crimson" | "ochre" | "muted" | null } {
+// The key of the word of a level, and its color: crimson for an error, ochre for a warning, and gray
+// for each quieter level, so the two that need a look stand out.
+export function levelWord(level: LogLevel): { key: string; color: "crimson" | "ochre" | "muted" } {
   const key = `serverLog.level.${level}`
   if (level === "error") return { key, color: "crimson" }
   if (level === "warn") return { key, color: "ochre" }
-  if (level === "info") return { key, color: null }
   return { key, color: "muted" }
 }
 
@@ -246,24 +235,4 @@ export function freshLine(fresh: Fresh, size: number): { key: string; values: Re
   if (fresh.count === 0) return null
   if (fresh.full && fresh.more) return { key: "serverLog.newMore", values: { size } }
   return { key: "serverLog.newLines", values: { count: fresh.count } }
-}
-
-// The rows that the user unfolded after a click on "Show the whole line" or "Show less".
-export function foldTo(open: ReadonlySet<number>, seq: number, unfold: boolean): ReadonlySet<number> {
-  if (open.has(seq) === unfold) return open
-  const next = new Set(open)
-  if (unfold) next.add(seq)
-  else next.delete(seq)
-  return next
-}
-
-// What can happen to the rows that the user unfolded. `move`: "Newer", "Older" or "Back to
-// newest" from an older page. `newest`: "Show the newest" or "Back to newest" while the newest page
-// shows, which reads the same page again. `newRun`: a restart of the server. `reread`: a poll.
-export type FoldEvent = "move" | "newest" | "newRun" | "reread"
-
-// Whether the unfolded rows stay open. A new read of the same page keeps them. A move, and a new
-// run of the server, whose lines can have the seqs of the old run, fold each line again.
-export function keepsFolds(event: FoldEvent): boolean {
-  return event === "newest" || event === "reread"
 }

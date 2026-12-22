@@ -14,74 +14,99 @@ The server keeps the lines in memory: the last 10,000 lines, or 4 MiB of them, s
 start. A restart of the server empties them. The page shows only these lines. The journal or the
 output of the container keeps the whole log on the machine.
 
-From top to bottom, the page shows the time range, the level, the text and the source, the line
-about the log level, the lines and the pager. The poll bar is at the right end of the row of the level. On a narrow
-screen, such as a phone, it goes under the level.
+From top to bottom, the page shows the time range, the search with the level, the filters that are
+on, the lines and the pager. The poll bar is at the right end of the row of the time range. On a
+narrow screen, such as a phone, it goes under the time range. The button beside the title, "About the
+server log", says what the search matches and what the server keeps.
 
 ## Choose the time range
 
-Above the level are four buttons: "Last 15 minutes", "Last hour", "Last 24 hours" and
+At the top are four buttons: "Last 15 minutes", "Last hour", "Last 24 hours" and
 "Everything". The page starts with "Everything", which shows the newest lines that the server
 keeps. Click a button to show the lines of that time range. The button of the range that is open
 is shaded.
 
 ## Choose the level
 
-"Level" is a list of the five levels of the log, from the most serious to the quietest: "Error",
-"Warning", "Info", "Debug" and "Trace". The page shows the lines of the level that you pick and of
-each more serious level. The text beside the list says which lines show, such as "Info and the
-more serious levels.". The page starts with "Info".
+The list beside the search picks the level: "Errors only", "Warning and worse", "Info and worse",
+"Debug and worse" or "Every level". The page shows the lines of that level and of each more serious
+level. From the most serious to the quietest, the levels are Error, Warning, Info, Debug and Trace.
+The page starts with "Info and worse".
 
 The server keeps only the lines that its log writes. The setting "Log level" of the This node page
 sets them, unless the environment variable `TADORU_LOG` of the server sets them. If the log level
-is "Info", the list gives no more lines at "Debug" or "Trace". The link "Log level on This node"
-opens that setting.
+is "Info", the list gives no more lines at "Debug and worse" or "Every level". Click "About the server
+log" beside the title, and then "Log level on This node", to open that setting.
 
-## Find lines by text or by source
+## Find lines by text
 
-Under the level are two fields:
+Type in the field "Text in a line". The search starts after a short pause, or at once when you press
+Enter. The page then shows only the lines that hold this text. The server searches the whole line as
+the log wrote it, so the time, the level and the source in the line match too. The letters A to Z
+match in either case, and every other character matches only itself. Spaces count. To show every line
+again, click the cross in the field.
 
-- "Text": the page shows only the lines that hold this text. The server searches the whole line as
-  the log wrote it, so the time, the level and the source in the line match too. The letters A to
-  Z match in either case, and every other character matches only itself. Spaces count.
-- "Source": the page shows only the lines of one part of the server, the source of the line, such
-  as `tadoru::listeners`. The source keeps the parts under it too: `tadoru` shows the lines of
-  `tadoru::listeners` and of `tadoru::api`, but not of `tadoru_core`. The case of the letters
-  counts.
+## Show the lines of one source
 
-Type in one field or in both, then click "Apply" or press Enter. The focus stays on the field or the button that you used. After "Clear text and source", it goes to "Text". The text and the source go with
-the level and the time range, and the pages and the new lines follow them. To show every line
-again, click "Clear text and source", or empty both fields and click "Apply".
+The source is the part of the server that wrote the line, such as `tadoru::listeners`.
+
+1. Click a line of that source. The line opens at the side.
+2. Click "Actions", and then "Show only this source".
+
+The page then shows the lines of that source and of the parts under it. For example, the source
+`tasks` shows the lines of `tasks::notify` too, but not those of `tasks_core`.
+
+## The filters that are on
+
+Under the search, each filter that is on shows its value, such as "Level: Warning and worse" or
+"Source: tadoru::listeners". Click one to take it off. "Clear filters" sets the level to "Info and
+worse", and takes off the source and the text. The time range stays. If no line matches, the page
+offers "Clear filters" there too.
 
 The address of the page keeps the range, the level, the text and the source, for example
-`/logs/?level=warn&range=1h&source=tadoru%3A%3Alisteners`, where `%3A` is the `:` of the source. A link or a bookmark to that address opens
-the same lines.
+`/logs/?level=warn&range=1h&source=tadoru%3A%3Alisteners`, where `%3A` is the `:` of the source. A
+link or a bookmark to that address opens the same lines. To show a source with all the parts under
+it, you can type the source in the address, such as `/logs/?source=tasks`. The case of its letters
+counts.
 
 ## Read the lines
 
-The table has three columns:
+The table has four columns:
 
 - "Time": the time of the line, in the time zone of your browser. For the last 15 minutes and the
   last hour, it shows the time of day, such as `10:02:03`. For the other ranges, it shows the
   month and the day too, such as `11-12 10:02:03`. Rest the pointer on the time to see the date
   and the time with milliseconds. The name of the column opens a short help.
-- "Level": the level of the line. "Error" is red, and "Warning" is amber. Click the name of the
-  column to see what each level means.
-- "Line": the line as the server wrote it, in the form of the setting "Log format". It shows the
-  time and the level again, as the log wrote them, which can be in UTC. A long line wraps in the
-  cell.
+- "Level": the level of the line, with a dot. "Error" is red, and its row has a light red ground.
+  "Warning" is amber, and the other levels are gray. Click the name of the column to see what each
+  level means.
+- "Source": the part of the server that wrote the line. A window narrower than 1024 px has no room
+  for this column, and the open line shows the source.
+- "Message": the line without its time, its level and its source, because the other columns show
+  them. A message shows two lines at most. If the setting "Log format" is "json", the message is the
+  whole line as the log wrote it.
 
-A line of more than 600 characters, or of more than 5 lines, shows its start. To read all of it,
-click "Show the whole line" under it. "Show less" folds it again. A move to another page folds
-each line again.
+On a phone, each line shows its time, its level and its source on top, and the message under them.
+Tap the level of a line to see what it means.
 
-On a phone, each line shows its time and its level on top, and the line under them. Tap the
-level of a line to see what it means.
+The browser's own find, such as Ctrl+F, searches the messages of the lines that show. To find lines
+that the page does not show, use the search of the page.
 
-The browser's own find, such as Ctrl+F, searches the lines that show. A recent Chrome or Firefox
-searches the folded parts too, and a find in a folded part opens its line. In other browsers,
-such as an older Safari, unfold the line first. To find lines that the page does not show, use
-"Text" and "Source".
+## Open one line
+
+Click a line, or move to its time with Tab and press Enter. The line opens at the side, or from the
+bottom on a phone. It shows what the level means, the time with milliseconds, the source, the whole
+message, and the line as the log wrote it. That last one shows the time as the log wrote it, which
+can be in UTC. The page goes on reading, and the open line stays.
+
+"Actions" at the bottom has:
+
+- "Show only this source": the page shows the lines of this source alone. If the page already does,
+  the menu does not have it.
+- "Copy this line": puts the line as the log wrote it on the clipboard. The browser needs HTTPS for
+  this, so a page over plain HTTP does not have it. Select the text there.
+
+To close the line, press Escape or click the cross.
 
 ## Notes above the lines
 

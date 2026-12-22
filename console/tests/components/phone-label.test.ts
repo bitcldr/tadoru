@@ -100,7 +100,12 @@ const LABELS: Readonly<Record<string, readonly string[]>> = {
     "devices.groups.answer",
   ],
   "features/history/table.tsx": ["revisions.revision", "revisions.when", "revisions.who"],
-  "features/server-log/table.tsx": ["serverLog.column.time", "serverLog.column.level", "serverLog.column.line"],
+  "features/server-log/table.tsx": [
+    "serverLog.column.time",
+    "serverLog.column.level",
+    "serverLog.source",
+    "serverLog.column.message",
+  ],
   "features/shared-keys/table.tsx": [
     "sharedKeys.algorithm",
     "sharedKeys.secret",

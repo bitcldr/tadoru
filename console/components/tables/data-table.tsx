@@ -112,8 +112,8 @@ type DataTableProps<TFeatures extends TableFeatures, TData extends RowData> = {
   heading?: (header: Header<TFeatures, TData>) => ReactNode
   // The order of a column that sorts the rows, for a screen reader.
   sortOf?: (columnId: string) => "ascending" | "descending" | undefined
-  // The class of the <tr> of each row.
-  rowClass?: string
+  // The class of the <tr> of each row, or of one row, such as the ground of an error.
+  rowClass?: string | ((row: Row<TFeatures, TData>) => string)
   // Makes each row a group of its own, with what the group holds besides the cells.
   group?: (row: Row<TFeatures, TData>) => RowGroup
   // The rows to draw, such as the rows near the view of a virtual table. All rows by default.
@@ -157,6 +157,7 @@ export function DataTable<TFeatures extends TableFeatures, TData extends RowData
   const stack = phone === "stack"
   const pad = SIZE[size]
   const shown = rows ?? table.getRowModel().rows
+  const classOf = (row: Row<TFeatures, TData>) => (typeof rowClass === "function" ? rowClass(row) : rowClass)
 
   // The cells of one row. Where lines follow under the row, the cells have no padding at the bottom.
   const cells = (row: Row<TFeatures, TData>, under: boolean, extra?: RowGroup["cellClass"]) =>
@@ -225,7 +226,7 @@ export function DataTable<TFeatures extends TableFeatures, TData extends RowData
                 {...attributes}
                 className={cn("border-b last:border-b-0", stack && "max-md:block", className)}
               >
-                {line(row, hasUnder, cn("align-top", rowClass), cells(row, hasUnder, cellClass))}
+                {line(row, hasUnder, cn("align-top", classOf(row)), cells(row, hasUnder, cellClass))}
                 {hasUnder ? (
                   <tr className={stack ? "max-md:block" : undefined}>
                     <td colSpan={row.getAllCells().length} className={cn("px-3 pt-1 pb-2.5", stack && "max-md:block")}>
@@ -240,7 +241,7 @@ export function DataTable<TFeatures extends TableFeatures, TData extends RowData
         ) : (
           <tbody className={stack ? "max-md:block" : undefined}>
             {top}
-            {shown.map((row) => line(row, false, cn("border-b last:border-b-0", rowClass), cells(row, false)))}
+            {shown.map((row) => line(row, false, cn("border-b last:border-b-0", classOf(row)), cells(row, false)))}
             {bottom}
           </tbody>
         )}
