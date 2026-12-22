@@ -1,12 +1,15 @@
 //! `release build`: in the checkout of the planned commit, after `check-plan` proved it. The
-//! console once, the server once for both targets with `cargo zigbuild`, then the archives, the
-//! install script, `SHA256SUMS` and the copy of the plan in the output directory. The archives take
-//! every file but the binary from the commit, and so does the script, not from the work tree that
-//! the build steps ran in.
+//! console once, or the console that `release console` built in an earlier job, the server once for
+//! both Linux targets with `cargo zigbuild`, then the archives, the install script, `SHA256SUMS` and
+//! the copy of the plan in the output directory. The binary of the macOS archive comes from a job on
+//! macOS, where the plan names that archive: a link for macOS needs the SDK of Apple. The archives
+//! take every file but the binary from the commit, and so does the script, not from the work tree
+//! that the build steps ran in.
 
 use std::path::{Path, PathBuf};
 
 use crate::archive::{self, Entry, Mode};
+use crate::binary;
 use crate::checkout;
 use crate::dev;
 use crate::error::Error;
@@ -14,7 +17,7 @@ use crate::plan::{self, PAYLOAD_COPY};
 use crate::run;
 use crate::tools::{self, Mise, Server};
 
-/// The two targets of a release.
+/// The two Linux targets of a release, which are the platforms of the image too.
 #[derive(Debug, Clone, Copy)]
 pub enum Arch {
     Amd64,
@@ -24,7 +27,7 @@ pub enum Arch {
 impl Arch {
     pub const ALL: [Self; 2] = [Self::Amd64, Self::Arm64];
 
-    /// The name in the archive name.
+    /// The name in the image index.
     pub fn name(self) -> &'static str {
         match self {
             Self::Amd64 => "amd64",
@@ -40,16 +43,56 @@ impl Arch {
         }
     }
 
-    /// The name of the archive of this target.
-    pub fn archive(self, version: &str) -> String {
-        format!("tadoru-{version}-linux-{}.tar.gz", self.name())
-    }
-
     /// The binary of this target, under `dir`.
     pub fn binary(self, dir: &Path) -> PathBuf {
         dir.join(TARGET_DIR)
             .join(self.triple())
             .join("release/tadoru")
+    }
+}
+
+/// A target of a release: each has one archive.
+#[derive(Debug, Clone, Copy)]
+pub enum Target {
+    Linux(Arch),
+    /// macOS on Apple silicon. No release has a build for an Intel Mac.
+    Macos,
+}
+
+impl Target {
+    /// The targets of a release, with macOS or without it, in the order of the names of their
+    /// archives.
+    pub fn all(macos: bool) -> Vec<Self> {
+        let linux = Arch::ALL.map(Self::Linux);
+        linux
+            .into_iter()
+            .chain(macos.then_some(Self::Macos))
+            .collect()
+    }
+
+    /// The name in the archive name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Linux(Arch::Amd64) => "linux-amd64",
+            Self::Linux(Arch::Arm64) => "linux-arm64",
+            Self::Macos => "macos-arm64",
+        }
+    }
+
+    /// The name of the archive of this target.
+    pub fn archive(self, version: &str) -> String {
+        format!("tadoru-{version}-{}.tar.gz", self.name())
+    }
+
+    /// The files of the archive of this target, in the order of their names: `LICENSE` and the
+    /// binary, and on Linux the files of `PACKAGING`, which install a unit of systemd.
+    pub fn files(self) -> Vec<(&'static str, Mode)> {
+        let mut files = vec![("LICENSE", Mode::Text), (BINARY, Mode::Program)];
+        if let Self::Linux(_) = self {
+            files.extend(PACKAGING);
+        }
+        files.sort_unstable_by_key(|(name, _)| *name);
+        files
     }
 }
 
@@ -59,21 +102,12 @@ pub const GLIBC: &str = "2.31";
 /// Named on the command line, so a `target-dir` of the runner's configuration moves nothing.
 const TARGET_DIR: &str = "target";
 
-/// The files of `packaging/` in the archive: `install.sh` and every file it copies from beside
+/// The files of `packaging/` in a Linux archive: `install.sh` and every file it copies from beside
 /// itself, which is the unit `tadoru.service` alone (`tadoru-clock-chrony.service` is not one).
 pub const PACKAGING: [(&str, Mode); 2] = [
     ("install.sh", Mode::Program),
     ("tadoru.service", Mode::Text),
 ];
-
-/// The files of each archive, in the order of their names: `LICENSE`, the binary, and
-/// `PACKAGING`.
-pub fn archive_files() -> Vec<(&'static str, Mode)> {
-    let mut files = vec![("LICENSE", Mode::Text), (BINARY, Mode::Program)];
-    files.extend(PACKAGING);
-    files.sort_unstable_by_key(|(name, _)| *name);
-    files
-}
 
 /// The name of the binary in the archive.
 pub const BINARY: &str = "tadoru";
@@ -178,29 +212,53 @@ pub fn binaries(dir: &Path, server: &Server) -> Result<(), Error> {
     run::inherit(dir, &program, &args, &server.vars)
 }
 
-/// The archive of each target, the install script, `SHA256SUMS` of those three, and the plan byte
-/// for byte, into `out`.
+/// The console and the macOS binary that earlier jobs of the run built.
+pub struct Built<'a> {
+    /// The console, and none where this build makes its own.
+    pub console: Option<&'a Path>,
+    /// The macOS binary, where the plan names a macOS archive and only there.
+    pub macos: Option<&'a Path>,
+}
+
+impl Built<'_> {
+    /// Refuses a macOS binary that the plan does not name, and a plan whose macOS binary is
+    /// missing, before anything is built. The binary must be a program of macOS on Apple silicon.
+    pub fn check(&self, planned: bool) -> Result<(), Error> {
+        match self.macos {
+            None if planned => Err(Error::MacosMissing),
+            Some(_) if !planned => Err(Error::MacosNotPlanned),
+            Some(path) => {
+                let bytes = std::fs::read(path).map_err(|error| file_error(path, error))?;
+                binary::check_macos(&bytes)
+            }
+            None => Ok(()),
+        }
+    }
+}
+
+/// The archive of each target, the install script, `SHA256SUMS` of those, and the plan byte for
+/// byte, into `out`. `macos` is the macOS binary, where the release has a macOS archive.
 pub fn payload(
     dir: &Path,
     version: &str,
     time: u64,
     plan_bytes: &[u8],
+    macos: Option<&Path>,
     out: &Path,
 ) -> Result<(), Error> {
+    let linux = Arch::ALL.map(|arch| (Target::Linux(arch), arch.binary(dir)));
+    let macos = macos.map(|path| (Target::Macos, path.to_owned()));
     let mut archives = Vec::new();
-    for arch in Arch::ALL {
+    for (target, binary) in linux.into_iter().chain(macos) {
         let mut entries = Vec::new();
-        for (name, mode) in archive_files() {
+        for (name, mode) in target.files() {
             let bytes = match source(name) {
                 Some(path) => tools::file_at_head(dir, &path)?,
-                None => {
-                    let binary = arch.binary(dir);
-                    std::fs::read(&binary).map_err(|error| file_error(&binary, error))?
-                }
+                None => std::fs::read(&binary).map_err(|error| file_error(&binary, error))?,
             };
             entries.push(Entry { name, mode, bytes });
         }
-        let name = arch.archive(version);
+        let name = target.archive(version);
         let bytes = archive::tar_gz(entries, time)?;
         write_new(&out.join(&name), &bytes)?;
         archives.push((name, bytes));
@@ -246,6 +304,62 @@ mod tests {
                 now: 100
             })
         ));
+    }
+
+    /// The file at `name` of a new directory, with `bytes`.
+    fn file(name: &str, bytes: &[u8]) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap_or_else(|error| panic!("{error}"));
+        (dir, path)
+    }
+
+    /// The build takes the macOS binary exactly where the plan names one, and no Linux program in
+    /// its place.
+    #[test]
+    fn the_macos_binary_and_the_plan_must_agree() {
+        let built = |macos| Built {
+            console: None,
+            macos,
+        };
+        let (_dir, good) = file("tadoru", binary::MACOS_HEADER);
+        assert!(built(None).check(false).is_ok());
+        assert!(built(Some(&good)).check(true).is_ok());
+        assert!(matches!(built(None).check(true), Err(Error::MacosMissing)));
+        assert!(matches!(
+            built(Some(&good)).check(false),
+            Err(Error::MacosNotPlanned)
+        ));
+        let (_dir, linux) = file("tadoru", b"\x7fELF\x02\x01\x01");
+        assert!(matches!(
+            built(Some(&linux)).check(true),
+            Err(Error::MacosBinary { .. })
+        ));
+    }
+
+    #[test]
+    fn a_macos_archive_holds_the_license_and_the_binary_alone() {
+        let names = |target: Target| -> Vec<&str> {
+            target.files().into_iter().map(|(name, _)| name).collect()
+        };
+        assert_eq!(names(Target::Macos), ["LICENSE", "tadoru"]);
+        for arch in Arch::ALL {
+            assert_eq!(
+                names(Target::Linux(arch)),
+                ["LICENSE", "install.sh", "tadoru", "tadoru.service"]
+            );
+        }
+        let archives = |macos| -> Vec<String> {
+            let targets = Target::all(macos).into_iter();
+            targets.map(|target| target.archive("1.0.0")).collect()
+        };
+        let linux = [
+            "tadoru-1.0.0-linux-amd64.tar.gz",
+            "tadoru-1.0.0-linux-arm64.tar.gz",
+        ];
+        assert_eq!(archives(false), linux);
+        assert_eq!(archives(true)[..2], linux);
+        assert_eq!(archives(true)[2..], ["tadoru-1.0.0-macos-arm64.tar.gz"]);
     }
 
     #[test]

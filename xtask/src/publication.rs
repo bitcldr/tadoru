@@ -500,6 +500,7 @@ mod tests {
             run_id: 9000,
             run_number: 42,
             helper_sha256: "0".repeat(64),
+            macos: false,
         }
     }
 

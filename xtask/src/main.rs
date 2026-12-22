@@ -118,12 +118,21 @@ enum Release {
         #[arg(long)]
         payload: Option<PathBuf>,
     },
+    /// Build the console of a release into console/out of the checkout of the planned commit, which
+    /// is the working directory, after the checks of check-plan --checkout. Every binary of the
+    /// release then embeds these files: `release build` with --console, and the build on macOS.
+    Console {
+        /// The plan.json of the plan job.
+        #[arg(long)]
+        plan: PathBuf,
+    },
     /// Build the payload of a release in the checkout of the planned commit, which is the working
     /// directory: the checks of check-plan --checkout first, then the console once, both Linux
     /// binaries with `cargo zigbuild`, `readelf` of each (the machine, and no GLIBC_ version
     /// above 2.31) and the --version line where this host runs the amd64 binary, and into --out
-    /// the two archives, tadoru-install.sh of the commit, SHA256SUMS of those three, and plan.json
-    /// byte for byte. It takes zig and cargo-zigbuild from `mise which` with the lock of mise.lock
+    /// the archive of each target, tadoru-install.sh of the commit, SHA256SUMS of those, and
+    /// plan.json byte for byte. The macOS binary comes from --macos-binary, where the plan names a
+    /// macOS archive. It takes zig and cargo-zigbuild from `mise which` with the lock of mise.lock
     /// required and refuses any tool of another version than its pin. The builds start with an
     /// empty environment and an allowlist of variables.
     Build {
@@ -133,10 +142,17 @@ enum Release {
         /// Where the payload goes: a new or empty directory outside the checkout.
         #[arg(long)]
         out: PathBuf,
+        /// The console that release console built. Without it, this command builds the console.
+        #[arg(long)]
+        console: Option<PathBuf>,
+        /// The binary of the macOS archive, built on macOS from the planned commit. It is needed
+        /// where the plan names a macOS archive, and refused where it does not.
+        #[arg(long)]
+        macos_binary: Option<PathBuf>,
     },
-    /// Check the payload that release build wrote, after check-plan of this run: exactly the two
-    /// archives, tadoru-install.sh, SHA256SUMS of those three, plan.json byte for byte, and the
-    /// image. Each archive holds exactly the files of a release, with their modes and owner 0, and
+    /// Check the payload that release build wrote, after check-plan of this run: exactly the
+    /// archives that the plan names, tadoru-install.sh, SHA256SUMS of those, plan.json byte for
+    /// byte, and the image. Each archive holds exactly the files of a release, with their modes and owner 0, and
     /// is the archive that release build writes of them. The image, tadoru-<version>-image.tar, is
     /// the OCI archive that BuildKit exports: one image index of linux/amd64 and linux/arm64, each
     /// with the binary of its archive and cap_net_bind_service=+ep. It prints
@@ -215,7 +231,19 @@ fn main() -> ExitCode {
             checkout,
             payload,
         }) => check_plan(&plan, checkout.as_deref(), payload.as_deref()).map(drop),
-        Command::Release(Release::Build { plan, out }) => release_build(&plan, &out),
+        Command::Release(Release::Console { plan }) => release_console(&plan),
+        Command::Release(Release::Build {
+            plan,
+            out,
+            console,
+            macos_binary,
+        }) => {
+            let built = build::Built {
+                console: console.as_deref(),
+                macos: macos_binary.as_deref(),
+            };
+            release_build(&plan, &out, &built)
+        }
         Command::Release(Release::CheckPayload {
             plan,
             payload,
@@ -292,6 +320,14 @@ fn plan(out: &Path) -> Result<(), Error> {
     gate::order(&version, &tags)?;
     let (helper, helper_sha256) = plan::helper()?;
     let notes_from = gate::notes_base(&version, &releases).map(str::to_owned);
+    let event = match source.trigger {
+        Trigger::Tag(_) => "push",
+        Trigger::Test => "workflow_dispatch",
+    };
+    let macos = plan::macos(
+        event::public(event, &json)?,
+        std::env::var("MACOS_RELEASES").ok().as_deref(),
+    );
     let planned = Plan {
         sha: source.sha.clone(),
         kind: match source.trigger {
@@ -306,6 +342,7 @@ fn plan(out: &Path) -> Result<(), Error> {
         run_id,
         run_number,
         helper_sha256,
+        macos,
     };
     planned.write(out, &checkout::top_level(dir)?)?;
     println!("sha={}", source.sha.as_str());
@@ -316,6 +353,7 @@ fn plan(out: &Path) -> Result<(), Error> {
     println!("image={}", source.image);
     println!("version={version}");
     println!("notes_from={}", notes_from.unwrap_or_default());
+    println!("macos={macos}");
     println!("helper={}", helper.display());
     Ok(())
 }
@@ -345,12 +383,21 @@ fn check_plan(
     Ok((planned, bytes))
 }
 
+/// The console alone, in the checkout that check-plan proved first.
+fn release_console(path: &Path) -> Result<(), Error> {
+    let dir = Path::new(".");
+    let top = build::at_top(dir)?;
+    check_plan(path, Some(dir), None)?;
+    build::console(dir, &tools::Mise::new(&top)?)
+}
+
 /// Steps 1 to 4 of the build, in the checkout that check-plan proved first. Every tool is
-/// resolved and checked before the first step runs.
-fn release_build(path: &Path, out: &Path) -> Result<(), Error> {
+/// resolved and checked before the first step runs, and so is what earlier jobs built.
+fn release_build(path: &Path, out: &Path, built: &build::Built<'_>) -> Result<(), Error> {
     let dir = Path::new(".");
     let top = build::at_top(dir)?;
     let (planned, bytes) = check_plan(path, Some(dir), None)?;
+    built.check(planned.macos)?;
     build::prepare_out(out, &top)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -361,12 +408,15 @@ fn release_build(path: &Path, out: &Path) -> Result<(), Error> {
         sha: planned.sha.as_str(),
     };
     let mise = tools::Mise::new(&top)?;
-    let server = tools::Server::prepare(dir, &top, &release, &mise)?;
-    build::console(dir, &mise)?;
+    let mut server = tools::Server::prepare(dir, &top, &release, &mise)?;
+    match built.console {
+        Some(console) => server.console(console)?,
+        None => build::console(dir, &mise)?,
+    }
     build::binaries(dir, &server)?;
     // Before any archive holds the binaries.
     binary::check(dir, &planned.version, planned.sha.as_str())?;
-    build::payload(dir, &planned.version, time, &bytes, out)?;
+    build::payload(dir, &planned.version, time, &bytes, built.macos, out)?;
     println!("payload={}", out.display());
     Ok(())
 }
@@ -380,7 +430,7 @@ fn check_payload(
     image_digest: Option<&str>,
 ) -> Result<(), Error> {
     let (planned, bytes) = check_plan(path, None, None)?;
-    let checked = payload::check(dir, &planned.version, &bytes, path, sums)?;
+    let checked = payload::check(dir, &planned.version, planned.macos, &bytes, path, sums)?;
     let image_digest =
         payload::check_image(dir, &planned.version, &checked.archives, image_digest)?;
     if let Some(checkout) = checkout {
@@ -429,10 +479,11 @@ fn release_publish(
         });
     }
     let version = &planned.version;
-    let checked = payload::check(&copy, version, &bytes, path, Some(sums))?;
+    let macos = planned.macos;
+    let checked = payload::check(&copy, version, macos, &bytes, path, Some(sums))?;
     let found = payload::check_image(&copy, version, &checked.archives, Some(image_digest))?;
     let image = publication::Digest::try_from(found)?;
-    let expected = payload::expected(&copy, version, sums, image)?;
+    let expected = payload::expected(&copy, version, macos, sums, image)?;
     let programs = publish::Programs {
         gh: PathBuf::from("gh"),
         skopeo: PathBuf::from("skopeo"),

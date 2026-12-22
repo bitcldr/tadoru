@@ -148,15 +148,20 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-/// Writes the plan of `sha`.
+/// Writes the plan of `sha`, of a release without a macOS archive.
 fn plan(root: &Path, sha: &str) {
+    plan_with(root, sha, false);
+}
+
+/// Writes the plan of `sha`, which names a macOS archive where `macos` says so.
+fn plan_with(root: &Path, sha: &str, macos: bool) {
     write(
         &root.join("plan.json"),
         &format!(
             "{{\"sha\":\"{sha}\",\"kind\":\"test\",\"tag\":\"v1.0.0-alpha.1\",\
              \"version\":\"1.0.0-alpha.1\",\"cargo_version\":\"1.0.0-alpha.1\",\
              \"image\":\"ghcr.io/bitcldr/tadoru\",\"notes_from\":null,\"run_id\":9000,\
-             \"run_number\":42,\"helper_sha256\":\"{}\"}}\n",
+             \"run_number\":42,\"helper_sha256\":\"{}\",\"macos\":{macos}}}\n",
             "0".repeat(64)
         ),
     );
@@ -214,18 +219,22 @@ fn stores(setup: &Setup) -> (String, String) {
 
 /// Runs the build into `out` and returns whether it passed, and what it wrote to stderr.
 fn build(setup: &Setup, out: &Path) -> (bool, String) {
+    build_with(setup, out, &[])
+}
+
+/// As `build`, with `more` arguments.
+fn build_with(setup: &Setup, out: &Path, more: &[&Path]) -> (bool, String) {
     let root = setup.dir.path();
     let plan = root.join("plan.json");
-    helper(
-        setup,
-        &[
-            "build".as_ref(),
-            "--plan".as_ref(),
-            plan.as_ref(),
-            "--out".as_ref(),
-            out.as_ref(),
-        ],
-    )
+    let mut args = vec![
+        "build".as_ref(),
+        "--plan".as_ref(),
+        plan.as_ref(),
+        "--out".as_ref(),
+        out.as_ref(),
+    ];
+    args.extend(more.iter().map(|arg| arg.as_os_str()));
+    helper(setup, &args)
 }
 
 /// The image of a payload of the plan of `plan`.
@@ -622,6 +631,97 @@ fn the_payload_holds_the_archives_the_script_the_sums_and_the_plan_the_same_twic
     assert!(!passed && text.contains("holds [\"notes.txt\"]"), "{text}");
 }
 
+/// `release console` builds the console and nothing else.
+#[test]
+fn the_console_of_a_release_is_built_alone() {
+    let setup = setup();
+    let plan = setup.dir.path().join("plan.json");
+    write(&setup.work.join("console/out/stale.js"), "stale");
+    let args = ["console".as_ref(), "--plan".as_ref(), plan.as_os_str()];
+    let (passed, text) = helper(&setup, &args);
+    assert!(passed, "{text}");
+    assert!(
+        !setup.work.join("console/out").exists(),
+        "a stale file stays"
+    );
+    assert_eq!(
+        log(&setup),
+        "console mise exec -- pnpm install --frozen-lockfile\nconsole mise exec -- pnpm build\n"
+    );
+}
+
+/// The payload of a plan with a macOS archive: the archive of the binary that another job built,
+/// beside those of Linux, and the console of an earlier job in place of a build of its own. The
+/// build needs the binary where the plan names it, and refuses one that the plan does not name,
+/// before any step.
+#[test]
+fn a_macos_binary_and_a_console_of_earlier_jobs_join_the_payload() {
+    let setup = setup();
+    let root = setup.dir.path();
+    let console = root.join("console-files");
+    write(&console.join("index.html"), "<!doctype html>");
+    let binary = root.join("macos-tadoru");
+    let program = [
+        &[
+            0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0,
+        ][..],
+        b"the rest",
+    ]
+    .concat();
+    std::fs::write(&binary, &program).unwrap();
+    let macos: [&Path; 2] = ["--macos-binary".as_ref(), &binary];
+    let (passed, text) = build_with(&setup, &root.join("none"), &macos);
+    assert!(
+        !passed && text.contains("the plan names no macOS archive"),
+        "{text}"
+    );
+    plan_with(root, &setup.sha, true);
+    let (passed, text) = build(&setup, &root.join("none"));
+    assert!(!passed && text.contains("got no macOS binary"), "{text}");
+    assert_eq!(log(&setup), "", "a refused build ran a step");
+
+    let more = [macos[0], macos[1], "--console".as_ref(), &console];
+    let out = root.join("payload");
+    let (passed, text) = build_with(&setup, &out, &more);
+    assert!(passed, "{text}");
+    assert!(
+        !log(&setup).contains("pnpm"),
+        "the build made a console of its own: {}",
+        log(&setup)
+    );
+    let named = std::fs::canonicalize(&console).unwrap();
+    let variable = ("TADORU_CONSOLE_DIR".to_owned(), named.display().to_string());
+    assert!(seen(&setup, "server-env").contains(&variable));
+    let archive = std::fs::read(out.join("tadoru-1.0.0-alpha.1-macos-arm64.tar.gz")).unwrap();
+    let file =
+        |name: &str, mode, content: &[u8]| (name.to_owned(), mode, 0, 0, TIME, content.to_vec());
+    assert_eq!(
+        entries(&archive),
+        [
+            file("LICENSE", 0o644, b"the license\n"),
+            file("tadoru", 0o755, &program)
+        ]
+    );
+    let sums = std::fs::read_to_string(out.join("SHA256SUMS")).unwrap();
+    let names: Vec<&str> = sums
+        .lines()
+        .filter_map(|line| line.split_once("  "))
+        .map(|(_, name)| name)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "tadoru-1.0.0-alpha.1-linux-amd64.tar.gz",
+            "tadoru-1.0.0-alpha.1-linux-arm64.tar.gz",
+            "tadoru-1.0.0-alpha.1-macos-arm64.tar.gz",
+            "tadoru-install.sh"
+        ]
+    );
+    let checkout = setup.work.to_str().unwrap();
+    let (passed, text) = check_payload(&setup, &out, &["--checkout", checkout]);
+    assert!(passed, "{text}");
+}
+
 #[test]
 fn a_payload_with_another_install_sh_and_new_sums_fails_against_the_commit_and_the_sums() {
     let setup = setup();
@@ -655,7 +755,7 @@ fn a_payload_with_another_install_sh_and_new_sums_fails_against_the_commit_and_t
     let checkout = setup.work.to_str().unwrap();
     let (passed, text) = check_payload(&setup, &b, &["--checkout", checkout]);
     assert!(
-        !passed && text.contains("install.sh in the amd64 archive differs"),
+        !passed && text.contains("install.sh in the linux-amd64 archive differs"),
         "{text}"
     );
     let (passed, text) = check_payload(&setup, &b, &["--sums", &digest]);

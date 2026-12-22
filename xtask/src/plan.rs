@@ -58,6 +58,16 @@ pub struct Plan {
     pub run_number: u64,
     /// The SHA-256 of the helper binary that wrote the plan, in lower-case hexadecimal.
     pub helper_sha256: String,
+    /// Whether the release has a macOS archive. The plan decides it once, so every later job
+    /// builds and checks the same set of archives.
+    pub macos: bool,
+}
+
+/// Whether a release has a macOS archive: the repository is public, and the variable
+/// `MACOS_RELEASES` of the repository is `true`, byte for byte. Without the variable, a release has
+/// the Linux archives alone.
+pub fn macos(public: bool, variable: Option<&str>) -> bool {
+    public && variable == Some("true")
 }
 
 impl Plan {
@@ -307,7 +317,37 @@ mod tests {
             run_id: 1,
             run_number: 1,
             helper_sha256: "0".repeat(64),
+            macos: false,
         }
+    }
+
+    #[test]
+    fn a_release_has_a_macos_archive_where_the_repository_is_public_and_the_variable_is_true() {
+        assert!(macos(true, Some("true")));
+        for (public, variable) in [
+            (false, Some("true")),
+            (true, None),
+            (true, Some("")),
+            (true, Some("false")),
+            (true, Some("True")),
+            (true, Some("true ")),
+        ] {
+            assert!(!macos(public, variable), "{public} {variable:?}");
+        }
+    }
+
+    /// A plan of a helper from before the field says nothing about macOS, so it is refused.
+    #[test]
+    fn a_plan_that_does_not_say_whether_it_has_macos_is_refused() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = dir.path().join("plan.json");
+        let text = serde_json::to_string_pretty(&planned()).expect("text");
+        std::fs::write(&path, &text).expect("plan");
+        assert!(Plan::read(&path).is_ok());
+        let cut = text.replace(",\n  \"macos\": false", "");
+        assert_ne!(cut, text);
+        std::fs::write(&path, cut).expect("plan");
+        assert!(matches!(Plan::read(&path), Err(Error::PlanJson { .. })));
     }
 
     /// A temporary directory with a checkout `source` that holds `Cargo.toml`, and its top level.

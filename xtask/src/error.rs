@@ -358,7 +358,22 @@ pub enum Error {
     BinaryVersionLine { found: String, expected: String },
 
     #[error(
-        "the payload lacks {missing:?} and holds {extra:?}; it must hold the two archives, tadoru-install.sh, SHA256SUMS, plan.json and the image alone"
+        "the plan names a macOS archive, and release build got no macOS binary; name the binary of the job build-macos with --macos-binary"
+    )]
+    MacosMissing,
+
+    #[error(
+        "the plan names no macOS archive, and release build got a macOS binary; leave --macos-binary out, or set MACOS_RELEASES to true before the plan"
+    )]
+    MacosNotPlanned,
+
+    #[error(
+        "the binary of the macOS archive starts with {found}, and a 64-bit program of macOS on Apple silicon does not"
+    )]
+    MacosBinary { found: String },
+
+    #[error(
+        "the payload lacks {missing:?} and holds {extra:?}; it must hold the archives that plan.json names, tadoru-install.sh, SHA256SUMS, plan.json and the image alone"
     )]
     PayloadFiles {
         missing: Vec<String>,
@@ -385,10 +400,10 @@ pub enum Error {
     PayloadSumsDigest { found: String, expected: String },
 
     #[error(
-        "{name} in the {arch} archive differs from {path} of the planned commit; the payload is not the one that the build wrote"
+        "{name} in the {target} archive differs from {path} of the planned commit; the payload is not the one that the build wrote"
     )]
     ArchiveFileChanged {
-        arch: &'static str,
+        target: &'static str,
         name: &'static str,
         path: String,
     },

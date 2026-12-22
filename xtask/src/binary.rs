@@ -50,6 +50,29 @@ fn unchecked_line(actions: Option<&str>) -> Result<(), Error> {
     }
 }
 
+/// The start of a 64-bit Mach-O program (the executable format of macOS) of Apple silicon: the
+/// magic, the CPU type `arm64`, the subtype of every arm64 machine, and the type of an executable
+/// file, each 4 bytes in little-endian order.
+pub const MACOS_HEADER: &[u8] = &[
+    0xcf, 0xfa, 0xed, 0xfe, // the magic
+    0x0c, 0x00, 0x00, 0x01, // the CPU type
+    0x00, 0x00, 0x00, 0x00, // the CPU subtype
+    0x02, 0x00, 0x00, 0x00, // an executable file
+];
+
+/// The binary of the macOS archive starts as a program of macOS on Apple silicon. The job that
+/// builds it runs on macOS, and there it checks the rest with the tools of Apple. This check keeps
+/// a binary of another target out of the archive.
+pub fn check_macos(bytes: &[u8]) -> Result<(), Error> {
+    if bytes.starts_with(MACOS_HEADER) {
+        return Ok(());
+    }
+    let found = bytes.iter().take(MACOS_HEADER.len());
+    Err(Error::MacosBinary {
+        found: found.map(|byte| format!("{byte:02x}")).collect(),
+    })
+}
+
 /// The shared libraries that a binary may need: glibc's, the unwinder of GCC, and the loader of
 /// its target.
 const LIBRARIES: [&str; 6] = [

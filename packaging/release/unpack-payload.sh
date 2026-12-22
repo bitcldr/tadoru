@@ -5,12 +5,12 @@
 #
 #   packaging/release/unpack-payload.sh PAYLOAD SHA ARCH OUT
 #
-# PAYLOAD is the downloaded payload, SHA the planned commit, ARCH `amd64` or `arm64`, and OUT a
-# directory to make. It refuses a runner of another machine, a checkout of another commit, a plan of
+# PAYLOAD is the downloaded payload, SHA the planned commit, ARCH `amd64` or `arm64` for a Linux
+# archive or `macos-arm64` for the one of macOS, and OUT a directory to make. It refuses a runner of another machine, a checkout of another commit, a plan of
 # another commit, a file of the payload that is a link or not a regular file, a sum that does not
-# match, an install script that is not the one of the commit, and an archive binary of another
-# machine. A runner with an emulator could still run a binary of the wrong machine, so the check
-# reads the ELF header rather than waiting for the start to fail. On success it prints the lines
+# match, an install script that is not the one of the commit, an archive binary of another machine,
+# and a plan that names no macOS archive where the job tests one. A runner with an emulator could still run a binary of the wrong machine, so the check
+# reads the header of the binary rather than waiting for the start to fail. On success it prints the lines
 # that the job appends to `$GITHUB_ENV`.
 
 set -eu
@@ -26,13 +26,26 @@ sha=$2
 arch=$3
 out=$4
 
-# The name of the machine as `uname -m` gives it, and the field `e_machine` of the ELF header as
-# its two bytes in little-endian order.
+# The name of the machine as `uname -m` gives it, the target in the name of the archive, its files,
+# and the field `e_machine` of the ELF header as its two bytes in little-endian order. A program of
+# macOS has no ELF header.
+target=linux-$arch
+files="LICENSE install.sh tadoru tadoru.service "
 case "$arch" in
 amd64) machine=x86_64 elf=3e00 ;;
 arm64) machine=aarch64 elf=b700 ;;
+macos-arm64) machine=arm64 elf="" target=$arch files="LICENSE tadoru " ;;
 *) fail "no architecture '$arch'" ;;
 esac
+
+# macOS has shasum, which takes the same flags.
+sha256() {
+	if [ "$target" = macos-arm64 ]; then
+		shasum -a 256 "$@"
+	else
+		sha256sum "$@"
+	fi
+}
 
 runner=$(uname -m)
 [ "$runner" = "$machine" ] || fail "this runner is $runner, and the job tests $arch"
@@ -58,7 +71,7 @@ plain SHA256SUMS
 # whose own `sha` could stand in for the top one, is refused before a field is read. So the
 # runner has no need of jq.
 if [ "$(sed -n '1p' "$payload/plan.json")" != "{" ] || [ "$(sed -n '$p' "$payload/plan.json")" != "}" ] \
-	|| sed '1d;$d' "$payload/plan.json" | grep -qvE '^  "[a-z0-9_]+": ("[^"\\]*"|null|[0-9]+),?$'; then
+	|| sed '1d;$d' "$payload/plan.json" | grep -qvE '^  "[a-z0-9_]+": ("[^"\\]*"|null|true|false|[0-9]+),?$'; then
 	fail "plan.json is not the flat plan that the helper writes"
 fi
 # A name twice could hide the value that a JSON reader takes, which is the last one.
@@ -78,31 +91,34 @@ planned=$(field sha '[0-9a-f]\{40\}')
 [ "$planned" = "$sha" ] || fail "plan.json names the commit $planned, not $sha"
 version=$(field version '[0-9A-Za-z.-]\{1,\}')
 
-archive="tadoru-$version-linux-$arch.tar.gz"
+if [ "$target" = macos-arm64 ] && ! grep -qxE '  "macos": true,?' "$payload/plan.json"; then
+	fail "plan.json names no macOS archive"
+fi
+
+archive="tadoru-$version-$target.tar.gz"
 script=tadoru-install.sh
-# Every name that SHA256SUMS lists, the archive and the script, before any sha256sum reads them.
+# Every name that SHA256SUMS lists, the archive and the script, before any of them is read.
 while IFS= read -r line || [ -n "$line" ]; do
 	plain "${line#*  }"
 done <"$payload/SHA256SUMS"
 plain "$archive"
 plain "$script"
-grep -qxF "$(sha256sum "$payload/$archive" | cut -d ' ' -f 1)  $archive" "$payload/SHA256SUMS" \
+grep -qxF "$(sha256 "$payload/$archive" | cut -d ' ' -f 1)  $archive" "$payload/SHA256SUMS" \
 	|| fail "SHA256SUMS does not list $archive with its digest"
-(cd "$payload" && sha256sum --check --strict SHA256SUMS >&2) || fail "SHA256SUMS does not match"
+(cd "$payload" && sha256 --check --strict SHA256SUMS >&2) || fail "SHA256SUMS does not match"
 
 # The install script beside the archives, a regular file as checked above: SHA256SUMS lists it
 # with its digest, which is the SHA-256 of the file of the planned commit.
-found=$(sha256sum <"$payload/$script" | cut -d ' ' -f 1)
+found=$(sha256 <"$payload/$script" | cut -d ' ' -f 1)
 grep -qxF "$found  $script" "$payload/SHA256SUMS" || fail "SHA256SUMS does not list $script with its digest"
 git cat-file -e "$sha:packaging/$script" 2>/dev/null || fail "the commit $sha holds no packaging/$script"
-want=$(git cat-file blob "$sha:packaging/$script" | sha256sum | cut -d ' ' -f 1)
+want=$(git cat-file blob "$sha:packaging/$script" | sha256 | cut -d ' ' -f 1)
 [ "$found" = "$want" ] || fail "$script of the payload is not packaging/$script of the commit $sha"
 
-# The archive is flat and holds these four regular files alone, as the helper writes it: no
+# The archive is flat and holds these regular files alone, as the helper writes it: no
 # directory, no link, no other name. A link could point the tests at a file of the checkout.
 names=$(tar -tzf "$payload/$archive" | tr '\n' ' ')
-[ "$names" = "LICENSE install.sh tadoru tadoru.service " ] \
-	|| fail "$archive holds '$names', not the four files of a release"
+[ "$names" = "$files" ] || fail "$archive holds '$names', not the files of a release: '$files'"
 if tar -tvzf "$payload/$archive" | cut -c1 | grep -qvx -- '-'; then
 	fail "$archive holds an entry that is not a regular file"
 fi
@@ -113,12 +129,21 @@ tar -xzf "$payload/$archive" -C "$out"
 # The first 20 bytes of the header: the magic, 64-bit, little endian, version 1, then the padding
 # and the type, and last the machine.
 header=$(od -An -tx1 -N20 "$out/tadoru" | tr -d ' \n')
-case "$header" in
-7f454c46020101*) ;;
-*) fail "the tadoru of $archive is no 64-bit little-endian ELF file" ;;
-esac
-found=$(printf '%s' "$header" | cut -c37-40)
-[ "$found" = "$elf" ] || fail "the tadoru of $archive has the ELF machine bytes $found, and $arch has $elf"
+if [ "$target" = macos-arm64 ]; then
+	# A 64-bit Mach-O file: the magic, the CPU type and subtype of Apple silicon, and the type of a
+	# program.
+	case "$header" in
+	cffaedfe0c0000010000000002000000*) ;;
+	*) fail "the tadoru of $archive is no program of macOS on Apple silicon" ;;
+	esac
+else
+	case "$header" in
+	7f454c46020101*) ;;
+	*) fail "the tadoru of $archive is no 64-bit little-endian ELF file" ;;
+	esac
+	found=$(printf '%s' "$header" | cut -c37-40)
+	[ "$found" = "$elf" ] || fail "the tadoru of $archive has the ELF machine bytes $found, and $arch has $elf"
+fi
 
 echo "VERSION=$version"
 echo "ARCHIVE_DIR=$out"

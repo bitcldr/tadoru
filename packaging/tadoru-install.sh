@@ -901,7 +901,7 @@ tadoru_install() {
 	os=$(uname -s 2>/dev/null) || fail 1 "uname -s failed." "this script cannot tell the system."
 	case $os in
 	Linux) ;;
-	Darwin) fail 1 "this system is macOS, and this script installs on Linux with systemd only for now." "build the server from a checkout." ;;
+	Darwin) fail 1 "this system is macOS, and this script installs on Linux with systemd only." "install it with Homebrew: brew install bitcldr/tap/tadoru. Or build the server from a checkout." ;;
 	*) fail 1 "this system is $os, and this script installs on Linux with systemd only." "build the server from a checkout." ;;
 	esac
 	say "system: $os"
