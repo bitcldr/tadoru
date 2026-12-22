@@ -438,7 +438,7 @@ impl Settling<'_> {
         }));
         self.book.publish_staging(None, activated);
         match self.files.promote_rename(record.transaction) {
-            Ok(()) => {}
+            Ok(()) => crate::secrets::holds::held_for_tests("TADORU_TEST_HOLD_PROMOTE_RENAMED"),
             Err((failed, Some(false))) => return Settled::Uncertain(failed),
             Err((failed, _)) => {
                 // Whether the password is the new one is not known: no read takes either.

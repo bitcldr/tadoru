@@ -152,6 +152,8 @@ impl Parts<'_> {
         self.inner
             .pair_hooks
             .run(&self.inner.pair_hooks.after_stage);
+        super::holds::held_for_tests("TADORU_TEST_HOLD_PAIR_STAGED");
+        super::holds::crash_before_the_flip_for_tests();
         let command = config::Command {
             id: id.clone(),
             origin: ask.origin,
@@ -168,6 +170,7 @@ impl Parts<'_> {
         self.inner
             .pair_hooks
             .run(&self.inner.pair_hooks.after_submit);
+        super::holds::held_for_tests("TADORU_TEST_HOLD_PAIR_SUBMITTED");
         let ended = settling.settle(self.manager, Some(&held));
         let answer = self.answer(&id, submitted, ended);
         drop(held);

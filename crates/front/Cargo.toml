@@ -144,7 +144,16 @@ console = ["api/console"]
 # the snapshots of the listeners, and the certificate files. A hook needs debug assertions too. A
 # fixture can name normal dependencies alone, because the binary builds this crate as a library,
 # without its dev-dependencies, so the feature turns on the optional ones that the fixtures name.
-test-support = ["dep:rcgen", "dep:tempfile", "dep:http", "dep:bytes", "tokio/io-util"]
+# The holds of a change of the PKCS #12 file, which a test of the binary kills the server at, crash
+# a save through the hook of `config`, so this turns on its hooks too.
+test-support = [
+    "dep:rcgen",
+    "dep:tempfile",
+    "dep:http",
+    "dep:bytes",
+    "tokio/io-util",
+    "config/test-support",
+]
 
 [lints]
 workspace = true

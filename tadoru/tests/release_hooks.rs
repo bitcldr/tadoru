@@ -147,8 +147,13 @@ fn a_release_account_command_ignores_the_stop_before_a_cut() {
 
 /// The texts that only a hook of a test holds: the variables that a hook reads, and the words of
 /// a fault, a stop or a panic of a hook. A release binary holds none of them.
-const HOOK_TEXTS: [&str; 55] = [
+const HOOK_TEXTS: [&str; 59] = [
     "TADORU_TEST_REWRITE_FAULT",
+    // The holds of a change of the PKCS #12 file and its password.
+    "TADORU_TEST_HOLD_PAIR_STAGED",
+    "TADORU_TEST_CRASH_PAIR_BEFORE_FLIP",
+    "TADORU_TEST_HOLD_PAIR_SUBMITTED",
+    "TADORU_TEST_HOLD_PROMOTE_RENAMED",
     "TADORU_TEST_REWRITE_EUID",
     "TADORU_TEST_AUTH_STOP_BEFORE_CUT",
     "a test failed the cut",

@@ -870,6 +870,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     if let Err(signal) = settled {
         return stopped_early(&signal, &stops, &reloading.reload, opened, path.telemetry);
     }
+    held_for_tests("TADORU_TEST_HOLD_BEFORE_ADOPT");
     adopt_files(&manager)?;
     if let Some(signal) = stops.pending() {
         return stopped_early(&signal, &stops, &reloading.reload, opened, path.telemetry);
