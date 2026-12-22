@@ -6,7 +6,10 @@ import {
   codeInfoKey,
   groupNames,
   type HeadItem,
+  activeFilters,
+  anyFilter,
   headFiltered,
+  withoutFilters,
   itemMatches,
   movesFilters,
   POLICY_KEYS,
@@ -91,14 +94,38 @@ test("movesFilters says whether a change of a head gives new filters", () => {
 // The dot of a header says that its filter holds a value.
 test("headFiltered marks each header whose filter holds a value", () => {
   const none = parseFilters({})
-  for (const head of ["device", "name", "type", "result", "code"] as const) {
+  for (const head of ["device", "type", "result", "code"] as const) {
     assert.equal(headFiltered(head, none), false, head)
   }
   assert.equal(headFiltered("device", { ...none, device: "10.0.0.2" }), true)
-  assert.equal(headFiltered("name", { ...none, name: "example.com" }), true)
   assert.equal(headFiltered("type", { ...none, type: "AAAA" }), true)
   assert.equal(headFiltered("result", { ...none, result: "blocked" }), true)
   assert.equal(headFiltered("code", { ...none, code: "NXDOMAIN" }), true)
   // A filter of another header leaves this one plain.
   assert.equal(headFiltered("type", { ...none, code: "NXDOMAIN", policy: "applied", group: "kids" }), false)
+})
+
+test("activeFilters names each filter that is on with its value, and leaves out the name and the range", () => {
+  assert.deepEqual(activeFilters(parseFilters({ range: "24h", name: "ads" }), null), [])
+  const on = activeFilters(parseFilters({ device: "10.0.0.2", result: "failed", policy: "disabled" }), "laptop")
+  assert.deepEqual(on, [
+    { key: "device", label: "queries.device", value: "laptop" },
+    { key: "result", label: "queries.resultLabel", value: { key: "queries.resultFailed", values: {} } },
+    { key: "policy", label: null, value: { key: "queries.policy.disabled", values: {} } },
+  ])
+})
+
+test("withoutFilters keeps the range, the sort and the size", () => {
+  const filters = parseFilters({
+    range: "7d",
+    name: "ads",
+    device: "10.0.0.2",
+    group: "kids",
+    sort: "duration",
+    size: "250",
+  })
+  assert.deepEqual(withoutFilters(filters), parseFilters({ range: "7d", sort: "duration", size: "250" }))
+  assert.equal(anyFilter(filters), true)
+  assert.equal(anyFilter(withoutFilters(filters)), false)
+  assert.equal(anyFilter(parseFilters({ name: "ads" })), true)
 })

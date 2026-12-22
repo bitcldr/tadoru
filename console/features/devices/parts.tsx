@@ -1,7 +1,7 @@
-import { RiCloseLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 
 import { Pager } from "@/components/tables/pager"
+import { FilterChip } from "@/components/forms/filter-chip"
 import { Button } from "@/components/ui/button"
 import { PAGE_SIZES, type PageSize, placePhrase } from "@/features/devices/search"
 import { type PagePlace, pageMoves } from "@/lib/pages"
@@ -12,13 +12,7 @@ import { textOf } from "@/lib/phrase"
 // every group again.
 export function GroupChip({ group, onClear }: { group: string; onClear: () => void }) {
   const { t } = useTranslation()
-  return (
-    <Button variant="secondary" size="sm" className="max-w-full" onClick={onClear}>
-      <span className="truncate">{t("devices.groupChip", { group })}</span>
-      <RiCloseLine aria-hidden="true" data-icon="inline-end" />
-      <span className="sr-only">{t("devices.clearGroup")}</span>
-    </Button>
-  )
+  return <FilterChip text={t("devices.groupChip", { group })} remove={t("devices.clearGroup")} onRemove={onClear} />
 }
 
 type PagerProps = {

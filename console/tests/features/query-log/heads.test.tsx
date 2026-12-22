@@ -1,7 +1,7 @@
 // The filters in the head of the table of the query log, ColumnHead and PhoneHeads of
 // features/query-log/heads.tsx in QueryTable of features/query-log/table.tsx, rendered. Each column
-// that does not sort holds its filter in its head, and a phone, which has no head, has the same
-// five filters over the rows. A filtered head has a dot and says so in its name. A filter opens on
+// that does not sort, but Name, holds its filter in its head, and a phone, which has no head, has the same
+// four filters over the rows. A filtered head has a dot and says so in its name. A filter opens on
 // a click alone. The list of Result says what each word means, and the path panel says beside the
 // result of a row what it means. The page around the table is in page.test.tsx. The rules are pure
 // functions of features/query-log/choices.ts, with their tests in choices.test.ts. Each assert
@@ -94,7 +94,7 @@ function mount({
         state={state}
         box={createRef<HTMLDivElement>()}
         filters={filters}
-        refusals={{ device: null, name: null }}
+        refusals={{ device: null }}
         focus={{ head: null, onFocused: () => undefined, onMove: (head) => onMove.push(head) }}
         onSort={() => undefined}
       />
@@ -104,7 +104,7 @@ function mount({
 }
 
 // The words of each filter on its button, in the order of the columns.
-const HEAD_LABELS = ["queries.device", "queries.name", "queries.type", "queries.resultLabel", "queries.codeShort"]
+const HEAD_LABELS = ["queries.device", "queries.type", "queries.resultLabel", "queries.codeShort"]
 
 // The control of a filter by its name, a button or a combobox.
 const head = (name: string) =>
@@ -114,7 +114,7 @@ const head = (name: string) =>
 const dotted = (control: HTMLElement) =>
   control.querySelector('span[aria-hidden="true"].bg-foreground.size-1\\.5.shrink-0.rounded-full') !== null
 
-test("a phone has no head, so the five filters stand over the rows in the order of the columns", async () => {
+test("a phone has no head, so the four filters stand over the rows in the order of the columns", async () => {
   screenSize.phone = true
   mount()
   const group = await screen.findByRole("group", { name: words("queries.head.label") })
@@ -135,7 +135,6 @@ test("a filtered head has a dot, and its name says filtered", async () => {
   mount({
     filters: filtersOf({
       device: "192.168.1.20",
-      name: "exam",
       type: "AAAA",
       result: "blocked",
       code: "NXDOMAIN",
@@ -143,7 +142,7 @@ test("a filtered head has a dot, and its name says filtered", async () => {
   })
   await screen.findAllByRole("columnheader")
   // Code names its filter by the whole words "Response code".
-  const names = ["queries.device", "queries.name", "queries.type", "queries.resultLabel", "queries.code"]
+  const names = ["queries.device", "queries.type", "queries.resultLabel", "queries.code"]
   for (const name of names) {
     const control = head(words("queries.head.filtered", { name: words(name) }))
     assert.equal(dotted(control), true, `${name} has no dot`)
@@ -153,7 +152,7 @@ test("a filtered head has a dot, and its name says filtered", async () => {
 test("a head with no filter has no dot, and its name is the name of its filter", async () => {
   mount()
   await screen.findAllByRole("columnheader")
-  for (const name of ["queries.device", "queries.name", "queries.type", "queries.resultLabel", "queries.code"]) {
+  for (const name of ["queries.device", "queries.type", "queries.resultLabel", "queries.code"]) {
     assert.equal(dotted(head(words(name))), false, `${name} has a dot`)
   }
 })
@@ -163,7 +162,7 @@ test("no filter of a head opens on a resting pointer", async () => {
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
   mount()
   await screen.findAllByRole("columnheader")
-  for (const name of ["queries.device", "queries.name", "queries.type", "queries.resultLabel", "queries.code"]) {
+  for (const name of ["queries.device", "queries.type", "queries.resultLabel", "queries.code"]) {
     await user.hover(head(words(name)))
     await act(() => vi.advanceTimersByTimeAsync(10_000))
     const open = screen.queryByRole("listbox") !== null || screen.queryByRole("dialog") !== null
@@ -194,19 +193,11 @@ test("a click on a head of a choice opens its list with its search box, and Ente
   assert.deepEqual(onMove, ["type"])
 })
 
-test("a click on the head Name opens its field, with no box, and a line that says what the text finds", async () => {
-  const user = userEvent.setup()
-  const { onMove } = mount()
-  await user.click(head(words("queries.name")))
-  const dialog = await screen.findByRole("dialog")
-  assert.equal(within(dialog).queryAllByRole("checkbox").length, 0)
-  const field = within(dialog).getByRole("textbox", { name: words("queries.name") })
-  const help = document.getElementById(field.getAttribute("aria-describedby") ?? "")
-  assert.equal(help?.textContent, words("queries.nameHelp"))
-  await user.type(field, "exam{Enter}")
-  await waitFor(() => assert.equal(moves.length, 1))
-  assert.equal(moves[0]?.name, "exam")
-  assert.deepEqual(onMove, ["name"])
+test("the head Name is plain text, because its field stands over the table", async () => {
+  mount()
+  const heads = await screen.findAllByRole("columnheader")
+  const name = heads.find((each) => each.textContent === words("queries.name"))
+  assert.equal(name?.querySelectorAll("button").length, 0)
 })
 
 test("Enter in the field of the head Device with no entry picked applies the typed address", async () => {
@@ -266,7 +257,7 @@ test("the table draws a state in one row under its head, across every column", a
   assert.equal(screen.getAllByRole("columnheader").length, 7)
 })
 
-test("on a phone, a state stands under the five filters", async () => {
+test("on a phone, a state stands under the four filters", async () => {
   screenSize.phone = true
   mount({ rows: [], state: <p>Nothing here</p> })
   const group = await screen.findByRole("group", { name: words("queries.head.label") })

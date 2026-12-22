@@ -7,9 +7,9 @@ import { useTranslation } from "react-i18next"
 import { Empty, Failure, Loading } from "@/components/feedback/states"
 import { PollBar } from "@/components/polling/poll-bar"
 import { ClearLog } from "@/features/query-log/clear-log"
-import { Filters } from "@/features/query-log/filters"
+import { ClearFilters, Filters } from "@/features/query-log/filters"
 import { QueryTable, ROW_HEIGHT } from "@/features/query-log/table"
-import type { FilterHead } from "@/features/query-log/choices"
+import { anyFilter, type FilterHead } from "@/features/query-log/choices"
 import type { HeadFocus, Refusals } from "@/features/query-log/heads"
 import { NavLink } from "@/components/nav/link"
 import { Pager } from "@/components/tables/pager"
@@ -84,9 +84,9 @@ function FilteredLog() {
   const nameError = useId()
   const refusals: Refusals = {
     device: filters.device !== null && !isAddress(filters.device) ? deviceError : null,
-    name: filters.name !== null && !isNamePart(filters.name) ? nameError : null,
   }
-  const valid = refusals.device === null && refusals.name === null
+  const nameInvalid = filters.name !== null && !isNamePart(filters.name)
+  const valid = refusals.device === null && !nameInvalid
   const [pollPlace, setPollPlace] = useState<HTMLDivElement | null>(null)
   const [sized, setSized] = useState(false)
   const sizing: Sizing = {
@@ -103,7 +103,7 @@ function FilteredLog() {
     void navigate({ ...logHref({ ...filters, ...nextSort(filters, sort) }), resetScroll: false })
   return (
     <>
-      <Filters filters={filters} pollPlace={setPollPlace} />
+      <Filters filters={filters} nameInvalid={nameInvalid} nameError={nameError} pollPlace={setPollPlace} />
       {valid ? (
         <LogPanel
           key={JSON.stringify(filters)}
@@ -112,9 +112,17 @@ function FilteredLog() {
           onSort={onSort}
           sizing={sizing}
           heads={heads}
+          nameError={nameError}
         />
       ) : (
-        <RefusedLog key={JSON.stringify(filters)} filters={filters} refusals={refusals} heads={heads} onSort={onSort} />
+        <RefusedLog
+          key={JSON.stringify(filters)}
+          filters={filters}
+          refusals={refusals}
+          nameError={nameInvalid ? nameError : null}
+          heads={heads}
+          onSort={onSort}
+        />
       )}
     </>
   )
@@ -127,11 +135,14 @@ function FilteredLog() {
 function RefusedLog({
   filters,
   refusals,
+  nameError,
   heads,
   onSort,
 }: {
   filters: LogFilters
   refusals: Refusals
+  // The id of the error of a refused name, or null where the name is not refused.
+  nameError: string | null
   heads: HeadFocus
   onSort: (sort: LogSort) => void
 }) {
@@ -140,7 +151,7 @@ function RefusedLog({
   const errors = (
     <div className="flex flex-col gap-1">
       {refusals.device === null ? null : <FieldError id={refusals.device}>{t("queries.deviceInvalid")}</FieldError>}
-      {refusals.name === null ? null : <FieldError id={refusals.name}>{t("queries.nameInvalid")}</FieldError>}
+      {nameError === null ? null : <FieldError id={nameError}>{t("queries.nameInvalid")}</FieldError>}
     </div>
   )
   return (
@@ -157,7 +168,7 @@ function RefusedLog({
 }
 
 // A panel that reads has no refused text, and a state has no row.
-const NO_REFUSALS: Refusals = { device: null, name: null }
+const NO_REFUSALS: Refusals = { device: null }
 const NO_ROWS: Query[] = []
 
 // The problem of a failed count, with the newest page of its read. It shows while that page is
@@ -173,13 +184,15 @@ type LogPanelProps = {
   onSort: (sort: LogSort) => void
   sizing: Sizing
   heads: HeadFocus
+  // The id that the field of the name names, for a refusal of the server.
+  nameError: string
 }
 
 // The choice of a size. `focus` says that the user just picked a size, so the
 // box of the size of the new panel takes the focus, and `onFocused` ends that.
 type Sizing = { focus: boolean; onFocused: () => void; onSize: (size: PageSize) => void }
 
-function LogPanel({ filters, pollPlace, onSort, sizing, heads }: LogPanelProps) {
+function LogPanel({ filters, pollPlace, onSort, sizing, heads, nameError }: LogPanelProps) {
   const { t } = useTranslation()
   const phone = useIsMobile()
   const client = useQueryClient()
@@ -187,7 +200,6 @@ function LogPanel({ filters, pollPlace, onSort, sizing, heads }: LogPanelProps) 
   const [polled, setPolled] = useState<PollProblem | null>(null)
   const box = useRef<HTMLDivElement>(null)
   const region = useRef<HTMLDivElement>(null)
-  const nameError = useId()
   const cursors = [null, ...held]
   const pages = useQueries({
     queries: cursors.map((before, at) => ({
@@ -279,7 +291,9 @@ function LogPanel({ filters, pollPlace, onSort, sizing, heads }: LogPanelProps) 
     else state = <Loading rows={8} className="h-10" />
   } else {
     const parts = pageParts(data, onNewest)
-    if (parts !== "rows") state = <Empty title={t(PART_KEYS[parts])} />
+    if (parts === "empty" && anyFilter(filters)) {
+      state = <Empty title={t("queries.emptyFiltered")} action={<ClearFilters filters={filters} />} />
+    } else if (parts !== "rows") state = <Empty title={t(PART_KEYS[parts])} />
     lines = (
       <>
         {data.dropped > 0 ? (
@@ -302,7 +316,7 @@ function LogPanel({ filters, pollPlace, onSort, sizing, heads }: LogPanelProps) 
         state={state}
         box={box}
         filters={filters}
-        refusals={refused ? { device: null, name: nameError } : NO_REFUSALS}
+        refusals={NO_REFUSALS}
         focus={heads}
         onSort={onSort}
       />

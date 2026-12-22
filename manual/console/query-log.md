@@ -3,14 +3,21 @@
 The query log lists the DNS queries that the server answered, newest first. Use it to find out
 what a device asked, and what answer it got. To open it, click "Query log" in the sidebar.
 
-From top to bottom, the page shows the time range, the lists "Blocking" and "Group", the rows and
-the pager. The poll bar is at the right end of the row of the time range. On a narrow screen, such
+From top to bottom, the page shows the time range, the field "Find a name" with the lists of blocking
+and groups, the filters that are on, the rows and the pager. The poll bar is at the right end of the row of the time range. On a narrow screen, such
 as a phone, the poll bar goes under the time range.
 
-The other filters are in the names of the columns: "Device", "Name", "Type", "Result" and "Code".
+The other filters are in the names of the columns: "Device", "Type", "Result" and "Code".
 Click or tap the name of a column, or move to it with Tab and press Enter or Space, to open its
 filter. A small dot beside the name of a column says that its filter is on. A phone has no column
-names, so there the same five filters are buttons over the rows.
+names, so there the same four filters are buttons over the rows.
+
+## The filters that are on
+
+Over the rows, each filter that is on shows its value, such as "Device: laptop" or "Result: Blocked".
+Click one to take it off. "Clear filters" takes off every filter and the text of "Find a name". The time
+range stays. If no query matches, the page says "No query in this time range matches the filters." and
+offers "Clear filters" there too.
 
 ## Choose the time range
 
@@ -48,7 +55,7 @@ page shows its queries at once, with no "Apply". The filter keeps the IP address
 because the page filters by the address. Escape closes the filter. A text that you did not apply
 goes when the filter closes.
 
-To show the queries of all devices again, open "Device", clear the field, and click "Apply".
+To show the queries of all devices again, click the filter "Device" over the rows.
 
 The field takes one IPv4 or IPv6 address. It does not take a port or a network such as
 `192.168.1.0/24`. If the text is not an address, the page says "Type one IPv4 or IPv6 address."
@@ -66,17 +73,14 @@ in "Top devices" opens the query log with that device.
 
 ## Show the queries of a name
 
-1. Click "Name", the name of the column.
-2. In the field, type a name or a part of a name, for example `ads`. The page shows each name
-   that holds this text, such as `ads.example.com` and `myads.example.net`. Capital letters and
-   small letters match the same text. The text is plain: `*`, `%` and `_` are characters, not
-   wildcards.
-3. Click "Apply", or press Enter.
+Type a name or a part of a name in the field "Find a name" over the rows, for example `ads`. After a
+short pause, the page shows each name that holds this text, such as `ads.example.com` and
+`myads.example.net`. To search at once, press Enter. Capital letters and small letters match the same
+text. The text is plain: `*`, `%` and `_` are characters, not wildcards.
 
-The page then shows only the queries whose name holds the text. A whole name, such as
+A whole name, such as
 `www.example.com`, also shows the names that hold it, such as `cdn.www.example.com`. To show the
-queries of all names again, open "Name", clear the field, and click "Apply". A text that you did
-not apply goes when the filter closes.
+queries of all names again, click the cross in the field.
 
 The field takes 1 to 255 letters, digits and signs, with no space. The log keeps a name with
 letters outside ASCII as the device sent it, so type the text that the log shows. A name that a
@@ -96,7 +100,7 @@ wrote while that setting was on has no name, so the field does not find it.
 
 "Type", "Result" and "Code" are names of columns. Each one opens a list with a search field at
 its top. Type in the field to find an item by its words or by the line under it, for example
-"mail" finds MX. "Blocking" and "Group" are lists under the time range, with a search field too.
+"mail" finds MX. The lists of blocking and groups are beside the field "Find a name", with a search field too.
 Enter picks the first item that matches. A pick shows its queries at once, with no "Apply".
 
 - "Type": the type of the question, such as A, AAAA or HTTPS. Under each type, a gray line says
@@ -116,7 +120,7 @@ Enter picks the first item that matches. A pick shows its queries at once, with 
 
 "Local" and "Blocking ran" also show the dynamic updates, because the server keeps them as
 answers from this server, with blocking that ran. Their rows say "Update". To show every value
-again, pick the first item of the list, such as "Any type" or "Any group".
+again, click the filter over the rows, or pick the first item of the list, such as "Any type" or "Any group".
 
 A filter that leaves no row keeps the names of the columns on the page, so you can open it again
 and change it.
@@ -332,7 +336,7 @@ press Escape.
 On a narrow screen, such as a phone, each row has two lines. The top line gives the name and the
 result word. The line under it gives the device, the type and the time, each with its label, for
 example "Device laptop", "Type AAAA" and "Time 18:56:07". The table has no column names, so the
-filters "Device", "Name", "Type", "Result" and "Code" are buttons over the rows.
+filters "Device", "Type", "Result" and "Code" are buttons over the rows.
 
 The panel "Path of this answer" takes the whole width of the screen.
 
