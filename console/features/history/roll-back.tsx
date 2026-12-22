@@ -3,6 +3,8 @@ import { useEffect, useId, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
+import { Value } from "@/features/history/revision-panel"
+import { SettingName } from "@/features/history/setting-name"
 import { Line } from "@/features/history/what"
 import {
   AlertDialog,
@@ -15,7 +17,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { type Phrase, textOf } from "@/lib/phrase"
+import type { Phrase } from "@/lib/phrase"
 import {
   comparedPhrase,
   type Listed,
@@ -26,7 +28,6 @@ import {
   previewTag,
   READING,
   staleList,
-  type ValueText,
 } from "@/features/history/preview"
 import { closePreview, differenceQuery, restartPreview } from "@/features/history/reads"
 import { rollBackQuestion } from "@/features/history/view"
@@ -41,6 +42,8 @@ type RollBackProps = {
   onConfirm: (tag: string) => void
   // Reads the list again, after a preview of a newer running revision.
   onReadList: () => void
+  // Where the focus goes as the question closes.
+  finalFocus: () => HTMLElement | boolean | null
 }
 
 // The question of "Roll back to this", with what the rollback changes. It
@@ -48,7 +51,7 @@ type RollBackProps = {
 // until the preview compared with the running revision of the list.
 // The page gives a new key to each question, so each one starts
 // with a new read. Closing the question stops the read.
-export function RollBack({ revision, open, onOpenChange, listed, onConfirm, onReadList }: RollBackProps) {
+export function RollBack({ revision, open, onOpenChange, listed, onConfirm, onReadList, finalFocus }: RollBackProps) {
   const { t } = useTranslation()
   const cancelRef = useRef<HTMLButtonElement>(null)
   const headingId = useId()
@@ -78,6 +81,7 @@ export function RollBack({ revision, open, onOpenChange, listed, onConfirm, onRe
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent
         initialFocus={cancelRef}
+        finalFocus={finalFocus}
         className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] data-[size=default]:sm:max-w-xl"
       >
         <AlertDialogHeader className="place-items-start text-left">
@@ -217,7 +221,9 @@ function FileItem({ file }: { file: PreviewFile }) {
         <ul role="list" className="flex flex-col gap-2 border-l pl-3">
           {file.settings.map((setting) => (
             <li key={setting.setting} className="flex flex-col gap-0.5">
-              <span className="font-mono text-[0.9em]">{setting.setting}</span>
+              <span>
+                <SettingName file={String(file.line.text.values.file)} setting={setting.setting} withKey />
+              </span>
               <dl className="text-muted-foreground grid grid-cols-[auto_minmax(0,1fr)] gap-x-3">
                 <dt>{t("revisions.preview.now")}</dt>
                 <dd>
@@ -234,11 +240,4 @@ function FileItem({ file }: { file: PreviewFile }) {
       ) : null}
     </li>
   )
-}
-
-// A value as JSON in the mono face, or "Default" in the face of the text.
-function Value({ value }: { value: ValueText }) {
-  const { t } = useTranslation()
-  if (typeof value !== "string") return <span>{textOf(value, t)}</span>
-  return <span className="font-mono text-[0.9em]">{value}</span>
 }

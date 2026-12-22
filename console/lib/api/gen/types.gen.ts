@@ -1191,6 +1191,46 @@ export type ChangeAccount = {
 export type ChangeResult = 'applied' | 'unchanged';
 
 /**
+ * What a revision changed in one file.
+ */
+export type ChangedFile = {
+    /**
+     * `added`, `replaced` or `removed`.
+     */
+    change: Change;
+    /**
+     * The path in the config root.
+     */
+    file: string;
+    /**
+     * Each setting that differs, for a file of settings whose two texts read as TOML. An empty
+     * list means that only comments or the layout differ. Absent for any other file, such as the
+     * records of a zone or a blocklist.
+     */
+    settings?: Array<ChangedSetting>;
+};
+
+/**
+ * One setting that a revision changed, with the value before it and the value after it.
+ */
+export type ChangedSetting = {
+    /**
+     * The value of the revision, as JSON as `before` is. Absent where its file does not hold it:
+     * the default applies.
+     */
+    after?: unknown;
+    /**
+     * The value before the revision, as JSON of the type of the setting: a number, a string, a
+     * list, a table as an object. Absent where the file did not hold it: the default applied.
+     */
+    before?: unknown;
+    /**
+     * The dotted name, as `changed` of a revision gives it.
+     */
+    setting: string;
+};
+
+/**
  * What changed in the files of one revision: each file, and the settings of each, by name and
  * with no value. At most 64 files, and 32 settings for each file.
  */
@@ -4250,6 +4290,29 @@ export type Login = {
      * The name the account logs in with.
      */
     user: string;
+};
+
+/**
+ * What one revision changed, one page of files in the order of their paths.
+ */
+export type MadeChange = {
+    /**
+     * The revision that ran before it, which the files are compared with.
+     */
+    before: number;
+    /**
+     * The files that the revision changed, each with every setting that differs and its two
+     * values.
+     */
+    files: Array<ChangedFile>;
+    /**
+     * The `after` of the next page: the last file of this page. Absent on the last page.
+     */
+    next?: string;
+    /**
+     * The revision that made the change.
+     */
+    revision: number;
 };
 
 /**
@@ -13289,6 +13352,70 @@ export type RevisionsResponses = {
 };
 
 export type RevisionsResponse = RevisionsResponses[keyof RevisionsResponses];
+
+export type ChangesData = {
+    body?: never;
+    path: {
+        /**
+         * The revision that made the change
+         */
+        revision: number;
+    };
+    query?: {
+        /**
+         * List the files after this path, which is the `next` of the page before. Absent, the page
+         * starts at the first path.
+         */
+        after?: string;
+        /**
+         * The most files the page holds, from 1 to 1000, and 200 by default.
+         */
+        limit?: number;
+    };
+    url: '/api/revisions/{revision}/changes';
+};
+
+export type ChangesErrors = {
+    /**
+     * The revision is not a number, `after` is not a path in the config root, or `limit` is not a number from 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A credential that may not read
+     */
+    403: Problem;
+    /**
+     * The revision is not kept: no record of it, its change was refused, or its configuration is gone. Or no revision before it is kept, as for the first one
+     */
+    404: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * A file does not match its record, or the kept configurations could not be listed (`storage`)
+     */
+    500: Problem;
+    /**
+     * Two comparisons run already and none ended within 5 seconds (`busy-comparing`). Try again. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ChangesError = ChangesErrors[keyof ChangesErrors];
+
+export type ChangesResponses = {
+    /**
+     * One page of the files that the revision changed, in the order of their paths
+     */
+    200: MadeChange;
+};
+
+export type ChangesResponse = ChangesResponses[keyof ChangesResponses];
 
 export type DifferenceData = {
     body?: never;

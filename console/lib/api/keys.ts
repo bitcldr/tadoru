@@ -50,6 +50,7 @@ export const keys = {
   nodeSecrets: ["secrets", "node"],
   revisions: ["revisions", "list"],
   difference: (revision: string) => ["revisions", "difference", revision],
+  madeChange: (revision: string) => ["revisions", "changes", revision],
   accounts: ["accounts", "list"],
   accountHistory: ["accounts", "history"],
   tokens: ["tokens"],
@@ -84,6 +85,7 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "rest
   { key: keys.revisions, kind: "restart" },
   // The preview of a rollback reads its files page by page, with the `next` of the page before.
   { key: ["revisions", "difference"], kind: "pages" },
+  { key: ["revisions", "changes"], kind: "pages" },
   { key: keys.accounts, kind: "plain" },
   { key: keys.accountHistory, kind: "restart" },
   { key: keys.tokens, kind: "plain" },
