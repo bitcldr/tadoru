@@ -164,6 +164,10 @@ pub fn router() -> Router<ApiState> {
             get(crate::difference::difference),
         )
         .route(
+            "/revisions/{revision}/changes",
+            get(crate::difference::changes::changes),
+        )
+        .route(
             "/accounts",
             get(accounts::read_accounts).post(accounts::create_account),
         )
@@ -280,6 +284,7 @@ const OTHER_PATHS: &[&str] = &[
     "/api/revisions",
     "/api/revisions/{revision}/rollback",
     "/api/revisions/{revision}/difference",
+    "/api/revisions/{revision}/changes",
     "/api/setup",
     "/api/session",
     "/api/tokens",
@@ -1215,6 +1220,7 @@ pub(crate) fn now_seconds() -> i64 {
         revisions::revisions,
         revisions::rollback,
         crate::difference::difference,
+        crate::difference::changes::changes,
         first_admin::setup_state,
         first_admin::setup,
         session::log_in,
@@ -1292,6 +1298,9 @@ pub(crate) fn now_seconds() -> i64 {
         crate::difference::Difference,
         crate::difference::FileDifference,
         crate::difference::SettingDifference,
+        crate::difference::changes::MadeChange,
+        crate::difference::changes::ChangedFile,
+        crate::difference::changes::ChangedSetting,
         Applied,
         crate::dry_run::CheckedChange,
         Problem,

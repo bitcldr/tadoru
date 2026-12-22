@@ -3111,6 +3111,70 @@ curl -s --unix-socket $S -H "$A" \
 ]
 ```
 
+### GET /api/revisions/{revision}/changes
+
+What one revision changed: each file, each setting, and the value before the revision beside
+the value after it.
+
+The same comparison as the `changed` of a row, with no bound of files or settings and with the
+values. It needs the configuration of the revision and of the one that ran before it, and the
+server keeps the 10 configurations before the one that runs. For an older revision, read the
+names in the `changed` of its row.
+
+Role: any role.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `revision` | integer | yes | The revision that made the change |
+| query | `after` | string | no | List the files after this path, which is the `next` of the page before. Absent, the page starts at the first path. |
+| query | `limit` | integer | no | The most files the page holds, from 1 to 1000, and 200 by default. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`MadeChange`](#schema-madechange) as `application/json` | One page of the files that the revision changed, in the order of their paths |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The revision is not a number, `after` is not a path in the config root, or `limit` is not a number from 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A credential that may not read |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The revision is not kept: no record of it, its change was refused, or its configuration is gone. Or no revision before it is kept, as for the first one |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | A file does not match its record, or the kept configurations could not be listed (`storage`) |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Two comparisons run already and none ended within 5 seconds (`busy-comparing`). Try again. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  "http://localhost/api/revisions/43/changes?limit=2"
+```
+
+```json
+{
+  "before": 42,
+  "files": [
+    {
+      "change": "replaced",
+      "file": "server.toml",
+      "settings": [
+        {
+          "after": 4,
+          "before": 2,
+          "setting": "max_retries"
+        },
+        {
+          "after": [
+            "nas.example.com"
+          ],
+          "setting": "rebind_allow"
+        }
+      ]
+    },
+    {
+      "change": "replaced",
+      "file": "zones/home-arpa/records.zone"
+    }
+  ],
+  "revision": 43
+}
+```
+
 ### GET /api/revisions/{revision}/difference
 
 What a rollback to an older revision changes now: each file, each setting, and the value that
@@ -5457,6 +5521,30 @@ The result of a change of records.
 
 One of `applied`, `unchanged`.
 
+<a id="schema-changedfile"></a>
+
+### ChangedFile
+
+What a revision changed in one file.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `change` | [`Change`](#schema-change) | yes | `added`, `replaced` or `removed`. |
+| `file` | string | yes | The path in the config root. |
+| `settings` | array of [`ChangedSetting`](#schema-changedsetting) | no | Each setting that differs, for a file of settings whose two texts read as TOML. An empty list means that only comments or the layout differ. Absent for any other file, such as the records of a zone or a blocklist. |
+
+<a id="schema-changedsetting"></a>
+
+### ChangedSetting
+
+One setting that a revision changed, with the value before it and the value after it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `after` | object | no | The value of the revision, as JSON as `before` is. Absent where its file does not hold it: the default applies. |
+| `before` | object | no | The value before the revision, as JSON of the type of the setting: a number, a string, a list, a table as an object. Absent where the file did not hold it: the default applied. |
+| `setting` | string | yes | The dotted name, as `changed` of a revision gives it. |
+
 <a id="schema-changes"></a>
 
 ### Changes
@@ -7173,6 +7261,19 @@ What a login is asked for.
 | --- | --- | --- | --- |
 | `password` | string | yes | The password. A wrong one costs the same time as a name that does not exist. |
 | `user` | string | yes | The name the account logs in with. |
+
+<a id="schema-madechange"></a>
+
+### MadeChange
+
+What one revision changed, one page of files in the order of their paths.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `before` | integer | yes | The revision that ran before it, which the files are compared with. |
+| `files` | array of [`ChangedFile`](#schema-changedfile) | yes | The files that the revision changed, each with every setting that differs and its two values. |
+| `next` | string | no | The `after` of the next page: the last file of this page. Absent on the last page. |
+| `revision` | integer | yes | The revision that made the change. |
 
 <a id="schema-memberrow"></a>
 

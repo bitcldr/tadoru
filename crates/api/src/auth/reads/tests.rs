@@ -923,6 +923,7 @@ async fn every_handler_proof_reads_through_the_bound() {
         with("POST", "/api/zones/nosuchzone/checkpoint", ""),
         with("PUT", "/api/zones/nosuchzone/import", ""),
         with("GET", "/api/revisions/1/difference", ""),
+        with("GET", "/api/revisions/1/changes", ""),
     ];
     for request in cases {
         let what = format!("{} {}", request.method(), request.uri());

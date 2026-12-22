@@ -341,6 +341,7 @@ pub const ROUTES: &[Route] = &[
     read("/api/blocking", Needs::Viewer, true),
     read("/api/revisions", Needs::Viewer, true),
     read("/api/revisions/{revision}/difference", Needs::Viewer, true),
+    read("/api/revisions/{revision}/changes", Needs::Viewer, true),
     // No socket: no command of the command line reads the table of known lists.
     read("/api/blocking/catalog", Needs::Viewer, false),
     // No socket, as the catalog of lists: `in_use` is for the console picker.

@@ -232,16 +232,7 @@ async fn the_difference_is_what_the_rollback_does() {
 async fn each_row_that_a_rollback_refuses_the_difference_refuses() {
     let (dir, _state, router, manager) = served();
     three_revisions(&manager);
-    let refused = manager.submit(
-        Command {
-            id: CommandId::new("refused").unwrap(),
-            origin: tadoru_core::ChangeOrigin::Filesystem,
-            revision: None,
-            payload: replace("server.toml", "max_retries = 900\n"),
-        },
-        UnixSeconds::new(5000),
-    );
-    assert!(refused.is_err(), "{refused:?}");
+    refuse(&manager);
     let failed = manager
         .revisions(None, 1)
         .unwrap()
@@ -304,6 +295,119 @@ async fn each_row_that_a_rollback_refuses_the_difference_refuses() {
     );
 }
 
+/// What one revision changed, with `query`, as JSON, where it answers 200.
+async fn changes_of(router: &Router, revision: u64, query: &str) -> Value {
+    let uri = format!("/api/revisions/{revision}/changes{query}");
+    let (status, kind, body) = call(router, get(&uri)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(kind, "application/json");
+    let _: changes::MadeChange = serde_json::from_str(&body).unwrap();
+    serde_json::from_str(&body).unwrap()
+}
+
+/// The changes of a revision have the value before it and the value after it, also for the
+/// revision that runs. A refused revision in between never ran, so the revision before the next
+/// one is the one that ran, and a page holds the files that it is asked for.
+#[tokio::test]
+async fn the_changes_of_a_revision_have_the_values_before_and_after() {
+    let (_dir, _state, router, manager) = served();
+    three_revisions(&manager);
+
+    let third = json!([
+        {"file": "server.toml", "change": "replaced", "settings": [
+            {"setting": "max_retries", "before": 2, "after": 4},
+            {"setting": "rebind_allow", "after": ["nas.example.com"]},
+        ]},
+        {"file": "zones/a/records.zone", "change": "removed"},
+        {"file": "zones/a/zone.toml", "change": "removed", "settings": [
+            {"setting": "kind", "before": "primary"},
+            {"setting": "name", "before": "a.test"},
+        ]},
+        {"file": "zones/b/records.zone", "change": "added"},
+        {"file": "zones/b/zone.toml", "change": "added", "settings": [
+            {"setting": "kind", "after": "primary"},
+            {"setting": "name", "after": "b.test"},
+        ]},
+    ]);
+    let running = changes_of(&router, 3, "").await;
+    assert_eq!(
+        running,
+        json!({"revision": 3, "before": 2, "files": third.clone()})
+    );
+
+    let page = changes_of(&router, 3, "?limit=1").await;
+    assert_eq!(page["files"], json!([third[0]]));
+    assert_eq!(page["next"], json!("server.toml"));
+    let rest = changes_of(&router, 3, "?after=server.toml").await;
+    assert_eq!(rest["files"].as_array().unwrap().len(), 4, "{rest}");
+    assert_eq!(rest.get("next"), None);
+
+    refuse(&manager);
+    let next = submit(
+        &manager,
+        "next",
+        replace(
+            "server.toml",
+            "max_retries = 5\nrebind_allow = [\"nas.example.com\"]\n",
+        ),
+    );
+    assert_eq!(next, 5, "the refused change took a number");
+    let after = changes_of(&router, 5, "").await;
+    assert_eq!(
+        after,
+        json!({"revision": 5, "before": 3, "files": [
+            {"file": "server.toml", "change": "replaced", "settings": [
+                {"setting": "max_retries", "before": 4, "after": 5},
+            ]},
+        ]})
+    );
+    // The revision that does not run any more reads the same.
+    assert_eq!(changes_of(&router, 3, "").await, running);
+}
+
+/// Submit a change that the server refuses.
+fn refuse(manager: &ConfigManager) {
+    let refused = manager.submit(
+        Command {
+            id: CommandId::new("refused").unwrap(),
+            origin: tadoru_core::ChangeOrigin::Filesystem,
+            revision: None,
+            payload: replace("server.toml", "max_retries = 900\n"),
+        },
+        UnixSeconds::new(5000),
+    );
+    assert!(refused.is_err(), "{refused:?}");
+}
+
+/// A revision with no values to show answers 404: one with no row, one that was refused, the
+/// first of all, and one whose configuration, or the one before it, is gone.
+#[tokio::test]
+async fn a_revision_with_no_kept_pair_has_no_changes() {
+    let (_dir, _state, router, manager) = served();
+    three_revisions(&manager);
+    refuse(&manager);
+    let not_kept = async |revision: u64, says: &str| {
+        let uri = format!("/api/revisions/{revision}/changes");
+        let (status, kind, body) = call(&router, get(&uri)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{revision}: {body}");
+        assert_eq!(kind, "application/problem+json");
+        assert!(body.contains(says), "{revision}: {body}");
+    };
+    not_kept(99, "revision 99 is not kept").await;
+    not_kept(4, "revision 4 is not kept").await;
+    not_kept(1, "no revision before revision 1 is kept").await;
+    // Control: revision 2 reads before the revision under it goes.
+    changes_of(&router, 2, "").await;
+    std::fs::remove_dir_all(manager.generations().directory(Revision::new(1))).unwrap();
+    not_kept(2, "no revision before revision 2 is kept").await;
+    not_kept(1, "revision 1 is not kept").await;
+
+    let (status, _, _) = call(&router, get("/api/revisions/x/changes")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = call(&router, get("/api/revisions/3/changes?limit=0")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
 /// Each read of one page, as `(revision, path)`, from the real `file_of`.
 type Reads = Rc<RefCell<Vec<(u64, PathBuf)>>>;
 
@@ -348,7 +452,7 @@ fn counted_page(manager: &ConfigManager, running: u64, target: u64, budget: Budg
     let reads: Reads = Rc::default();
     let (now, most) = (Rc::new(Cell::new(0)), Cell::new(0));
     let mut body = Vec::new();
-    let page = page(&pair, None, 1000, budget, &mut body, |revision, path| {
+    let read = |revision: u64, path: &Path| {
         reads.borrow_mut().push((revision, path.to_path_buf()));
         now.set(now.get() + 1);
         most.set(most.get().max(now.get()));
@@ -358,7 +462,16 @@ fn counted_page(manager: &ConfigManager, running: u64, target: u64, budget: Budg
                 text,
                 now: Rc::clone(&now),
             }))
-    })
+    };
+    let page = page(
+        &pair,
+        None,
+        1000,
+        budget,
+        &mut body,
+        read,
+        FileDifference::of,
+    )
     .ok()
     .expect("the page reads");
     let files = serde_json::from_slice(&[b"[", body.as_slice(), b"]"].concat()).unwrap();
