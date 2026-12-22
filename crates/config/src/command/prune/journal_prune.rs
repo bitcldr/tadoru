@@ -18,6 +18,7 @@ use tadoru_core::Revision;
 
 use zone::journal::Header;
 
+use super::hooks;
 use crate::command::ConfigManager;
 use crate::command::ZonesHandle;
 use crate::command::journal::updates::{Head, ZoneState, history_start};
@@ -124,33 +125,12 @@ struct Waiters {
     zones: Vec<String>,
 }
 
-/// What a test runs after the copy of a prune.
+// The hooks of the prune of a journal that the tests of this crate name here. Only the tests with
+// debug assertions name the record that fails and the reads under the lock.
 #[cfg(test)]
-pub(crate) type AfterCopy = Box<dyn FnOnce(&ConfigManager)>;
-
-#[cfg(test)]
-thread_local! {
-    /// Set by a test to read the ledger of every zone as one that does not read.
-    pub(crate) static LEDGER_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Set by a test to make a zone due with any frame to drop.
-    pub(crate) static DUE_AT_ONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Set by a test to read every delta of a prune as past its bound, as a stream of updates
-    /// that outruns the copy does, so the prune gives up its tick.
-    pub(crate) static OUTRUN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// What a test runs after the copy, outside the lock of the applier, once.
-    pub(crate) static AFTER_COPY: std::cell::RefCell<Option<AfterCopy>> =
-        const { std::cell::RefCell::new(None) };
-    /// Set by a test to make the record of the new base in the ledger fail.
-    pub(crate) static RECORD_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// How many journals this thread read to a base, and copies of a prune it read again whole,
-    /// while it held the lock of the applier.
-    pub(crate) static WHOLE_UNDER_LOCK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// The zones whose journal the plans of this thread read, in order.
-    pub(crate) static PLANNED: std::cell::RefCell<Vec<zone::ZoneId>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-    /// Whether this thread holds the lock of the applier for a prune now.
-    static LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
+pub(crate) use super::hooks::{AFTER_COPY, DUE_AT_ONE, LEDGER_FAILS, OUTRUN, PLANNED};
+#[cfg(all(test, debug_assertions))]
+pub(crate) use super::hooks::{RECORD_FAILS, WHOLE_UNDER_LOCK};
 
 /// The lock of the applier for a prune, which a test sees.
 struct Held<'a> {
@@ -165,29 +145,16 @@ impl<'a> Held<'a> {
 
     fn take(manager: &'a ConfigManager) -> Option<Self> {
         let applying = manager.hold_applying().ok()?;
-        #[cfg(test)]
-        LOCKED.with(|locked| locked.set(true));
-        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-        zone_store::journal::rewrite::LOCKED.with(|locked| locked.set(true));
+        hooks::prune_locked(true);
+        hooks::rewrite_locked(true);
         Some(Self { applying })
     }
 }
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        #[cfg(test)]
-        LOCKED.with(|locked| locked.set(false));
-        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-        zone_store::journal::rewrite::LOCKED.with(|locked| locked.set(false));
-    }
-}
-
-/// Count, for a test, a read of a journal or of a copy whole while the lock of the applier is held,
-/// which must never happen.
-fn scanned_whole() {
-    #[cfg(test)]
-    if LOCKED.with(std::cell::Cell::get) {
-        WHOLE_UNDER_LOCK.with(|count| count.set(count.get() + 1));
+        hooks::prune_locked(false);
+        hooks::rewrite_locked(false);
     }
 }
 
@@ -268,7 +235,7 @@ impl ZonesHandle<'_> {
                         let octets = self.manager.octets_through(&read.id, read.file_base, base);
                         (
                             octets,
-                            frames > DUE_FRAMES || octets > DUE_OCTETS || due_at_one(),
+                            frames > DUE_FRAMES || octets > DUE_OCTETS || hooks::due_at_one(),
                         )
                     }
                     _ => (0, false),
@@ -465,41 +432,6 @@ impl ConfigManager {
             .find(|(read, _, _)| read.id.as_str() == taken.name)
             .map(|(read, octets, _)| (read, *octets))
     }
-
-    /// Whether the prune leaves zone `id` alone now, as its plan says, for a test.
-    #[cfg(test)]
-    pub(in crate::command) fn prune_leaves_for_tests(&self, id: &zone::ZoneId) -> bool {
-        let Some(held) = Held::take(self) else {
-            panic!("the applier is closed, so no plan is read");
-        };
-        held.locked().plans(Some(id)).is_ok_and(|reads| {
-            reads
-                .iter()
-                .filter(|read| &read.id == id)
-                .all(|read| matches!(read.plan, Plan::Left(_)))
-        })
-    }
-
-    /// Where zone `id` stands in the order of the prunes, for a test.
-    #[cfg(test)]
-    pub(in crate::command) fn prune_waiting(&self, id: &zone::ZoneId) -> Option<(Instant, bool)> {
-        self.prunes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
-            .map(|waiting| (waiting.since, waiting.gave_up))
-    }
-
-    /// When the copy of the prune of zone `id` last found damage, for a test.
-    #[cfg(test)]
-    pub(in crate::command) fn prune_damaged_at(&self, id: &zone::ZoneId) -> Option<Instant> {
-        self.prunes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
-            .and_then(|waiting| waiting.damaged)
-            .map(|found| found.at)
-    }
 }
 
 impl crate::command::Locked<'_> {
@@ -573,8 +505,7 @@ impl crate::command::Locked<'_> {
             .unwrap_or_default();
         let waiters = self.waiters();
         for id in ids {
-            #[cfg(test)]
-            PLANNED.with(|planned| planned.borrow_mut().push(id.clone()));
+            hooks::planned(&id);
             let path = zones_dir.join(id.as_str()).join(FILE);
             if std::fs::symlink_metadata(&path).is_err() {
                 continue;
@@ -643,7 +574,7 @@ impl ConfigManager {
             .control
             .journals_of(id.as_str(), &named_by(Some(&header)))
         {
-            Ok(journals) if !ledger_fails() => journals,
+            Ok(journals) if !hooks::ledger_fails() => journals,
             _ => return Ok((Plan::Left(Left::Unread), header.base)),
         };
         let row = journals
@@ -772,10 +703,7 @@ impl ConfigManager {
     ) -> Result<Pruned, JournalFileError> {
         let zones = self.roots.state.path.join(crate::ZONES_DIR);
         let mut copy = Copy::make(&zones, id, journal, base, served)?;
-        #[cfg(test)]
-        if let Some(after) = AFTER_COPY.with(|hook| hook.borrow_mut().take()) {
-            after(self);
-        }
+        hooks::after_copy(self);
         let mut rounds = 1;
         loop {
             let delta = copy.delta()?;
@@ -896,11 +824,8 @@ impl ConfigManager {
         base: u64,
         checksum: [u8; 32],
     ) -> Result<(), state::StoreError> {
-        #[cfg(test)]
-        if RECORD_FAILS.with(|fails| fails.replace(false)) {
-            return Err(state::StoreError::Refused {
-                problem: String::from("a record that fails for a test"),
-            });
+        if let Some(failed) = hooks::record_fails() {
+            return Err(failed);
         }
         self.control.record_pruned_base(journal, base, checksum)
     }
@@ -969,36 +894,64 @@ fn standing_in(generation: &crate::generation::ConfigGeneration, id: &zone::Zone
     Standing::Neither
 }
 
-/// Whether a test reads every ledger as one that does not read.
-fn ledger_fails() -> bool {
-    #[cfg(test)]
-    {
-        LEDGER_FAILS.with(std::cell::Cell::get)
-    }
-    #[cfg(not(test))]
-    {
-        false
-    }
+/// Count, for a test, a read of a journal or of a copy whole while the lock of the applier is held,
+/// which must never happen. A function of its own, because a copy takes it as the step of each of
+/// its reads.
+fn scanned_whole() {
+    hooks::scanned_whole();
 }
 
 /// Whether the last step can append `delta` under the lock. A test can make no delta fit, as a
 /// stream of updates that outruns the copy does.
 fn takes(delta: &zone_store::journal::rewrite::Delta) -> bool {
-    #[cfg(test)]
-    if OUTRUN.with(std::cell::Cell::get) {
+    if hooks::outrun() {
         return false;
     }
     delta.bounded()
 }
 
-/// Whether a test makes a zone due with any frame to drop.
-fn due_at_one() -> bool {
-    #[cfg(test)]
-    {
-        DUE_AT_ONE.with(std::cell::Cell::get)
-    }
-    #[cfg(not(test))]
-    {
-        false
+/// What the tests of this crate read of the order and the plans of the prunes.
+#[cfg(test)]
+mod testing {
+    use std::time::Instant;
+
+    use super::{Held, Plan};
+    use crate::command::ConfigManager;
+
+    impl ConfigManager {
+        /// Whether the prune leaves zone `id` alone now, as its plan says, for a test.
+        pub(in crate::command) fn prune_leaves_for_tests(&self, id: &zone::ZoneId) -> bool {
+            let Some(held) = Held::take(self) else {
+                panic!("the applier is closed, so no plan is read");
+            };
+            held.locked().plans(Some(id)).is_ok_and(|reads| {
+                reads
+                    .iter()
+                    .filter(|read| &read.id == id)
+                    .all(|read| matches!(read.plan, Plan::Left(_)))
+            })
+        }
+
+        /// Where zone `id` stands in the order of the prunes, for a test.
+        pub(in crate::command) fn prune_waiting(
+            &self,
+            id: &zone::ZoneId,
+        ) -> Option<(Instant, bool)> {
+            self.prunes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(id)
+                .map(|waiting| (waiting.since, waiting.gave_up))
+        }
+
+        /// When the copy of the prune of zone `id` last found damage, for a test.
+        pub(in crate::command) fn prune_damaged_at(&self, id: &zone::ZoneId) -> Option<Instant> {
+            self.prunes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(id)
+                .and_then(|waiting| waiting.damaged)
+                .map(|found| found.at)
+        }
     }
 }

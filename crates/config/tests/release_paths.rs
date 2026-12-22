@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use config::{ChangeOrigin, Command, CommandId, ConfigManager, Decided, Payload, Roots, Source};
-use tadoru_core::{CommandState, UnixSeconds};
+use tadoru_core::{CommandState, Revision, UnixSeconds};
 
 /// Each file under `dir`, at any depth, or none where it is not there.
 fn files_under(dir: &Path) -> Vec<PathBuf> {
@@ -669,6 +669,169 @@ fn a_copy_loaded_checked_and_started_goes_through_every_fallback_of_the_copies()
         .expect("the start serves the copy");
     assert_eq!(copy.soa().serial, dns_proto::Serial::new(COPY_SERIAL));
     drop(manager);
+}
+
+/// A tick of the rounds of the prunes, a prune of a journal that is not due, the reads of the syncs
+/// of the catalog zones, and a sync of a catalog zone that adds one fresh member cross the hooks of
+/// the prunes and of the syncs (`command::prune::hooks`, `command::catalog_sync::hooks`): the arms
+/// of the rounds, each point of a batch of the ledger and around the delete of the audit, the count
+/// of the bases, the marks of the lock of a prune, a ledger that reads, a zone that is due by its
+/// own size, the zones that the plans read, the failed reads of the syncs and the rows of one page,
+/// and the step before the lock of a sync, its refusal, the deletion of the copy of a fresh member
+/// and the mark after the deletions. With each fallback, each arm of the rounds runs and works, the
+/// small journal is not pruned, the syncs read empty, and the sync applies.
+/// Not reached: the step after the copy of a prune, its rounds that the updates outrun, and the
+/// record of its base, which only a due prune reaches.
+/// Break: a fallback of `fake_arm` that turns the arms off leaves the rounds with no event, one of
+/// `due_at_one` that says yes prunes the small journal, one of `unread` that fails the read refuses
+/// it, and one of `after_removal` or `removal_fails` that fails refuses the sync.
+#[test]
+fn a_tick_of_prunes_and_the_reads_of_the_syncs_go_through_every_fallback_of_their_hooks() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    config::prepare(&roots).unwrap();
+    state::testing::state_file(&roots.state.path).unwrap();
+    let now = std::time::SystemTime::now();
+    let (meta, records) = zone_files(1, "");
+    let file = |name: &str, content: String| Payload::CreateFile {
+        path: PathBuf::from(format!("zones/example-test/{name}")),
+        content,
+    };
+    let catalog = Payload::CreateFile {
+        path: PathBuf::from("zones/catalog-test/zone.toml"),
+        content: String::from(
+            "name = \"catalog.test\"\nkind = \"secondary_catalog\"\n\
+             primaries = [\"192.0.2.53\"]\nmember_names = [\"partner.example\"]\n",
+        ),
+    };
+    with_secondary(
+        &roots,
+        vec![
+            file("zone.toml", meta),
+            file("records.zone", records),
+            catalog,
+        ],
+        seconds(now),
+    );
+    let live = Arc::new(settings::live::Live::starting());
+    let manager = started(&roots, &live, seconds(now));
+    // An update, a checkpoint, more revisions than the store keeps, and an update: the journal
+    // holds a frame at or below the base that no kept revision needs, which a prune can drop, and
+    // too few to be due.
+    let zone = zone::ZoneId::new("example-test").unwrap();
+    manager
+        .zones()
+        .submit_update(add_host("u1", b"a"), UnixSeconds::new(seconds(now)))
+        .unwrap();
+    manager
+        .zones()
+        .checkpoint(&zone, operator(), UnixSeconds::new(seconds(now)))
+        .unwrap();
+    for turn in 0..11 {
+        let path = PathBuf::from("notes/a.md");
+        let content = format!("{turn}\n");
+        let payload = match turn {
+            0 => Payload::CreateFile { path, content },
+            _ => Payload::ReplaceFile { path, content },
+        };
+        manager
+            .submit(
+                operator_command(&format!("note-{turn}"), payload),
+                UnixSeconds::new(seconds(now)),
+            )
+            .unwrap();
+    }
+    manager
+        .zones()
+        .submit_update(add_host("u2", b"b"), UnixSeconds::new(seconds(now)))
+        .unwrap();
+    state::prune_lock::PruneLock::make(&roots.state.path).unwrap();
+
+    let rounds = manager.prune_rounds(
+        &|| UnixSeconds::new(seconds(now)),
+        &|| false,
+        &std::time::Instant::now,
+        0,
+    );
+    assert_eq!(rounds.end, config::command::RoundsEnd::Done, "{rounds:?}");
+    let kinds: Vec<config::command::PruneKind> =
+        rounds.events.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            config::command::PruneKind::Window,
+            config::command::PruneKind::Audit,
+            config::command::PruneKind::Ledger
+        ],
+        "each arm runs"
+    );
+    for event in &rounds.events {
+        assert!(event.outcome.is_ok(), "{event:?}");
+    }
+    let pruned = manager
+        .zones()
+        .run_one_due_prune(std::time::Instant::now(), false);
+    assert!(pruned.is_none(), "a small journal is not due: {pruned:?}");
+
+    let syncs = manager.zones().catalog_syncs(UnixSeconds::new(0)).unwrap();
+    assert!(syncs.rows.is_empty(), "{syncs:?}");
+    let after = manager
+        .zones()
+        .catalog_syncs_after(Revision::new(0))
+        .unwrap();
+    assert!(after.rows.is_empty(), "{after:?}");
+
+    // A copy of the catalog that lists one member, and a sync that adds the member as fresh.
+    let catalog = zone::ZoneId::new("catalog-test").unwrap();
+    let apex = dns_proto::Name::from_text("catalog.test").unwrap();
+    let text = "$TTL 0\n@ IN SOA invalid. invalid. 1 3600 600 604800 0\n@ IN NS invalid.\n\
+                version IN TXT \"2\"\nm1.zones IN PTR one.partner.example.\n";
+    let read = zone::Zone::read(catalog.clone(), apex.clone(), text).unwrap();
+    let copy =
+        zone::copy::Copy::whole(catalog.clone(), apex, read.holds().cloned().collect()).unwrap();
+    let primary = std::net::SocketAddr::from(([192, 0, 2, 53], 53));
+    let expires = now + std::time::Duration::from_secs(604_800);
+    let staged = zone_store::secondary_copies::stage(
+        &roots.state.path,
+        &catalog,
+        &copy,
+        primary,
+        now,
+        expires,
+        zone::copy::CopyMark::Off,
+    )
+    .unwrap();
+    let load = config::CopyLoad {
+        id: catalog.clone(),
+        copy,
+        staged,
+        from: primary,
+        transferred: now,
+        expires,
+        transfer: config::CopyTransfer::Whole,
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(600),
+        zonemd: settings::zones::ZonemdPolicy::Verify,
+    };
+    manager
+        .zones()
+        .load_copy(load, UnixSeconds::new(seconds(now)))
+        .unwrap();
+    let synced = manager
+        .zones()
+        .submit_catalog_sync(
+            config::SyncTry {
+                catalog,
+                release: None,
+                attempt: 1,
+            },
+            0,
+            UnixSeconds::new(seconds(now)),
+        )
+        .unwrap();
+    assert!(
+        matches!(synced, config::Synced::Applied { .. }),
+        "{synced:?}"
+    );
 }
 
 /// A pass of the watcher over a hand edit that changes `blocking.toml` and a list of bytes that is

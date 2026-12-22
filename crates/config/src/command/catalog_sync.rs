@@ -52,10 +52,41 @@ use settings::live::Snapshot;
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 mod hooks;
-/// A build without debug assertions holds no hooks of the sync. A twin of their name makes such a
-/// build fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-mod hooks {}
+/// A build without the hooks of the sync has their fallbacks, which give what the sync does
+/// alone: no step before the lock, the rows of a page of the store, and no refusal, failed read,
+/// failed deletion or failed mark of a test.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    use super::super::{CommandError, ConfigManager};
+
+    #[inline(always)]
+    pub(super) fn before_sync_lock(_: &ConfigManager) {}
+
+    #[inline(always)]
+    pub(super) fn page(rows: usize) -> usize {
+        rows
+    }
+
+    #[inline(always)]
+    pub(super) fn refused(_: &ConfigManager) -> Result<(), CommandError> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn unread(_: &ConfigManager) -> Result<(), CommandError> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn removal_fails(_: &zone::ZoneId) -> Option<&'static str> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn after_removal() -> Result<(), CommandError> {
+        Ok(())
+    }
+}
 mod record;
 mod window;
 
@@ -222,17 +253,9 @@ impl Drop for ClearPrepared<'_> {
     }
 }
 
-/// A step of a test with the manager.
+// The step before the lock of a sync that the tests of this crate name here.
 #[cfg(test)]
-pub(in crate::command) type SyncStep = Box<dyn FnOnce(&ConfigManager)>;
-
-#[cfg(test)]
-thread_local! {
-    /// A step of a test right before the sync takes the lock of the applier, such as a revision
-    /// that lands first.
-    pub(in crate::command) static BEFORE_SYNC_LOCK: std::cell::RefCell<Option<SyncStep>> =
-        const { std::cell::RefCell::new(None) };
-}
+pub(in crate::command) use hooks::BEFORE_SYNC_LOCK;
 
 impl ZonesHandle<'_> {
     /// The plan of the secondary catalog zone `id` against the revision in force, at `now`, read
@@ -319,10 +342,7 @@ impl ZonesHandle<'_> {
             release,
             attempt,
         } = sync;
-        #[cfg(test)]
-        if let Some(step) = BEFORE_SYNC_LOCK.with(|step| step.borrow_mut().take()) {
-            step(manager);
-        }
+        hooks::before_sync_lock(manager);
         let mut tried = manager.hold_applying_tried()?;
         let now = clock();
         let locked = tried.locked();
@@ -522,19 +542,16 @@ impl Locked<'_> {
     /// temporaries at the id of each fresh member, as the module documentation says. A deletion
     /// that fails refuses the sync, which names the directory of the member.
     pub(in crate::command) fn fresh_copies_removed(&self) -> Result<(), CommandError> {
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         hooks::refused(self)?;
         for (id, _) in self.fresh_of_sync() {
-            #[cfg(test)]
-            if tests::fails_removal_of(&id) {
-                return Err(fresh_refusal(self, &id, "a test fails this deletion"));
+            if let Some(words) = hooks::removal_fails(&id) {
+                return Err(fresh_refusal(self, &id, words));
             }
             if let Err(error) = self.remove_left_copy(&id) {
                 return Err(fresh_refusal(self, &id, &error.to_string()));
             }
         }
-        #[cfg(test)]
-        tests::fail_after_removal()?;
+        hooks::after_removal()?;
         Ok(())
     }
 

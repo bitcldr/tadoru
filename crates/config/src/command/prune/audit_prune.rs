@@ -5,6 +5,7 @@
 //! bases and the commit: each needs that lock. Where the bases do not read, its batch deletes
 //! nothing, because bases that read too little would let a pinned command go.
 
+use super::hooks;
 use super::prune_rounds::{Batch, PruneFailure};
 use crate::command::ConfigManager;
 use crate::command::journal::record_submit::{RECORD_LIMITS, RecordChangeAnswer};
@@ -50,10 +51,7 @@ impl ConfigManager {
             more,
         });
         // After the commit, with the lock still held, as the drop that publishes the view.
-        #[cfg(test)]
-        if let Some(hook) = AROUND_DELETE.with(std::cell::Cell::get) {
-            hook(self);
-        }
+        hooks::around_delete(self);
         drop(applying);
     }
 
@@ -64,30 +62,20 @@ impl ConfigManager {
             .as_ref()
             .map(|live| live.snapshot().revision)
             .ok_or(PruneFailure::NoConfiguration)?;
-        #[cfg(test)]
-        BASES_BUILT.with(|built| built.set(built.get() + 1));
+        hooks::bases_built();
         let bases = self
             .journal_bases(revision.value())
             .map_err(bases_failure)?;
-        #[cfg(test)]
-        if let Some(hook) = AROUND_DELETE.with(std::cell::Cell::get) {
-            hook(self);
-        }
+        hooks::around_delete(self);
         self.control
             .prune_record_audit(UnixSeconds::new(now), &RECORD_LIMITS, &bases, AUDIT_BATCH)
             .map_err(|error| PruneFailure::Store(error.to_string()))
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// The builds of the bases by the audit, which a test counts.
-    static BASES_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Run by a test right before the delete and right after its commit, with the lock held, on
-    /// the thread of the batch.
-    static AROUND_DELETE: std::cell::Cell<Option<fn(&ConfigManager)>> =
-        const { std::cell::Cell::new(None) };
-}
+// The hooks of the audit that its tests name here, each with debug assertions.
+#[cfg(all(test, debug_assertions))]
+use hooks::{AROUND_DELETE, BASES_BUILT};
 
 #[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]

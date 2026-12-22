@@ -24,6 +24,7 @@ use tadoru_core::{ChangeOrigin, CommandState, Revision, UnixSeconds};
 use zone::ZoneId;
 
 use super::super::{CommandError, ConfigManager, ZonesHandle};
+use super::hooks;
 
 /// The problem that the recovery of a start writes on a staged row that a later revision
 /// overtook. A reader of the syncs of the catalog zones reads it back, so the two say it once.
@@ -86,19 +87,13 @@ pub struct SyncRows {
     pub rows: Vec<SyncSeen>,
 }
 
-#[cfg(test)]
-thread_local! {
-    /// The rows of one page of a read, where a test sets it.
-    pub(super) static PAGE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-}
+// The rows of one page that the tests of this crate set here, each with debug assertions.
+#[cfg(all(test, debug_assertions))]
+pub(super) use super::hooks::PAGE;
 
 /// The rows of one page of a read.
 fn page() -> usize {
-    #[cfg(test)]
-    if let Some(page) = PAGE.with(std::cell::Cell::get) {
-        return page;
-    }
-    state::MAX_AUDIT_ROWS
+    hooks::page(state::MAX_AUDIT_ROWS)
 }
 
 impl ZonesHandle<'_> {
@@ -110,8 +105,7 @@ impl ZonesHandle<'_> {
     ///
     /// A read of the ledger that fails.
     pub fn catalog_syncs(self, since: tadoru_core::UnixSeconds) -> Result<SyncRows, CommandError> {
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-        super::hooks::unread(self.manager)?;
+        hooks::unread(self.manager)?;
         let control = &self.manager.control;
         let newest = control.newest_revision()?.map(Revision::value);
         let mut rows = Vec::new();
@@ -141,8 +135,7 @@ impl ZonesHandle<'_> {
         self,
         after: tadoru_core::Revision,
     ) -> Result<SyncRows, CommandError> {
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-        super::hooks::unread(self.manager)?;
+        hooks::unread(self.manager)?;
         let control = &self.manager.control;
         let newest = control.newest_revision()?.map(Revision::value);
         let mut rows = Vec::new();

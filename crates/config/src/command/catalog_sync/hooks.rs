@@ -2,15 +2,100 @@
 //! `test-support`: the rows of the serial witness that a plan reads, a check that refuses the next
 //! syncs after their row, a write of `activated` that fails after the publish, and reads of the
 //! syncs of the ledger that fail. Each is a free
-//! function, so the manager keeps its count of public methods.
+//! function, so the manager keeps its count of public methods. The hooks of the tests of this crate
+//! alone sit here too, each with its fallback for a debug build with the feature: a step before the
+//! lock of a sync, the rows of one page of a read, and the faults of the deletion of the copy of a
+//! fresh member and of the mark of the row after the deletions. `catalog_sync.rs` holds the
+//! fallbacks of a build without the module, which give what the sync does alone.
 
+#[cfg(test)]
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dns_proto::Name;
+#[cfg(test)]
+use zone::ZoneId;
 
 use super::super::{CommandError, ConfigManager};
 use settings::error::ConfigError;
+
+/// A step of a test with the manager.
+#[cfg(test)]
+pub(in crate::command) type SyncStep = Box<dyn FnOnce(&ConfigManager)>;
+
+#[cfg(test)]
+thread_local! {
+    /// A step of a test right before the sync takes the lock of the applier, such as a revision
+    /// that lands first.
+    pub(in crate::command) static BEFORE_SYNC_LOCK: RefCell<Option<SyncStep>> =
+        const { RefCell::new(None) };
+    /// The rows of one page of a read, where a test sets it.
+    pub(in crate::command) static PAGE: Cell<Option<usize>> = const { Cell::new(None) };
+    /// The fresh member whose deletion of its copy fails in the next sync on this thread.
+    pub(in crate::command) static FAIL_REMOVAL: RefCell<Option<ZoneId>> = const { RefCell::new(None) };
+    /// Whether the next sync on this thread fails right after its deletions, as a failure of the
+    /// mark of its row fails it.
+    pub(in crate::command) static FAIL_AFTER_REMOVAL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Run the step that a test set before the lock of a sync of `manager`, once.
+#[cfg(test)]
+pub(super) fn before_sync_lock(manager: &ConfigManager) {
+    if let Some(step) = BEFORE_SYNC_LOCK.with(|step| step.borrow_mut().take()) {
+        step(manager);
+    }
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+pub(super) fn before_sync_lock(_: &ConfigManager) {}
+
+/// The rows of one page of a read: those that a test set, or `rows`.
+#[cfg(test)]
+pub(super) fn page(rows: usize) -> usize {
+    PAGE.with(Cell::get).unwrap_or(rows)
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+pub(super) fn page(rows: usize) -> usize {
+    rows
+}
+
+/// The words of the failure of the deletion of the copy of the fresh member `id`, where a test
+/// asked for it.
+#[cfg(test)]
+pub(super) fn removal_fails(id: &ZoneId) -> Option<&'static str> {
+    FAIL_REMOVAL
+        .with(|fail| fail.borrow().as_ref() == Some(id))
+        .then_some("a test fails this deletion")
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+pub(super) fn removal_fails(_: &zone::ZoneId) -> Option<&'static str> {
+    None
+}
+
+/// The failure that a test asks for right after the deletions, before the mark of the row, which
+/// it spends.
+#[cfg(test)]
+pub(super) fn after_removal() -> Result<(), CommandError> {
+    match FAIL_AFTER_REMOVAL.with(|fail| fail.replace(false)) {
+        true => Err(CommandError::Storage(state::StoreError::Failed {
+            operation: "marking a command staged",
+            problem: String::from("a test fails the mark"),
+        })),
+        false => Ok(()),
+    }
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+pub(super) fn after_removal() -> Result<(), CommandError> {
+    Ok(())
+}
 
 /// The config roots whose next syncs a check refuses, each with the count left.
 static REFUSED: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());

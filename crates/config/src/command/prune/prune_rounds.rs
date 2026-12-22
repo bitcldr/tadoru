@@ -14,6 +14,7 @@
 use std::time::{Duration, Instant};
 use tadoru_core::UnixSeconds;
 
+use super::hooks;
 use crate::command::ConfigManager;
 
 /// The batches of one tick, for every arm together.
@@ -313,34 +314,10 @@ impl ConfigManager {
         }
     }
 
-    /// One batch of `batch` alone, outside the rounds, for a test.
-    #[cfg(test)]
-    pub(in crate::command) fn one_batch(
-        &self,
-        batch: BatchFn,
-        clock: &dyn Fn() -> i64,
-    ) -> Option<Batch> {
-        self.one_batch_at(batch, clock, &Instant::now)
-    }
-
-    /// [`ConfigManager::one_batch`] at the instants that `timer` gives.
-    #[cfg(test)]
-    pub(in crate::command) fn one_batch_at(
-        &self,
-        batch: BatchFn,
-        clock: &dyn Fn() -> i64,
-        timer: &dyn Fn() -> Instant,
-    ) -> Option<Batch> {
-        let mut done = None;
-        batch(self, clock, timer, &mut done);
-        done
-    }
-
     /// The batch of the arm of `kind`, where it is built. An arm with no batch takes no part.
     fn batch_of(&self, kind: PruneKind) -> Option<BatchFn> {
-        #[cfg(test)]
-        if let Some(fake) = FAKE_ARMS.with(std::cell::Cell::get) {
-            return fake(kind);
+        if let Some(arm) = hooks::fake_arm(kind) {
+            return arm;
         }
         match kind {
             PruneKind::Window => Some(Self::window_batch),
@@ -350,14 +327,40 @@ impl ConfigManager {
     }
 }
 
-/// The arms of a test: for each kind, the batch that it runs, or none for an arm that is off.
+// The arms of a test that the tests of this crate name here.
 #[cfg(test)]
-pub(in crate::command) type FakeArms = fn(PruneKind) -> Option<BatchFn>;
+pub(in crate::command) use super::hooks::{FAKE_ARMS, FakeArms};
 
+/// The batches of the arms alone, outside the rounds, which the tests of this crate run.
 #[cfg(test)]
-thread_local! {
-    /// Set by a test to run the rounds with arms of its own.
-    pub(in crate::command) static FAKE_ARMS: std::cell::Cell<Option<FakeArms>> = const { std::cell::Cell::new(None) };
+mod testing {
+    use std::time::Instant;
+
+    use super::{Batch, BatchFn};
+    use crate::command::ConfigManager;
+
+    impl ConfigManager {
+        /// One batch of `batch` alone, outside the rounds, for a test.
+        pub(in crate::command) fn one_batch(
+            &self,
+            batch: BatchFn,
+            clock: &dyn Fn() -> i64,
+        ) -> Option<Batch> {
+            self.one_batch_at(batch, clock, &Instant::now)
+        }
+
+        /// [`ConfigManager::one_batch`] at the instants that `timer` gives.
+        pub(in crate::command) fn one_batch_at(
+            &self,
+            batch: BatchFn,
+            clock: &dyn Fn() -> i64,
+            timer: &dyn Fn() -> Instant,
+        ) -> Option<Batch> {
+            let mut done = None;
+            batch(self, clock, timer, &mut done);
+            done
+        }
+    }
 }
 
 #[cfg(test)]

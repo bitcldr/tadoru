@@ -14,11 +14,12 @@
 use std::time::Instant;
 use tadoru_core::UnixSeconds;
 
+use super::hooks;
 use super::prune_rounds::{Batch, HoldPhase, Marked, PruneFailure};
 use crate::command::ConfigManager;
 
-/// A point of the batch where a test looks at the lock, or panics.
-#[cfg(test)]
+/// A point of the batch where a test looks at the lock, or panics. A build without the hooks of
+/// the prunes names each point and runs nothing at it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::command) enum LedgerPoint {
     /// Right after the frame is read, before the store is called.
@@ -27,23 +28,9 @@ pub(in crate::command) enum LedgerPoint {
     AfterStore,
 }
 
-/// What a test runs at a point of a batch.
-#[cfg(test)]
-pub(in crate::command) type LedgerHook = fn(&ConfigManager, LedgerPoint);
-
-#[cfg(test)]
-thread_local! {
-    /// Run by a test at each point of a batch, on the thread of the batch.
-    pub(in crate::command) static LEDGER_HOOK: std::cell::Cell<Option<LedgerHook>> =
-        const { std::cell::Cell::new(None) };
-}
-
-#[cfg(test)]
-fn at_point(manager: &ConfigManager, point: LedgerPoint) {
-    if let Some(hook) = LEDGER_HOOK.with(std::cell::Cell::get) {
-        hook(manager, point);
-    }
-}
+// The hook of the points of a batch that the tests of this crate name here.
+#[cfg(all(test, debug_assertions))]
+pub(in crate::command) use super::hooks::LEDGER_HOOK;
 
 impl ConfigManager {
     /// One batch of the prune of the ledger, under the lock of the applier
@@ -70,8 +57,7 @@ impl ConfigManager {
                 wall: UnixSeconds::new(clock()),
                 at: timer(),
             });
-        #[cfg(test)]
-        at_point(self, LedgerPoint::BeforeStore);
+        hooks::at_point(self, LedgerPoint::BeforeStore);
         *done = Some(match self.control.ledger_batch(frame, timer) {
             Ok(counts) => Batch {
                 outcome: Ok(counts.deleted),
@@ -88,8 +74,7 @@ impl ConfigManager {
                 more: false,
             },
         });
-        #[cfg(test)]
-        at_point(self, LedgerPoint::AfterStore);
+        hooks::at_point(self, LedgerPoint::AfterStore);
         if let Some(batch) = done.as_mut() {
             batch.marked.hold = Some(self.ledger_phase(timer));
         }

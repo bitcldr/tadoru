@@ -3,7 +3,6 @@
 //! with their copies, the budget of the witness, the crashes and the failures around the
 //! deletion, and the names and the labels with escapes. Each test names its planted break.
 
-use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -24,29 +23,8 @@ use crate::command::tests::id;
 use crate::command::{CRASH_BEFORE, Command, CommandError, ConfigManager, CrashBefore, Payload};
 use settings::changes::{Change, Changes};
 
-thread_local! {
-    /// The fresh member whose deletion of its copy fails in the next sync on this thread.
-    static FAIL_REMOVAL: RefCell<Option<ZoneId>> = const { RefCell::new(None) };
-    /// Whether the next sync on this thread fails right after its deletions, as a failure of the
-    /// mark of its row fails it.
-    pub(super) static FAIL_AFTER_REMOVAL: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Whether a test fails the deletion of the copy of the fresh member `id`.
-pub(super) fn fails_removal_of(id: &ZoneId) -> bool {
-    FAIL_REMOVAL.with(|fail| fail.borrow().as_ref() == Some(id))
-}
-
-/// The failure that a test asks for right after the deletions, before the mark of the row.
-pub(super) fn fail_after_removal() -> Result<(), CommandError> {
-    match FAIL_AFTER_REMOVAL.with(|fail| fail.replace(false)) {
-        true => Err(CommandError::Storage(state::StoreError::Failed {
-            operation: "marking a command staged",
-            problem: String::from("a test fails the mark"),
-        })),
-        false => Ok(()),
-    }
-}
+pub(super) use super::hooks::FAIL_AFTER_REMOVAL;
+use super::hooks::FAIL_REMOVAL;
 
 /// The profiles of the groups `g` and `h`: a plan keeps only the groups that name a profile.
 const PROFILES: &str = "[[group]]\nname = \"g\"\n[[group]]\nname = \"h\"\n";

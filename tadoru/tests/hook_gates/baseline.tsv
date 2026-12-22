@@ -351,13 +351,6 @@ finding	b	crates/cache/src/lib.rs	with_shards	a statement under cfg(test): pause
 finding	b	crates/cert-files/src/pkcs12.rs	derive	a statement under cfg(not(test)): let _
 finding	b	crates/cert-files/src/pkcs12.rs	derive	a statement under cfg(test): tests::trace::record
 finding	b	crates/cert-files/src/pkcs12.rs	pbkdf2	a statement under cfg(test): tests::trace::record
-finding	b	crates/config/src/command/catalog_sync.rs	fresh_copies_removed	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): hooks::refused
-finding	b	crates/config/src/command/catalog_sync.rs	fresh_copies_removed	a statement under cfg(test): if tests::fails_removal_of
-finding	b	crates/config/src/command/catalog_sync.rs	fresh_copies_removed	a statement under cfg(test): tests::fail_after_removal
-finding	b	crates/config/src/command/catalog_sync.rs	submit_catalog_sync_with_clock	a statement under cfg(test): if let Some
-finding	b	crates/config/src/command/catalog_sync/window.rs	catalog_syncs	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): super::hooks::unread
-finding	b	crates/config/src/command/catalog_sync/window.rs	catalog_syncs_after	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): super::hooks::unread
-finding	b	crates/config/src/command/catalog_sync/window.rs	page	a statement under cfg(test): if let Some
 finding	b	crates/config/src/command/escapes.rs	check_newly_read	a statement under cfg(test): if ESCAPES_UNCHECKED.with
 finding	b	crates/config/src/command/escapes.rs	escapes_before	a statement under cfg(test): PARENT_READS.with
 finding	b	crates/config/src/command/escapes.rs	refuse_escapes	a statement under cfg(test): if ESCAPES_UNCHECKED.with
@@ -416,25 +409,6 @@ finding	b	crates/config/src/command/journal/updates.rs	apply_update	a statement 
 finding	b	crates/config/src/command/journal/updates.rs	apply_update	a statement under cfg(test): if witness::writer::crashes_after
 finding	b	crates/config/src/command/journal/updates.rs	replay_for_generation	a statement under cfg(test): if FILES_ALONE.with
 finding	b	crates/config/src/command/journal/updates/replay.rs	torn_cut	a statement under cfg(test): if super::FAIL_START_CUT.with
-finding	b	crates/config/src/command/prune/audit_prune.rs	audit_batch	a statement under cfg(test): if let Some
-finding	b	crates/config/src/command/prune/audit_prune.rs	audit_held	a statement under cfg(test): BASES_BUILT.with
-finding	b	crates/config/src/command/prune/audit_prune.rs	audit_held	a statement under cfg(test): if let Some
-finding	b	crates/config/src/command/prune/journal_prune.rs	drop	a statement under cfg(all(debug_assertions, any(test, feature = "test-support"))): zone_store::journal::rewrite::LOCKED.with
-finding	b	crates/config/src/command/prune/journal_prune.rs	drop	a statement under cfg(test): LOCKED.with
-finding	b	crates/config/src/command/prune/journal_prune.rs	due_at_one	a statement under cfg(not(test)): -
-finding	b	crates/config/src/command/prune/journal_prune.rs	due_at_one	a statement under cfg(test): -
-finding	b	crates/config/src/command/prune/journal_prune.rs	ledger_fails	a statement under cfg(not(test)): -
-finding	b	crates/config/src/command/prune/journal_prune.rs	ledger_fails	a statement under cfg(test): -
-finding	b	crates/config/src/command/prune/journal_prune.rs	plans	a statement under cfg(test): PLANNED.with
-finding	b	crates/config/src/command/prune/journal_prune.rs	prune_copy	a statement under cfg(test): if let Some
-finding	b	crates/config/src/command/prune/journal_prune.rs	record_base	a statement under cfg(test): if RECORD_FAILS.with
-finding	b	crates/config/src/command/prune/journal_prune.rs	scanned_whole	a statement under cfg(test): if LOCKED.with
-finding	b	crates/config/src/command/prune/journal_prune.rs	take	a statement under cfg(all(debug_assertions, any(test, feature = "test-support"))): zone_store::journal::rewrite::LOCKED.with
-finding	b	crates/config/src/command/prune/journal_prune.rs	take	a statement under cfg(test): LOCKED.with
-finding	b	crates/config/src/command/prune/journal_prune.rs	takes	a statement under cfg(test): if OUTRUN.with
-finding	b	crates/config/src/command/prune/ledger_prune.rs	ledger_batch	a statement under cfg(test): at_point
-finding	b	crates/config/src/command/prune/ledger_prune.rs	ledger_batch	a statement under cfg(test): at_point
-finding	b	crates/config/src/command/prune/prune_rounds.rs	batch_of	a statement under cfg(test): if let Some
 finding	b	crates/config/src/command/record_times.rs	delete	a statement under cfg(test): -
 finding	b	crates/config/src/command/record_times.rs	handled	a statement under cfg(test): if PANIC_IN_DRAIN.with
 finding	b	crates/config/src/command/record_times.rs	times_queue_frames	a statement under cfg(test): if SKIP_QUEUE.with
@@ -1370,8 +1344,6 @@ finding	c	crates/api/src/tsig_keys.rs	-	thread_local!
 finding	c	crates/api/src/zone_consumer.rs	-	thread_local!
 finding	c	crates/api/src/zone_records.rs	-	thread_local!
 finding	c	crates/api/src/zone_records/import.rs	-	thread_local!
-finding	c	crates/config/src/command/catalog_sync.rs	-	thread_local!
-finding	c	crates/config/src/command/catalog_sync/window.rs	-	thread_local!
 finding	c	crates/config/src/command/escapes.rs	-	thread_local!
 finding	c	crates/config/src/command/escapes.rs	-	thread_local!
 finding	c	crates/config/src/command/hand_edit.rs	-	thread_local!
@@ -1386,10 +1358,6 @@ finding	c	crates/config/src/command/journal/record_submit.rs	-	thread_local!
 finding	c	crates/config/src/command/journal/record_submit/settle.rs	-	thread_local!
 finding	c	crates/config/src/command/journal/record_submit/settle/owed.rs	-	thread_local!
 finding	c	crates/config/src/command/journal/updates.rs	-	thread_local!
-finding	c	crates/config/src/command/prune/audit_prune.rs	-	thread_local!
-finding	c	crates/config/src/command/prune/journal_prune.rs	-	thread_local!
-finding	c	crates/config/src/command/prune/ledger_prune.rs	-	thread_local!
-finding	c	crates/config/src/command/prune/prune_rounds.rs	-	thread_local!
 finding	c	crates/config/src/command/record_times.rs	-	thread_local!
 finding	c	crates/config/src/command/rollback.rs	-	thread_local!
 finding	c	crates/config/src/command/row_changes.rs	-	thread_local!
@@ -1467,7 +1435,6 @@ finding	f	crates/query-log/src/rollup/gone.rs	question_hours	hooks::fail_read(..
 finding	g	crates/config/src/command.rs	-	use witness under all(debug_assertions, any(test, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/command/applying.rs	-	fn locked_for_tests under test outside a module hooks
 finding	g	crates/config/src/command/applying.rs	-	type TurnHook under test outside a module hooks
-finding	g	crates/config/src/command/catalog_sync.rs	-	type SyncStep under test outside a module hooks
 finding	g	crates/config/src/command/escapes.rs	-	fn check_escapes_again under test outside a module hooks
 finding	g	crates/config/src/command/escapes.rs	-	fn uncheck_escapes under test outside a module hooks
 finding	g	crates/config/src/command/hand_edit.rs	-	fn uncheck_hand_edits under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
@@ -1501,16 +1468,6 @@ finding	g	crates/config/src/command/journal/record_submit/settle/owed.rs	-	fn cr
 finding	g	crates/config/src/command/journal/record_submit/settle/owed.rs	-	fn goes_on under test outside a module hooks
 finding	g	crates/config/src/command/journal/updates.rs	-	fn counts_for_tests under test outside a module hooks
 finding	g	crates/config/src/command/journal/updates.rs	-	fn forged under test outside a module hooks
-finding	g	crates/config/src/command/prune/journal_prune.rs	-	fn prune_damaged_at under test outside a module hooks
-finding	g	crates/config/src/command/prune/journal_prune.rs	-	fn prune_leaves_for_tests under test outside a module hooks
-finding	g	crates/config/src/command/prune/journal_prune.rs	-	fn prune_waiting under test outside a module hooks
-finding	g	crates/config/src/command/prune/journal_prune.rs	-	type AfterCopy under test outside a module hooks
-finding	g	crates/config/src/command/prune/ledger_prune.rs	-	enum LedgerPoint under test outside a module hooks
-finding	g	crates/config/src/command/prune/ledger_prune.rs	-	fn at_point under test outside a module hooks
-finding	g	crates/config/src/command/prune/ledger_prune.rs	-	type LedgerHook under test outside a module hooks
-finding	g	crates/config/src/command/prune/prune_rounds.rs	-	fn one_batch under test outside a module hooks
-finding	g	crates/config/src/command/prune/prune_rounds.rs	-	fn one_batch_at under test outside a module hooks
-finding	g	crates/config/src/command/prune/prune_rounds.rs	-	type FakeArms under test outside a module hooks
 finding	g	crates/config/src/command/record_times.rs	-	fn times_known under test outside a module hooks
 finding	g	crates/config/src/command/record_times.rs	-	impl ZonesHandle under test outside a module hooks
 finding	g	crates/config/src/command/row_changes.rs	-	fn fail_next_converted under test outside a module hooks
@@ -1594,9 +1551,13 @@ call	crates/config/src/command.rs	stage_and_flip	command::hooks::crash_before	an
 call	crates/config/src/command.rs	stage_and_flip	command::hooks::crash_before_in_tests	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command.rs	stage_and_flip	command::hooks::crash_before_in_tests	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command.rs	stage_and_flip	command::hooks::crash_before_in_tests	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
-call	crates/config/src/command/catalog_sync.rs	fresh_copies_removed	command::catalog_sync::hooks::refused	any(test, all(debug_assertions, feature = "test-support"))
-call	crates/config/src/command/catalog_sync/window.rs	catalog_syncs	command::catalog_sync::hooks::unread	any(test, all(debug_assertions, feature = "test-support"))
-call	crates/config/src/command/catalog_sync/window.rs	catalog_syncs_after	command::catalog_sync::hooks::unread	any(test, all(debug_assertions, feature = "test-support"))
+call	crates/config/src/command/catalog_sync.rs	fresh_copies_removed	command::catalog_sync::hooks::after_removal	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/catalog_sync.rs	fresh_copies_removed	command::catalog_sync::hooks::refused	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/catalog_sync.rs	fresh_copies_removed	command::catalog_sync::hooks::removal_fails	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/catalog_sync.rs	submit_catalog_sync_with_clock	command::catalog_sync::hooks::before_sync_lock	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/catalog_sync/window.rs	catalog_syncs	command::catalog_sync::hooks::unread	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/catalog_sync/window.rs	catalog_syncs_after	command::catalog_sync::hooks::unread	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/catalog_sync/window.rs	page	command::catalog_sync::hooks::page	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::before_lock	not(test)
 call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::crashes_after	not(test)
 call	crates/config/src/command/copies.rs	load_copy_ended_with	command::copies::hooks::crashes_after	not(test)
@@ -1621,6 +1582,23 @@ call	crates/config/src/command/copies/start.rs	read_and_verify	command::copies::
 call	crates/config/src/command/copies/start.rs	read_and_verify	command::copies::hooks::at_verified	not(test)
 call	crates/config/src/command/downgrade.rs	running_strengths	command::hooks::gate_read	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/judge.rs	judge	command::hooks::place_of_node	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/audit_prune.rs	audit_batch	command::prune::hooks::around_delete	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/audit_prune.rs	audit_held	command::prune::hooks::around_delete	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/audit_prune.rs	audit_held	command::prune::hooks::bases_built	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/journal_prune.rs	drop	command::prune::hooks::prune_locked	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/journal_prune.rs	drop	command::prune::hooks::rewrite_locked	all(any(test, all(debug_assertions, feature = "test-support")), all(debug_assertions, any(test, feature = "test-support"))) | all(any(test, all(debug_assertions, feature = "test-support")), not(all(debug_assertions, any(test, feature = "test-support")))) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/journal_prune.rs	plan_of	command::prune::hooks::ledger_fails	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/journal_prune.rs	plans	command::prune::hooks::planned	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/journal_prune.rs	prune_copy	command::prune::hooks::after_copy	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/journal_prune.rs	record_base	command::prune::hooks::record_fails	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/journal_prune.rs	run_one_due_prune	command::prune::hooks::due_at_one	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/journal_prune.rs	scanned_whole	command::prune::hooks::scanned_whole	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/journal_prune.rs	take	command::prune::hooks::prune_locked	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/journal_prune.rs	take	command::prune::hooks::rewrite_locked	all(any(test, all(debug_assertions, feature = "test-support")), all(debug_assertions, any(test, feature = "test-support"))) | all(any(test, all(debug_assertions, feature = "test-support")), not(all(debug_assertions, any(test, feature = "test-support")))) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/journal_prune.rs	takes	command::prune::hooks::outrun	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/ledger_prune.rs	ledger_batch	command::prune::hooks::at_point	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/ledger_prune.rs	ledger_batch	command::prune::hooks::at_point	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/prune/prune_rounds.rs	batch_of	command::prune::hooks::fake_arm	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/stopped/remake.rs	put_in_place	command::stopped::hooks::step_fails	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/stopped/remake.rs	put_in_place	command::stopped::hooks::step_fails	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/stopped/remake.rs	recorded	command::stopped::hooks::step_fails	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
@@ -1845,7 +1823,13 @@ gated	crates/config/src/atomic.rs	atomic::write_bytes	fn	any(test, not(unix))
 gated	crates/config/src/command.rs	command::witness	use	all(debug_assertions, any(test, feature = "test-support"))
 gated	crates/config/src/command/applying.rs	command::applying::TurnHook	type	test
 gated	crates/config/src/command/applying.rs	command::applying::locked_for_tests	fn	test
-gated	crates/config/src/command/catalog_sync.rs	command::catalog_sync::SyncStep	type	test
+gated	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::SyncStep	type	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::after_removal	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::before_sync_lock	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::page	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::removal_fails	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::std	use	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::zone	use	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/config/src/command/escapes.rs	command::escapes::check_escapes_again	fn	test
 gated	crates/config/src/command/escapes.rs	command::escapes::uncheck_escapes	fn	test
 gated	crates/config/src/command/hand_edit.rs	command::hand_edit::uncheck_hand_edits	fn	any(test, all(debug_assertions, feature = "test-support"))
@@ -1901,16 +1885,22 @@ gated	crates/config/src/command/journal/record_submit/settle/owed.rs	command::jo
 gated	crates/config/src/command/journal/record_submit/settle/owed.rs	command::journal::record_submit::settle::owed::goes_on	fn	test
 gated	crates/config/src/command/journal/updates.rs	command::journal::updates::counts_for_tests	fn	test
 gated	crates/config/src/command/journal/updates.rs	command::journal::updates::forged	fn	test
-gated	crates/config/src/command/prune/journal_prune.rs	command::prune::journal_prune::AfterCopy	type	test
-gated	crates/config/src/command/prune/journal_prune.rs	command::prune::journal_prune::prune_damaged_at	fn	test
-gated	crates/config/src/command/prune/journal_prune.rs	command::prune::journal_prune::prune_leaves_for_tests	fn	test
-gated	crates/config/src/command/prune/journal_prune.rs	command::prune::journal_prune::prune_waiting	fn	test
-gated	crates/config/src/command/prune/ledger_prune.rs	command::prune::ledger_prune::LedgerHook	type	test
-gated	crates/config/src/command/prune/ledger_prune.rs	command::prune::ledger_prune::LedgerPoint	enum	test
-gated	crates/config/src/command/prune/ledger_prune.rs	command::prune::ledger_prune::at_point	fn	test
-gated	crates/config/src/command/prune/prune_rounds.rs	command::prune::prune_rounds::FakeArms	type	test
-gated	crates/config/src/command/prune/prune_rounds.rs	command::prune::prune_rounds::one_batch	fn	test
-gated	crates/config/src/command/prune/prune_rounds.rs	command::prune::prune_rounds::one_batch_at	fn	test
+gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::AfterCopy	type	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::FakeArms	type	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::LedgerHook	type	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::after_copy	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::around_delete	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::at_point	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::bases_built	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::due_at_one	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::fake_arm	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::ledger_fails	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::outrun	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::planned	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::prune_locked	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::record_fails	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::scanned_whole	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::std	use	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/config/src/command/record_times.rs	command::record_times::ZonesHandle	impl	test
 gated	crates/config/src/command/record_times.rs	command::record_times::times_known	fn	test
 gated	crates/config/src/command/row_changes.rs	command::row_changes::fail_next_converted	fn	test
@@ -2090,13 +2080,24 @@ item	crates/config/src/command.rs	command::hooks::state_file_of_a_test	fn	not(an
 item	crates/config/src/command.rs	command::hooks::std	use	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command.rs	command::hooks::super	use	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command.rs	command::hooks::tadoru_core	use	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/catalog_sync.rs	command::catalog_sync::hooks::after_removal	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/catalog_sync.rs	command::catalog_sync::hooks::before_sync_lock	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/catalog_sync.rs	command::catalog_sync::hooks::page	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/catalog_sync.rs	command::catalog_sync::hooks::refused	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/catalog_sync.rs	command::catalog_sync::hooks::removal_fails	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/catalog_sync.rs	command::catalog_sync::hooks::super	use	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/catalog_sync.rs	command::catalog_sync::hooks::unread	fn	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::REFUSED	static	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::UNREAD	static	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::after_removal	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::before_sync_lock	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::dns_proto	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::fail_catalog_reads_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::fail_next_activation_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), all(debug_assertions, any(test, feature = "test-support")))
+item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::page	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::refuse_catalog_syncs_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::refused	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::removal_fails	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::seed_witness_rows_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::settings	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::std	use	any(test, all(debug_assertions, feature = "test-support"))
@@ -2155,6 +2156,39 @@ item	crates/config/src/command/hooks.rs	command::hooks::super	use	all(any(test, 
 item	crates/config/src/command/hooks.rs	command::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::tadoru_core	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::uncheck_hand_edits_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune.rs	command::prune::hooks::after_copy	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune.rs	command::prune::hooks::around_delete	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune.rs	command::prune::hooks::at_point	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune.rs	command::prune::hooks::bases_built	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune.rs	command::prune::hooks::crate	use	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune.rs	command::prune::hooks::due_at_one	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune.rs	command::prune::hooks::fake_arm	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune.rs	command::prune::hooks::ledger_fails	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune.rs	command::prune::hooks::outrun	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune.rs	command::prune::hooks::planned	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune.rs	command::prune::hooks::prune_locked	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune.rs	command::prune::hooks::record_fails	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune.rs	command::prune::hooks::rewrite_locked	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune.rs	command::prune::hooks::scanned_whole	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune.rs	command::prune::hooks::super	use	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune.rs	command::prune::hooks::super	use	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::after_copy	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::around_delete	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::at_point	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::bases_built	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::crate	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::due_at_one	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::fake_arm	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::ledger_fails	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::outrun	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::planned	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::prune_locked	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::record_fails	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::rewrite_locked	fn	all(any(test, all(debug_assertions, feature = "test-support")), all(debug_assertions, any(test, feature = "test-support")))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::rewrite_locked	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(all(debug_assertions, any(test, feature = "test-support"))))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::scanned_whole	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/stopped.rs	command::stopped::hooks::settle_fails	fn	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command/stopped.rs	command::stopped::hooks::spend_stop	fn	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command/stopped.rs	command::stopped::hooks::statement_stops	fn	not(any(test, all(debug_assertions, feature = "test-support")))
