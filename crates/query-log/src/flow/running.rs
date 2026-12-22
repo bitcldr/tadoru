@@ -11,7 +11,13 @@ use std::time::{Duration, Instant};
 use super::FLUSH_EVERY;
 use super::clock::Clock;
 use super::redact::{Cleared, Outcome, RedactError, Ticket};
-use super::shared::{Chunk, Shared, Snapshot};
+#[cfg(any(
+    test,
+    feature = "bench-internals",
+    all(debug_assertions, feature = "test-support")
+))]
+use super::shared::Snapshot;
+use super::shared::{Chunk, Shared};
 use super::{Feed, QUEUE_DEPTH, intake, micros, writer};
 use crate::durable::Tree;
 use crate::frame::Kind;
@@ -310,6 +316,7 @@ impl Prepared {
 
     /// Write what `privacy` lets a row hold. The intake and the writer read it from their first
     /// item, so a start never writes with switches older than the last call.
+    #[cfg(any(test, feature = "bench-internals"))]
     pub(crate) fn set_privacy(&self, privacy: Privacy) {
         self.shared.switches.set(privacy);
     }
@@ -320,12 +327,13 @@ impl Prepared {
     }
 
     /// The second phase: claim the root of `tree`, and start the intake and the writer with the
-    /// part at `part`. It does not set the switches, which [`Self::set_privacy`] holds. Where it
+    /// part at `part`. It does not set the switches of privacy, which the caller sets before. Where it
     /// refuses, it gives itself back with the error, so its caller counts each item.
     ///
     /// # Errors
     ///
-    /// As [`Flow::start`].
+    /// A thread that could not start, and a root of `tree` that an earlier flow still holds, as
+    /// the start of a flow gives them.
     pub(crate) fn start(
         self,
         tree: Tree,
@@ -474,14 +482,7 @@ impl Flow {
     /// # Errors
     ///
     /// As the start under the door.
-    #[cfg(not(feature = "bench-internals"))]
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "the start of the store calls it once the routes read the log"
-        )
-    )]
+    #[cfg(all(test, not(feature = "bench-internals")))]
     pub(crate) fn start(tree: Tree, part: PartAt, settings: Settings) -> std::io::Result<Self> {
         Self::start_on(tree, part, settings, Clock::system())
     }
@@ -502,6 +503,7 @@ impl Flow {
         Self::start_on(tree, part, settings, Clock::Manual(clock))
     }
 
+    #[cfg(any(test, feature = "bench-internals"))]
     pub(crate) fn start_on(
         tree: Tree,
         part: PartAt,
@@ -574,13 +576,17 @@ impl Flow {
 
     /// The rows that wait and the frames that a sync covered, as the intake and the writer
     /// published them last.
-    #[cfg(not(feature = "bench-internals"))]
-    #[cfg_attr(not(test), expect(dead_code, reason = "the tests of the flow read it"))]
+    #[cfg(all(test, not(feature = "bench-internals")))]
     #[must_use]
     pub(crate) fn snapshot(&self) -> Arc<Snapshot> {
         self.snapshot_now()
     }
 
+    #[cfg(any(
+        test,
+        feature = "bench-internals",
+        all(debug_assertions, feature = "test-support")
+    ))]
     fn snapshot_now(&self) -> Arc<Snapshot> {
         self.shared.snapshot()
     }

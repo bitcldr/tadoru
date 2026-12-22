@@ -317,10 +317,11 @@ fn the_snapshot_of_a_flow_is_no_way_in() {
     fails_with("flow_held_type.rs", "E0432");
 }
 
-/// `Flow::snapshot` is crate private with the door shut. Break: it is `pub`.
+/// `Flow::snapshot` is no method for a crate outside with the door shut: only the tests of the
+/// crate build it. Break: it is `pub`.
 #[test]
 fn the_snapshot_of_a_flow_is_crate_private_with_the_door_shut() {
-    fails_with("flow_snapshot_call.rs", "E0624");
+    fails_with("flow_snapshot_call.rs", "E0599");
 }
 
 #[test]
@@ -843,7 +844,8 @@ const CLOSED_PATHS: [(&str, &[&str]); 43] = [
 
 /// Each closed reader and writer is no way in, by its path: a `use` of it fails with the codes of
 /// its row, and with no other. So a row with a name that its module does not hold fails too. The
-/// start of a flow is crate private with the door shut. Breaks: `pub mod segment;` with no gate,
+/// start of a flow is no function for a crate outside with the door shut: only the tests of the
+/// crate build it. Breaks: `pub mod segment;` with no gate,
 /// `pub struct Part` with `pub struct Started`, `pub fn read_redactions`, and a row `frame::raed`.
 #[test]
 fn each_closed_reader_and_writer_is_no_way_in() {
@@ -860,7 +862,7 @@ fn each_closed_reader_and_writer_is_no_way_in() {
     );
     let start = [(
         "pub fn start() { let _ = query_log::flow::Flow::start; }".to_owned(),
-        &["E0624"][..],
+        &["E0599"][..],
     )];
     let wrong = rows_that_pass("flow_start", &start);
     assert!(

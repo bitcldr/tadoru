@@ -141,7 +141,7 @@ pub(crate) struct Figures {
 }
 
 fn figures_of(fd: &OwnedFd, fake: Option<&fake::Faked>) -> Result<Figures, rustix::io::Errno> {
-    if let Some(figures) = fake.and_then(|fake| fake.figures) {
+    if let Some(figures) = fake.and_then(fake::Faked::figures) {
         return Ok(figures);
     }
     let measured = rustix::fs::fstatvfs(fd)?;
@@ -153,7 +153,7 @@ fn figures_of(fd: &OwnedFd, fake: Option<&fake::Faked>) -> Result<Figures, rusti
 
 /// Refuse a file system that is not a tmpfs.
 fn memory_kind(fd: &OwnedFd, path: &Path, fake: Option<&fake::Faked>) -> Result<(), Off> {
-    let magic = match fake.and_then(|fake| fake.magic) {
+    let magic = match fake.and_then(fake::Faked::magic) {
         Some(magic) => magic,
         None => magic_of(fd).map_err(|error| Off::Unreachable {
             path: path.to_path_buf(),
@@ -432,11 +432,18 @@ pub(crate) mod fake {
 
     use super::Figures;
 
+    /// No fake exists outside the tests: a value of this type cannot be made.
     #[derive(Debug, Clone)]
-    #[allow(dead_code, reason = "only a test makes one")]
-    pub(crate) struct Faked {
-        pub(crate) magic: Option<u64>,
-        pub(crate) figures: Option<Figures>,
+    pub(crate) enum Faked {}
+
+    impl Faked {
+        pub(super) fn magic(&self) -> Option<u64> {
+            match *self {}
+        }
+
+        pub(super) fn figures(&self) -> Option<Figures> {
+            match *self {}
+        }
     }
 
     #[allow(

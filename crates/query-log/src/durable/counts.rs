@@ -3,8 +3,9 @@
 //!
 //! Only a test, or a build with debug assertions and the feature `test-support`, counts. Every other
 //! build has a guard that does nothing and holds nothing, so the path of each op is the same as with
-//! no count. The same builds can hold back each sync of the files under one folder for a set time,
-//! while a guard lives, so the bench can check that a slow writer leaves the same frames.
+//! no count. A test, or a build of the door of the bench, can also hold back each sync of the files
+//! under one folder for a set time, while a guard lives, so the bench can check that a slow writer
+//! leaves the same frames.
 
 #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
 use super::Op;
@@ -47,10 +48,6 @@ fn hold_syncs_for_tests() {}
 
 // A build of `test-support` without the door counts each op, and only the benches read the counts.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-#[cfg_attr(
-    not(any(test, feature = "bench-internals")),
-    allow(dead_code, reason = "each caller's own gate")
-)]
 mod counting {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
@@ -114,12 +111,14 @@ mod counting {
 
     /// The bound of the bucket of an op: below a number of microseconds, or in the last bucket,
     /// which has no bound, at that number or past it.
+    #[cfg(any(test, feature = "bench-internals"))]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum AtMost {
         Below(u64),
         From(u64),
     }
 
+    #[cfg(any(test, feature = "bench-internals"))]
     impl std::fmt::Display for AtMost {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             match self {
@@ -132,6 +131,7 @@ mod counting {
     impl Of {
         /// The bound of the bucket that holds the op at `share` of the ops, from 0 to 1: the p50
         /// at 0.5. None where no op ran.
+        #[cfg(any(test, feature = "bench-internals"))]
         #[must_use]
         pub fn at_most(&self, share: f64) -> Option<AtMost> {
             if self.count == 0 {
@@ -171,12 +171,14 @@ mod counting {
 
     impl Counts {
         /// The ops of `step`.
+        #[cfg(any(test, feature = "bench-internals"))]
         #[must_use]
         pub const fn of(&self, step: Step) -> &Of {
             &self.steps[index(step)]
         }
 
         /// What ran after `before`, a copy taken earlier.
+        #[cfg(any(test, feature = "bench-internals"))]
         #[must_use]
         pub fn since(&self, before: &Self) -> Self {
             let mut since = *self;
@@ -216,7 +218,9 @@ mod counting {
     static WRITTEN: AtomicU64 = ZERO;
     /// The folders whose syncs are held back, and their count, which the path of an op reads
     /// first so that it takes no lock while none is held back.
+    #[cfg(any(test, feature = "bench-internals"))]
     static DELAYS: Mutex<Vec<Delay>> = Mutex::new(Vec::new());
+    #[cfg(any(test, feature = "bench-internals"))]
     static DELAYED: AtomicUsize = AtomicUsize::new(0);
     static NEXT_DELAY: AtomicU64 = ZERO;
     /// The folders whose syncs wait until their hold drops, and their count, read first as the
@@ -252,6 +256,7 @@ mod counting {
     }
 
     /// The syncs of the files under one folder that are held back.
+    #[cfg(any(test, feature = "bench-internals"))]
     struct Delay {
         id: u64,
         folder: PathBuf,
@@ -262,11 +267,13 @@ mod counting {
     /// While it lives, each sync of a file or a folder under its folder is held back. It ends
     /// the delay as it drops.
     #[derive(Debug)]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub struct SyncDelay {
         id: u64,
         held: Arc<AtomicU64>,
     }
 
+    #[cfg(any(test, feature = "bench-internals"))]
     impl SyncDelay {
         /// The syncs that the delay held back.
         #[must_use]
@@ -275,6 +282,7 @@ mod counting {
         }
     }
 
+    #[cfg(any(test, feature = "bench-internals"))]
     impl Drop for SyncDelay {
         fn drop(&mut self) {
             let mut delays = DELAYS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -291,7 +299,7 @@ mod counting {
     /// # Errors
     ///
     /// The folder does not resolve to a path.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    #[cfg(any(test, feature = "bench-internals"))]
     pub fn delay_syncs_for_tests(folder: &Path, by: Duration) -> std::io::Result<SyncDelay> {
         let folder = folder.canonicalize()?;
         let id = NEXT_DELAY.fetch_add(1, Ordering::AcqRel);
@@ -432,6 +440,7 @@ mod counting {
     }
 
     /// The delay of a sync of `file`, where a delay holds its folder.
+    #[cfg(any(test, feature = "bench-internals"))]
     fn delay_of(file: std::os::fd::BorrowedFd<'_>) -> Option<Duration> {
         use std::os::fd::AsRawFd;
         if DELAYED.load(Ordering::Acquire) == 0 {
@@ -444,6 +453,12 @@ mod counting {
             .find(|delay| path.starts_with(&delay.folder))?;
         delay.held.fetch_add(1, Ordering::AcqRel);
         Some(delay.by)
+    }
+
+    /// Only the tests and the benches hold a sync back by a delay.
+    #[cfg(not(any(test, feature = "bench-internals")))]
+    const fn delay_of(_: std::os::fd::BorrowedFd<'_>) -> Option<Duration> {
+        None
     }
 
     /// The delays that live now.

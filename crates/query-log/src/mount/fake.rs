@@ -27,6 +27,16 @@ pub(crate) struct Faked {
     pub(crate) after_make: AfterMake,
 }
 
+impl Faked {
+    pub(super) fn magic(&self) -> Option<u64> {
+        self.magic
+    }
+
+    pub(super) fn figures(&self) -> Option<Figures> {
+        self.figures
+    }
+}
+
 static FAKED: Mutex<Vec<Faked>> = Mutex::new(Vec::new());
 
 /// The fake of a root and the directories under it, until this drops.

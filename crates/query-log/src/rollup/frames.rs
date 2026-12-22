@@ -9,11 +9,14 @@
 //! frames past that place can hold questions that it did not count.
 
 use std::collections::BTreeMap;
+#[cfg(any(test, feature = "bench-internals"))]
 use std::convert::Infallible;
 use std::ops::ControlFlow;
 
 use crate::durable::Tree;
-use crate::frame::{self, After, Before, Body, Budget, Kind, Magic, Position, State};
+#[cfg(any(test, feature = "bench-internals"))]
+use crate::frame;
+use crate::frame::{After, Before, Body, Budget, Kind, Magic, Position, State};
 use crate::segment::{Frames, SegmentError};
 
 use super::lists::OwnedLists;
@@ -70,12 +73,10 @@ trait States {
 }
 
 /// The bytes of a whole file.
-#[cfg_attr(
-    not(any(test, feature = "bench-internals")),
-    allow(dead_code, reason = "the tests and the benches read it")
-)]
+#[cfg(any(test, feature = "bench-internals"))]
 struct Whole<'f>(&'f [u8]);
 
+#[cfg(any(test, feature = "bench-internals"))]
 impl States for Whole<'_> {
     type Error = Infallible;
 
@@ -114,19 +115,13 @@ impl States for Frames {
 
 /// Give each valid frame of the log in the segment bytes `file` to `each`, with its number, in
 /// the order of the file. How far the read went.
-#[cfg_attr(
-    not(feature = "bench-internals"),
-    allow(dead_code, reason = "the benches read it")
-)]
+#[cfg(feature = "bench-internals")]
 pub fn frames_of(file: &[u8], each: &mut dyn FnMut(u32, &Body<'_>)) -> Scan {
     frames_checked(file, each).scan
 }
 
 /// [`frames_of`], with the frames that the read passed over and whether a torn tail ended it.
-#[cfg_attr(
-    not(any(test, feature = "bench-internals")),
-    allow(dead_code, reason = "the tests and the benches read it")
-)]
+#[cfg(any(test, feature = "bench-internals"))]
 pub fn frames_checked(file: &[u8], each: &mut dyn FnMut(u32, &Body<'_>)) -> Checked {
     let Ok(checked) = walk(&mut Whole(file), &mut |number, body| {
         each(number, body);

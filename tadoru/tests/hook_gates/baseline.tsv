@@ -1,12 +1,6 @@
-finding	a	crates/query-log/src/durable/counts.rs	-	#[cfg_attr( not(any(test, feature = "bench-internals")), allow(dead_code, reason = "each caller's own gate") )]
-finding	a	crates/query-log/src/flow/running.rs	-	#[cfg_attr( not(test), allow( dead_code, reason = "the start of the store calls it once the routes read the log" ) )]
-finding	a	crates/query-log/src/flow/running.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the tests of the flow read it"))]
 finding	a	crates/query-log/src/index/cache.rs	-	#[cfg_attr( not(any(test, feature = "bench-internals")), allow(dead_code, reason = "the tests and the benches read it") )]
-finding	a	crates/query-log/src/mount/memory.rs	fake	#[allow(dead_code, reason = "only a test makes one")] under all(target_os = "linux", not(test))
 finding	a	crates/query-log/src/part.rs	-	#[cfg_attr(not(test), allow(dead_code, reason = "the tests read it"))]
 finding	a	crates/query-log/src/part.rs	-	#[cfg_attr(not(test), allow(dead_code, reason = "the tests read it"))]
-finding	a	crates/query-log/src/rollup/frames.rs	-	#[cfg_attr( not(any(test, feature = "bench-internals")), allow(dead_code, reason = "the tests and the benches read it") )]
-finding	a	crates/query-log/src/rollup/frames.rs	-	#[cfg_attr( not(any(test, feature = "bench-internals")), allow(dead_code, reason = "the tests and the benches read it") )]
 finding	a	crates/query-log/src/segment/seal.rs	-	#[cfg_attr( not(any(test, feature = "bench-internals")), allow(dead_code, reason = "the tests and the benches read it") )]
 finding	a	crates/query-log/src/segment/seal.rs	-	#[cfg_attr( not(any(test, feature = "bench-internals")), allow(dead_code, reason = "the tests and the benches read it") )]
 finding	b	crates/acme/src/client.rs	-	a field under cfg(test): Fixture
