@@ -6,18 +6,19 @@ import { useTranslation } from "react-i18next"
 
 import { Page, PageHeader } from "@/components/shell/page-header"
 import { Empty, Failure, Loading } from "@/components/feedback/states"
+import { HelpTip } from "@/components/forms/help-tip"
+import { NavLink } from "@/components/nav/link"
 import { PollBar } from "@/components/polling/poll-bar"
 import { Pager } from "@/components/tables/pager"
 import { Button } from "@/components/ui/button"
 import { EmptyPage } from "@/components/shell/empty-page"
 import { useSession } from "@/contexts/session"
 import { usePolling } from "@/hooks/use-polling"
-import { Filters } from "@/features/server-log/filters"
+import { anyFilter } from "@/features/server-log/choices"
+import { ClearFilters, Filters } from "@/features/server-log/filters"
+import { LinePanel } from "@/features/server-log/line-panel"
 import {
   afterReset,
-  type FoldEvent,
-  foldTo,
-  keepsFolds,
   freshLine,
   lastLine,
   type LogPage,
@@ -38,7 +39,8 @@ import {
   restartServerLog,
   shownProblem,
 } from "@/features/server-log/reads"
-import { LineTable } from "@/features/server-log/table"
+import { LineTable, type OpenLine } from "@/features/server-log/table"
+import type { LogLine } from "@/lib/api/logs"
 import { canOpen, SERVER_LOG_PATH } from "@/lib/navigation"
 import { NEWEST, type Walk } from "@/lib/page-walk"
 import { pollFailure } from "@/lib/polling/panel"
@@ -48,7 +50,6 @@ import {
   type ServerLogFilters,
   serverLogHref,
   textFilters,
-  type ServerLogLevel,
   type ServerLogSize,
 } from "@/lib/polling/server-log-filters"
 
@@ -70,6 +71,15 @@ function ServerLog() {
   const navigate = useNavigate()
   const [pollPlace, setPollPlace] = useState<HTMLDivElement | null>(null)
   const [sized, setSized] = useState(false)
+  const bar = useRef<HTMLDivElement>(null)
+  // The open line, the time of its open, and the button of its row, which can go with a poll.
+  const [opened, setOpened] = useState<{ line: LogLine; at: number } | null>(null)
+  const opener = useRef<HTMLElement | null>(null)
+  const onOpen = useCallback<OpenLine>((line, element) => {
+    opener.current = element
+    setOpened({ line, at: Date.now() })
+  }, [])
+  const focusBar = () => bar.current?.focus({ preventScroll: true })
   const sizing: Sizing = {
     focus: sized,
     onFocused: () => setSized(false),
@@ -80,8 +90,8 @@ function ServerLog() {
   }
   return (
     <Page>
-      <PageHeader title={t("serverLog.title")} about={t("serverLog.intro")} />
-      <Filters filters={filters} pollPlace={setPollPlace} />
+      <PageHeader title={t("serverLog.title")} mark={<About />} about={t("serverLog.intro")} />
+      <Filters filters={filters} bar={bar} pollPlace={setPollPlace} />
       {/* New filters mount a new panel, so the read of the old filters never fills the new ones,
           and the walk, the pause and the note of a restart start again. The poll bar belongs to
           the poll, so the panel puts it in the place that the filters keep for it. */}
@@ -90,8 +100,41 @@ function ServerLog() {
         filters={filters}
         pollPlace={pollPlace}
         sizing={sizing}
+        onOpen={onOpen}
+        onCleared={focusBar}
+      />
+      {/* The panel of a line is outside the lines, so it closes with its animation when new filters
+          mount new lines. The button that opened it is then gone, and the filters take the focus. */}
+      <LinePanel
+        line={opened?.line ?? null}
+        openedAt={opened?.at ?? 0}
+        onSource={
+          opened !== null && opened.line.target === filters.source
+            ? null
+            : (source) => {
+                setOpened(null)
+                void navigate({ ...serverLogHref({ ...filters, source }), resetScroll: false })
+              }
+        }
+        onClose={() => setOpened(null)}
+        finalFocus={() => (opener.current?.isConnected ? opener.current : bar.current)}
       />
     </Page>
+  )
+}
+
+// What the search matches, and what the server keeps, behind the button beside the title.
+function About() {
+  const { t } = useTranslation()
+  return (
+    <HelpTip label={t("serverLog.title")} help={t("serverLog.findHelp")} about={t("serverLog.about")}>
+      <p>
+        {t("serverLog.kept")}{" "}
+        <NavLink to="/settings/node/" search={{ setting: "log_level" }} className="underline underline-offset-4">
+          {t("serverLog.keptLink")}
+        </NavLink>
+      </p>
+    </HelpTip>
   )
 }
 
@@ -99,31 +142,30 @@ function ServerLog() {
 // new panel takes the focus, and `onFocused` ends that.
 type Sizing = { focus: boolean; onFocused: () => void; onSize: (size: ServerLogSize) => void }
 
-type LogPanelProps = { filters: ServerLogFilters; pollPlace: HTMLDivElement | null; sizing: Sizing }
+type LogPanelProps = {
+  filters: ServerLogFilters
+  pollPlace: HTMLDivElement | null
+  sizing: Sizing
+  onOpen: OpenLine
+  // "Clear filters" of a page with no line goes with that page, so the focus moves.
+  onCleared: () => void
+}
 
 // The reader sees the top of the table while less than half a row is above the view.
-const HALF_ROW = 18
+const HALF_ROW = 20
 
 // The pages are the queries of features/server-log/reads.ts, one for each page of the walk.
 // The newest page and the page that shows are enabled. The pages between them stay in
 // the cache, so "Newer" shows them again with no read.
-function LogPanel({ filters, pollPlace, sizing }: LogPanelProps) {
+function LogPanel({ filters, pollPlace, sizing, onOpen, onCleared }: LogPanelProps) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const [held, setHeld] = useState<Walk>(NEWEST)
   const [restarted, setRestarted] = useState(false)
   const [polled, setPolled] = useState<PollProblem | null>(null)
-  // The rows that the user unfolded. A new read of the same page keeps them. A move of the walk,
-  // a new run of the server and a new panel fold them again (keepsFolds). `run` counts the runs
-  // of the server that the panel saw, so the rows of a new run never reuse the rows of the old
-  // one, whose seqs they can share.
-  const [unfolded, setUnfolded] = useState<ReadonlySet<number>>(() => new Set())
+  // The count of the runs of the server that the panel saw, so the rows of a new run never reuse the
+  // rows of the old one, whose seqs they can share.
   const [run, setRun] = useState(0)
-  const onFold = useCallback((seq: number, open: boolean) => setUnfolded((was) => foldTo(was, seq, open)), [])
-  const foldAfter = useCallback((event: FoldEvent) => {
-    if (!keepsFolds(event)) setUnfolded(new Set())
-    if (event === "newRun") setRun((was) => was + 1)
-  }, [])
   const box = useRef<HTMLDivElement>(null)
   const region = useRef<HTMLDivElement>(null)
   const cursors = [null, ...held]
@@ -146,10 +188,10 @@ function LogPanel({ filters, pollPlace, sizing }: LogPanelProps) {
   // run. Then the pages with a cursor go with no read, and the newest page reads again.
   const restartWalk = useCallback(() => {
     setHeld(NEWEST)
-    foldAfter("newRun")
+    setRun((was) => was + 1)
     setRestarted(true)
     void restartServerLog(client, filters)
-  }, [client, filters, foldAfter])
+  }, [client, filters])
   // The state changes in a timer, because an effect sets no state in its own body.
   useEffect(() => {
     if (!restart) return
@@ -169,17 +211,14 @@ function LogPanel({ filters, pollPlace, sizing }: LogPanelProps) {
     // copy whose older the walk takes (leaveNewest).
     if (onNewest) void leaveNewest(client, filters)
     setHeld(next)
-    foldAfter("move")
     shown()
   }
-  // On the newest page this reads the same page again, so the unfolded rows stay.
   const showNewest = () => {
     setHeld(NEWEST)
-    foldAfter(onNewest ? "newest" : "move")
     void readNewest(client, filters).then((newRun) => {
       if (!newRun) return
       setRestarted(true)
-      foldAfter("newRun")
+      setRun((was) => was + 1)
     })
     shown()
   }
@@ -198,11 +237,11 @@ function LogPanel({ filters, pollPlace, sizing }: LogPanelProps) {
       }
       if (outcome.note) {
         setRestarted(true)
-        foldAfter("newRun")
+        setRun((was) => was + 1)
       }
       setPolled(outcome.problem && { problem: outcome.problem, newest: newestOf(client, filters) })
     },
-    [client, filters, onNewest, restartWalk, foldAfter],
+    [client, filters, onNewest, restartWalk],
   )
   const polling = usePolling(read)
 
@@ -229,9 +268,9 @@ function LogPanel({ filters, pollPlace, sizing }: LogPanelProps) {
         <Notes page={top ?? data} />
         <FreshLine page={top} size={filters.size} busy={reading} onShow={showNewest} />
         {parts === "rows" ? (
-          <LineTable lines={data.lines} range={filters.range} box={box} run={run} fold={{ open: unfolded, onFold }} />
+          <LineTable lines={data.lines} range={filters.range} box={box} run={run} onOpen={onOpen} />
         ) : parts === "empty" ? (
-          <EmptyLines level={filters.level} filtered={textFilters(filters)} />
+          <EmptyLines filters={filters} onCleared={onCleared} />
         ) : (
           <Empty title={t(PART_KEYS[parts])} />
         )}
@@ -287,10 +326,16 @@ const PART_KEYS = { none: "serverLog.none", gone: "serverLog.gone", endRange: "s
 
 // The newest page with no line of the level, or with no line that matches the text and the
 // source. A quieter level can show more, except under Trace.
-function EmptyLines({ level, filtered }: { level: ServerLogLevel; filtered: { text: boolean; source: boolean } }) {
+function EmptyLines({ filters, onCleared }: { filters: ServerLogFilters; onCleared: () => void }) {
   const { t } = useTranslation()
-  const { title, description } = emptyText(level, filtered)
-  return <Empty title={t(title)} description={description === null ? undefined : t(description)} />
+  const { title, description } = emptyText(filters.level, textFilters(filters))
+  return (
+    <Empty
+      title={t(title)}
+      description={description === null ? undefined : t(description)}
+      action={anyFilter(filters) ? <ClearFilters filters={filters} onCleared={onCleared} /> : undefined}
+    />
+  )
 }
 
 // The notes of the page that shows: the lines that never reached the ring, in ochre, and a log

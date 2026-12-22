@@ -72,14 +72,6 @@ function filterText(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null
 }
 
-// The source as the field gives it. A target of the log holds no space, so the spaces around
-// the source go. The text of a line can hold spaces, so the text stays as typed. An empty value
-// is no filter.
-export function filterInputs(text: string, source: string): { text?: string; source?: string } {
-  const kept = source.trim()
-  return { ...(text === "" ? {} : { text }), ...(kept === "" ? {} : { source: kept }) }
-}
-
 // The filters of the page: Info, Everything and 200 lines a page by default, with no text and no
 // source.
 export function parseServerLog({ level, range, size, text, source }: ServerLogSearch): ServerLogFilters {
@@ -95,12 +87,6 @@ export function parseServerLog({ level, range, size, text, source }: ServerLogSe
 // Which of the text and the source the page filters by.
 export function textFilters({ text, source }: ServerLogFilters): { text: boolean; source: boolean } {
   return { text: text !== undefined && text !== "", source: source !== undefined && source !== "" }
-}
-
-// True where the page filters by a text or a source.
-export function filtersText(filters: ServerLogFilters): boolean {
-  const { text, source } = textFilters(filters)
-  return text || source
 }
 
 // The link target of the page with these filters. The defaults stay out of

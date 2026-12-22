@@ -7,15 +7,13 @@ import {
   applyCount,
   type CountStep,
   firstPage,
-  foldOf,
-  foldTo,
   freshLine,
-  keepsFolds,
   type LogPage,
   lastLine,
   levelWord,
   lineTime,
   logRead,
+  messageOf,
   pageParts,
   pagerOf,
   pollOutcome,
@@ -152,35 +150,12 @@ test("the time of a line follows the time zone of the browser", () => {
   })
 })
 
-test("an error is crimson and a warning ochre, and no other level takes a state color", () => {
+test("an error is crimson and a warning ochre, and each other level is gray", () => {
   assert.deepEqual(levelWord("error"), { key: "serverLog.level.error", color: "crimson" })
   assert.deepEqual(levelWord("warn"), { key: "serverLog.level.warn", color: "ochre" })
-  assert.deepEqual(levelWord("info"), { key: "serverLog.level.info", color: null })
+  assert.deepEqual(levelWord("info"), { key: "serverLog.level.info", color: "muted" })
   assert.deepEqual(levelWord("debug"), { key: "serverLog.level.debug", color: "muted" })
   assert.deepEqual(levelWord("trace"), { key: "serverLog.level.trace", color: "muted" })
-})
-
-test("a line folds past 600 characters", () => {
-  const at = (n: number) => "x".repeat(n)
-  assert.deepEqual(foldOf(at(599)), { shown: at(599), hidden: "" })
-  assert.deepEqual(foldOf(at(600)), { shown: at(600), hidden: "" })
-  assert.deepEqual(foldOf(at(601)), { shown: at(600), hidden: "x" })
-})
-
-test("a line folds past 5 lines inside it, and at the shorter of the two cuts", () => {
-  const five = ["a", "b", "c", "d", "e"].join("\n")
-  assert.deepEqual(foldOf(five), { shown: five, hidden: "" })
-  assert.deepEqual(foldOf(`${five}\nf`), { shown: five, hidden: "\nf" })
-  const long = `${"y".repeat(700)}\nb\nc\nd\ne\nf`
-  assert.deepEqual(foldOf(long), { shown: "y".repeat(600), hidden: long.slice(600) })
-})
-
-test("the fold never splits a character of two UTF-16 units", () => {
-  const text = `${"x".repeat(599)}😀tail`
-  const { shown, hidden } = foldOf(text)
-  assert.equal(shown, `${"x".repeat(599)}😀`)
-  assert.equal(hidden, "tail")
-  assert.equal(shown + hidden, text)
 })
 
 const TOP = { newest: true, atTop: true }
@@ -339,28 +314,6 @@ test("the line of new lines counts them, says More than the size once a full cou
   assert.deepEqual(freshLine(fresh(200, true, true), 200), { key: "serverLog.newMore", values: { size: 200 } })
 })
 
-test("a fold opens and closes one row, and gives the same set where nothing changes", () => {
-  const none: ReadonlySet<number> = new Set()
-  const one = foldTo(none, 7, true)
-  assert.deepEqual([...one], [7])
-  assert.deepEqual([...foldTo(one, 9, true)].sort(), [7, 9])
-  assert.equal(foldTo(one, 7, true), one)
-  assert.deepEqual([...foldTo(one, 7, false)], [])
-  assert.equal(foldTo(none, 7, false), none)
-  assert.deepEqual([...none], [])
-})
-
-// A find of the browser works within one part, so the cut goes back to a space.
-test("the cut of 600 characters goes back to the last space, and stays at 600 with no space", () => {
-  const words = Array.from({ length: 120 }, (_, i) => `word${i}`).join(" ")
-  const { shown, hidden } = foldOf(words)
-  assert.ok(shown.length <= 600)
-  assert.ok(shown.endsWith(" "), shown.slice(-10))
-  assert.ok(!/^\s/.test(hidden) && /^word\d+/.test(hidden), hidden.slice(0, 10))
-  assert.equal(shown + hidden, words)
-  assert.deepEqual(foldOf("z".repeat(650)), { shown: "z".repeat(600), hidden: "z".repeat(50) })
-})
-
 // A count carries the notes of the log, also with no new line.
 test("a count carries the largest lost and a stop into the newest page", () => {
   const newest = page({ newer: "e-10", lost: 2 })
@@ -375,11 +328,32 @@ test("a count carries the largest lost and a stop into the newest page", () => {
   assert.equal(counted.fresh.count, 1)
 })
 
-// A new read of the same page keeps the unfolded rows; a move and a new
-// run of the server fold them.
-test("a new read of the same page keeps the folds, and a move or a new run folds every line", () => {
-  assert.equal(keepsFolds("reread"), true)
-  assert.equal(keepsFolds("newest"), true)
-  assert.equal(keepsFolds("move"), false)
-  assert.equal(keepsFolds("newRun"), false)
+// The message of a line, without the time, the level and the source that the log wrote before it.
+const text = (target: string, line: string): LogLine => ({ seq: 1, at_ms: 0, level: "warn", target, line })
+
+test("the message of a line of text leaves out its time, its level and its source", () => {
+  const message = 'a list could not be reached source="ads" reason="no answer"'
+  assert.equal(
+    messageOf(text("lists::refresh", `2026-12-22T14:18:41.277202Z  WARN lists::refresh: ${message}`)),
+    message,
+  )
+  assert.equal(messageOf(text("tadoru", "2026-12-22T14:18:41Z ERROR tadoru: x: y")), "x: y")
+})
+
+test("the message keeps what stands between the level and the source, and each line inside it", () => {
+  assert.equal(
+    messageOf(text("api::routes", "2026-12-22T14:18:41.2Z  INFO request{id=7}: api::routes: a login failed")),
+    "request{id=7}: api::routes: a login failed",
+  )
+  assert.equal(messageOf(text("tasks", "2026-12-22T14:18:41.2Z DEBUG tasks: one\ntwo")), "one\ntwo")
+})
+
+test("a line in another form is its own message", () => {
+  for (const line of [
+    '{"timestamp":"2026-12-22T14:18:41Z","level":"WARN","target":"tasks","fields":{"message":"m"}}',
+    "a line with no time",
+    "2026-12-22T14:18:41Z LOUD tasks: m",
+    "",
+  ])
+    assert.equal(messageOf(text("tasks", line)), line)
 })

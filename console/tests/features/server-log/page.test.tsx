@@ -1,11 +1,11 @@
-// The Server log page, rendered at its route: the text and the source of the filters. The server
+// The Server log page, rendered at its route: its filters and the drawer of one line. The server
 // filters the lines, so the test reads what each read of GET /api/logs sends, and what the page
 // shows when no line matches. Each assert compares a text, a number or a boolean.
 import assert from "node:assert/strict"
 
-import { screen, waitFor } from "@testing-library/react"
+import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { test } from "vitest"
+import { test, vi } from "vitest"
 
 import { ServerLogPage } from "@/features/server-log/page"
 
@@ -35,71 +35,152 @@ function logReads(calls: Parameters<typeof callsTo>[0]): URLSearchParams[] {
   return callsTo(calls, "GET", "/api/logs").map((call) => new URL(call.url, "http://localhost").searchParams)
 }
 
-test("Apply sends the text as typed and the source with no spaces around it, and Clear takes both out", async () => {
+type Router = ReturnType<typeof renderPage>["router"]
+const searchOf = (router: Router) => router.state.location.search as Record<string, string | undefined>
+const field = () => screen.findByRole<HTMLInputElement>("searchbox", { name: words("serverLog.find.label") })
+const chips = () => screen.queryByRole("group", { name: words("serverLog.on.label") })
+const chip = (text: string) => {
+  const group = chips()
+  assert.ok(group, "no filter is on")
+  return within(group).getByRole("button", { name: `${text} ${words("serverLog.on.remove")}` })
+}
+
+test("the search starts after a pause with no button, and keeps the spaces of the text", async () => {
   const { calls } = serve((_request, path) =>
     path === "/api/logs" ? json(logPage([{ seq: 2, line: "a login was refused" }])) : undefined,
   )
   const { router } = renderPage(ServerLogPage, { route: "logs", at: "/logs/?level=warn" })
   const user = userEvent.setup()
   await screen.findByText("a login was refused")
-  const first = logReads(calls)[0]
-  assert.equal(first?.has("text"), false)
-  assert.equal(first?.has("source"), false)
-
-  await user.type(screen.getByRole("searchbox", { name: words("serverLog.find.text") }), "was refused")
-  await user.type(screen.getByRole("textbox", { name: words("serverLog.find.source") }), "  tadoru::api ")
-  const apply = screen.getByRole("button", { name: words("serverLog.find.apply") })
-  await user.click(apply)
-  await waitFor(() => assert.equal(logReads(calls).at(-1)?.get("text"), "was refused"))
-  // The form stays in the page, so "Apply" keeps the focus.
-  assert.equal(document.activeElement === apply, true, "Apply keeps the focus")
-  const filtered = logReads(calls).at(-1)
-  assert.equal(filtered?.get("source"), "tadoru::api")
-  assert.equal(filtered?.get("level"), "warn")
-  const search = () => router.state.location.search as Record<string, string | undefined>
-  assert.equal(search().text, "was refused")
-  assert.equal(search().source, "tadoru::api")
-  assert.equal(search().level, "warn")
-
+  assert.equal(logReads(calls)[0]?.has("text"), false)
+  const text = await field()
+  await user.type(text, "was refused ")
+  await waitFor(() => assert.equal(logReads(calls).at(-1)?.get("text"), "was refused "))
+  assert.equal(logReads(calls).at(-1)?.get("level"), "warn")
+  assert.equal(searchOf(router).text, "was refused ")
+  // One read for the text, and not one for each letter.
+  assert.equal(new Set(logReads(calls).map((read) => read.get("text"))).size, 2)
+  assert.equal(document.activeElement === text, true, "the field keeps the focus")
   await user.click(screen.getByRole("button", { name: words("serverLog.find.clear") }))
-  await waitFor(() => assert.equal(logReads(calls).at(-1)?.has("text"), false))
-  assert.equal(logReads(calls).at(-1)?.has("source"), false)
-  assert.equal(search().level, "warn")
-  assert.equal(search().text, undefined)
-  const textField = screen.getByRole<HTMLInputElement>("searchbox", { name: words("serverLog.find.text") })
-  assert.equal(textField.value, "")
-  assert.equal(screen.queryByRole("button", { name: words("serverLog.find.clear") }), null)
-  // "Clear text and source" goes with the filters, so the focus goes to "Text".
-  assert.equal(document.activeElement === textField, true, "Text has the focus after Clear")
+  await waitFor(() => assert.equal(searchOf(router).text, undefined))
+  assert.equal(searchOf(router).level, "warn")
 })
 
-test("Back gives the fields the text and the source of the address again", async () => {
+test("Enter searches at once, and a move of the address fills the field again", async () => {
   serve((_request, path) => (path === "/api/logs" ? json(logPage([])) : undefined))
   const { router } = renderPage(ServerLogPage, { route: "logs", at: "/logs/?text=first" })
   const user = userEvent.setup()
-  const text = await screen.findByRole<HTMLInputElement>("searchbox", { name: words("serverLog.find.text") })
+  const text = await field()
   assert.equal(text.value, "first")
   await user.clear(text)
   await user.type(text, "second{Enter}")
-  await waitFor(() => assert.equal((router.state.location.search as Record<string, string>).text, "second"))
-  router.history.back()
-  await waitFor(() => assert.equal((router.state.location.search as Record<string, string>).text, "first"))
-  await waitFor(() => assert.equal(text.value, "first"))
-  assert.equal(screen.getByRole<HTMLInputElement>("textbox", { name: words("serverLog.find.source") }).value, "")
+  assert.equal(searchOf(router).text, "second")
+  await router.navigate({ to: "/logs/", search: { text: "third" } } as never)
+  await waitFor(() => assert.equal(text.value, "third"))
 })
 
-test("Enter in a field applies the filters too, and the address fills the fields", async () => {
+test("the button beside the title says what the search matches, and links to the log level", async () => {
+  serve((_request, path) => (path === "/api/logs" ? json(logPage([])) : undefined))
+  renderPage(ServerLogPage, { route: "logs", at: "/logs/" })
+  await field()
+  assert.equal(screen.queryByText(words("serverLog.findHelp")) === null, true)
+  await userEvent.setup().click(screen.getByRole("button", { name: words("serverLog.about") }))
+  assert.ok(await screen.findByText(words("serverLog.findHelp")))
+  const link = screen.getByRole("link", { name: words("serverLog.keptLink") })
+  assert.equal(link.getAttribute("href"), "/settings/node/?setting=log_level")
+})
+
+test("each filter that is on shows its value, and a click takes that one off", async () => {
   const { calls } = serve((_request, path) => (path === "/api/logs" ? json(logPage([])) : undefined))
-  renderPage(ServerLogPage, { route: "logs", at: "/logs/?source=tadoru" })
+  const { router } = renderPage(ServerLogPage, { route: "logs", at: "/logs/?level=error&source=tadoru::api&range=1h" })
   const user = userEvent.setup()
-  const text = await screen.findByRole<HTMLInputElement>("searchbox", { name: words("serverLog.find.text") })
-  const source = screen.getByRole<HTMLInputElement>("textbox", { name: words("serverLog.find.source") })
-  assert.equal(source.value, "tadoru")
-  await waitFor(() => assert.equal(logReads(calls)[0]?.get("source"), "tadoru"))
-  await user.type(text, "zone{Enter}")
-  await waitFor(() => assert.equal(logReads(calls).at(-1)?.get("text"), "zone"))
-  assert.equal(logReads(calls).at(-1)?.get("source"), "tadoru")
-  assert.equal(document.activeElement === text, true, "Text keeps the focus after Enter")
+  await field()
+  await waitFor(() => assert.equal(logReads(calls)[0]?.get("source"), "tadoru::api"))
+  chip("Source: tadoru::api")
+  await user.click(chip(`Level: ${words("serverLog.gives.error")}`))
+  await waitFor(() => assert.equal(searchOf(router).level, undefined))
+  assert.equal(searchOf(router).source, "tadoru::api")
+  // The button goes with its filter, so the filter bar takes the focus.
+  assert.equal(document.activeElement === document.body, false, "the focus is lost")
+  await user.click(chip("Source: tadoru::api"))
+  await waitFor(() => assert.equal(chips() === null, true))
+  assert.equal(searchOf(router).range, "1h")
+})
+
+test("Clear filters takes every filter and the text off, and the range stays", async () => {
+  serve((_request, path) => (path === "/api/logs" ? json(logPage([])) : undefined))
+  const { router } = renderPage(ServerLogPage, { route: "logs", at: "/logs/?level=error&source=a&text=b&range=1h" })
+  const user = userEvent.setup()
+  const text = await field()
+  const group = chips()
+  assert.ok(group)
+  await user.click(within(group).getByRole("button", { name: words("serverLog.on.clear") }))
+  await waitFor(() => assert.deepEqual(searchOf(router), { range: "1h" }))
+  await waitFor(() => assert.equal(text.value, ""))
+  // With no filter on, a page with no line offers nothing to clear.
+  await screen.findByText(words("serverLog.empty"))
+  assert.equal(screen.queryByRole("button", { name: words("serverLog.on.clear") }) === null, true)
+})
+
+const RAW = "2026-11-20T12:04:31.000000Z  WARN tadoru::api: a login was refused"
+
+// Opens the page with one line, and then the drawer of that line.
+async function openLine(at: string, clipboard?: { writeText: (text: string) => Promise<void> } | null) {
+  const { calls } = serve((_request, path) =>
+    path === "/api/logs" ? json(logPage([{ seq: 2, line: RAW }])) : undefined,
+  )
+  const user = userEvent.setup()
+  if (clipboard !== undefined) vi.stubGlobal("navigator", { ...navigator, clipboard: clipboard ?? undefined })
+  const { router } = renderPage(ServerLogPage, { route: "logs", at })
+  await user.click(await screen.findByText("a login was refused"))
+  const drawer = await screen.findByRole("dialog", { name: words("serverLog.panel.title") })
+  return { calls, user, router, drawer }
+}
+const action = async (user: ReturnType<typeof userEvent.setup>, drawer: HTMLElement, key: string) => {
+  await user.click(within(drawer).getByRole("button", { name: words("serverLog.panel.actions") }))
+  await user.click(await screen.findByRole("menuitem", { name: words(key) }))
+}
+
+test("a click on a line opens it in the drawer, with its message and the line as the log wrote it", async () => {
+  const { user, drawer } = await openLine("/logs/")
+  const inside = within(drawer)
+  assert.ok(inside.getByText(words("serverLog.level.warn")))
+  assert.ok(inside.getByText(words("serverLog.levelInfo.warn")))
+  assert.ok(inside.getByText("tadoru::api"))
+  assert.ok(inside.getByText("a login was refused"))
+  assert.ok(inside.getByText((_text, element) => element?.tagName === "P" && element.textContent === RAW))
+  await user.keyboard("{Escape}")
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true))
+  await waitFor(() =>
+    assert.equal(document.activeElement?.getAttribute("aria-label")?.startsWith("Open the line of "), true),
+  )
+})
+
+test("Show only this source filters the page by the source, and closes the drawer", async () => {
+  const { calls, user, router, drawer } = await openLine("/logs/?level=warn&text=login")
+  await action(user, drawer, "serverLog.panel.bySource")
+  await waitFor(() => assert.equal(logReads(calls).at(-1)?.get("source"), "tadoru::api"))
+  assert.deepEqual(searchOf(router), { level: "warn", text: "login", source: "tadoru::api" })
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true))
+  chip("Source: tadoru::api")
+})
+
+test("Copy this line puts the line as the log wrote it on the clipboard", async () => {
+  const copied: string[] = []
+  const { user, drawer } = await openLine("/logs/", {
+    writeText: (text) => {
+      copied.push(text)
+      return Promise.resolve()
+    },
+  })
+  await action(user, drawer, "serverLog.panel.copy")
+  await waitFor(() => assert.deepEqual(copied, [RAW]))
+})
+
+// A page over plain HTTP has no clipboard, and the page already shows this source alone.
+test("the drawer has no menu where nothing is left to do", async () => {
+  const { drawer } = await openLine("/logs/?source=tadoru::api", null)
+  assert.equal(within(drawer).queryByRole("button", { name: words("serverLog.panel.actions") }) === null, true)
 })
 
 for (const [at, key] of [
@@ -112,6 +193,7 @@ for (const [at, key] of [
     renderPage(ServerLogPage, { route: "logs", at })
     assert.ok(await screen.findByText(words(key)))
     assert.ok(screen.getByText(words("serverLog.emptyOtherQuieter")))
-    assert.equal(screen.queryByText(words("serverLog.empty")), null)
+    assert.equal(screen.queryByText(words("serverLog.empty")) === null, true)
+    assert.ok(screen.getAllByRole("button", { name: words("serverLog.on.clear") }).length > 0)
   })
 }

@@ -25,11 +25,11 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["serverLog.level.info", "Info"],
   ["serverLog.level.debug", "Debug"],
   ["serverLog.level.trace", "Trace"],
-  ["serverLog.gives.error", "Errors only."],
-  ["serverLog.gives.warn", "Warning and the more serious levels."],
-  ["serverLog.gives.info", "Info and the more serious levels."],
-  ["serverLog.gives.debug", "Debug and the more serious levels."],
-  ["serverLog.gives.trace", "Every level."],
+  ["serverLog.gives.error", "Errors only"],
+  ["serverLog.gives.warn", "Warning and worse"],
+  ["serverLog.gives.info", "Info and worse"],
+  ["serverLog.gives.debug", "Debug and worse"],
+  ["serverLog.gives.trace", "Every level"],
   ["serverLog.levelInfo.error", "A part of the server failed, and needs a look."],
   ["serverLog.levelInfo.warn", "Something is wrong, and the server goes on."],
   ["serverLog.levelInfo.info", "A normal event, such as a start, a change or a failed login."],
@@ -38,7 +38,7 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["serverLog.levelTip", "What each level means"],
   [
     "serverLog.timeInfo",
-    "The time in the time zone of this browser. The line shows the time as the log wrote it, which can be UTC.",
+    "The time in the time zone of this browser. An open line also shows the time as the log wrote it, which can be UTC.",
   ],
   [
     "serverLog.kept",
@@ -46,24 +46,31 @@ const WORDS: readonly (readonly [string, string])[] = [
   ],
   ["serverLog.keptLink", "Log level on This node"],
   ["serverLog.find.label", "Find lines"],
-  ["serverLog.find.text", "Text"],
+  ["serverLog.find.hint", "Text in a line"],
+  ["serverLog.find.clear", "Clear the text"],
+  ["serverLog.about", "About the server log"],
   [
-    "serverLog.find.textHelp",
-    "Lines that hold this text, also in their time, level and source. The letters A to Z match in either case.",
+    "serverLog.findHelp",
+    "The search finds the lines that hold your text, also in their time, level and source. The letters A to Z match in either case.",
   ],
-  ["serverLog.find.source", "Source"],
-  [
-    "serverLog.find.sourceHelp",
-    "The part of the server that wrote the line, such as tadoru::listeners, and the parts under it. Case counts.",
-  ],
-  ["serverLog.find.apply", "Apply"],
-  ["serverLog.find.clear", "Clear text and source"],
+  ["serverLog.source", "Source"],
+  ["serverLog.on.label", "Filters that are on"],
+  ["serverLog.on.filter", "{{name}}: {{value}}"],
+  ["serverLog.on.remove", "Take this filter off"],
+  ["serverLog.on.clear", "Clear filters"],
   ["serverLog.column.time", "Time"],
   ["serverLog.column.level", "Level"],
-  ["serverLog.column.line", "Line"],
+  ["serverLog.column.message", "Message"],
   ["serverLog.rows", "Lines of the server log"],
-  ["serverLog.whole", "Show the whole line"],
-  ["serverLog.less", "Show less"],
+  ["serverLog.open", "Open the line of {{time}}"],
+  ["serverLog.panel.title", "Line of the server log"],
+  ["serverLog.panel.about", "The level, the time, the source and the whole text of one line."],
+  ["serverLog.panel.whole", "The line as the log wrote it"],
+  ["serverLog.panel.actions", "Actions"],
+  ["serverLog.panel.bySource", "Show only this source"],
+  ["serverLog.panel.copy", "Copy this line"],
+  ["serverLog.panel.copied", "Line copied"],
+  ["serverLog.panel.copyFailed", "The browser did not copy the line. Select its text in the panel, and copy it."],
   ["serverLog.newLines", "{{count}} new lines. Show the newest"],
   ["serverLog.newLines_one", "{{count}} new line. Show the newest"],
   ["serverLog.newMore", "More than {{size}} new lines. Show the newest"],
@@ -123,10 +130,10 @@ test("each level and each range has its words", () => {
 
 // Each value of a text is one that the page gives, so no text shows a bare {{value}}. "size" is the
 // size of a page, which a full count of new lines reached.
-test("each value of a text of the table is a count, a size or a time", () => {
+test("each value of a text of the table is a count, a size, a time or a filter", () => {
   for (const [key, text] of WORDS) {
     for (const [, name] of text.matchAll(/\{\{(\w+)/g))
-      assert.ok(name === "count" || name === "size" || name === "time", `${key}: ${name}`)
+      assert.ok(["count", "size", "time", "name", "value"].includes(name ?? ""), `${key}: ${name}`)
   }
 })
 

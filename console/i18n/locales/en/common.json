@@ -1608,8 +1608,16 @@
       "serverWords": "In the words of the server"
     },
     "setting": {
-      "blocking": { "source": "Blocklists", "block": "Blocked names", "allow": "Allowed names", "regex": "Patterns" },
-      "clients": { "client": "Devices", "group": "Groups" },
+      "blocking": {
+        "source": "Blocklists",
+        "block": "Blocked names",
+        "allow": "Allowed names",
+        "regex": "Patterns"
+      },
+      "clients": {
+        "client": "Devices",
+        "group": "Groups"
+      },
       "zone": {
         "name": "Name",
         "kind": "Kind",
@@ -2577,11 +2585,11 @@
       "trace": "Trace"
     },
     "gives": {
-      "error": "Errors only.",
-      "warn": "Warning and the more serious levels.",
-      "info": "Info and the more serious levels.",
-      "debug": "Debug and the more serious levels.",
-      "trace": "Every level."
+      "error": "Errors only",
+      "warn": "Warning and worse",
+      "info": "Info and worse",
+      "debug": "Debug and worse",
+      "trace": "Every level"
     },
     "levelInfo": {
       "error": "A part of the server failed, and needs a look.",
@@ -2591,26 +2599,40 @@
       "trace": "Each step of the server, with each query."
     },
     "levelTip": "What each level means",
-    "timeInfo": "The time in the time zone of this browser. The line shows the time as the log wrote it, which can be UTC.",
+    "timeInfo": "The time in the time zone of this browser. An open line also shows the time as the log wrote it, which can be UTC.",
     "kept": "The server keeps only the lines that its log writes. The setting Log level of This node sets them, unless the environment variable TADORU_LOG sets them.",
     "keptLink": "Log level on This node",
+    "about": "About the server log",
+    "findHelp": "The search finds the lines that hold your text, also in their time, level and source. The letters A to Z match in either case.",
     "find": {
       "label": "Find lines",
-      "text": "Text",
-      "textHelp": "Lines that hold this text, also in their time, level and source. The letters A to Z match in either case.",
-      "source": "Source",
-      "sourceHelp": "The part of the server that wrote the line, such as tadoru::listeners, and the parts under it. Case counts.",
-      "apply": "Apply",
-      "clear": "Clear text and source"
+      "hint": "Text in a line",
+      "clear": "Clear the text"
+    },
+    "source": "Source",
+    "on": {
+      "label": "Filters that are on",
+      "filter": "{{name}}: {{value}}",
+      "remove": "Take this filter off",
+      "clear": "Clear filters"
     },
     "column": {
       "time": "Time",
       "level": "Level",
-      "line": "Line"
+      "message": "Message"
     },
     "rows": "Lines of the server log",
-    "whole": "Show the whole line",
-    "less": "Show less",
+    "open": "Open the line of {{time}}",
+    "panel": {
+      "title": "Line of the server log",
+      "about": "The level, the time, the source and the whole text of one line.",
+      "whole": "The line as the log wrote it",
+      "actions": "Actions",
+      "bySource": "Show only this source",
+      "copy": "Copy this line",
+      "copied": "Line copied",
+      "copyFailed": "The browser did not copy the line. Select its text in the panel, and copy it."
+    },
     "newLines": "{{count}} new lines. Show the newest",
     "newLines_one": "{{count}} new line. Show the newest",
     "newMore": "More than {{size}} new lines. Show the newest",
