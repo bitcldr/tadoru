@@ -417,6 +417,8 @@ fn the_command_refuses_a_secondary_with_no_primary_before_the_roots() {
                 name_server: None,
                 addresses: Vec::new(),
                 primaries,
+                primary_pins: Vec::new(),
+                primary_client_certificate: false,
                 member_names: Vec::new(),
             },
             || {

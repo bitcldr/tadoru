@@ -473,6 +473,8 @@ fn the_command_refuses_the_flags_of_a_catalog_before_the_roots() {
                 name_server: None,
                 addresses: Vec::new(),
                 primaries,
+                primary_pins: Vec::new(),
+                primary_client_certificate: false,
                 member_names,
             },
             || {

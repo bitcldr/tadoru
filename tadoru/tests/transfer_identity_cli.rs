@@ -102,9 +102,13 @@ impl Roots {
 
     /// `tadoru transfer identity` with `flags`: its output.
     fn command(&self, flags: &[&str]) -> Output {
+        self.run(&[&["transfer", "identity"], flags].concat())
+    }
+
+    /// `tadoru` with `words`: its output.
+    fn run(&self, words: &[&str]) -> Output {
         let child = Command::new(BINARY)
-            .args(["transfer", "identity"])
-            .args(flags)
+            .args(words)
             .arg("--data-dir")
             .arg(self.dir.path())
             .arg("--runtime-dir")
@@ -128,6 +132,23 @@ impl Roots {
             std::thread::sleep(Duration::from_millis(20));
         }
         child.wait_with_output().expect("the output")
+    }
+
+    /// The body of `GET path` over the socket, with no credential.
+    fn get(&self, path: &str) -> serde_json::Value {
+        let mut stream = std::os::unix::net::UnixStream::connect(self.runtime().join("api.sock"))
+            .expect("the socket answers");
+        stream
+            .set_read_timeout(Some(LIMIT))
+            .expect("a read timeout");
+        write!(stream, "GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").expect("the request goes");
+        let mut answer = String::new();
+        stream
+            .read_to_string(&mut answer)
+            .expect("the answer reads");
+        let (head, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
+        assert!(head.starts_with("HTTP/1.0 200"), "{answer}");
+        serde_json::from_str(body).expect("JSON")
     }
 
     /// The pin that `GET /api/node/transfer-identity` shows, over the socket with no credential.
@@ -286,4 +307,82 @@ fn the_command_makes_reads_and_replaces_the_identity() {
     );
     let both = roots.command(&["--make", "--replace"]);
     assert_eq!(both.status.code(), Some(2));
+}
+
+/// `zone create` with the two options makes a secondary zone over TLS whose read shows the pin and
+/// the flag, and the revision makes the client identity, so `tadoru transfer identity` prints a
+/// pin. Without the options the zone shows `null` and `false`, and no identity is made. Break: the
+/// command drops `primary_client_certificate` from the body.
+#[test]
+fn a_zone_created_with_the_options_shows_the_pin_and_the_identity() {
+    const PIN: &str = "mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8=";
+    let roots = Roots::new();
+    let server = roots.start();
+    let plain = roots.run(&[
+        "zone",
+        "create",
+        "plain",
+        "--name",
+        "plain.example",
+        "--kind",
+        "secondary",
+        "--primary",
+        "tls://192.0.2.54",
+    ]);
+    assert_eq!(plain.status.code(), Some(0), "{}", text(&plain.stderr));
+    let row = roots.get("/api/zones/plain");
+    assert_eq!(row["secondary"]["primary_pins"], serde_json::Value::Null);
+    assert_eq!(row["secondary"]["primary_client_certificate"], false);
+    assert_eq!(roots.command(&[]).status.code(), Some(1), "no identity yet");
+    let made = roots.run(&[
+        "zone",
+        "create",
+        "corp",
+        "--name",
+        "corp.example",
+        "--kind",
+        "secondary",
+        "--primary",
+        "tls://192.0.2.53",
+        "--primary-pin",
+        PIN,
+        "--primary-client-certificate",
+    ]);
+    assert_eq!(made.status.code(), Some(0), "{}", text(&made.stderr));
+    assert!(text(&made.stdout).contains("tadoru transfer identity"));
+    let row = roots.get("/api/zones/corp");
+    assert_eq!(row["secondary"]["primary_pins"], serde_json::json!([PIN]));
+    assert_eq!(row["secondary"]["primary_client_certificate"], true);
+    let began = Instant::now();
+    let shown = loop {
+        let read = roots.command(&[]);
+        if read.status.code() == Some(0) {
+            break text(&read.stdout);
+        }
+        assert!(
+            began.elapsed() < LIMIT,
+            "no identity: {}",
+            text(&read.stderr)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(
+        pin_of(shown.lines().next().expect("a line")),
+        roots.pin_of_the_route()
+    );
+    let refused = roots.run(&[
+        "zone",
+        "create",
+        "bad",
+        "--name",
+        "bad.example",
+        "--kind",
+        "secondary",
+        "--primary",
+        "10.0.0.1",
+        "--primary-pin",
+        PIN,
+    ]);
+    assert_eq!(refused.status.code(), Some(1));
+    roots.stop(server);
 }

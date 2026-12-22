@@ -282,6 +282,8 @@ fn the_command_refuses_the_flags_of_a_local_root_before_the_roots() {
                 name_server: None,
                 addresses,
                 primaries: Vec::new(),
+                primary_pins: Vec::new(),
+                primary_client_certificate: false,
                 member_names: Vec::new(),
             },
             || {

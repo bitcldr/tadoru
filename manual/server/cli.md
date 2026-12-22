@@ -702,7 +702,7 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone list`   | none                                             | `--json`                                                                 |
 | `zone records` | A zone, by its directory under `zones/`         | `--json`                                                                 |
 | `zone change` | A zone, by its directory under `zones/`          | `--add`, `--remove`, `--off`, `--on`, `--ttl`, `--replace`, `--comment`, `--no-comment`, `--expires`, `--no-expires` |
-| `zone create` | The id of the new zone, its directory under `zones/` | `--name`, `--kind`, `--name-server`, `--address`, `--primary`, `--member-name` |
+| `zone create` | The id of the new zone, its directory under `zones/` | `--name`, `--kind`, `--name-server`, `--address`, `--primary`, `--primary-pin`, `--primary-client-certificate`, `--member-name` |
 | `zone delete` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone enable` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone disable` | A zone, by its directory under `zones/`         | none                                                                     |
@@ -1040,6 +1040,21 @@ until its first transfer ends, so `zone list` shows it as `unloaded` until then.
 refuses the zone, such as for a ninth primary or an address that it cannot read, the command prints
 its words.
 
+A secondary zone can copy over TLS or QUIC ([Zones](zones.md)). Give `--primary` once for each
+primary in the form `tls://NAME (ADDRESS)` or `quic://NAME (ADDRESS)`, with a port after the name
+or none for 853. `--primary-pin PIN` gives the pin of the key of a primary: the SHA-256 of its
+SubjectPublicKeyInfo, in 44 characters of padded standard base64, as `openssl dgst -sha256 -binary
+| base64` prints it. Give it once for each pin, one to eight, and a primary is then trusted by its
+key alone. `--primary-client-certificate` makes the zone show the client identity of this node to
+its primaries, for mutual TLS: the command prints a line that says so, and `tadoru transfer
+identity` prints the key that each primary must allow. The command sends `primary_pins` and
+`primary_client_certificate: true` only where the options are given.
+
+Both options are for a secondary zone and need every `--primary` to be a `tls://` or `quic://`
+entry. The command refuses anything else before it sends a request, and where a pin does not read
+it says so without repeating it. The server checks the rest, such as a list that mixes plain and
+encrypted primaries, and the command prints its words.
+
 `zone create --kind catalog` makes a [catalog zone](zones.md#catalog-zones), and takes `--name`
 alone. The command sends the id, the name and the kind, and the server writes a `zone.toml`
 alone. A zone joins the catalog with `catalog` in its own `zone.toml`.
@@ -1064,6 +1079,7 @@ A server holds one local root.
 ```bash
 tadoru zone create lab --name lab.test --name-server ns.lab.test --address 192.0.2.53
 tadoru zone create corp --name corp.example --kind secondary --primary 10.0.0.53 --primary 10.0.0.54:5353
+tadoru zone create lab --name lab.example --kind secondary --primary 'tls://ns1.lab.example (10.0.0.53)' --primary-client-certificate
 tadoru zone create catalog --name catalog.invalid --kind catalog
 tadoru zone create partner --name catalog.partner.example --kind secondary-catalog --primary 192.0.2.53 --member-name partner.example
 tadoru zone create root --kind local-root

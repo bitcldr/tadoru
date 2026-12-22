@@ -275,6 +275,22 @@ pub enum ZoneCommand {
         /// root, a source of the root zone, one to 16, or none for the built-in list.
         #[arg(long = "primary", value_name = "ADDRESS")]
         primaries: Vec<String>,
+        /// A pin of the key of a primary of a secondary zone over TLS or QUIC: the SHA-256 of its
+        /// SubjectPublicKeyInfo, in 44 characters of padded standard base64, as `openssl dgst
+        /// -sha256 -binary | base64` prints it. Give it once for each pin, one to eight. With a
+        /// pin, a primary is trusted by its key alone, and no chain, name or date is checked.
+        #[arg(
+            long = "primary-pin",
+            value_name = "PIN",
+            num_args = 1,
+            allow_hyphen_values = true
+        )]
+        primary_pins: Vec<String>,
+        /// Show the client identity of this node to the primaries of a secondary zone over TLS or
+        /// QUIC, which asks for mutual TLS. `tadoru transfer identity` prints its key, which each
+        /// primary must allow.
+        #[arg(long)]
+        primary_client_certificate: bool,
         /// A name under which a secondary catalog zone makes its members, such as
         /// `partner.example`, or `.` for every name. Give it once for each name, one to 64.
         #[arg(long = "member-name", value_name = "NAME")]
@@ -666,43 +682,58 @@ fn zone_with(
             name_server,
             addresses,
             primaries,
+            primary_pins,
+            primary_client_certificate,
             member_names,
-        } => (
-            "create",
-            create_name_checked(kind, name.as_deref())
-                .and_then(|name| {
-                    create_kind_checked(
-                        kind,
-                        name_server.as_deref(),
-                        &addresses,
-                        &primaries,
-                        &member_names,
-                    )
-                    .map(|()| name)
-                })
-                .and_then(|name| {
-                    roots().and_then(|roots| match kind {
-                        CreateKind::Primary => {
-                            create_zone(&roots, &zone, &name, name_server.as_deref(), &addresses)
-                        }
-                        CreateKind::Secondary => create_secondary(&roots, &zone, &name, &primaries)
-                            .map(|said| println!("{said}")),
-                        CreateKind::Catalog => {
-                            create_catalog(&roots, &zone, &name).map(|said| println!("{said}"))
-                        }
-                        CreateKind::SecondaryCatalog => create_secondary_catalog(
-                            &roots,
-                            &zone,
-                            &name,
+        } => {
+            let xot = Xot {
+                pins: primary_pins,
+                certificate: primary_client_certificate,
+            };
+            (
+                "create",
+                create_name_checked(kind, name.as_deref())
+                    .and_then(|name| {
+                        create_kind_checked(
+                            kind,
+                            name_server.as_deref(),
+                            &addresses,
                             &primaries,
                             &member_names,
                         )
-                        .map(|said| println!("{said}")),
-                        CreateKind::LocalRoot => create_local_root(&roots, &zone, &primaries)
-                            .map(|said| println!("{said}")),
+                        .map(|()| name)
                     })
-                }),
-        ),
+                    .and_then(|name| xot.checked(kind, &primaries).map(|()| name))
+                    .and_then(|name| {
+                        roots().and_then(|roots| match kind {
+                            CreateKind::Primary => create_zone(
+                                &roots,
+                                &zone,
+                                &name,
+                                name_server.as_deref(),
+                                &addresses,
+                            ),
+                            CreateKind::Secondary => {
+                                create_secondary_over(&roots, &zone, &name, &primaries, &xot)
+                                    .map(|said| println!("{said}"))
+                            }
+                            CreateKind::Catalog => {
+                                create_catalog(&roots, &zone, &name).map(|said| println!("{said}"))
+                            }
+                            CreateKind::SecondaryCatalog => create_secondary_catalog(
+                                &roots,
+                                &zone,
+                                &name,
+                                &primaries,
+                                &member_names,
+                            )
+                            .map(|said| println!("{said}")),
+                            CreateKind::LocalRoot => create_local_root(&roots, &zone, &primaries)
+                                .map(|said| println!("{said}")),
+                        })
+                    }),
+            )
+        }
         ZoneCommand::Delete { zone } => (
             "delete",
             roots().and_then(|roots| delete_zone(&roots, &zone)),
@@ -2314,18 +2345,92 @@ fn create_catalog(roots: &Roots, zone: &str, name: &str) -> Result<String, Strin
 /// `zone create --kind secondary`: `POST /api/zones` with `kind` `secondary` and the primaries,
 /// and no other key, since the server takes no more for that kind. Like `create_zone` it sends no
 /// `If-Match` and no key. The copy loads when the zone transfer ends, not when this returns.
+#[cfg(test)]
 fn create_secondary(
     roots: &Roots,
     zone: &str,
     name: &str,
     primaries: &[String],
 ) -> Result<String, String> {
-    let (id, revision) = post_copy(roots, zone, name, primaries, None)?;
-    Ok(format!(
+    create_secondary_over(roots, zone, name, primaries, &Xot::default())
+}
+
+/// The two keys of a secondary zone over TLS or QUIC that `zone create` sends: the pins of the
+/// keys of its primaries, and whether it shows the client identity of this node. A key that the
+/// command line did not give is left out of the body, never sent as `null`, `[]` or `false`, which
+/// the server refuses for plain primaries.
+#[derive(Debug, Default)]
+struct Xot {
+    pins: Vec<String>,
+    certificate: bool,
+}
+
+impl Xot {
+    /// The refusals of the two options before a request goes, by the rules of the server: they are
+    /// for a secondary zone alone, take one to eight pins that read, and need every primary to
+    /// be a `tls://` or `quic://` entry. The words repeat no byte of a pin, which can be a key
+    /// that was pasted at the wrong place. The server stays the authority for the rest.
+    fn checked(&self, kind: CreateKind, primaries: &[String]) -> Result<(), String> {
+        let named = match (self.pins.is_empty(), self.certificate) {
+            (true, false) => return Ok(()),
+            (false, false) => "--primary-pin",
+            (true, true) => "--primary-client-certificate",
+            (false, true) => "--primary-pin and --primary-client-certificate",
+        };
+        if kind != CreateKind::Secondary {
+            return Err(format!(
+                "{named} is for a secondary zone over TLS or QUIC: add --kind secondary, or take \
+                 it out"
+            ));
+        }
+        if self.pins.len() > 8 {
+            return Err(String::from("--primary-pin takes at most 8 pins"));
+        }
+        if self
+            .pins
+            .iter()
+            .any(|pin| dns_proto::KeyPin::from_text(pin).is_none())
+        {
+            return Err(String::from(
+                "--primary-pin takes the SHA-256 of the key of a primary in 44 characters of \
+                 padded standard base64, as `openssl dgst -sha256 -binary | base64` prints it",
+            ));
+        }
+        let encrypted =
+            |primary: &String| matches!(primary.split_once("://"), Some(("tls" | "quic", _)));
+        if !primaries.iter().all(encrypted) {
+            return Err(format!(
+                "{named} needs every --primary to be of the form tls://NAME (ADDRESS) or \
+                 quic://NAME (ADDRESS): a plain primary has no key to pin and no TLS to show a \
+                 certificate in"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// [`create_secondary`] with the pins and the client identity of [`Xot`].
+fn create_secondary_over(
+    roots: &Roots,
+    zone: &str,
+    name: &str,
+    primaries: &[String],
+    xot: &Xot,
+) -> Result<String, String> {
+    let (id, revision) = post_copy(roots, zone, name, primaries, None, xot)?;
+    let mut said = format!(
         "made secondary zone {id} for {name} from {} as revision {revision}. It serves nothing \
          until its first transfer ends: `tadoru zone list` shows it as unloaded until then",
         primaries.join(", ")
-    ))
+    );
+    if xot.certificate {
+        said.push_str(
+            ". The zone shows the client identity of this node: `tadoru transfer identity` \
+             prints its key, which each primary must allow in client_certificate of its transfer \
+             rule",
+        );
+    }
+    Ok(said)
 }
 
 /// `zone create --kind secondary-catalog`: the body of a secondary with `kind`
@@ -2338,7 +2443,14 @@ fn create_secondary_catalog(
     primaries: &[String],
     member_names: &[String],
 ) -> Result<String, String> {
-    let (id, revision) = post_copy(roots, zone, name, primaries, Some(member_names))?;
+    let (id, revision) = post_copy(
+        roots,
+        zone,
+        name,
+        primaries,
+        Some(member_names),
+        &Xot::default(),
+    )?;
     Ok(format!(
         "made secondary catalog zone {id} for {name} from {} as revision {revision}. It makes \
          members under {} once its first transfer ends: `tadoru zone list` shows them",
@@ -2355,6 +2467,7 @@ fn post_copy(
     name: &str,
     primaries: &[String],
     member_names: Option<&[String]>,
+    xot: &Xot,
 ) -> Result<(zone::ZoneId, u64), String> {
     let id = zone_id(zone)?;
     let server = zone_server(roots, "create")?;
@@ -2364,6 +2477,12 @@ fn post_copy(
         "kind": "secondary",
         "primaries": primaries,
     });
+    if !xot.pins.is_empty() {
+        body["primary_pins"] = serde_json::json!(xot.pins);
+    }
+    if xot.certificate {
+        body["primary_client_certificate"] = serde_json::json!(true);
+    }
     if let Some(names) = member_names {
         body["kind"] = serde_json::json!("secondary_catalog");
         body["member_names"] = serde_json::json!(names);
@@ -2688,6 +2807,11 @@ mod tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "tests/zone_secondary.rs"]
 mod secondary_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "tests/zone_xot.rs"]
+mod xot_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
