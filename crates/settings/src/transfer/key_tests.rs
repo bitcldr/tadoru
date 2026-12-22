@@ -420,7 +420,7 @@ fn the_warnings_of_a_revision_read_the_set_after_its_store() {
     let logged = crate::zones::tests::logged(|| live.publish(naming(2)));
     assert!(!logged.contains(words), "the control: {logged}");
     let removing = Arc::clone(&held);
-    *live.after_store.0.lock().unwrap() = Some(Box::new(move || {
+    live.set_after_store_for_tests(Box::new(move || {
         removing.store(Arc::new(keys(&[])));
     }));
     let logged = crate::zones::tests::logged(|| live.publish(naming(3)));

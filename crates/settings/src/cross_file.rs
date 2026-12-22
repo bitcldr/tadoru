@@ -39,10 +39,8 @@ use crate::error::ConfigError;
 use crate::node::Node;
 use crate::server::Server;
 
-mod routes;
+pub(crate) mod routes;
 
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub use routes::take_onion_as_an_older_build_for_tests;
 pub use routes::{Judged, Routing, routed, routed_by, routed_noting};
 pub use routes::{KeptOnion, entry_usable};
 

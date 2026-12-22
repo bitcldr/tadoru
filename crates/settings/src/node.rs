@@ -2032,7 +2032,7 @@ fn proxy_sources(
 ) -> Result<Vec<dns_proto::IpNet>, ConfigError> {
     let setting = "proxy_protocol_from";
     let ranges = client_ranges(file, setting, entries)?;
-    if held == crate::Held::History || whole_family_unchecked() {
+    if held == crate::Held::History || hooks::whole_family_unchecked() {
         return Ok(ranges);
     }
     for v4 in [true, false] {
@@ -2116,7 +2116,7 @@ fn no_whole_family(
     list: tadoru_core::AccessList,
     held: crate::Held,
 ) -> Result<tadoru_core::AccessList, ConfigError> {
-    if held == crate::Held::History || whole_family_unchecked() {
+    if held == crate::Held::History || hooks::whole_family_unchecked() {
         return Ok(list);
     }
     for v4 in [true, false] {
@@ -2136,48 +2136,21 @@ fn no_whole_family(
     Ok(list)
 }
 
+// The hook that lifts the refusal of a list of proxies that trusts a whole family, for a test of
+// another crate that needs what an older build wrote. Only a test build with debug assertions
+// holds it.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-thread_local! {
-    /// Set while [`without_whole_family_refusal`] runs on this thread.
-    static WHOLE_FAMILY_UNCHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
+pub(crate) mod hooks;
 
-/// Whether this thread runs inside [`without_whole_family_refusal`].
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-fn whole_family_unchecked() -> bool {
-    WHOLE_FAMILY_UNCHECKED.with(std::cell::Cell::get)
-}
-
-/// Always no in a build without the hook of [`without_whole_family_refusal`].
+/// A build without the hook has its fallback, which gives what the check does alone: the refusal
+/// always holds.
 #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-fn whole_family_unchecked() -> bool {
-    false
-}
-
-/// Run `run` with no refusal of a list of proxies that trusts a whole family on this thread, and
-/// refuse again when `run` returns or panics. For a test of another crate that needs what a build
-/// from before the refusal of such a list wrote, such as a generation with `http_trust =
-/// ["0.0.0.0/0"]` in the history of an archive. Every other check of `node.toml` still runs, and
-/// another thread still refuses. The feature `test-support` turns it on in a build with debug
-/// assertions.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub fn without_whole_family_refusal<T>(run: impl FnOnce() -> T) -> T {
-    /// Gives the state before it back on its drop, a panic included.
-    struct Held(bool);
-    impl Drop for Held {
-        fn drop(&mut self) {
-            WHOLE_FAMILY_UNCHECKED.with(|held| held.set(self.0));
-        }
+mod hooks {
+    #[inline(always)]
+    pub(super) fn whole_family_unchecked() -> bool {
+        false
     }
-    let _held = Held(WHOLE_FAMILY_UNCHECKED.with(|held| held.replace(true)));
-    run()
 }
-
-/// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-fn without_whole_family_refusal() {}
 
 /// A list of client addresses and subnets, as `setting` holds them: at most
 /// [`MAX_ALLOW_RECURSION`] entries, each one an address or a canonical subnet, none written in

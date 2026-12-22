@@ -6,22 +6,27 @@
 //! so each fallback runs there. They run only where a command names them with `--release`. The
 //! run of the three crates together has the feature `test-support` on in each: its flag turns it on
 //! in `config`, and the dev-dependencies of `config` turn it on in `state` and `zone-store`. So each
-//! crate also runs alone, with the feature off. This test holds that the workflow of CI names each command, that
-//! each crate of the run together runs alone too, and that each crate named has the test.
+//! crate also runs alone, with the feature off. `settings` runs alone twice, with the feature off and
+//! on, because no dev-dependency of the joint run turns it on in a run of `settings` itself. This
+//! test holds that the workflow of CI names each command, that each crate of the run together runs
+//! alone too, and that each crate named has the test.
 
 #![allow(clippy::expect_used)]
 
 use std::path::Path;
 
 /// The commands, as the step of `ci.yml` runs them: the release tests of the three crates together,
-/// with the feature `test-support` on, then of each alone, with it off, then of the binary.
-const COMMANDS: [&str; 5] = [
+/// with the feature `test-support` on, then of each alone, with it off, then of the binary,
+/// then of `settings` with the feature off and on.
+const COMMANDS: [&str; 7] = [
     "cargo test --release -p config -p state -p zone-store --features config/test-support \
      --test release_paths",
     "cargo test --release -p config --test release_paths",
     "cargo test --release -p state --test release_paths",
     "cargo test --release -p zone-store --test release_paths",
     "cargo test --release -p tadoru --test release_hooks",
+    "cargo test --release -p settings --test release_paths",
+    "cargo test --release -p settings --features test-support --test release_paths",
 ];
 
 /// The crates that `command` names with `-p`.

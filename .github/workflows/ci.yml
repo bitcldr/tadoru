@@ -474,6 +474,8 @@ jobs:
       # three crates together has the feature `test-support` on in each: the flag turns it on in
       # `config`, and the dev-dependencies of `config` turn it on in `state` and `zone-store`. The
       # run of each crate alone has it off.
+      # `settings` runs alone twice, with the feature off and on, because no dev-dependency of the joint
+      # run turns it on in a run of `settings` itself.
       # `tadoru/tests/ci_release_steps.rs` fails where this step stops naming them.
       - name: cargo test --release of the fallbacks of the test hooks
         run: |
@@ -482,6 +484,8 @@ jobs:
           cargo test --release -p state --test release_paths
           cargo test --release -p zone-store --test release_paths
           cargo test --release -p tadoru --test release_hooks
+          cargo test --release -p settings --test release_paths
+          cargo test --release -p settings --features test-support --test release_paths
 
   # Stage 3, on a pull request and on a run by hand. The release check of the benches of the query
   # log, which read its raw modules through the feature `bench-internals`, so the release check of

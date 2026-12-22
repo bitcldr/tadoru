@@ -409,12 +409,8 @@ pub struct Live {
     /// lock, before the store of the snapshot, so a reader finds the entries of the revision that it
     /// reads on either side of the store.
     reach: ArcSwap<Vec<(Revision, Vec<crate::revision_warnings::RevisionWarning>)>>,
-    /// A test's step right after the store of a new revision, before its warnings.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    pub(crate) after_store: AfterStore,
-    /// A test's step in a publish right before its activation.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    pub(crate) before_activate: AfterStore,
+    /// What the hooks of the tests hold: the steps of a publish.
+    hooks: hooks::Held,
 }
 
 /// The warnings of a revision that name no key, as the log of its publish cut them, with the
@@ -447,18 +443,31 @@ impl Drop for Wake<'_> {
     }
 }
 
-/// The step of [`Live::after_store`] and of [`Live::before_activate`]. It builds for the tests and
-/// with the feature `test-support` in a build with debug assertions alone, so a test of `config`
-/// can set it.
+// The hooks of the tests of a publish: a step right before its activation and a step right after
+// the store of its snapshot, and the question whether a caller holds the lock of the publish. Only
+// a test of this crate, or a test build with debug assertions and the feature `test-support`,
+// builds it.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-#[derive(Default)]
-pub(crate) struct AfterStore(pub(crate) std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
+mod hooks;
 
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-impl std::fmt::Debug for AfterStore {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.write_str("AfterStore")
+/// A build without the hooks has their fallbacks, which give what a publish does alone: no step,
+/// and a caller never holds the lock.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    /// What a [`super::Live`] holds for its hooks: nothing.
+    #[derive(Debug)]
+    pub(super) struct Held;
+
+    #[inline(always)]
+    pub(super) fn held() -> Held {
+        Held
     }
+
+    #[inline(always)]
+    pub(super) fn before_activate(_: &Held) {}
+
+    #[inline(always)]
+    pub(super) fn after_store(_: &Held) {}
 }
 
 impl Live {
@@ -505,10 +514,7 @@ impl Live {
             tsig_keys: std::sync::OnceLock::new(),
             warnings: ArcSwap::from_pointee(LoggedWarnings::default()),
             reach: ArcSwap::from_pointee(Vec::new()),
-            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-            after_store: AfterStore::default(),
-            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-            before_activate: AfterStore::default(),
+            hooks: hooks::held(),
         }
     }
 
@@ -623,16 +629,7 @@ impl Live {
             serving: self.serving_after(&before, &snapshot.zones),
             ..snapshot
         };
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-        if let Some(step) = self
-            .before_activate
-            .0
-            .lock()
-            .ok()
-            .and_then(|mut step| step.take())
-        {
-            step();
-        }
+        hooks::before_activate(&self.hooks);
         activate(&snapshot);
         // The entries of the zones on the default of `query_from`, with the revision before, kept
         // before the store: a reader of the revision that ran and a reader of this one each find
@@ -653,16 +650,7 @@ impl Live {
             live: self,
             revision,
         };
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-        if let Some(step) = self
-            .after_store
-            .0
-            .lock()
-            .ok()
-            .and_then(|mut step| step.take())
-        {
-            step();
-        }
+        hooks::after_store(&self.hooks);
         drop(held);
         // A send with no receivers is not a failure. Nothing has to be
         // reconciled on a server with no listeners to reconcile, and the
@@ -858,53 +846,6 @@ impl Live {
         drop(held);
         answer
     }
-
-    /// Whether a caller holds the lock of the publish now, for a test of a caller that must run
-    /// under it, such as the spawn of a try of the refresh task. It builds for the tests and with
-    /// the feature `test-support` in a build with debug assertions alone.
-    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-    pub fn publish_held_for_tests(&self) -> bool {
-        self.publishing.try_lock().is_err()
-    }
-
-    /// The twin of [`Live::publish_held_for_tests`] for a build with no hook.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    fn publish_held_for_tests(&self) {}
-
-    /// Run `step` in the next publish right after the store of its snapshot, before its warnings,
-    /// for a test that unwinds there. It builds for the tests and with the feature `test-support`
-    /// in a build with debug assertions alone.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    pub fn set_after_store_for_tests(&self, step: Box<dyn FnOnce() + Send>) {
-        *self
-            .after_store
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(step);
-    }
-
-    /// The twin of [`Live::set_after_store_for_tests`] for a build with no hook.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    fn set_after_store_for_tests(&self) {}
-
-    /// Run `step` in the next publish right before its activation, for a test that unwinds there.
-    /// It builds for the tests and with the feature `test-support` in a build with debug assertions
-    /// alone.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    pub fn set_before_activate_for_tests(&self, step: Box<dyn FnOnce() + Send>) {
-        *self
-            .before_activate
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(step);
-    }
-
-    /// The twin of [`Live::set_before_activate_for_tests`] for a build with no hook.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    fn set_before_activate_for_tests(&self) {}
 
     /// The publishing lock, taken, poisoned or not.
     ///

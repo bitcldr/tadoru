@@ -985,7 +985,7 @@ const CRATES: &[(&str, bool)] = &[
     ("crates/query-log", false),
     ("crates/resolver", false),
     ("crates/server", false),
-    ("crates/settings", false),
+    ("crates/settings", true),
     ("crates/sqlite-base", false),
     ("crates/state", true),
     ("crates/tasks", false),

@@ -209,7 +209,7 @@ fn the_moment_after_the_store_reads_the_kept_entries_of_the_default() {
     {
         let reader = Arc::clone(&live);
         let seen = Arc::clone(&seen);
-        *live.after_store.0.lock().unwrap() = Some(Box::new(move || {
+        live.set_after_store_for_tests(Box::new(move || {
             *seen.lock().unwrap() = Some(codes(&reader.warnings()));
         }));
     }

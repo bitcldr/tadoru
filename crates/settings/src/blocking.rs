@@ -1400,7 +1400,7 @@ fn skipped_path_refusal(file: &Path, id: &SourceId, named: &Path) -> Option<Conf
 /// `path`, and the set has no digest there. Always `None` inside
 /// [`without_list_path_refusals`].
 fn case_alias_in<'f>(files: &'f crate::file_set::FileSet, path: &Path) -> Option<&'f PathBuf> {
-    if skipped_paths_taken() || files.contains_key(path) {
+    if hooks::skipped_paths_taken() || files.contains_key(path) {
         return None;
     }
     let spelled = path.to_string_lossy();
@@ -1418,7 +1418,7 @@ pub fn rollback_refusal(
     files: &crate::file_set::FileSet,
     revision: tadoru_core::Revision,
 ) -> Option<ConfigError> {
-    if skipped_paths_taken() {
+    if hooks::skipped_paths_taken() {
         return None;
     }
     let (bytes, _) = files.get(Path::new(FILE))?;
@@ -1458,42 +1458,19 @@ pub fn rollback_refusal(
         })
 }
 
+// The hook that takes the `path` of a source that the path refusals reject, for a test that needs
+// what an older build wrote. Only a test build with debug assertions holds it.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-thread_local! {
-    /// Whether this thread takes the `path` of a source that the path refusals reject, as a build
-    /// before them did ([`without_list_path_refusals`]).
-    static SKIPPED_PATHS_TAKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
+pub(crate) mod hooks;
 
-/// Whether this thread runs inside [`without_list_path_refusals`].
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-fn skipped_paths_taken() -> bool {
-    SKIPPED_PATHS_TAKEN.with(std::cell::Cell::get)
-}
-
-/// Always no in a build without the hook of [`without_list_path_refusals`].
+/// A build without the hook has its fallback, which gives what the checks do alone: the refusals
+/// always hold.
 #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-fn skipped_paths_taken() -> bool {
-    false
-}
-
-/// Run `run` with none of the newer refusals of a source `path` on this thread: a name that the
-/// walk skips, `.` alone, a path that the zones directory does not take, and a file of the set in
-/// another case. Refuse again when `run` returns or panics. For a test that needs the revision that
-/// a build before the refusal wrote, such as a config root of today at an upgrade. Every other
-/// check still runs, and another thread still refuses. The feature `test-support` turns it on in a
-/// build with debug assertions.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub fn without_list_path_refusals<T>(run: impl FnOnce() -> T) -> T {
-    /// Gives the state before it back on its drop, a panic included.
-    struct Held(bool);
-    impl Drop for Held {
-        fn drop(&mut self) {
-            SKIPPED_PATHS_TAKEN.with(|held| held.set(self.0));
-        }
+mod hooks {
+    #[inline(always)]
+    pub(super) fn skipped_paths_taken() -> bool {
+        false
     }
-    let _held = Held(SKIPPED_PATHS_TAKEN.with(|held| held.replace(true)));
-    run()
 }
 
 /// The six numbers a body is held to, checked.
@@ -1859,7 +1836,7 @@ fn path_of(
     // The refusals of a source `path` that follow, for the generation that runs alone, because the
     // build before them took each of them: a generation of the history keeps them, and a rollback
     // to it refuses it.
-    if held == crate::Held::Active && !skipped_paths_taken() {
+    if held == crate::Held::Active && !hooks::skipped_paths_taken() {
         // The plain steps, as the set of a revision names the file. A path of `.` steps alone names
         // the config root, and a path that the zones directory refuses is no file a revision holds.
         let plain = plain_parts(&named);

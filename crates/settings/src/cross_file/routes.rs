@@ -167,7 +167,7 @@ fn entry_routed(
     };
     let onion = onion(&read);
     match (onion, judged) {
-        (true, Judged::New) if !older_build::on() => {
+        (true, Judged::New) if !hooks::older_build() => {
             return Err(refuse(format!(
                 "{shown} is a name under onion with addresses, and a name under onion is reached \
                  through Tor alone, so the addresses would go past Tor. Write it with no \
@@ -311,51 +311,22 @@ fn under_onion(name: &PeerName) -> bool {
     }
 }
 
-/// A build from before the refusal of a listed forwarder under `onion` in a new generation took
-/// one. A test can judge as such a build on its own thread, so it can make the running generation
-/// that such a build left: a test of this crate or of the binary with
-/// `settings::take_onion_as_an_older_build_for_tests`. Only in a test build with debug
-/// assertions, as `admit_any_count_for_tests`: the release binary holds no way past the refusal.
-pub(crate) mod older_build {
-    /// Whether this thread judges as a build from before the refusal of a listed `onion` forwarder.
-    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-    pub(crate) fn on() -> bool {
+// The hook that makes a thread judge as a build from before the refusal of a listed forwarder under
+// `onion`: a test of this crate or of the binary can make the running generation that such a build
+// left. Only a test build with debug assertions holds it, so the release binary holds no way past
+// the refusal.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub(crate) mod hooks;
+
+/// A build without the hook has its fallback, which gives what the judge does alone: it never
+/// judges as an older build.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn older_build() -> bool {
         false
     }
-
-    /// Whether this thread judges as a build from before the refusal of a listed `onion` forwarder,
-    /// as a test set it.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    pub(crate) fn on() -> bool {
-        ON.with(std::cell::Cell::get)
-    }
-
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    thread_local! {
-        static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-
-    /// Judge as a build from before the refusal of a listed `onion` forwarder on this thread while
-    /// `on` holds.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    pub(crate) fn set(on: bool) {
-        ON.with(|held| held.set(on));
-    }
 }
-
-/// Make each new generation on this thread take a listed forwarder under `onion` while `on` holds,
-/// as a build from before the refusal of a listed `onion` forwarder did. For a test of a server, a
-/// start or an archive that such a build left.
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub fn take_onion_as_an_older_build_for_tests(on: bool) {
-    older_build::set(on);
-}
-
-/// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost.
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-#[allow(dead_code)]
-fn take_onion_as_an_older_build_for_tests() {}
 
 #[cfg(test)]
 mod tests;

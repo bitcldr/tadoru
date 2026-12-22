@@ -48,10 +48,10 @@ use tadoru_core::Routes;
 
 pub use blocking::Blocking;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub use blocking::without_list_path_refusals;
+pub use blocking::hooks::without_list_path_refusals;
 pub use certificate::{Acme, AcmeChallenge, AcmeSettings, CertificateSource, ChallengeKind};
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub use cross_file::take_onion_as_an_older_build_for_tests;
+pub use cross_file::routes::hooks::take_onion_as_an_older_build_for_tests;
 pub use cross_file::{KeptOnion, entry_usable};
 pub use defaults::ConfigFile;
 pub use edit::{PROTECTED, TAKEN_OUT, replaced_whole};
@@ -59,7 +59,7 @@ pub use error::{ConfigError, Rule};
 pub use live::{Live, Snapshot, Unserved};
 pub use logging::{LogFormat, LogLevel};
 #[cfg(all(debug_assertions, feature = "test-support"))]
-pub use node::without_whole_family_refusal;
+pub use node::hooks::without_whole_family_refusal;
 pub use node::{Node, TlsFiles, Workers};
 pub use server::{Ipv6, Minimization, RatePrefix, Resolving, Server, Sha1};
 pub use tadoru_core::Clients;
