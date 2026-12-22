@@ -277,35 +277,37 @@ no servers asked either, so the path has no "Server asked" stop.
 If the console cannot read the devices of the server, the group stop shows the policy alone. The
 next time that you open the panel, the console tries to read the devices again.
 
-If no device of the Devices page has the address, an `operator` and an `admin` see "Name this device".
+The menu "Actions" at the bottom of the panel holds what you can do with the name and with the device.
+
+If no device of the Devices page has the address, an `operator` and an `admin` see "Name this device" there.
 Click it to open the form of a new device with this address
 ([Addresses without a name](devices.md#addresses-without-a-name)).
 
 To see all the queries of the same device, click "Show queries of this device". The panel closes,
 and the device filter gets the address of the device. The time range stays the same. If a privacy
-setting hid the address, the panel does not show this button.
+setting hid the address, the menu does not show this action.
 
 To learn which list or rule blocks the name for this device now, click "Search lists for this
 name". [Search Lists](search-lists.md) opens, and searches the name, the address and the record
 type of the query. Some devices are picked only by the address of this server that the query came
 to. A search comes to no address of this server, so for such a device it searches the device by
 its name. The answer uses the rules of now, not the rules at the time of the query. If a
-privacy setting hid the name or the address, the panel does not show this button.
+privacy setting hid the name or the address, the menu does not show this action.
 
 ### Allow or block the name
 
-An operator or an admin sees one more button under the path. A viewer does not.
+An operator or an admin sees one more action at the top of the menu. A viewer does not.
 
 - A blocked query has "Allow this name". In an alias chain, the form takes the name that
   matched. Allowing the name that was asked for does not clear a block further along the chain.
 - Every other query has "Block this name". A query that blocking did not test has no such
-  button. For example, blocking was off, or the device skips blocking.
-- The root name "." has no button.
-- An update has no button. A query whose name a privacy setting hid has none either.
-- A name that the server answers by itself has no button. An example is the name that tells
+  action. For example, blocking was off, or the device skips blocking.
+- The root name "." has no such action.
+- An update has none. A query whose name a privacy setting hid has none either.
+- A name that the server answers by itself has none. An example is the name that tells
   Firefox that this network filters.
 
-The button opens the form of a name of the Rules page ([The Rules](rules.md)), with the name filled
+The action opens the form of a name of the Rules page ([The Rules](rules.md)), with the name filled
 in. It opens in a panel of its own, and the path hides while the form is open. On a phone, the form
 rises from the bottom. You can change the name and add a note. "Add to allowed names" or "Add to
 blocked names" saves the name at once, with no review. A toast names the list and the new [revision](../server/glossary.md#revision).
@@ -313,11 +315,11 @@ Click "Show in Rules" in the toast to open that list.
 
 The form refuses a name that its list holds already. If the other list holds the name, a line
 says which one wins: an allowed name wins over every block. If somebody changed the rules while
-the form was open, the form reads them again and says so. Click the button again to add the
+the form was open, the form reads them again and says so. Click "Add to allowed names" or "Add to blocked names" again to add the
 name on top of the new rules.
 
 "Cancel", Escape, a click outside and the close button close the form. The path shows again, where
-you left it, and the focus goes back to "Allow this name" or "Block this name". A saved name closes
+you left it, and the focus goes back to "Actions". A saved name closes
 the form in the same way.
 If you changed the name or the note, the first Escape or click turns "Cancel" into "Discard
 changes", and a second one closes the form. While the console saves the name, the form stays open.
