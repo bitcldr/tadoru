@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
-import { browseCache, flushCache } from "../../../lib/api/cache.ts"
+import { browseCache, findCachedNames, flushCache } from "../../../lib/api/cache.ts"
 import * as session from "../../../lib/session/store.ts"
 import { type Call, followsSignal, heldFetch, json, stubFetch } from "../../helpers.ts"
 
@@ -32,6 +32,22 @@ test("browseCache sends GET /api/cache with name, after and limit, and gives the
   assert.equal(calls[0]?.url, "/api/cache?name=example.com.&after=mail&limit=50")
   assert.equal(calls[0]?.init.method, "GET")
   assert.deepEqual(result, { ok: true, data: view, etag: undefined })
+})
+
+test("browseCache sends the order of the labels", async () => {
+  const { calls, send } = stubFetch(() => json({}))
+  await browseCache({ name: ".", order: "most-names", limit: 1000 }, undefined, send)
+  assert.equal(calls[0]?.url, "/api/cache?name=.&limit=1000&order=most-names")
+})
+
+test("findCachedNames sends GET /api/cache/names with each part that it gets", async () => {
+  const found = { names: [], more: null, total: 0, failed: 0, stale: 0, names_hidden: false }
+  const { calls, send } = stubFetch(() => json(found))
+  const result = await findCachedNames({ text: "news", state: "failed", after: "a.example." }, undefined, send)
+  await findCachedNames({}, undefined, send)
+  assert.equal(calls[0]?.url, "/api/cache/names?text=news&state=failed&after=a.example.")
+  assert.equal(calls[1]?.url, "/api/cache/names")
+  assert.deepEqual(result, { ok: true, data: found, etag: undefined })
 })
 
 test("browseCache leaves out the parameters it does not get", async () => {

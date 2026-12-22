@@ -1,57 +1,11 @@
-import { RiCloseLine, RiSearchLine } from "@remixicon/react"
+import { RiCloseLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 
 import { Pager } from "@/components/tables/pager"
 import { Button } from "@/components/ui/button"
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
 import { PAGE_SIZES, type PageSize, placePhrase } from "@/features/devices/search"
 import { type PagePlace, pageMoves } from "@/lib/pages"
 import { textOf } from "@/lib/phrase"
-
-type SearchProps = {
-  value: string
-  onChange: (value: string) => void
-  // The input, which takes the focus back after a click on the cross.
-  inputRef: React.RefObject<HTMLInputElement | null>
-}
-
-// The search of the devices table: one field over the name, every address
-// and the group, with a button that clears it while it holds text.
-export function SearchField({ value, onChange, inputRef }: SearchProps) {
-  const { t } = useTranslation()
-  return (
-    <InputGroup className="max-w-sm">
-      <InputGroupAddon align="inline-start">
-        <RiSearchLine aria-hidden="true" />
-      </InputGroupAddon>
-      <InputGroupInput
-        ref={inputRef}
-        type="search"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        placeholder={t("devices.findHint")}
-        aria-label={t("devices.find")}
-        // The browser draws its own clear button in a search field. This
-        // field has one that every browser shows the same way.
-        className="[&::-webkit-search-cancel-button]:appearance-none"
-      />
-      {value === "" ? null : (
-        <InputGroupAddon align="inline-end">
-          <InputGroupButton
-            size="icon-xs"
-            aria-label={t("devices.clearSearch")}
-            onClick={() => {
-              onChange("")
-              inputRef.current?.focus()
-            }}
-          >
-            <RiCloseLine aria-hidden="true" />
-          </InputGroupButton>
-        </InputGroupAddon>
-      )}
-    </InputGroup>
-  )
-}
 
 // The group whose devices the table shows, from the link of the groups
 // table, as a chip beside the search: "Group: kids", with a cross that shows

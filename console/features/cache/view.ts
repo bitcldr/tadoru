@@ -1,12 +1,11 @@
 // The rules of the cache page: a name that the server wrote, the labels of
 // the breadcrumb, the keys of an entry, the question and the toast of a
-// flush, and the keys of the query string. The A-label of a typed name is
-// toAsciiName of lib/dns-name.ts. The component calls `t`, so this file
+// flush, and the keys of the query string. The rules of the list are in
+// list.ts. The A-label of a typed name is toAsciiName of lib/dns-name.ts. The component calls `t`, so this file
 // gives keys of common.json and no English.
 import type { CacheView, EntryKind, FlushCounts, FlushTarget, ValidationState } from "../../lib/api/cache.ts"
-import type { Problem } from "../../lib/api/problem.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"
-import { type AsciiName, nameLabels, ROOT, toAsciiName } from "../../lib/dns-name.ts"
+import { type AsciiName, nameLabels, ROOT } from "../../lib/dns-name.ts"
 import { spanParts } from "../../lib/format.ts"
 import { textKeys } from "../../lib/nav-target.ts"
 import type { Phrase } from "../../lib/phrase.ts"
@@ -68,11 +67,25 @@ export function crumbsAbove(name: string): Crumb[] {
 // the title flushes the whole cache.
 export type NameFlush = "name" | "below"
 
-// Each name has "Flush this name" and "Flush with below". At the root,
-// "Flush with below" would flush the whole cache, the same as "Flush all",
-// so only "Flush this name" shows there.
-export function nameFlushes(name: string): readonly NameFlush[] {
-  return name === ROOT ? ["name"] : ["name", "below"]
+type Flushable = Pick<
+  CacheView,
+  "name" | "below_total" | "names_hidden" | "entries" | "tailored" | "does_not_exist" | "denied_by" | "delegation"
+>
+
+// "Flush this name" where the cache holds something at the name, and "Flush with names below" where
+// it can hold names below. Where the names are hidden, the server does not say whether it does. At
+// the root, that flush would be "Flush all".
+export function nameFlushes(view: Flushable): readonly NameFlush[] {
+  const flushes: NameFlush[] = []
+  if (answerCount(view) > 0 || view.delegation) flushes.push("name")
+  if (view.name !== ROOT && (view.below_total > 0 || view.names_hidden)) flushes.push("below")
+  return flushes
+}
+
+// What the cache holds at the name itself: each entry, each answer for a client network, and each
+// denial, of the whole name and of a name above.
+export function answerCount(view: Pick<CacheView, "entries" | "tailored" | "does_not_exist" | "denied_by">): number {
+  return view.entries.length + view.tailored.length + (view.does_not_exist ? 1 : 0) + (view.denied_by ? 1 : 0)
 }
 
 // A time left, such as the TTL of an entry or the time left of a zone cut, as
@@ -88,20 +101,13 @@ export function spanText(seconds: number, t: Translate): string {
     .join(" ")
 }
 
-// The key of the line under the root. It names the list of the names below
-// only when the page shows that list: with names below, or with names that
-// the server hides.
-export function rootHelp(view: Pick<CacheView, "below" | "names_hidden">): string {
-  return view.names_hidden || view.below.length > 0 ? "cache.rootHelp" : "cache.rootHelpAlone"
-}
-
 const KIND_KEYS: Readonly<Record<string, string>> = {
-  records: "cache.records",
   "no-records": "cache.noRecords",
-  failed: "cache.failed",
+  failed: "cache.lookupFailed",
+  "no-name": "cache.noName",
 }
 
-// What an entry holds. A kind that a newer server sends shows as it comes.
+// What an entry with no records says. A kind that a newer server sends shows as it comes.
 export function entryWhat(kind: EntryKind): Phrase {
   const key = KIND_KEYS[kind]
   return key ? { key, values: {} } : { key: "cache.kindOther", values: { kind } }
@@ -192,25 +198,6 @@ export function flushedMessage(counts: FlushCounts, t: Translate, language: stri
   return t("cache.flushed", { parts: joined })
 }
 
-// The keys of the query string that the cache page reads (validateSearch):
-// the name, the mark of a name that the server wrote, and the tab. A tab
-// that does not show gives the default tab (features/cache/tabs.ts).
-export function cacheSearch(search: Record<string, unknown>) {
-  return textKeys(search, ["name", "server", "tab"])
-}
-
-// The link target of the cache page for a name. It carries no tab, so a
-// link to another name opens that name on its own default tab. The root
-// needs no query string. `fromServer` says that the server wrote the name.
-// If toAsciiName would refuse it, `server=1` tells the page to read it with
-// serverName.
-export function cacheHref(name: string, fromServer = false) {
-  const search: { name?: string; server?: string } = {}
-  if (name !== ROOT) search.name = name
-  if (name !== ROOT && fromServer && !toAsciiName(name).ok) search.server = "1"
-  return { to: "/cache/", search } as const
-}
-
 // The name of a label below `parent`, as the list "Names below" opens it.
 // The label comes from the server with its escapes, and a dot inside it is
 // `\.`, so a dot in front of the parent still names one label.
@@ -218,25 +205,8 @@ export function childName(parent: string, label: string): string {
   return parent === ROOT ? `${label}.` : `${label}.${parent}`
 }
 
-// The view with the next page of "Names below" at its end. A page of
-// another name belongs to an old read, and changes nothing.
-export function appendBelow(view: CacheView, next: CacheView): CacheView {
-  if (next.name !== view.name) return view
-  return { ...view, below: [...view.below, ...next.below], more: next.more ?? null, names_hidden: next.names_hidden }
-}
-
-// The view of the pages of a read: the first page, with the labels of each next page at its end.
-// A read with data has at least one page.
-export function viewOf(pages: readonly CacheView[]): CacheView {
-  return pages.reduce((view, next) => appendBelow(view, next))
-}
-
-// The problem of the alert above the totals, from the state of the query. A failed page of "Show
-// more" has its toast instead. While "Read again" runs, the problem of the read before is old.
-export function alertProblem(query: {
-  error: Problem | null
-  isFetchNextPageError: boolean
-  isRefetching: boolean
-}): Problem | null {
-  return query.isFetchNextPageError || query.isRefetching ? null : query.error
+// The keys of the query string that the cache page reads (validateSearch): the open name with the
+// mark of a name that the server wrote, and the text, the state and the order of the list (listOf).
+export function cacheSearch(search: Record<string, unknown>) {
+  return textKeys(search, ["name", "server", "find", "state", "order"])
 }
