@@ -252,6 +252,8 @@ struct Sink {
     root: tempfile::TempDir,
     sender: Sender<FileItem>,
     worker: FileWorker,
+    /// The counts of the worker, which the tests read. The metric counts come from the claims.
+    counts: Arc<Counts>,
     clock: Arc<TestClock>,
     hooks: Arc<Hooks>,
     /// The cell of the commands, and the revision of the last one.
@@ -281,11 +283,13 @@ fn sink_at(prepare: impl FnOnce(&Path), hooks: Hooks, days: i64, limits: Limits)
     });
     let hooks = Arc::new(hooks);
     let (sender, receiver) = mpsc::channel();
+    let counts = Arc::new(Counts::default());
     let worker = spawn(
         root.path().to_path_buf(),
         receiver,
         Today::Test(Arc::clone(&clock)),
         limits,
+        Arc::clone(&counts),
         Arc::clone(&hooks),
     )
     .unwrap();
@@ -293,6 +297,7 @@ fn sink_at(prepare: impl FnOnce(&Path), hooks: Hooks, days: i64, limits: Limits)
         root,
         sender,
         worker,
+        counts,
         clock,
         hooks,
         commands: Arc::default(),
@@ -359,7 +364,7 @@ impl Sink {
     }
 
     fn count(&self, of: impl Fn(&Counts) -> &AtomicU64) -> u64 {
-        of(&self.worker.counts).load(Ordering::SeqCst)
+        of(&self.counts).load(Ordering::SeqCst)
     }
 }
 
@@ -883,7 +888,7 @@ fn a_stalled_write_does_not_hold_the_sender() {
     in_write
         .recv_timeout(BOUND)
         .expect("the worker entered the stalled write");
-    let counts = Arc::clone(&stalled.worker.counts);
+    let counts = Arc::clone(&stalled.counts);
     let Sink {
         root,
         sender,
@@ -972,6 +977,7 @@ fn a_failed_spawn_returns_its_error() {
         receiver,
         Today::system(),
         WIDE,
+        Arc::default(),
         hooks,
     );
     assert!(spawned.is_err());
@@ -990,7 +996,7 @@ fn a_failed_spawn_returns_its_error() {
 fn the_spawn_of_production_writes_to_the_file_of_today() {
     let root = tempfile::tempdir().unwrap();
     let (sender, receiver) = mpsc::channel();
-    let worker = spawn_file(root.path().to_path_buf(), receiver, Today::system(), WIDE).unwrap();
+    let _worker = spawn_file(root.path().to_path_buf(), receiver, Today::system(), WIDE).unwrap();
     sender
         .send(FileItem::Line(Lined::Bare(Arc::new(b"today\n".to_vec()))))
         .unwrap();
@@ -1008,7 +1014,6 @@ fn the_spawn_of_production_writes_to_the_file_of_today() {
     .filter_map(|days| std::fs::read_to_string(root.path().join("logs").join(named(days))).ok())
     .collect::<Vec<_>>();
     assert_eq!(written, ["today\n"]);
-    assert_eq!(worker.counts.written.load(Ordering::SeqCst), 1);
 }
 
 /// A directory that cannot be used is opened again at each new day, so a short failure does not

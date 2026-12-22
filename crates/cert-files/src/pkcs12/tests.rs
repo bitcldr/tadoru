@@ -12,8 +12,8 @@ use spki::AlgorithmIdentifierOwned;
 use crate::Password;
 
 use super::{
-    Aes, Bounds, Budget, DATA, ENCRYPTED_DATA, Form, MAX_BAGS, MAX_FILE, Pbes1Cipher, Prf, Rounds,
-    Safe, Scheme, Unopened, Unpacked, open, open_within, password_bytes, unpack_within,
+    Aes, Bounds, Budget, DATA, ENCRYPTED_DATA, Form, MAX_BAGS, MAX_FILE, Noted, Pbes1Cipher, Prf,
+    Rounds, Safe, Scheme, Unopened, open, open_within, password_bytes, unpack_within,
 };
 
 mod bags;
@@ -105,7 +105,7 @@ fn secret(text: &str) -> Password<'_> {
 
 /// The file opened with its password, within the bounds of a server, and the calls of a KDF that
 /// it took. So every test but the two of `open` itself passes in a fuzz build too.
-fn opened(file: &[u8], password: &str) -> (Result<Unpacked, Unopened>, Vec<u32>) {
+fn opened(file: &[u8], password: &str) -> (Result<Noted, Unopened>, Vec<u32>) {
     opened_within(file, password, Bounds::FILE)
 }
 
@@ -113,7 +113,7 @@ fn opened_within(
     file: &[u8],
     password: &str,
     bounds: Bounds,
-) -> (Result<Unpacked, Unopened>, Vec<u32>) {
+) -> (Result<Noted, Unopened>, Vec<u32>) {
     trace::calls(|| unpack_within(file, &secret(password), bounds))
 }
 
@@ -135,7 +135,7 @@ fn up_to_mac<'a>(file: &'a [u8], password: &str) -> Result<(Vec<Safe<'a>>, u32, 
 }
 
 /// The budget that a file left, after it opened.
-fn left(opened: &Unpacked) -> u32 {
+fn left(opened: &Noted) -> u32 {
     opened.budget.left
 }
 

@@ -279,16 +279,6 @@ impl Unopened {
 /// every byte, and wipes each key when it drops.
 struct Unpacked {
     bags: Vec<Found>,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "a test reads the form that the MAC took")
-    )]
-    form: Form,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "a test reads the budget that is left")
-    )]
-    budget: Budget,
 }
 
 /// A key never reaches a log through `Debug`: the list names the kind of each bag alone.
@@ -473,7 +463,33 @@ fn open_noting_within(
     bounds: Bounds,
     reached: &mut Reached,
 ) -> Result<Opened, Unopened> {
-    chain::judge(unpack_noting_within(file, password, bounds, reached)?)
+    let (unpacked, _, _) = unpack_noting_within(file, password, bounds, reached)?;
+    chain::judge(unpacked)
+}
+
+/// What a test reads of an unpacked file beside its bags: the form that the MAC took and the
+/// budget that is left. It reads as the [`Unpacked`] that it holds.
+#[cfg(test)]
+struct Noted {
+    unpacked: Unpacked,
+    form: Form,
+    budget: Budget,
+}
+
+#[cfg(test)]
+impl std::ops::Deref for Noted {
+    type Target = Unpacked;
+
+    fn deref(&self) -> &Unpacked {
+        &self.unpacked
+    }
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for Noted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.unpacked.fmt(f)
+    }
 }
 
 /// Rules 1 to 8: the file checked, its MAC, and every safe and key decrypted, in file order.
@@ -482,16 +498,24 @@ fn unpack_within(
     file: &[u8],
     password: &crate::Password<'_>,
     bounds: Bounds,
-) -> Result<Unpacked, Unopened> {
-    unpack_noting_within(file, password, bounds, &mut Reached::default())
+) -> Result<Noted, Unopened> {
+    let (unpacked, form, budget) =
+        unpack_noting_within(file, password, bounds, &mut Reached::default())?;
+    Ok(Noted {
+        unpacked,
+        form,
+        budget,
+    })
 }
 
+/// [`unpack_within`], with the form that the MAC took and the budget that is left, which only the
+/// tests read, and how far it went in `reached`.
 fn unpack_noting_within(
     file: &[u8],
     password: &crate::Password<'_>,
     bounds: Bounds,
     reached: &mut Reached,
-) -> Result<Unpacked, Unopened> {
+) -> Result<(Unpacked, Form, Budget), Unopened> {
     let mut budget = Budget::new(bounds);
     let preflight = preflight(file, &mut budget)?;
     reached.preflight = true;
@@ -527,7 +551,7 @@ fn unpack_noting_within(
             }
         }
     }
-    Ok(Unpacked { bags, form, budget })
+    Ok((Unpacked { bags }, form, budget))
 }
 
 /// The password, with the form of the empty one that the MAC took.

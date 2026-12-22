@@ -1,5 +1,3 @@
-finding	a	crates/cert-files/src/pkcs12.rs	-	#[cfg_attr( not(test), expect(dead_code, reason = "a test reads the budget that is left") )]
-finding	a	crates/cert-files/src/pkcs12.rs	-	#[cfg_attr( not(test), expect(dead_code, reason = "a test reads the form that the MAC took") )]
 finding	a	crates/query-log/src/durable/counts.rs	-	#[cfg_attr( not(any(test, feature = "bench-internals")), allow(dead_code, reason = "each caller's own gate") )]
 finding	a	crates/query-log/src/flow/running.rs	-	#[cfg_attr( not(test), allow( dead_code, reason = "the start of the store calls it once the routes read the log" ) )]
 finding	a	crates/query-log/src/flow/running.rs	-	#[cfg_attr(not(test), expect(dead_code, reason = "the tests of the flow read it"))]
@@ -11,7 +9,6 @@ finding	a	crates/query-log/src/rollup/frames.rs	-	#[cfg_attr( not(any(test, feat
 finding	a	crates/query-log/src/rollup/frames.rs	-	#[cfg_attr( not(any(test, feature = "bench-internals")), allow(dead_code, reason = "the tests and the benches read it") )]
 finding	a	crates/query-log/src/segment/seal.rs	-	#[cfg_attr( not(any(test, feature = "bench-internals")), allow(dead_code, reason = "the tests and the benches read it") )]
 finding	a	crates/query-log/src/segment/seal.rs	-	#[cfg_attr( not(any(test, feature = "bench-internals")), allow(dead_code, reason = "the tests and the benches read it") )]
-finding	a	tadoru/src/logging/file.rs	-	#[cfg_attr( not(test), expect(dead_code, reason = "the tests read the counts of the worker") )]
 finding	b	crates/acme/src/client.rs	-	a field under cfg(test): Fixture
 finding	b	crates/acme/src/client.rs	lookup	a statement under cfg(test): Self::Fixture
 finding	b	crates/acme/src/client.rs	open	a statement under cfg(test): Self::Fixture

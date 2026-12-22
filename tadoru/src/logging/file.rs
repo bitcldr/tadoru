@@ -605,12 +605,6 @@ pub(super) struct Counts {
 /// that stalls, and the lines still in its queue at the exit are lost with no count. One worker per
 /// process writes the files, so no two of them append to one file or repair its tail at once.
 pub(super) struct FileWorker {
-    /// The counts of the worker, which the tests read. The metric counts come from the claims.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the tests read the counts of the worker")
-    )]
-    pub(super) counts: Arc<Counts>,
     #[cfg(test)]
     pub(super) handle: std::thread::JoinHandle<()>,
 }
@@ -629,6 +623,7 @@ pub(super) fn spawn_file(
         receiver,
         today,
         limits,
+        Arc::default(),
         #[cfg(test)]
         Arc::default(),
     )
@@ -639,9 +634,9 @@ fn spawn(
     receiver: Receiver<FileItem>,
     today: Today,
     limits: Limits,
+    counts: Arc<Counts>,
     #[cfg(test)] hooks: Arc<tests::Hooks>,
 ) -> io::Result<FileWorker> {
-    let counts = Arc::new(Counts::default());
     #[cfg(test)]
     let fails = hooks.spawn_fails();
     let worker = Worker {
@@ -654,7 +649,7 @@ fn spawn(
         room: room::Room::new(limits),
         applied: 0,
         closed: false,
-        counts: Arc::clone(&counts),
+        counts,
         #[cfg(test)]
         hooks,
     };
@@ -673,7 +668,6 @@ fn spawn(
     let spawned = builder.spawn(run);
     let _handle = spawned?;
     Ok(FileWorker {
-        counts,
         #[cfg(test)]
         handle: _handle,
     })
