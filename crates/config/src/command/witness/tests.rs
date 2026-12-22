@@ -1135,6 +1135,7 @@ mod statement_crashes;
 mod statement_journals;
 mod statement_lines;
 mod statement_places;
+mod statement_records;
 mod statement_steps;
 mod statements;
 mod sweeps;
