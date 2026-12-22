@@ -685,6 +685,9 @@ pub(crate) async fn refuse_keyed_as(
         keep,
         warned,
     } = refusal;
+    // A body that names a setting of transfers over TLS records its refusal in fixed words, and
+    // its row names the file alone, whichever route refused it.
+    let (problem, summary) = crate::pin_shape::withheld_refusal(problem, summary, identity);
     let against = match crate::entity_tag::against(headers) {
         Ok(revision) => revision,
         Err(refused) => return Step::Answer(refused.into_response()),
@@ -1068,9 +1071,13 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
     // A caller below admin gives nothing that an admin alone gives: the manager judges the grants of
     // the change under its lock, and the save is pinned to the revision it judged.
     let limited = Sees::of(caller) == Sees::Coarse;
+    // A body that names a setting of transfers over TLS: the rows that the applier writes for it
+    // name the file alone, on the thread that judges it.
+    let withheld = crate::pin_shape::withheld_now();
     let writing = tokio::task::spawn_blocking(move || {
         let _place = place;
         let _keep = keep;
+        let _withheld = withheld.then(config::WithheldRows::enter);
         // Without a key, a repeat of a refused change is judged again as a new attempt, and a
         // repeat of one that landed or has not settled gets its first answer.
         let save = |command: Command, base: Option<u64>| match (keyed, base) {

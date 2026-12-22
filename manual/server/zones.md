@@ -1093,9 +1093,16 @@ does not read, and an entry of `from` or a name of `key` of a rule that the rule
 holds for a change through the API, a whole file and an edit by hand. The refusal names the place,
 such as `transfer.allow[1].client_certificate` or `transfer.allow[0].from[2]`. The list of
 revisions shows such a change with its value left out, and a key inside such a setting by the
-setting alone, such as `member.transfer`. The values before and after of a revision, and the
-difference of a rollback, show a pin, a network and a flag of such a setting where each reads, and
-fixed words in place of each other value and of each name of a TSIG key of a rule.
+setting alone, such as `member.transfer`. Where the text of a JSON body of the API that changes or
+checks settings names `client_certificate`, `primary_pins` or `transfer`, each refusal of it has
+fixed words, with its status and its type, as the [API reference](api.md) says. Its place keeps the
+keys of the files from its start, such as `transfer.allow[0].from[2]`, and fixed words of the check
+above stay. The list of revisions shows such a change by its file alone, refused or not, under a
+key or without one. A whole file sent as text keeps the words of each refusal of another setting,
+as a hand edit does. The warning of a key of a rule of transfers that the server does not hold
+names the place of the key and leaves out its name. The values before and after of a revision, and
+the difference of a rollback, show a pin, a network and a flag of such a setting where each reads,
+and fixed words in place of each other value and of each name of a TSIG key of a rule.
 
 A transfer over DoT with TLS 1.2 gets REFUSED with code 18 and the text `a zone transfer over TLS
 needs TLS 1.3`. A transfer over DoT with no ALPN gets `a zone transfer over TLS needs the ALPN dot`.

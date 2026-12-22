@@ -832,7 +832,7 @@ a route refuses:
 | 422    | `invalid-zone`   | `POST /api/zones` with `member_of`, `member_label` or `member_groups`, `null` too, on any kind. `setting` names the key | Leave the key out: only the sync makes a member                                            |
 | 422    | `invalid-zone`   | `POST /api/zones` of a secondary catalog zone with a key of a primary or a stub, with no `primaries` or `member_names`, an empty list, or `max_members` as `null`. Or `member_names` or `max_members` on another kind. `setting` names the key | Send `id`, `name`, `kind`, one to eight `primaries`, one to 64 `member_names`, and `max_members` and `zonemd` where you want them |
 | 422    | `invalid-zone`   | A convert to `kind` `secondary_catalog`, with `setting` `kind`                                          | Make the secondary catalog zone with `POST /api/zones`                                     |
-| 422    | `zone-key`       | `PATCH` of a key inside `member` or `group`, such as `member.query_from`. `setting` names the key     | Send `member` or `group` whole, as the read of the catalog gives it                       |
+| 422    | `zone-key`       | `PATCH` of a key inside `member` or `group`, such as `member.query_from`. `setting` names the key, and a key inside `member.transfer` names `member.transfer` alone. A value that is not a table at `member.transfer`, or a list of strings at `member.transfer.allow`, is `invalid-configuration` instead, at its place, such as `member.transfer.allow[0]`, because the shape of a setting of transfers over TLS is checked first | Send `member` or `group` whole, as the read of the catalog gives it                       |
 | 422    | `invalid-configuration` | `PATCH` of `member` or `group` of a file whose layout was written by hand, such as another table between a profile and its rules | Edit the whole file with `tadoru config edit`                                    |
 | 422    | `invalid-configuration` | `PATCH` of `member` or `group` that leaves out a `primary_key`, a `notify_key` or a keyed `transfer` that the table of the file holds. `setting` names it, such as `member.primary_key` | Send the setting with its value to keep it, or as `null` to take it out |
 
@@ -2929,14 +2929,19 @@ accepted. Delete an entry that is refused.
 
 The rules of zone transfers go by the name of their list: `zones.transfer.allow` in
 `PATCH /api/server`, and `transfer.allow` in `PATCH /api/zones/{id}`. The table that holds the list,
-`zones.transfer` or `transfer`, is refused with 400 by its own name, whatever the value:
+`zones.transfer` or `transfer`, is refused with 400 by its own name, whatever the value. The body
+names `transfer`, a setting of transfers over TLS, so the `detail` is fixed words that repeat no
+part of the body, and the status and the type stay:
 
 ```
-transfer is the table that holds transfer.allow, and a body changes the list by its own name. Send transfer.allow as a list of objects, [] or null
+the body is refused, as the type of this answer says. The body names a setting of transfers over TLS, so this answer repeats no part of it. Check each member against the reference of this route
 ```
 
-Send the list instead. The check of the file refuses some lists with 422, with its own message:
-a list of 17 rules, a rule with no `from`, and a `from` of more than 64 networks.
+Send the list instead. The check of the file refuses some lists with 422: a list of 17 rules, a
+rule with no `from`, and a `from` of more than 64 networks. The body names `transfer`, so a refusal
+in fixed words of the check keeps them, such as the words of a rule with no network, no key and no
+pin, and every other refusal has the words above. The `setting` names the place, such as
+`transfer.allow[0].from`.
 
 The rules of updates go the same way, as `update.allow` in `PATCH /api/zones/{id}`, and the table
 `update` is refused with 400 by its own name:

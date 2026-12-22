@@ -150,6 +150,7 @@ dependencies = [
  "blocklist-sources",
  "config",
  "console-files",
+ "dhat",
  "dns-proto",
  "file-io",
  "h2",

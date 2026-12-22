@@ -74,7 +74,8 @@ fn weaker_bodies() -> [(&'static str, String); 2] {
 }
 
 /// Each weaker body with one key: no `If-Match`, then a weak tag, each `428`
-/// `channel-downgrade` in the check and the `PATCH`, with no row and no revision. Then the tag of
+/// `channel-downgrade` in the check and the `PATCH`, in the fixed words of a body that names
+/// `primary_pins`, with no row and no revision. Then the tag of
 /// a read with the same key is `200` at the next revision. Once the pins are back, a fresh key with
 /// no tag is `428` again, and the first key, sent again as it was taken, gets its first answer.
 /// Breaks: the refusal mapped to `409`; the gate after the record; the gate before the read of a
@@ -109,10 +110,8 @@ async fn a_weaker_patch_needs_the_tag_of_a_read_and_keeps_no_refusal() {
                 "{name}: {problem}"
             );
             assert_eq!(problem["type"], "/problems/channel-downgrade", "{problem}");
-            assert!(
-                problem["detail"].as_str().unwrap().contains("zone corp"),
-                "{problem}"
-            );
+            // The body names `primary_pins`, so the words are fixed, with the type of the refusal.
+            assert_eq!(problem["detail"], crate::pin_shape::RAW_WORDS, "{problem}");
             assert_eq!(ledger(&served), before, "{name}: a row or a revision");
         }
         let taken = [

@@ -370,6 +370,8 @@ async fn one_secondary_with_a_copy_gives_each_field() {
         row["secondary"],
         json!({
             "primaries": ["192.0.2.53:53", "[2001:db8::53]:5300"],
+            "primary_pins": null,
+            "primary_client_certificate": false,
             "notify_from": ["198.51.100.0/24"],
             "update_forward": null,
             "bounds": {"min_refresh": 600, "max_refresh": 86400, "min_retry": 60, "max_retry": 1800},
@@ -1000,7 +1002,13 @@ fn the_values_of_a_secondary_are_named_by_literal() {
         .collect();
     assert_eq!(
         required,
-        ["primaries", "notify_from", "update_forward"],
+        [
+            "primaries",
+            "primary_pins",
+            "primary_client_certificate",
+            "notify_from",
+            "update_forward"
+        ],
         "{row}"
     );
     assert_eq!(

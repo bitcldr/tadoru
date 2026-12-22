@@ -323,6 +323,10 @@ fn answer(
 /// `problem` with the member `"results_owed": true`, the extension of a refusal that the try of
 /// the save can change (RFC 9457 section 3.2).
 pub(crate) fn owing(problem: Problem) -> axum::response::Response {
+    // Fixed words before it is serialized, as every `Problem` has them, where the body of the
+    // request names a setting of transfers over TLS: a long refusal keeps its type, its title and
+    // this member.
+    let problem = crate::pin_shape::fixed_now(problem);
     let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut document = serde_json::to_value(&problem).unwrap_or_default();
     if let Some(members) = document.as_object_mut() {
@@ -398,7 +402,7 @@ pub(crate) async fn judged_in_view(state: &ApiState, judging: Judging, problem: 
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token"),
     ),
     request_body(
-        description = "The change, as its save takes it: the settings to change as JSON, as `PATCH /api/server` takes them, or the whole file as text, as `PUT /api/server` takes it. The content type picks one",
+        description = "The change, as its save takes it: the settings to change as JSON, as `PATCH /api/server` takes them, or the whole file as text, as `PUT /api/server` takes it. The content type picks one. A JSON body is refused as its `PATCH` refuses it, with the same fixed words where its text names a setting of transfers over TLS",
         content(
             (crate::routes::ServerPatch = "application/json", example = json!({"max_retries": 4})),
             (String = "text/plain", example = "forwarders = [\"1.1.1.1\"]\nmax_retries = 3\n"),
@@ -619,7 +623,7 @@ pub(crate) async fn check_clients(
     ),
     request_body(
         content = Object,
-        description = "The change, as `PATCH /api/zones/{id}` takes it: the settings of `zone.toml` to change, as a JSON object. The check takes JSON alone, as the `PATCH` does",
+        description = "The change, as `PATCH /api/zones/{id}` takes it: the settings of `zone.toml` to change, as a JSON object. The check takes JSON alone, as the `PATCH` does, and refuses a body as the `PATCH` does, with the same fixed words where its text names a setting of transfers over TLS",
         example = json!({"notify": ["198.51.100.53"]}),
     ),
     responses(

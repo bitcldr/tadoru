@@ -525,7 +525,7 @@ pub(super) async fn replace_blocking(
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, or a key that names a change of the records of a zone"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use. A value of `zones.transfer.allow` of a wrong shape, such as a `client_certificate` that is not a list of strings, is refused at its place with fixed words that repeat no part of it, and nothing is recorded. Where the text of the body names `primary_pins`, `client_certificate` or `transfer`, every refusal of the body has fixed words that repeat no part of it, with its status and its type"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -1329,7 +1329,22 @@ pub(crate) async fn patch_file(
 /// Public for the fuzz target `settings_body` alone: a pure function of the headers, the file and
 /// the body, which reads no state, so the target and `tests/regressions.rs` call it as the routes
 /// do. Its rules are in `tests/support/settings_body.rs`.
+///
+/// Where the text of the body names a setting of transfers over TLS, each refusal has fixed words.
+/// The scan reads the text before any parse, which keeps the last copy of a member named twice.
+/// The routes get the same words from the choke point of their answers, which scans the bytes as
+/// the request brought them, before a route drops `gate_defaults`.
 pub fn settings_payload(headers: &HeaderMap, file: &str, body: &str) -> Result<Payload, Problem> {
+    read_settings(headers, file, body).map_err(|problem| {
+        match crate::pin_shape::raw_names(body.as_bytes()) {
+            true => crate::pin_shape::fixed(problem, crate::pin_shape::Setting::Place),
+            false => problem,
+        }
+    })
+}
+
+/// The payload of [`settings_payload`], or its refusal in the words of each check.
+fn read_settings(headers: &HeaderMap, file: &str, body: &str) -> Result<Payload, Problem> {
     // The content type is checked here, not only the body. Every other route that
     // takes JSON checks it through this function, and these two declare the 415 it
     // gives. Parsing a body labelled TOML as JSON is the confusion that costs an
@@ -1344,6 +1359,20 @@ pub fn settings_payload(headers: &HeaderMap, file: &str, body: &str) -> Result<P
         return Err(Problem::bad_request(
             "the body names no settings, so there is nothing to change",
         ));
+    }
+    // A wrong shape of a setting of transfers over TLS, at any depth, before any check that can
+    // repeat a part of the value. A member that names a table which holds a list of tables keeps
+    // its refusal below, which names the setting alone.
+    for (setting, value) in object {
+        if held_table_refusal(file, setting).is_none()
+            && let Some((place, sentence)) = crate::pin_shape::wrong_shape(setting, value)
+        {
+            return Err(Problem::invalid(&settings::ConfigError::invalid(
+                std::path::Path::new(file),
+                &place,
+                sentence,
+            )));
+        }
     }
     // A member named twice in one object, at any depth, keeps its last value in the read above,
     // so a rule that a later copy narrows or widens would change unseen. Refused, as two names

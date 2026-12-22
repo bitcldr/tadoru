@@ -102,6 +102,9 @@ pub struct SettingDifference {
     pub setting: String,
     /// The value that runs, as JSON of the type of the setting: a number, a string, a list, a
     /// table as an object. Absent where the running file does not hold it: the default applies.
+    /// Inside a setting of transfers over TLS, a pin, a network and a flag show where each
+    /// decodes, and fixed words show in place of every other value and of each TSIG key name of a
+    /// rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Value)]
     pub running: Option<serde_json::Value>,

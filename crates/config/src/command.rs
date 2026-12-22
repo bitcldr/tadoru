@@ -452,6 +452,7 @@ mod stub_trace;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod telemetry_place;
 pub mod view;
+mod withheld;
 mod witness;
 mod zone_files;
 pub use crate::command::journal::book::ChannelTurn;
@@ -464,6 +465,7 @@ pub use crate::command::journal::updates::{
 pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
 pub(in crate::command) use applying::Locked;
 pub use handles::{StoppedHandle, WitnessHandle, ZonesHandle};
+pub use withheld::{WithheldRows, withheld_summary};
 // The hooks that the tests of this crate name at the path of the applier.
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use hooks::older_build_for_tests;
@@ -1298,7 +1300,7 @@ impl ConfigManager {
             .map_or_else(|| problem.to_owned(), ToString::to_string);
         // The words of the audit row: those of the caller where it names the change, such as a
         // freeze, whose payload here only names the command.
-        let summary = summary.map_or_else(|| summarize(&command.payload), str::to_owned);
+        let summary = summary.map_or_else(|| withheld::summary_of(&command.payload), str::to_owned);
         match self
             .control
             .record(&command.id, &command.origin, &summary, now)?
@@ -2098,7 +2100,8 @@ impl ConfigManager {
         // 1. Record it and allocate its revision, in one transaction. A
         //    repeated identifier stops here with the answer it got before, unless `again` asks
         //    for a new attempt of a refused one, which goes on under the name of that attempt.
-        let summary = summarize(&command.payload);
+        // A change whose request names a setting of transfers over TLS names its file alone.
+        let summary = withheld::summary_of(&command.payload);
         let revision = match self.control.record_attempt(
             &command.id,
             &command.origin,
@@ -2517,16 +2520,27 @@ impl ConfigManager {
                     Ok(inside) => Some(inside.to_path_buf()),
                     Err(_) => None,
                 };
-                match file {
-                    Some(file) => settings::error::ConfigError {
+                // A change whose request names a setting of transfers over TLS keeps its place by
+                // the keys of the files and fixed words.
+                let (setting, problem) = withheld::invalid_words(invalid);
+                match (file, withheld::held()) {
+                    (Some(file), _) => settings::error::ConfigError {
                         file,
-                        setting: invalid.setting.clone(),
+                        setting,
                         line: invalid.line,
-                        problem: invalid.problem.clone(),
+                        problem,
                         rule: invalid.rule,
                     }
                     .to_string(),
-                    None => error.to_string(),
+                    (None, true) => settings::error::ConfigError {
+                        file: invalid.file.clone(),
+                        setting,
+                        line: invalid.line,
+                        problem,
+                        rule: invalid.rule,
+                    }
+                    .to_string(),
+                    (None, false) => error.to_string(),
                 }
             }
             _ => error.to_string(),

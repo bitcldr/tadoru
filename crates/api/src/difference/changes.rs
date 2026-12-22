@@ -58,6 +58,9 @@ pub struct ChangedSetting {
     pub setting: String,
     /// The value before the revision, as JSON of the type of the setting: a number, a string, a
     /// list, a table as an object. Absent where the file did not hold it: the default applied.
+    /// Inside a setting of transfers over TLS, a pin, a network and a flag show where each
+    /// decodes, and fixed words show in place of every other value and of each TSIG key name of a
+    /// rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Value)]
     pub before: Option<serde_json::Value>,

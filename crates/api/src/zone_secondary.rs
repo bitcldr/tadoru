@@ -195,6 +195,19 @@ pub struct SecondaryRow {
     /// its `zone.toml` did not read. A member of a secondary catalog zone shows the primaries in
     /// force: its own, else those of its profile, of `[member]` or of its catalog.
     pub primaries: Vec<String>,
+    /// The pins of `primary_pins` of `zone.toml`, in the order of the file, each the SHA-256 of
+    /// the SubjectPublicKeyInfo of a certificate in 44 characters of padded standard base64.
+    /// `null` where the zone names none, so the certificate of a primary is checked by its chain,
+    /// and for plain primaries. Read from the revision, also where its `zone.toml` did not read. A
+    /// `PATCH` with no `Idempotency-Key` that sends the list back as it reads spends no revision.
+    /// Under a fresh key it spends one, as each save under a key does, and only a replay of the
+    /// same key answers its first outcome and spends none.
+    #[schema(required = true)]
+    pub primary_pins: Option<Vec<String>>,
+    /// Whether the zone shows the client identity of this node to its primaries over TLS or QUIC:
+    /// `primary_client_certificate` of `zone.toml`. `false` where the file names none, and for
+    /// plain primaries.
+    pub primary_client_certificate: bool,
     /// The `notify_from` of `zone.toml`: the networks that can notify the zone beside its
     /// primaries. `null` where the file names none, so the zone takes `zones.notify_from` of
     /// `server.toml`. The primaries can always notify it. A member of a secondary catalog zone
@@ -511,8 +524,15 @@ pub(crate) fn row_of(
     let tried = tries
         .filter(|_| followed)
         .and_then(|tries| tries.zones.get(zone.id()));
+    let primary_pins = encrypted
+        .map(settings::zones::EncryptedPrimaries::pins)
+        .filter(|pins| !pins.is_empty())
+        .map(|pins| pins.iter().map(ToString::to_string).collect());
     let mut row = SecondaryRow {
         primaries,
+        primary_pins,
+        primary_client_certificate: encrypted
+            .is_some_and(settings::zones::EncryptedPrimaries::shows_client_certificate),
         notify_from,
         update_forward,
         bounds: bounds.map(bounds_row),

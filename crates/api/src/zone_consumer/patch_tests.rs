@@ -141,25 +141,43 @@ async fn a_change_of_the_profiles_lands_with_its_rules() {
 }
 
 /// A key inside `member` or `group`, in any spelling, is `422 zone-key` with the key in `setting`,
-/// and nothing is written: a part of a table would leave the rest of it. Break: the refusal of a
-/// key path of more than one key dropped.
+/// and nothing is written: a part of a table would leave the rest of it. A list of strings at a
+/// key of the transfers of `member` is a wrong shape of a setting of transfers over TLS first, so
+/// it is `422 invalid-configuration` at its place. Break: the refusal of a key path of more than
+/// one key dropped.
 #[tokio::test]
 async fn a_key_inside_member_or_group_is_refused() {
     let served = served_with(Role::Operator, &[("catalog", CATALOG)]);
     let before = meta_of(&served);
-    for key in [
-        "member.transfer.allow",
-        "member.transfer",
-        "member.query_from",
-        "\"member\".min_refresh",
-        "group.name",
+    for (key, kind, setting) in [
+        (
+            "member.transfer.allow",
+            "invalid-configuration",
+            "member.transfer.allow[0]",
+        ),
+        (
+            "member.transfer",
+            "invalid-configuration",
+            "member.transfer",
+        ),
+        ("member.query_from", "zone-key", "member.query_from"),
+        (
+            "\"member\".min_refresh",
+            "zone-key",
+            "\"member\".min_refresh",
+        ),
+        ("group.name", "zone-key", "group.name"),
     ] {
         let body = json!({ key: ["10.0.0.0/8"] });
         let (status, answer) =
             json_of(&served, patch("/api/zones/catalog", &body.to_string())).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{key}: {answer}");
-        assert_eq!(answer["type"], "/problems/zone-key", "{key}: {answer}");
-        assert_eq!(answer["setting"], key, "{answer}");
+        assert_eq!(
+            answer["type"],
+            format!("/problems/{kind}"),
+            "{key}: {answer}"
+        );
+        assert_eq!(answer["setting"], setting, "{answer}");
     }
     assert_eq!(meta_of(&served), before);
 }
@@ -192,7 +210,8 @@ fn with_member(body: &str) -> String {
     )
 }
 
-/// `take` of `member`, `true` too, is `422 invalid-configuration` at `member.take`, and a
+/// `take` of `member`, `true` too, is `422 invalid-configuration` at `member.take`, at `member`
+/// where the body names `transfer`, and a
 /// `[member]` that closes the transfers of every member stays in the file byte for byte. Break:
 /// `take = true` left out of both tables, with no refusal, which wrote an empty `[member]`.
 #[tokio::test]
@@ -213,7 +232,12 @@ async fn take_of_member_is_refused_and_the_file_stays() {
             answer["type"], "/problems/invalid-configuration",
             "{answer}"
         );
-        assert_eq!(answer["setting"], "member.take", "{answer}");
+        // A body that names `transfer` keeps the place by the keys of the files alone.
+        let place = match body.to_string().contains("transfer") {
+            true => "member",
+            false => "member.take",
+        };
+        assert_eq!(answer["setting"], place, "{answer}");
         assert_eq!(meta_of(&served), before, "{body}");
     }
 }

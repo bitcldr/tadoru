@@ -78,7 +78,7 @@ const fn seed(name: &'static str, choice: u8, body: &'static str, refused: Optio
 }
 
 /// A small body for each branch of `settings_payload`.
-const SEEDS: [Seed; 52] = [
+const SEEDS: [Seed; 61] = [
     seed("value", SERVER, r#"{"max_retries": 4}"#, None),
     seed(
         "denial-without-soa-ttl",
@@ -315,6 +315,57 @@ const SEEDS: [Seed; 52] = [
         CLIENTS,
         r#"{"group": [{"name": "kids", "sources": ["strict"], "mode": null}], "client": [{"name": "tv", "addresses": ["192.168.1.20"], "subnets": null, "group": "kids"}]}"#,
         None,
+    ),
+    // A wrong shape of a setting of transfers over TLS, one for each row of the walk, then the
+    // order of the walk and the refusals that would repeat a member.
+    seed("xot-pins", ZONE, r#"{"primary_pins": "x"}"#, Some(422)),
+    seed(
+        "xot-flag",
+        ZONE,
+        r#"{"primary_client_certificate": "x"}"#,
+        Some(422),
+    ),
+    seed(
+        "xot-transfer",
+        ZONE,
+        r#"{"member": {"transfer": "x"}}"#,
+        Some(422),
+    ),
+    seed(
+        "xot-allow",
+        SERVER,
+        r#"{"zones.transfer.allow": ["x"]}"#,
+        Some(422),
+    ),
+    seed(
+        "xot-nested-rule",
+        ZONE,
+        r#"{"member": {"transfer": {"allow": [{"client_certificate": "x"}]}}}"#,
+        Some(422),
+    ),
+    seed(
+        "xot-shape-before-twice",
+        ZONE,
+        r#"{"member": {"transfer": "x", "y": 1, "y": 2}}"#,
+        Some(422),
+    ),
+    seed(
+        "xot-rule-key-twice",
+        SERVER,
+        r#"{"zones.transfer.allow": [{"d": 1, "d": 2}]}"#,
+        Some(400),
+    ),
+    seed(
+        "xot-rule-key-object",
+        SERVER,
+        r#"{"zones.transfer.allow": [{"k": {"a": 1}}]}"#,
+        Some(400),
+    ),
+    seed(
+        "xot-dropped-copy",
+        ZONE,
+        r#"{"member": {"transfer": {"allow": [{"client_certificate": ["a"], "s": 1, "s": 2}]}}, "member": {}}"#,
+        Some(400),
     ),
 ];
 

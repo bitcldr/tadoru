@@ -25,13 +25,18 @@ pub struct Problem {
     /// The HTTP status, repeated here so a stored problem document still says what it
     /// was answered with.
     pub status: u16,
-    /// What went wrong with this request, in the words a person needs.
+    /// What went wrong with this request, in the words a person needs. Where the JSON body of a
+    /// route that changes or checks settings, `POST /api/zones` too, names `primary_pins`,
+    /// `client_certificate` or `transfer`, these are fixed words that repeat no part of the body,
+    /// and the status and the type stay.
     pub detail: String,
     /// The file the failure is about. Absent for a failure about no file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// The setting, as it is spelled in the file. This is the field a web
-    /// interface puts the message next to.
+    /// interface puts the message next to. Where `detail` is fixed words for a body that names
+    /// a setting of transfers over TLS, the place keeps the keys of the files from its start,
+    /// such as `transfer.allow[0]`, and the field is absent where no such key is left.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setting: Option<String>,
     /// The line. Present for a failure that came from parsing a file.
@@ -42,7 +47,8 @@ pub struct Problem {
     #[schema(value_type = Option<u64>)]
     pub current_revision: Option<Revision>,
     /// Each source of a `403 needs-admin`, with what its change gives that an admin alone gives.
-    /// Absent on every other answer.
+    /// Absent on every other answer, and where the body names a setting of transfers over TLS, as
+    /// the id of a source can come from the body.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<GrantedSource>>,
     /// The ids of the zones that name a catalog zone in `catalog` or `catalog_leaving`, sorted.
@@ -654,9 +660,12 @@ pub fn text_of(body: &[u8]) -> Result<String, Problem> {
 
 impl IntoResponse for Problem {
     fn into_response(self) -> Response {
-        let status = self.status();
-        let counted = self.counted;
-        let body = serde_json::to_string(&self).unwrap_or_else(|_| {
+        // Fixed words before the problem is serialized, where the body of the request names a
+        // setting of transfers over TLS, so a long refusal keeps its status and its type.
+        let problem = crate::pin_shape::fixed_now(self);
+        let status = problem.status();
+        let counted = problem.counted;
+        let body = serde_json::to_string(&problem).unwrap_or_else(|_| {
             // Serializing this type cannot fail: it is strings and numbers. The
             // fallback is here because the alternative is `expect`, which the
             // workspace lints deny outside tests.

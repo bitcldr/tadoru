@@ -181,12 +181,13 @@ async fn the_table_of_the_rules_by_its_own_name_is_refused() {
         r#"{"zones.transfer": {"allow": []}}"#,
         r#"{"zones.transfer": []}"#,
     ] {
+        // The body names `transfer`, so the refusal keeps its status and its type, with the fixed
+        // words of a body that names a setting of transfers over TLS.
         let (status, _, answer) = call(&router, server(body)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
-        assert!(
-            answer.contains("Send zones.transfer.allow as a list of objects"),
-            "{answer}"
-        );
+        let problem: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(problem["type"], "/problems/bad-request", "{answer}");
+        assert_eq!(problem["detail"], crate::pin_shape::RAW_WORDS, "{answer}");
     }
     let zone = files_of(&manager, "static-zone").0;
     for body in [
@@ -196,10 +197,8 @@ async fn the_table_of_the_rules_by_its_own_name_is_refused() {
     ] {
         let (status, _, answer) = call(&router, patch("static-zone", body, &[])).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
-        assert!(
-            answer.contains("Send transfer.allow as a list of objects"),
-            "{answer}"
-        );
+        let problem: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(problem["detail"], crate::pin_shape::RAW_WORDS, "{answer}");
     }
     assert_eq!(files_of(&manager, "static-zone").0, zone);
     assert_eq!(revision(&manager), before);

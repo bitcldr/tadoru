@@ -863,3 +863,6 @@ async fn a_revision_with_a_skipped_name_is_refused_alike_by_the_list_the_differe
         }
     }
 }
+
+#[path = "tests/xot.rs"]
+mod xot;

@@ -541,6 +541,8 @@ fn secondary_row(
     });
     let mut row = SecondaryRow {
         primaries: zone.sources().iter().map(ToString::to_string).collect(),
+        primary_pins: None,
+        primary_client_certificate: false,
         notify_from: None,
         update_forward: None,
         bounds: Some(crate::zone_secondary::bounds_row(bounds)),

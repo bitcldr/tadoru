@@ -39,6 +39,7 @@ pub mod list_upload;
 pub mod listener_device_health;
 pub mod logs;
 pub mod node_secrets;
+mod pin_shape;
 pub mod problem;
 pub mod quic;
 pub mod reference;
@@ -346,6 +347,10 @@ impl Blocking {
 pub fn router(state: ApiState, door: Door) -> Router {
     Router::new()
         .nest("/api", routes::router())
+        // The choke point of the refusals of a settings body, inside the guard of the body, which
+        // holds the bytes whole: where they name a setting of transfers over TLS, every refusal of
+        // the request has fixed words, and so has each refusal that it records.
+        .route_layer(axum::middleware::from_fn(pin_shape::withhold))
         // The limits of a body, inside the guard of the role, so a protected request takes bytes
         // from its budget only after its role is proved.
         .route_layer(axum::middleware::from_fn_with_state(

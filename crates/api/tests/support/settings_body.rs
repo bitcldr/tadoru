@@ -42,6 +42,14 @@
 //!   The object of `member`, and each object of the list of `group`, gain `taken_out`: the list of
 //!   its keys of [`PROTECTED`] sent as `null`, where it names one. A body that sends `taken_out` in
 //!   one of those objects is refused.
+//! - A member whose value, read through its key path at any depth, holds a setting of transfers
+//!   over TLS of a wrong shape is refused 422 before the check of a member twice ([`wrong_xot`]):
+//!   `primary_pins` and `client_certificate` that are not a list of strings,
+//!   `primary_client_certificate` that is not a boolean, `transfer` that is not an object, and
+//!   `allow` inside `transfer` that is not a list of objects. `null` passes at each of them.
+//! - A body whose text holds `client_certificate`, `primary_pins` or `transfer` gets fixed words in
+//!   each refusal ([`XOT_WORDS`]), and its `setting`, where there is one, holds the keys of the
+//!   settings of transfers alone.
 
 use axum::http::{HeaderMap, HeaderValue, header};
 use config::Payload;
@@ -214,6 +222,56 @@ fn carriable(value: &Value, top: bool) -> bool {
     }
 }
 
+/// The words of a body whose refusals have fixed words, written here by hand.
+pub const XOT_WORDS: [&str; 3] = ["client_certificate", "primary_pins", "transfer"];
+
+/// The keys that the `setting` of such a refusal can hold, with or without an index.
+const XOT_PLACES: [&str; 8] = [
+    "zones",
+    "member",
+    "group",
+    "transfer",
+    "allow",
+    "primary_pins",
+    "primary_client_certificate",
+    "client_certificate",
+];
+
+/// Whether the member `name`, read as a key path, holds a setting of transfers over TLS of a wrong
+/// shape at any depth: a list of pins that is not a list of strings, a flag that is not a boolean,
+/// a `transfer` that is not an object, or its `allow` that is not a list of objects.
+pub fn wrong_xot(name: &str, value: &Value) -> bool {
+    fn wrong(parent: Option<&str>, key: Option<&str>, value: &Value) -> bool {
+        let shape = match (parent, key) {
+            _ if value.is_null() => true,
+            (_, Some("primary_pins" | "client_certificate")) => value
+                .as_array()
+                .is_some_and(|items| items.iter().all(Value::is_string)),
+            (_, Some("primary_client_certificate")) => value.is_boolean(),
+            (_, Some("transfer")) => value.is_object(),
+            (Some("transfer"), Some("allow")) => value
+                .as_array()
+                .is_some_and(|items| items.iter().all(Value::is_object)),
+            _ => true,
+        };
+        !shape
+            || match value {
+                Value::Object(members) => members
+                    .iter()
+                    .any(|(inner, value)| wrong(key, Some(inner), value)),
+                Value::Array(items) => items.iter().any(|item| wrong(key, None, item)),
+                _ => false,
+            }
+    }
+    // A key path writes nested tables, so each of its keys is judged as a key inside the value.
+    key_path(name).is_some_and(|keys| {
+        let nested = keys.iter().rev().fold(value.clone(), |inner, key| {
+            Value::Object(serde_json::Map::from_iter([(key.clone(), inner)]))
+        });
+        wrong(None, None, &nested)
+    })
+}
+
 /// The tables that hold a list of tables, by the file name and the key path of the table, written
 /// here by hand rather than read from `config`, so the model does not copy the code it checks.
 pub const HELD_TABLES: [(&str, &[&str]); 3] = [
@@ -328,6 +386,12 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
     let answer = api::routes::settings_payload(&input.headers, input.file, &input.body);
     let parsed = serde_json::from_str::<Value>(&input.body);
     let object = parsed.as_ref().ok().and_then(Value::as_object);
+    let shaped = object.is_some_and(|object| {
+        !object.is_empty()
+            && object
+                .iter()
+                .any(|(name, value)| !held_table(input.file, name) && wrong_xot(name, value))
+    });
     let payload = match answer {
         Ok(payload) => payload,
         Err(problem) => {
@@ -335,11 +399,20 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
             // error is read. Keep the data refusal apart from syntax and payload refusals.
             let wanted = if !input.json {
                 415
-            } else if parsed.as_ref().is_err_and(serde_json::Error::is_data) {
+            } else if parsed.as_ref().is_err_and(serde_json::Error::is_data) || shaped {
                 422
             } else {
                 400
             };
+            if XOT_WORDS.iter().any(|word| input.body.contains(word)) {
+                assert!(problem.detail.contains("repeats no part of"), "{problem:?}");
+                let kept = problem.setting.as_deref().is_none_or(|setting| {
+                    setting
+                        .split('.')
+                        .all(|part| XOT_PLACES.contains(&part.split('[').next().unwrap_or(part)))
+                });
+                assert!(kept, "{problem:?}");
+            }
             assert_eq!(problem.status, wanted, "{problem:?}");
             assert!(
                 problem.detail.len() <= input.body.len() + DETAIL_SLACK,
@@ -359,6 +432,7 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
                     })
                     && !object.keys().any(|name| held_table(input.file, name))
                     && !repeats(&input.body)
+                    && !shaped
             });
             assert!(
                 !input.json || model.is_none(),
@@ -368,6 +442,10 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
         }
     };
     assert!(input.json, "a body not sent as JSON gave {payload:?}");
+    assert!(
+        !shaped,
+        "a wrong shape of transfers over TLS gave {payload:?}"
+    );
     assert!(
         !repeats(&input.body),
         "a body that repeats a member gave {payload:?}"

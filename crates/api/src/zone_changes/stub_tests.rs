@@ -72,8 +72,8 @@ fn revision_of(answer: &str) -> u64 {
     applied["revision"].as_u64().unwrap()
 }
 
-/// On each kind of stub, a list of rules and `[]` are refused with the message of a key of a
-/// primary zone, and nothing is written or run: `[]` writes `[transfer]`, which a stub does not
+/// On each kind of stub, a list of rules and `[]` are refused as a key of a primary zone, in the
+/// fixed words of a body that names a setting of transfers over TLS, and nothing is written or run: `[]` writes `[transfer]`, which a stub does not
 /// hold. `null` of `transfer.allow` and of `default_ttl`, keys that the file does
 /// not hold, changes nothing: with no key it spends no revision and records no row, and with a key
 /// it spends one, with the same bytes, and a repeat of the key answers the same.
@@ -98,7 +98,14 @@ async fn a_stub_meets_the_check_of_the_revision_for_the_rules_of_transfers() {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "{id} {value}: {answer}"
             );
-            assert!(answer.contains("is a key of a primary zone"), "{answer}");
+            // The body names `transfer`, so the words are fixed and the type stays.
+            let problem: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            assert_eq!(problem["detail"], crate::pin_shape::RAW_WORDS, "{answer}");
+            assert_eq!(
+                problem["type"], "/problems/invalid-configuration",
+                "{answer}"
+            );
+            assert_eq!(problem["setting"], "transfer", "{answer}");
             // The refusal is a row of the audit, and no revision runs for it.
             assert_eq!(seen(&manager), (revision, rows + 1), "{id} {value}");
             assert_eq!(files(), kept, "{id} {value}");
@@ -130,6 +137,15 @@ async fn a_stub_meets_the_check_of_the_revision_for_the_rules_of_transfers() {
     let (status, _, answer) = call(
         &router,
         patch("no-such-zone", r#"{"transfer.allow": []}"#, &[]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+    // The body names `transfer`, a setting of transfers over TLS, so the refusal has fixed words.
+    let problem: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(problem["detail"], crate::pin_shape::RAW_WORDS);
+    let (status, _, answer) = call(
+        &router,
+        patch("no-such-zone", r#"{"default_ttl": 60}"#, &[]),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
@@ -414,7 +430,11 @@ async fn a_patch_of_a_stub_that_holds_a_journal_is_refused() {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "{body} {headers:?}: {answer}"
             );
-            assert!(answer.contains("this stub holds the journal"), "{answer}");
+            // A body that names `transfer` gets the fixed words, with the type of the refusal.
+            match body.contains("transfer") {
+                true => assert!(answer.contains(crate::pin_shape::RAW_WORDS), "{answer}"),
+                false => assert!(answer.contains("this stub holds the journal"), "{answer}"),
+            }
         }
     }
     assert_eq!(seen(&manager).0, revision);

@@ -83,6 +83,9 @@ toml.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+# The peak of live bytes of the walk of the shape of a body (`tests/shape_walk_memory.rs`), in the
+# testing mode of the heap profiler, which counts and writes no file.
+dhat.workspace = true
 # The table of console files without `embed`, so the tests of `console` build a table by hand.
 console-files.workspace = true
 tempfile.workspace = true

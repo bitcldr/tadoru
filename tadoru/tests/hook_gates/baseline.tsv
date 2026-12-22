@@ -1110,6 +1110,7 @@ finding	c	crates/config/src/command/record_times.rs	-	thread_local!
 finding	c	crates/config/src/command/rollback.rs	-	thread_local!
 finding	c	crates/config/src/command/row_changes.rs	-	thread_local!
 finding	c	crates/config/src/command/view.rs	-	thread_local!
+finding	c	crates/config/src/command/withheld.rs	-	thread_local!
 finding	c	crates/config/src/gate.rs	-	thread_local!
 finding	c	crates/pipeline/src/rate.rs	tripwire	thread_local!
 finding	c	crates/pipeline/src/transfer.rs	-	thread_local!
