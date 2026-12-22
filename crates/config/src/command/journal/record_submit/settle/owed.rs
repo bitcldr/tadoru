@@ -9,6 +9,16 @@ use tadoru_core::{CommandId, CommandState};
 use super::super::ConfigManager;
 use super::{Head, OwedKind, OwedResult, stop_reason};
 use crate::command::Owed;
+use crate::command::journal::hooks;
+#[cfg(test)]
+use crate::command::journal::hooks::owed::{
+    AFTER_TRY_VERSION, CRASH_AFTER, CRASH_UNWINDS, LAST_WARNING, LEDGER_CALLS, LEDGER_FAILS,
+    TRIED_UNDER_LOCK, WARNINGS,
+};
+
+// Only the tests with debug assertions read these.
+#[cfg(all(test, debug_assertions))]
+use crate::command::journal::hooks::owed::{AFTER_ROW_READ, PLACES_FAILS};
 
 /// What a try of the owed result of a zone came to. A writer of the zone's journal goes on only
 /// for [`Tried::Clear`] and [`Tried::Settled`], and answers its refusal for the rest before any
@@ -33,14 +43,6 @@ pub(in crate::command) enum Tried {
     },
 }
 
-impl Tried {
-    /// Whether the writer goes on.
-    #[cfg(test)]
-    pub(in crate::command) fn goes_on(&self) -> bool {
-        matches!(self, Tried::Clear | Tried::Settled)
-    }
-}
-
 /// What a writer of a journal does after the try at its lock ([`ConfigManager::tried_barrier`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::command) enum Barrier {
@@ -62,62 +64,16 @@ pub(in crate::command) enum Barrier {
     Kind { reason: String },
 }
 
-/// A step of a try after which a test makes the process crash.
-#[cfg(test)]
+/// A step of a try after which a test makes the process crash. A build without the hooks crashes
+/// at none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TryStep {
+pub(in crate::command) enum TryStep {
     /// The ledger took the settlement.
     Ledger,
     /// The head is put back.
     Head,
     /// The zone is stopped, for a ledger that disagrees.
     Stop,
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Set by a test to end the next try right after a step, as a crash leaves it.
-    pub(super) static CRASH_AFTER: std::cell::Cell<Option<TryStep>> =
-        const { std::cell::Cell::new(None) };
-    /// Set by a test so that the step of [`CRASH_AFTER`] unwinds, and nothing after it runs, as
-    /// a crash of the process there leaves it.
-    pub(super) static CRASH_UNWINDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// How many times a try of this thread called the ledger to settle.
-    pub(super) static LEDGER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// How many of the next calls of a try of this thread to the ledger fail.
-    pub(in crate::command) static LEDGER_FAILS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// How many of the next reads of the places of a command, by a try of this thread, fail.
-    pub(super) static PLACES_FAILS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// How many warnings that a result stays owed the tries of this thread logged.
-    pub(super) static WARNINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// The reason of the last of those warnings.
-    pub(super) static LAST_WARNING: std::cell::Cell<Option<Owing>> =
-        const { std::cell::Cell::new(None) };
-    /// Whether the last try of this thread ran with the lock of the applier held.
-    pub(in crate::command) static TRIED_UNDER_LOCK: std::cell::Cell<Option<bool>> =
-        const { std::cell::Cell::new(None) };
-    /// What a test runs once in a try of a change with no version known, after its first read of
-    /// the row and before the settlement.
-    pub(super) static AFTER_ROW_READ: std::cell::RefCell<Option<super::super::BeforeAdmission>> =
-        const { std::cell::RefCell::new(None) };
-    /// What a test runs once in a try of a change with no version known, after the version and
-    /// before the ledger, with the turn of the gate that the try holds.
-    pub(super) static AFTER_TRY_VERSION: std::cell::RefCell<Option<crate::command::applying::TurnHook>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-fn crashes_after(step: TryStep) -> bool {
-    CRASH_AFTER.with(|crash| {
-        let now = crash.get() == Some(step);
-        if now {
-            crash.set(None);
-            if CRASH_UNWINDS.with(std::cell::Cell::get) {
-                panic!("a test crashes the try after {step:?}");
-            }
-        }
-        now
-    })
 }
 
 /// What a try found in the ledger.
@@ -152,8 +108,7 @@ impl crate::command::Locked<'_> {
     /// head goes back, no zone stops, and the entry goes, so it holds no zone made again. A
     /// disagreement of such a result is logged.
     pub(in crate::command) fn try_owed(&self, id: &zone::ZoneId, clock: &dyn Fn() -> i64) -> Tried {
-        #[cfg(test)]
-        TRIED_UNDER_LOCK.with(|under| under.set(Some(self.applier.held_for_tests())));
+        hooks::owed::tried(&self.applier);
         let entry = {
             let owed = self
                 .owed
@@ -207,10 +162,7 @@ impl crate::command::Locked<'_> {
                         None => return self.still_owed(id, result, Owing::Unversioned),
                     },
                 };
-                #[cfg(test)]
-                if let Some(after) = AFTER_TRY_VERSION.with(|hook| hook.borrow_mut().take()) {
-                    after(*self);
-                }
+                hooks::owed::after_try_version(self);
                 // The clock is read once, and only where the row lets the settlement be tried.
                 let sampled = std::cell::OnceCell::new();
                 let now = || *sampled.get_or_init(clock);
@@ -224,7 +176,7 @@ impl crate::command::Locked<'_> {
         };
         let now = clock();
         let call = || {
-            ledger_call()?;
+            hooks::owed::ledger_call()?;
             self.control.settle_record_change(
                 &result.key,
                 &result.command,
@@ -302,8 +254,7 @@ impl crate::command::Locked<'_> {
         match found {
             Found::Done => {
                 tracing::info!(zone = %id, command = %result.command, gone, "settled an owed change of records");
-                #[cfg(test)]
-                if crashes_after(TryStep::Ledger) {
+                if hooks::owed::crashes_after(TryStep::Ledger) {
                     return Tried::Settled;
                 }
                 if !gone {
@@ -312,8 +263,7 @@ impl crate::command::Locked<'_> {
                     // generation that ran since, where everything agrees.
                     self.reconcile_waiting_head(id, &result.command, result.restore());
                 }
-                #[cfg(test)]
-                if crashes_after(TryStep::Head) {
+                if hooks::owed::crashes_after(TryStep::Head) {
                     return Tried::Settled;
                 }
                 self.forget_owed(id, &result.command);
@@ -335,8 +285,7 @@ impl crate::command::Locked<'_> {
                     self.set_head(id, Head::Unsettled { known: place });
                 }
                 self.stop_zone(id, &reason);
-                #[cfg(test)]
-                if crashes_after(TryStep::Stop) {
+                if hooks::owed::crashes_after(TryStep::Stop) {
                     return Tried::Stopped { reason };
                 }
                 self.forget_owed(id, &result.command);
@@ -427,12 +376,9 @@ impl ConfigManager {
         let Some(read_body) = body_of(&read) else {
             return Found::Unsure;
         };
-        #[cfg(test)]
-        if let Some(after) = AFTER_ROW_READ.with(|hook| hook.borrow_mut().take()) {
-            after(self);
-        }
+        hooks::owed::after_row_read(self);
         let at = now();
-        if ledger_call().is_err() {
+        if hooks::owed::ledger_call().is_err() {
             return Found::Unsure;
         }
         let settled = self.control.settle_record_change(
@@ -501,10 +447,7 @@ impl ConfigManager {
         &self,
         command: &CommandId,
     ) -> Result<Vec<state::JournalPlace>, state::StoreError> {
-        #[cfg(test)]
-        if PLACES_FAILS.with(|fails| fails.replace(fails.get().saturating_sub(1))) > 0 {
-            return Err(super::fault_error());
-        }
+        hooks::owed::places_fail()?;
         self.control.places_of(command)
     }
 
@@ -606,7 +549,7 @@ impl ConfigManager {
 
 /// Why a try left a result owed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Owing {
+pub(in crate::command) enum Owing {
     /// The ledger did not answer twice.
     Ledger,
     /// The version of a change served with no version known is not known in the revision that
@@ -618,11 +561,7 @@ pub(super) enum Owing {
 /// place that logs the warning counts it for the tests too, so the count cannot leave the log
 /// behind.
 fn warn_owed(id: &zone::ZoneId, command: &CommandId, owing: Owing) {
-    #[cfg(test)]
-    {
-        WARNINGS.with(|warnings| warnings.set(warnings.get() + 1));
-        LAST_WARNING.with(|last| last.set(Some(owing)));
-    }
+    hooks::owed::warned(owing);
     tracing::warn!(zone = %id, %command, "{}", owing_words(owing));
 }
 
@@ -653,18 +592,6 @@ fn outcomes_of(row: &state::RecordChange) -> Option<&state::RecordOutcomes> {
     }
 }
 
-/// A call of a try to the ledger, which a test counts and makes fail.
-fn ledger_call() -> Result<(), state::StoreError> {
-    #[cfg(test)]
-    {
-        LEDGER_CALLS.with(|calls| calls.set(calls.get() + 1));
-        if LEDGER_FAILS.with(|fails| fails.replace(fails.get().saturating_sub(1))) > 0 {
-            return Err(super::fault_error());
-        }
-    }
-    Ok(())
-}
-
 /// The problem of a command as the ledger keeps it: cut to [`state::MAX_TEXT`] bytes at a
 /// character, as `state` cuts it when it settles the command.
 fn kept_problem(problem: &str) -> &str {
@@ -673,6 +600,19 @@ fn kept_problem(problem: &str) -> &str {
         end -= 1;
     }
     &problem[..end]
+}
+
+/// The reader of a try that the tests of this crate take.
+#[cfg(test)]
+mod testing {
+    use super::Tried;
+
+    impl Tried {
+        /// Whether the writer goes on.
+        pub(in crate::command) fn goes_on(&self) -> bool {
+            matches!(self, Tried::Clear | Tried::Settled)
+        }
+    }
 }
 
 #[cfg(test)]

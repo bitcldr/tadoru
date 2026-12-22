@@ -38,17 +38,43 @@ use tadoru_core::CommandId;
 mod crashes;
 #[cfg(test)]
 mod imports;
-mod settle;
+pub(in crate::command::journal) mod settle;
 
-pub(in crate::command) use settle::Barrier;
 #[cfg(test)]
-pub(in crate::command) use settle::{LEDGER_FAILS, TRIED_UNDER_LOCK};
+pub(in crate::command) use super::hooks::owed::{LEDGER_FAILS, TRIED_UNDER_LOCK};
+#[cfg(test)]
+use super::hooks::submit::{BEFORE_ADMISSION, PLANNED};
+#[cfg(test)]
+pub(in crate::command) use super::hooks::submit::{CRASH_AFTER, FAULT, Fault};
+// Only the tests with debug assertions name it.
+#[cfg(all(test, debug_assertions))]
+use super::hooks::submit::BeforeAdmission;
+pub(in crate::command) use settle::Barrier;
 
 pub(in crate::command) use settle::OwedResult;
 pub(in crate::command) use settle::settled_words;
-#[cfg(test)]
-pub(in crate::command) use settle::{CRASH_AFTER, FAULT, Fault, LandStep};
 
+/// A step of a landing after which a test makes the process crash. A build without the hooks
+/// crashes at none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::command) enum LandStep {
+    /// The journal is made, and the row is not.
+    Journal,
+    /// The row of the serial witness is written, and the pending row is not.
+    SerialWitness,
+    /// The pending row is written, and the append is not.
+    Row,
+    /// The frame is appended and synced, and the zone is not published.
+    Append,
+    /// The settlement did not land, and the highest witness of its place did; the result is not
+    /// owed yet.
+    Witness,
+    /// The settlement landed, and the landing has not answered: a test panics here, to see that the
+    /// catch of the change holds nothing.
+    Settled,
+}
+
+use super::hooks;
 use super::record_answer::{self, Repeat, Stored};
 use super::record_change::{self, QuotaScope, RecordSubmission, RecordWork};
 use super::updates::{Head, Writing};
@@ -990,8 +1016,7 @@ impl ConfigManager {
                 ));
             }
             Ok(zone::Edited::Applied { applied, outcomes }) => {
-                #[cfg(test)]
-                PLANNED.with(|planned| planned.replace(Some(applied.zone.clone())));
+                hooks::submit::planned(&applied.zone);
                 (applied, outcomes)
             }
             Err(error) => {
@@ -1075,10 +1100,7 @@ impl ConfigManager {
             Ok(bases) => bases,
             Err(answer) => return answered(answer),
         };
-        #[cfg(test)]
-        if let Some(before) = BEFORE_ADMISSION.with(|hook| hook.borrow_mut().take()) {
-            before(self);
-        }
+        hooks::submit::before_admission(self);
         let place = match &bound {
             super::updates::Bound::Journal(open) => Some(open.place()),
             super::updates::Bound::None => None,
@@ -1295,10 +1317,7 @@ impl ConfigManager {
             Ok(bases) => bases,
             Err(answer) => return answer,
         };
-        #[cfg(test)]
-        if let Some(before) = BEFORE_ADMISSION.with(|hook| hook.borrow_mut().take()) {
-            before(self);
-        }
+        hooks::submit::before_admission(self);
         let started = self.control.start_record_change(
             &request,
             limits,
@@ -1516,22 +1535,6 @@ fn default_lifetime(seconds: u32, id: &zone::ZoneId) -> Result<dns_proto::Ttl, R
         ),
     })
 }
-
-#[cfg(test)]
-thread_local! {
-    /// The zone that the last change of this thread planned, so a test reads what the engine
-    /// made of the settings before the append.
-    static PLANNED: std::cell::RefCell<Option<zone::Zone>> = const { std::cell::RefCell::new(None) };
-    /// What a test runs once under the lock, after the bases of the journals and before the
-    /// admission of the row, or before the start of a row that writes no journal, as another
-    /// writer of the ledger would.
-    static BEFORE_ADMISSION: std::cell::RefCell<Option<BeforeAdmission>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// The work of [`BEFORE_ADMISSION`].
-#[cfg(test)]
-type BeforeAdmission = Box<dyn FnOnce(&ConfigManager)>;
 
 /// What a failure of `Zone::edit` of `edit` on zone `id` stores: a refusal of the zone, a `422`
 /// with its rule and its line where one line caused it, and a change that does not replay, the

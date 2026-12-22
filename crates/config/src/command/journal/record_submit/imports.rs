@@ -8,9 +8,10 @@
 use std::sync::Arc;
 use tadoru_core::UnixSeconds;
 
-use super::settle::{LandStep, PANIC_AFTER};
+use super::LandStep;
 use super::tests::{stored, submission};
 use super::{ConfigManager, RecordChangeAnswer, RecordChangeOutcome};
+use crate::command::journal::hooks::submit::PANIC_AFTER;
 use crate::command::journal::record_change::{
     CallerId, IdempotencyKey, QuotaScope, RecordSubmission, RecordWork,
 };
@@ -479,7 +480,8 @@ fn journaled() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
 fn a_merge_stopped_before_its_append_fails_at_the_next_start() {
     let (dir, manager, _live) = journaled();
     let sent = read("k1", "$TTL 300\nnew IN A 192.0.2.9\n", false);
-    super::settle::CRASH_AFTER.with(|crash| crash.set(Some(LandStep::Row)));
+    crate::command::journal::hooks::submit::CRASH_AFTER
+        .with(|crash| crash.set(Some(LandStep::Row)));
     answer(&manager, &sent, 200);
     drop(manager);
     let (manager, live, replayed, _) = restarted_recovered(&dir);
@@ -527,7 +529,11 @@ fn an_owed_merge_settles_at_the_next_request_with_its_counts() {
         "$TTL 300\nnew IN A 192.0.2.9\nns IN A 192.0.2.1\n",
         false,
     );
-    super::settle::FAULT.with(|fault| fault.set(Some(super::settle::Fault::BothFail)));
+    crate::command::journal::hooks::submit::FAULT.with(|fault| {
+        fault.set(Some(
+            crate::command::journal::hooks::submit::Fault::BothFail,
+        ))
+    });
     let first = answer(&manager, &sent, 200);
     assert!(!matches!(first, RecordChangeAnswer::Stored(_)), "{first:?}");
     assert!(serves(&live, "new.example.test.", 9), "the merge is served");

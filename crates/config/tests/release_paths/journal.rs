@@ -14,7 +14,7 @@ use tadoru_core::UnixSeconds;
 use zone_store::zone_clock::{Reading, Reliance, Sample, SharedClock, ZoneClock};
 
 use config::command::record_change::{CallerId, IdempotencyKey, QuotaScope, RecordSubmission};
-use config::command::record_submit::{RecordChangeAnswer, RecordRepeat};
+use config::command::record_submit::{RecordChangeAnswer, RecordChangeOutcome, RecordRepeat};
 
 use super::roots_in;
 
@@ -224,6 +224,19 @@ fn add_record(key: &str, label: &str) -> RecordSubmission {
     .unwrap()
 }
 
+/// Whether the change `submission` at `now` through `manager` is stored with `200`.
+fn applied(manager: &ConfigManager, submission: &RecordSubmission, now: i64) -> bool {
+    match manager.zones().submit_record_change(
+        submission,
+        &|| UnixSeconds::new(now),
+        &|| true,
+        &|| UnixSeconds::new(now),
+    ) {
+        RecordChangeOutcome::Answered(RecordChangeAnswer::Stored(stored)) => stored.status == 200,
+        other => panic!("the change is answered: {other:?}"),
+    }
+}
+
 /// Whether the change `submission` is settled in the ledger with its stored `200`, as a repeat
 /// of the request before the lock reads it.
 fn stored(manager: &ConfigManager, submission: &RecordSubmission, now: i64) -> bool {
@@ -239,6 +252,57 @@ fn on_the_ledger(dir: &std::path::Path, sql: &str) {
     let connection = rusqlite::Connection::open(dir.join("state").join(state::STATE_FILE)).unwrap();
     connection.busy_timeout(Duration::from_secs(10)).unwrap();
     connection.execute_batch(sql).unwrap();
+}
+
+/// The highest place that the ledger of the server in `dir` holds as a witness, over every journal.
+fn highest_witnessed(dir: &std::path::Path) -> i64 {
+    let connection = rusqlite::Connection::open(dir.join("state").join(state::STATE_FILE)).unwrap();
+    connection
+        .query_row(
+            "SELECT coalesce(max(sequence), 0) FROM journal_highest",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// Two changes of records, the first of a zone with no journal of a record route yet, an update
+/// past them and a start cross the hooks of a change of records and of the try of what a zone
+/// owes (`command::journal::hooks::submit`, `owed`): the zone that a change planned, the step
+/// before the admission of a row, the step before the start of a landing, its crash points, the
+/// place that its append aims at, whether its version stays known, the step after the version, the
+/// faults of its settlement, and whether the try of each writer held the lock of the applier. With
+/// each fallback, each change is stored with `200`, the update takes the zone, and the start
+/// reads whose journal each row names (`recovery::journals_of_fails`), finishes the journals of
+/// the rows (`recovery::finish_fails`) and stops no zone.
+/// The witness of an owed `applied` (`submit::witness_fails`), the crash after it, and the try of
+/// an owed result (`owed::ledger_call`, `warned`, `crashes_after`) have a test of their own below,
+/// with a ledger that refuses the settlement.
+/// Not reached: the steps of the try of a result with no version known (`owed::after_try_version`,
+/// `after_row_read`), and the read of the places of a command whose row is gone
+/// (`owed::places_fail`). A change whose running revision moves before its serial is read refuses
+/// with `503` ("revision N runs, and the change read revision M"), and its publish holds the live
+/// while the callback of the commit runs, so no public call takes the version from it. The row of
+/// a key goes only by the prune of the audit, past the window of an owed result, or by a delete
+/// that the triggers of the ledger refuse while its command runs.
+/// Break: a fallback of `crash_after` that gives a detail fails the change, one of `aimed` that
+/// moves the place makes the journal refuse the append, one of `version_kept` that says no owes
+/// the result, one of `fails_before` that gives an error owes the result, and one of
+/// `finish_fails` or of `journals_of_fails` that gives an error stops the zone at the start.
+#[test]
+fn two_changes_of_records_and_a_start_go_through_the_fallbacks_of_the_record_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let (manager, _live) = serving(dir.path());
+    assert!(applied(&manager, &add_record("k1", "r1"), 200));
+    assert!(applied(&manager, &add_record("k2", "r2"), 300));
+    manager
+        .zones()
+        .submit_update(add_host("u1", b"a"), UnixSeconds::new(400))
+        .unwrap();
+    drop(manager);
+    let (_, replayed) = started(dir.path(), 500);
+    assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+    assert!(replayed.cut.is_empty(), "{:?}", replayed.cut);
 }
 
 /// A sweep of a zone with no journal, whose place of the journal holds a link to nothing, so its
@@ -345,4 +409,57 @@ fn a_sweep_whose_finish_the_ledger_refuses_records_its_place_through_the_fallbac
         panic!("the sweep removes the expired record: {swept:?}");
     };
     assert_eq!(finished, SweepFinished::Received);
+}
+
+/// A change of records whose settlement the ledger refuses, while the witness of its place still
+/// writes, owes its result `applied` (`command::journal::hooks::submit::witness_fails` and the
+/// crash after it). The next writer tries the result while the ledger still refuses, and the one
+/// after it once the ledger takes it (`command::journal::hooks::owed`: `ledger_call`, `warned`,
+/// `crashes_after`). With each fallback, the update that meets the refusing ledger is refused for
+/// the owed result, the next update goes on, and the change is settled with its stored `200`.
+/// Break: a fallback of `witness_fails` that gives an error leaves the place of the change out of
+/// the ledger, a fallback of `ledger_call` that gives an error keeps the result owed, so the last
+/// update is refused too, and one of `warned` or `crashes_after` that panics fails the update.
+#[test]
+fn a_change_whose_settlement_the_ledger_refuses_is_owed_and_tried_through_the_fallbacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (manager, _live) = serving(dir.path());
+    manager
+        .zones()
+        .submit_update(add_host("u1", b"a"), UnixSeconds::new(150))
+        .unwrap();
+    on_the_ledger(
+        dir.path(),
+        "CREATE TRIGGER release_test_no_settle BEFORE UPDATE ON record_changes \
+         BEGIN SELECT RAISE(ABORT, 'no settlement for the test'); END;",
+    );
+    let before = highest_witnessed(dir.path());
+    let sent = add_record("k1", "r1");
+    let answered =
+        manager
+            .zones()
+            .submit_record_change(&sent, &|| UnixSeconds::new(200), &|| true, &|| {
+                UnixSeconds::new(200)
+            });
+    assert!(
+        !matches!(
+            answered,
+            RecordChangeOutcome::Answered(RecordChangeAnswer::Stored(_))
+        ),
+        "the ledger took no settlement: {answered:?}"
+    );
+    assert!(
+        highest_witnessed(dir.path()) > before,
+        "the ledger holds the place of the change as a witness"
+    );
+    let refused = manager
+        .zones()
+        .submit_update(add_host("u2", b"b"), UnixSeconds::new(300));
+    assert!(refused.is_err(), "the zone owes a result: {refused:?}");
+    on_the_ledger(dir.path(), "DROP TRIGGER release_test_no_settle;");
+    manager
+        .zones()
+        .submit_update(add_host("u3", b"c"), UnixSeconds::new(400))
+        .unwrap();
+    assert!(stored(&manager, &sent, 500), "the try settled the change");
 }

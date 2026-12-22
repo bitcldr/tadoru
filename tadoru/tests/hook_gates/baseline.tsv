@@ -357,33 +357,6 @@ finding	b	crates/config/src/command/escapes.rs	refuse_escapes	a statement under 
 finding	b	crates/config/src/command/hand_edit.rs	check_frozen	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if HAND_EDITS_UNCHECKED.with
 finding	b	crates/config/src/command/hand_edit.rs	check_frozen_touched	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if HAND_EDITS_UNCHECKED.with
 finding	b	crates/config/src/command/hand_edit.rs	check_hand_edit	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if HAND_EDITS_UNCHECKED.with
-finding	b	crates/config/src/command/journal/record_submit.rs	start_settled	a statement under cfg(test): if let Some
-finding	b	crates/config/src/command/journal/record_submit.rs	submit_record_change_once	a statement under cfg(test): PLANNED.with
-finding	b	crates/config/src/command/journal/record_submit.rs	submit_record_change_once	a statement under cfg(test): if let Some
-finding	b	crates/config/src/command/journal/record_submit/settle.rs	land	a statement under cfg(test): if APPEND_ASTRAY.with
-finding	b	crates/config/src/command/journal/record_submit/settle.rs	land	a statement under cfg(test): if crashes_after
-finding	b	crates/config/src/command/journal/record_submit/settle.rs	land	a statement under cfg(test): if crashes_after
-finding	b	crates/config/src/command/journal/record_submit/settle.rs	land	a statement under cfg(test): if crashes_after
-finding	b	crates/config/src/command/journal/record_submit/settle.rs	land	a statement under cfg(test): if crashes_after
-finding	b	crates/config/src/command/journal/record_submit/settle.rs	land	a statement under cfg(test): if crashes_after
-finding	b	crates/config/src/command/journal/record_submit/settle.rs	land	a statement under cfg(test): if let Some
-finding	b	crates/config/src/command/journal/record_submit/settle.rs	land	a statement under cfg(test): if let Some
-finding	b	crates/config/src/command/journal/record_submit/settle.rs	land	a statement under cfg(test): let version
-finding	b	crates/config/src/command/journal/record_submit/settle.rs	owe_settlement	a statement under cfg(not(test)): let witness
-finding	b	crates/config/src/command/journal/record_submit/settle.rs	owe_settlement	a statement under cfg(test): if witness.is_ok
-finding	b	crates/config/src/command/journal/record_submit/settle.rs	owe_settlement	a statement under cfg(test): let witness
-finding	b	crates/config/src/command/journal/record_submit/settle.rs	settle	a statement under cfg(test): if let
-finding	b	crates/config/src/command/journal/record_submit/settle.rs	settle	a statement under cfg(test): let fault
-finding	b	crates/config/src/command/journal/record_submit/settle.rs	settle	a statement under cfg(test): match
-finding	b	crates/config/src/command/journal/record_submit/settle/owed.rs	ledger_call	a statement under cfg(test): -
-finding	b	crates/config/src/command/journal/record_submit/settle/owed.rs	places_of	a statement under cfg(test): if PLACES_FAILS.with
-finding	b	crates/config/src/command/journal/record_submit/settle/owed.rs	tried	a statement under cfg(test): if crashes_after
-finding	b	crates/config/src/command/journal/record_submit/settle/owed.rs	tried	a statement under cfg(test): if crashes_after
-finding	b	crates/config/src/command/journal/record_submit/settle/owed.rs	tried	a statement under cfg(test): if crashes_after
-finding	b	crates/config/src/command/journal/record_submit/settle/owed.rs	try_landed	a statement under cfg(test): if let Some
-finding	b	crates/config/src/command/journal/record_submit/settle/owed.rs	try_owed	a statement under cfg(test): TRIED_UNDER_LOCK.with
-finding	b	crates/config/src/command/journal/record_submit/settle/owed.rs	try_owed	a statement under cfg(test): if let Some
-finding	b	crates/config/src/command/journal/record_submit/settle/owed.rs	warn_owed	a statement under cfg(test): -
 finding	b	crates/config/src/command/journal/updates.rs	apply_update	a statement under cfg(test): if witness::writer::crashes_after
 finding	b	crates/config/src/command/journal/updates.rs	apply_update	a statement under cfg(test): if witness::writer::crashes_after
 finding	b	crates/config/src/command/record_times.rs	delete	a statement under cfg(test): -
@@ -1324,9 +1297,6 @@ finding	c	crates/api/src/zone_records/import.rs	-	thread_local!
 finding	c	crates/config/src/command/escapes.rs	-	thread_local!
 finding	c	crates/config/src/command/escapes.rs	-	thread_local!
 finding	c	crates/config/src/command/hand_edit.rs	-	thread_local!
-finding	c	crates/config/src/command/journal/record_submit.rs	-	thread_local!
-finding	c	crates/config/src/command/journal/record_submit/settle.rs	-	thread_local!
-finding	c	crates/config/src/command/journal/record_submit/settle/owed.rs	-	thread_local!
 finding	c	crates/config/src/command/record_times.rs	-	thread_local!
 finding	c	crates/config/src/command/rollback.rs	-	thread_local!
 finding	c	crates/config/src/command/row_changes.rs	-	thread_local!
@@ -1407,19 +1377,6 @@ finding	g	crates/config/src/command/applying.rs	-	type TurnHook under test outsi
 finding	g	crates/config/src/command/escapes.rs	-	fn check_escapes_again under test outside a module hooks
 finding	g	crates/config/src/command/escapes.rs	-	fn uncheck_escapes under test outside a module hooks
 finding	g	crates/config/src/command/hand_edit.rs	-	fn uncheck_hand_edits under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
-finding	g	crates/config/src/command/journal/record_submit.rs	-	type BeforeAdmission under test outside a module hooks
-finding	g	crates/config/src/command/journal/record_submit.rs	-	use settle under test outside a module hooks
-finding	g	crates/config/src/command/journal/record_submit.rs	-	use settle under test outside a module hooks
-finding	g	crates/config/src/command/journal/record_submit/settle.rs	-	enum Fault under test outside a module hooks
-finding	g	crates/config/src/command/journal/record_submit/settle.rs	-	enum LandStep under test outside a module hooks
-finding	g	crates/config/src/command/journal/record_submit/settle.rs	-	fn applied_for_tests under test outside a module hooks
-finding	g	crates/config/src/command/journal/record_submit/settle.rs	-	fn crashes_after under test outside a module hooks
-finding	g	crates/config/src/command/journal/record_submit/settle.rs	-	fn fault_error under test outside a module hooks
-finding	g	crates/config/src/command/journal/record_submit/settle.rs	-	impl ConfigManager under test outside a module hooks
-finding	g	crates/config/src/command/journal/record_submit/settle.rs	-	use owed under test outside a module hooks
-finding	g	crates/config/src/command/journal/record_submit/settle/owed.rs	-	enum TryStep under test outside a module hooks
-finding	g	crates/config/src/command/journal/record_submit/settle/owed.rs	-	fn crashes_after under test outside a module hooks
-finding	g	crates/config/src/command/journal/record_submit/settle/owed.rs	-	fn goes_on under test outside a module hooks
 finding	g	crates/config/src/command/record_times.rs	-	fn times_known under test outside a module hooks
 finding	g	crates/config/src/command/record_times.rs	-	impl ZonesHandle under test outside a module hooks
 finding	g	crates/config/src/command/row_changes.rs	-	fn fail_next_converted under test outside a module hooks
@@ -1553,6 +1510,33 @@ call	crates/config/src/command/journal/record_recovery/settle.rs	settle_at_start
 call	crates/config/src/command/journal/record_recovery/settle.rs	settle_at_start	command::journal::hooks::recovery::settle_fails	not(test)
 call	crates/config/src/command/journal/record_recovery/start.rs	finish_row_journals	command::journal::hooks::recovery::finish_fails	not(test)
 call	crates/config/src/command/journal/record_recovery/version.rs	historical_version	command::journal::hooks::recovery::record_read_fails	not(test)
+call	crates/config/src/command/journal/record_submit.rs	start_settled	command::journal::hooks::submit::before_admission	not(test)
+call	crates/config/src/command/journal/record_submit.rs	submit_record_change_once	command::journal::hooks::submit::before_admission	not(test)
+call	crates/config/src/command/journal/record_submit.rs	submit_record_change_once	command::journal::hooks::submit::planned	not(test)
+call	crates/config/src/command/journal/record_submit/settle.rs	land	command::journal::hooks::submit::after_version	not(test)
+call	crates/config/src/command/journal/record_submit/settle.rs	land	command::journal::hooks::submit::aimed	not(test)
+call	crates/config/src/command/journal/record_submit/settle.rs	land	command::journal::hooks::submit::before_start	not(test)
+call	crates/config/src/command/journal/record_submit/settle.rs	land	command::journal::hooks::submit::crash_after	not(test)
+call	crates/config/src/command/journal/record_submit/settle.rs	land	command::journal::hooks::submit::crash_after	not(test)
+call	crates/config/src/command/journal/record_submit/settle.rs	land	command::journal::hooks::submit::crash_after	not(test)
+call	crates/config/src/command/journal/record_submit/settle.rs	land	command::journal::hooks::submit::crash_after	not(test)
+call	crates/config/src/command/journal/record_submit/settle.rs	land	command::journal::hooks::submit::crash_after	not(test)
+call	crates/config/src/command/journal/record_submit/settle.rs	land	command::journal::hooks::submit::version_kept	not(test)
+call	crates/config/src/command/journal/record_submit/settle.rs	owe_settlement	command::journal::hooks::submit::crash_after	not(test)
+call	crates/config/src/command/journal/record_submit/settle.rs	owe_settlement	command::journal::hooks::submit::witness_fails	not(test)
+call	crates/config/src/command/journal/record_submit/settle.rs	settle	command::journal::hooks::submit::fails_after	not(test)
+call	crates/config/src/command/journal/record_submit/settle.rs	settle	command::journal::hooks::submit::fails_before	not(test)
+call	crates/config/src/command/journal/record_submit/settle.rs	settle	command::journal::hooks::submit::fault	not(test)
+call	crates/config/src/command/journal/record_submit/settle/owed.rs	places_of	command::journal::hooks::owed::places_fail	not(test)
+call	crates/config/src/command/journal/record_submit/settle/owed.rs	tried	command::journal::hooks::owed::crashes_after	not(test)
+call	crates/config/src/command/journal/record_submit/settle/owed.rs	tried	command::journal::hooks::owed::crashes_after	not(test)
+call	crates/config/src/command/journal/record_submit/settle/owed.rs	tried	command::journal::hooks::owed::crashes_after	not(test)
+call	crates/config/src/command/journal/record_submit/settle/owed.rs	try_landed	command::journal::hooks::owed::after_row_read	not(test)
+call	crates/config/src/command/journal/record_submit/settle/owed.rs	try_landed	command::journal::hooks::owed::ledger_call	not(test)
+call	crates/config/src/command/journal/record_submit/settle/owed.rs	try_owed	command::journal::hooks::owed::after_try_version	not(test)
+call	crates/config/src/command/journal/record_submit/settle/owed.rs	try_owed	command::journal::hooks::owed::ledger_call	not(test)
+call	crates/config/src/command/journal/record_submit/settle/owed.rs	try_owed	command::journal::hooks::owed::tried	not(test)
+call	crates/config/src/command/journal/record_submit/settle/owed.rs	warn_owed	command::journal::hooks::owed::warned	not(test)
 call	crates/config/src/command/journal/updates.rs	replay_for_generation	command::journal::hooks::updates::files_alone	not(test)
 call	crates/config/src/command/journal/updates/replay.rs	torn_cut	command::journal::hooks::updates::start_cut_fails	not(test)
 call	crates/config/src/command/judge.rs	judge	command::hooks::place_of_node	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
@@ -1829,19 +1813,6 @@ gated	crates/config/src/command/hooks.rs	command::hooks::state_file_of_a_test	fn
 gated	crates/config/src/command/hooks.rs	command::hooks::std	use	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/config/src/command/hooks.rs	command::hooks::super	use	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/config/src/command/hooks.rs	command::hooks::tadoru_core	use	all(any(test, all(debug_assertions, feature = "test-support")), test)
-gated	crates/config/src/command/journal/record_submit.rs	command::journal::record_submit::BeforeAdmission	type	test
-gated	crates/config/src/command/journal/record_submit.rs	command::journal::record_submit::settle	use	test
-gated	crates/config/src/command/journal/record_submit.rs	command::journal::record_submit::settle	use	test
-gated	crates/config/src/command/journal/record_submit/settle.rs	command::journal::record_submit::settle::ConfigManager	impl	test
-gated	crates/config/src/command/journal/record_submit/settle.rs	command::journal::record_submit::settle::Fault	enum	test
-gated	crates/config/src/command/journal/record_submit/settle.rs	command::journal::record_submit::settle::LandStep	enum	test
-gated	crates/config/src/command/journal/record_submit/settle.rs	command::journal::record_submit::settle::applied_for_tests	fn	test
-gated	crates/config/src/command/journal/record_submit/settle.rs	command::journal::record_submit::settle::crashes_after	fn	test
-gated	crates/config/src/command/journal/record_submit/settle.rs	command::journal::record_submit::settle::fault_error	fn	test
-gated	crates/config/src/command/journal/record_submit/settle.rs	command::journal::record_submit::settle::owed	use	test
-gated	crates/config/src/command/journal/record_submit/settle/owed.rs	command::journal::record_submit::settle::owed::TryStep	enum	test
-gated	crates/config/src/command/journal/record_submit/settle/owed.rs	command::journal::record_submit::settle::owed::crashes_after	fn	test
-gated	crates/config/src/command/journal/record_submit/settle/owed.rs	command::journal::record_submit::settle::owed::goes_on	fn	test
 gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::AfterCopy	type	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::FakeArms	type	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/config/src/command/prune/hooks.rs	command::prune::hooks::LedgerHook	type	all(any(test, all(debug_assertions, feature = "test-support")), test)
@@ -2113,6 +2084,17 @@ item	crates/config/src/command/hooks.rs	command::hooks::super	use	all(any(test, 
 item	crates/config/src/command/hooks.rs	command::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::tadoru_core	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::uncheck_hand_edits_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/journal.rs	command::journal::hooks::owed	mod	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::owed::after_row_read	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::owed::after_try_version	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::owed::crashes_after	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::owed::crate	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::owed::crate	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::owed::crate	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::owed::ledger_call	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::owed::places_fail	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::owed::tried	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::owed::warned	fn	not(test)
 item	crates/config/src/command/journal.rs	command::journal::hooks::recovery	mod	not(test)
 item	crates/config/src/command/journal.rs	command::journal::hooks::recovery::after_heads	fn	not(test)
 item	crates/config/src/command/journal.rs	command::journal::hooks::recovery::before_settle	fn	not(test)
@@ -2124,6 +2106,22 @@ item	crates/config/src/command/journal.rs	command::journal::hooks::recovery::jou
 item	crates/config/src/command/journal.rs	command::journal::hooks::recovery::record_read_fails	fn	not(test)
 item	crates/config/src/command/journal.rs	command::journal::hooks::recovery::settle_fails	fn	not(test)
 item	crates/config/src/command/journal.rs	command::journal::hooks::recovery::tadoru_core	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::submit	mod	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::submit::Planted	struct	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::submit::after_version	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::submit::aimed	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::submit::before_admission	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::submit::before_start	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::submit::crash_after	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::submit::crate	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::submit::crate	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::submit::fails_after	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::submit::fails_before	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::submit::fault	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::submit::planned	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::submit::state	use	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::submit::version_kept	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::submit::witness_fails	fn	not(test)
 item	crates/config/src/command/journal.rs	command::journal::hooks::sweep	mod	not(test)
 item	crates/config/src/command/journal.rs	command::journal::hooks::sweep::FinishFails	struct	not(test)
 item	crates/config/src/command/journal.rs	command::journal::hooks::sweep::after_publish	fn	not(test)

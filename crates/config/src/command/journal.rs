@@ -76,6 +76,105 @@ mod hooks {
         }
     }
 
+    /// The fallbacks of the hooks of a change of records.
+    pub(super) mod submit {
+        use state::JournalPlace;
+
+        use crate::command::ConfigManager;
+        use crate::command::journal::record_submit::LandStep;
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn planned(_: &zone::Zone) {}
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn before_admission(_: &ConfigManager) {}
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn before_start(_: &ConfigManager) {}
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn after_version(_: &ConfigManager) {}
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn crash_after(_: LandStep) -> Option<&'static str> {
+            None
+        }
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn aimed(intended: JournalPlace) -> JournalPlace {
+            intended
+        }
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn version_kept() -> bool {
+            true
+        }
+
+        #[derive(Debug, Clone, Copy)]
+        pub(in crate::command::journal) struct Planted;
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn fault() -> Planted {
+            Planted
+        }
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn fails_before(
+            _: Planted,
+            _: bool,
+        ) -> Result<(), state::StoreError> {
+            Ok(())
+        }
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn fails_after<T>(
+            _: Planted,
+            _: bool,
+            _: &Result<T, state::StoreError>,
+        ) -> Result<(), state::StoreError> {
+            Ok(())
+        }
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn witness_fails() -> Result<(), state::StoreError> {
+            Ok(())
+        }
+    }
+
+    /// The fallbacks of the hooks of the try of a result that a zone owes.
+    pub(super) mod owed {
+        use crate::command::ConfigManager;
+        use crate::command::applying::Locked;
+        use crate::command::journal::record_submit::settle::owed::{Owing, TryStep};
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn crashes_after(_: TryStep) -> bool {
+            false
+        }
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn tried<W>(_: &crate::gate::Gate<W>) {}
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn after_try_version(_: &Locked<'_>) {}
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn after_row_read(_: &ConfigManager) {}
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn places_fail() -> Result<(), state::StoreError> {
+            Ok(())
+        }
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn ledger_call() -> Result<(), state::StoreError> {
+            Ok(())
+        }
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn warned(_: Owing) {}
+    }
+
     /// The fallbacks of the hooks of the recovery of the changes of records at a start.
     pub(super) mod recovery {
         use tadoru_core::CommandId;

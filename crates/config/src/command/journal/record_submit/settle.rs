@@ -14,11 +14,15 @@ use super::ConfigManager;
 use super::RecordChangeAnswer;
 use super::{answer_of, repeat_of, request_of};
 
-mod owed;
+pub(in crate::command::journal) mod owed;
 
-pub(in crate::command) use owed::Barrier;
 #[cfg(test)]
-pub(in crate::command) use owed::{LEDGER_FAILS, TRIED_UNDER_LOCK};
+use super::super::hooks::submit::{
+    AFTER_VERSION, APPEND_ASTRAY, BEFORE_START, FAULT, FAULT_WITNESS, Fault, NO_VERSION,
+};
+use super::LandStep;
+use crate::command::journal::hooks;
+pub(in crate::command) use owed::Barrier;
 
 /// A result of a change of records of this process that the ledger does not hold yet: the key
 /// and the command of its row, and what is owed. Only the steps of the change make one, from the
@@ -106,18 +110,6 @@ impl OwedResult {
     /// The command whose result is owed.
     pub(in crate::command) fn command(&self) -> &CommandId {
         &self.command
-    }
-
-    /// The version and the body of a settlement `applied` that the ledger did not take, as the
-    /// live change built them, for a test that holds a recovered answer to it.
-    #[cfg(test)]
-    pub(in crate::command) fn applied_for_tests(
-        &self,
-    ) -> Option<(state::RecordsVersion, state::AnswerBody)> {
-        match &self.kind {
-            OwedKind::Applied { version, body, .. } => Some((*version, body.clone())),
-            _ => None,
-        }
     }
 
     /// What is owed, in the words of the barrier.
@@ -337,92 +329,6 @@ impl Settlement {
     }
 }
 
-/// A fault that a test puts in the next settlement of its thread.
-#[cfg(test)]
-#[derive(Debug, Clone, Copy)]
-pub(in crate::command) enum Fault {
-    /// The first settlement commits, and its call answers with an error.
-    AfterCommit,
-    /// The first settlement does not reach the ledger. The second does.
-    FirstFails,
-    /// Neither settlement reaches the ledger.
-    BothFail,
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Set by a test to move the next append of a change one place past its row, which the
-    /// journal refuses as no check before the row foresaw.
-    pub(super) static APPEND_ASTRAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Set by a test to make the next version after a change not known.
-    pub(super) static NO_VERSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Set by a test to end the next landing right after a step, as a crash of the process
-    /// leaves it: nothing after the step is written, and the test drops the manager.
-    pub(in crate::command) static CRASH_AFTER: std::cell::Cell<Option<LandStep>> =
-        const { std::cell::Cell::new(None) };
-    /// Set by a test to make the next landing panic right after a step, as a defect of this build
-    /// would, so the test sees what the catch of the change holds.
-    pub(in crate::command) static PANIC_AFTER: std::cell::Cell<Option<LandStep>> =
-        const { std::cell::Cell::new(None) };
-    /// What a test runs once after the version of a landing is read and before its settlement,
-    /// under the lock, as a reader of the view would see the zone then.
-    pub(super) static AFTER_VERSION: std::cell::RefCell<Option<super::BeforeAdmission>> =
-        const { std::cell::RefCell::new(None) };
-    /// What a test runs once after the journal of a landing is made and before its start, as
-    /// another writer of the ledger would.
-    pub(super) static BEFORE_START: std::cell::RefCell<Option<super::BeforeAdmission>> =
-        const { std::cell::RefCell::new(None) };
-    pub(in crate::command) static FAULT: std::cell::Cell<Option<Fault>> =
-        const { std::cell::Cell::new(None) };
-    /// Set by a test to make the next witness of an owed `applied` fail.
-    pub(super) static FAULT_WITNESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// A step of a landing after which a test makes the process crash.
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::command) enum LandStep {
-    /// The journal is made, and the row is not.
-    Journal,
-    /// The row of the serial witness is written, and the pending row is not.
-    SerialWitness,
-    /// The pending row is written, and the append is not.
-    Row,
-    /// The frame is appended and synced, and the zone is not published.
-    Append,
-    /// The settlement did not land, and the highest witness of its place did; the result is not
-    /// owed yet.
-    Witness,
-    /// The settlement landed, and the landing has not answered: a test panics here, to see that the
-    /// catch of the change holds nothing.
-    Settled,
-}
-
-/// Whether a test asked the landing to crash right after `step`.
-#[cfg(test)]
-fn crashes_after(step: LandStep) -> bool {
-    if PANIC_AFTER.with(|panic| panic.get() == Some(step)) {
-        PANIC_AFTER.with(|panic| panic.set(None));
-        panic!("a panic of a test after {step:?}");
-    }
-    CRASH_AFTER.with(|crash| {
-        let now = crash.get() == Some(step);
-        if now {
-            crash.set(None);
-        }
-        now
-    })
-}
-
-/// The error of a fault of a test.
-#[cfg(test)]
-fn fault_error() -> state::StoreError {
-    state::StoreError::Failed {
-        operation: "settling a record change",
-        problem: String::from("a fault of a test"),
-    }
-}
-
 /// The settlement of an append that the journal refused after the pending row, for the reason
 /// `reason`: `failed`, with the stored `500` `append-refused`, "The journal took no change". The
 /// detail of the answer is fixed. The reason is the problem of the command.
@@ -607,13 +513,9 @@ impl crate::command::Locked<'_> {
                 Err(failure) => return RecordChangeAnswer::again(failure.to_string()),
             },
         };
-        #[cfg(test)]
-        if let Some(before_start) = BEFORE_START.with(|hook| hook.borrow_mut().take()) {
-            before_start(self);
-        }
-        #[cfg(test)]
-        if crashes_after(LandStep::Journal) {
-            return internal("a crash of a test");
+        hooks::submit::before_start(self);
+        if let Some(detail) = hooks::submit::crash_after(LandStep::Journal) {
+            return internal(detail);
         }
         // The row of the serial witness is the last write before the rows of the ledger and the
         // append. A failed row is a `503` that keeps nothing, so the same key
@@ -626,9 +528,8 @@ impl crate::command::Locked<'_> {
                  the zone, and nothing is kept: {error}. Send it again with the same key"
             ));
         }
-        #[cfg(test)]
-        if crashes_after(LandStep::SerialWitness) {
-            return internal("a crash of a test");
+        if let Some(detail) = hooks::submit::crash_after(LandStep::SerialWitness) {
+            return internal(detail);
         }
         let before = journal.before(revision);
         let Some(intended) = before.intended() else {
@@ -656,17 +557,11 @@ impl crate::command::Locked<'_> {
             Err(error) => return self.locked_ledger(&error),
         };
         let of = Settling::new(submission.key(), &command, id, before);
-        #[cfg(test)]
-        if crashes_after(LandStep::Row) {
-            return internal("a crash of a test");
+        if let Some(detail) = hooks::submit::crash_after(LandStep::Row) {
+            return internal(detail);
         }
         // Step 15.
-        #[allow(unused_mut)]
-        let mut aimed = intended;
-        #[cfg(test)]
-        if APPEND_ASTRAY.with(|astray| astray.replace(false)) {
-            aimed.sequence += 1;
-        }
+        let aimed = hooks::submit::aimed(intended);
         let digest = super::super::updates::command_digest(&command);
         let (landed, history) = match journal.append_change_at(aimed, digest, serials, now, change)
         {
@@ -699,9 +594,8 @@ impl crate::command::Locked<'_> {
                 return settled_answer(settled, submission, &command);
             }
         };
-        #[cfg(test)]
-        if crashes_after(LandStep::Append) {
-            return internal("a crash of a test");
+        if let Some(detail) = hooks::submit::crash_after(LandStep::Append) {
+            return internal(detail);
         }
         // Step 16.
         let served = self.serve_append(
@@ -728,12 +622,8 @@ impl crate::command::Locked<'_> {
         // The view is built and not stored: the view that readers see is stored as the lock goes,
         // whole, so no reader sees a version that the end of this change does not show.
         let version = self.built_view().and_then(|view| view.records_version(id));
-        #[cfg(test)]
-        let version = version.filter(|_| !NO_VERSION.with(|none| none.replace(false)));
-        #[cfg(test)]
-        if let Some(after_version) = AFTER_VERSION.with(|hook| hook.borrow_mut().take()) {
-            after_version(self);
-        }
+        let version = version.filter(|_| hooks::submit::version_kept());
+        hooks::submit::after_version(self);
         let built = version.as_deref().and_then(|version| {
             let octets = super::version_octets(version)?;
             let body = record_answer::change_body(
@@ -757,9 +647,8 @@ impl crate::command::Locked<'_> {
             return owed_answer(&command);
         };
         let settled = self.settle(&of, settlement, now);
-        #[cfg(test)]
-        if crashes_after(LandStep::Settled) {
-            return internal("a crash of a test");
+        if let Some(detail) = hooks::submit::crash_after(LandStep::Settled) {
+            return internal(detail);
         }
         settled_answer(settled, submission, &command)
     }
@@ -814,28 +703,17 @@ impl crate::command::Locked<'_> {
                 }
             }
         }
-        #[cfg(test)]
-        let fault = FAULT.with(std::cell::Cell::take);
+        let fault = hooks::submit::fault();
         let ledger = settlement.of_ledger();
         let call = |first: bool| {
-            #[cfg(test)]
-            match (fault, first) {
-                (Some(Fault::FirstFails), true) | (Some(Fault::BothFail), _) => {
-                    return Err(fault_error());
-                }
-                _ => {}
-            }
+            hooks::submit::fails_before(fault, first)?;
             let settled = self.control.settle_record_change(
                 &of.key,
                 of.command,
                 UnixSeconds::new(now),
                 |_| ledger.clone(),
             );
-            #[cfg(test)]
-            if let (Some(Fault::AfterCommit), true, Ok(_)) = (fault, first, &settled) {
-                return Err(fault_error());
-            }
-            let _ = first;
+            hooks::submit::fails_after(fault, first, &settled)?;
             settled
         };
         let Some(outcome) = decided(call(true)).or_else(|| decided(call(false))) else {
@@ -864,18 +742,12 @@ impl ConfigManager {
                 version,
                 body,
             } => {
-                #[cfg(test)]
-                let witness = match FAULT_WITNESS.with(|fault| fault.replace(false)) {
-                    true => Err(fault_error()),
-                    false => self.control.record_highest(served.place()),
-                };
-                #[cfg(not(test))]
-                let witness = self.control.record_highest(served.place());
+                let witness = hooks::submit::witness_fails()
+                    .and_then(|()| self.control.record_highest(served.place()));
                 if let Err(error) = &witness {
                     tracing::error!(command = %of.command, zone = %of.zone, %error, "the ledger did not take the witness of a change of records either");
                 }
-                #[cfg(test)]
-                if witness.is_ok() && crashes_after(LandStep::Witness) {
+                if witness.is_ok() && hooks::submit::crash_after(LandStep::Witness).is_some() {
                     return Settled::Owed;
                 }
                 OwedKind::Applied {
@@ -915,55 +787,81 @@ impl crate::command::Locked<'_> {
     }
 }
 
+/// The readers and the owed changes that the tests of this crate take.
 #[cfg(test)]
-impl ConfigManager {
-    /// Owe a change of zone `id` served at `head` with no version known, whose row and command the
-    /// audit took, for a test of a writer of another module: its try reads both gone, and settles
-    /// it with no write of the ledger, with the head back at `head`.
-    #[allow(clippy::unwrap_used)]
-    pub(in crate::command) fn owe_audited_change_for_tests(&self, id: &zone::ZoneId, head: Head) {
-        let key = super::tests::submission(id.as_str(), "owed", None, "op").key();
-        let command = key.command([3; 16]).unwrap();
-        self.owe(id, OwedResult::landed(key, command, Served::forged(head)));
+mod testing {
+    use super::super::tests;
+    use super::{
+        Bound, ConfigManager, FAULT, Fault, Head, OwedKind, OwedResult, Served, Settled, Settling,
+        append_refused,
+    };
+
+    impl OwedResult {
+        /// The version and the body of a settlement `applied` that the ledger did not take, as
+        /// the live change built them, for a test that holds a recovered answer to it.
+        pub(in crate::command) fn applied_for_tests(
+            &self,
+        ) -> Option<(state::RecordsVersion, state::AnswerBody)> {
+            match &self.kind {
+                OwedKind::Applied { version, body, .. } => Some((*version, body.clone())),
+                _ => None,
+            }
+        }
     }
 
-    /// Owe the settlement `failed` of a change of zone `id` under the key `key`, whose append the
-    /// journal refused and which the ledger did not take, for a test of a writer of another
-    /// module: a pending row at the place after the journal as it stands, and its command at
-    /// `received`, as a landing leaves them. Its try writes the settlement to the ledger. The key
-    /// of its row comes back.
-    #[allow(clippy::unwrap_used)]
-    pub(in crate::command) fn owe_refused_change_for_tests(
-        &self,
-        id: &zone::ZoneId,
-        key: &str,
-    ) -> state::RecordKey {
-        let held = self.hold_applying().unwrap();
-        let revision = self.live.as_ref().unwrap().snapshot().revision;
-        let Ok(Bound::Journal(open)) =
-            self.bound_reading(id, revision.value(), &std::cell::Cell::new(false))
-        else {
-            panic!("zone {id} has no journal");
-        };
-        let before = open.before(revision.value());
-        let sent = super::tests::submission(id.as_str(), key, None, "op");
-        let state::RecordStart::Pending { outcomes, .. } = super::tests::pending() else {
-            unreachable!("pending() is pending");
-        };
-        let place = state::RecordPlace::new(before.intended().unwrap()).unwrap();
-        let state::RecordStarted::New(command) = super::tests::start(self, &sent, 110, |_| {
-            state::RecordStart::Pending { place, outcomes }
-        }) else {
-            panic!("a new row");
-        };
-        let settlement = append_refused(&command, "a test refuses the append").unwrap();
-        FAULT.with(|fault| fault.set(Some(Fault::BothFail)));
-        let of = Settling::new(sent.key(), &command, id, before);
-        assert!(matches!(
-            held.locked().settle(&of, settlement, 120),
-            Settled::Owed
-        ));
-        sent.key()
+    impl ConfigManager {
+        /// Owe a change of zone `id` served at `head` with no version known, whose row and command the
+        /// audit took, for a test of a writer of another module: its try reads both gone, and settles
+        /// it with no write of the ledger, with the head back at `head`.
+        #[allow(clippy::unwrap_used)]
+        pub(in crate::command) fn owe_audited_change_for_tests(
+            &self,
+            id: &zone::ZoneId,
+            head: Head,
+        ) {
+            let key = tests::submission(id.as_str(), "owed", None, "op").key();
+            let command = key.command([3; 16]).unwrap();
+            self.owe(id, OwedResult::landed(key, command, Served::forged(head)));
+        }
+
+        /// Owe the settlement `failed` of a change of zone `id` under the key `key`, whose append the
+        /// journal refused and which the ledger did not take, for a test of a writer of another
+        /// module: a pending row at the place after the journal as it stands, and its command at
+        /// `received`, as a landing leaves them. Its try writes the settlement to the ledger. The key
+        /// of its row comes back.
+        #[allow(clippy::unwrap_used)]
+        pub(in crate::command) fn owe_refused_change_for_tests(
+            &self,
+            id: &zone::ZoneId,
+            key: &str,
+        ) -> state::RecordKey {
+            let held = self.hold_applying().unwrap();
+            let revision = self.live.as_ref().unwrap().snapshot().revision;
+            let Ok(Bound::Journal(open)) =
+                self.bound_reading(id, revision.value(), &std::cell::Cell::new(false))
+            else {
+                panic!("zone {id} has no journal");
+            };
+            let before = open.before(revision.value());
+            let sent = tests::submission(id.as_str(), key, None, "op");
+            let state::RecordStart::Pending { outcomes, .. } = tests::pending() else {
+                unreachable!("pending() is pending");
+            };
+            let place = state::RecordPlace::new(before.intended().unwrap()).unwrap();
+            let state::RecordStarted::New(command) = tests::start(self, &sent, 110, |_| {
+                state::RecordStart::Pending { place, outcomes }
+            }) else {
+                panic!("a new row");
+            };
+            let settlement = append_refused(&command, "a test refuses the append").unwrap();
+            FAULT.with(|fault| fault.set(Some(Fault::BothFail)));
+            let of = Settling::new(sent.key(), &command, id, before);
+            assert!(matches!(
+                held.locked().settle(&of, settlement, 120),
+                Settled::Owed
+            ));
+            sent.key()
+        }
     }
 }
 
@@ -1193,13 +1091,13 @@ mod owed_tests {
             let held = Some(Head::Unsettled { known });
             assert_eq!(row.manager.head(&row.id), held);
             // The try of the writer finds a ledger that still fails.
-            owed::LEDGER_FAILS.with(|fails| fails.set(2));
+            crate::command::journal::hooks::owed::LEDGER_FAILS.with(|fails| fails.set(2));
             let refusal = row
                 .manager
                 .zones()
                 .submit_update(update("u2", add("b", 2)), UnixSeconds::new(300))
                 .expect_err("the zone owes a result");
-            owed::LEDGER_FAILS.with(|fails| fails.set(0));
+            crate::command::journal::hooks::owed::LEDGER_FAILS.with(|fails| fails.set(0));
             assert!(refusal.to_string().contains("owes the result"), "{refusal}");
             // A second entry is logged, and the first stays with its head.
             row.manager.owe(
@@ -1488,13 +1386,13 @@ mod tests {
                 "{reason}"
             );
             // The try of the writer finds a ledger that still fails.
-            owed::LEDGER_FAILS.with(|fails| fails.set(2));
+            crate::command::journal::hooks::owed::LEDGER_FAILS.with(|fails| fails.set(2));
             let refusal = row
                 .manager
                 .zones()
                 .submit_update(update("u2", add("b", 2)), UnixSeconds::new(300))
                 .expect_err("the zone owes a result");
-            owed::LEDGER_FAILS.with(|fails| fails.set(0));
+            crate::command::journal::hooks::owed::LEDGER_FAILS.with(|fails| fails.set(0));
             assert!(refusal.to_string().contains("owes the result"), "{refusal}");
         }
     }
@@ -1829,7 +1727,7 @@ mod landing {
     /// The next writers of the zone meet the barrier where their try finds a ledger that still
     /// fails: a client update and another change of records, each with no row.
     fn barred(manager: &ConfigManager, command: &CommandId) {
-        super::owed::LEDGER_FAILS.with(|fails| fails.set(2));
+        crate::command::journal::hooks::owed::LEDGER_FAILS.with(|fails| fails.set(2));
         let refused = manager
             .zones()
             .submit_update(update("u9", add("z", 9)), UnixSeconds::new(900))
@@ -1837,9 +1735,9 @@ mod landing {
         assert!(refused.to_string().contains("owes the result"), "{refused}");
         let u9 = CommandId::new("u9").unwrap();
         assert!(manager.control.get(&u9).unwrap().is_none(), "no row");
-        super::owed::LEDGER_FAILS.with(|fails| fails.set(2));
+        crate::command::journal::hooks::owed::LEDGER_FAILS.with(|fails| fails.set(2));
         let next = answer(manager, &submission("example-test", "k9", None, "op"), 900);
-        super::owed::LEDGER_FAILS.with(|fails| fails.set(0));
+        crate::command::journal::hooks::owed::LEDGER_FAILS.with(|fails| fails.set(0));
         assert!(
             matches!(&next, RecordChangeAnswer::Again {
                 status: 503,

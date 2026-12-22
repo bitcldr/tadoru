@@ -13,9 +13,10 @@ use tadoru_core::UnixSeconds;
 
 use tadoru_core::CommandState;
 
-use super::settle::{CRASH_AFTER, FAULT, Fault, LandStep, PANIC_AFTER};
+use super::LandStep;
 use super::tests::submission;
 use super::{ConfigManager, PANICKED, RecordChangeAnswer, RecordChangeOutcome};
+use crate::command::journal::hooks::submit::{CRASH_AFTER, FAULT, Fault, PANIC_AFTER};
 use crate::command::journal::record_change::RecordSubmission;
 use crate::command::journal::updates::tests::{
     add, add_room_zone, command as update, journal, other_command, restarted_recovered, serving,
@@ -670,7 +671,8 @@ fn a_row_that_turns_unreadable_under_the_lock_holds_every_zone() {
             })
         };
         match case {
-            "start" => super::settle::BEFORE_START.with(|before| *before.borrow_mut() = Some(hook)),
+            "start" => crate::command::journal::hooks::submit::BEFORE_START
+                .with(|before| *before.borrow_mut() = Some(hook)),
             _ => super::BEFORE_ADMISSION.with(|before| *before.borrow_mut() = Some(hook)),
         }
         let answered = answer(&manager, &sent, 200);
