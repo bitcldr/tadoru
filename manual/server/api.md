@@ -6790,6 +6790,7 @@ Whether the server is answering, and what it is answering with.
 | `revision` | integer | yes | The generation the query path is using. |
 | `secrets` | array of [`SecretHealth`](#schema-secrethealth) | no | Each secret of the node that is unreadable, not absent, with the word of why. No setting reads a secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where every secret is set or not set, and on the answer that needs no credential. |
 | `telemetry` | [`TelemetryHealth`](#schema-telemetryhealth) | no | Where the query log is asked to run and where it runs, why it is off, full or beside an old copy, and the health of its flow: retention, damage, set asides, uncounted hours, how far its writes are behind, and each wait or stop of its writes, its counts and its redactions. Absent on the answer that needs no credential, and where this build has no query log. |
+| `transfer_identity` | [`TransferIdentityHealth`](#schema-transferidentityhealth) | no | The client identity of zone transfers, while the identity in force does not read: its key does not match its certificate, its chain holds more than one certificate, or `current` of `pki/transfer-client/` under the state root does not name a generation that reads. While it does not, each try of a zone that shows a client certificate fails with `tls-no-identity`. The node never makes a new identity by itself, because a new one has a new pin that no primary knows. A repair by hand that puts back `current` and its generation keeps the pin and takes effect at the next start, and `POST /api/node/transfer-identity` with `{"replace": true}` makes a new identity with a new pin. Absent where the node has no identity, where it reads, where the store is not open, which `GET /api/node/transfer-identity` then opens or names, and on the answer that needs no credential. |
 | `tsig_keys` | [`TsigKeysHealth`](#schema-tsigkeyshealth) | no | Why the key file of TSIG, `secrets/tsig/keys.toml` under the state root, does not read. While it does not, the server holds no TSIG key at all, and a change of the keys is refused until a read of the file passes again. Fix the owner, the mode or the text of the file, or remove it. A fix by hand takes effect at the next start, or at the next change of the keys, which reads the file again first. `unsettled` clears the same way: the next start or the next change of the keys reads the disk again. Absent where the file reads or is absent, and on the answer that needs no credential. |
 | `upstreams` | integer | yes | How many upstreams are configured. |
 | `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A secondary zone with no copy yet, or whose copy expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. Absent where every zone takes updates. |
@@ -9354,6 +9355,28 @@ with a fixed reader of its own, so this type is for the document alone.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `replace` | boolean | no | `true` makes a new identity in the place of the one in force, readable or not, with a new pin. Each primary that pins the old one then refuses this node until it gets the new pin. `false`, or no member, makes one only where none is in force. |
+
+<a id="schema-transferidentityhealth"></a>
+
+### TransferIdentityHealth
+
+The client identity of zone transfers that does not read. Each caller that reads the whole
+report reads `state`. Only an admin, and on the socket the server's own user or root, also
+reads `reason`, which names paths under the state root, as `GET /api/node/transfer-identity`
+gives it to the same callers.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `reason` | string | no | Why the identity does not read, with paths under the state root and fixed words, and no text of a file. Only an admin reads it, and on the socket a caller that sends no credential and whom the kernel names as the server's own user or root. A viewer and an operator read `state` alone. |
+| `state` | [`TransferIdentityHealthState`](#schema-transferidentityhealthstate) | yes | The state of the identity: `unreadable`, the one state that the health names. |
+
+<a id="schema-transferidentityhealthstate"></a>
+
+### TransferIdentityHealthState
+
+The state of a client identity of transfers that the health names. The set is closed.
+
+One of `unreadable`.
 
 <a id="schema-transferidentitymade"></a>
 

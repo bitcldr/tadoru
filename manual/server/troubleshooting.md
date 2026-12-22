@@ -1014,7 +1014,10 @@ key opens it and makes the identity.
 
 Where the identity in force does not read, the log warns `zone <id> shows the client identity of
 transfers, which does not read`, and the revision goes on. The server never makes a new identity in
-its place by itself, because a new one has a new pin that no primary knows.
+its place by itself, because a new one has a new pin that no primary knows. `GET /api/health` names
+such an identity as `transfer_identity`: every caller that reads the whole report, with a
+credential or on the socket, reads its `state`, `unreadable`, and only an admin, or the socket of
+the server's own user, also reads its `reason`.
 
 ### A client identity that the API will not show or make
 
@@ -1035,7 +1038,8 @@ For `transfer-identity-unreadable` and `transfer-identity-unopened`, an admin, o
 server's own user, reads the reason in `detail`, with the paths under the state root. An operator
 reads only that the identity does not read, or that the store did not open, and that an admin sees
 the reason. The warnings of the log name no reason either, because an operator reads the recent
-lines of the log.
+lines of the log. `transfer_identity` of `GET /api/health` gives the same reason to the same
+callers, and its `state` alone to every other caller that reads the whole report.
 
 `POST /api/node/transfer-identity` makes the identity, and with `{"replace": true}` makes a new one
 in the place of the one in force, readable or not. `{"replace": false}` is the same as `{}`, and any

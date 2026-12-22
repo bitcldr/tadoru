@@ -2,9 +2,12 @@
 //! word of the kernel and as an operator. A node that made no identity answers 404. A revision that
 //! shows the identity makes it, and the route shows it. A fresh process over a store whose chain
 //! does not read answers 503 `transfer-identity-unreadable`, and one over a store of a wrong mode
-//! answers 503 `transfer-identity-unopened`. No answer and no line of the log holds a byte of the
-//! chain or the absolute state root, and an operator reads the reason neither in the answer nor in
-//! the recent lines of the log. A make and a replace through the route keep one generation across
+//! answers 503 `transfer-identity-unopened`. A `current` that names no generation, or a directory
+//! at `current`, is unreadable too. The health names an identity that does not read, with its
+//! reason for the socket's word and its state alone for the operator, and names no store that did
+//! not open. No answer and no line of the log holds a byte of the chain or the absolute state
+//! root, and an operator reads the reason neither in the answer nor in the recent lines of the
+//! log. A make and a replace through the route keep one generation across
 //! a restart, and no answer and no line of the log holds a key.
 
 #![allow(clippy::expect_used)]
@@ -314,9 +317,11 @@ impl Roots {
     /// One run over a store that does not serve, of the problem `kind` whose `detail` for a full
     /// view starts with `full`: the reason that the socket's word reads, what the operator reads
     /// in the answers and in the recent lines of the log once those hold each of `wanted`, and
-    /// the answer of the socket. With `revise`, the zone that shows the identity is written by hand
-    /// once the server runs, and the operator reads the health once the store refused the revision
-    /// of that edit.
+    /// the answers of the socket. After the read, the health names an identity that does not
+    /// read, with the same reason on the socket and with no reason for the operator, and names no
+    /// store that did not open. With `revise`, the zone that shows the identity is written by
+    /// hand once the server runs, and the operator reads the health once the store refused the
+    /// revision of that edit.
     fn refused(
         &self,
         run: usize,
@@ -326,6 +331,12 @@ impl Roots {
         revise: bool,
     ) -> Refused {
         let server = self.start(run);
+        // A start over an identity that does not read opens the store itself, so the health names
+        // it before any read of the route could open the store.
+        let started = match kind {
+            "unreadable" => Some(self.started_unreadable()),
+            _ => None,
+        };
         let (status, body) = self.read();
         assert_eq!(status, 503, "{body}");
         let problem = json(&body);
@@ -348,7 +359,22 @@ impl Roots {
             self.request("GET /api/node/transfer-identity", Some(&operator), "");
         assert_eq!(status, 503, "{answer}");
         assert_eq!(json(&answer)["type"], problem["type"], "{answer}");
-        let mut answers = vec![answer];
+        // The rest of the health names paths under the state root, so the entry alone is kept.
+        let socket_health = self.identity_health(None);
+        let operator_health = self.identity_health(Some(&operator));
+        match kind {
+            "unreadable" => {
+                let entry = serde_json::json!({"state": "unreadable", "reason": reason});
+                assert_eq!(started.as_ref(), Some(&entry));
+                assert_eq!(socket_health, entry);
+                assert_eq!(operator_health, serde_json::json!({"state": "unreadable"}));
+            }
+            _ => {
+                assert_eq!(socket_health, serde_json::Value::Null);
+                assert_eq!(operator_health, serde_json::Value::Null);
+            }
+        }
+        let mut answers = vec![answer, operator_health.to_string()];
         if revise {
             self.show();
             answers.push(self.refusal(&operator));
@@ -359,8 +385,33 @@ impl Roots {
             reason,
             operator: answers,
             ring,
-            socket: body,
+            socket: vec![body, socket_health.to_string()],
         }
+    }
+
+    /// The entry of the health for the socket's word, once it names an identity that does not
+    /// read, polled within [`LIMIT`] before any read of the route.
+    fn started_unreadable(&self) -> serde_json::Value {
+        let began = Instant::now();
+        loop {
+            let entry = self.identity_health(None);
+            if entry["state"] == "unreadable" && entry["reason"].is_string() {
+                return entry;
+            }
+            assert!(
+                began.elapsed() < LIMIT,
+                "the start named no identity that does not read: {entry}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The entry `transfer_identity` of `GET /api/health`, in `session` where given, else for the
+    /// socket's word: `null` where the health names none.
+    fn identity_health(&self, session: Option<&Session>) -> serde_json::Value {
+        let (status, _, body) = self.request("GET /api/health", session, "");
+        assert_eq!(status, 200, "{body}");
+        json(&body)["transfer_identity"].clone()
     }
 }
 
@@ -370,7 +421,8 @@ struct Refused {
     /// Each answer that the operator read.
     operator: Vec<String>,
     ring: Vec<String>,
-    socket: String,
+    /// Each answer that the socket's word read.
+    socket: Vec<String>,
 }
 
 /// A session of the operator `olga`.
@@ -431,20 +483,7 @@ fn a_node_with_no_identity_answers_absent() {
 fn a_chain_that_does_not_read_is_unreadable_and_repeats_nothing() {
     let roots = Roots::new(true);
     let server = roots.start(0);
-    // The start makes the identity in the bind half of its first revision, which can end after
-    // the socket serves: until then the read is 404.
-    let began = Instant::now();
-    let made = loop {
-        let (status, body) = roots.read();
-        match status {
-            200 => break body,
-            404 => {}
-            _ => panic!("{status}: {body}"),
-        }
-        assert!(began.elapsed() < LIMIT, "the revision made no identity");
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let made = json(&made);
+    let made = made(&roots);
     let pin = made["public_key_sha256"].as_str().expect("a pin");
     assert_eq!(pin.len(), 44, "{made}");
     let certificate = made["certificate"].as_str().expect("a certificate");
@@ -507,6 +546,55 @@ fn a_chain_that_does_not_read_is_unreadable_and_repeats_nothing() {
     set_mode(&pointer, 0o600);
 
     holds_back(&roots, &[&unreadable, &unopened, &failed], 4);
+}
+
+/// The identity that the first revision of a node that shows it made, as the route shows it. The
+/// start makes it in the bind half of that revision, which can end after the socket serves: until
+/// then the read is 404.
+fn made(roots: &Roots) -> serde_json::Value {
+    let began = Instant::now();
+    loop {
+        let (status, body) = roots.read();
+        match status {
+            200 => return json(&body),
+            404 => {}
+            _ => panic!("{status}: {body}"),
+        }
+        assert!(began.elapsed() < LIMIT, "the revision made no identity");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A `current` that names a generation that is not there, and a directory at `current`, each in a
+/// fresh process: the read is 503 `transfer-identity-unreadable`, the health on the socket names
+/// the identity with the reason of the read, and the operator reads the state alone. The
+/// directory at `current` stays, and so does the generation. No answer and no line of the log
+/// holds the reason for the operator or the absolute state root. Breaks: name a store that did
+/// not open in the health, or give the reason to the operator; map a directory at `current` to a
+/// store that did not open.
+#[test]
+fn a_pointer_to_no_generation_is_unreadable_in_the_health() {
+    let roots = Roots::new(true);
+    let server = roots.start(0);
+    made(&roots);
+    roots.stop(server);
+    roots.add_operator();
+    let store = roots.store();
+    let serial = current(&store);
+    let wanted = [
+        "the client identity of transfers does not read, so the start keeps every directory of its store",
+        "zone corp shows the client identity of transfers, which does not read",
+    ];
+    let full = "the client identity of transfers does not read: ";
+    std::fs::write(store.join("current"), "9999999999\n").expect("current");
+    let missing = roots.refused(1, "unreadable", full, &wanted, false);
+    assert!(store.join(&serial).is_dir(), "the generation stays");
+    std::fs::remove_file(store.join("current")).expect("current goes");
+    std::fs::create_dir(store.join("current")).expect("a directory at current");
+    let directory = roots.refused(2, "unreadable", full, &wanted, false);
+    assert!(store.join("current").is_dir(), "the directory stays");
+    assert!(store.join(&serial).is_dir(), "the generation stays");
+    holds_back(&roots, &[&missing, &directory], 3);
 }
 
 /// Set the mode of `path`.
@@ -591,7 +679,11 @@ fn holds_back(roots: &Roots, refused: &[&Refused], runs: usize) {
     // The start names other files under the state root, such as the setup token, so the lines of
     // the identity alone are held to it: each names the transfers.
     let answers = refused.iter().flat_map(|refused| {
-        std::iter::once(refused.socket.as_str()).chain(refused.operator.iter().map(String::as_str))
+        refused
+            .socket
+            .iter()
+            .chain(&refused.operator)
+            .map(String::as_str)
     });
     let lines = refused
         .iter()

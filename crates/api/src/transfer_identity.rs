@@ -274,6 +274,12 @@ impl IdentityControl {
         }
     }
 
+    /// What the door knows now, as the health reads it: no file, no wait, and no open of a store
+    /// that is not open.
+    pub(crate) fn known(&self) -> TransferIdentityLook {
+        self.door.known()
+    }
+
     /// The look of the door. A store that is open answers at once. Else the read takes the one
     /// open permit and opens the store on a blocking thread, within the one wait of the read. The
     /// store admits the open until three quarters of that wait, so an open that it lets in late

@@ -115,6 +115,20 @@ pub struct Health {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub tsig_keys: Option<TsigKeysHealth>,
+    /// The client identity of zone transfers, while the identity in force does not read: its key
+    /// does not match its certificate, its chain holds more than one certificate, or `current` of
+    /// `pki/transfer-client/` under the state root does not name a generation that reads. While
+    /// it does not, each try of a zone that shows a client certificate fails with
+    /// `tls-no-identity`. The node never makes a new identity by itself, because a new one has a
+    /// new pin that no primary knows. A repair by hand that puts back `current` and its generation
+    /// keeps the pin and takes effect at the next start, and `POST /api/node/transfer-identity`
+    /// with `{"replace": true}` makes a new identity with a new pin. Absent where the node has no
+    /// identity, where it reads, where the store is not open, which
+    /// `GET /api/node/transfer-identity` then opens or names, and on the answer that needs no
+    /// credential.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub transfer_identity: Option<TransferIdentityHealth>,
     /// Each served listener with a device whose sockets do not all hold the index of the device
     /// of the name of its entry, as the server last read them, every 10 seconds.
     /// It lists the faults that a read saw, not
@@ -408,6 +422,48 @@ impl From<tadoru_core::TsigFileFault> for TsigKeysReason {
             TsigFileFault::DirectoryWrongMode => Self::DirectoryWrongMode,
             TsigFileFault::DirectoryUnread => Self::DirectoryUnread,
             TsigFileFault::Unsettled => Self::Unsettled,
+        }
+    }
+}
+
+/// The client identity of zone transfers that does not read. Each caller that reads the whole
+/// report reads `state`. Only an admin, and on the socket the server's own user or root, also
+/// reads `reason`, which names paths under the state root, as `GET /api/node/transfer-identity`
+/// gives it to the same callers.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct TransferIdentityHealth {
+    /// The state of the identity: `unreadable`, the one state that the health names.
+    pub state: TransferIdentityHealthState,
+    /// Why the identity does not read, with paths under the state root and fixed words, and no
+    /// text of a file. Only an admin reads it, and on the socket a caller that sends no credential
+    /// and whom the kernel names as the server's own user or root. A viewer and an operator read
+    /// `state` alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub reason: Option<String>,
+}
+
+/// The state of a client identity of transfers that the health names. The set is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferIdentityHealthState {
+    /// The store opened, and the identity in force does not read.
+    Unreadable,
+}
+
+impl TransferIdentityHealth {
+    /// The entry of `look`, as `sees` reads it: one where the identity in force does not read, and
+    /// none for any other state.
+    fn of(look: &crate::transfer_identity::TransferIdentityLook, sees: Sees) -> Option<Self> {
+        match look {
+            crate::transfer_identity::TransferIdentityLook::Unreadable(reason) => Some(Self {
+                state: TransferIdentityHealthState::Unreadable,
+                reason: match sees {
+                    Sees::Full => Some(reason.clone()),
+                    Sees::Coarse => None,
+                },
+            }),
+            _ => None,
         }
     }
 }
@@ -1156,6 +1212,12 @@ pub(super) async fn health(
                 reason: fault.into(),
             })
         }),
+        // What the door knows now, with no file, no wait and no open, so the health never waits
+        // on the store of the identity.
+        transfer_identity: state
+            .transfer_identity
+            .as_ref()
+            .and_then(|control| TransferIdentityHealth::of(&control.known(), sees)),
         listener_devices: state
             .listener_devices
             .as_ref()
@@ -1368,6 +1430,11 @@ mod telemetry_health_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "tsig_health_tests.rs"]
 mod tsig_health_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "transfer_identity_health_tests.rs"]
+mod transfer_identity_health_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
