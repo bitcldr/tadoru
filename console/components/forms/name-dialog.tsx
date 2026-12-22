@@ -17,6 +17,8 @@ type NameDialogProps = {
   // The form has slid out. The panel that it replaced, such as the path of
   // an answer, comes back then (FormDrawer).
   onClosed?: () => void
+  // Where the focus goes as the drawer closes, as in FormDrawer.
+  finalFocus?: () => HTMLElement | boolean | null
   list: "block" | "allow"
   // The name to edit, or none for a new one.
   entry: Entry | undefined
@@ -39,7 +41,7 @@ type NameDialogProps = {
   lines?: ReactNode
 }
 
-type FormProps = Omit<NameDialogProps, "open" | "onClosed" | "words" | "onClose"> & { done: string }
+type FormProps = Omit<NameDialogProps, "open" | "onClosed" | "finalFocus" | "words" | "onClose"> & { done: string }
 
 // One blocked or allowed name in the form drawer: "Name" and
 // "Note". On the Rules page, "Done" puts it in the draft, and "Save changes"
@@ -47,7 +49,7 @@ type FormProps = Omit<NameDialogProps, "open" | "onClosed" | "words" | "onClose"
 // wins, as the user types. The query log opens it from the path panel, and
 // there it shows alone: the panel hides until the form is gone, and the focus
 // goes back to the button that opened it.
-export function NameDialog({ open, onClosed, words, onClose, ...rest }: NameDialogProps) {
+export function NameDialog({ open, onClosed, finalFocus, words, onClose, ...rest }: NameDialogProps) {
   const { t } = useTranslation()
   const { list, entry } = rest
   const title = words ? (
@@ -61,6 +63,7 @@ export function NameDialog({ open, onClosed, words, onClose, ...rest }: NameDial
     <FormDrawer
       open={open}
       onClosed={onClosed}
+      finalFocus={finalFocus}
       // A long name breaks anywhere, so the title fits a phone.
       title={<span className="leading-snug break-all">{title}</span>}
       description={words?.about ?? t("rules.dialog.about")}

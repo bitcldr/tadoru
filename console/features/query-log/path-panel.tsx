@@ -1,11 +1,18 @@
-import { RiCloseLine } from "@remixicon/react"
+import { RiArrowUpSLine, RiCloseLine } from "@remixicon/react"
 import { useQuery } from "@tanstack/react-query"
-import { type RefObject, useState } from "react"
+import { type RefObject, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
 import { Stop } from "@/components/path/stops"
-import { Button, buttonVariants } from "@/components/ui/button"
+import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { useSession } from "@/contexts/session"
 import { type DevicePolicy, devicesQuery } from "@/lib/api/devices"
@@ -21,7 +28,7 @@ import { typeInfoKey } from "@/lib/path-line"
 import { HIDDEN_KEY, present, type ResultColor, resultInfoKey, resultOf, typeName } from "@/lib/query-rows"
 import { ruleActionOf } from "@/features/query-log/rule-add"
 import { pathHidden, pathView } from "@/features/query-log/path-view"
-import { RuleButton } from "@/features/query-log/rule-button"
+import { RuleForm, type RuleFormHandle } from "@/features/query-log/rule-form"
 import { nameTargetOf, searchTargetOf } from "@/features/query-log/search-link"
 
 // The color of the stop of the decision. A state color marks its state, and
@@ -113,11 +120,6 @@ function PathBody({ row, rowOpen, range, sort, devices, now, onFormShown }: Path
   const { t, i18n } = useTranslation()
   const path = pathOf(row, devices, i18n.language)
   const decisionColor = resultOf(row).color
-  // Only a role that may write sees "Allow this name" or "Block this name".
-  const session = useSession()
-  const rule = ruleActionOf(row, session?.identity.role ?? null)
-  const search = searchTargetOf(row, devices)
-  const unnamed = nameTargetOf(row, devices, session?.identity.role ?? null)
   return (
     <>
       <SheetHeader className="pr-12">
@@ -145,35 +147,69 @@ function PathBody({ row, rowOpen, range, sort, devices, now, onFormShown }: Path
         ))}
         <Stop label={t("queries.path.stop.answer")} stop={path.answer} last />
       </ol>
-      {present(row.client) || rule !== null ? (
-        <div className="flex flex-wrap gap-2 px-4 pb-4">
-          {rule === null ? null : (
-            <RuleButton key={`${rule.list} ${rule.name}`} action={rule} rowOpen={rowOpen} onShown={onFormShown} />
-          )}
-          {unnamed === null ? null : (
-            <NavLink {...nameDeviceHref(unnamed)} className={cn(buttonVariants({ variant: "outline" }))}>
-              {t("queries.path.nameDevice")}
-            </NavLink>
-          )}
-          {present(row.client) ? (
-            <NavLink
-              {...logHref({ ...sort, range, device: row.client })}
-              resetScroll={false}
-              // cn lets the border of the outline win over the transparent border of every button.
-              className={cn(buttonVariants({ variant: "outline" }))}
-            >
-              {t("queries.path.byDevice")}
-            </NavLink>
-          ) : null}
-          {/* A name or an address that privacy hides gives no search. */}
-          {search === null ? null : (
-            <NavLink {...searchHref(search)} className={cn(buttonVariants({ variant: "outline" }))}>
-              {t("queries.path.searchLists")}
-            </NavLink>
-          )}
-        </div>
-      ) : null}
+      <PathActions row={row} rowOpen={rowOpen} log={{ ...sort, range }} devices={devices} onFormShown={onFormShown} />
     </>
+  )
+}
+
+type PathActionsProps = Pick<PathBodyProps, "row" | "rowOpen" | "devices" | "onFormShown"> & {
+  // The range and the sort of the page, which "Show queries of this device" keeps.
+  log: Pick<LogFilters, "range" | "sort" | "order">
+}
+
+// The menu "Actions" in a bar that stays at the bottom of the panel, as the buttons of a form do: what the user can do with the name, and then with the device.
+// Only a role that may write gets the rule of the name and "Name this device". A name or an address
+// that privacy hides gives no item, and a row with no item has no menu.
+function PathActions({ row, rowOpen, log, devices, onFormShown }: PathActionsProps) {
+  const { t } = useTranslation()
+  const role = useSession()?.identity.role ?? null
+  const trigger = useRef<HTMLButtonElement>(null)
+  const form = useRef<RuleFormHandle>(null)
+  const rule = ruleActionOf(row, role)
+  const search = searchTargetOf(row, devices)
+  const unnamed = nameTargetOf(row, devices, role)
+  const { client } = row
+  if (rule === null && search === null && !present(client)) return null
+  return (
+    <div className="bg-popover sticky bottom-0 mt-auto flex justify-end border-t p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+      <DropdownMenu>
+        <DropdownMenuTrigger ref={trigger} render={<Button variant="outline" />}>
+          {t("queries.path.actions")}
+          <RiArrowUpSLine aria-hidden="true" data-icon="inline-end" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="top" align="end" className="w-auto">
+          {rule === null ? null : (
+            <DropdownMenuItem onClick={() => form.current?.open()}>{t(`queries.rule.${rule.list}`)}</DropdownMenuItem>
+          )}
+          {search === null ? null : (
+            <DropdownMenuItem render={<NavLink {...searchHref(search)} />}>
+              {t("queries.path.searchLists")}
+            </DropdownMenuItem>
+          )}
+          {(rule !== null || search !== null) && present(client) ? <DropdownMenuSeparator /> : null}
+          {unnamed === null ? null : (
+            <DropdownMenuItem render={<NavLink {...nameDeviceHref(unnamed)} />}>
+              {t("queries.path.nameDevice")}
+            </DropdownMenuItem>
+          )}
+          {present(client) ? (
+            <DropdownMenuItem render={<NavLink {...logHref({ ...log, device: client })} resetScroll={false} />}>
+              {t("queries.path.byDevice")}
+            </DropdownMenuItem>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {rule === null ? null : (
+        <RuleForm
+          key={`${rule.list} ${rule.name}`}
+          ref={form}
+          trigger={trigger}
+          action={rule}
+          rowOpen={rowOpen}
+          onShown={onFormShown}
+        />
+      )}
+    </div>
   )
 }
 

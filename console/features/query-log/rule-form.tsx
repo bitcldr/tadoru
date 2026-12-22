@@ -1,11 +1,10 @@
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { useEffect, useRef, useState } from "react"
+import { type Ref, type RefObject, useEffect, useImperativeHandle, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
 import { NameDialog } from "@/components/forms/name-dialog"
-import { Button } from "@/components/ui/button"
 import type { Problem } from "@/lib/api/problem"
 import { settingsQuery } from "@/lib/api/settings"
 import type { Pending } from "@/lib/drafts/draft"
@@ -28,19 +27,29 @@ import {
   startRuleAdd,
 } from "@/features/query-log/rule-add"
 
-// "Allow this name" or "Block this name", and its form. The form opens in the
-// form drawer, and it shows alone: the path panel hides while the form is on
+// The most frames that wait for the panel to show again.
+const FOCUS_FRAMES = 30
+
+// Opens the form, for the item of the menu.
+export type RuleFormHandle = { open: () => void }
+
+// The form of "Allow this name" or "Block this name", which an item of the menu "Actions" of the
+// path panel opens (`ref`). It opens in the form drawer, and it shows alone: the path panel hides while the form is on
 // screen (`onShown`, `pathView`), and comes back as the form has slid out,
-// whatever closed it. The focus goes back to this button. The
+// whatever closed it. The focus goes back to the button of the menu (`trigger`). The
 // form reads blocking.toml as it opens, and "Add" saves the one name at
 // once, through the mutation of the Rules page: the same tag, key, conflict
 // and toasts. While the save runs, nothing closes the drawer. The page shows
-// the button only to a role that may write.
-export function RuleButton({
+// the item only to a role that may write.
+export function RuleForm({
+  ref,
+  trigger,
   action,
   rowOpen,
   onShown,
 }: {
+  ref: Ref<RuleFormHandle>
+  trigger: RefObject<HTMLButtonElement | null>
   action: RuleAction
   rowOpen: boolean
   onShown: (shown: boolean) => void
@@ -61,20 +70,28 @@ export function RuleButton({
   const [floor, setFloor] = useState(0)
   const [line, setLine] = useState<Phrase | null>(null)
   const [refusal, setRefusal] = useState<Problem | null>(null)
-  const button = useRef<HTMLButtonElement>(null)
   const [back, setBack] = useState(0)
   // The panel of this render, for the end of a slide-out that comes later.
   const rowOpenNow = useRef(rowOpen)
   useEffect(() => {
     rowOpenNow.current = rowOpen
   }, [rowOpen])
-  // A button that goes away with its form on screen leaves the panel shown.
+  // A form that goes away while it is on screen leaves the panel shown.
   useEffect(() => () => onShown(false), [onShown])
   useEffect(() => {
     if (back === 0) return
-    const id = requestAnimationFrame(() => button.current?.focus())
+    // The panel comes back with a transition, and a button that is still out of sight takes no focus. So
+    // each frame tries again until the button has it, for a few frames at most.
+    let id = 0
+    let left = FOCUS_FRAMES
+    const focus = () => {
+      trigger.current?.focus()
+      left -= 1
+      if (document.activeElement !== trigger.current && left > 0) id = requestAnimationFrame(focus)
+    }
+    id = requestAnimationFrame(focus)
     return () => cancelAnimationFrame(id)
-  }, [back])
+  }, [back, trigger])
   const pending = useRef<Pending<ListsBody> | null>(null)
   const query = useQuery({ ...settingsQuery("blocking"), enabled: openedAt !== null })
   const saver = useMutation(listsSave(BLOCKING_LISTS))
@@ -95,6 +112,8 @@ export function RuleButton({
     onShown(true)
   }
 
+  useImperativeHandle(ref, () => ({ open }))
+
   function close() {
     stamp.current = null
     setOpenedAt(null)
@@ -102,7 +121,7 @@ export function RuleButton({
 
   // The form has slid out: the panel may come back, unless the form opened
   // again while it slid.
-  // The focus goes back to the button one frame later (`back`): a hidden
+  // The focus goes back to the button a frame or more later (`back`): a hidden
   // button cannot take it, and the focus that Base UI returns comes before
   // the panel is on screen again.
   function slidOut() {
@@ -154,39 +173,36 @@ export function RuleButton({
 
   const names = read.kind === "ready" ? ruleNames(read.read.settings, list) : { taken: [], other: [] }
   return (
-    <>
-      <Button ref={button} variant="outline" onClick={open}>
-        {t(`queries.rule.${list}`)}
-      </Button>
-      <NameDialog
-        open={openedAt !== null}
-        list={list}
-        entry={undefined}
-        start={action.name}
-        taken={names.taken}
-        removed={[]}
-        other={names.other}
-        words={{
-          title: t(`queries.rule.${list}`),
-          about: t(`queries.rule.about.${list}`),
-          done: t(`queries.rule.add.${list}`),
-        }}
-        busy={busy}
-        sending={ruleSending(saver.isPending, sentFor, openedAt)}
-        onClosed={slidOut}
-        lines={
-          <>
-            <ProblemLines problem={read.kind === "failed" ? read.problem : refusal} />
-            {line === null ? null : (
-              <p role="status" className="text-ochre text-sm">
-                {t(line.key, line.values)}
-              </p>
-            )}
-          </>
-        }
-        onClose={close}
-        onDone={(entry) => void add(entry)}
-      />
-    </>
+    <NameDialog
+      open={openedAt !== null}
+      list={list}
+      entry={undefined}
+      start={action.name}
+      taken={names.taken}
+      removed={[]}
+      other={names.other}
+      words={{
+        title: t(`queries.rule.${list}`),
+        about: t(`queries.rule.about.${list}`),
+        done: t(`queries.rule.add.${list}`),
+      }}
+      busy={busy}
+      sending={ruleSending(saver.isPending, sentFor, openedAt)}
+      onClosed={slidOut}
+      // The item of the menu that opened the form is gone, so slidOut alone moves the focus.
+      finalFocus={() => false}
+      lines={
+        <>
+          <ProblemLines problem={read.kind === "failed" ? read.problem : refusal} />
+          {line === null ? null : (
+            <p role="status" className="text-ochre text-sm">
+              {t(line.key, line.values)}
+            </p>
+          )}
+        </>
+      }
+      onClose={close}
+      onDone={(entry) => void add(entry)}
+    />
   )
 }

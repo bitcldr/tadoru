@@ -2301,6 +2301,7 @@
     "path": {
       "title": "Path of this answer",
       "description": "The query for {{name}}, record type {{type}}",
+      "actions": "Actions",
       "nameDevice": "Name this device",
       "byDevice": "Show queries of this device",
       "searchLists": "Search lists for this name",

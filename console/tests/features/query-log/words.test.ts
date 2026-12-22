@@ -100,6 +100,8 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["queries.clear.devicesStill", "{{count, number}} newer rows still hold a device."],
   ["queries.clear.stillClearing", "The server still clears the rows. Reload in a minute."],
   ["queries.path.title", "Path of this answer"],
+  ["queries.path.actions", "Actions"],
+  ["queries.path.nameDevice", "Name this device"],
   ["queries.path.byDevice", "Show queries of this device"],
   ["queries.path.searchLists", "Search lists for this name"],
   ["queries.path.close", "Close"],
