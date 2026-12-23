@@ -1,6 +1,7 @@
 //! Shared domain types: cache keys, access lists, clients, command ids, the clock gate, the
 //! revision of the configuration, times of the wall clock, the destinations of a query, the class
-//! of an address, and the keys of TSIG with their HMAC.
+//! of an address, the bands of time that the statistics count in, and the keys of TSIG with their
+//! HMAC.
 //!
 //! This crate exists to keep dependency arrows pointing one way (for example, cache keys live here
 //! so `resolver` can depend on `cache` and never the reverse).
@@ -10,6 +11,9 @@ pub mod acme;
 pub mod address;
 pub mod aname;
 pub mod anchors;
+pub mod bands;
+#[cfg(test)]
+mod bands_tests;
 pub mod blocked;
 pub mod cached;
 pub mod certificate;

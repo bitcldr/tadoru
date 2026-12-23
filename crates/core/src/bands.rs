@@ -9,6 +9,9 @@
 //! Band 0 holds every answer under 100 µs, a 0 included. Bands 1 to 40 are eight a decade up to
 //! 10 s, and two finite edges next to each other differ by at most 34 %. Band 41 holds 10 s and
 //! more.
+//!
+//! The files of the query log keep a count for each band and no edge. So the edges and their number
+//! are part of the format of those files, and a change of one gives stored counts another meaning.
 
 /// How many bands an hour keeps.
 pub const BANDS: usize = 42;

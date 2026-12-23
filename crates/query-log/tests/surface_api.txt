@@ -22,14 +22,6 @@ backup.rs impl std fmt Debug for PendingRequest
 backup.rs impl std fmt Debug for TargetRedactions
 backup.rs trait CutHold
 backup/staged.rs - staged_segments
-bands.rs - band_of
-bands.rs - const BANDS
-bands.rs - const EDGES_US
-bands.rs - nearest_rank
-bands.rs Band at
-bands.rs Sums percentile
-bands.rs Sums total
-bands.rs impl Default for Sums
 column.rs Column from_label
 column.rs Column label
 count.rs OneIn const EVERY

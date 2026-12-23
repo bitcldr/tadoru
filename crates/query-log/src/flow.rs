@@ -59,6 +59,8 @@ mod start_bound_tests;
 #[cfg(test)]
 mod stop_tests;
 #[cfg(test)]
+mod stored_bands_tests;
+#[cfg(test)]
 pub(crate) mod testing;
 #[cfg(test)]
 mod transport_tests;

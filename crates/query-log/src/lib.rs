@@ -48,6 +48,10 @@ mod cursor;
 mod kept;
 #[cfg(test)]
 mod kept_tests;
+/// The bands of time that the files of the log count in. They are in `tadoru-core`, so a crate that
+/// the log does not know can count in the same bands.
+pub use tadoru_core::bands;
+
 pub use answers::{
     BlockedRanked, BlockedTop, Breakdown, Hourly, Latency, OTHER, REMAINDER, Ranked, RankedTop,
     TOP_CODES_PER_HOUR, TOP_TYPES_PER_HOUR, Tallied, Top, Transports,
@@ -56,9 +60,6 @@ pub use column::Column;
 pub use count::{OneIn, QueryCount};
 pub use kept::Kept;
 pub mod backup;
-pub mod bands;
-#[cfg(test)]
-mod bands_tests;
 pub mod flow;
 // The inside of the segment log: the frames, the segments, the rollups, the index, retention and
 // the durable layer. They give rows, lists and files with no lease of the barrier of a redaction,

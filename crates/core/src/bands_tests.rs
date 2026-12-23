@@ -1,5 +1,5 @@
-//! The bands of time of an hour (`bands.rs`): the edges, the band of a time, the blob of
-//! the file and the band of the nearest rank.
+//! The bands of time of an hour (`bands.rs`): the edges, the band of a time and the band of the
+//! nearest rank.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -7,6 +7,22 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 use super::bands::*;
+
+/// Each edge is the one that the files of the query log were counted with. No edge moves without a
+/// new format of those files. Breaks: move any edge by 1; add or remove one.
+#[test]
+fn the_edges_are_those_of_the_files() {
+    assert_eq!(BANDS, 42);
+    assert_eq!(
+        EDGES_US,
+        [
+            100, 133, 178, 237, 316, 422, 562, 750, 1_000, 1_330, 1_780, 2_370, 3_160, 4_220,
+            5_620, 7_500, 10_000, 13_300, 17_800, 23_700, 31_600, 42_200, 56_200, 75_000, 100_000,
+            133_000, 178_000, 237_000, 316_000, 422_000, 562_000, 750_000, 1_000_000, 1_330_000,
+            1_780_000, 2_370_000, 3_160_000, 4_220_000, 5_620_000, 7_500_000, 10_000_000,
+        ]
+    );
+}
 
 /// The edges rise from 100 µs to 10 s, and two edges next to each other differ by at most 34 %.
 /// Break: write 1_780 as 1_870, and the step from 1_330 passes 1.34.
