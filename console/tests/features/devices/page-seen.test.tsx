@@ -117,11 +117,11 @@ test("a link of the query log opens the form with its address, and leaves the ad
 test("a link with an address that has a name, or for a viewer, opens no form", async () => {
   await mount({ add: "192.0.2.10" })
   await waitFor(() => assert.deepEqual(address.get(), {}))
-  assert.equal(screen.queryByRole("dialog"), null)
+  assert.equal(screen.queryByRole("dialog") === null, true)
   session.role = "viewer"
   await mount({ add: "192.0.2.31" })
   await waitFor(() => assert.deepEqual(address.get(), {}))
-  assert.equal(screen.queryByRole("dialog"), null)
+  assert.equal(screen.queryByRole("dialog") === null, true)
 })
 
 test("a file with no device points at the addresses that asked", async () => {

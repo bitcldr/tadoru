@@ -77,7 +77,7 @@ test("while the list loads, the title and the intro show over the loading rows",
   await screen.findByRole("heading", { level: 1, name: words("sharedKeys.title") })
   assert.ok(screen.getByText(words("sharedKeys.intro")))
   assert.ok(screen.getByText(words("feedback.loading")))
-  assert.equal(screen.queryByRole("table"), null)
+  assert.equal(screen.queryByRole("table") === null, true)
 })
 
 test("the table gives each key its name, algorithm, secret, time and uses, and no secret", async () => {
@@ -182,7 +182,7 @@ test("each of the 17 faults, and a word that the console does not know, gives it
     assert.ok(within(box).getByText(what), word)
     assert.ok(within(box).getByText(words(`sharedKeys.faultFix.${faultGroup(word)}`)), word)
     assert.ok(within(box).getByText(words("sharedKeys.faultNoKey")), word)
-    assert.equal(screen.queryByRole("table"), null, word)
+    assert.equal(screen.queryByRole("table") === null, true, word)
     view.unmount()
   }
 })
@@ -198,7 +198,7 @@ test("a viewer sees the closed page, and the page sends no read", async () => {
     await new Promise((done) => setTimeout(done, 20))
   }
   assert.equal(callsTo(calls, "GET", "/api/tsig-keys").length, 0)
-  assert.equal(screen.queryByRole("table"), null)
+  assert.equal(screen.queryByRole("table") === null, true)
 })
 
 test("an operator gets the table and Read again, with no New key and no menu", async () => {

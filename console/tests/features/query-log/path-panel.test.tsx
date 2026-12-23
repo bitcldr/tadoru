@@ -99,7 +99,7 @@ test("a viewer gets only what changes nothing", async () => {
 test("a row with no name and no address has no menu", async () => {
   mount({ name: null, client: null })
   await screen.findByRole("dialog")
-  assert.equal(screen.queryByRole("button", { name: words("queries.path.actions") }), null)
+  assert.equal(screen.queryByRole("button", { name: words("queries.path.actions") }) === null, true)
 })
 
 test("the form of a rule opens from the menu, and gives the focus back to the menu", async () => {

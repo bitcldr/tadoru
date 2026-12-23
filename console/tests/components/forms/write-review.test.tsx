@@ -34,8 +34,8 @@ function show(check?: readonly CheckLine[], notice: WriteNotice | null = null) {
 
 test("a review with no check shows no line about a check", () => {
   show()
-  assert.equal(screen.queryByRole("status"), null)
-  assert.equal(screen.queryByText(words("settings.check.unsettled")), null)
+  assert.equal(screen.queryByRole("status") === null, true)
+  assert.equal(screen.queryByText(words("settings.check.unsettled")) === null, true)
 })
 
 test("a review with a check shows its lines first, in order, in one live region", () => {
@@ -55,7 +55,7 @@ test("a review with a check shows its lines first, in order, in one live region"
 
 test("an empty list of lines shows nothing", () => {
   show([])
-  assert.equal(screen.queryByRole("status"), null)
+  assert.equal(screen.queryByRole("status") === null, true)
 })
 
 test("a busy Read again is marked off, keeps the focus and takes no click", async () => {

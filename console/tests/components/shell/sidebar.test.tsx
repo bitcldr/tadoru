@@ -276,7 +276,7 @@ for (const [name, update] of [
         true,
       ),
     )
-    assert.equal(badge() ?? null, null)
+    assert.equal((badge() ?? null) === null, true)
     assert.equal(versionLine()?.childElementCount, 1)
     assert.equal(versionLine()?.classList.contains("min-h-4"), true)
   })

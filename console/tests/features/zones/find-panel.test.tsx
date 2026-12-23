@@ -63,7 +63,7 @@ test("a secondary zone, which has no transfers panel, drops the key and moves no
   await documentSettled(queryClient, "loaded")
   await screen.findByRole("heading", { level: 1, name: "home.arpa" })
   await waitFor(() => assert.equal(router.state.location.searchStr, ""))
-  assert.equal(panel(), null)
+  assert.equal(panel() === null, true)
   assert.equal(document.activeElement === document.body, true)
 })
 
@@ -88,7 +88,7 @@ test("a first read that failed drops the key, and a later Try again that reads t
   const user = userEvent.setup()
   await user.click(retry)
   await user.click(await screen.findByRole("tab", { name: words("zones.tabs.settings") }))
-  await waitFor(() => assert.notEqual(panel(), null))
+  await waitFor(() => assert.equal(panel() !== null, true))
   // One frame more, where a scroll to the panel would run.
   await new Promise((done) => requestAnimationFrame(() => done(undefined)))
   assert.equal(document.activeElement === panel(), false)

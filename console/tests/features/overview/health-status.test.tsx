@@ -347,8 +347,8 @@ test("with the check off, the popup has no part about releases", async () => {
   status(read(BASE, { info: { ...NEWER_INFO, update: undefined } }))
   await user.click(button())
   const dialog = await screen.findByRole("dialog")
-  assert.equal(dialog.querySelector(".border-t"), null)
-  assert.equal(within(dialog).queryByRole("link"), null)
+  assert.equal(dialog.querySelector(".border-t") === null, true)
+  assert.equal(within(dialog).queryByRole("link") === null, true)
 })
 
 // A release is not a problem of the health, and neither is a failed check.
@@ -369,7 +369,7 @@ test("the popup of a failed first read has no part about releases", async () => 
   await user.click(button())
   const dialog = await screen.findByRole("dialog")
   assert.equal(dialog.textContent?.includes(words("update.newer", { latest: "1.2.0", version: "0.1.0" })), false)
-  assert.equal(dialog.querySelector(".border-t"), null)
+  assert.equal(dialog.querySelector(".border-t") === null, true)
 })
 
 // The box over the cards, with "Details" that opens the popup of the icon, as the page puts them.
@@ -411,7 +411,7 @@ test("a problem shows in words over the cards, with a link to what fixes it, and
 
 test("a server with no problem has no box", () => {
   render(<Both panel={read(BASE)} />)
-  assert.equal(screen.queryByRole("region"), null)
+  assert.equal(screen.queryByRole("region") === null, true)
   assert.equal(button() !== null, true)
 })
 

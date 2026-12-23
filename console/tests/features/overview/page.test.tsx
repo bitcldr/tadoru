@@ -155,7 +155,7 @@ test("a range with no query shows what to do next, and a range with queries does
   playServer("loaded")
   renderPage(Overview, { route: "/", at: "/" })
   await drawn(words("overview.donut.answered"), () => undefined)
-  assert.equal(screen.queryByRole("region", { name: words("overview.nextSteps.title") }), null)
+  assert.equal(screen.queryByRole("region", { name: words("overview.nextSteps.title") }) === null, true)
 })
 
 // The reads that say more of their counts: a failure in each hour, top lists that lost the names
@@ -232,7 +232,7 @@ test("each top list and the chart of devices say that they rest on one query in 
     await drawn(words(title), (section) => assert.equal(within(section).queryByText(one) !== null, true, title))
   }
   await drawn(words("overview.top.blocked"), (section) => {
-    assert.equal(within(section).queryByText(words("overview.top.blockedInexact")), null)
+    assert.equal(within(section).queryByText(words("overview.top.blockedInexact")) === null, true)
   })
   await drawn(words("overview.devices"), (section) => {
     assert.equal(within(section).queryByText(words("overview.sample.devices")) !== null, true)

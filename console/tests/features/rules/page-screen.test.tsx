@@ -166,7 +166,7 @@ test("Read again after an unknown outcome of an import shows the reason of its f
   await within(drawer).findByText(String(english("rules.import.unknown")))
   await user.click(within(drawer).getByRole("button", { name: "Read again" }))
   await within(drawer).findByText(reason)
-  assert.equal(within(drawer).queryByText(String(english("rules.import.unknown"))), null)
+  assert.equal(within(drawer).queryByText(String(english("rules.import.unknown"))) === null, true)
   assert.equal(calls.filter((call) => call.url.startsWith("/api/revisions")).length, 1)
   // The refused import settled its key, so the next import of the same file takes a new key.
   await user.click(within(drawer).getByRole("button", { name: "Import and save" }))

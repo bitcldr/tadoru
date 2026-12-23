@@ -207,7 +207,7 @@ test("the pager says the place of its page, and turns off the move past each end
   const place = () => nav.querySelector("[aria-live]")?.textContent
   assert.equal(place(), "1–25 of 110")
   assert.deepEqual(off(), ["true", "false"])
-  assert.equal(within(nav).queryByRole("button", { name: words("pages.first") }), null)
+  assert.equal(within(nav).queryByRole("button", { name: words("pages.first") }) === null, true)
   for (let move = 0; move < 4; move += 1) await user.click(button("pages.next"))
   assert.equal(place(), "101–110 of 110")
   assert.deepEqual(off(), ["false", "true"])

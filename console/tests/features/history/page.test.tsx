@@ -96,7 +96,7 @@ test("the menu of an older revision offers Roll back to this, and the running on
   playServer()
   open()
   await screen.findByRole("table", { name: words("revisions.title") })
-  assert.equal(screen.queryByRole("button", { name: words("revisions.rowActions", { revision: 43 }) }), null)
+  assert.equal(screen.queryByRole("button", { name: words("revisions.rowActions", { revision: 43 }) }) === null, true)
   await user.click(screen.getByRole("button", { name: words("revisions.rowActions", { revision: 42 }) }))
   assert.equal((await screen.findAllByRole("menuitem", { name: words("revisions.rollBackTo") })).length, 1)
 })
@@ -150,7 +150,7 @@ test("a setting shows the words of its page, and a click on the row shows its va
   )
   assert.equal(callsTo(calls, "GET", "/api/revisions/43/changes").length, 1)
   await user.keyboard("{Escape}")
-  await waitFor(() => assert.equal(screen.queryByRole("dialog"), null))
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true))
   assert.equal(document.activeElement?.getAttribute("aria-label"), words("revisions.open", { revision: 43 }))
 })
 
@@ -169,7 +169,7 @@ test("a revision that changed many files shows its first files, and the panel sh
   // "Roll back to this" of the panel closes it, and the question opens.
   await user.click(within(panel).getByRole("button", { name: words("revisions.rollBackTo") }))
   await screen.findByRole("alertdialog", { name: words("revisions.askTitle", { revision: 42 }) })
-  await waitFor(() => assert.equal(screen.queryByRole("dialog"), null))
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true))
 })
 
 test("a refused revision asks for no values, and its panel says why the server refused it", async () => {
@@ -182,7 +182,7 @@ test("a refused revision asks for no values, and its panel says why the server r
   const panel = await screen.findByRole("dialog", { name: words("revisions.panel.title", { revision: 42 }) })
   assert.equal(within(panel).getByText("no such group").tagName, "P")
   assert.equal(within(panel).getByText(words("revisions.panel.nothing")).tagName, "P")
-  assert.equal(within(panel).queryByRole("button", { name: words("revisions.rollBackTo") }), null)
+  assert.equal(within(panel).queryByRole("button", { name: words("revisions.rollBackTo") }) === null, true)
   assert.equal(callsTo(calls, "GET", "/api/revisions/42/changes").length, 0)
 })
 

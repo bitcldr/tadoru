@@ -253,7 +253,7 @@ test("Clear filters takes off every filter and the name, and keeps the time rang
   await user.click(await screen.findByRole("button", { name: words("queries.on.clear") }))
   await waitFor(() => assert.deepEqual(shownSearch(router), { range: "24h" }))
   assert.equal(nameField().value, "")
-  assert.equal(screen.queryByRole("group", { name: words("queries.on.label") }), null)
+  assert.equal(screen.queryByRole("group", { name: words("queries.on.label") }) === null, true)
   assert.equal(document.activeElement === document.body, false, "the button went, and the focus with it")
 })
 
@@ -261,7 +261,7 @@ test("a log with no filter shows no filter that is on", async () => {
   playLog(() => json(page([ROW])))
   mount()
   await screen.findByRole("button", { name: /the answer to example\.com$/ })
-  assert.equal(screen.queryByRole("button", { name: words("queries.on.clear") }), null)
+  assert.equal(screen.queryByRole("button", { name: words("queries.on.clear") }) === null, true)
 })
 
 test("filters that find nothing say so, and do not say that the time range is empty", async () => {
@@ -269,7 +269,7 @@ test("filters that find nothing say so, and do not say that the time range is em
   playLog(() => json(page([])))
   const { router } = mount("/queries/?name=nothing-here")
   await screen.findByText(words("queries.emptyFiltered"))
-  assert.equal(screen.queryByText(words("queries.empty")), null)
+  assert.equal(screen.queryByText(words("queries.empty")) === null, true)
   await user.click(within(table()).getByRole("button", { name: words("queries.on.clear") }))
   await waitFor(() => assert.deepEqual(shownSearch(router), {}))
   await screen.findByText(words("queries.empty"))

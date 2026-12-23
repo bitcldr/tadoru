@@ -157,7 +157,7 @@ test("a click on the rest of a row opens the same form, and a click on its menu 
   const menu = await screen.findByRole("button", { name: "Actions of tracker.example" })
   await user.click(menu)
   await screen.findByRole("menuitem", { name: "Edit" })
-  assert.equal(screen.queryByRole("dialog"), null)
+  assert.equal(screen.queryByRole("dialog") === null, true)
   await user.keyboard("{Escape}")
   const row = menu.closest("li")
   assert.ok(row)

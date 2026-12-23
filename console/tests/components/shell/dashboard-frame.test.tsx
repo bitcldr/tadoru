@@ -84,7 +84,7 @@ test("no read of GET /api/info goes out while the session is read", async () => 
   renderFrame()
   await waitFor(() => assert.equal(callsTo(net.calls, "GET", "/api/session").length, 1))
   await new Promise((done) => setTimeout(done, 100))
-  assert.equal(screen.queryByText("The page"), null)
+  assert.equal(screen.queryByText("The page") === null, true)
   assert.equal(callsTo(net.calls, "GET", "/api/info").length, 0)
 })
 

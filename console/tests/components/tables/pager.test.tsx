@@ -45,7 +45,7 @@ test("a list held whole shows its place beside the moves, and no button back to 
 test("a list walked with cursors has its button back to the newest page, and no place", () => {
   const nav = mount({ byTime: true, onNewest: null, onNewer: null, onOlder: () => undefined })
   assert.deepEqual(names(nav), ["Back to newest", "Newer", "Older"])
-  assert.equal(nav.querySelector("[aria-live]"), null)
+  assert.equal(nav.querySelector("[aria-live]") === null, true)
 })
 
 test("Previous and Next call their moves, and a move that is off stays in the tab order, gray, and does nothing", async () => {

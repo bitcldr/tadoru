@@ -259,6 +259,6 @@ test("the fallback finds the panel of the new tab after the old panel went", asy
   }
   render(<Page />)
   await user.click(screen.getByRole("button", { name: "Show kids" }))
-  await waitFor(() => assert.equal(screen.queryByRole("button", { name: "Show kids" }), null))
+  await waitFor(() => assert.equal(screen.queryByRole("button", { name: "Show kids" }) === null, true))
   assert.equal(focused(), "Groups panel")
 })

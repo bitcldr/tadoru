@@ -122,10 +122,10 @@ test("a primary zone opens on its records, and its settings are in a second tab"
     [words("zones.tabs.records"), words("zones.tabs.settings")],
   )
   assert.equal(tab("records").getAttribute("aria-selected"), "true")
-  assert.equal(screen.queryByRole("heading", { name: words("zones.nsTtl.title") }), null)
+  assert.equal(screen.queryByRole("heading", { name: words("zones.nsTtl.title") }) === null, true)
   await user.click(tab("settings"))
   await screen.findByRole("heading", { name: words("zones.nsTtl.title") })
-  assert.equal(screen.queryByRole("searchbox"), null)
+  assert.equal(screen.queryByRole("searchbox") === null, true)
   assert.equal(router.state.location.searchStr, "?tab=settings")
   assert.equal(router.history.length, 1)
 })
@@ -160,7 +160,7 @@ test("a search that finds nothing says so", async () => {
   openHome()
   await user.type(await search(), "nothing-here")
   await screen.findByText(words("zones.find.none"))
-  assert.equal(screen.queryByRole("table"), null)
+  assert.equal(screen.queryByRole("table") === null, true)
 })
 
 test("a search says how many changed records it hides", async () => {
@@ -297,7 +297,7 @@ test("the page of a catalog zone lists its members and its transfers, and has no
   assert.equal(screen.getAllByText(words("zones.catalog.queryFrom")).length, 1)
   assert.equal(screen.getAllByText(words("zones.catalog.recordsLine")).length, 1)
   await screen.findByText("TXT")
-  assert.equal(screen.queryByRole("button", { name: words("zones.edit.add") }), null)
+  assert.equal(screen.queryByRole("button", { name: words("zones.edit.add") }) === null, true)
   // The one menu is the menu of the page: a record has none.
   assert.deepEqual(
     screen.queryAllByRole("button", { name: /^More actions for / }).map((button) => button.getAttribute("aria-label")),

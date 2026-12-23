@@ -78,7 +78,7 @@ test("a learned stub shows its last try with the words of the server, and a try 
   assert.ok(tried.textContent?.includes("10.0.0.53 refused the question"))
   assert.equal(row("zones.stub.running").textContent, words("zones.stub.runningNow"))
   // No control was given, so no button shows.
-  assert.equal(screen.queryByRole("button", { name: words("zones.stub.refreshNow.action") }), null)
+  assert.equal(screen.queryByRole("button", { name: words("zones.stub.refreshNow.action") }) === null, true)
 })
 
 test("Refresh now asks, is off while an ask is in flight, and shows the line of the answer in its color", async () => {

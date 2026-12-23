@@ -74,7 +74,7 @@ test("the zones that need attention show with one click", async () => {
 test("a list with one kind and no trouble has no buttons of filters", async () => {
   mount("/zones/", LIST.slice(0, 1))
   await table()
-  assert.equal(screen.queryByRole("group", { name: words("zones.list.only") }), null)
+  assert.equal(screen.queryByRole("group", { name: words("zones.list.only") }) === null, true)
 })
 
 test("a click on a head sorts, and a second click turns the order round", async () => {
@@ -94,7 +94,7 @@ test("a search that finds nothing says so", async () => {
   mount()
   await user.type(await field(), "nothing-here")
   await screen.findByText(words("zones.list.none"))
-  assert.equal(screen.queryByRole("table"), null)
+  assert.equal(screen.queryByRole("table") === null, true)
 })
 
 test("more than 25 zones have pages, and a search goes back to the first one", async () => {

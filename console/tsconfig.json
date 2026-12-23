@@ -19,6 +19,9 @@
     "noUncheckedIndexedAccess": true,
     "allowImportingTsExtensions": true
   },
+  // TypeScript leaves out a .tsx file beside a .ts file of the same name, so include does not find
+  // these two. The lint names each new pair, because it reads the types of every test.
+  "files": ["tests/features/overview/health-status.test.tsx", "tests/features/settings/find.test.tsx"],
   "include": ["**/*.ts", "**/*.tsx", "**/*.mts"],
   // .next is a leftover of the Next.js build, in a checkout that once ran it. The imports of
   // tests/fixtures/layout resolve only in its own tree (tests/eslint-layout.test.ts).

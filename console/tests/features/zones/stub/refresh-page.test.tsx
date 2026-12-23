@@ -42,5 +42,5 @@ test("an ask shows its line, which stays after the read that it starts and goes 
   await waitFor(() => assert.equal(callsTo(calls, "GET", "/api/zones/corp").length, 2))
   assert.ok(screen.getByText(words("zones.stub.refreshNow.started")))
   await user.click(screen.getByRole("button", { name: words("zones.readAgain") }))
-  await waitFor(() => assert.equal(screen.queryByText(words("zones.stub.refreshNow.started")), null))
+  await waitFor(() => assert.equal(screen.queryByText(words("zones.stub.refreshNow.started")) === null, true))
 })

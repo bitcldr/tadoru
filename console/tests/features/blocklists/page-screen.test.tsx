@@ -164,7 +164,7 @@ test("the name of a list opens it in full, and an action of its menu closes the 
   await user.click(within(panel).getByRole("button", { name: "Actions" }))
   await user.click(await screen.findByRole("menuitem", { name: "Edit" }))
   await screen.findByRole("dialog", { name: "Change ads" })
-  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "ads" }), null))
+  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "ads" }) === null, true))
   await user.keyboard("{Escape}")
   await waitFor(() => assert.equal(focused(), "Actions of ads"))
 })

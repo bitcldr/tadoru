@@ -391,7 +391,7 @@ test("Read again after a 503 still-writing finds the command as failed, and the 
   await user.click(within(drawer).getByRole("button", { name: word("settings.readAgain") }))
   await within(drawer).findByText(word("problem.commandRefused"))
   assert.ok(within(drawer).getByText(reason))
-  assert.equal(within(drawer).queryByText(word("blocklists.upload.unknown")), null)
+  assert.equal(within(drawer).queryByText(word("blocklists.upload.unknown")) === null, true)
   assert.deepEqual(toasts, [])
   // The key settled, so the next send of the same file takes a new key.
   await user.click(within(drawer).getByRole("button", { name: "Upload and save" }))
@@ -434,7 +434,7 @@ test("a 500 that names no command shows the words of the server, and the next se
   await review(user, drawer, "mine")
   await user.click(within(drawer).getByRole("button", { name: "Upload and save" }))
   await within(drawer).findByText("The upload did not start")
-  assert.equal(within(drawer).queryByText(word("blocklists.upload.unknown")), null)
+  assert.equal(within(drawer).queryByText(word("blocklists.upload.unknown")) === null, true)
   await user.click(within(drawer).getByRole("button", { name: "Upload and save" }))
   await waitFor(() => assert.equal(puts(calls).length, 2))
   const [first, second] = puts(calls).map((call) => headersOf(call).get("idempotency-key"))
