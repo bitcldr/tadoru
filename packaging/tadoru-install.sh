@@ -18,8 +18,9 @@
 # runs sudo -n, and ends where sudo would ask again.
 #
 # --uninstall downloads nothing. It reads what is installed with the same checks. Then, as root, it
-# stops and disables the service, and removes the binary and the unit. It keeps the roots and the
-# account, which hold the configuration and the state, and prints the commands that remove them.
+# stops and disables the service, and removes the binary and the unit, and the copy of the binary that
+# an install left where it stopped before its rename. It keeps the roots and the account, which hold
+# the configuration and the state, and prints the commands that remove them.
 #
 # The body is one function that the last line calls. A shell that reads this file from a pipe
 # runs nothing until that last line has arrived, so a download that stops part of the way runs
@@ -32,6 +33,10 @@ set -eu
 
 tadoru_install() {
 	prog="tadoru-install"
+	# GNU stat translates the type of a file that it prints, and the checks below compare it with the
+	# English words. So every command of this script runs in the C locale.
+	LC_ALL=C
+	export LC_ALL
 	# The owner and the repository of the releases. No argument and no variable of the
 	# environment changes them.
 	repository="bitcldr/tadoru"
@@ -482,15 +487,30 @@ tadoru_install() {
 		fail 4 "$1" "the archive is not a build of this release. Nothing was installed. Run the line again."
 	}
 
+	# installer_takes ARG: whether the installer of the archive knows ARG, read from the label of its
+	# `case`. A release from before ARG refuses it as an unknown argument, and this script installs such
+	# a release too.
+	installer_takes() {
+		while read -r installer_line || [ -n "$installer_line" ]; do
+			[ "$installer_line" != "$1)" ] || return 0
+		done <"$unpack/install.sh"
+		return 1
+	}
+
 	# install_step: the installer of the archive, as root, with the binary of the archive. This
 	# is the first command of the script that runs as root, and it comes after every check of the
 	# fetch. `sh` runs the installer, so it needs no right to run from the temporary directory,
-	# and the installer copies the binary without running it.
+	# and the installer copies the binary without running it. With --start, the service starts next, so
+	# the installer leaves out its block of the commands that start it.
 	install_step() {
+		set -- --binary "$unpack/tadoru"
+		if [ "$start" = 1 ] && installer_takes --no-next-steps; then
+			set -- "$@" --no-next-steps
+		fi
 		if [ "$uid" = 0 ]; then
-			sh "$unpack/install.sh" --binary "$unpack/tadoru"
+			sh "$unpack/install.sh" "$@"
 		else
-			sudo sh "$unpack/install.sh" --binary "$unpack/tadoru"
+			sudo sh "$unpack/install.sh" "$@"
 		fi
 	}
 
@@ -778,9 +798,9 @@ tadoru_install() {
 	}
 
 	# remove_step: the removal as root, of what the read of the existing install found. The
-	# service stops and is disabled, then the binary and the unit go, and systemd reloads its
-	# units. Each command names the binary, the unit or the service, all fixed by this script,
-	# and none names a root or the account, so the configuration, the state and the account
+	# service stops and is disabled, then the binary, the copy that an install left, and the unit
+	# go, and systemd reloads its units. Each command names the binary, its copy, the unit or the
+	# service, all fixed by this script, and none names a root or the account, so the configuration, the state and the account
 	# stay. Each command that waits has a time limit. A failure is exit 5, and a second run
 	# removes what is left.
 	remove_step() {
@@ -818,6 +838,10 @@ tadoru_install() {
 		if [ "$have_binary" = 1 ]; then
 			say "remove: $binary_dir/tadoru"
 			remove_run rm -f -- "$binary_dir/tadoru"
+		fi
+		if [ "$have_leftover" = 1 ]; then
+			say "remove: $binary_dir/tadoru.new"
+			remove_run rm -f -- "$binary_dir/tadoru.new"
 		fi
 		if [ "$have_unit" = 1 ]; then
 			say "remove: $unit_file, then systemctl daemon-reload"
@@ -1134,11 +1158,40 @@ tadoru_install() {
 		fi
 	fi
 
+	# The installer copies the binary to tadoru.new and renames that onto the binary, so a stop between
+	# the two leaves the copy. The removal takes it only where it is what the installer writes: a
+	# regular file, not a link, of root, that only root can write and no Debian package owns. A copy that
+	# stopped at once is an empty file. Anything else at that name stays, with a warning.
+	have_leftover=0
+	if [ "$uninstall" = 1 ] && statn "$binary_dir/tadoru.new"; then
+		leftover_ok=1
+		case $st_type in
+		"regular file" | "regular empty file") ;;
+		*) leftover_ok=0 ;;
+		esac
+		if [ "$st_uid" != 0 ] || group_or_other_writes "$st_mode"; then leftover_ok=0; fi
+		# dpkg-query exits 1 where no package owns the file, and 2 where it cannot tell.
+		if command -v dpkg-query >/dev/null 2>&1; then
+			owner_code=0
+			dpkg-query -S "$binary_dir/tadoru.new" >/dev/null 2>&1 || owner_code=$?
+			[ "$owner_code" = 1 ] || leftover_ok=0
+		fi
+		if [ "$leftover_ok" = 1 ]; then
+			have_leftover=1
+			say "leftover: $binary_dir/tadoru.new, the copy of an install that stopped before its rename"
+		else
+			shown "$st_type"
+			printf '%s: warning: %s is not the copy that an install leaves, so it stays: a %s of uid %s with mode %s, or a file of a package, or its package cannot be read.\n' "$prog" "$binary_dir/tadoru.new" "$shown_text" "$st_uid" "$st_mode" >&2
+			printf '%s: warning: check it with ls -l, and remove it by hand where you do not need it.\n' "$prog" >&2
+		fi
+	fi
+
 	# The removal, of what the read above found. It downloads nothing and makes no temporary
 	# directory. --check-only stops before root, and names what the removal would remove.
 	if [ "$uninstall" = 1 ]; then
 		removing=""
 		[ "$have_binary" = 0 ] || removing="$binary_dir/tadoru"
+		[ "$have_leftover" = 0 ] || removing="${removing:+$removing and }$binary_dir/tadoru.new"
 		[ "$have_unit" = 0 ] || removing="${removing:+$removing and }$unit_file"
 		if [ -z "$removing" ]; then
 			[ "$first_failure" != 0 ] || say "every check passed. Nothing is installed, so nothing is removed."
@@ -1158,7 +1211,9 @@ tadoru_install() {
 		fi
 		say "every check passed. The removal runs as root next"
 		remove_step
-		for removed in "$binary_dir/tadoru" "$unit_file"; do
+		for removed in "$binary_dir/tadoru" "$binary_dir/tadoru.new" "$unit_file"; do
+			# A file at the name of the copy that is no copy stays, as the warning above says.
+			if [ "$removed" = "$binary_dir/tadoru.new" ] && [ "$have_leftover" = 0 ]; then continue; fi
 			if statp "$removed"; then
 				fail 5 "$removed is still there after the removal." \
 					"the roots and the account stay. Check $removed with ls -l, then run this again with --uninstall."
@@ -1458,12 +1513,19 @@ tadoru_install() {
 			"it can have left a part of the install: the account, the roots, $binary_dir/tadoru or the unit. Fix what the lines above name, then run this again: the installer is safe to run twice."
 	fi
 
-	# With --start, the start, and the command that prints the setup token of a new install.
+	# With --start, the start, and the command that prints the setup token of a new install. That
+	# command also comes before the start: the wait can end before the server answers, and a second run
+	# then finds a service that runs and names no token.
 	if [ "$start" = 1 ]; then
 		say "tadoru $version is installed. --start enables the service, and starts it or restarts it"
+		if [ -z "$installed" ] || [ "$installed" = "$version" ]; then
+			say "the first start writes a one-time setup token. This command prints it once the server runs, also where this script stops before that:"
+			say_command "cat $state_root/setup-token"
+		fi
 		start_step restart
 		say "tadoru $version runs, and it answers"
 		if [ -z "$installed" ] || [ "$installed" = "$version" ]; then
+			say "out of the box the server answers on 127.0.0.1:5300 and forwards nothing. Name the address of this machine in $config_root/node.toml to answer the rest of your network."
 			say "the first start writes the configuration into $config_root, and a one-time setup token that this command prints:"
 			say_command "cat $state_root/setup-token"
 		fi

@@ -38,7 +38,8 @@ start it.
 Without `--version`, the script installs the latest release. A pre-release is never the latest
 release, so name its version. While each release is a pre-release, the script needs `--version`.
 
-At the end, the script prints the command that shows the setup token.
+For a new install, the script prints the command that shows the setup token at the end. With `--start`,
+it also prints that command before it starts the service, so you have it if the wait fails.
 [The first start](#the-first-start) says what to do next.
 
 Three more arguments are useful:
@@ -48,6 +49,11 @@ Three more arguments are useful:
 | `--check-only` | Makes every check, and installs nothing                                                |
 | `--upgrade`    | Replaces an older version. Take a backup first, as [Upgrade](#upgrade) says            |
 | `--uninstall`  | Removes the service and the binary. Keeps the configuration, the state and the account |
+
+`--uninstall` also removes `/usr/bin/tadoru.new`, which an install leaves where it stops while it
+copies the binary. A file at that name that root does not own alone, that is a link, or that belongs to
+a Debian package stays, and the script prints a warning. It also stays where the script cannot read
+which package owns it.
 
 [The install script and its temporary directory](#the-install-script-and-its-temporary-directory)
 says which directories the script accepts.
@@ -441,6 +447,10 @@ names the other two roots. It belongs to root, and only you change it.
 Running the script twice is safe, and it is not a no-op. It makes the account and the two roots
 only where they are absent, and an existing root keeps its own owner and mode. It always replaces
 the unit and then the binary, which is what makes it the upgrade path.
+
+At its end, the script prints the commands to run next. `--no-next-steps` leaves them out, for a script
+of your own that starts the service itself. `tadoru-install.sh --start` passes it to an installer that
+knows it.
 
 It refuses an existing `tadoru` account in five cases: the user ID is 0, the primary group ID is 0, the
 user ID is `UID_MIN` of `/etc/login.defs` (1000 by default) or more, the group `tadoru` has the group ID

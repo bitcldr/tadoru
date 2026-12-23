@@ -30,13 +30,15 @@ CONFIG_ROOT="/etc/tadoru"
 STATE_ROOT="/var/lib/tadoru"
 UNIT="/etc/systemd/system/tadoru.service"
 ACCOUNT="tadoru"
+NEXT_STEPS=1
 LOGIN_DEFS="/etc/login.defs"
 
 usage() {
 	cat <<'EOF'
-Usage: install.sh [--binary PATH]
+Usage: install.sh [--binary PATH] [--no-next-steps]
 
-  --binary PATH   The tadoru binary to install. Default: ./tadoru
+  --binary PATH     The tadoru binary to install. Default: ./tadoru
+  --no-next-steps   Leave out the last block, which names the commands to run next
 EOF
 }
 
@@ -49,6 +51,12 @@ while [ $# -gt 0 ]; do
 		}
 		BINARY="$2"
 		shift 2
+		;;
+	# For a caller that starts the service itself. tadoru-install.sh looks for the line below in the
+	# installer of an archive, because an installer that lacks it refuses the argument.
+	--no-next-steps)
+		NEXT_STEPS=0
+		shift
 		;;
 	-h | --help)
 		usage
@@ -243,6 +251,10 @@ echo "installed $UNIT"
 install -o root -g root -m 0755 "$BINARY" /usr/bin/tadoru.new
 mv -f /usr/bin/tadoru.new /usr/bin/tadoru
 echo "installed /usr/bin/tadoru"
+
+if [ "$NEXT_STEPS" = 0 ]; then
+	exit 0
+fi
 
 # A service that runs keeps the old binary until a restart, so then the restart is the next step.
 # Any state but inactive, failed or none counts as running, such as activating or reloading.

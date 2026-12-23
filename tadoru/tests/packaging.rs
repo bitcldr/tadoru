@@ -4956,8 +4956,22 @@ mod install_script {
             .collect();
         assert_eq!(
             calls,
-            ["sudo sh \"$unpack/install.sh\" --binary \"$unpack/tadoru\""],
+            ["sudo sh \"$unpack/install.sh\" \"$@\""],
             "the call of the install step"
+        );
+        // Its arguments are the binary of the archive, and the flag of a start.
+        let arguments: Vec<&str> = lines[range.clone()]
+            .iter()
+            .map(|line| line.trim())
+            .filter(|line| line.starts_with("set "))
+            .collect();
+        assert_eq!(
+            arguments,
+            [
+                "set -- --binary \"$unpack/tadoru\"",
+                "set -- \"$@\" --no-next-steps",
+            ],
+            "the arguments of the installer"
         );
         // One call of the step, after the stop of --check-only.
         let uses: Vec<usize> = lines
@@ -5195,8 +5209,8 @@ mod install_script {
     }
 
     /// The removal runs as root through one helper of `remove_step`, `remove_as_root`, which holds
-    /// the `sudo` of the step. Its commands are this list: the service, the binary and the unit,
-    /// each a constant that the head of the body sets once. No line of the step names a root or
+    /// the `sudo` of the step. Its commands are this list: the service, the binary, the copy that an
+    /// install left, and the unit, each a constant that the head of the body sets once. No line of the step names a root or
     /// the account. Outside the step, the commands that remove the roots and the account are
     /// printed and never run. The body calls the step once, in the branch of `--uninstall`, after
     /// the read of the existing install and the stop of `--check-only`, and before the temporary
@@ -5266,6 +5280,7 @@ mod install_script {
             [
                 "remove_run timeout 300 systemctl disable --now \"$unit_name\"",
                 "remove_run rm -f -- \"$binary_dir/tadoru\"",
+                "remove_run rm -f -- \"$binary_dir/tadoru.new\"",
                 "remove_run rm -f -- \"$unit_file\"",
                 "remove_run timeout 300 systemctl daemon-reload",
             ],

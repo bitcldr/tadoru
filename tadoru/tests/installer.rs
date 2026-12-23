@@ -406,6 +406,9 @@ struct Installed {
     unit: bool,
     /// The package that owns the binary, as `dpkg-query -S` names it.
     package: Option<&'static str>,
+    /// The exit code of `dpkg-query -S /usr/bin/tadoru.new`: 0 where a package owns it, 1 where none
+    /// does, and 2 where the query fails.
+    query_of_copy: i32,
     /// What `systemctl is-active` and `is-enabled` print.
     active: &'static str,
     enabled: &'static str,
@@ -422,6 +425,7 @@ impl Installed {
             binary: None,
             unit: false,
             package: None,
+            query_of_copy: 1,
             active: "inactive",
             enabled: "disabled",
             sleeps: false,
@@ -1135,6 +1139,12 @@ impl Machine {
                 Some(package) => format!(
                     "if [ \"$*\" = '-S /usr/bin/tadoru' ]; then echo '{package}: /usr/bin/tadoru'; exit 0; fi\nexit 64\n"
                 ),
+                None if self.installed.query_of_copy != 1 => {
+                    format!(
+                        "if [ \"$*\" = '-S /usr/bin/tadoru.new' ]; then exit {}; fi\nexit 1\n",
+                        self.installed.query_of_copy
+                    )
+                }
                 None => "echo \"dpkg-query: no path found matching pattern $2\" >&2\nexit 1\n"
                     .to_string(),
             },
@@ -5280,7 +5290,7 @@ fn a_service_that_is_starting_counts_as_running() {
 
 /// Runs `packaging/install.sh` by hand, as root, under the shims of a machine, with a binary of
 /// the scratch tree.
-fn installer_by_hand(machine: &Machine, shell: &Shell, sudo_user: bool) -> Run {
+fn installer_by_hand(machine: &Machine, shell: &Shell, sudo_user: bool, more: &[&str]) -> Run {
     let rig = machine.rig();
     let binary = rig.work.join("tadoru");
     std::fs::write(&binary, "#!/bin/sh\nexit 0\n").expect("a binary");
@@ -5295,14 +5305,9 @@ fn installer_by_hand(machine: &Machine, shell: &Shell, sudo_user: bool) -> Run {
     if sudo_user {
         vars.push(("SUDO_USER", "tester"));
     }
-    rig.run_file(
-        shell,
-        &script,
-        &["--binary".to_string(), binary.display().to_string()],
-        &vars,
-        None,
-        Duration::from_secs(60),
-    )
+    let mut args = vec!["--binary".to_string(), binary.display().to_string()];
+    args.extend(more.iter().map(ToString::to_string));
+    rig.run_file(shell, &script, &args, &vars, None, Duration::from_secs(60))
 }
 
 /// The last block of `install.sh` follows the state of the service: a service that runs gets the
@@ -5323,7 +5328,7 @@ fn the_installer_names_the_restart_of_a_service_that_runs() {
             ("failed", false, None),
         ] {
             let machine = Machine::new().having(|installed| installed.active = active);
-            let run = installer_by_hand(&machine, &shell, sudo_user);
+            let run = installer_by_hand(&machine, &shell, sudo_user, &[]);
             assert_eq!(run.code, 0, "{}: {active}: {:?}", shell.name, run.stderr);
             assert!(
                 run.calls
@@ -5388,6 +5393,165 @@ fn the_installer_names_the_restart_of_a_service_that_runs() {
             run.calls
         );
     });
+}
+
+/// With `--no-next-steps`, `install.sh` does the same install and leaves out its last block, for a
+/// service that runs and for a stopped one. Break: read the state and print the block with the flag
+/// too, or stop before the rename.
+#[test]
+fn the_installer_leaves_out_its_last_block_where_it_is_asked_to() {
+    for shell in shells().unwrap_or_default() {
+        for active in ["active", "inactive"] {
+            let machine = Machine::new().having(|installed| installed.active = active);
+            let whole = installer_by_hand(&machine, &shell, true, &[]);
+            let run = installer_by_hand(&machine, &shell, true, &["--no-next-steps"]);
+            assert_eq!(run.code, 0, "{}: {active}: {:?}", shell.name, run.stderr);
+            assert!(
+                run.stdout.ends_with("\ninstalled /usr/bin/tadoru\n"),
+                "{}: {active}: {:?}",
+                shell.name,
+                run.stdout
+            );
+            // The block is all that the flag takes away.
+            let block = whole
+                .stdout
+                .strip_prefix(run.stdout.as_str())
+                .unwrap_or_else(|| panic!("{}: {active}: {:?}", shell.name, run.stdout));
+            assert!(
+                block.starts_with("\nInstalled"),
+                "{}: {block:?}",
+                shell.name
+            );
+            position(
+                shell.name,
+                &run,
+                "mv -f /usr/bin/tadoru.new /usr/bin/tadoru",
+            );
+        }
+    }
+}
+
+/// With `--start`, the script gives the installer of the archive `--no-next-steps`, so no line says
+/// that the service is not started or needs a restart by hand before the script starts it. Without
+/// `--start`, the installer keeps its block. An installer from before the flag refuses it as an
+/// unknown argument, and gets the binary alone: the fake installer has no such label. Break: pass
+/// the flag always, never, or without the read of the installer.
+#[test]
+fn start_leaves_out_the_block_of_a_service_that_is_not_started() {
+    let real = |machine: Machine| machine.with(|release| release.real_installer = true);
+    let mut root = real(Machine::new()).without("sudo");
+    root.uid = 0;
+    let running = running_install().installed("0.1.4");
+    let flagged = |run: &Run| {
+        run.calls_of("sh")
+            .iter()
+            .filter(|call| call.ends_with("/tadoru --no-next-steps"))
+            .count()
+    };
+    for (machine, args) in [
+        (real(Machine::new()), &["--start"][..]),
+        (root, &["--start"]),
+        (real(running.clone()), &["--upgrade", "--start"]),
+    ] {
+        each_shell(&machine, args, |shell, run| {
+            assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+            assert_eq!(flagged(run), 1, "{shell}: {:?}", run.calls);
+            // The block also said where the server answers, which a new install still says.
+            assert_eq!(
+                run.said("out of the box the server answers on 127.0.0.1:5300 and forwards nothing. Name the address of this machine in /etc/tadoru/node.toml to answer the rest of your network."),
+                !args.contains(&"--upgrade"),
+                "{shell}: {:?}",
+                run.stdout
+            );
+            for text in [
+                "not started",
+                "Two commands start it",
+                "keeps the old binary until a restart",
+            ] {
+                assert!(
+                    !run.stdout.contains(text),
+                    "{shell}: `{text}` in {:?}",
+                    run.stdout
+                );
+            }
+            assert!(
+                run.stdout.contains("\ninstalled /usr/bin/tadoru\n"),
+                "{shell}: {:?}",
+                run.stdout
+            );
+            assert!(
+                position(shell, run, "mv -f /usr/bin/tadoru.new /usr/bin/tadoru")
+                    < position(shell, run, "systemctl restart tadoru"),
+                "{shell}: {:?}",
+                run.calls
+            );
+        });
+    }
+    each_shell(&real(Machine::new()), &[], |shell, run| {
+        assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+        assert_eq!(flagged(run), 0, "{shell}: {:?}", run.calls);
+        assert!(
+            run.stdout
+                .contains("\nInstalled, and not started. Two commands start it:\n"),
+            "{shell}: {:?}",
+            run.stdout
+        );
+    });
+    for (machine, args) in [
+        (Machine::new(), &["--start"][..]),
+        (running, &["--upgrade", "--start"]),
+    ] {
+        each_shell(&machine, args, |shell, run| {
+            assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+            assert_installed(shell, run, false);
+        });
+    }
+}
+
+/// A new install with `--start` names the command that prints the setup token also where the start
+/// fails: the server does not answer in time, or sudo keeps no password for the wait. A second run
+/// then finds a service that runs and names no token. An upgrade names none. Break: print the
+/// command after the start alone.
+#[test]
+fn a_new_install_whose_start_fails_still_names_the_setup_token() {
+    let token = "  sudo cat /var/lib/tadoru/setup-token\n";
+    let silent = Machine::new()
+        .with(|release| release.real_installer = true)
+        .serving(|service| service.health_after = None);
+    let mut no_password = Machine::new().with(|release| release.real_installer = true);
+    no_password.sudo_kept_until = Some(0);
+    for machine in [&silent, &no_password] {
+        each_shell(machine, &["--start"], |shell, run| {
+            assert_eq!(run.code, 5, "{shell}: {:?}", run.stderr);
+            assert!(run.stdout.contains(token), "{shell}: {:?}", run.stdout);
+        });
+    }
+    let upgrade = silent.installed("0.1.4");
+    each_shell(&upgrade, &["--upgrade", "--start"], |shell, run| {
+        assert_eq!(run.code, 5, "{shell}: {:?}", run.stderr);
+        assert!(!run.stdout.contains(token), "{shell}: {:?}", run.stdout);
+    });
+}
+
+/// `stat` of a translated system gives its words in English only in the C locale, which the script
+/// sets for its commands. Break: drop the `LC_ALL=C` of the script, or its export.
+#[test]
+fn a_translated_stat_is_read_in_the_c_locale() {
+    for shell in shells().unwrap_or_default() {
+        let rig = running_install().rig();
+        let english = rig.bin.join("stat.english");
+        std::fs::rename(rig.bin.join("stat"), &english).expect("the shim of stat moves");
+        write_shim(
+            &rig,
+            "stat",
+            &format!(
+                "if [ \"${{LC_ALL:-}}\" != C ]; then echo 'Verzeichnis|0|755'; exit 0; fi\nexec '{}' \"$@\"\n",
+                english.display()
+            ),
+        );
+        let run = rig.run(&shell, &["--uninstall"], None, Duration::from_secs(120));
+        assert_removed(shell.name, &run, false, &REMOVAL);
+    }
 }
 
 /// An existing account and two existing roots, for a run of `install.sh` under the shims.
@@ -7256,6 +7420,145 @@ fn uninstall_removes_what_a_half_install_left() {
         );
         assert!(run.calls_of("systemctl").is_empty(), "{shell}");
     });
+}
+
+/// The path of the copy that the installer renames onto the binary.
+const COPY: &str = "/usr/bin/tadoru.new";
+
+/// The removal also takes the copy that an install left where it stopped before its rename, whole,
+/// or empty where the stop came at once, beside an install and alone. `--check-only` names it. A
+/// second run finds nothing. Break: drop the removal of the copy, take a whole copy alone, or look
+/// for it only where a binary is there.
+#[test]
+fn uninstall_removes_the_copy_that_an_install_left() {
+    let with_copy = |mut machine: Machine, kind: &'static str, mode: &'static str| {
+        machine.paths.insert(COPY.to_string(), (kind, 0, mode));
+        machine
+    };
+    let mut whole = REMOVAL.to_vec();
+    whole.insert(2, "rm -f -- /usr/bin/tadoru.new");
+    let alone = ["rm -f -- /usr/bin/tadoru.new"];
+    let mut root = with_copy(running_install(), "regular file", "755").without("sudo");
+    root.uid = 0;
+    for (machine, is_root, removal, removed) in [
+        (
+            with_copy(running_install(), "regular file", "755"),
+            false,
+            &whole[..],
+            "/usr/bin/tadoru and /usr/bin/tadoru.new and /etc/systemd/system/tadoru.service",
+        ),
+        (
+            root,
+            true,
+            &whole,
+            "/usr/bin/tadoru and /usr/bin/tadoru.new and /etc/systemd/system/tadoru.service",
+        ),
+        (
+            with_copy(Machine::new(), "regular empty file", "600"),
+            false,
+            &alone,
+            COPY,
+        ),
+    ] {
+        for runner in shells().unwrap_or_default() {
+            let shell = runner.name;
+            let rig = machine.rig();
+            let checked = rig.run(
+                &runner,
+                &["--uninstall", "--check-only"],
+                None,
+                Duration::from_secs(120),
+            );
+            assert_eq!(checked.code, 0, "{shell}: {:?}", checked.stderr);
+            assert!(
+                checked.stdout.contains(&format!("removes {removed}\n")),
+                "{shell}: {:?}",
+                checked.stdout
+            );
+            assert!(checked.calls_of("rm").is_empty(), "{shell}");
+            std::fs::write(&rig.log, "").expect("an empty log");
+            let run = rig.run(&runner, &["--uninstall"], None, Duration::from_secs(120));
+            assert_removed(shell, &run, is_root, removal);
+            assert!(
+                run.said(
+                    "leftover: /usr/bin/tadoru.new, the copy of an install that stopped before its rename"
+                ) && run
+                    .stdout
+                    .contains(&format!("tadoru-install: removed: {removed}")),
+                "{shell}: {:?}",
+                run.stdout
+            );
+            std::fs::write(&rig.log, "").expect("an empty log");
+            let again = rig.run(&runner, &["--uninstall"], None, Duration::from_secs(120));
+            assert_eq!(again.code, 0, "{shell}: {:?}", again.stderr);
+            assert!(
+                again.said("every check passed. Nothing is installed, so nothing is removed."),
+                "{shell}: {:?}",
+                again.stdout
+            );
+            assert!(again.calls_of("rm").is_empty(), "{shell}");
+        }
+    }
+    // An install writes over the copy, so it says nothing of it.
+    let install = with_copy(Machine::new(), "regular file", "755");
+    each_shell(&install, &[], |shell, run| {
+        assert_installed(shell, run, false);
+        assert!(!run.stdout.contains(COPY), "{shell}: {:?}", run.stdout);
+    });
+    // A copy that is still there after its removal is exit 5.
+    let mut kept = with_copy(Machine::new(), "regular file", "755");
+    kept.rm_keeps = true;
+    each_shell(&kept, &["--uninstall"], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            5,
+            "/usr/bin/tadoru.new is still there after the removal.",
+        );
+    });
+}
+
+/// A file at the name of the copy that the installer cannot have left stays, with a warning, and the
+/// removal of the install goes on: a link, a directory, a file of another user, a file that others
+/// can write, a file of a package, and a file whose package cannot be read. Break: drop one of the
+/// checks of the copy, read it with links followed, or take each failure of `dpkg-query` for no owner.
+#[test]
+fn uninstall_keeps_a_file_that_is_not_the_copy_of_an_install() {
+    for (kind, uid, mode, query) in [
+        ("symbolic link", 0, "777", 1),
+        ("directory", 0, "755", 1),
+        ("regular file", 1000, "755", 1),
+        ("regular file", 0, "775", 1),
+        ("regular file", 0, "757", 1),
+        ("regular file", 0, "755", 0),
+        ("regular file", 0, "755", 2),
+    ] {
+        let mut machine = running_install().having(|installed| installed.query_of_copy = query);
+        machine.paths.insert(COPY.to_string(), (kind, uid, mode));
+        each_shell(&machine, &["--uninstall"], |shell, run| {
+            let what = format!("{shell}: {kind} {uid} {mode} {query}");
+            assert_eq!(run.code, 0, "{what}: {:?}", run.stderr);
+            assert_eq!(removal_calls(run, false), REMOVAL, "{what}");
+            let lines = run.errors();
+            assert_eq!(lines.len(), 2, "{what}: {lines:?}");
+            assert_eq!(
+                lines[0],
+                format!(
+                    "tadoru-install: warning: /usr/bin/tadoru.new is not the copy that an install leaves, so it stays: a {kind} of uid {uid} with mode {mode}, or a file of a package, or its package cannot be read."
+                ),
+                "{what}"
+            );
+            assert!(!run.stdout.contains(COPY), "{what}: {:?}", run.stdout);
+            // The shim of `stat` answers the same with `-L`, so the call shows that no link is
+            // followed.
+            let reads: Vec<&str> = run
+                .calls_of("stat")
+                .into_iter()
+                .filter(|call| call.ends_with(COPY))
+                .collect();
+            assert_eq!(reads, [format!("stat -c %F|%u|%a {COPY}")], "{what}");
+        });
+    }
 }
 
 /// Where nothing is installed, the removal runs no command as root and exits 0.
