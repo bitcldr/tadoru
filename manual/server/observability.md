@@ -1087,8 +1087,8 @@ The label `transport` is `tcp` for each transfer over plain DNS, `tls` for a lin
 `quic` for a link over QUIC. Each series of `dns_secondary_transfers_total` now splits by
 `transport`. A selector on `kind` and `outcome` alone matches every transport, so a panel or an
 alert with no `sum` shows one line per transport, and `sum by (kind, outcome)` gives the numbers of
-before. This build asks plain primaries alone, so it shows `transport="tcp"` and no `tls` or
-`quic`. Those values, and the outcome `tls`, show once the refresh task asks encrypted primaries.
+before. A secondary with `tls://` or `quic://` primaries shows `tls` or `quic` for its links, and
+the outcome `tls` where a link failed.
 The reason of a failed link, such as `tls-pin` or `tls-certificate`, is in the detail of the last
 try of the zone and in the log of the refresh task.
 

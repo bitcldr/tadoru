@@ -44,6 +44,10 @@ mod transfer_identity_door;
 /// handle of `front` are in a build with debug assertions alone.
 #[cfg(debug_assertions)]
 mod transfer_identity_settle;
+/// The key that the clients of the refresh task show. It builds on the fixtures of the settle job,
+/// which a build with debug assertions alone holds.
+#[cfg(debug_assertions)]
+mod transfer_identity_show;
 /// The update check through the commit of a revision and the start.
 pub(crate) mod update_check;
 /// `recursion_parallel` through the binary. The routes of the walk need debug
@@ -2646,6 +2650,7 @@ fn test_reload(runtime: &tokio::runtime::Runtime, config_root: &std::path::Path)
             config_root,
             &clock,
             runtime.handle().clone(),
+            resolver::xot::XotClients::new(Arc::new(rustls::RootCertStore::empty())),
         ),
         clock,
         signatures: Arc::default(),

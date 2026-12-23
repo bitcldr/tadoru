@@ -37,6 +37,7 @@ mod downstream;
 mod encrypted;
 #[cfg(debug_assertions)]
 mod flows;
+mod identity_wake;
 mod metrics;
 mod moved;
 mod notified;
@@ -256,6 +257,11 @@ fn boot_over(
     let taken = Asks::new(asking, Arc::clone(&tries)).with_notifies(wake);
     let taken = match xot {
         Some(clients) => taken.with_xot(clients),
+        None => taken,
+    };
+    let wake = shared.hooks.identity_wake.lock().unwrap().take();
+    let taken = match wake {
+        Some(wake) => taken.with_identity_wake(wake),
         None => taken,
     };
     let ended = run(&live, Arc::clone(&shared), taken, move |_| {

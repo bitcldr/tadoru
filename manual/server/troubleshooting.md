@@ -932,14 +932,36 @@ serial past the old one, and the next transfer replaces those records.
 
 ## A secondary over TLS or QUIC
 
-A secondary whose `primaries` are `tls://` or `quic://` entries takes no copy in this build yet
-([A secondary over TLS or QUIC](configuration.md#a-secondary-over-tls-or-quic)). Each try ends at
-once, and nothing goes to the primaries. The copy that the zone holds serves until it expires.
-`last_try` of `GET /api/zones/{id}` says:
+A secondary whose `primaries` are `tls://` or `quic://` entries asks each primary over TLS or QUIC
+([A secondary over TLS or QUIC](configuration.md#a-secondary-over-tls-or-quic)). A primary that
+fails moves the try to the next entry, never to plain DNS, and the copy that the zone holds serves
+until it expires. `detail` of `last_try` in `GET /api/zones/{id}` names each primary that failed,
+with its reason:
 
-```
-tls-unserved: the primaries of the zone are encrypted, and this build takes no copy over TLS or QUIC yet, so the try sent nothing
-```
+| Reason | Means | What to check |
+| --- | --- | --- |
+| `tls-connect` | No connection or no handshake within the wait of a connect | The address and the port of the entry, and that the primary runs `tls_listen` or `quic_listen` |
+| `tls-handshake` | The handshake failed, such as for a primary with no TLS 1.3 | The TLS settings of the primary |
+| `tls-certificate` | The certificate does not chain to a root of the trust store, or does not hold the name or the address of the entry | The name of the entry, the trust store of this machine, or `primary_pins` for a certificate that signs itself |
+| `tls-pin` | The key of the certificate matches no pin of `primary_pins` | The pin of the key that the primary shows now, such as after a new key |
+| `tls-alpn` | The primary took no ALPN `dot` or `doq` | That the primary serves zone transfers over DoT or DoQ |
+| `tls-client-certificate` | The primary asked for a client certificate and refused the handshake: the zone sent none, or the TLS of the primary refused the one that came | Set `primary_client_certificate = true`, and check that `GET /api/node/transfer-identity` gives an identity. Else check the TLS settings of the primary |
+| `tls-no-identity` | The zone shows the client identity, and no key was in force, so the try connected nowhere | Read `transfer_identity` of `GET /api/health`, below |
+| `quic-protocol` | The QUIC connection broke a rule of the protocol | The QUIC listener of the primary |
+
+A try that ends with REFUSED and the Extended DNS Error 18 in `last_try` had its handshake work,
+and a rule of the primary refused this node. A pin mismatch is one cause: the rule names another
+pin, such as the one from before a replace. Add the pin of this node, `public_key_sha256` of
+`GET /api/node/transfer-identity`, to `client_certificate` of that rule. The addresses or the TSIG
+key of the rule are the other causes.
+
+For `tls-no-identity`, `transfer_identity` of `GET /api/health` says why. `unreadable` needs a
+repair by hand or a replace ([The client identity of transfers](#the-client-identity-of-transfers)).
+`unopened` is a store that did not open, such as one that a backup holds or one of a wrong mode.
+The server tries it again by itself, every 60 seconds at most. Fix the cause, and the zone
+transfers as soon as the store opens. At a start, the first try can come before the open ends, and
+the zone tries again as soon as the key is in force. A replace gives this reason too while it
+runs.
 
 A member of a secondary catalog zone takes plain primaries in this build, as its catalog does. A
 revision whose member writes `tls://` or `quic://` entries in its own `zone.toml` is refused:

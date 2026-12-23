@@ -129,9 +129,12 @@ fn corp(shows: bool, lines: &str) -> String {
         true => "primary_client_certificate = true\n",
         false => "",
     };
+    // A port of loopback that the test leased and nothing listens on, so a try of the zone ends at
+    // once with no connection.
     format!(
-        "name = \"corp.example\"\nkind = \"secondary\"\nprimaries = [\"tls://192.0.2.53\"]\n\
-         primary_pins = [\"mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8=\"]\n{key}{lines}"
+        "name = \"corp.example\"\nkind = \"secondary\"\nprimaries = [\"tls://127.0.0.1:{}\"]\n\
+         primary_pins = [\"mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8=\"]\n{key}{lines}",
+        common::port()
     )
 }
 

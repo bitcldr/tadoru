@@ -1289,20 +1289,22 @@ fn build_reload(
     listeners.serve_self_signed(&roots.state.path, Arc::clone(&clock));
     // Before any listener serves, so no forward of an update goes to this server itself.
     path.service.know_listeners(listeners.own_listeners());
-    // Once for the process. Its first need opens the store, so the start waits for no store that
-    // a backup holds.
-    let client_identity = client_identity::ClientIdentity::open(
-        &roots.state.path,
-        &clock,
-        opened.runtime.handle().clone(),
-    )
-    .with_live(Arc::clone(&live));
     let trust = trust_store::TrustStore::load();
     // One line for each file of the store that was refused or did not read, with or without a
     // root left. The read bounds their count and adds one line for the rest.
     for error in trust.errors() {
         tracing::warn!(reason = %error, "a part of the trust store of this machine is not used");
     }
+    // Once for the process. Its first need opens the store, so the start waits for no store that
+    // a backup holds. The clients of TLS and QUIC of the secondary zones check a primary by the
+    // roots of the machine, read once here, and show the key of this identity.
+    let client_identity = client_identity::ClientIdentity::open(
+        &roots.state.path,
+        &clock,
+        opened.runtime.handle().clone(),
+        resolver::xot::XotClients::new(Arc::new(trust.roots())),
+    )
+    .with_live(Arc::clone(&live));
     // The connections of the encrypted forwarders, for the whole run, so a revision that keeps an
     // entry keeps its connection. Their idle sweep is a task, so the runtime must be entered.
     let encrypted = {

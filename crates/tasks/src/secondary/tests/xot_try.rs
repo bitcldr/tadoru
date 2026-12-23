@@ -5,7 +5,8 @@
 use std::net::SocketAddrV6;
 
 use dns_proto::RecordType;
-use resolver::testing::xot::{CONNECT_WAIT, Clients, Setup, TLS12, self_signed};
+use resolver::testing::xot::{Authority, CONNECT_WAIT, Cert, Clients, Setup, TLS12, self_signed};
+use resolver::xot::XotClients;
 use tadoru_core::EncryptedPrimary;
 use tokio::time::Instant;
 
@@ -386,4 +387,252 @@ fn the_entries_of_the_sender_go_first_by_its_host() {
         SocketAddr::from(([127, 0, 0, 4], 53)),
     );
     assert_eq!(sender_first(&[y, x, z, x], Some(x)), vec![x, y, z]);
+}
+
+/// The lines of a zone that shows the client identity and waits an hour before a retry, so only a
+/// wake of the identity can start its next try.
+const WAITS: &str = "primary_client_certificate = true\nmin_retry = 3600\nmax_retry = 7200\n";
+
+/// A task of `copy.test` over the entry of `primary`, with `more`, whose identity wake is the one of
+/// the test.
+fn waking(
+    primary: &TlsPrimary,
+    more: &str,
+    clients: &XotClients,
+) -> (Running, tokio::sync::watch::Sender<u64>) {
+    let (wake, watched) = tokio::sync::watch::channel(0);
+    let text = encrypted(&[primary.entry()], more);
+    let running = started_over(
+        &[("copy.test", text)],
+        move |hooks, _| *hooks.identity_wake.lock().unwrap() = Some(watched),
+        None,
+        Some(clients.clone()),
+    );
+    (running, wake)
+}
+
+/// A fake of DoT that shows a leaf of `authority` and asks for a client certificate.
+fn asking(authority: &Authority) -> Setup {
+    let mut setup = dot(authority);
+    setup.clients = Clients::Asked;
+    setup
+}
+
+/// Show `key` to `clients`, and move the wake, as the binary does at a show of a key.
+fn show(clients: &XotClients, wake: &tokio::sync::watch::Sender<u64>, key: &Cert) {
+    clients.show(Some(key.certified()));
+    wake.send_modify(|value| *value += 1);
+}
+
+/// No further try ends within a short wait with the clock held.
+async fn no_more_tries(running: &Running, count: usize) {
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    assert_eq!(running.ended(), count, "a try more");
+}
+
+/// (Under a paused clock.) A zone that shows the client identity with no key in force fails
+/// `tls-no-identity` and dials nothing, and its retry is an hour away. A show of a key and its wake
+/// start its next try at once, with no time passing, and the try shows the pin of the key. Break:
+/// the task ignores the identity wake (no second try).
+#[tokio::test(start_paused = true)]
+async fn a_key_shown_starts_at_once_a_zone_that_waited_for_it() {
+    let (authority, clients) = trusted();
+    let source = source(10).await;
+    let primary = TlsPrimary::start(ip(2), &source, asking(&authority)).await;
+    let still = Still::hold();
+    let (running, wake) = waking(&primary, WAITS, &clients);
+    ended_held(&running, 1).await;
+    let (outcome, _, detail, _) = running.last("copy.test");
+    assert_eq!(outcome, CopyOutcome::Failed, "{detail}");
+    assert!(detail.contains("tls-no-identity"), "{detail}");
+    assert_eq!(primary.relay.accepts(), 0, "a dial with no identity");
+    let key = self_signed(&["client.test"]);
+    show(&clients, &wake, &key);
+    ended_held(&running, 2).await;
+    drop(still);
+    let (outcome, _, detail, _) = running.last("copy.test");
+    assert_eq!(outcome, CopyOutcome::Loaded, "{detail}");
+    assert_eq!(primary.fake.seen(1).await[0].client_pin, Some(key.pin()));
+}
+
+/// (Under a paused clock.) A key shown while a try that failed for want of one is held at its
+/// end brings one more try at once, which loads. Break: no check of the wake at the end of a
+/// try (the zone waits for a show that already came).
+#[tokio::test(start_paused = true)]
+async fn a_key_shown_during_the_try_brings_one_more_try() {
+    let (authority, clients) = trusted();
+    let source = source(10).await;
+    let primary = TlsPrimary::start(ip(2), &source, asking(&authority)).await;
+    let still = Still::hold();
+    let (running, wake) = {
+        let (wake, watched) = tokio::sync::watch::channel(0);
+        let text = encrypted(&[primary.entry()], WAITS);
+        let running = started_over(
+            &[("copy.test", text)],
+            move |hooks, _| {
+                *hooks.identity_wake.lock().unwrap() = Some(watched);
+            },
+            None,
+            Some(clients.clone()),
+        );
+        (running, wake)
+    };
+    let ending = running.shared.hooks.hold_try_end.lock().await;
+    soon("the try failed its link", || {
+        running.shared.hooks.link_ends.load(Ordering::SeqCst) >= 1
+    })
+    .await;
+    let key = self_signed(&["client.test"]);
+    show(&clients, &wake, &key);
+    no_more_tries(&running, 0).await;
+    drop(ending);
+    ended_held(&running, 2).await;
+    drop(still);
+    let (outcome, _, detail, _) = running.last("copy.test");
+    assert_eq!(outcome, CopyOutcome::Loaded, "{detail}");
+}
+
+/// (Under a paused clock.) A wake starts nothing for a zone that did not wait for the key: one
+/// that shows no client certificate and fails for another reason, here a pin of another key.
+/// Break: a wake makes each zone due (a try more).
+#[tokio::test(start_paused = true)]
+async fn a_wake_starts_nothing_for_a_zone_that_did_not_wait_for_the_key() {
+    let (authority, clients) = trusted();
+    let source = source(10).await;
+    let primary = TlsPrimary::start(ip(2), &source, asking(&authority)).await;
+    let still = Still::hold();
+    let more = format!(
+        "primary_pins = [\"{}\"]\nmin_retry = 3600\nmax_retry = 7200\n",
+        dns_proto::KeyPin::new([7; 32])
+    );
+    let (running, wake) = waking(&primary, &more, &clients);
+    ended_held(&running, 1).await;
+    let (_, _, detail, _) = running.last("copy.test");
+    assert!(detail.contains("tls-pin"), "{detail}");
+    show(&clients, &wake, &self_signed(&["client.test"]));
+    no_more_tries(&running, 1).await;
+    drop(still);
+}
+
+/// (Under a paused clock.) A zone waited for the key, and the wake starts its try, which is
+/// held at its end after it loaded. A second wake while it is held brings no further try: the try
+/// started after the first show, so it read the key. Break: a wake makes each zone due (a try
+/// more after the second wake).
+#[tokio::test(start_paused = true)]
+async fn a_try_that_works_during_a_wake_gets_no_extra_try() {
+    let (authority, clients) = trusted();
+    let source = source(10).await;
+    let primary = TlsPrimary::start(ip(2), &source, asking(&authority)).await;
+    let still = Still::hold();
+    let (running, wake) = waking(&primary, WAITS, &clients);
+    ended_held(&running, 1).await;
+    let ending = running.shared.hooks.hold_try_end.lock().await;
+    show(&clients, &wake, &self_signed(&["client.test"]));
+    soon("the second try linked", || primary.relay.accepts() >= 1).await;
+    show(&clients, &wake, &self_signed(&["client.test"]));
+    drop(ending);
+    ended_held(&running, 2).await;
+    let (outcome, _, detail, _) = running.last("copy.test");
+    assert_eq!(outcome, CopyOutcome::Loaded, "{detail}");
+    no_more_tries(&running, 2).await;
+    drop(still);
+}
+
+/// (Under a paused clock.) A revision moves the channel of the zone while its try, which then
+/// fails `tls-no-identity`, is held at its end: the try of the old channel arms no wake, and the
+/// zone tries for its revision alone. The revision turns the client certificate off, so its try
+/// loads with none, and a later wake starts no extra try.
+#[tokio::test(start_paused = true)]
+async fn a_try_of_an_old_channel_arms_no_wake() {
+    let (authority, clients) = trusted();
+    let source = source(10).await;
+    let primary = TlsPrimary::start(ip(2), &source, asking(&authority)).await;
+    let still = Still::hold();
+    let (running, wake) = waking(&primary, WAITS, &clients);
+    let ending = running.shared.hooks.hold_try_end.lock().await;
+    soon("the try failed its link", || {
+        running.shared.hooks.link_ends.load(Ordering::SeqCst) >= 1
+    })
+    .await;
+    running.revise(
+        "uncertified",
+        Payload::ReplaceFile {
+            path: meta_path("copy.test"),
+            content: encrypted(&[primary.entry()], "min_retry = 3600\nmax_retry = 7200\n"),
+        },
+    );
+    soon("the follow of the revision", || {
+        running.shared.hooks.follows.load(Ordering::SeqCst) >= 2
+    })
+    .await;
+    drop(ending);
+    ended_held(&running, 2).await;
+    let (outcome, _, detail, _) = running.last("copy.test");
+    assert_eq!(outcome, CopyOutcome::Loaded, "{detail}");
+    assert_eq!(primary.fake.seen(1).await[0].client_pin, None);
+    show(&clients, &wake, &self_signed(&["client.test"]));
+    no_more_tries(&running, 2).await;
+    drop(still);
+}
+
+/// (Under a paused clock.) A try that misses the key at A, and links to B with a key shown
+/// meanwhile, arms no wake when B fails: a link went out. The test holds both places of B, so the
+/// try waits for B after A failed for want of a key. It shows a key, lets the places go, and B,
+/// which shows a key that the pins do not hold, fails `tls-pin`. No try more follows. Break: arm
+/// where any link failed for want of a key (a try more at once).
+#[tokio::test(start_paused = true)]
+async fn a_try_that_sent_at_b_after_a_show_arms_no_wake() {
+    let (authority, clients) = trusted();
+    let source = source(10).await;
+    let (a_leaf, b_leaf) = (authority.issue(&[NAME]), authority.issue(&[NAME]));
+    let setup = |leaf: &Cert| {
+        let mut setup = Setup::dot(leaf.certified());
+        setup.clients = Clients::Asked;
+        setup
+    };
+    let a = TlsPrimary::start(ip(2), &source, setup(&a_leaf)).await;
+    let b = TlsPrimary::start(ip(3), &source, setup(&b_leaf)).await;
+    let still = Still::hold();
+    let (wake, watched) = tokio::sync::watch::channel(0);
+    let text = encrypted(
+        &[a.entry(), b.entry()],
+        &format!("primary_pins = [\"{}\"]\n{WAITS}", a_leaf.pin()),
+    );
+    let running = started_over(
+        &[("copy.test", text)],
+        move |hooks, _| *hooks.identity_wake.lock().unwrap() = Some(watched),
+        None,
+        Some(clients.clone()),
+    );
+    let until = Instant::now() + Duration::from_secs(3600);
+    let places = &running.shared.places;
+    let held = [
+        places
+            .take(b.relay.address, until)
+            .await
+            .expect("a place of B"),
+        places
+            .take(b.relay.address, until)
+            .await
+            .expect("a place of B"),
+    ];
+    soon("the link to A ended", || {
+        running.shared.hooks.link_ends.load(Ordering::SeqCst) >= 1
+    })
+    .await;
+    assert_eq!(a.relay.accepts(), 0, "a dial of A with no identity");
+    show(&clients, &wake, &self_signed(&["client.test"]));
+    no_more_tries(&running, 0).await;
+    drop(held);
+    ended_held(&running, 1).await;
+    let (outcome, _, detail, _) = running.last("copy.test");
+    assert_eq!(outcome, CopyOutcome::Failed, "{detail}");
+    assert!(detail.contains("tls-no-identity"), "{detail}");
+    assert!(detail.contains("tls-pin"), "{detail}");
+    assert_eq!(b.relay.accepts(), 1, "B was not dialed");
+    no_more_tries(&running, 1).await;
+    drop(still);
 }

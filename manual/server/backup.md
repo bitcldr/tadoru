@@ -592,6 +592,16 @@ identity makes a new key only where the machine holds none, and its new pin then
 primary that pins the node. Anybody with the key can transfer from every primary that pins it, so
 keep the archive as a secret.
 
+A transfer reads the client identity from memory. While a backup copies the store, it holds the
+shared lock of `pki/transfer-client/lock`, and a key that the server loaded goes on serving each
+try. A make or a replace of `POST /api/node/transfer-identity` waits for the backup 15 seconds at
+most, a read of `GET` 3.75 seconds, and an open or a make beside a revision 30 seconds. The server
+tries again by itself after it. The next start after a restore with the passphrase opens
+the store with its first revision, and shows the restored key. An archive from before a replace
+puts back the old pin, and a primary that took only the new pin then refuses the node with REFUSED
+and the Extended DNS Error 18. A restore of one archive onto two nodes gives both one pin. Keep the
+second node stopped, or its encrypted zones turned off, until a replace gave it its own identity.
+
 A restore of an older archive can put back an older password beside a PKCS #12 file that changed
 since. Once the server reads a PKCS #12 file, the start then fails, because the file does not open
 with that password.

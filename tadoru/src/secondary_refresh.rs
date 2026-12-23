@@ -77,6 +77,11 @@ impl Refresh {
             walking.sockets.clone(),
             Arc::clone(&walking.case_marks),
         ));
+        // The clients of TLS and QUIC that ask the encrypted primaries, with the key of the client
+        // identity, and the wake that a show of a new key moves.
+        let asks = asks
+            .with_xot(reload.client_identity.clients())
+            .with_identity_wake(reload.client_identity.identity_wake());
         let asks = match &walking.clock {
             Some(clock) => asks.with_local_root(
                 Arc::clone(&walking.local_root),

@@ -1171,6 +1171,75 @@ minutes after its start. From that deadline the server takes no new message with
 message that it was writing, octets already queued, and one last SERVFAIL message can still reach
 the client after the deadline.
 
+#### A secondary over TLS or QUIC
+
+A secondary of this server takes its copy over TLS or QUIC where each entry of its `primaries` is
+`tls://` or `quic://`, as
+[A secondary over TLS or QUIC](configuration.md#a-secondary-over-tls-or-quic) says. It checks a
+primary in one of two ways:
+
+- By name: `tls://ns1.corp.example (10.0.0.53)`. The certificate of the primary must chain to a
+  root of the trust store of this machine, and hold the name.
+- By pin: `primary_pins` names the SHA-256 of the key of the certificate. The trust store is not
+  read then, so this fits a primary whose certificate signs itself.
+
+**Mutual TLS between two nodes of this server.** The primary P sends the zone only to a client that
+shows a key that its rule pins. The secondary S shows the client identity of transfers of its node.
+
+1. On S, make the identity, and read its pin, `public_key_sha256`:
+
+```bash
+curl -s -X POST --unix-socket $S -H 'content-type: application/json' -d '{}' \
+  http://localhost/api/node/transfer-identity
+curl -s --unix-socket $S http://localhost/api/node/transfer-identity
+```
+
+   The first revision of S that names `primary_client_certificate = true` makes it too.
+2. On P, a rule of the zone that takes that pin over TLS or QUIC alone, and `tls_listen` or
+   `quic_listen` with a certificate:
+
+```toml
+[[transfer.allow]]
+encrypted = true
+client_certificate = ["<the pin of S>"]
+```
+
+3. On S, the zone, with the pin of the certificate of P where P runs `tls_self_signed = true`:
+
+```toml
+name = "lab.example"
+kind = "secondary"
+primaries = ["tls://192.0.2.53", "quic://192.0.2.53"]
+primary_pins = ["<the pin of the certificate of P>"]
+primary_client_certificate = true
+```
+
+4. Check it. On S, `secondary.copy.serial` of `GET /api/zones/{id}` names the serial of P, and
+   `secondary.last_try` says `loaded`. The log of S says `loaded a copy of a zone` with `transport`
+   `tls` or `quic`. The log of P says `sent a zone transfer` with the same `transport`, and the pin
+   of S as `client_key`.
+
+**When a change takes effect.** A revision of `primaries`, `primary_pins` or
+`primary_client_certificate` ends a transfer that runs at its next send or message, and nothing of
+it loads. The next try reads the revision in force. A replace of the identity acts at the next
+connection: a transfer that runs during it goes on with the key it started with.
+
+**Replace the identity.** A replace gives a new pin, so plan it as a maintenance window:
+
+1. On S, send `POST /api/node/transfer-identity` with `{"replace": true}`. From here to step 3, each
+   try fails at each primary that pins the old key, and the copies serve until they expire.
+2. Read the new pin, `public_key_sha256`, from the answer.
+3. Add it to `client_certificate` of the rule on each primary, beside the old one.
+4. Check one transfer from each primary, as in step 4 above.
+5. Remove the old pin from each primary.
+
+A node that is a clone of another, such as one restored from its archive, shows the same pin. Keep
+it stopped, or its encrypted zones turned off, until it ran its own replace.
+
+What this does not cover: a NOTIFY goes over UDP in clear text, S forwards no update of such a
+zone, a member of a secondary catalog zone takes the plain primaries of its catalog, and the copy
+that S serves goes out under its own rules of `[[transfer.allow]]`.
+
 ### NOTIFY
 
 A zone with a notify list tells each secondary of the list that it changed ([RFC

@@ -441,7 +441,8 @@ fn a_zone_fenced_after_a_restore_onto_an_empty_state_root_answers_servfail() {
 }
 
 /// No page of the manual, no line of `README.md` and no comment of the default `server.toml` still
-/// says that this build refuses every zone transfer, or that a transfer goes over plain TCP alone.
+/// says that this build refuses every zone transfer, that a transfer goes over plain TCP alone, or
+/// that a secondary takes no copy over TLS or QUIC.
 /// The words are read with the line breaks and the comment marks folded, so a break inside an old
 /// sentence does not hide it. Break: put one sentence back, such as the old sentence of the
 /// default `server.toml`, of `zones.md`, of `configuration.md`, or of a doc comment that
@@ -500,6 +501,9 @@ fn no_page_says_that_every_transfer_is_refused() {
             "AXFR, which sends the whole zone over plain TCP",
             "The server sends its zones over plain TCP to",
             "to a secondary server (RFC 5936), over plain TCP, to",
+            "takes no copy over TLS or QUIC yet",
+            "checks and transfers nothing yet",
+            "show once the refresh task asks encrypted primaries",
         ] {
             assert!(!folded.contains(words), "{name} still says {words:?}");
         }

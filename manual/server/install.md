@@ -645,6 +645,9 @@ Read [Zones answer the private ranges](#zones-answer-the-private-ranges) below b
 upgrade to a build with the narrow default of `query_from`. A zone that answered clients outside
 your network can stop doing so.
 
+Read [Secondary zones over TLS or QUIC start to transfer](#secondary-zones-over-tls-or-quic-start-to-transfer)
+below before an upgrade from a build that took `tls://` and `quic://` primaries and sent nothing.
+
 **A container.** The directory `data/` keeps your files. Take the backup inside the container,
 into `data/`. Then pull the new version, stop and remove the container, and start a new one on
 the same directory. The passphrase file is a file that you wrote, with one line of text in it ([The
@@ -719,6 +722,23 @@ binary on the same files. [Going back to an older build](backup.md#going-back-to
 says what to do. It takes the older binary and a restore of an archive that the older build made.
 Each change after that archive is lost. So keep the backup of step 1 until the new build has run
 well for a while.
+
+### Secondary zones over TLS or QUIC start to transfer
+
+An earlier build took secondary zones with `tls://` or `quic://` entries in `primaries`, and each
+try sent nothing, with `tls-unserved` in `last_try`. From this build, such a zone asks its primaries
+over TLS or QUIC at the first start, and loads its copy. A zone with `primary_client_certificate =
+true` also shows the client identity of this node, which the start makes where none is.
+
+Before the upgrade, list such zones:
+
+```bash
+grep -l 'tls://\|quic://' config/zones/*/zone.toml
+```
+
+Check the entries, the pins and the trust store of each zone
+([A secondary over TLS or QUIC](configuration.md#a-secondary-over-tls-or-quic)). Run `tadoru zone
+disable <id>` on each zone that must stay dormant. A zone that is turned off asks nothing.
 
 ### Zones answer the private ranges
 

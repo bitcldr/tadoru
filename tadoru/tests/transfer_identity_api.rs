@@ -78,11 +78,17 @@ impl Roots {
     fn show(&self) {
         let zone = self.dir.path().join("config/zones/corp");
         std::fs::create_dir_all(&zone).expect("the zone directory");
+        // A port of loopback that the test leased and nothing listens on, so a try of the zone
+        // ends at once with no connection.
         std::fs::write(
             zone.join("zone.toml"),
-            "name = \"corp.example\"\nkind = \"secondary\"\nprimaries = [\"tls://192.0.2.53\"]\n\
-             primary_pins = [\"mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8=\"]\n\
-             primary_client_certificate = true\n",
+            format!(
+                "name = \"corp.example\"\nkind = \"secondary\"\n\
+                 primaries = [\"tls://127.0.0.1:{}\"]\n\
+                 primary_pins = [\"mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8=\"]\n\
+                 primary_client_certificate = true\n",
+                common::port()
+            ),
         )
         .expect("zone.toml");
     }

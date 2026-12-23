@@ -3537,10 +3537,14 @@ with the plain primaries of the catalog. A member that writes no `primaries` tak
 primaries of its catalog, so it refuses both keys. A secondary catalog zone, a primary, a stub, a
 catalog zone and a local root refuse both keys and the encrypted entries.
 
-In this build a secondary with encrypted primaries checks and transfers nothing yet. Each try ends
-at once with `tls-unserved` in `last_try`, and nothing goes to the primaries. The copy that the zone
-holds serves until it expires. A revision that makes a zone encrypted while a plain try runs stops
-that try: no later query of the try goes out, and its result changes nothing.
+A try of such a zone asks one primary at a time, in the order of the file, over one link of TLS or
+QUIC each. The primary of a NOTIFY goes first. A primary that fails moves the try to the next
+entry, and never to plain DNS: a try that no entry answered loads nothing, and the copy that the
+zone holds serves until it expires. The trust store of the machine is read once, at the start, so
+a new root takes effect at the next start. A revision that makes a zone encrypted while a plain try
+runs stops that try: no later query of the try goes out, and its result changes nothing.
+[A secondary over TLS or QUIC](zones.md#a-secondary-over-tls-or-quic) in `zones.md` shows two nodes
+of this server with mutual TLS.
 
 `GET /api/zones/{id}` shows each encrypted primary in `secondary.primaries` as it is written, such
 as `tls://ns1.corp.example (10.0.0.53)`.

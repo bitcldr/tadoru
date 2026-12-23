@@ -1,6 +1,6 @@
 //! The client identity of zone transfers: the one handle of the process, its make in the bind half
-//! where a secondary names `primary_client_certificate`, and the job that settles the store by
-//! itself.
+//! where a secondary names `primary_client_certificate`, the key that the clients of TLS and QUIC
+//! of the refresh task show, and the job that settles the store by itself.
 //!
 //! The rule of a failure follows the revision in force, which the pointer of the generations names
 //! under the lock of the applier:
@@ -18,12 +18,14 @@
 //! An identity that does not read warns in both cases: only a replace makes a new one, with a new
 //! pin, and the revision goes on.
 //!
-//! While a zone that is on in the revision in force shows the identity, the settle job tries until
-//! the state stands for the disk, with a backoff of up to 60 seconds. Only a publication says
-//! whether a zone needs it, so no read of an older snapshot lowers the demand, and no revision
-//! that is refused after its preflight raises it. The stop
-//! closes the gate of the writes and waits for each one that it admitted, before the runtime and
-//! the owner lock go.
+//! The clients show a key only where the state of the handle stands for the disk, so no link shows
+//! a key that a change may have replaced. A replace through the door withdraws the key before it
+//! starts, and no show brings it back until the replace ends. While a zone that is on in the
+//! revision in force shows the identity, the settle job tries until the state stands, with a
+//! backoff of up to 60 seconds. Only a publication says whether a zone needs it, so no read of an
+//! older snapshot lowers the demand, and no revision that is refused after its preflight raises
+//! it. The stop closes the gate of the writes and waits for each one that it admitted, before the
+//! runtime and the owner lock go.
 
 #[cfg(all(test, debug_assertions))]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -63,6 +65,7 @@ struct Inner {
     live: OnceLock<Arc<settings::Live>>,
     writes: Arc<Writes>,
     settle: Mutex<Settle>,
+    showing: Showing,
     #[cfg(all(test, debug_assertions))]
     tests: Hooks,
 }
@@ -205,13 +208,29 @@ struct Settle {
     unreadable_said: Option<tadoru_core::Revision>,
 }
 
+/// The clients of TLS and QUIC of the refresh task, what they were last shown, the replaces that
+/// run, and the wake of the zones that wait for a key.
+struct Showing {
+    clients: resolver::xot::XotClients,
+    last: Mutex<Shown>,
+    wake: tokio::sync::watch::Sender<u64>,
+}
+
+#[derive(Default)]
+struct Shown {
+    /// `None` before the first show, `Some(None)` for no key.
+    fingerprints: Option<Option<tadoru_core::Fingerprints>>,
+    /// The replaces through the door that run now. While one runs, no key is shown.
+    replacing: usize,
+}
+
 /// The hooks of the tests of this module.
 #[cfg(all(test, debug_assertions))]
 #[derive(Default)]
 pub(crate) struct Hooks {
     /// The settle jobs that started.
     pub(crate) started: AtomicUsize,
-    /// The ends of a settle job after a round that settled.
+    /// The ends of a settle job after a round that settled, counted after its show.
     pub(crate) settled: AtomicUsize,
     /// The rounds of the settle jobs, counted before their ensure.
     pub(crate) rounds: AtomicUsize,
@@ -227,16 +246,18 @@ pub(crate) struct Hooks {
 
 impl ClientIdentity {
     /// The identity under `state_root`, which its first need opens, with `runtime` for the settle
-    /// job. It opens no store here.
+    /// job and `clients` for the key that the refresh task shows. It opens no store here.
     pub(crate) fn open(
         state_root: &std::path::Path,
         gate: &tadoru_core::ClockGate,
         runtime: tokio::runtime::Handle,
+        clients: resolver::xot::XotClients,
     ) -> Self {
         Self::of(
             TransferIdentity::unopened(state_root, gate),
             state_root,
             runtime,
+            clients,
         )
     }
 
@@ -252,7 +273,9 @@ impl ClientIdentity {
         identity: TransferIdentity,
         state_root: &std::path::Path,
         runtime: tokio::runtime::Handle,
+        clients: resolver::xot::XotClients,
     ) -> Self {
+        let (wake, _) = tokio::sync::watch::channel(0);
         Self {
             inner: Arc::new(Inner {
                 identity,
@@ -261,6 +284,11 @@ impl ClientIdentity {
                 live: OnceLock::new(),
                 writes: Arc::default(),
                 settle: Mutex::default(),
+                showing: Showing {
+                    clients,
+                    last: Mutex::default(),
+                    wake,
+                },
                 #[cfg(all(test, debug_assertions))]
                 tests: Hooks::default(),
             }),
@@ -269,8 +297,7 @@ impl ClientIdentity {
 
     /// The door of the API over the one handle of this identity, which names the node by the
     /// snapshot in force. So a read of the API, a make of a revision and a make beside one share
-    /// the turn and the flock of one store, and each change through the door is a write that the
-    /// gate admits.
+    /// the turn and the flock of one store, and each change through the door shows its key.
     pub(crate) fn door(&self) -> Arc<dyn IdentityDoor> {
         Arc::new(IdentityDoorOf {
             front: TransferIdentityDoor::new(
@@ -279,6 +306,16 @@ impl ClientIdentity {
             ),
             inner: Arc::clone(&self.inner),
         })
+    }
+
+    /// The one set of clients of TLS and QUIC of the process, which show the key in force.
+    pub(crate) fn clients(&self) -> resolver::xot::XotClients {
+        self.inner.showing.clients.clone()
+    }
+
+    /// The wake of the refresh task: its value moves at each show of a key.
+    pub(crate) fn identity_wake(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner.showing.wake.subscribe()
     }
 
     /// The step of `Reload::commit` for `snapshot`, the revision that goes in force, under the
@@ -317,7 +354,13 @@ impl ClientIdentity {
         state_root: &std::path::Path,
         runtime: tokio::runtime::Handle,
     ) -> Self {
-        Self::of(identity, state_root, runtime)
+        let roots = Arc::new(rustls::RootCertStore::empty());
+        Self::of(
+            identity,
+            state_root,
+            runtime,
+            resolver::xot::XotClients::new(roots),
+        )
     }
 
     /// The handle of the identity, for a test.
@@ -330,6 +373,13 @@ impl ClientIdentity {
     #[cfg(all(test, debug_assertions))]
     pub(crate) fn hooks(&self) -> &Hooks {
         &self.inner.tests
+    }
+
+    /// Whether a zone of the revision in force needs the identity, as the settle job reads it,
+    /// for a test.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn wanted(&self) -> bool {
+        self.inner.settle().wanted
     }
 
     /// Whether the settle job runs, for a test.
@@ -364,7 +414,9 @@ impl ClientIdentity {
             self.kept(zone, snapshot);
             return Ok(());
         }
-        match self.inner.identity.ensure(name.as_deref()) {
+        let ensured = self.inner.identity.ensure(name.as_deref());
+        self.inner.show();
+        match ensured {
             Ok(_) => Ok(()),
             Err(MakeError::Unreadable(_)) => {
                 self.inner.unreadable(zone, snapshot.revision);
@@ -385,7 +437,8 @@ impl ClientIdentity {
     /// A need that the revision in force has too: warn where the identity cannot serve, and start
     /// the settle job where the state does not stand for the disk, or where no identity is made
     /// yet, if the publication of the revision in force asked for it. Only an identity that does
-    /// not read in a store that opened stays as it is. A zone that is off alone starts no job.
+    /// not read in a store that opened stays as it is. A zone that is off alone shows what stands,
+    /// and starts no job.
     fn kept(&self, zone: &zone::ZoneId, snapshot: &settings::Snapshot) {
         let need = needing_identity(snapshot).is_some();
         match self.inner.identity.standing() {
@@ -405,6 +458,7 @@ impl ClientIdentity {
             }
             Some(_) | None => {}
         }
+        self.inner.show();
     }
 }
 
@@ -464,8 +518,8 @@ impl Inner {
         self.runtime.spawn_blocking(move || inner.settle_job());
     }
 
-    /// The settle job: rounds of an ensure under an admission of the gate, until the state stands
-    /// for the disk. A round that fails warns once for each new
+    /// The settle job: rounds of an ensure under an admission of the gate, each followed by a
+    /// show, until the state stands for the disk. A round that fails warns once for each new
     /// error and pauses until a deadline, which doubles up to [`LAST_PAUSE`]. The job ends where no
     /// zone needs the identity any more, and at once where the stop closes the gate.
     fn settle_job(self: Arc<Self>) {
@@ -485,6 +539,7 @@ impl Inner {
                 .and_then(|live| live.snapshot().node.name().map(str::to_owned));
             let ensured = self.identity.ensure(name.as_deref());
             drop(admitted);
+            self.show();
             let error = match ensured {
                 Ok(_) => None,
                 // Only a replace makes a new identity over one that does not read in a store that
@@ -579,17 +634,77 @@ impl Inner {
         }
     }
 
-    /// Where the state does not stand for the disk after a call of the door, start the settle
-    /// job, where a zone needs the identity.
-    fn settles(self: &Arc<Self>) {
-        if self.identity.standing().is_none() {
+    fn last(&self) -> MutexGuard<'_, Shown> {
+        self.showing
+            .last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Show the clients the key of the state where it stands for the disk, and no key where it
+    /// does not, or while a replace runs. The turn moves only where the fingerprints of what shows
+    /// change, and a show of a key moves the wake. Where the state does not stand, it starts the
+    /// settle job, where a zone needs the identity.
+    ///
+    /// Only a change under the flock moves `current`, and such a change makes the state not stand
+    /// until it ends, so one read of the state is enough. A replace through the door withdraws the
+    /// key under the mutex of the show before it calls the handle, and a show that held the mutex
+    /// first ends before the withdrawal.
+    fn show(self: &Arc<Self>) {
+        let mut last = self.last();
+        let (key, fingerprints, stands) = match last.replacing {
+            0 => match self.identity.standing() {
+                Some(IdentityState::Ready(identity)) => (
+                    Some(Arc::clone(&identity.key)),
+                    Some(identity.fingerprints),
+                    true,
+                ),
+                Some(_) => (None, None, true),
+                None => (None, None, false),
+            },
+            _ => (None, None, true),
+        };
+        if last.fingerprints != Some(fingerprints) {
+            self.showing.clients.show(key);
+            last.fingerprints = Some(fingerprints);
+            if fingerprints.is_some() {
+                self.showing.wake.send_modify(|value| *value += 1);
+            }
+        }
+        drop(last);
+        if !stands {
             self.poke();
+        }
+    }
+
+    /// Withdraw the key for a replace through the door, until the guard drops.
+    fn withdrawn(self: &Arc<Self>) -> Withdrawn {
+        let mut last = self.last();
+        last.replacing += 1;
+        if last.fingerprints != Some(None) {
+            self.showing.clients.show(None);
+            last.fingerprints = Some(None);
+        }
+        Withdrawn {
+            inner: Arc::clone(self),
         }
     }
 }
 
+/// A replace through the door that runs, which shows no key until it drops, also where the call
+/// unwinds.
+struct Withdrawn {
+    inner: Arc<Inner>,
+}
+
+impl Drop for Withdrawn {
+    fn drop(&mut self) {
+        self.inner.last().replacing -= 1;
+    }
+}
+
 /// The door of the API over the door of the handle: each open and each make is a write that the
-/// gate admits, and starts the settle job where it left the store not settled.
+/// gate admits, and shows its key after it.
 struct IdentityDoorOf {
     front: TransferIdentityDoor,
     inner: Arc<Inner>,
@@ -613,7 +728,7 @@ impl IdentityDoor for IdentityDoorOf {
         };
         let opened = self.front.opened(deadline);
         drop(admitted);
-        self.inner.settles();
+        self.inner.show();
         opened
     }
 
@@ -625,9 +740,15 @@ impl IdentityDoor for IdentityDoorOf {
         let Some(admitted) = self.inner.writes.admit() else {
             return Err(TransferIdentityRefusal::Busy(String::from(STOPPING)));
         };
-        let made = self.front.make(replace, deadline);
+        let made = match replace {
+            true => {
+                let _withdrawn = self.inner.withdrawn();
+                self.front.make(true, deadline)
+            }
+            false => self.front.make(false, deadline),
+        };
         drop(admitted);
-        self.inner.settles();
+        self.inner.show();
         made
     }
 }

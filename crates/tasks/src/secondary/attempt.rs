@@ -167,8 +167,8 @@ pub(super) enum Why {
     /// The key of the primaries of the zone, from its `primary_key` or from a table of its
     /// catalog zone, is not in the key set, so the try sent nothing.
     NoKey(Name<'static>),
-    /// The primaries of the zone are encrypted, and the task has no client of TLS or QUIC, so the
-    /// try sent nothing.
+    /// The primaries of the zone are encrypted, and the refresh task has no client of TLS or QUIC,
+    /// so the try sent nothing.
     Encrypted,
     /// The link to an encrypted primary failed: the reason of the try, such as `tls-pin`, and the
     /// words without the primary.
@@ -200,8 +200,8 @@ impl fmt::Display for Why {
                 settings::transfer::shown_key(key)
             ),
             Self::Encrypted => out.write_str(
-                "tls-unserved: the primaries of the zone are encrypted, and this build takes no \
-                 copy over TLS or QUIC yet, so the try sent nothing",
+                "tls-unserved: the primaries of the zone are encrypted, and the refresh task has no \
+                 client of TLS or QUIC, so the try sent nothing",
             ),
             Self::Tls { reason, words } => write!(out, "{reason}, {words}"),
             Self::Passed(words) | Self::Other(words) => out.write_str(words),

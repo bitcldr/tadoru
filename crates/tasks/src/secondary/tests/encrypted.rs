@@ -1,4 +1,4 @@
-//! A secondary whose primaries are encrypted, in a build that takes no copy over TLS or QUIC yet:
+//! A secondary whose primaries are encrypted, where the refresh task has no client of TLS or QUIC:
 //! each try ends at once with nothing sent, and a revision that makes a zone encrypted while a
 //! plain try runs stops that try at its next send and refuses its late result. Each case uses the
 //! same address and port before and after the switch, so only the channel tells them apart.

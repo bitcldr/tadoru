@@ -89,6 +89,7 @@ use zone::copy::{
 
 mod attempt;
 mod catalog;
+mod identity;
 mod meters;
 mod notified;
 mod root;
@@ -144,6 +145,7 @@ pub struct Asks {
     catalogs: Option<catalog::Syncs>,
     releases: Option<tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>>,
     xot: Option<resolver::xot::XotClients>,
+    identity: Option<tokio::sync::watch::Receiver<u64>>,
 }
 
 impl Asks {
@@ -160,14 +162,25 @@ impl Asks {
             catalogs: None,
             releases: None,
             xot: None,
+            identity: None,
         }
     }
 
     /// The same, with the clients of TLS and QUIC, which ask the encrypted primaries. Without
-    /// them, each try of a zone with encrypted primaries ends with `tls-unserved`, nothing sent.
+    /// them, each try of a zone with encrypted primaries ends with `tls-unserved`: the task has no
+    /// client of TLS or QUIC, so the try sends nothing.
     #[must_use]
     pub fn with_xot(mut self, clients: resolver::xot::XotClients) -> Self {
         self.xot = Some(clients);
+        self
+    }
+
+    /// The same, with the wake of the client identity, whose value moves at each show of a new
+    /// key to the clients. A zone whose try failed with `tls-no-identity` on its channel of now
+    /// tries again at once after the next show. Without it, such a zone waits for its retry.
+    #[must_use]
+    pub fn with_identity_wake(mut self, wake: tokio::sync::watch::Receiver<u64>) -> Self {
+        self.identity = Some(wake);
         self
     }
 
@@ -497,6 +510,9 @@ struct Hooks {
     index_joins: std::sync::atomic::AtomicUsize,
     /// The hooks of the sync of the catalog zones.
     catalog: catalog::CatalogHooks,
+    /// The wake of the client identity that the start of the test gives the task, where a test
+    /// sets one.
+    identity_wake: Mutex<Option<tokio::sync::watch::Receiver<u64>>>,
 }
 
 /// A step of a test that the loop of the task runs once after it reads the published zones.
@@ -636,6 +652,7 @@ impl Default for Hooks {
             panic_index_build: std::sync::atomic::AtomicBool::new(false),
             index_joins: std::sync::atomic::AtomicUsize::new(0),
             catalog: catalog::CatalogHooks::default(),
+            identity_wake: Mutex::default(),
         }
     }
 }
@@ -993,6 +1010,15 @@ struct Followed {
     tsig_warned: HashMap<SocketAddr, &'static str>,
     /// The TLS of the encrypted primaries that the last try left, which the next try resumes.
     sessions: attempt::Sessions,
+    /// A show of a key of the client identity came after a try that failed for want of one, so a
+    /// try is due at once. Apart from [`Followed::again`], which a revision sets.
+    identity_due: bool,
+    /// The value of the wake of the identity at the start of the last try, where that try failed
+    /// for want of a key on the channel of now: a later value makes the zone due.
+    identity_wait: Option<u64>,
+    /// The value of the wake of the identity and the channel turn at the start of the try that
+    /// runs.
+    identity_started: Option<(u64, u64)>,
 }
 
 impl Followed {
@@ -1055,6 +1081,9 @@ impl Followed {
             notified: None,
             tsig_warned: HashMap::new(),
             sessions: attempt::Sessions::default(),
+            identity_due: false,
+            identity_wait: None,
+            identity_started: None,
         }
     }
 
@@ -1087,7 +1116,7 @@ impl Followed {
     /// the retry from the last failure. A time of the past later than `now`, after the clock moved
     /// back, counts as `now`.
     fn due(&self, now: SystemTime) -> SystemTime {
-        if self.again || self.asked.is_some() {
+        if self.again || self.asked.is_some() || self.identity_due {
             return now;
         }
         let bounds = self.definition.bounds;
@@ -1322,6 +1351,8 @@ struct Task {
     releasing: Option<tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>>,
     /// The clients of TLS and QUIC, or `None` where [`Asks::with_xot`] gave none.
     xot: Option<resolver::xot::XotClients>,
+    /// The wake of the client identity, or `None` where [`Asks::with_identity_wake`] gave none.
+    identity: Option<tokio::sync::watch::Receiver<u64>>,
     /// The zone and the first primary of each try that started, for the tests in memory.
     #[cfg(test)]
     firsts: Vec<(ZoneId, Option<SocketAddr>)>,
@@ -1922,6 +1953,7 @@ impl Task {
         let Some((_, client)) = self.client.clone() else {
             return;
         };
+        let shown = self.identity_shown();
         let Some(followed) = self.followed.get_mut(id) else {
             return;
         };
@@ -1930,6 +1962,11 @@ impl Task {
             wall: now.wall,
         });
         followed.again = false;
+        // The try reads the key in force now, so a show before it is taken. Only a try of this
+        // channel that fails for want of a key waits for the next show.
+        followed.identity_due = false;
+        followed.identity_wait = None;
+        followed.identity_started = Some((shown, followed.channel.turn));
         let whole = full || followed.asked.take().is_some_and(|marked| marked.full);
         let way = match (whole, followed.full()) {
             (true, _) => Way::Whole,
@@ -2412,6 +2449,7 @@ impl Task {
     fn ended(&mut self, id: &ZoneId, incarnation: u64, tried: Tried, now: SystemTime) {
         // Each try that ended counts, also one of a zone that left while it ran.
         meters::tried(tried.outcome);
+        let shown = self.identity_shown();
         let Some(followed) = self
             .followed
             .get_mut(id)
@@ -2458,6 +2496,7 @@ impl Task {
                 followed.failed = Some(Failed { at: now, wait });
             }
         }
+        identity::waits_for_identity(followed, &tried, shown);
         logged(id, followed, &tried, &detail);
         followed.last_try = Some(CopyLastTry::new(
             now,
@@ -2722,6 +2761,7 @@ fn spawned(
         catalogs,
         releases: releasing,
         xot,
+        identity,
     } = asks;
     let task = tokio::spawn(async move {
         // The gauge of the states reads 0 once the task ends, however it ends, and so do the gauges
@@ -2735,6 +2775,7 @@ fn spawned(
             syncs: catalogs,
             releasing,
             xot,
+            identity,
             ..Task::default()
         };
         let mut zones_open = true;
@@ -2879,6 +2920,13 @@ fn spawned(
                                 task.drain();
                                 task.wake = None;
                                 tracing::debug!(target: TARGET, "the refresh task of the secondary zones takes no more NOTIFY: the pipeline is gone");
+                            }
+                        }
+                        changed = identity::shown(task.identity.as_mut()), if task.identity.is_some() => {
+                            match changed {
+                                Some(shown) => task.identity_moved(shown),
+                                // The binary is gone: no key is shown again.
+                                None => task.identity = None,
                             }
                         }
                         changed = withdrawn(withdraws.as_mut()), if withdraws.is_some() => {
