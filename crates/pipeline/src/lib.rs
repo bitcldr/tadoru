@@ -69,6 +69,7 @@ mod row;
 pub mod scoped;
 mod search;
 mod settings;
+mod spend;
 mod steps;
 mod stop;
 mod stranger;
@@ -88,8 +89,8 @@ pub use update::{
 use answer::{Answer, Cost};
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 use chase::upstream_of;
-use chase::{ChainFlush, ChaseHolds, Spend, chain_exit_outside};
-use forward::{Forwarder, build_ordinary, offer_of};
+use chase::{ChainFlush, ChaseHolds, chain_exit_outside};
+use forward::{Forwarder, build_ordinary};
 use policy::{Blocked, BuiltIn, Hit, Judged, Policy, built_in, judged};
 use relayed::admit_under;
 pub use relayed::{HttpClaim, Relays};
@@ -99,6 +100,7 @@ use route::{
     route_stub_servers, stubs_in_force_of,
 };
 use row::row_for;
+use spend::{Spend, offer_of};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use steps::{Composed, Taken, asker_of, message_refusal, response_of, stranger_decision};
 

@@ -3,11 +3,12 @@
 use crate::answer::{Answer, Cost};
 use crate::cached::{Trigger, refreshes};
 use crate::chase::{
-    Cut, RebindRefusal, Rebound, Spend, alias_inside, chain_of, kept_before, traced_answer,
-    upstream_of, upstream_of_walk, without_unread_bindings, without_volunteered,
+    Cut, RebindRefusal, Rebound, alias_inside, chain_of, kept_before, traced_answer, upstream_of,
+    upstream_of_walk, without_unread_bindings, without_volunteered,
 };
 use crate::policy::Policy;
 use crate::route::{RouteKind, RouteWalk};
+use crate::spend::{Spend, offer_of};
 use crate::stop::Clock;
 use crate::{
     DnsService, QueryContext, Settings, Unjudged, aged, bogus, on_budget, scoped, spent,
@@ -786,17 +787,6 @@ impl Forwarder {
                     | resolver::UpstreamError::DeadlineSpent { .. }
             );
         answer
-    }
-}
-
-/// The offer of a question: that of `spend` where the question crosses routes, so each half
-/// shares its state of the size, else a fresh one. Where `waited` is false, nobody waits on the
-/// question, and the offer says so to each walk of it.
-pub(crate) fn offer_of(spend: Option<&Spend>, waited: bool) -> resolver::Offer {
-    let offer = spend.map_or_else(resolver::Offer::default, |spend| spend.offer().clone());
-    match waited {
-        true => offer,
-        false => offer.unwaited(),
     }
 }
 

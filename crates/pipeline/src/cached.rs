@@ -10,10 +10,10 @@ use query_log::Source;
 use resolver::{Admitted, Request, assemble};
 
 use crate::answer::{Answer, Cost};
-use crate::chase::Spend;
 use crate::forward::Forwarder;
 use crate::policy::Policy;
 use crate::route::RouteWalk;
+use crate::spend::Spend;
 use crate::stop::Clock;
 use crate::{DnsService, Origin, background_places, meters, note_limited, rate, scoped, telemetry};
 
