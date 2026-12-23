@@ -156,8 +156,9 @@ fn the_first_zone_makes_the_identity_with_no_post() {
     s.stop();
 }
 
-/// A pin of another key gives `tls-pin`, and a name that the certificate of P does not hold
-/// gives `tls-certificate`, through a trust store that holds the authority of P. Neither loads, and
+/// A pin of another key gives `tls-pin`, also by the name that the certificate of P holds, which
+/// the chain alone would take. A name that the certificate of P does not hold gives
+/// `tls-certificate`, through a trust store that holds the authority of P. Neither loads, and
 /// P sends nothing. Control: the test of two nodes loads with the right pin and name.
 #[test]
 fn a_wrong_pin_and_a_wrong_name_load_nothing() {
@@ -167,7 +168,7 @@ fn a_wrong_pin_and_a_wrong_name_load_nothing() {
         "lab-test",
         &secondary(
             "lab.test",
-            &[tls(&p)],
+            &[by_name(&p, HOST)],
             &format!("primary_pins = [\"{}\"]\n", KeyPin::new([7; 32])),
         ),
     );
