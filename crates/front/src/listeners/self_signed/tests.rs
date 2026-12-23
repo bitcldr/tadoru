@@ -1138,6 +1138,9 @@ async fn a_busy_store_at_its_open_is_busy_and_not_damaged() {
     assert!(refused.contains("is busy"), "{refused}");
     assert!(!refused.contains("start again"), "{refused}");
     drop(hold);
+    // A child that another test forked can hold a copy of the flock until its exec, so the
+    // revision waits for it with the long bound.
+    long_bound(&node);
     node.revision(&signed(1, plain, &[tls], "")).unwrap();
     assert!(serves(tls, &node.serving()).await);
 }

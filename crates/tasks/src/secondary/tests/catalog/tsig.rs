@@ -85,6 +85,12 @@ async fn ask(running: &Running, apex: &str) {
     assert!(matches!(asked, RefreshAsked::Started { .. }), "{asked:?}");
 }
 
+/// The revisions that the task followed.
+fn follows(server: &Synced) -> usize {
+    let hooks = &server.running.shared.hooks;
+    hooks.follows.load(Ordering::SeqCst)
+}
+
 /// The state and the reason of the report of `apex`.
 fn state(server: &Synced, apex: &str) -> Option<(CatalogState, Option<String>)> {
     server
@@ -94,7 +100,8 @@ fn state(server: &Synced, apex: &str) -> Option<(CatalogState, Option<String>)> 
 
 /// The server, after its unsigned copy of X planned `valid`, then the revision that gives X the
 /// key, while the primary holds another secret, so the signed rekey fails: the report of X waits for the
-/// proof, in its own words and no words of the old success.
+/// proof, in its own words and no words of the old success. The task follows the revision, and the
+/// try of the revision ended, so an ask past its floor starts a try.
 async fn waiting(zones: &[(&str, String)]) -> (Primary, Synced) {
     let primary = primary().await;
     let mut all = vec![(X, catalog_meta(X, primary.address, SLOW))];
@@ -117,6 +124,22 @@ async fn waiting(zones: &[(&str, String)]) -> (Primary, Synced) {
             ),
         },
     );
+    // A round that was due before the revision plans X from the revision in force, also while the
+    // task still reads that revision. So the state of X shows neither the follow nor the try. The
+    // copy of X loaded, and only the follow starts another try of it, which fails.
+    server
+        .until(
+            "the try of the followed revision",
+            Duration::from_secs(120),
+            |server| {
+                server
+                    .running
+                    .report(X)
+                    .and_then(|tried| tried.last_try)
+                    .is_some_and(|last| last.outcome() != CopyOutcome::Loaded)
+            },
+        )
+        .await;
     // Past the gap of the sync of the unsigned copy.
     tokio::time::advance(crate::secondary::catalog::SYNC_GAP + Duration::from_secs(1)).await;
     server
@@ -188,6 +211,7 @@ async fn a_proof_during_a_round_plans_again() {
             let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(30));
         }
     }));
+    let followed = follows(&server);
     server.running.revise(
         "y",
         Payload::ReplaceFile {
@@ -198,6 +222,12 @@ async fn a_proof_during_a_round_plans_again() {
     server
         .until("the round that waits", Duration::from_secs(120), |_| {
             paused.load(Ordering::SeqCst)
+        })
+        .await;
+    // The round can start before the task follows its revision.
+    server
+        .until("the follow of Y", Duration::from_secs(120), |server| {
+            follows(server) > followed
         })
         .await;
     primary.set_tsig(|tsig| tsig.keys = keys_of(9));
