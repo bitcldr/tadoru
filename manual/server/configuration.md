@@ -41,14 +41,14 @@ because every setting in it is about this machine's own network.
 | Setting              | Default              | Range              | What it does                                                   |
 | -------------------- | -------------------- | ------------------ | -------------------------------------------------------------- |
 | `name`               | none                 | 1 to 63 characters | Shown in the console. Without it, the host name of the machine |
-| `listen`             | `["127.0.0.1:5300"]` | Addresses          | Where to answer DNS, on UDP and TCP for every entry. On Linux an entry can name a device ([A listener on a device](#a-listener-on-a-device)) |
-| `metrics_listen`     | `"127.0.0.1:9153"`   | One address        | Where Prometheus reads, or an empty string for off             |
+| `listen`             | `["127.0.0.1:5300"]` | Addresses          | Where to answer DNS, on UDP and TCP for every entry. On Linux an entry can name a device ([A listener on a device](#a-listener-on-a-device)). A new device on an address that is already served waits for a restart |
+| `metrics_listen`     | `"127.0.0.1:9153"`   | One address        | Where Prometheus reads, or an empty string for off. A change waits for a restart             |
 | `console_listen`     | `[]`                 | Addresses          | Where to serve the web console and the API, over TLS. Needs a build with the console |
 | `console_http3`      | `false`              | `true`, `false`    | Serve each address of `console_listen` over HTTP/3 too, on its UDP port |
 | `api_listen`         | `[]`                 | Addresses          | Where to serve the API alone, over TLS                         |
 | `api_trust`          | `[]`                 | Up to 16 entries   | Reverse proxies whose client header the two lists believe      |
 | `api_client_header`  | `"X-Forwarded-For"`  | A header name      | Where a proxy of `api_trust` names the client                  |
-| `udp_workers`        | `0`                  | 0 to 256           | UDP workers, each with its own socket. Zero means one per core |
+| `udp_workers`        | `0`                  | 0 to 256           | UDP workers, each with its own socket. Zero means one per core. A change for an address that is already served waits for a restart |
 | `exclude_ports`      | `[]`                 | Ports and ranges   | Source ports no query goes out from, such as a port a VPN uses |
 | `rate_bypass`        | `[]`                 | Up to 64 entries   | Clients no rate limit applies to, such as a monitoring box     |
 | `ecs_trust`          | `[]`                 | Up to 64 entries   | Senders whose client subnet option this server honours         |
@@ -62,7 +62,7 @@ because every setting in it is about this machine's own network.
 | `update_prereleases` | `false`             | `true`, `false`    | Count a pre-release as a newer release. A server that runs a pre-release counts them anyway |
 | `cache_snapshot_minutes` | `15`             | 0 to 1440 minutes | How often the cache is written to disk. `0` is off and deletes the file |
 | `clock_grace_names` | `["pool.ntp.org.", "ntp.ubuntu.com.", "time.cloudflare.com.", "time.google.com.", "time1.google.com.", "time2.google.com.", "time3.google.com.", "time4.google.com.", "time.apple.com.", "time.windows.com.", "time.nist.gov."]` | Up to 64 names | Names that answer while no time client has set the clock |
-| `clock_grace_minutes` | `10`             | 0 to 60 minutes | How long after a start the clock counts as unconfirmed |
+| `clock_grace_minutes` | `10`             | 0 to 60 minutes | How long after a start the clock counts as unconfirmed. A longer time waits for a restart |
 | `clock_synchronized_file` | `"/run/systemd/timesync/synchronized"` | An absolute path, or empty | The file that says a time client set the clock |
 | `log_level`         | `"info"`             | `"error"`, `"warn"`, `"info"`, `"debug"`, `"trace"` | How much the server logs. A new value takes effect at once. `TADORU_LOG` wins where it is set |
 | `log_format`        | `"text"`             | `"text"`, `"json"` | How the server writes a log line. A new value takes effect at once. `TADORU_LOG_FORMAT` wins where it is set |
@@ -309,7 +309,7 @@ the revision that adds it is applied, and stops when a revision removes it. No r
 
 | Setting                | Default | Range           | What it does                                          |
 | ---------------------- | ------- | --------------- | ----------------------------------------------------- |
-| `tls_listen`           | `[]`    | Addresses       | Where to answer DNS over TLS, on TCP for every entry  |
+| `tls_listen`           | `[]`    | Addresses       | Where to answer DNS over TLS, on TCP for every entry. A new device on an address that is already served waits for a restart  |
 | `tls_certificate_file` | none    | An absolute path | The certificate chain as a PEM file, the leaf first  |
 | `tls_private_key_file` | none    | An absolute path | The private key of that leaf as a PEM file           |
 | `tls_pkcs12_file`      | none    | An absolute path | A PKCS #12 file with the chain and its key, in place of the two files |
@@ -503,8 +503,8 @@ stops when a revision removes it. No restart is needed.
 
 | Setting              | Default             | Range           | What it does                                                |
 | -------------------- | ------------------- | --------------- | ----------------------------------------------------------- |
-| `https_listen`       | `[]`                | Addresses       | Where to answer DNS over HTTPS, with the certificate of TLS |
-| `http_listen`        | `[]`                | Addresses       | Where to answer plain HTTP from a reverse proxy             |
+| `https_listen`       | `[]`                | Addresses       | Where to answer DNS over HTTPS, with the certificate of TLS. A new device on an address that is already served waits for a restart |
+| `http_listen`        | `[]`                | Addresses       | Where to answer plain HTTP from a reverse proxy. A new device on an address that is already served waits for a restart             |
 | `http_socket`        | `false`             | `true`, `false` | Whether to answer plain HTTP from a proxy on `doh.sock`     |
 | `http_path`          | `"/dns-query"`      | A URL path      | The path of every HTTP listener                             |
 | `http_trust`         | `[]`                | Up to 64 entries | The proxies whose client header the server believes        |
@@ -622,8 +622,8 @@ connection that is open then gets a close at once. No restart is needed.
 
 | Setting                     | Default | Range      | What it does                                             |
 | --------------------------- | ------- | ---------- | -------------------------------------------------------- |
-| `quic_listen`               | `[]`    | Addresses  | Where to answer DoQ, with the certificate of TLS         |
-| `http3_listen`              | `[]`    | Addresses  | Where to answer DoH3, with the certificate of TLS        |
+| `quic_listen`               | `[]`    | Addresses  | Where to answer DoQ, with the certificate of TLS. A new device on an address that is already served waits for a restart         |
+| `http3_listen`              | `[]`    | Addresses  | Where to answer DoH3, with the certificate of TLS. A new device on an address that is already served waits for a restart        |
 | `quic_idle_timeout_seconds` | `30`    | 5 to 300   | How long a quiet QUIC connection stays open              |
 | `quic_max_streams`          | `100`   | 1 to 1000  | How many queries one QUIC connection can have open       |
 | `quic_backlog`              | `256`   | 16 to 4096 | How many connection attempts can be pending at once      |
@@ -1305,9 +1305,9 @@ it is about one machine.
 | `local_zones`                 | `true`             | On or off                                | Whether this server answers the 97 reverse names of unroutable space                                                            |
 | `store_names`                 | `true`             | On or off                                | Whether the query log stores the name that was asked for, the upstream that answered, and the path of the answer                |
 | `store_clients`               | `true`             | On or off                                | Whether it stores who asked: address, client name, relay, group                                                                 |
-| `retention_days`              | `30`               | 1 to 3650 days                           | How long a query log row is kept                                                                                                |
-| `retention_mib`               | `1024`             | 64 to 262144 MiB                         | The most room the segments of the rows of the query log take                                                                    |
-| `stats_retention_days`        | `1826`             | 30 to 3650 days                          | How long the hourly counts are kept                                                                                             |
+| `retention_days`              | `30`               | 1 to 3650 days                           | How long a query log row is kept. A new value waits for a restart                                                                                                |
+| `retention_mib`               | `1024`             | 64 to 262144 MiB                         | The most room the segments of the rows of the query log take. A new value waits for a restart                                                                    |
+| `stats_retention_days`        | `1826`             | 30 to 3650 days                          | How long the hourly counts are kept. A new value waits for a restart                                                                                             |
 | `keep_one_row_in`             | `1`                | 1 to 1000                                | Keep one question in this many as a row, and count the others in the statistics alone ([Keeping one row in N](query-log.md#keeping-one-row-in-n)) |
 
 To forward, name some upstreams:
@@ -2179,7 +2179,7 @@ query_from = ["192.168.1.0/24", "fd00::/8"]
 | `default_ttl`    | `3600`                                                                                                               | 0 to 2147483647 seconds                   | The lifetime of a record that the API adds without one   |
 | `ns_ttl`         | The value of `default_ttl`                                                                                           | 0 to 2147483647 seconds                   | The lifetime of an NS set that the server writes         |
 | `serial`         | `"increment"`                                                                                                        | `increment`, `unixtime` or `date`         | How the server moves the serial on each change it makes  |
-| `name_server`    |                                                                                                                      | A host name, not an IP                    | The primary name server of a zone that the API creates   |
+| `name_server`    | none                                                                                                                 | A host name, not an IP                    | The primary name server of a zone that the API creates   |
 | `responsible`    | `"hostmaster"`                                                                                                       | A local part, or an address               | The mailbox of the person responsible for a created zone |
 | `soa_ttl`        | `3600`                                                                                                               | 0 to 2147483647 seconds                   | The lifetime of the SOA record of a created zone         |
 | `refresh`        | `3600`                                                                                                               | 60 to 2147483647 seconds                  | How often a secondary checks the serial                  |
@@ -2188,7 +2188,7 @@ query_from = ["192.168.1.0/24", "fd00::/8"]
 | `minimum`        | `300`                                                                                                                | 0 to 2147483647 seconds                   | The lifetime of a negative answer (RFC 2308)             |
 | `query_from`     | `["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7"]` | Up to 64 entries                          | The networks whose clients get answers from a zone       |
 | `notify`         | `[]`                                                                                                                 | Up to 16 addresses                        | The secondaries that a zone notifies of a change         |
-| `notify_key`     |                                                                                                                      | The name of a TSIG key                    | The key that signs the NOTIFY of a zone                  |
+| `notify_key`     | none                                                                                                                 | The name of a TSIG key                    | The key that signs the NOTIFY of a zone                  |
 | `notify_from`    | `[]`                                                                                                                 | Up to 64 entries                          | Who, beside the primaries, can notify a secondary        |
 | `min_refresh`    | `300`                                                                                                                | 60 to 2147483647 seconds                  | The least time between two checks of a secondary         |
 | `max_refresh`    | `86400`                                                                                                              | `min_refresh` to 2147483647 seconds       | The most time between two checks of a secondary          |

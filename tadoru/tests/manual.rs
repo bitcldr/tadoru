@@ -972,3 +972,219 @@ fn the_log_lines_of_tsig_that_the_pages_quote_stand_in_the_code() {
         );
     }
 }
+
+/// The cells of a row of a table of `configuration.md`, between its bars. A bar that a backslash
+/// escapes is part of a cell.
+fn row_cells(row: &str) -> Vec<String> {
+    let mut cells = vec![String::new()];
+    let mut escaped = false;
+    for ch in row.trim().chars() {
+        match (ch, escaped) {
+            ('|', false) => cells.push(String::new()),
+            (other, _) => {
+                if let Some(last) = cells.last_mut() {
+                    last.push(other);
+                }
+            }
+        }
+        escaped = ch == '\\' && !escaped;
+    }
+    // The text before the first bar and after the last is empty in a row that starts and ends with one.
+    cells.remove(0);
+    cells.pop();
+    cells
+        .into_iter()
+        .map(|cell| cell.trim().to_string())
+        .collect()
+}
+
+/// The lines of `page` from the heading that starts with `from` to the next heading that starts
+/// with `to`. A line inside a fence is never a heading.
+fn part_of(page: &str, from: &str, to: &str) -> String {
+    let mut fenced = false;
+    let mut inside = false;
+    let mut lines = Vec::new();
+    for line in page.lines() {
+        let fence = line.starts_with("```");
+        if !fenced && !fence && inside && line.starts_with(to) {
+            break;
+        }
+        if !fenced && !fence && line.starts_with(from) {
+            inside = true;
+        }
+        if inside {
+            lines.push(line);
+        }
+        if fence {
+            fenced = !fenced;
+        }
+    }
+    assert!(
+        !lines.is_empty(),
+        "configuration.md has no heading {from:?}"
+    );
+    lines.join("\n")
+}
+
+/// What one setting of the schema says that its row of the page must also say.
+#[derive(Debug, Default)]
+struct Schema {
+    /// Whether the schema gives a default.
+    has_default: bool,
+    /// The bounds of a number, as the schema writes them.
+    bounds: Vec<i64>,
+    /// The closed words of a setting, such as `"disk"`.
+    words: Vec<String>,
+    /// Whether a change of the setting can wait for a restart.
+    restart: bool,
+}
+
+/// The node of a property that holds the type of its value: the non-null branch of a `oneOf`.
+fn value_node(property: &serde_json::Value) -> &serde_json::Value {
+    property
+        .get("oneOf")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|branches| branches.iter().find(|branch| branch["type"] != "null"))
+        .unwrap_or(property)
+}
+
+/// What the schema of `component` says about each of its properties that the file spells as a
+/// setting, in the order of the schema.
+fn schema_of(document: &serde_json::Value, component: &str) -> Vec<(String, Schema)> {
+    let properties = document["components"]["schemas"][component]["properties"]
+        .as_object()
+        .unwrap_or_else(|| panic!("the document has no properties of {component}"));
+    properties
+        .iter()
+        .map(|(name, property)| {
+            let node = value_node(property);
+            let mut schema = Schema {
+                has_default: node.get("default").is_some(),
+                restart: node["x-restart"] == true,
+                ..Schema::default()
+            };
+            for keyword in ["minimum", "maximum"] {
+                schema
+                    .bounds
+                    .extend(node.get(keyword).and_then(serde_json::Value::as_i64));
+            }
+            let words = node
+                .get("enum")
+                .or_else(|| node["items"].get("enum"))
+                .and_then(serde_json::Value::as_array);
+            schema.words.extend(
+                words
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(String::from),
+            );
+            (name.clone(), schema)
+        })
+        .collect()
+}
+
+/// What is wrong with the row of `setting` in `part`, against what the schema says of it.
+fn faults_of_row(part: &str, setting: &str, schema: &Schema) -> Vec<String> {
+    let Some(row) = part
+        .lines()
+        .find(|line| line.starts_with(&format!("| `{setting}`")))
+    else {
+        return vec![format!("`{setting}` has no row")];
+    };
+    let cells = row_cells(row);
+    if cells.len() != 4 || cells.iter().any(String::is_empty) {
+        return vec![format!(
+            "`{setting}` has no full row: {} cells, and an empty one is a fault",
+            cells.len()
+        )];
+    }
+    let (default, range, says) = (cells[1].trim_matches('`'), &cells[2], &cells[3]);
+    let mut faults = Vec::new();
+    // A setting that the schema gives a default never says `none`. A setting with no default in
+    // the schema may say in words where its value comes from, such as `The kernel default`.
+    if schema.has_default && default.eq_ignore_ascii_case("none") {
+        faults.push(format!(
+            "`{setting}` says it has no default, and the schema gives one"
+        ));
+    }
+    // A bound that is another setting, such as `min_refresh` to 2147483647, is named in code.
+    let bound_is_a_setting = range.contains('`');
+    let numbers = range.replace(',', "");
+    for bound in &schema.bounds {
+        let named = numbers
+            .split(|ch: char| !ch.is_ascii_digit())
+            .any(|word| word == bound.to_string());
+        if !named && !bound_is_a_setting {
+            faults.push(format!(
+                "`{setting}` leaves the bound {bound} out of its range"
+            ));
+        }
+    }
+    for word in &schema.words {
+        if !range.contains(word.as_str()) {
+            faults.push(format!(
+                "`{setting}` leaves the choice \"{word}\" out of its range"
+            ));
+        }
+    }
+    if schema.restart && !format!("{range} {says}").to_lowercase().contains("restart") {
+        faults.push(format!(
+            "`{setting}` waits for a restart, and its row does not say so"
+        ));
+    }
+    faults
+}
+
+#[test]
+fn each_setting_has_a_full_row_that_the_schema_agrees_with() {
+    let document = {
+        use utoipa::OpenApi as _;
+        serde_json::to_value(api::routes::ApiDoc::openapi()).expect("the document is JSON")
+    };
+    let page = std::fs::read_to_string(server().join("configuration.md"))
+        .expect("the configuration page reads");
+    // The keys that hold a table of their own, or a nested list of them, under their own headings.
+    let own_table = ["zones", "forward", "negative_trust_anchor", "transfer"];
+    let parts = [
+        ("Node", part_of(&page, "## `node.toml`", "## `server.toml`")),
+        (
+            "Server",
+            part_of(&page, "## `server.toml`", "## `blocking.toml`"),
+        ),
+        (
+            "ZoneDefaults",
+            part_of(&page, "### Defaults of a zone", "## `blocking.toml`"),
+        ),
+    ];
+    let mut faults = Vec::new();
+    let mut checked = 0;
+    for (component, part) in &parts {
+        for (setting, schema) in schema_of(&document, component) {
+            if own_table.contains(&setting.as_str()) {
+                continue;
+            }
+            checked += 1;
+            faults.extend(faults_of_row(part, &setting, &schema));
+        }
+    }
+    // Each setting that the code checks is in the schema of its file, so the loop above reads it.
+    for (component, rules) in [
+        ("Node", settings::Node::RULES),
+        ("Server", settings::Server::RULES),
+    ] {
+        let named: Vec<String> = schema_of(&document, component)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        for rule in rules.iter().filter(|rule| !rule.setting.contains('.')) {
+            assert!(
+                named.iter().any(|name| name == rule.setting),
+                "the schema of {component} has no property {}",
+                rule.setting
+            );
+        }
+    }
+    assert!(checked >= 140, "the test read only {checked} settings");
+    assert!(faults.is_empty(), "configuration.md: {faults:#?}");
+}
