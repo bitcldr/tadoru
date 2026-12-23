@@ -439,6 +439,30 @@ async fn a_root_loads_and_is_installed() {
     drop(source);
 }
 
+/// The refresh timer of the SOA alone brings a new serial: the source moves to 11, and nothing
+/// asks, no NOTIFY, no revision and no ask of the API. No query goes out before the refresh of
+/// 1800 seconds. After it, one try asks the SOA, takes the zone and installs it as a load. Break:
+/// a refresh that counts from now and not from the last load, so it never comes.
+#[tokio::test(start_paused = true)]
+async fn the_refresh_of_the_soa_alone_brings_a_new_serial() {
+    let (source, rooted) = in_force_at_10().await;
+    source.serve(rooted.scratch.zone(11, Fault::None), None);
+    tokio::time::sleep(Duration::from_secs(1700)).await;
+    assert_eq!(rooted.ended(), 1);
+    assert_eq!(source.asked(), Vec::new());
+    assert_eq!(rooted.in_force(), Ok(10));
+
+    rooted.tries_end(2).await;
+    let asked = source.asked();
+    assert_eq!(asked.first(), Some(&("udp", RecordType::SOA)), "{asked:?}");
+    let writes = rooted.writes();
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert!(installed(&writes[1], Path::Try, Origin::Load), "{writes:?}");
+    assert_eq!(rooted.in_force(), Ok(11));
+    assert_eq!(rooted.book(), Some(11));
+    assert_eq!(rooted.state("root"), CopyState::Fresh);
+}
+
 /// A revision that turns the zone off lands between `load_root` and the end of the try, while the
 /// turns skip their sync, so the join is the only sync. The join withdraws for the revision, and
 /// makes no install, because the state no longer makes the local root usable. Break: the gate of
