@@ -60,9 +60,6 @@ const PRODUCTION: &[(&str, usize)] = &[
 /// The files of library crates with an inline test module over the test bar, each with the lines
 /// of its largest inline test module of today as its ceiling.
 const TESTS: &[(&str, usize)] = &[
-    ("crates/acme/src/order.rs", 1135),
-    ("crates/acme/src/run.rs", 1161),
-    ("crates/acme/src/task.rs", 1325),
     ("crates/settings/src/blocking.rs", 1467),
     ("crates/settings/src/clients.rs", 1034),
     ("crates/settings/src/cross_file.rs", 2809),
