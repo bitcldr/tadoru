@@ -22,6 +22,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 
 use crate::problem::Problem;
+use crate::routes::{QueryBlockOrigin, QueryPolicy, SearchEffect, SourceAction};
 use crate::{ApiState, WRITE_TIMEOUT, auth};
 
 /// The API's end of the channel to the task that searches.
@@ -156,7 +157,7 @@ pub struct Search {
     /// What a query gets now, in the words of the query log: `applied`, `bypassed`, `disabled`
     /// or `group-off`.
     #[serde(serialize_with = "policy_word")]
-    #[schema(value_type = String, example = "applied")]
+    #[schema(value_type = QueryPolicy)]
     pub policy: PolicyState,
     // Private, and set with `by` by `Search::new`, so the two cannot disagree.
     /// What the rules answer, even where `policy` says that they did not run.
@@ -252,12 +253,12 @@ pub enum SearchDecision {
 pub struct SearchRule {
     /// `allow` or `block`.
     #[serde(serialize_with = "action_word")]
-    #[schema(value_type = String, example = "block")]
+    #[schema(value_type = SourceAction)]
     pub action: Action,
     /// The words of `block_origin`: `source`, `baseline`, `group`, `regex`, `canary` or
     /// `private-relay`.
     #[serde(serialize_with = "origin_word")]
-    #[schema(value_type = String, example = "source")]
+    #[schema(value_type = QueryBlockOrigin)]
     pub origin: BlockOrigin,
     /// The source that holds the rule. Absent for an entry of your own, a pattern and a built-in.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -274,11 +275,11 @@ pub struct SearchRule {
 pub struct SearchMatch {
     /// `allow` or `block`.
     #[serde(serialize_with = "action_word")]
-    #[schema(value_type = String, example = "block")]
+    #[schema(value_type = SourceAction)]
     pub action: Action,
     /// The words of `block_origin`, as in `SearchRule`.
     #[serde(serialize_with = "origin_word")]
-    #[schema(value_type = String, example = "source")]
+    #[schema(value_type = QueryBlockOrigin)]
     pub origin: BlockOrigin,
     /// The source that holds the rule. Absent for an entry of your own, a pattern and a built-in.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -291,7 +292,7 @@ pub struct SearchMatch {
     /// `decides`: this rule is `by`. `cancelled`: a block that an allow of its own source cancels.
     /// `cancels`: an allow that cancels the block of its own source. `unused`: it changes nothing.
     #[serde(serialize_with = "effect_word")]
-    #[schema(value_type = String, example = "decides")]
+    #[schema(value_type = SearchEffect)]
     pub effect: Effect,
 }
 
@@ -314,20 +315,22 @@ impl SearchMatch {
     }
 }
 
+// Each writes the word through the enum of the schema, so the answer and the document have one
+// list of words.
 fn policy_word<S: Serializer>(policy: &PolicyState, out: S) -> Result<S::Ok, S::Error> {
-    out.serialize_str(policy.label())
+    QueryPolicy::from(*policy).serialize(out)
 }
 
 fn origin_word<S: Serializer>(origin: &BlockOrigin, out: S) -> Result<S::Ok, S::Error> {
-    out.serialize_str(origin.label())
+    QueryBlockOrigin::from(*origin).serialize(out)
 }
 
 fn action_word<S: Serializer>(action: &Action, out: S) -> Result<S::Ok, S::Error> {
-    out.serialize_str(action.word())
+    SourceAction::from(*action).serialize(out)
 }
 
 fn effect_word<S: Serializer>(effect: &Effect, out: S) -> Result<S::Ok, S::Error> {
-    out.serialize_str(effect.word())
+    SearchEffect::from(*effect).serialize(out)
 }
 
 /// What `GET /api/blocking/search` asks for.
@@ -707,6 +710,94 @@ mod tests {
         for optional in ["client", "client_name", "qtype"] {
             assert_ne!(find(optional)["required"], true, "{optional} is required");
         }
+    }
+
+    /// Each field that holds a word of a closed set names an enum of the schema, and each value of
+    /// its type writes its literal, which that enum lists in this order. Break: drop one
+    /// `value_type`, name the enum of another field, or write two words crosswise.
+    #[test]
+    fn each_word_of_the_search_is_an_enum_of_the_schema() {
+        use utoipa::OpenApi as _;
+        let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+        let schemas = &document["components"]["schemas"];
+        // The words that `schema.field` can hold, through the one `$ref` of its property.
+        let listed = |schema: &str, field: &str| {
+            let property = &schemas[schema]["properties"][field];
+            let name = property["$ref"]
+                .as_str()
+                .and_then(|path| path.strip_prefix("#/components/schemas/"))
+                .unwrap_or_else(|| panic!("{schema}.{field} names no schema: {property}"));
+            schemas[name]["enum"].clone()
+        };
+        let blank = || rule(Action::Block, BlockOrigin::Source, None, None);
+        let entry = |change: &dyn Fn(&mut SearchMatch)| {
+            let mut entry = SearchMatch::new(blank(), Effect::Unused);
+            change(&mut entry);
+            serde_json::to_value(entry).unwrap()
+        };
+        let by = |change: &dyn Fn(&mut SearchRule)| {
+            let mut by = blank();
+            change(&mut by);
+            serde_json::to_value(by).unwrap()
+        };
+
+        let actions = [(Action::Block, "block"), (Action::Allow, "allow")];
+        assert_eq!(actions.map(|(value, _)| value), Action::ALL);
+        for (value, literal) in actions {
+            assert_eq!(by(&|rule| rule.action = value)["action"], literal);
+            assert_eq!(entry(&|rule| rule.action = value)["action"], literal);
+        }
+        let words = json!(actions.map(|(_, word)| word));
+        assert_eq!(listed("SearchRule", "action"), words);
+        assert_eq!(listed("SearchMatch", "action"), words);
+
+        let origins = [
+            (BlockOrigin::Source, "source"),
+            (BlockOrigin::Baseline, "baseline"),
+            (BlockOrigin::Group, "group"),
+            (BlockOrigin::Regex, "regex"),
+            (BlockOrigin::Canary, "canary"),
+            (BlockOrigin::PrivateRelay, "private-relay"),
+        ];
+        for (value, literal) in origins {
+            assert_eq!(by(&|rule| rule.origin = value)["origin"], literal);
+            assert_eq!(entry(&|rule| rule.origin = value)["origin"], literal);
+        }
+        let words = json!(origins.map(|(_, word)| word));
+        assert_eq!(listed("SearchRule", "origin"), words);
+        assert_eq!(listed("SearchMatch", "origin"), words);
+
+        let effects = [
+            (Effect::Decides, "decides"),
+            (Effect::Cancelled, "cancelled"),
+            (Effect::Cancels, "cancels"),
+            (Effect::Unused, "unused"),
+        ];
+        assert_eq!(effects.map(|(value, _)| value), Effect::ALL);
+        for (value, literal) in effects {
+            assert_eq!(entry(&|rule| rule.effect = value)["effect"], literal);
+        }
+        assert_eq!(
+            listed("SearchMatch", "effect"),
+            json!(effects.map(|(_, word)| word))
+        );
+
+        let policies = [
+            (PolicyState::Applied, "applied"),
+            (PolicyState::Bypassed, "bypassed"),
+            (PolicyState::Disabled, "disabled"),
+            (PolicyState::GroupOff, "group-off"),
+        ];
+        assert_eq!(policies.map(|(value, _)| value), PolicyState::ALL);
+        for (value, literal) in policies {
+            let mut search = found(Decided::Unlisted, Vec::new());
+            search.policy = value;
+            assert_eq!(serde_json::to_value(search).unwrap()["policy"], literal);
+        }
+        assert_eq!(
+            listed("Search", "policy"),
+            json!(policies.map(|(_, word)| word))
+        );
     }
 
     /// An absent field is left out, never `null`, and is not required. Break: drop one

@@ -84,6 +84,9 @@ pub enum Action {
 }
 
 impl Action {
+    /// Every action.
+    pub const ALL: [Self; 2] = [Self::Block, Self::Allow];
+
     /// The word a file writes for this action: `block` or `allow`.
     ///
     /// Here rather than in each reader. Two readers that spell one value differently make an

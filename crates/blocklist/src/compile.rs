@@ -272,6 +272,9 @@ pub enum Effect {
 }
 
 impl Effect {
+    /// Every effect.
+    pub const ALL: [Self; 4] = [Self::Decides, Self::Cancelled, Self::Cancels, Self::Unused];
+
     /// The word of the blocking search for this effect: `decides`, `cancelled`, `cancels` or
     /// `unused`.
     ///

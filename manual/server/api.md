@@ -8563,7 +8563,7 @@ read an `arrived_on` selector, which needs the listener that a query came to.
 | `group` | string | yes | The group of that client. |
 | `matches` | array of [`SearchMatch`](#schema-searchmatch) | yes | The rules that cover the name, in the order of the test: for each tier and each source of the group, the allow rule and the block rule that the set finds, then the first pattern rule of each action. Exactly one `decides` where `decision` is not `unlisted`. |
 | `name` | string | yes | The name, as the server read it. |
-| `policy` | string | yes | What a query gets now, in the words of the query log: `applied`, `bypassed`, `disabled` or `group-off`. |
+| `policy` | [`QueryPolicy`](#schema-querypolicy) | yes | What a query gets now, in the words of the query log: `applied`, `bypassed`, `disabled` or `group-off`. |
 | `qtype` | integer | yes | The type, as its number. |
 
 <a id="schema-searchbypass"></a>
@@ -8583,6 +8583,14 @@ What the rules answer, even where `policy` says that they did not run.
 
 One of `blocked`, `allowed`, `unlisted`.
 
+<a id="schema-searcheffect"></a>
+
+### SearchEffect
+
+What one rule that covers the name did in a blocking search.
+
+One of `decides`, `cancelled`, `cancels`, `unused`.
+
 <a id="schema-searchmatch"></a>
 
 ### SearchMatch
@@ -8591,10 +8599,10 @@ One rule that covers the name, and what it did in the test.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `action` | string | yes | `allow` or `block`. |
-| `effect` | string | yes | `decides`: this rule is `by`. `cancelled`: a block that an allow of its own source cancels. `cancels`: an allow that cancels the block of its own source. `unused`: it changes nothing. |
+| `action` | [`SourceAction`](#schema-sourceaction) | yes | `allow` or `block`. |
+| `effect` | [`SearchEffect`](#schema-searcheffect) | yes | `decides`: this rule is `by`. `cancelled`: a block that an allow of its own source cancels. `cancels`: an allow that cancels the block of its own source. `unused`: it changes nothing. |
 | `list` | string | no | The source that holds the rule. Absent for an entry of your own, a pattern and a built-in. |
-| `origin` | string | yes | The words of `block_origin`, as in `SearchRule`. |
+| `origin` | [`QueryBlockOrigin`](#schema-queryblockorigin) | yes | The words of `block_origin`, as in `SearchRule`. |
 | `rule` | string | no | The rule, as in `SearchRule`. Absent for `canary` and `private-relay`. |
 
 <a id="schema-searchrule"></a>
@@ -8609,9 +8617,9 @@ answer has none.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `action` | string | yes | `allow` or `block`. |
+| `action` | [`SourceAction`](#schema-sourceaction) | yes | `allow` or `block`. |
 | `list` | string | no | The source that holds the rule. Absent for an entry of your own, a pattern and a built-in. |
-| `origin` | string | yes | The words of `block_origin`: `source`, `baseline`, `group`, `regex`, `canary` or `private-relay`. |
+| `origin` | [`QueryBlockOrigin`](#schema-queryblockorigin) | yes | The words of `block_origin`: `source`, `baseline`, `group`, `regex`, `canary` or `private-relay`. |
 | `rule` | string | no | The rule. Absent for `canary` and `private-relay`. |
 
 <a id="schema-secondaryrow"></a>
@@ -9038,8 +9046,8 @@ names the transport on top: the UDP socket of `quic_listen` carries DNS over QUI
 
 ### SourceAction
 
-What the rules of one blocklist source do: `block` or `allow`, the words of `action` on a
-pattern rule.
+What a rule does: `block` or `allow`, the words of `action` on a pattern rule. The answers name
+with it the rules of one blocklist source and a rule of the blocking search.
 
 One of `block`, `allow`.
 

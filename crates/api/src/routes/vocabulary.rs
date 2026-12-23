@@ -1,5 +1,5 @@
 //! The closed sets of words that the answers of the health, blocking, history, account, client and
-//! query log routes carry, as enums of the schema.
+//! query log routes and of the blocking search carry, as enums of the schema.
 //!
 //! A caller that generates a client from `/api/openapi.json` gets each set as an enum rather than a
 //! `string`. Each enum is built from the type that decides the word, and writes the word that the
@@ -133,8 +133,8 @@ pub enum SourceReportState {
     Empty,
 }
 
-/// What the rules of one blocklist source do: `block` or `allow`, the words of `action` on a
-/// pattern rule.
+/// What a rule does: `block` or `allow`, the words of `action` on a pattern rule. The answers name
+/// with it the rules of one blocklist source and a rule of the blocking search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceAction {
@@ -147,6 +147,28 @@ impl From<blocklist::Action> for SourceAction {
         match action {
             blocklist::Action::Block => Self::Block,
             blocklist::Action::Allow => Self::Allow,
+        }
+    }
+}
+
+/// What one rule that covers the name did in a blocking search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchEffect {
+    Decides,
+    Cancelled,
+    Cancels,
+    Unused,
+}
+
+impl From<blocklist::Effect> for SearchEffect {
+    fn from(effect: blocklist::Effect) -> Self {
+        use blocklist::Effect;
+        match effect {
+            Effect::Decides => Self::Decides,
+            Effect::Cancelled => Self::Cancelled,
+            Effect::Cancels => Self::Cancels,
+            Effect::Unused => Self::Unused,
         }
     }
 }
@@ -512,11 +534,26 @@ mod tests {
             (blocklist::Action::Block, "block"),
             (blocklist::Action::Allow, "allow"),
         ];
+        assert_eq!(actions.map(|(action, _)| action), blocklist::Action::ALL);
         for (action, literal) in actions {
             assert_eq!(word(SourceAction::from(action)), literal);
             assert_eq!(action.word(), literal);
         }
         assert_eq!(listed("SourceAction"), actions.map(|(_, w)| w));
+
+        use blocklist::Effect;
+        let effects = [
+            (Effect::Decides, "decides"),
+            (Effect::Cancelled, "cancelled"),
+            (Effect::Cancels, "cancels"),
+            (Effect::Unused, "unused"),
+        ];
+        assert_eq!(effects.map(|(effect, _)| effect), Effect::ALL);
+        for (effect, literal) in effects {
+            assert_eq!(word(SearchEffect::from(effect)), literal);
+            assert_eq!(effect.word(), literal);
+        }
+        assert_eq!(listed("SearchEffect"), effects.map(|(_, w)| w));
     }
 
     /// Each word that the schema lists reads back to the value of the source type whose label is
@@ -580,6 +617,12 @@ mod tests {
             &blocklist::record::State::ALL,
             blocklist::record::State::label,
             AttemptState::from,
+        );
+        held(
+            "SearchEffect",
+            &blocklist::Effect::ALL,
+            blocklist::Effect::word,
+            SearchEffect::from,
         );
         for written in listed("RevisionState") {
             let state = CommandState::from_label(&written)

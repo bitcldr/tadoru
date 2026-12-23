@@ -111,8 +111,8 @@ pub use tokens::{Created, NewToken, TokenRow};
 pub use vocabulary::{
     AccountRole, AttemptState, BlockedMode, BlockingSwitch, CertificateHealthState,
     ClockHealthState, DiscoveryUpgradeKind, GroupSources, NegativeTrustAnchorState, PrivateRelay,
-    QueryBlockOrigin, QueryColumn, QueryKind, RevisionOrigin, RevisionState, SourceAction,
-    SourceReportState,
+    QueryBlockOrigin, QueryColumn, QueryKind, RevisionOrigin, RevisionState, SearchEffect,
+    SourceAction, SourceReportState,
 };
 
 /// Every route under `/api`.
