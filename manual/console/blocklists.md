@@ -237,10 +237,13 @@ it, so you can make several changes and save them together.
   the setting, so an `operator` sees "On" or "Off". An operator can still edit the other fields of
   such a list. A new web address for it needs an admin, as
   [When a change needs an admin](#when-a-change-needs-an-admin) says.
-- "Checks of a new copy" in the panel holds the six checks of the server for this one list. An
-  empty field takes the number of `blocking.toml`. For a list in a file, an empty "Fewest rules"
-  means 1. "Fewest rules" counts the rules of what the list does: block rules for a list that
-  blocks, and allow rules for a list that allows.
+- "Checks of a new copy" in the panel holds the six checks of the server for this one list. An empty
+  field takes the number of `blocking.toml`, which the Blocking page sets. If the file names no
+  number, the field takes the default of the server. The line "Default:" under each field shows the
+  number that an empty field takes, and says when it comes from the Blocking settings. The default
+  of "Fewest rules" is 100 for a list at a web address, and 1 for a list in a file. An older server
+  does not report its own defaults, so the line is absent for them. "Fewest rules" counts the rules
+  of what the list does: block rules for a list that blocks, and allow rules for a list that allows.
 - "Cancel" closes the panel. Escape, a click outside the panel, the close button at the top and a
   swipe close it too. If you changed the form, the panel does not close at once. "Cancel" turns red
   and says "Discard changes", and a line beside it says "Click again to close without your

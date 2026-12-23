@@ -4,7 +4,9 @@ import { test } from "node:test"
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
 import {
   actionWords,
+  gateDefaults,
   gateHelp,
+  gateNote,
   GATES,
   groupsNaming,
   isUploaded,
@@ -425,4 +427,49 @@ test("an edit of another member of a marked list keeps its private", () => {
     ok: true,
     entry: { ...marked, refresh_hours: 6 },
   })
+})
+
+// The gates that the server reports: they differ in min_rules alone.
+const LIMITS = {
+  max_source_bytes: 67108864,
+  max_invalid_percent: 20,
+  min_rules: 100,
+  min_share_percent: 50,
+  max_compiled_bytes: 268435456,
+  max_count_drift_percent: 5,
+}
+const REPORTED = { url: LIMITS, path: { ...LIMITS, min_rules: 1 } }
+
+test("an empty gate takes the number that the server reports for the kind of the source", () => {
+  const gates = gateDefaults({ min_rules: null, gate_defaults: REPORTED })
+  for (const gate of GATES) {
+    assert.deepEqual(gates.url[gate], { value: REPORTED.url[gate], from: "server" }, gate)
+    assert.deepEqual(gates.path[gate], { value: REPORTED.path[gate], from: "server" }, gate)
+  }
+})
+
+// The server takes the number of the source, then of the file, then of the
+// kind, for a source with a path too.
+test("a number of blocking.toml comes before the one that the server reports, for both kinds of source", () => {
+  const gates = gateDefaults({ min_rules: 40, max_invalid_percent: 0, gate_defaults: REPORTED })
+  for (const where of ["url", "path"] as const) {
+    assert.deepEqual(gates[where].min_rules, { value: 40, from: "file" })
+    assert.deepEqual(gates[where].max_invalid_percent, { value: 0, from: "file" })
+    assert.deepEqual(gates[where].min_share_percent, { value: 50, from: "server" })
+  }
+})
+
+test("a server that reports no defaults gives none, and the numbers of its file stay", () => {
+  assert.deepEqual(gateDefaults({ min_rules: null }), { url: {}, path: {} })
+  assert.deepEqual(gateDefaults({ gate_defaults: null }), { url: {}, path: {} })
+  assert.deepEqual(gateDefaults({ min_rules: 40 }).path, { min_rules: { value: 40, from: "file" } })
+})
+
+test("the line of a gate says its default and where a number of the file comes from", () => {
+  assert.deepEqual(gateNote({ value: 1, from: "server" }), { key: "settings.limits.fallback", values: { value: 1 } })
+  assert.deepEqual(gateNote({ value: 40, from: "file" }), {
+    key: "blocklists.dialog.gateFromFile",
+    values: { value: 40 },
+  })
+  assert.equal(gateNote(undefined), undefined)
 })

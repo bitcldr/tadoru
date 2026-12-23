@@ -101,7 +101,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 76, node: 66, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 80, node: 67, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -276,6 +276,13 @@ const LANDED_FRAME = [
   "settings.pkcs12.pending",
   "settings.pkcs12.superseded",
   "settings.pkcs12.unknown",
+  "settings.sharedKey.none",
+  "settings.sharedKey.reading",
+  "settings.sharedKey.unread",
+  "settings.sharedKey.fault",
+  "settings.sharedKey.empty",
+  "settings.sharedKey.notHeld",
+  "settings.sharedKey.open",
 ]
 const LANDED_FIELDS = [
   "server.forwarder_timeout_ms",
@@ -319,6 +326,11 @@ const LANDED_FIELDS = [
   "server.zones.min_retry",
   "server.zones.max_retry",
   "server.zones.zonemd",
+  "server.rate_stranger_answers_per_minute",
+  "server.rate_stranger_answers_per_second",
+  "server.zones.notify_key",
+  "server.zones.notify_from",
+  "node.recursion_private_on_global",
 ]
 
 // The limits and the input of a field with a unit put the words of
@@ -589,16 +601,18 @@ test("the help of keep_one_row_in says what stays exact, what is a sample and wh
 })
 
 // The five defaults of a secondary zone. Each help says what a secondary zone
-// is, that a zone.toml with its own value wins, and that this build acts on
-// none of them yet. A longest time quotes the
-// label of its shortest time, which it must reach. The help of zonemd names
-// each closed word of the schema and says that this build checks no copy yet.
+// is and that a zone.toml with its own value wins. None says that this build
+// serves no secondary zone, because the server serves them now. A longest time
+// quotes the label of its shortest time, which it must reach. The help of
+// zonemd names each closed word of the schema and says which copies the server
+// checks.
 test("the help of each default of a secondary zone holds the facts of its row", () => {
   const zones = (key: string, part: string) => String(english(`settingsFields.server.zones.${key}.${part}`))
   for (const key of ["min_refresh", "max_refresh", "min_retry", "max_retry", "zonemd"]) {
     const help = zones(key, "help")
     assert.ok(help.startsWith("A secondary zone is a copy of a zone that this server takes"), key)
     assert.ok(help.includes("in its zone.toml uses that"), key)
+    assert.ok(!help.includes("This build"), key)
   }
   for (const [most, least] of [
     ["max_refresh", "min_refresh"],
@@ -606,14 +620,8 @@ test("the help of each default of a secondary zone holds the facts of its row", 
   ] as const) {
     assert.ok(zones(most, "help").includes(`It must be at least "${zones(least, "label")}".`), most)
   }
-  // This build reads a secondary zone and serves none yet, so each help of a
-  // time ends with that.
-  for (const key of ["min_refresh", "max_refresh", "min_retry", "max_retry"]) {
-    assert.ok(
-      zones(key, "help").endsWith("This build of the server reads the setting and serves no secondary zone yet."),
-      key,
-    )
-  }
+  // A NOTIFY message does not wait for the shortest refresh.
+  assert.ok(zones("min_refresh", "help").includes("A NOTIFY message starts a check at once"))
   // The retry takes its limits, and then never runs past the refresh.
   assert.ok(zones("min_retry", "help").includes("the retry is never longer than the refresh"))
   const zonemd = zones("zonemd", "help")
@@ -621,7 +629,9 @@ test("the help of each default of a secondary zone holds the facts of its row", 
   assert.deepEqual(words, ["off", "verify", "require"])
   for (const word of words ?? []) assert.ok(zonemd.includes(`With "${word}", `), word)
   assert.ok(zonemd.includes("RFC 8976"))
-  assert.ok(zonemd.endsWith("This build of the server reads the setting and checks no copy yet."))
+  assert.ok(
+    zonemd.includes("The server checks each copy that it takes from the primary, and each saved copy as it starts."),
+  )
 })
 
 test("the help of the query log store and of the days of counts say how the two fit", () => {
@@ -961,4 +971,50 @@ test("the row of the transfer identity has the words of its table, and its help 
   assert.ok(words("replaceDescription").includes("removes the key of the pin {{pin}}"))
   assert.ok(words("replaceDescription").includes("new pin"))
   for (const action of ["make", "replace"]) assert.ok(table.has(`settings.transferIdentity.running.${action}`))
+})
+
+// On lets a stranger use the resolver from a forged private address, so the help says that, and
+// when to turn it on, in plain words.
+test("the help of recursion_private_on_global says who it lets in and what to block", () => {
+  const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
+  const help = String(english("settingsFields.node.recursion_private_on_global.help"))
+  assert.ok(help.includes("Off by default"))
+  assert.ok(help.includes("If you turn this on, strangers on the internet can make this server resolve names"))
+  assert.ok(help.includes("only if your own devices ask a public address of this server from a private address"))
+  assert.ok(help.includes("block packets from private addresses in your firewall"))
+  // The server cannot see a port forward, so off does not protect a private address behind one.
+  assert.ok(
+    help.includes(
+      "If your router forwards port 53 to a private address of this server, this setting does not protect it, so block packets from private addresses on the router.",
+    ),
+  )
+  assert.ok(help.includes(label("listen")))
+  assert.ok(help.includes(label("allow_recursion")))
+})
+
+test("the help of the answers to strangers quotes the labels of the settings that it uses", () => {
+  const label = (path: string) => `"${english(`settingsFields.${path}.label`)}"`
+  const minute = String(english("settingsFields.server.rate_stranger_answers_per_minute.help"))
+  for (const path of [
+    "server.rate_window_minutes",
+    "server.rate_prefix",
+    "node.allow_recursion",
+    "node.recursion_private_on_global",
+    "node.rate_bypass",
+  ]) {
+    assert.ok(minute.includes(label(path)), path)
+  }
+  const second = String(english("settingsFields.server.rate_stranger_answers_per_second.help"))
+  for (const path of [
+    "server.rate_stranger_answers_per_minute",
+    "node.allow_recursion",
+    "node.recursion_private_on_global",
+    "node.rate_bypass",
+  ]) {
+    assert.ok(second.includes(label(path)), path)
+  }
+  // Both limits drop these answers.
+  for (const help of [minute, second]) {
+    assert.ok(help.includes("Past the limit, a signed update, a signed NOTIFY and a TSIG error get no answer."))
+  }
 })

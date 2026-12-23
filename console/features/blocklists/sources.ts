@@ -257,8 +257,45 @@ export function sourceOf(
   return Object.keys(errors).length > 0 ? { ok: false, errors } : { ok: true, entry }
 }
 
-// The help of a gate. For a source with a path, an empty "Fewest rules" is 1,
-// whatever the file says, so its help says that.
+// The number that an empty gate takes, for each kind of source, and where it
+// comes from: a setting of blocking.toml (`file`), or the server.
+export type GateDefault = { value: number; from: "file" | "server" }
+export type GateDefaults = Record<Where, Partial<Record<string, GateDefault>>>
+
+// The defaults of the gates in a read of blocking.toml, by the order of the
+// server: the number of the file, for both kinds of source, then the number of
+// gate_defaults for the kind. An older server sends no gate_defaults, so a gate
+// that its file does not name has no default here.
+export function gateDefaults(read: Readonly<Record<string, unknown>>): GateDefaults {
+  const reported = member(read, "gate_defaults")
+  const of = (where: Where) => {
+    const found: Partial<Record<string, GateDefault>> = {}
+    for (const gate of GATES) {
+      const file = read[gate]
+      const server = member(reported, where)[gate]
+      if (typeof file === "number") found[gate] = { value: file, from: "file" }
+      else if (typeof server === "number") found[gate] = { value: server, from: "server" }
+    }
+    return found
+  }
+  return { url: of("url"), path: of("path") }
+}
+
+function member(value: Readonly<Record<string, unknown>>, key: string): Readonly<Record<string, unknown>> {
+  const inner = value[key]
+  return typeof inner === "object" && inner !== null ? (inner as Record<string, unknown>) : {}
+}
+
+// The line of the default under the help of a gate, "Default: 100.".
+export function gateNote(found: GateDefault | undefined): Phrase | undefined {
+  if (found === undefined) return undefined
+  const key = found.from === "file" ? "blocklists.dialog.gateFromFile" : "settings.limits.fallback"
+  return { key, values: { value: found.value } }
+}
+
+// The help of a gate. For a source with a path, the server needs 1 rule where
+// neither the source nor blocking.toml names a number, so "Fewest rules" has a
+// help of its own there.
 export function gateHelp(gate: string, where: Where): Phrase {
   if (gate === "min_rules" && where === "path") return phrase("blocklists.dialog.help.min_rules_path")
   return phrase(`blocklists.dialog.help.${gate}`)

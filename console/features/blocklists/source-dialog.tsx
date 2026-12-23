@@ -14,7 +14,9 @@ import {
   type Action,
   actionOf,
   actionWords,
+  type GateDefaults,
   gateHelp,
+  gateNote,
   GATES,
   type Place,
   placesOf,
@@ -47,6 +49,8 @@ type SourceDialogProps = {
   // Where the focus goes as the drawer closes.
   finalFocus?: () => HTMLElement | boolean | null
   onDone: (entry: Entry) => void
+  // The numbers that the empty gates take, from the read of blocking.toml.
+  gates?: GateDefaults
   // The upload of "A file from this computer", for a new list on a server
   // with the route. Without it, the form offers no third place.
   upload?: UploadLink
@@ -115,6 +119,7 @@ export function SourceForm({
   onAction,
   start,
   open,
+  gates,
   upload,
   version = false,
   places = version ? ["upload"] : placesOf(false, entry === undefined && upload !== undefined),
@@ -156,7 +161,8 @@ export function SourceForm({
 
   const form = useRef<HTMLFormElement>(null)
   // The help of an input, and its error where it has one.
-  const describe = (key: string) => `${id}-${key}-help${errors[key] ? ` ${id}-${key}-error` : ""}`
+  const describe = (key: string, note = false) =>
+    `${id}-${key}-help${note ? ` ${id}-${key}-note` : ""}${errors[key] ? ` ${id}-${key}-error` : ""}`
 
   // A failed "Done" moves the focus to the first input with an error.
   function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -181,14 +187,14 @@ export function SourceForm({
       onChange={(event) => set(key, event.target.value)}
     />
   )
-  const number = (key: string, label: string, help: Phrase) => (
-    <Row key={key} id={`${id}-${key}`} label={label} help={say(help)} error={say(errors[key])}>
+  const number = (key: string, label: string, help: Phrase, note?: Phrase) => (
+    <Row key={key} id={`${id}-${key}`} label={label} help={say(help)} note={say(note)} error={say(errors[key])}>
       <Input
         id={`${id}-${key}`}
         inputMode="numeric"
         className="w-40 tabular-nums"
         aria-invalid={errors[key] ? true : undefined}
-        aria-describedby={describe(key)}
+        aria-describedby={describe(key, note !== undefined)}
         value={String(inputs[key] ?? "")}
         onChange={(event) => set(key, event.target.value)}
       />
@@ -351,7 +357,9 @@ export function SourceForm({
             {t("blocklists.dialog.checks")}
           </summary>
           <div className="flex flex-col gap-4 pt-3">
-            {GATES.map((gate) => number(gate, t(`blocklists.dialog.gate.${gate}`), gateHelp(gate, where)))}
+            {GATES.map((gate) =>
+              number(gate, t(`blocklists.dialog.gate.${gate}`), gateHelp(gate, where), gateNote(gates?.[where][gate])),
+            )}
           </div>
         </details>
       </FormDrawerBody>

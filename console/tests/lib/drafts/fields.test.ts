@@ -39,11 +39,17 @@ const fixture = JSON.parse(readFileSync(new URL("../../fixtures/openapi.json", i
 // Rules page change them.
 const LISTS = ["source", "block", "allow", "regex"]
 
+// The read of blocking.toml reports the defaults of the gates, and a write
+// drops them, so they are no field either. The form of a source shows them.
+const REPORTED = "gate_defaults"
+
 const SCHEMAS: Record<SettingsFile, Record<string, Property>> = {
   server: fixture.components.schemas.ServerPatch.properties,
   node: fixture.components.schemas.NodePatch.properties,
   blocking: Object.fromEntries(
-    Object.entries(fixture.components.schemas.BlockingPatch.properties).filter(([key]) => !LISTS.includes(key)),
+    Object.entries(fixture.components.schemas.BlockingPatch.properties).filter(
+      ([key]) => !LISTS.includes(key) && key !== REPORTED,
+    ),
   ),
 }
 
@@ -79,6 +85,7 @@ const TYPE_OF_KIND: Record<Field["kind"], string> = {
   table: "array of objects",
   access: "array of string",
   set: "array of closed string",
+  sharedKey: "string",
 }
 
 const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
@@ -127,6 +134,8 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
     rateLimits: [
       "rate_queries_per_minute",
       "rate_udp_queries_per_minute",
+      "rate_stranger_answers_per_minute",
+      "rate_stranger_answers_per_second",
       "rate_resolutions_per_minute",
       "rate_resolutions_in_flight",
       "rate_connections",
@@ -159,7 +168,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "zones.serial",
       "zones.soa_ttl",
     ],
-    transfers: ["zones.transfer.allow", "zones.notify"],
+    transfers: ["zones.transfer.allow", "zones.notify", "zones.notify_key", "zones.notify_from"],
   },
   node: {
     identity: ["name"],
@@ -172,7 +181,14 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "udp_receive_buffer_kib",
       "udp_send_buffer_kib",
     ],
-    whoCanAsk: ["allow_recursion", "encrypted_allow_recursion", "rate_bypass", "proxy_protocol_from", "ecs_trust"],
+    whoCanAsk: [
+      "allow_recursion",
+      "recursion_private_on_global",
+      "encrypted_allow_recursion",
+      "rate_bypass",
+      "proxy_protocol_from",
+      "ecs_trust",
+    ],
     proxy: ["http_listen", "http_socket", "http_trust", "http_client_header", "http_path"],
     outboundProxy: ["outbound_proxy", "outbound_proxy_for", "outbound_proxy_bypass", "outbound_proxy_user"],
     encrypted: [
@@ -237,19 +253,9 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // in the console. Until its entry lands, the page shows the setting read-only
 // in "Other settings". The change that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
-  server: {
-    rate_stranger_answers_per_minute: "a rate limit of a stranger, in DNS, waits for a later console task",
-    rate_stranger_answers_per_second: "a rate limit of a stranger, in DNS, waits for a later console task",
-    "zones.notify_from": "the senders of NOTIFY of a secondary zone, on the Zones tab, wait for a later console task",
-    "zones.notify_key":
-      "the TSIG key that signs the NOTIFY of every zone, on the Zones tab, waits for a later console task",
-  },
-  node: {
-    recursion_private_on_global: "the switch beside allow_recursion, in This node, waits for a later console task",
-  },
-  blocking: {
-    gate_defaults: "the defaults of the gates, a field of the read alone, wait for a later console task",
-  },
+  server: {},
+  node: {},
+  blocking: {},
 }
 
 for (const file of FILES) {
@@ -457,6 +463,8 @@ test("the section rateLimits ends with the window in minutes and the network of 
     [
       ["rate_queries_per_minute", "whole", undefined],
       ["rate_udp_queries_per_minute", "whole", undefined],
+      ["rate_stranger_answers_per_minute", "whole", undefined],
+      ["rate_stranger_answers_per_second", "whole", undefined],
       ["rate_resolutions_per_minute", "whole", undefined],
       ["rate_resolutions_in_flight", "whole", undefined],
       ["rate_connections", "whole", undefined],
@@ -1034,4 +1042,59 @@ test("limitsPhrase gives the user of the proxy its range in bytes, not character
   assert.match(words, /bytes/)
   assert.doesNotMatch(words, /character/)
   assert.equal(limitsPhrase(fieldOf("name"))[0]?.key.startsWith("settings.limits.chars."), true)
+})
+
+// A sharedKey field offers the shared keys of the server, so each text whose
+// description says that GET /api/tsig-keys lists it is one, and no other.
+test("a shared key is exactly a text that names a key of GET /api/tsig-keys", () => {
+  assert.deepEqual(
+    FIELDS.filter((field) => field.kind === "sharedKey").map((field) => field.key),
+    ["zones.notify_key"],
+  )
+  for (const field of FIELDS) {
+    const named = typeOf(propertyOf(field)) === "string" && /tsig-keys/.test(propertyOf(field).description ?? "")
+    assert.equal(named, field.kind === "sharedKey", field.key)
+  }
+})
+
+// The limits, the defaults and the restart mark that the server gives the
+// settings of this group, as the form shows them.
+test("the answers to strangers, the key and the senders of NOTIFY, and the private addresses take the rules of the server", () => {
+  const ruled = (file: SettingsFile, key: string) => {
+    const field = fieldsOf(file).find((entry) => entry.key === key)
+    assert.ok(field, key)
+    const { least, most, initial, restart, readOnly } = withRules(field, rulesOf(readFixture(), file))
+    return { least, most, initial, restart, readOnly }
+  }
+  const live = { restart: false, readOnly: false }
+  const none = undefined
+  assert.deepEqual(ruled("server", "rate_stranger_answers_per_minute"), {
+    least: 0,
+    most: 1000000,
+    initial: 60,
+    ...live,
+  })
+  assert.deepEqual(ruled("server", "rate_stranger_answers_per_second"), {
+    least: 0,
+    most: 1000000,
+    initial: 500,
+    ...live,
+  })
+  assert.deepEqual(ruled("server", "zones.notify_from"), { least: none, most: 64, initial: [], ...live })
+  assert.deepEqual(ruled("server", "zones.notify_key"), { least: none, most: none, initial: none, ...live })
+  assert.deepEqual(ruled("node", "recursion_private_on_global"), {
+    least: none,
+    most: none,
+    initial: false,
+    ...live,
+  })
+})
+
+test("the server only reports the defaults of the gates, and a write takes none", () => {
+  const schemas = fixture.components.schemas as unknown as Record<string, { readOnly?: boolean }>
+  assert.equal(schemas.GateDefaults?.readOnly, true)
+  assert.equal(
+    FIELDS.some((field) => field.key === REPORTED),
+    false,
+  )
 })

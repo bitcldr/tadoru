@@ -279,7 +279,7 @@ export const PARITY_BLOCKLISTS_WORDS: readonly (readonly [string, string, string
   ],
   [
     "blocklists.dialog.help.min_rules_path",
-    "The fewest rules of its action that a copy must hold. Empty means 1 for a file.",
+    'The fewest rules of its action that a copy must hold. Empty takes "Fewest rules" of the Blocking settings, or 1 where they name no number.',
     "action",
   ],
   ["blocklists.dialog.about", "A list that the server reads and blocks from.", "action"],
@@ -349,5 +349,6 @@ export const PARITY_BLOCKLISTS_WORDS: readonly (readonly [string, string, string
     'A file in the config root and a file from this computer are on this server, so "Reach an address inside your network" does not apply to them.',
     "private",
   ],
+  ["blocklists.dialog.gateFromFile", "Default: {{value}}, from the Blocking settings.", "gates"],
   ["problem.commandRefused", "The History page shows that the server refused this change.", "command-check"],
 ]

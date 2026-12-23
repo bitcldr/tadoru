@@ -391,6 +391,15 @@
     "set": {
       "none": "None picked."
     },
+    "sharedKey": {
+      "none": "No key",
+      "reading": "Reading the shared keys of the server.",
+      "unread": "The console cannot read the shared keys of the server.",
+      "fault": "The server cannot read its file of shared keys, so it holds no key now.",
+      "empty": "This server holds no shared key yet.",
+      "notHeld": "This server does not hold the key {{name}}, so the zones that use it send no NOTIFY.",
+      "open": "Open Shared keys"
+    },
     "list": {
       "add": "Add {{entry}}",
       "change": "Change {{entry}}: {{members}}",
@@ -918,6 +927,16 @@
         "short": "How many queries over plain UDP one client address can send in a minute.",
         "help": "How many queries over plain UDP one client address can send in a minute, on average over \"Minutes in one count\". The sender of a UDP query can give a false address, and the answer then goes to that address. So a lower limit for UDP sends fewer answers to somebody who did not ask. A query over TCP proves its address. This limit and \"Queries per minute\" use one count. A query over UDP passes while the count is under this limit. A query over any other transport passes while the same count is under \"Queries per minute\". For example, with 500 here and 1000 there, a client that sent 400 queries over TCP can send 100 more over UDP, or 600 more over TCP. While this is not set, UDP takes the limit of \"Queries per minute\". The network of \"Network of a client\" around the address can send eight times as many. 0 turns the limit off for UDP, and the server still counts the queries over UDP while \"Queries per minute\" is on."
       },
+      "rate_stranger_answers_per_minute": {
+        "label": "Answers to a stranger per minute",
+        "short": "How many answers of your zones one stranger can get in a minute over plain UDP.",
+        "help": "How many answers of your zones one stranger can get in a minute over plain UDP, on average over \"Minutes in one count\". A stranger is a client that \"Who can use the resolver\" in This node does not allow, or a private address that asks a public address of this server while \"Resolve for private addresses at a public address\" in This node is off. The sender of a UDP query can give a false address, and the answer then goes to that address. So this limit bounds what your server can send to one address that did not ask. Past the limit, the stranger gets an empty answer that says to ask again over TCP, and a real client then gets its answer there. Past the limit, a signed update, a signed NOTIFY and a TSIG error get no answer. An answer with no record in it, such as a bare REFUSED, does not count, but each signed answer counts. The network of \"Network of a client\" around the address can get eight times as many. TCP and the encrypted transports have no such limit, and neither does a client in \"No rate limit for\" in This node. 0 turns the limit off."
+      },
+      "rate_stranger_answers_per_second": {
+        "label": "Answers to all strangers per second",
+        "short": "How many answers of your zones all strangers together can get in a second over UDP.",
+        "help": "How many answers of your zones all strangers together can get in a second over plain UDP. A stranger is a client that \"Who can use the resolver\" in This node does not allow, or a private address that asks a public address of this server while \"Resolve for private addresses at a public address\" in This node is off. A sender of false addresses can name many victims and keep each one under \"Answers to a stranger per minute\". This limit bounds what your server sends to all of them together. For example, 500 answers of 1232 bytes are about 5 Mbit/s. Past the limit, each stranger gets an empty answer that says to ask again over TCP, until the second ends. Past the limit, a signed update, a signed NOTIFY and a TSIG error get no answer. A client that is no stranger never counts here, and neither does a client in \"No rate limit for\" in This node. 0 turns the limit off."
+      },
       "rate_resolutions_per_minute": {
         "label": "Resolutions per minute",
         "short": "How many questions that the cache cannot answer one client address can start in a minute.",
@@ -1004,6 +1023,16 @@
           "short": "The secondary servers that a zone tells at each change of its serial.",
           "help": "At each change of its serial, a zone tells these secondary servers. One on each line, such as 192.0.2.53 or [2001:db8::53]:5300. Without a port, the server uses port 53. A zone that has its own list uses that list. Empty means nobody."
         },
+        "notify_key": {
+          "label": "Shared key of NOTIFY",
+          "short": "The shared key that signs the NOTIFY messages of your zones.",
+          "help": "The shared key that signs the NOTIFY messages of your zones. The signature proves to a secondary server that the message comes from this server. Give the secondary server the same key. This server then takes a reply only with a valid signature of the key. A zone that names its own key uses that key. With \"No key\", the NOTIFY messages go out unsigned. If this server does not hold the key, the zones that use it send no NOTIFY. The Shared keys page lists the keys of this server."
+        },
+        "notify_from": {
+          "label": "Who else can notify a secondary zone",
+          "short": "The networks that can notify a secondary zone, beside its primaries, one on each line.",
+          "help": "The networks that can notify a secondary zone, beside its primaries, one address or subnet on each line, such as 10.0.0.0/24. A secondary zone is a copy of a zone that this server takes from another server, its primary. A NOTIFY message makes this server check the zone for changes at once. The check still asks the primaries, so a sender in this list cannot choose where the copy comes from. A secondary zone that names its own list uses that list. A link-local address, such as fe80::53, is not allowed. An empty list, the default, lets only the primaries notify."
+        },
         "query_from": {
           "label": "Who can ask the zones",
           "short": "The networks whose devices get answers from your zones, one on each line.",
@@ -1027,27 +1056,27 @@
         "min_refresh": {
           "label": "Shortest refresh of a secondary zone",
           "short": "The least time between two checks of the serial of a secondary zone.",
-          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. The server checks the serial of the primary to learn whether the zone changed. The refresh of the SOA record of the copy gives the time between two checks, and a shorter refresh takes this time. For example, with 300, the server checks a copy at most once every five minutes, also when its SOA record says 60. A secondary zone that names its own time in its zone.toml uses that time. This build of the server reads the setting and serves no secondary zone yet."
+          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. The server checks the serial of the primary to learn whether the zone changed. The refresh of the SOA record of the copy gives the time between two checks, and a shorter refresh takes this time. For example, with 300, the server checks a copy by itself at most once every five minutes, also when its SOA record says 60. A NOTIFY message starts a check at once, whatever this time says. A secondary zone that names its own time in its zone.toml uses that time."
         },
         "max_refresh": {
           "label": "Longest refresh of a secondary zone",
           "short": "The most time between two checks of the serial of a secondary zone.",
-          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. The server checks the serial of the primary to learn whether the zone changed. The refresh of the SOA record of the copy gives the time between two checks, and a longer refresh takes this time. It must be at least \"Shortest refresh of a secondary zone\". For example, with 86400, one day, the server checks a copy at least once a day. A secondary zone that names its own time in its zone.toml uses that time. This build of the server reads the setting and serves no secondary zone yet."
+          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. The server checks the serial of the primary to learn whether the zone changed. The refresh of the SOA record of the copy gives the time between two checks, and a longer refresh takes this time. It must be at least \"Shortest refresh of a secondary zone\". For example, with 86400, one day, the server checks a copy at least once a day. A secondary zone that names its own time in its zone.toml uses that time."
         },
         "min_retry": {
           "label": "Shortest retry of a secondary zone",
           "short": "The least time before a secondary zone tries again after a failed check.",
-          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. If the server cannot reach the primary, it checks again after the retry of the SOA record of the copy. A shorter retry takes this time. After the refresh takes its limits, the retry is never longer than the refresh. For example, with 60, the server tries again one minute after a failed check at the earliest. A secondary zone that names its own time in its zone.toml uses that time. This build of the server reads the setting and serves no secondary zone yet."
+          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. If the server cannot reach the primary, it checks again after the retry of the SOA record of the copy. A shorter retry takes this time. After the refresh takes its limits, the retry is never longer than the refresh. For example, with 60, the server tries again one minute after a failed check at the earliest. A secondary zone that names its own time in its zone.toml uses that time."
         },
         "max_retry": {
           "label": "Longest retry of a secondary zone",
           "short": "The most time before a secondary zone tries again after a failed check.",
-          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. If the server cannot reach the primary, it checks again after the retry of the SOA record of the copy. A longer retry takes this time. It must be at least \"Shortest retry of a secondary zone\". For example, with 3600, the server tries again at most one hour after a failed check. A secondary zone that names its own time in its zone.toml uses that time. This build of the server reads the setting and serves no secondary zone yet."
+          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. If the server cannot reach the primary, it checks again after the retry of the SOA record of the copy. A longer retry takes this time. It must be at least \"Shortest retry of a secondary zone\". For example, with 3600, the server tries again at most one hour after a failed check. A secondary zone that names its own time in its zone.toml uses that time."
         },
         "zonemd": {
           "label": "ZONEMD check of a secondary zone",
           "short": "What a copy of a secondary zone needs of its ZONEMD record before it loads.",
-          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. A ZONEMD record (RFC 8976) holds a check value of all the records of the zone, so the server can see that a copy is complete and unchanged. With \"verify\", a copy with no ZONEMD record loads, and a copy whose record the server can check must match it. With \"require\", only a copy that matches its ZONEMD record loads. With \"off\", the server checks nothing. A secondary zone that names its own value in its zone.toml uses that value. This build of the server reads the setting and checks no copy yet."
+          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. A ZONEMD record (RFC 8976) holds a check value of all the records of the zone, so the server can see that a copy is complete and unchanged. With \"verify\", a copy with no ZONEMD record loads, and a copy whose record the server can check must match it. With \"require\", only a copy that matches its ZONEMD record loads. With \"off\", the server checks nothing. A secondary zone that names its own value in its zone.toml uses that value. The server checks each copy that it takes from the primary, and each saved copy as it starts. After a change of this setting, the zone keeps its copy, and the server takes the whole zone from the primary again."
         },
         "serial": {
           "label": "Serial number scheme",
@@ -1128,6 +1157,11 @@
         "label": "Who can use the resolver",
         "short": "The clients that the server resolves names for, as rows of allow and deny.",
         "help": "The clients that the server resolves names for. Each row allows or denies an address or a subnet, and other clients get REFUSED. For each client, the row with the longest prefix that holds the client decides, so the order of the rows does not count. For example, allow 10.0.0.0/8, deny 10.1.0.0/16 and allow 10.1.2.0/24: then 10.1.2.1 gets answers, and 10.1.5.1 gets REFUSED. A deny row must take a range out of a wider allow row. The default is loopback and the private networks. An empty list lets nobody resolve, and the server answers only its own zones."
+      },
+      "recursion_private_on_global": {
+        "label": "Resolve for private addresses at a public address",
+        "short": "Resolve names for private addresses that ask a public address of this server over UDP.",
+        "help": "Resolve names for private addresses, such as 10.0.0.5, that ask a public address of \"DNS addresses\" over plain UDP. Off by default. Any machine on the internet can send a UDP query with a false private address as its sender. So while this is off, the server does not resolve names for such a query, even when \"Who can use the resolver\" allows the address. If you turn this on, strangers on the internet can make this server resolve names: they send from a false private address that \"Who can use the resolver\" allows. The answers go to the false address, but your server does the work. A flood of such queries can also overload the name servers of others through your server. Turn this on only if your own devices ask a public address of this server from a private address, as a VPN client can. Then also block packets from private addresses in your firewall, on the interface that faces the internet. A query over TCP or an encrypted transport proves its sender, so this setting does not change it. If your router forwards port 53 to a private address of this server, this setting does not protect it, so block packets from private addresses on the router."
       },
       "encrypted_allow_recursion": {
         "label": "Who can use the encrypted resolver",
@@ -1490,7 +1524,7 @@
       "min_rules": {
         "label": "Fewest rules",
         "short": "The fewest rules that a copy can give.",
-        "help": "The fewest rules that a copy can give. Default: 100. A list in a file of the config root needs 1, where it names no number of its own."
+        "help": "The fewest rules that a copy can give. Default: 100, and 1 for a list in a file of the config root. A number here holds for both, unless the list names its own."
       },
       "min_share_percent": {
         "label": "Least share of the old copy",
@@ -3197,6 +3231,7 @@
         "max_compiled_bytes": "Largest compiled set, in bytes",
         "max_count_drift_percent": "Most rules short of the declared count, in percent"
       },
+      "gateFromFile": "Default: {{value}}, from the Blocking settings.",
       "help": {
         "id": "Lower case letters, digits and hyphens, 40 at most. The query log names each block by it.",
         "where": "A file in the config root and a file from this computer are on this server, so \"Reach an address inside your network\" does not apply to them.",
@@ -3216,7 +3251,7 @@
         "min_share_percent": "How much of the rules of the old copy a new copy must still hold. Empty takes \"Least share of the old copy\" of the Blocking settings, 50 percent by default, and 0 turns the check off. For example, with 50, a copy that lost more than half of its names overnight is refused.",
         "max_compiled_bytes": "The most memory that the rules of this list can take, after the server builds them from the copy. Empty takes \"Largest compiled set\" of the Blocking settings, 256 MiB by default, which is also the highest value. For example, a list of 2.4 million names takes about 50 MiB.",
         "max_count_drift_percent": "How far a copy can fall short of the count of rules that its own header gives. Empty takes \"Most rules short of the count\" of the Blocking settings, 5 percent by default, and 100 turns the check off. For example, a download that stopped half way falls short, so the server refuses it.",
-        "min_rules_path": "The fewest rules of its action that a copy must hold. Empty means 1 for a file.",
+        "min_rules_path": "The fewest rules of its action that a copy must hold. Empty takes \"Fewest rules\" of the Blocking settings, or 1 where they name no number.",
         "upload": "A list file of up to 16 MiB, one name or rule on each line. The server keeps it in its config root as blocklists/ and the name, so a backup and History hold it. For example, a list that you keep yourself."
       }
     }

@@ -6,6 +6,7 @@ import { ConflictChoice, conflictId } from "@/features/settings/conflict"
 import { settingId, settingRowId } from "@/features/settings/find"
 import { ForwarderButton } from "@/features/settings/forwarder-picker"
 import { SetField } from "@/features/settings/set-field"
+import { SharedKeyField } from "@/features/settings/shared-key-field"
 import { TableField, tableInput } from "@/features/settings/table-field"
 import { Unit, ValueView } from "@/features/settings/value"
 import { ChoiceBox } from "@/components/forms/choice-box"
@@ -235,8 +236,8 @@ type SettingInputProps = {
   onInput: (key: string, input: Input) => void
 }
 
-// The input of each kind: a switch, a choice box of the closed words, a text
-// area with one entry on each line, or a line of text.
+// The input of each kind: a switch, a choice box of the closed words or of the
+// shared keys, a text area with one entry on each line, or a line of text.
 function SettingInput({ id, field, value, input, invalid, describedBy, onInput }: SettingInputProps) {
   const { t } = useTranslation()
   const common = { id, "aria-invalid": invalid || undefined, "aria-describedby": describedBy }
@@ -265,6 +266,8 @@ function SettingInput({ id, field, value, input, invalid, describedBy, onInput }
         />
       )
     }
+    case "sharedKey":
+      return <SharedKeyField {...common} value={value} input={text} onInput={(name) => onInput(field.key, name)} />
     case "list":
     case "ports":
       return (

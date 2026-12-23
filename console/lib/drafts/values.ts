@@ -90,6 +90,10 @@ export function valueOf(field: Field, input: Input): Parsed {
       return { ok: true, value: tableValue(text) }
     case "access":
       return accessValue(text)
+    // "No key" is the empty text, and the server takes no empty name. A null
+    // takes the setting out of the file.
+    case "sharedKey":
+      return { ok: true, value: text === "" ? null : text }
     default:
       return { ok: true, value: text }
   }
@@ -100,9 +104,11 @@ export function valueOf(field: Field, input: Input): Parsed {
 // setting with no default goes back to none, so it needs a value that is not
 // empty. The read fills a key that the file leaves out with its default, so
 // a value equal to the default gives no button.
-// A switch whose on is the default goes back by the switch alone.
+// A switch whose on is the default goes back by the switch alone, and a
+// shared key by "No key".
 export function canReset(field: Field, value: unknown): boolean {
-  if (field.ruled !== true || field.readOnly || field.kind === "table" || field.onIsDefault === true) return false
+  if (field.ruled !== true || field.readOnly || field.onIsDefault === true) return false
+  if (field.kind === "table" || field.kind === "sharedKey") return false
   if (value === null || value === undefined) return false
   if (field.initial === undefined) return value !== "" && !(Array.isArray(value) && value.length === 0)
   return !sameSetting(field, value, field.initial)
@@ -256,16 +262,16 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 // The field whose words a value of the review takes: a list of tables, an
-// access list or a set, from the fields of the form with their rules. So the
-// entries show in the words of the field, such as "The rule from 192.0.2.53",
-// "Deny 10.1.0.0/16" or "Forwarders", and the words of a set, old and new,
-// in the order of the schema. Every other value shows as the server holds it,
+// access list, a set or a shared key, from the fields of the form with their
+// rules. So the entries show in the words of the field, such as "The rule from
+// 192.0.2.53", "Deny 10.1.0.0/16", "Forwarders" or "No key", and the words of
+// a set, old and new, in the order of the schema. Every other value shows as the server holds it,
 // with no unit, so it gives undefined.
 export function reviewField(fields: readonly Field[], key: string): Field | undefined {
   return fields.find((field) => field.key === key && WORDED.includes(field.kind))
 }
 
-const WORDED: readonly Field["kind"][] = ["table", "access", "set"]
+const WORDED: readonly Field["kind"][] = ["table", "access", "set", "sharedKey"]
 
 // How the console shows one value: in the view of a viewer, the review list
 // and a field in conflict. A switch says "On" or "Off". No value, an empty

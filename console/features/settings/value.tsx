@@ -14,7 +14,8 @@ import { type Input, valueOf, valueShape, type ValueShape } from "@/lib/drafts/v
 // it. A set gives the words of each pick, one on each line, and an empty set
 // says "None picked.". Each part is a span, so it fits inside a label too. `sent` marks a
 // value that a save sends: there a null puts the setting back to its
-// default, so it says "The default".
+// default, so it says "The default". A shared key with no name says "No key"
+// everywhere, as its choice does.
 // A shape that the caller made, such as the rows of "Your value" in a
 // conflict, takes the place of the shape of the value. `entry` is a class for
 // each entry of a list, which the review gives a hanging indent.
@@ -27,6 +28,9 @@ export function ValueView(props: {
 }) {
   const { value, field, sent = false, entry } = props
   const { t, i18n } = useTranslation()
+  if (value === null && field?.kind === "sharedKey") {
+    return <span className="text-muted-foreground">{t("settings.sharedKey.none")}</span>
+  }
   if (sent && value === null) return <span className="text-muted-foreground">{t("settings.defaultValue")}</span>
   const shape = props.shape ?? valueShape(value, field)
   switch (shape.kind) {

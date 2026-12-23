@@ -1,31 +1,19 @@
 // The reads and the changes of the Shared keys page on the cache of queries. No answer of the list
 // holds a secret. Tests give their own fetch as the last parameter.
-import type { MutationFunctionContext, QueryFunctionContext } from "@tanstack/query-core"
+import type { MutationFunctionContext } from "@tanstack/query-core"
 
 import type { Result } from "../../lib/api/client.ts"
-import { unwrap } from "../../lib/api/client.ts"
-import { keys, startChange } from "../../lib/api/keys.ts"
+import { startChange } from "../../lib/api/keys.ts"
 import { consoleProblem, NETWORK_PROBLEM_TYPE, type Problem } from "../../lib/api/problem.ts"
 import { secretChange } from "../../lib/api/secret-change.ts"
 import {
   type AddedTsigKey,
   addTsigKey,
   type NewTsigKey,
-  readTsigKeys,
   removeTsigKey,
   type TsigKeys,
 } from "../../lib/api/tsig-keys.ts"
 import { type AddContext, type AddStep, addStep, type RemoveStep, removeStep } from "./view.ts"
-
-// The keys and the word of a key file that does not read. The page reads on open, after each
-// change and on "Read again". It does not poll, because a key changes only by a write or by the
-// command line.
-export function tsigKeysQuery(send?: typeof fetch) {
-  return {
-    queryKey: keys.tsigKeys,
-    queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readTsigKeys(signal, send)),
-  }
-}
 
 // The one read of the view of a lost answer, as a Result: the read of the page, so the table behind
 // the drawer shows it too. The query throws the Problem of a failed read, and a stop of the read

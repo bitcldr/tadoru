@@ -1,13 +1,16 @@
 // The shared keys of TSIG: the list, an add and a remove. The list takes an operator or an admin,
 // and the add and the remove an admin. No answer holds a secret, except the 201 of an add whose
 // secret the server made. Tests give their own fetch as the last parameter.
-import { call, type Result } from "./client.ts"
+import type { QueryFunctionContext } from "@tanstack/query-core"
+
+import { call, type Result, unwrap } from "./client.ts"
 import {
   addTsigKey as postTsigKey,
   readTsigKeys as getTsigKeys,
   removeTsigKey as deleteTsigKey,
 } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
+import { keys } from "./keys.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem, type Problem } from "./problem.ts"
 
 export type TsigKeys = Gen.TsigKeyList
@@ -45,6 +48,16 @@ export async function readTsigKeys(signal?: AbortSignal, send?: typeof fetch): P
     return badBody("the list of the keys needs an array keys of keys with a name, and a fault that is a word or null")
   }
   return result
+}
+
+// The keys and the word of a key file that does not read, for the Shared keys page and for a field
+// that picks a key. A page reads on open, after each change and on "Read again". It does not poll,
+// because a key changes only by a write or by the command line.
+export function tsigKeysQuery(send?: typeof fetch) {
+  return {
+    queryKey: keys.tsigKeys,
+    queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readTsigKeys(signal, send)),
+  }
 }
 
 // The body goes as it is: the form leaves out the secret of a choice that it does not send. The

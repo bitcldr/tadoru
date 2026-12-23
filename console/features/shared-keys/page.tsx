@@ -8,12 +8,11 @@ import { EmptyPage } from "@/components/shell/empty-page"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
 import { NewKeyDrawer } from "@/features/shared-keys/new-key"
-import { tsigKeysQuery } from "@/features/shared-keys/reads"
 import { NotRemovedBox, useRemoveKey } from "@/features/shared-keys/remove"
 import { KeyTable } from "@/features/shared-keys/table"
 import { beforeOf, faultLines } from "@/features/shared-keys/view"
 import { keys } from "@/lib/api/keys"
-import type { TsigKeys } from "@/lib/api/tsig-keys"
+import { type TsigKeys, tsigKeysQuery } from "@/lib/api/tsig-keys"
 import { canOpen, SHARED_KEYS_PATH } from "@/lib/navigation"
 
 // The sidebar shows Shared keys to an operator and an administrator alone, because the name of a

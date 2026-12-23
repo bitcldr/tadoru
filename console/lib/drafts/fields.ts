@@ -23,8 +23,11 @@ export type SettingsFile = "server" | "node" | "blocking"
 // addresses and subnets with deny entries that start with `!`, which the
 // form shows as rows of "Allow" and "Deny" (lib/drafts/access.ts). `set` is
 // a list of the closed words of `items.enum`, which the form shows as a check
-// box for each word (setWords of lib/drafts/values.ts).
-export type FieldKind = "switch" | "whole" | "text" | "choice" | "list" | "ports" | "table" | "access" | "set"
+// box for each word (setWords of lib/drafts/values.ts). `sharedKey` is the
+// name of a shared key of the server, which the form shows as a choice of the
+// keys that the server holds, with "No key" for no name.
+export type FieldKind =
+  "switch" | "whole" | "text" | "choice" | "list" | "ports" | "table" | "access" | "set" | "sharedKey"
 
 export type FieldUnit = "bytes" | "KiB" | "MiB" | "seconds" | "milliseconds" | "minutes" | "hours" | "days" | "percent"
 
@@ -147,6 +150,10 @@ function set(key: string): Entry {
   return { key, kind: "set" }
 }
 
+function sharedKey(key: string): Entry {
+  return { key, kind: "sharedKey" }
+}
+
 // The entries in the order of the page, so the review list keeps that order.
 export const FIELDS: readonly Field[] = [
   ...section("server", "resolution", [
@@ -223,6 +230,10 @@ export const FIELDS: readonly Field[] = [
     // The bar of plain UDP on the same count. While the file leaves it out,
     // UDP takes the bar of all queries, so the read gives null.
     { ...whole("rate_udp_queries_per_minute"), inherits: "rate_queries_per_minute" },
+    // The answers of the zones to a client outside allow_recursion, over plain
+    // UDP: the bar of one client, then the budget of all of them together.
+    whole("rate_stranger_answers_per_minute"),
+    whole("rate_stranger_answers_per_second"),
     whole("rate_resolutions_per_minute"),
     whole("rate_resolutions_in_flight"),
     whole("rate_connections"),
@@ -267,8 +278,14 @@ export const FIELDS: readonly Field[] = [
   ]),
   // The rules of who can transfer a zone, and the servers to notify. A save
   // sends the rules as one whole list, and an empty list takes every rule
-  // out.
-  ...section("server", "transfers", [table("zones.transfer.allow"), list("zones.notify")]),
+  // out. The key signs what the servers to notify get. The networks are the
+  // other way: who can notify a secondary zone of this server.
+  ...section("server", "transfers", [
+    table("zones.transfer.allow"),
+    list("zones.notify"),
+    sharedKey("zones.notify_key"),
+    list("zones.notify_from"),
+  ]),
   ...section("node", "identity", [text("name")]),
   ...section("node", "listeners", [
     list("listen"),
@@ -291,6 +308,9 @@ export const FIELDS: readonly Field[] = [
   ]),
   ...section("node", "whoCanAsk", [
     access("allow_recursion"),
+    // On lets a forged private source of the internet use the resolver over
+    // UDP, so its help says that first.
+    flag("recursion_private_on_global"),
     access("encrypted_allow_recursion"),
     list("rate_bypass"),
     list("proxy_protocol_from"),

@@ -36,6 +36,7 @@ import {
   SOURCE,
   takenIds,
 } from "@/features/blocklists/edits"
+import { gateDefaults } from "@/features/blocklists/sources"
 import {
   downloadProblem,
   isNotRunning,
@@ -61,6 +62,7 @@ const SOURCES = [SOURCE]
 // The read of blocking.toml is the query of the draft of the sources, so this
 // adds no request.
 const settingOff = (read: Settings<BlockingSettings>) => settingOffShown(read.settings)
+const gatesOf = (read: Settings<BlockingSettings>) => gateDefaults(read.settings)
 
 // The open form of a source: the key of its row, or "new", and the entry
 // that it edits as it opened. `version` is "Upload a new version" of an
@@ -92,6 +94,7 @@ export function Blocklists() {
   const readAgain = () => void query.refetch()
   const edit = useListsEdit(SOURCES, "source", BLOCKING_LISTS)
   const off = useQuery({ ...settingsQuery("blocking"), select: settingOff }).data === true
+  const gates = useQuery({ ...settingsQuery("blocking"), select: gatesOf }).data
   // The row whose uploaded list the review of "Delete" names, or null.
   const [deleting, setDeleting] = useState<string | null>(null)
   // "Add a known list" is open.
@@ -406,6 +409,7 @@ export function Blocklists() {
           added={shown.item.key !== "new" && draft.added.includes(shown.item.key)}
           base={shown.item.key === "new" ? undefined : readEntry(state, shown.item.key)}
           taken={takenIds(state, shown.item.key === "new" ? null : shown.item.key)}
+          gates={gates}
           onClose={forms.closeForm}
           // The menu of the row, also where the menu of its panel opened the form.
           finalFocus={() => (shown.item.key === "new" ? true : (menuOf(shown.item.key) ?? true))}
@@ -446,6 +450,7 @@ export function Blocklists() {
           open={knownOpen}
           draft={draft.list.map((item) => item.entry)}
           taken={takenIds(state, null)}
+          gates={gates}
           onClose={() => setKnownOpen(false)}
           onAdd={(entry) => edit.add("source", entry)}
         />

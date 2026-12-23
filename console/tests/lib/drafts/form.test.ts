@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { changesOf, editDraft, newDraft } from "../../../lib/drafts/draft.ts"
+import { bodyOf, changesOf, editDraft, newDraft } from "../../../lib/drafts/draft.ts"
 import {
   afterRead,
   canSave,
@@ -201,4 +201,15 @@ test("a read again of the same revision number with another record gives the toa
 test("otherSettings of blocking.toml leaves out the four lists, which other pages change", () => {
   const flat = { mode: "zero", source: [], block: [], allow: [], regex: [], later: 1 }
   assert.deepEqual(otherSettings(flat, "blocking"), [{ key: "later", value: 1 }])
+})
+
+test("a newer report of the defaults of the gates is no edit, no conflict and no change", () => {
+  const read = (rules: number) => ({ min_rules: null, gate_defaults: { url: { min_rules: rules } } })
+  const { draft } = afterRead(null, read(100), serverTag(41))
+  assert.equal(editDraft(draft, "gate_defaults", "1"), draft)
+  const edited = editDraft(draft, "min_rules", "40")
+  const next = afterRead(edited, read(200), serverTag(42))
+  assert.deepEqual(next.conflicts, [])
+  assert.deepEqual(next.draft.edits, { min_rules: "40" })
+  assert.deepEqual(bodyOf(changesOf(next.draft).changes), { min_rules: 40 })
 })

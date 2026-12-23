@@ -364,7 +364,8 @@ The sections hold these settings:
 - "Client subnet": whether a query carries a part of the address of the client.
 - "Rebinding protection": the server refuses an answer from the internet that points to an address
   of your network.
-- "Rate limits": how many queries and connections one client address and its network can use.
+- "Rate limits": how many queries and connections one client address and its network can use, and
+  how many answers of your zones a stranger can get.
 - "Query log and privacy": what the query log stores, and how long it keeps each row.
 - "Zone defaults": the values of a zone that nobody wrote a value for, such as the lifetime of its
   NS records, and the limits of the checks of a secondary zone.
@@ -665,6 +666,27 @@ the field, and save. 0 turns a limit off for its transports:
 
 The change needs no restart. The network of "Network of a client" can send eight times each limit.
 
+### The limits of the answers to strangers
+
+A stranger is a client that "Who can use the resolver" in This node does not allow. A private
+address that asks a public address of this server is a stranger too, while "Resolve for private
+addresses at a public address" in This node is off. A stranger can still ask your zones, where "Who
+can ask the zones" lets it. The sender of a UDP query can give a false address, and the answer then
+goes to that address. Two settings of "Rate limits", after "UDP queries per minute", bound what your
+server sends to somebody who did not ask:
+
+- "Answers to a stranger per minute": how many answers of your zones one stranger can get, from 0
+  to 1000000, 60 by default. It is an average over "Minutes in one count". The network of "Network
+  of a client" can get eight times as many.
+- "Answers to all strangers per second": how many answers of your zones all strangers together can
+  get, from 0 to 1000000, 500 by default. 500 answers of 1232 bytes are about 5 Mbit/s. It counts
+  where a sender of false addresses keeps each victim under the first limit.
+
+Past either limit, a stranger gets an empty answer that says to ask again over TCP. A real client
+then gets its answer there. Past either limit, a signed update, a signed NOTIFY and a TSIG error get
+no answer. The limits hold for plain UDP alone. A client in "No rate limit for" in This node has
+neither limit. 0 turns a limit off. A change needs no restart.
+
 ### The count and the network of the rate limits
 
 "Rate limits" on the Safety tab ends with two settings that change what each limit counts:
@@ -741,8 +763,8 @@ say what a copy needs of its ZONEMD record:
 
 - "Shortest refresh of a secondary zone" and "Longest refresh of a secondary zone": the least and
   the most time between two checks, in seconds. A refresh outside these limits takes the nearest
-  limit. For example, with 300 and 86400, the server checks a copy at most once every five minutes,
-  and at least once a day.
+  limit. For example, with 300 and 86400, the server checks a copy by itself at most once every five
+  minutes, and at least once a day. A NOTIFY message starts a check at once.
 - "Shortest retry of a secondary zone" and "Longest retry of a secondary zone": the least and the
   most time before a new try after a failed check, in seconds. A retry outside these limits takes
   the nearest limit. After the refresh takes its limits, the retry is never longer than the
@@ -750,7 +772,9 @@ say what a copy needs of its ZONEMD record:
 - "ZONEMD check of a secondary zone": what a new copy needs of its ZONEMD record (RFC 8976) before
   the server loads it. A ZONEMD record holds a check value of all the records of the zone. `verify`
   loads a copy with no ZONEMD record, and a copy whose record the server can check must match it.
-  `require` loads only a copy that matches its ZONEMD record. `off` checks nothing.
+  `require` loads only a copy that matches its ZONEMD record. `off` checks nothing. The server also
+  checks each saved copy as it starts. After a change, the zone keeps its copy, and the server takes
+  the whole zone from the primary again.
 
 The line under each field gives its limits and its default from the server. A longest time must
 be at least its shortest time. If the server refuses a value, the review gives the reason under its
@@ -772,6 +796,21 @@ names its own rules or its own list uses them in place of the settings of this s
   this server included.
 - "Servers to notify": the secondary servers that a zone tells at each change of its serial, one
   on each line. Without a port, the server uses port 53. Empty means nobody.
+- "Shared key of NOTIFY": the shared key that signs the NOTIFY messages of the zones. Pick "No key"
+  or one of the keys of the server, which the [Shared keys](shared-keys.md) page lists. With "No
+  key", the messages go out unsigned. Give the secondary servers the same key. A zone that names its
+  own key uses that key.
+- "Who else can notify a secondary zone": the networks that can send a NOTIFY message for a
+  secondary zone, beside its primaries, one address or subnet on each line, 64 at most. The server
+  then checks the zone at once, and the check still asks the primaries. Empty means the primaries
+  alone. The server refuses a link-local address, such as `fe80::53`, and an entry that the list
+  already names. A secondary zone that names its own list uses that list.
+
+If the server does not hold the key of "Shared key of NOTIFY", the zones that use it send no NOTIFY.
+A line under the field then says so, and "Open Shared keys" opens the page where an administrator
+adds a key. If the console cannot read the keys, the choice holds only "No key", the key in the file
+and the key that you picked. The line gives the reason, and "Try again" reads the keys again. A
+`viewer` sees the name of the key and no choice.
 
 To change the rules, you must be an `operator` or an `admin`:
 
@@ -908,8 +947,9 @@ The sections hold these settings:
   that queries go out from, and the ports that queries never go out from.
 - "Connections and buffers": how long a TCP connection of DNS waits for its client, how many new
   connections can wait on a TCP listener, and the buffers of the UDP sockets.
-- "Who can ask": which clients can use the resolver, with and without encryption, which clients
-  have no rate limit, and which senders the server trusts to name a client.
+- "Who can ask": which clients can use the resolver, with and without encryption, whether private
+  addresses can use it at a public address, which clients have no rate limit, and which senders the
+  server trusts to name a client.
 - "Behind a proxy": the settings for a reverse proxy that holds the TLS session and sends plain
   HTTP to the server.
 - "Outbound proxy": the proxy that the server sends its own requests through, which requests go
@@ -935,6 +975,34 @@ or a range, such as 8000-8100.
 
 You can only read "Console address" and "API address" here, because a wrong address can cut the
 console off. A build of the server without the console refuses an address in "Console address".
+
+### Private addresses at a public address
+
+"Resolve for private addresses at a public address" is in "Who can ask", after "Who can use the
+resolver". It is off by default, and a change needs no restart. It acts only on plain UDP, and only
+where "DNS addresses" holds a public address.
+
+Any machine on the internet can send a UDP query with a false private address as its sender, such as
+`10.0.0.5`. While the switch is off, the server does not resolve names for such a query at a public
+address, even when "Who can use the resolver" allows the address. Your devices still use the
+resolver at a private address of the server, such as `192.168.1.2`.
+
+If you turn the switch on, strangers on the internet can make this server resolve names. They send
+from a false private address that "Who can use the resolver" allows. The answers go to the false
+address, but your server does the work. A flood of such queries can also overload the name servers
+of others through your server.
+
+Turn it on only if your own devices ask a public address of this server from a private address, as a
+VPN client can. Then also block packets from private addresses in your firewall, on the interface
+that faces the internet.
+[A listener at a global address](../server/configuration.md#a-listener-at-a-global-address) has the
+rules for that. TCP and the encrypted transports do not need the switch, because they prove the
+address of the sender.
+
+If your router forwards port 53 to a private address of this server, this setting does not protect
+it, so block packets from private addresses on the router. The server cannot see the forward. It
+resolves names for a false private address there, also while the switch is off, and gives no
+warning.
 
 ### A listener on a device
 

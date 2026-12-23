@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { FIELDS, type Field, type SettingsFile } from "../../../lib/drafts/fields.ts"
+import { FIELDS, type Field, fieldsOf, type SettingsFile } from "../../../lib/drafts/fields.ts"
 import { type RuleBook, rulesOf, withRules } from "../../../lib/drafts/rules.ts"
 import {
   canReset,
@@ -448,6 +448,7 @@ test("reviewField gives the ruled field of a worded kind, and the old value of a
     names: "settingsFields.node.outbound_proxy_for.choices",
   })
   assert.equal(reviewField(fields, "allow_recursion")?.kind, "access")
+  assert.equal(reviewField(fieldsOf("server"), "zones.notify_key")?.kind, "sharedKey")
   assert.equal(reviewField(fields, "udp_workers"), undefined)
   assert.equal(reviewField(fields, "outbound_proxy_bypass"), undefined)
 })
@@ -560,4 +561,12 @@ test("inheritedPhrase names the bar of all queries for the bar of UDP while it i
 test("inheritedPhrase gives nothing for a field with no inherits, or whose other field the form lacks", () => {
   assert.equal(inherited("max_retries", {}, { ...READ, max_retries: null }), null)
   assert.equal(inheritedPhrase(ruled("forwarder_timeout_ms"), { base: READ, edits: {} }, []), null)
+})
+
+test("a shared key goes as its name, No key as null, and a pick back to no key is no change", () => {
+  const key = field("zones.notify_key")
+  assert.deepEqual(valueOf(key, "notify.example.com"), { ok: true, value: "notify.example.com" })
+  assert.deepEqual(valueOf(key, ""), { ok: true, value: null })
+  // "No key" is the way back, so the field has no "Use the default".
+  assert.equal(canReset({ ...key, ruled: true }, "notify.example.com"), false)
 })

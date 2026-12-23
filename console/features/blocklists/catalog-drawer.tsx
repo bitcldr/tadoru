@@ -24,7 +24,7 @@ import {
 } from "@/features/blocklists/catalog"
 import { catalogQuery } from "@/features/blocklists/reads"
 import { SourceForm } from "@/features/blocklists/source-dialog"
-import { type Action, actionOf, actionWords, placesOf } from "@/features/blocklists/sources"
+import { type Action, actionOf, actionWords, type GateDefaults, placesOf } from "@/features/blocklists/sources"
 import type { KnownList } from "@/lib/api/blocklists"
 import type { Problem } from "@/lib/api/problem"
 import { problemText } from "@/lib/feedback/problem-message"
@@ -38,6 +38,8 @@ type CatalogDrawerProps = {
   draft: readonly Entry[]
   // The ids that a new source cannot take.
   taken: readonly string[]
+  // The numbers that the empty gates of the form take.
+  gates?: GateDefaults
   onClose: () => void
   // "Done" of the form: the entry goes to the end of the draft.
   onAdd: (entry: Entry) => void
@@ -47,7 +49,7 @@ type CatalogDrawerProps = {
 // and "Use this list" puts the form of a new source in its place. "Done" adds
 // the entry to the draft and shows the picker again, with no pick. The back
 // of the form keeps the pick and the search.
-export function CatalogDrawer({ open, draft, taken, onClose, onAdd }: CatalogDrawerProps) {
+export function CatalogDrawer({ open, draft, taken, gates, onClose, onAdd }: CatalogDrawerProps) {
   const { t } = useTranslation()
   const [view, setView] = useState<KnownView>("picker")
   const [search, setSearch] = useState("")
@@ -95,6 +97,7 @@ export function CatalogDrawer({ open, draft, taken, onClose, onAdd }: CatalogDra
           added={false}
           base={undefined}
           taken={taken}
+          gates={gates}
           onAction={setAction}
           start={knownEntry(using)}
           places={placesOf(true)}
