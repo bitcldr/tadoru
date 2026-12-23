@@ -1,16 +1,10 @@
 import { useTranslation } from "react-i18next"
 
-import { Button } from "@/components/ui/button"
 import { PanelItem, PanelList, PanelWord } from "@/features/zones/panel-parts"
+import { type RefreshControl, RefreshNow } from "@/features/zones/refresh-now"
 import { STATE_CLASS } from "@/features/zones/state-class"
-import type { RefreshLine } from "@/features/zones/stub/refresh"
 import type { StubPanel as Panel } from "@/features/zones/stub/stub"
-import { problemText } from "@/lib/feedback/problem-message"
 import { textOf } from "@/lib/phrase"
-
-// "Refresh now" of the panel, for a role and a stub that can ask: whether an
-// ask is in flight, the line of the last answer, and the ask.
-export type RefreshControl = { asking: boolean; line: RefreshLine | null; onAsk: () => void }
 
 // The panel of a stub zone: where its servers come from, the servers, the
 // last refresh, the last try, the state and the timers. Names, addresses and
@@ -104,32 +98,7 @@ export function StubPanel({ panel, refresh }: { panel: Panel; refresh?: RefreshC
           <PanelWord word={panel.rebind} />
         </PanelItem>
       </dl>
-      {refresh ? (
-        <div className="flex flex-col items-start gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={refresh.asking}
-            aria-busy={refresh.asking}
-            onClick={refresh.onAsk}
-          >
-            {t("zones.stub.refreshNow.action")}
-          </Button>
-          <RefreshWords line={refresh.line} />
-        </div>
-      ) : null}
+      {refresh ? <RefreshNow refresh={refresh} /> : null}
     </div>
-  )
-}
-
-// The line of the last answer to "Refresh now", in its color, in a live
-// region that is there before the answer, so a screen reader reads it.
-function RefreshWords({ line }: { line: RefreshLine | null }) {
-  const { t } = useTranslation()
-  const text = line === null ? null : "problem" in line ? problemText(line.problem, t) : textOf(line.phrase, t)
-  return (
-    <p role="status" className={`text-sm ${line === null ? "" : STATE_CLASS[line.tone]}`}>
-      {text}
-    </p>
   )
 }

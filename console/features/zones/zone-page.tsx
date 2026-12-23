@@ -24,6 +24,8 @@ import { MembersPanel } from "@/features/zones/catalog/members-panel"
 import { StubPanel } from "@/features/zones/stub/stub-panel"
 import { LocalRootPanel } from "@/features/zones/local-root/local-root-panel"
 import { localRootPanel } from "@/features/zones/local-root/local-root"
+import { SecondaryPanel } from "@/features/zones/secondary/panel"
+import { secondaryPanel } from "@/features/zones/secondary/copy"
 import { TransfersPanel } from "@/features/zones/transfers/transfers-panel"
 import { ReplaceDialog } from "@/features/zones/import/replace-dialog"
 import { RecordsImportDrawer } from "@/features/zones/import/records-import-form"
@@ -33,8 +35,8 @@ import { sweepLine } from "@/features/zones/expiry-sweep"
 import { useClockResume } from "@/features/zones/use-clock-resume"
 import { ConvertPanel } from "@/features/zones/convert/convert-panel"
 import { useConvert } from "@/features/zones/convert/use-convert"
-import { canRefresh } from "@/features/zones/stub/refresh"
-import { useStubRefresh } from "@/features/zones/stub/use-stub-refresh"
+import { canRefresh, copiesZone, refreshWords } from "@/features/zones/refresh"
+import { useRefreshNow } from "@/features/zones/use-refresh-now"
 import { ZoneMenu } from "@/features/zones/zone-menu"
 import { zoneNames } from "@/features/zones/catalog/catalog"
 import { useCrumb } from "@/contexts/crumb"
@@ -136,9 +138,13 @@ function ZoneBody({ id }: { id: string }) {
     setRecordsNotice(null)
     void client.resetQueries({ queryKey: cacheKeys.records(id), exact: true })
   }
-  // "Refresh now" of a learned stub, whose line stays until "Read again" or
-  // a change of the zone.
-  const refresh = useStubRefresh({ id, name: withoutFinalDot(zone?.data.name ?? id) })
+  // "Refresh now" of a learned stub or a secondary zone, whose line stays
+  // until "Read again" or a change of the zone.
+  const refresh = useRefreshNow({
+    id,
+    name: withoutFinalDot(zone?.data.name ?? id),
+    words: refreshWords(zone?.data.kind ?? "stub"),
+  })
   // "Resume the zone clock" of the line of the expiry times, whose answer stays until "Read again".
   const clock = useClockResume(id)
   // "Change kind". A convert that landed drops the lines of the page.
@@ -261,6 +267,11 @@ function ZoneBody({ id }: { id: string }) {
   const catalog = zone.data.kind === "catalog"
   // A read of one zone gives the local root with its sources. A read with no sources draws no panel.
   const rootPanel = zone.data.kind === "local_root" ? localRootPanel(zone.data) : null
+  // A read of one zone gives a secondary zone with `secondary`. The list gives none.
+  const copyRow = copiesZone(zone.data.kind) ? zone.data.secondary : undefined
+  const refreshControl = canRefresh(zone.data, role)
+    ? { asking: refresh.asking, line: refresh.line, onAsk: () => void refresh.ask() }
+    : undefined
   const { stub: stubRow, anames } = zone.data
   const apex = zone.data.name
   const edits = rowEdits(draft)
@@ -448,13 +459,12 @@ function ZoneBody({ id }: { id: string }) {
       {stub && stubRow ? (
         <StubPanel
           panel={stubPanel(stubRow, i18n.language, { enabled: zone.data.enabled, at: zone.at })}
-          refresh={
-            canRefresh(zone.data, role)
-              ? { asking: refresh.asking, line: refresh.line, onAsk: () => void refresh.ask() }
-              : undefined
-          }
+          refresh={refreshControl}
         />
       ) : null}
+      {copyRow === undefined ? null : (
+        <SecondaryPanel panel={secondaryPanel(copyRow, i18n.language, zone.at)} refresh={refreshControl} />
+      )}
       {rootPanel === null ? null : <LocalRootPanel panel={rootPanel} />}
       {tabs.length === 0 ? (
         recordsPart

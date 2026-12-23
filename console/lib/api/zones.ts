@@ -258,9 +258,9 @@ export function checkConvert(
   return call(check({ path: { id }, body, ...guarded(guard), fetch: send }))
 }
 
-// Asks a learned stub to refresh now. The route reads no key and no If-Match,
-// and the body is empty. The answer says what the ask did.
-export function refreshStub(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<RefreshAsked>> {
+// Asks a learned stub or a secondary zone to refresh now. The route reads no
+// key and no If-Match, and the body is empty. The answer says what the ask did.
+export function refreshZone(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<RefreshAsked>> {
   return call(refresh({ path: { id }, signal, fetch: send }))
 }
 

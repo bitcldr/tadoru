@@ -4183,6 +4183,46 @@
         "failed": "Failed",
         "other": "{{state}}"
       }
+    },
+    "secondary": {
+      "primaries": "Primaries",
+      "serial": "Serial of the copy",
+      "noCopy": "No copy yet",
+      "from": "Sent by",
+      "transferred": "Copied",
+      "checked": "Found current",
+      "checkedHelp": "The last check of the primaries that found the copy current, or the copy itself where no check came after it.",
+      "expires": "Copy expires",
+      "expiresHelp": "Each check of the primaries that works moves this time. Past it, the zone answers every name with a server failure (SERVFAIL) until a check works or a new copy loads.",
+      "nextCheck": "Next check",
+      "nextCheckPassed": "The time passed, so the check waits for a free place.",
+      "refreshFromHelp": "An ask before this time starts nothing. The timers of the copy keep their own times.",
+      "stateOf": {
+        "unloaded": "No copy yet",
+        "fresh": "Fresh",
+        "due": "Due for a check",
+        "retrying": "Retrying: the last try failed",
+        "expired": "Expired",
+        "pending": "Waiting for the refresh task",
+        "idle": "Idle",
+        "other": "{{state}}"
+      },
+      "tryOf": {
+        "loaded": "New copy loaded",
+        "current": "Copy is current",
+        "failed": "Failed",
+        "other": "{{state}}"
+      },
+      "refreshNow": {
+        "started": "The refresh started. Read the zone again for its result.",
+        "queued": "The refresh waits for a free place, and starts at the next one.",
+        "running": "A refresh runs already. Read the zone again for its result.",
+        "floor": "A try started less than a minute ago, so nothing started. Ask again from {{time}}.",
+        "floorSoon": "A try started less than a minute ago, so nothing started. Ask again in a minute.",
+        "pending": "The server does not follow this zone yet, as for a moment after a change. Ask again.",
+        "busy": "The server is busy, and nothing started. Ask again.",
+        "notRunning": "No task refreshes the copies of the zones, so nothing started. The server log says why. A restart of the server starts it again."
+      }
     }
   },
   "sharedKeys": {

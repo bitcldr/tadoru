@@ -116,9 +116,10 @@ export function stubPanel(stub: StubRow, lang = "en", read: StubRead = { enabled
   }
 }
 
-// A span in seconds, in the largest whole unit that fits (days, hours or
-// minutes), rounded down: "2 days", "6 hours", "1 day" for 90,000 seconds.
-// Under a minute shows "1 minute".
+// A span in seconds, in the largest whole unit that fits (days, hours,
+// minutes or seconds), rounded down: "2 days", "6 hours", "1 day" for 90,000
+// seconds. The retry of a secondary zone can be 10 seconds, so a span under a
+// minute shows its seconds. Under a second shows "1 second".
 export function timerSpan(seconds: number, lang: string): string {
   const ms = Math.max(0, seconds) * SECOND_MS
   const [unit, size] =
@@ -126,7 +127,9 @@ export function timerSpan(seconds: number, lang: string): string {
       ? (["day", DAY_MS] as const)
       : ms >= HOUR_MS
         ? (["hour", HOUR_MS] as const)
-        : (["minute", MINUTE_MS] as const)
+        : ms >= MINUTE_MS
+          ? (["minute", MINUTE_MS] as const)
+          : (["second", SECOND_MS] as const)
   const count = Math.max(1, Math.floor(ms / size))
   return new Intl.NumberFormat(lang, { style: "unit", unit, unitDisplay: "long" }).format(count)
 }

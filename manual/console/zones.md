@@ -324,8 +324,10 @@ The page of a primary zone has two tabs under the header:
 
 The address keeps the open tab and the search, so you can send a link or keep a bookmark.
 
-A stub zone has the header, such as "Stub, learned from its primaries.", and the panel below. It
-has no records and no download. An operator and an admin see the menu button with one item,
+A secondary zone has the header, such as "Secondary. Serves its copy. Serial 1. 3 records.", the
+panel of its copy ([A secondary zone](#a-secondary-zone)), and its records below. Nobody can change
+its records here, because they come from its primaries. A stub zone has the header, such as "Stub,
+learned from its primaries.", and the panel below. It has no records and no download. An operator and an admin see the menu button with one item,
 "Change kind" ([Change the kind of a zone](#change-the-kind-of-a-zone)). A catalog zone has the tabs "Members" and "Records"
 ([A catalog zone](#a-catalog-zone)). A local root has the header, its panel, the gray line of its
 kind, and "Read again" alone ([A local root](#a-local-root)).
@@ -405,6 +407,79 @@ zone once, and a line under the button says what the server did:
 The line stays until you click "Read again" or change the zone. A stub that is off and a stub with
 servers that you list have no "Refresh now", because they have nothing to refresh. A viewer sees
 the rows and no button.
+
+## A secondary zone
+
+A secondary zone is a copy of a zone of another server, its primary. This server asks its
+primaries for the zone, answers from the copy, and asks again on the timers of the copy. A
+secondary catalog shows the same panel. The panel under the header shows where the copy stands,
+for each role:
+
+- "Primaries": the servers that the zone copies from, each with its port, such as
+  `10.0.0.53:53`. A primary over TLS or QUIC shows as `zone.toml` writes it, such as
+  `tls://ns1.corp.example (10.0.0.53)`.
+- "State": where the copy stands. A zone that is off has no such row.
+  - "Fresh" in green: the copy is current.
+  - "Due for a check" in yellow-brown: it is time to ask the primaries again. The copy still
+    answers.
+  - "Retrying: the last try failed" in yellow-brown: the last try failed with each primary. The
+    server tries again after the retry time, and the copy answers until it expires. "Last try"
+    says why each primary failed.
+  - "No copy yet" in yellow-brown: no copy loaded yet, so each name of the zone gets a server failure
+    (SERVFAIL).
+  - "Expired" in red: no check worked before the deadline of the copy, so each name of the zone gets
+    a server failure (SERVFAIL) until a check works or a new copy loads.
+  - "Waiting for the refresh task" in yellow-brown: a change of the zone is still taking effect.
+    Read the zone again in a moment.
+  - Another word in yellow-brown: a newer server sent a state that this console does not know.
+- "Serial of the copy": the serial of the SOA record of the copy, or "No copy yet".
+- "Sent by": the primary that sent the copy.
+- "Copied": the date and time when the transfer of the copy ended.
+- "Found current": the last check of the primaries that found the copy current.
+- "Copy expires": the deadline of the copy. Each check of the primaries that works moves it. Past
+  it, the zone answers each name with a server failure (SERVFAIL) until a check works or a new copy
+  loads. An expired copy has no such row. A zone that is off has none either, because no check runs
+  for it and it does not expire while it is off.
+- "Timers": how long the copy stays fresh before a check ("Refresh"), how long the server waits
+  after a try that failed ("Retry"), and how long the copy answers with no check that works
+  ("Expire"). They come from the SOA record of the copy, inside the limits of its `zone.toml` or
+  of the DNS settings.
+- "Next check": when the timers start the next try. If that time passed, the try waits for a free
+  place. The row is not there while a try runs.
+
+The server keeps its tries in memory, so after a restart they start again. A zone that is off, or
+that waits for the refresh task, has no tries, so these rows are not there:
+
+- "Last try": the date and time when the last try ended. "New copy loaded" and "Copy is current"
+  show in green, and "Failed" in red. Under it are the words of the server, such as the primary
+  and the serial, or why each primary failed. Before the first try after a start of the server,
+  the row says "Not yet in this run of the server".
+- "Refresh runs": a try runs now. Click "Read again" a moment later for its result.
+- "Refresh now works from": the time from which "Refresh now" can start a try. The row is there
+  only while that time is ahead.
+
+### Refresh a secondary zone now
+
+An operator and an admin see "Refresh now" at the end of the panel of a secondary zone that is on.
+It asks the primaries for the serial at once, and copies the zone if the serial is newer. Use it
+after a change on the primary, or to see why the last try failed. The page then reads the zone
+once, and a line under the button says what the server did:
+
+- "The refresh started": click "Read again" in a moment to see the result in "Last try".
+- "A refresh runs already": the same, for the try that runs.
+- "A try started less than a minute ago, so nothing started. Ask again from 14:03:20.": the
+  server starts at most one try a minute, whatever started the last one. Click again after that
+  time.
+- "The refresh waits for a free place": the server runs a few refreshes at once, and this one
+  starts at the next free place.
+- "The server does not follow this zone yet": a change of the zone is still taking effect. Ask
+  again in a moment.
+- "The server is busy, and nothing started": ask again.
+- "No task refreshes the copies of the zones" (in red): the part of the server that refreshes the
+  zones stopped. The server log says why, and a restart starts it again.
+
+The line stays until you click "Read again" or change the zone. A zone that is off has no "Refresh
+now". A viewer sees the rows and no button.
 
 ## A catalog zone
 

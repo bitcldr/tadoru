@@ -77,15 +77,17 @@ test("each state of a stub has a key, a color and a text, and an unknown one sho
   assert.deepEqual(other, { word: { key: "zones.stub.stateOf.other", values: { state: "new" } }, color: "ochre" })
 })
 
-test("a timer shows in days, hours or minutes", () => {
+test("a timer shows in days, hours, minutes or seconds", () => {
   assert.equal(timerSpan(172800, "en"), "2 days")
   assert.equal(timerSpan(7200, "en"), "2 hours")
   assert.equal(timerSpan(5400, "en"), "1 hour")
   assert.equal(timerSpan(2700, "en"), "45 minutes")
   assert.equal(timerSpan(90_000, "en"), "1 day")
   assert.equal(timerSpan(1_000_000, "en"), "11 days")
-  assert.equal(timerSpan(30, "en"), "1 minute")
-  assert.equal(timerSpan(0, "en"), "1 minute")
+  assert.equal(timerSpan(60, "en"), "1 minute")
+  assert.equal(timerSpan(59, "en"), "59 seconds")
+  assert.equal(timerSpan(10, "en"), "10 seconds")
+  assert.equal(timerSpan(0, "en"), "1 second")
 })
 
 test("an ANAME owner is relative to the apex, and an absent time is null", () => {

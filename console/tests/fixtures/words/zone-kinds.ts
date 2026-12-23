@@ -1,6 +1,7 @@
-// The words of "Change kind" on the page of one zone, and of the tries and "Refresh now" of a
-// learned stub. tests/features/zones/words.test.ts reads this table. Each row is a key of
-// common.json and its English text. A change of a word changes this table and common.json together.
+// The words of "Change kind" on the page of one zone, of the tries and "Refresh now" of a
+// learned stub, and of the panel of a secondary zone and its "Refresh now".
+// tests/features/zones/words.test.ts reads this table. Each row is a key of common.json and its
+// English text. A change of a word changes this table and common.json together.
 export const ZONE_KINDS_WORDS: readonly (readonly [string, string])[] = [
   ["zones.convert.menu", "Change kind"],
   ["zones.convert.title", "Change the kind of {{name}}"],
@@ -164,5 +165,58 @@ export const ZONE_KINDS_WORDS: readonly (readonly [string, string])[] = [
   [
     "zones.stub.refreshNow.notRunning",
     "No task refreshes the stubs, so nothing started. The server log says why. A restart of the server starts it again.",
+  ],
+  ["zones.secondary.primaries", "Primaries"],
+  ["zones.secondary.serial", "Serial of the copy"],
+  ["zones.secondary.noCopy", "No copy yet"],
+  ["zones.secondary.from", "Sent by"],
+  ["zones.secondary.transferred", "Copied"],
+  ["zones.secondary.checked", "Found current"],
+  [
+    "zones.secondary.checkedHelp",
+    "The last check of the primaries that found the copy current, or the copy itself where no check came after it.",
+  ],
+  ["zones.secondary.expires", "Copy expires"],
+  [
+    "zones.secondary.expiresHelp",
+    "Each check of the primaries that works moves this time. Past it, the zone answers every name with a server failure (SERVFAIL) until a check works or a new copy loads.",
+  ],
+  ["zones.secondary.nextCheck", "Next check"],
+  ["zones.secondary.nextCheckPassed", "The time passed, so the check waits for a free place."],
+  [
+    "zones.secondary.refreshFromHelp",
+    "An ask before this time starts nothing. The timers of the copy keep their own times.",
+  ],
+  ["zones.secondary.stateOf.unloaded", "No copy yet"],
+  ["zones.secondary.stateOf.fresh", "Fresh"],
+  ["zones.secondary.stateOf.due", "Due for a check"],
+  ["zones.secondary.stateOf.retrying", "Retrying: the last try failed"],
+  ["zones.secondary.stateOf.expired", "Expired"],
+  ["zones.secondary.stateOf.pending", "Waiting for the refresh task"],
+  ["zones.secondary.stateOf.idle", "Idle"],
+  ["zones.secondary.stateOf.other", "{{state}}"],
+  ["zones.secondary.tryOf.loaded", "New copy loaded"],
+  ["zones.secondary.tryOf.current", "Copy is current"],
+  ["zones.secondary.tryOf.failed", "Failed"],
+  ["zones.secondary.tryOf.other", "{{state}}"],
+  ["zones.secondary.refreshNow.started", "The refresh started. Read the zone again for its result."],
+  ["zones.secondary.refreshNow.queued", "The refresh waits for a free place, and starts at the next one."],
+  ["zones.secondary.refreshNow.running", "A refresh runs already. Read the zone again for its result."],
+  [
+    "zones.secondary.refreshNow.floor",
+    "A try started less than a minute ago, so nothing started. Ask again from {{time}}.",
+  ],
+  [
+    "zones.secondary.refreshNow.floorSoon",
+    "A try started less than a minute ago, so nothing started. Ask again in a minute.",
+  ],
+  [
+    "zones.secondary.refreshNow.pending",
+    "The server does not follow this zone yet, as for a moment after a change. Ask again.",
+  ],
+  ["zones.secondary.refreshNow.busy", "The server is busy, and nothing started. Ask again."],
+  [
+    "zones.secondary.refreshNow.notRunning",
+    "No task refreshes the copies of the zones, so nothing started. The server log says why. A restart of the server starts it again.",
   ],
 ]
