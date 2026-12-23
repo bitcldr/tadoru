@@ -10,7 +10,9 @@ import { Setting } from "@/features/settings/field"
 import { sectionId, settingId } from "@/features/settings/find"
 import { type FocusAsk, focusTarget } from "@/features/settings/focus"
 import { Review } from "@/features/settings/review"
+import { IdentityRow } from "@/features/settings/identity-row"
 import { SecretRow } from "@/features/settings/secret"
+import { IDENTITY_ROW } from "@/features/settings/transfer-identity"
 import { SaveBar } from "@/components/forms/save-bar"
 import { TabMarkIcon } from "@/components/forms/tab-mark"
 import { fieldsInDraft } from "@/features/settings/blocking"
@@ -267,6 +269,10 @@ function FormTabs(props: FormTabsProps) {
                         {secrets.map((secret) => (
                           <SecretRow key={secret.name} secret={secret} role={role} etag={draft.etag} />
                         ))}
+                        {/* The client identity of zone transfers follows the PKCS #12 file and its password. */}
+                        {file === IDENTITY_ROW.file && field.key === IDENTITY_ROW.after ? (
+                          <IdentityRow role={role} />
+                        ) : null}
                       </Fragment>
                     )
                   })}

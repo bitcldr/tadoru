@@ -113,6 +113,18 @@ const TABLE: [Change, Action[]][] = [
     ],
   ], // The health names a key file that does not read.
   [{ kind: "tsig-keys" }, [invalidate(["tsig-keys"]), invalidate(["health"])]],
+  // The health names a client identity of transfers that does not read, and a replace puts a new
+  // one in its place.
+  [{ kind: "transfer-identity" }, [invalidate(["transfer-identity"]), invalidate(["health"])]],
+  // A make that took puts its identity in the read first, so the new pin shows at once.
+  [
+    { kind: "transfer-identity", data: { kind: "made" } },
+    [
+      { do: "set", key: ["transfer-identity"], data: { kind: "made" } },
+      invalidate(["transfer-identity"]),
+      invalidate(["health"]),
+    ],
+  ],
 ]
 
 test("each change gives the actions of the table, and no other", () => {
@@ -142,6 +154,7 @@ test("a rollback resets each family of pages and marks every other family but th
     invalidate(["zones", "one"], false),
     reset(["zones", "records"], false),
     invalidate(["tsig-keys"], false),
+    invalidate(["transfer-identity"], false),
   ])
 })
 

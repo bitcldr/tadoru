@@ -1097,6 +1097,82 @@ save. The change takes out "Certificate file", "Private key file" and "Make a ce
   and the password again. Send the same file and password again: a change that took answers "The
   file and its password are in force already.".
 
+### The transfer identity
+
+The row "Transfer identity" comes right after the password of the PKCS #12 file. It is the client
+identity of zone transfers: the key and the certificate that this node shows to a primary that asks
+for a client certificate before it sends a zone. A secondary zone shows it where its `zone.toml`
+sets `primary_client_certificate = true`. A primary takes this node by the pin of the key, which
+goes in `client_certificate` of its transfer rule. The identity is not a setting, so no revision of
+History holds it, and a rollback does not change it. The console never shows the key.
+
+The row shows the identity:
+
+- "Key pin (SHA-256)": the pin to give to each primary, with "Copy pin" where the browser can
+  copy. Over plain HTTP the browser cannot copy, so select the text.
+- "Certificate fingerprint (SHA-256)": the fingerprint of the certificate.
+- "Valid": the date and the time when the certificate starts and ends, in the time zone of the
+  browser. The certificate is valid for ten years.
+
+In other cases the row says:
+
+- "Not made yet." The first secondary zone that shows the client certificate makes the identity.
+- "The identity in force does not read, so each zone that shows it fails its transfers.", in red.
+  An admin reads the reason under it, as the health of the server gives it, with the paths under
+  the state root. An operator reads "An admin sees why.".
+- "The store of the identity did not open, so each zone that shows it fails its transfers.", in
+  red, with the reason under it. Give `pki/transfer-client/` of the state root the mode 0700 and the
+  server account, and click "Try again".
+- "A change of the identity is not settled yet, so the server names no pin.", in ochre. Click "Try
+  again" after a few seconds.
+- "The transfer identity did not load.", in red, with the words of the server and "Try again".
+
+An admin sees "Make identity" where none is made, and "Replace identity" where one is in force,
+also one that does not read. An operator sees the identity and the line "An admin can make or
+replace the identity.". A viewer sees the line "An operator or an admin can see the transfer
+identity.", because the server does not give a viewer the identity.
+
+"Make identity" makes it at once, and a message says "Transfer identity made. Add its pin to each
+primary that asks for a client certificate.". "Replace identity" asks first: "Replace the transfer
+identity?". Before you can confirm, the question reads the identity again, and it names the pin of
+the key that goes, so it never replaces a key that you did not see. Where another admin replaced
+the identity since the page read it, the question says "The identity changed since the page showed
+it." first. The new key has a new pin, and each primary that pins the old key refuses this node
+until it gets the new pin. So plan a replace as a maintenance window:
+
+1. Click "Replace identity", then "Replace identity" in the question.
+2. Copy the new pin from the row.
+3. Add it to `client_certificate` of the rule on each primary, beside the old pin.
+4. Check one transfer from each primary.
+5. Remove the old pin from each primary.
+
+A node that is restored from the archive of another node shows the same pin. Replace its identity
+before its secondary zones show it.
+
+After each make or replace, the page reads the identity again. A make or a replace that took shows
+its new pin at once. Some answers do not say what the server holds now: the server could not
+confirm the change, no answer came, another make ran, the store was busy, or another admin made the
+identity in the meantime. Then the row keeps "Pin before the change:" with the pin that it showed
+when you clicked, and says what the page knows:
+
+- "The page does not know yet whether the change took.", in ochre, until a read ends. "Make
+  identity" and "Replace identity" wait until then. Click "Read again".
+- "The identity is still the one from before.", in ochre. A change that the server did not confirm
+  can still take, so click "Read again" before you replace the identity. The server ends each change
+  within 35 seconds, so a read that starts later than that and still gives the same pin ends the
+  line.
+- "The identity changed after the change went out.": the pin in the row is the one in force.
+- "The identity changed after the change went out, and the node has no identity that reads now.",
+  where the row shows no pin, such as an identity that does not read.
+
+While the row shows "Try again", the line has no "Read again" of its own. A busy store says "This
+request changed nothing, but an earlier one can still take.". Where the change did not take, the
+identity of before stays, the line goes, and you can click the button again. The status
+icon of the overview names an identity that does not read, and a store that did not open, and its
+line opens this row.
+[A client identity that the API will not show or make](../server/troubleshooting.md#a-client-identity-that-the-api-will-not-show-or-make)
+in the server manual lists each answer of the server.
+
 ### A certificate that the server makes
 
 "Make a certificate" is in "Encrypted DNS", after "Password of the PKCS #12 file". It is off by

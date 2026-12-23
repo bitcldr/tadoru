@@ -261,6 +261,7 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
   }
   for (const secret of health.secrets ?? []) problems.push(secretProblem(secret))
   if (health.tsig_keys) problems.push(tsigKeysProblem(health.tsig_keys.reason))
+  if (health.transfer_identity) problems.push(transferIdentityProblem(health.transfer_identity))
   for (const device of health.listener_devices ?? []) problems.push(deviceProblem(device))
   if (health.telemetry) problems.push(...telemetryProblems(health.telemetry))
   // A later change that works clears a refusal, so only a refusal above the
@@ -407,6 +408,29 @@ function tsigKeysProblem(reason: string): HealthProblem {
     values: known ? {} : { reason },
     help: { key: `overview.health.help.tsigKeys.${group}`, values: {} },
     href: "/settings/keys/",
+  }
+}
+
+type TransferIdentity = NonNullable<Health["transfer_identity"]>
+
+// The states of the client identity of transfers that the console has words for. A state of a newer
+// server gets `other`.
+const TRANSFER_IDENTITY_STATES = new Set<string>(["unreadable", "unopened"] satisfies TransferIdentity["state"][])
+
+// The client identity of zone transfers does not read, or its store did not open. Each try of a
+// zone that shows the client certificate then fails, and every other answer still works, so the
+// problem is degraded. The server gives the reason to an admin alone, with paths under the state
+// root, and it shows as it comes. The link opens the row of the identity on This node, where an
+// admin replaces it.
+function transferIdentityProblem(identity: TransferIdentity): HealthProblem {
+  const known = TRANSFER_IDENTITY_STATES.has(identity.state)
+  return {
+    key: `overview.health.transferIdentity.${known ? identity.state : "other"}`,
+    level: "degraded",
+    values: known ? {} : { state: identity.state },
+    ...(identity.reason ? { detail: identity.reason } : {}),
+    href: "/settings/node/",
+    setting: "transfer_identity",
   }
 }
 

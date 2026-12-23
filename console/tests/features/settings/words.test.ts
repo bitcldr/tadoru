@@ -17,6 +17,7 @@ import { FORMS_WORDS } from "../../fixtures/words/forms.ts"
 import { FORWARDERS_WORDS } from "../../fixtures/words/forwarders.ts"
 import { NEW_SETTINGS_WORDS } from "../../fixtures/words/new-settings.ts"
 import { THIS_NODE_WORDS } from "../../fixtures/words/this-node.ts"
+import { TRANSFER_IDENTITY_WORDS } from "../../fixtures/words/transfer-identity.ts"
 import { ZONE_TRANSFERS_WORDS } from "../../fixtures/words/zone-transfers.ts"
 import { english, readFixture } from "../../helpers.ts"
 
@@ -932,4 +933,32 @@ test("the screen says config root and state root, never configuration folder or 
       old,
     )
   }
+})
+
+// The row "Transfer identity" of This node: each key has the text of its table. The short text is
+// one sentence, the help names the setting of a zone that shows the identity, the member of the
+// rule of a primary that takes its pin, and the two buttons, and the question of a replace names
+// the key that it removes and the new pin.
+test("the row of the transfer identity has the words of its table, and its help names its buttons", () => {
+  assert.ok(TRANSFER_IDENTITY_WORDS.length >= 25, `the table gave only ${TRANSFER_IDENTITY_WORDS.length} rows`)
+  for (const [key, text] of TRANSFER_IDENTITY_WORDS) assert.equal(english(key), text, key)
+  const table = new Set(TRANSFER_IDENTITY_WORDS.map(([key]) => key))
+  const words = (key: string) => String(english(`settings.transferIdentity.${key}`))
+  const short = words("short")
+  assert.equal(short.split(". ").length, 1)
+  assert.ok(short.split(" ").length <= 16, short)
+  const help = words("help")
+  assert.ok(help.length > short.length)
+  for (const part of [
+    "primary_client_certificate = true",
+    "client_certificate",
+    `"${words("make")}"`,
+    `"${words("replace")}"`,
+    "only its pin",
+  ]) {
+    assert.ok(help.includes(part), part)
+  }
+  assert.ok(words("replaceDescription").includes("removes the key of the pin {{pin}}"))
+  assert.ok(words("replaceDescription").includes("new pin"))
+  for (const action of ["make", "replace"]) assert.ok(table.has(`settings.transferIdentity.running.${action}`))
 })

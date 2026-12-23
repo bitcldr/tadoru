@@ -1,4 +1,4 @@
-import { useRef } from "react"
+import { useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import {
@@ -30,6 +30,9 @@ type AskProps = {
   // nothing closes it.
   stays?: boolean
   busy?: boolean
+  // False while the action waits for something, such as a read that names what it removes. Cancel
+  // still works.
+  ready?: boolean
 }
 
 // The question before a destructive action. It opens with the focus on Cancel, so a
@@ -45,14 +48,25 @@ export function Ask({
   finalFocus,
   stays = false,
   busy = false,
+  ready = true,
 }: AskProps) {
   const { t } = useTranslation()
   const cancelRef = useRef<HTMLButtonElement>(null)
+  // The question fades out after the close, and its button can take a second click then. So a
+  // question that closes at its action runs it once for each open.
+  const ran = useRef(false)
+  useEffect(() => {
+    if (open) ran.current = false
+  }, [open])
 
   // onConfirm runs at once, in the same task as the close. The leave guard
   // relies on this: its "Cancel" waits for a microtask, so it cannot win over "Leave".
   function confirm() {
-    if (!stays) onOpenChange(false)
+    if (!stays) {
+      if (ran.current) return
+      ran.current = true
+      onOpenChange(false)
+    }
     onConfirm()
   }
 
@@ -73,7 +87,12 @@ export function Ask({
           <AlertDialogCancel ref={cancelRef} disabled={busy}>
             {t("feedback.cancel")}
           </AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={confirm} disabled={busy} aria-busy={busy || undefined}>
+          <AlertDialogAction
+            variant="destructive"
+            onClick={confirm}
+            disabled={busy || !ready}
+            aria-busy={busy || undefined}
+          >
             {action}
           </AlertDialogAction>
         </AlertDialogFooter>

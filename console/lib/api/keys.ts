@@ -59,6 +59,8 @@ export const keys = {
   records: (id: string) => ["zones", "records", id],
   // The shared keys of TSIG. No answer of the list holds a secret.
   tsigKeys: ["tsig-keys"],
+  // The client identity of zone transfers of this node. No answer holds its key.
+  transferIdentity: ["transfer-identity"],
 } as const satisfies Record<string, QueryKey | ((...parts: never[]) => QueryKey)>
 
 // Each family of keys, by what a change does to it. "pages": the family holds pages read with a
@@ -93,6 +95,7 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "rest
   { key: ["zones", "one"], kind: "plain" },
   { key: ["zones", "records"], kind: "pages" },
   { key: keys.tsigKeys, kind: "plain" },
+  { key: keys.transferIdentity, kind: "plain" },
 ]
 
 // "invalidate" marks a plain query stale, and a page that watches it reads again. "reset" drops
@@ -130,6 +133,9 @@ export type Change =
   | { kind: "catalog-member"; catalog: string; member: string }
   // An add or a remove of a shared key, or one whose answer did not come.
   | { kind: "tsig-keys" }
+  // A make or a replace of the client identity of transfers, or one whose answer did not come.
+  // `data` is the answer that the read of the identity takes at once, from a make that took.
+  | { kind: "transfer-identity"; data?: unknown }
 
 const invalidate = (key: QueryKey, exact = true): Action => ({ do: "invalidate", key, exact })
 const reset = (key: QueryKey, exact = true): Action => ({ do: "reset", key, exact })
@@ -212,6 +218,11 @@ export function afterChange(change: Change): Action[] {
     // The health names a key file that does not read, and a change of a key reads the file again.
     case "tsig-keys":
       return [invalidate(keys.tsigKeys), invalidate(keys.health)]
+    // The health names an identity that does not read, and a replace puts a new one in its place.
+    case "transfer-identity": {
+      const read = [invalidate(keys.transferIdentity), invalidate(keys.health)]
+      return change.data === undefined ? read : [{ do: "set", key: keys.transferIdentity, data: change.data }, ...read]
+    }
   }
 }
 

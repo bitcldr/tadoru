@@ -1398,3 +1398,65 @@ test("the box lists what fails first, and no more than four problems", () => {
   )
   assert.equal(listedProblems(many).more, 2)
 })
+
+// The client identity of zone transfers does not read, or its store did not open: one degraded
+// problem with its state, the reason of the server in gray where an admin reads it, and the link
+// to the row of the identity on This node.
+type IdentityState = NonNullable<Health["transfer_identity"]>["state"]
+
+test("each state of the transfer identity gives a degraded problem with the reason and its row", () => {
+  const reason = "the key of pki/transfer-client/3 does not match its certificate"
+  for (const state of ["unreadable", "unopened"] as const) {
+    assert.deepEqual(
+      healthProblems({ ...BASE, transfer_identity: { state, reason } }, NOW, null),
+      [
+        {
+          key: `overview.health.transferIdentity.${state}`,
+          level: "degraded",
+          values: {},
+          detail: reason,
+          href: "/settings/node/",
+          setting: "transfer_identity",
+        },
+      ],
+      state,
+    )
+  }
+})
+
+test("a viewer and an operator read the state of the transfer identity alone, with no gray words", () => {
+  const [problem] = healthProblems({ ...BASE, transfer_identity: { state: "unopened" } }, NOW, null)
+  assert.ok(problem)
+  assert.equal(problem.detail, undefined)
+  assert.deepEqual(problemHelp(problem), { key: "overview.health.help.transferIdentity.unopened", values: {} })
+  assert.equal(problemLink(problem, "viewer"), "/settings/node/")
+})
+
+test("a state of the transfer identity that the console does not know names the state", () => {
+  const state = laterWord<IdentityState>("expired")
+  const [problem] = healthProblems({ ...BASE, transfer_identity: { state } }, NOW, null)
+  assert.ok(problem)
+  assert.equal(problem.key, "overview.health.transferIdentity.other")
+  assert.deepEqual(problem.values, { state: "expired" })
+  assert.equal(problemHelp(problem).key, "overview.health.help.transferIdentity.other")
+})
+
+test("the problem of the transfer identity comes after the key file and before a listener", () => {
+  const health: Health = {
+    ...device([{ state: "gone", index: 7, sockets: { udp: 1, tcp: 0 } }]),
+    tsig_keys: { reason: "wrong_mode" },
+    transfer_identity: { state: "unreadable" },
+  }
+  assert.deepEqual(
+    healthProblems(health, NOW, null).map((problem) => problem.key),
+    [
+      "overview.health.tsigKeys.wrong_mode",
+      "overview.health.transferIdentity.unreadable",
+      "overview.health.device.gone",
+    ],
+  )
+})
+
+test("a health with no transfer identity gives no problem of it", () => {
+  assert.deepEqual(healthProblems(BASE, NOW, null), [])
+})

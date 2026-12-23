@@ -17,6 +17,7 @@ import { english, laterWord } from "../../helpers.ts"
 type CertificateState = NonNullable<Health["certificates"]>[number]["state"]
 type BlockingState = NonNullable<Health["blocking_disabled"]>["state"]
 type SecretReason = NonNullable<Health["secrets"]>[number]["reason"]
+type IdentityState = NonNullable<Health["transfer_identity"]>["state"]
 
 // The 15 reasons of an unreadable secret of the node.
 const SECRET_REASONS: SecretReason[] = [
@@ -538,4 +539,25 @@ test("the help of counts that do not fit names the share of the data and the sha
   const help = String(english("overview.health.help.telemetry.off.unfit"))
   assert.match(help, /takes three quarters of its room/)
   assert.match(help, /must fit a quarter of that/)
+})
+
+// The client identity of zone transfers: each state, and a state of a newer server, gives a key
+// with its text and its help, and the table holds them.
+test("each state of the transfer identity has the words of the table and a help", () => {
+  const table = new Set(OVERVIEW_WORDS.map(([key]) => key))
+  for (const state of ["unreadable", "unopened", laterWord<IdentityState>("expired")] as const) {
+    const problems = healthProblems(
+      { live: true, revision: 1, listen: [], upstreams: 1, query_log: "ready", transfer_identity: { state } },
+      0,
+      null,
+    )
+    assert.equal(problems.length, 1, state)
+    for (const problem of problems) {
+      const help = problemHelp(problem)
+      for (const key of [problem.key, help.key]) {
+        assert.ok(table.has(key), `the words table has no ${key}`)
+        assert.equal(typeof english(key), "string", key)
+      }
+    }
+  }
 })

@@ -724,6 +724,21 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
     "overview.health.help.tsigKeys.other",
     "Look at the log of the server. While the file does not read, the server holds no key, so every signed transfer, NOTIFY and update fails.",
   ],
+  ["overview.health.transferIdentity.unreadable", "The client identity of zone transfers does not read"],
+  ["overview.health.transferIdentity.unopened", "The store of the client identity of zone transfers did not open"],
+  ["overview.health.transferIdentity.other", "The client identity of zone transfers has the state {{state}}"],
+  [
+    "overview.health.help.transferIdentity.unreadable",
+    "To keep the pin, stop the server, put back current and the generation that it names in pki/transfer-client/ of the state root, both from one backup, and start the server. Or replace the identity on This node, and give its new pin to each primary. Each secondary zone that shows the client certificate fails its transfers until then.",
+  ],
+  [
+    "overview.health.help.transferIdentity.unopened",
+    "On the host of the server, give pki/transfer-client/ of the state root the mode 0700 and the account that runs the server. The server opens it again by itself within 60 seconds. Each secondary zone that shows the client certificate fails its transfers until then.",
+  ],
+  [
+    "overview.health.help.transferIdentity.other",
+    "Look at the log of the server. Each secondary zone that shows the client certificate fails its transfers until then.",
+  ],
   ["overview.health.telemetry.off.not_linux", "The query log is off: a query log in memory needs Linux"],
   ["overview.health.telemetry.off.no_store_id", "The query log is off: its store in memory has no id"],
   ["overview.health.telemetry.off.place_unread", "The query log is off: the file telemetry.place does not read"],

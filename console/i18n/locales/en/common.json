@@ -573,6 +573,53 @@
       "pending": "An earlier change of the file waits for the server to settle it, so nothing changed. Try again in a moment.",
       "superseded": "A later change of the settings came first, so the password of before stays. Look at \"PKCS #12 file\" on this tab.",
       "unknown": "The server did not say whether it changed the file and its password. Change them again to ask."
+    },
+    "transferIdentity": {
+      "label": "Transfer identity",
+      "short": "The key that this node shows to a primary that asks for a client certificate.",
+      "help": "The key and the certificate that this node shows to a primary that asks for a client certificate before it sends a zone. A secondary zone shows them where its zone.toml sets primary_client_certificate = true. A primary takes this node by the pin of the key: put the pin in client_certificate of its transfer rule. The console never shows the key, only its pin. The first such zone makes the identity, and so does \"Make identity\". \"Replace identity\" makes a new key with a new pin, and each primary that pins the old key then refuses this node until it gets the new pin. So add the new pin to each primary beside the old one, check one transfer from each, and then remove the old pin. A node that is restored from the archive of another node shows the same pin, so replace its identity before its secondary zones show it.",
+      "pin": "Key pin (SHA-256)",
+      "copy": "Copy pin",
+      "copied": "Pin copied",
+      "fingerprint": "Certificate fingerprint (SHA-256)",
+      "valid": "Valid",
+      "validSpan": "From {{from}} until {{until}}",
+      "absent": "Not made yet.",
+      "unreadable": "The identity in force does not read, so each zone that shows it fails its transfers.",
+      "unopened": "The store of the identity did not open, so each zone that shows it fails its transfers.",
+      "unread": "The transfer identity did not load.",
+      "busy": "A change of the identity is not settled yet, so the server names no pin. Try again in a few seconds.",
+      "adminOnly": "An admin can make or replace the identity.",
+      "viewer": "An operator or an admin can see the transfer identity.",
+      "make": "Make identity",
+      "replace": "Replace identity",
+      "running": {
+        "make": "Making identity",
+        "replace": "Replacing identity"
+      },
+      "replaceAsk": "Replace the transfer identity?",
+      "replaceDescription": "This removes the key of the pin {{pin}}. The new key has a new pin, and each primary that pins the old key refuses this node until you add the new pin to its transfer rule.",
+      "replaceDescriptionUnreadable": "This removes the identity in force, which does not read. The new key has a new pin, and each primary that pins the old key refuses this node until you add the new pin to its transfer rule.",
+      "replaceReading": "The page reads the identity in force first.",
+      "replaceBlocked": "The page could not read an identity to replace. Close this question, and read the identity again.",
+      "replaceChanged": "The identity changed since the page showed it.",
+      "made": "Transfer identity made. Add its pin to each primary that asks for a client certificate.",
+      "replaced": "Transfer identity replaced. Add the new pin to each primary that pinned the old one.",
+      "exists": "This node has a transfer identity already. The page shows it.",
+      "makeBusy": "Another make of the identity runs. Read the identity again before you try again.",
+      "storeBusy": "This request changed nothing, but an earlier one can still take. Read the identity again before you try again.",
+      "unwritten": "The change did not take. The identity of before stays in force.",
+      "makeUnreadable": "The identity in force does not read, so a make keeps it. Replace it to make a new one with a new pin.",
+      "uncertain": "The server could not confirm the change. The row says what the page knows, with the pin from before the change.",
+      "reasonAdminOnly": "An admin sees why.",
+      "doubt": {
+        "unknown": "The page does not know yet whether the change took. Read the identity again before you change it.",
+        "changed": "The identity changed after the change went out. The pin above is the one in force.",
+        "changedNone": "The identity changed after the change went out, and the node has no identity that reads now.",
+        "unchanged": "The identity is still the one from before. A change that the server did not confirm can still take, so read it again before you replace it.",
+        "before": "Pin before the change:",
+        "beforeNone": "Before the change, the node had no identity that reads."
+      }
     }
   },
   "settingsSections": {
@@ -1815,6 +1862,11 @@
         "unsettled": "The last change of a key did not end in a known state, so the server serves no key now.",
         "other": "The server cannot read its key file, for the reason {{reason}}."
       },
+      "transferIdentity": {
+        "unreadable": "The client identity of zone transfers does not read",
+        "unopened": "The store of the client identity of zone transfers did not open",
+        "other": "The client identity of zone transfers has the state {{state}}"
+      },
       "telemetry": {
         "off": {
           "not_linux": "The query log is off: a query log in memory needs Linux",
@@ -1932,6 +1984,11 @@
           "unread": "The disk did not read the file. Look at the log of the server and at the disk. While the file does not read, the server holds no key, so every signed transfer, NOTIFY and update fails.",
           "unsettled": "The next change of a key reads the file again and clears this, and so does a restart of the server. An administrator can add or remove a key. While the file does not read, the server holds no key, so every signed transfer, NOTIFY and update fails.",
           "other": "Look at the log of the server. While the file does not read, the server holds no key, so every signed transfer, NOTIFY and update fails."
+        },
+        "transferIdentity": {
+          "unreadable": "To keep the pin, stop the server, put back current and the generation that it names in pki/transfer-client/ of the state root, both from one backup, and start the server. Or replace the identity on This node, and give its new pin to each primary. Each secondary zone that shows the client certificate fails its transfers until then.",
+          "unopened": "On the host of the server, give pki/transfer-client/ of the state root the mode 0700 and the account that runs the server. The server opens it again by itself within 60 seconds. Each secondary zone that shows the client certificate fails its transfers until then.",
+          "other": "Look at the log of the server. Each secondary zone that shows the client certificate fails its transfers until then."
         },
         "refused": "A change of the configuration failed its checks, so the server kept the last good configuration. History shows the change with the state Refused.",
         "restart": "Restart the server on its machine to apply the saved settings. Until then, the server runs with their old values.",

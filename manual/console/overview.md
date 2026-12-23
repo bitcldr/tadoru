@@ -161,6 +161,15 @@ every signed transfer, NOTIFY and update fails. The problem comes after the prob
 secrets. Its link opens the [Shared Keys](shared-keys.md) page. A viewer cannot open that page, so
 a viewer gets the problem with no link.
 
+The client identity of zone transfers is the key that this node shows to a primary that asks for a
+client certificate. When the identity in force does not read, the panel says "The client identity
+of zone transfers does not read". When its store in the state root did not open, it says "The store
+of the client identity of zone transfers did not open". Each secondary zone that shows the client
+certificate fails its transfers until then, and every other answer still works. An admin reads the
+reason in gray under the problem, with the paths under the state root. The gray line after it says
+how to fix it. Its link opens the row "Transfer identity" on the This node page, where an admin can
+replace the identity.
+
 The query log and the statistics of the overview live on the disk of the state root, or in memory,
 as "Where the query log lives" on the This node page chooses. When the query log cannot record,
 the panel says why, and the problem needs your attention. The server answers DNS all the same. Each
