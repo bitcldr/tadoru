@@ -162,9 +162,11 @@ has three columns:
   - "Removed the account bob"
   - "Made a token for bob: a dashboard", or "Made a token for bob" for a token with no label
   - "Revoked a token of bob"
+  - "Changed bob in a way that this server does not know", for a change that a newer server wrote
+    before you went back to this version
 
-A change that this console does not know shows the word of the server, then the name, such as
-"lock: bob". On a phone, the time and who are on the first line of each row, and the change is on
+If the server is newer than this console, a change that the console does not know shows the word of
+the server, then the name, such as "lock: bob". On a phone, the time and who are on the first line of each row, and the change is on
 the second line. If the server has no changes to show, the part says "No changes yet."
 
 ### Older changes

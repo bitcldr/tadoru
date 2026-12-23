@@ -1,8 +1,8 @@
 // The answer of a search of the lists, as the page shows it: the facts, the four stops of the
 // path, and the rows of the rules that cover the name. The component calls `t`, so this file
-// gives keys of common.json and no English. The schema gives `policy`, `effect`, `action` and
-// `origin` as strings, so each has a word for a value of a later server. `decision` gets one
-// too, as a guard.
+// gives keys of common.json and no English. The schema gives `policy`, `decision`,
+// `effect`, `action` and `origin` as closed sets. A later server can add a word to a set, so each
+// one also has a text for a word that this console does not know.
 import type { SearchAnswer, SearchAsk, SearchMatch } from "../../lib/api/search.ts"
 import { type PathLine, type PathStop, type PathValues, typeInfoKey } from "../../lib/path-line.ts"
 import type { Phrase } from "../../lib/phrase.ts"

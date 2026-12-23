@@ -93,7 +93,7 @@ function account(parts: Partial<AccountRow>): AccountRow {
   return { id: "1", name: "bob", role: "operator", can_log_in: true, created_at: 1, updated_at: 1, ...parts }
 }
 
-function change(action: string, detail?: string, actor = "2"): AccountChangeRow {
+function change(action: AccountChangeRow["action"], detail?: string, actor = "2"): AccountChangeRow {
   return { seq: 1, at: 1, actor, actor_name: "dana", action, account: "1", name: "bob", ...(detail ? { detail } : {}) }
 }
 
@@ -116,7 +116,8 @@ test("each key that the helpers give has a text", () => {
     change("token", "a dashboard"),
     change("token"),
     change("revoke-token"),
-    change("something-new"),
+    change("unknown"),
+    change(laterWord("something-new")),
   ])
   const phrases: Phrase[] = [
     ...rows.flatMap((row) => [row.role, row.password, ...(typeof row.label === "string" ? [] : [row.label])]),

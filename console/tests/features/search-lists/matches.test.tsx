@@ -10,6 +10,8 @@ import { test, vi } from "vitest"
 import { Matches } from "@/features/search-lists/matches"
 import type { SearchAnswer, SearchMatch } from "@/lib/api/search"
 
+import { laterWord } from "../../helpers.ts"
+
 vi.mock("@/components/nav/link", () => import("../../page-mocks.tsx"))
 
 const match = (parts: Partial<SearchMatch>): SearchMatch => ({
@@ -29,7 +31,7 @@ const ANSWER: SearchAnswer = {
   policy: "applied",
   decision: "blocked",
   by: { action: "block", origin: "group", rule: "ads.example.com" },
-  matches: [match({ effect: "decides" }), match({ rule: "example.com", effect: "shadowed" })],
+  matches: [match({ effect: "decides" }), match({ rule: "example.com", effect: laterWord("shadowed") })],
 }
 
 // Each part of the closed line of a card that has a label, as "Label: value". The label is the

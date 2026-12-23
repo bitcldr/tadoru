@@ -5,6 +5,8 @@ import { cardLine, cardOpen, matchRows, matchTabs, shownTab, stopsOf } from "../
 import type { SearchAnswer, SearchAsk, SearchMatch } from "../../../lib/api/search.ts"
 import { laterWord } from "../../helpers.ts"
 
+type SearchRule = NonNullable<SearchAnswer["by"]>
+
 const BY_ADDRESS: SearchAsk = { name: "ads.example.com", device: "192.168.1.20" }
 const BY_NAME: SearchAsk = { name: "ads.example.com", client: "kids-tablet" }
 
@@ -59,13 +61,13 @@ test("a bypass word of a later server gives no line", () => {
 })
 
 test("the group stop gives the group and the policy", () => {
-  for (const policy of ["applied", "bypassed", "disabled", "group-off"]) {
+  for (const policy of ["applied", "bypassed", "disabled", "group-off"] as const) {
     assert.deepEqual(stopsOf(answer({ policy }), BY_ADDRESS).group, {
       ...line(`search.policy.${policy}`, { group: "kids" }),
       details: [],
     })
   }
-  assert.deepEqual(stopsOf(answer({ policy: "paused" }), BY_ADDRESS).group, {
+  assert.deepEqual(stopsOf(answer({ policy: laterWord("paused") }), BY_ADDRESS).group, {
     ...line("search.policy.other", { group: "kids", policy: "paused" }),
     details: [],
   })
@@ -78,16 +80,16 @@ test("the decision stop gives the decision, the origin, the rule and the list of
     ...line("search.decision.blocked"),
     details: [...RULE_LINES, line("search.list", { list: "hagezi-pro" })],
   })
-  const allow = { action: "allow", origin: "regex", rule: "^ads\\." }
+  const allow: SearchRule = { action: "allow", origin: "regex", rule: "^ads\\." }
   assert.deepEqual(stopsOf(answer({ decision: "allowed", by: allow }), BY_ADDRESS).decision, {
     ...line("search.decision.allowed"),
     details: [line("search.origin.regex"), line("search.rule", { rule: "^ads\\." })],
   })
-  const canary = { action: "block", origin: "canary" }
+  const canary: SearchRule = { action: "block", origin: "canary" }
   assert.deepEqual(stopsOf(answer({ by: canary }), BY_ADDRESS).decision.details, [line("search.origin.canary")])
-  const later = { action: "block", origin: "feed", rule: "ads.example.com" }
+  const later: SearchRule = { action: "block", origin: laterWord("feed"), rule: "ads.example.com" }
   assert.deepEqual(stopsOf(answer({ by: later }), BY_ADDRESS).decision.details, [
-    line("search.origin.other", { origin: "feed" }),
+    line("search.origin.other", { origin: laterWord("feed") }),
     line("search.rule", { rule: "ads.example.com" }),
   ])
 })
@@ -108,7 +110,7 @@ test("no rule gives the decision unlisted with no line under it", () => {
   assert.deepEqual(stopsOf(unlisted, BY_ADDRESS).decision, { ...line("search.decision.unlisted"), details: [] })
 })
 
-const POLICIES = ["applied", "bypassed", "disabled", "group-off", "paused"]
+const POLICIES: SearchAnswer["policy"][] = ["applied", "bypassed", "disabled", "group-off", laterWord("paused")]
 const DECISIONS: SearchAnswer["decision"][] = ["blocked", "allowed", "unlisted"]
 
 // The rules decide only where blocking runs. Elsewhere the decision waits, and its dot stays neutral.
@@ -195,7 +197,7 @@ test("an entry of blocking.toml, a pattern and an own rule of the group link to 
 })
 
 test("a built-in name has its origin in words, and names no place", () => {
-  for (const origin of ["canary", "private-relay"]) {
+  for (const origin of ["canary", "private-relay"] as const) {
     const [row] = matchRows(answer({ matches: [match({ origin, list: undefined, rule: undefined })] }))
     assert.deepEqual(row?.rule, { kind: "origin", origin: line(`search.origin.${origin}`) })
     assert.deepEqual(row?.where, { ...line("search.where.builtIn"), link: null })
@@ -208,17 +210,23 @@ test("a match with no rule gives its origin in words", () => {
 })
 
 test("an unknown effect, action and origin show as the server sent them", () => {
-  const [row] = matchRows(answer({ matches: [match({ effect: "shadowed", action: "rewrite", origin: "feed" })] }))
+  const [row] = matchRows(
+    answer({
+      matches: [match({ effect: laterWord("shadowed"), action: laterWord("rewrite"), origin: laterWord("feed") })],
+    }),
+  )
   assert.deepEqual(row?.effect, line("search.effect.other", { effect: "shadowed" }))
   assert.deepEqual(row?.action, line("search.action.other", { action: "rewrite" }))
-  assert.deepEqual(row?.where, { ...line("search.where.other", { origin: "feed" }), link: null })
-  const [bare] = matchRows(answer({ matches: [match({ origin: "feed", rule: undefined })] }))
-  assert.deepEqual(bare?.rule, { kind: "origin", origin: line("search.origin.other", { origin: "feed" }) })
+  assert.deepEqual(row?.where, { ...line("search.where.other", { origin: laterWord("feed") }), link: null })
+  const [bare] = matchRows(answer({ matches: [match({ origin: laterWord("feed"), rule: undefined })] }))
+  assert.deepEqual(bare?.rule, { kind: "origin", origin: line("search.origin.other", { origin: laterWord("feed") }) })
 })
 
 // The place of a known origin that the page cannot name gives the words of the origin.
 test("an entry of blocking.toml with an unknown action, and a source with no list, give their origin in words", () => {
-  const [entry] = matchRows(answer({ matches: [match({ origin: "baseline", action: "rewrite", list: undefined })] }))
+  const [entry] = matchRows(
+    answer({ matches: [match({ origin: "baseline", action: laterWord("rewrite"), list: undefined })] }),
+  )
   assert.deepEqual(entry?.where, { ...line("search.origin.baseline"), link: null })
   const [source] = matchRows(answer({ matches: [match({ list: undefined })] }))
   assert.deepEqual(source?.where, { ...line("search.origin.source"), link: null })
@@ -246,7 +254,7 @@ test("matchTabs puts each rule of a blocklist in the tab lists, and every other 
 })
 
 test("matchTabs keeps the order of the test in each tab, and a later origin in the tab rules", () => {
-  const later = [match({ origin: "feed" }), match({ list: "b" }), match({ list: "a" })]
+  const later = [match({ origin: laterWord("feed") }), match({ list: "b" }), match({ list: "a" })]
   const tabs = matchTabs(answer({ matches: later }))
   assert.deepEqual(
     tabs.lists.map((row) => row.where.values),
@@ -334,9 +342,11 @@ test("cardOpen opens the one card of a tab, and closes each card of several", ()
 })
 
 test("each row gives its origin in words, for the open card", () => {
-  const rows = matchRows(answer({ matches: [match({ origin: "group", list: undefined }), match({ origin: "feed" })] }))
+  const rows = matchRows(
+    answer({ matches: [match({ origin: "group", list: undefined }), match({ origin: laterWord("feed") })] }),
+  )
   assert.deepEqual(
     rows.map((row) => row.origin),
-    [line("search.origin.group"), line("search.origin.other", { origin: "feed" })],
+    [line("search.origin.group"), line("search.origin.other", { origin: laterWord("feed") })],
   )
 })

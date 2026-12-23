@@ -1623,6 +1623,7 @@
       "token": "Made a token for {{name}}: {{detail}}",
       "tokenNoLabel": "Made a token for {{name}}",
       "revokeToken": "Revoked a token of {{name}}",
+      "unknown": "Changed {{name}} in a way that this server does not know",
       "other": "{{action}}: {{name}}"
     }
   },

@@ -13294,6 +13294,11 @@
           }
         }
       },
+      "AccountChangeAction": {
+        "type": "string",
+        "description": "What one change of the account history did.",
+        "enum": ["create", "rename", "role", "display", "password", "delete", "token", "revoke-token", "unknown"]
+      },
       "AccountChangeRow": {
         "type": "object",
         "description": "One account change, as a read answers it.",
@@ -13304,8 +13309,8 @@
             "description": "Which account it was done to, by identifier."
           },
           "action": {
-            "type": "string",
-            "description": "What was done: `create`, `rename`, `role`, `display`, `password`, `delete`,\n`token` or `revoke-token`."
+            "$ref": "#/components/schemas/AccountChangeAction",
+            "description": "What was done: `create`, `rename`, `role`, `display`, `password`, `delete`,\n`token` or `revoke-token`. `unknown` for a change that this build cannot name, which a\nnewer build wrote."
           },
           "actor": {
             "type": "string",
@@ -13738,7 +13743,7 @@
           "min_rules": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "The fewest rules of its action a published list may compile to: block rules for a block\nsource, and allow rules for an allow source. 100 by default. A source with a `path` keeps\nits own floor of 1, because a file in the config root is what you typed.",
+            "description": "The fewest rules of its action a published list may compile to: block rules for a block\nsource, and allow rules for an allow source. 100 by default. A source with a `path` starts\nfrom a floor of 1, because a file in the config root is what you typed. A number written\nhere applies to that source too.",
             "maximum": 10000000,
             "minimum": 1
           },
@@ -13935,7 +13940,7 @@
           "min_rules": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "The fewest rules of its action a published list may compile to: block rules for a block\nsource, and allow rules for an allow source. 100 by default. A source with a `path` keeps\nits own floor of 1, because a file in the config root is what you typed.",
+            "description": "The fewest rules of its action a published list may compile to: block rules for a block\nsource, and allow rules for an allow source. 100 by default. A source with a `path` starts\nfrom a floor of 1, because a file in the config root is what you typed. A number written\nhere applies to that source too.",
             "maximum": 10000000,
             "minimum": 1
           },
@@ -21246,9 +21251,8 @@
             "example": "ads.example.com."
           },
           "policy": {
-            "type": "string",
-            "description": "What a query gets now, in the words of the query log: `applied`, `bypassed`, `disabled`\nor `group-off`.",
-            "example": "applied"
+            "$ref": "#/components/schemas/QueryPolicy",
+            "description": "What a query gets now, in the words of the query log: `applied`, `bypassed`, `disabled`\nor `group-off`."
           },
           "qtype": {
             "type": "integer",
@@ -21269,29 +21273,31 @@
         "description": "What the rules answer, even where `policy` says that they did not run.",
         "enum": ["blocked", "allowed", "unlisted"]
       },
+      "SearchEffect": {
+        "type": "string",
+        "description": "What one rule that covers the name did in a blocking search.",
+        "enum": ["decides", "cancelled", "cancels", "unused"]
+      },
       "SearchMatch": {
         "type": "object",
         "description": "One rule that covers the name, and what it did in the test.",
         "required": ["action", "origin", "effect"],
         "properties": {
           "action": {
-            "type": "string",
-            "description": "`allow` or `block`.",
-            "example": "block"
+            "$ref": "#/components/schemas/SourceAction",
+            "description": "`allow` or `block`."
           },
           "effect": {
-            "type": "string",
-            "description": "`decides`: this rule is `by`. `cancelled`: a block that an allow of its own source cancels.\n`cancels`: an allow that cancels the block of its own source. `unused`: it changes nothing.",
-            "example": "decides"
+            "$ref": "#/components/schemas/SearchEffect",
+            "description": "`decides`: this rule is `by`. `cancelled`: a block that an allow of its own source cancels.\n`cancels`: an allow that cancels the block of its own source. `unused`: it changes nothing."
           },
           "list": {
             "type": "string",
             "description": "The source that holds the rule. Absent for an entry of your own, a pattern and a built-in."
           },
           "origin": {
-            "type": "string",
-            "description": "The words of `block_origin`, as in `SearchRule`.",
-            "example": "source"
+            "$ref": "#/components/schemas/QueryBlockOrigin",
+            "description": "The words of `block_origin`, as in `SearchRule`."
           },
           "rule": {
             "type": "string",
@@ -21306,18 +21312,16 @@
         "required": ["action", "origin"],
         "properties": {
           "action": {
-            "type": "string",
-            "description": "`allow` or `block`.",
-            "example": "block"
+            "$ref": "#/components/schemas/SourceAction",
+            "description": "`allow` or `block`."
           },
           "list": {
             "type": "string",
             "description": "The source that holds the rule. Absent for an entry of your own, a pattern and a built-in."
           },
           "origin": {
-            "type": "string",
-            "description": "The words of `block_origin`: `source`, `baseline`, `group`, `regex`, `canary` or\n`private-relay`.",
-            "example": "source"
+            "$ref": "#/components/schemas/QueryBlockOrigin",
+            "description": "The words of `block_origin`: `source`, `baseline`, `group`, `regex`, `canary` or\n`private-relay`."
           },
           "rule": {
             "type": "string",
@@ -22771,7 +22775,7 @@
       },
       "SourceAction": {
         "type": "string",
-        "description": "What the rules of one blocklist source do: `block` or `allow`, the words of `action` on a\npattern rule.",
+        "description": "What a rule does: `block` or `allow`, the words of `action` on a pattern rule. The answers name\nwith it the rules of one blocklist source and a rule of the blocking search.",
         "enum": ["block", "allow"]
       },
       "SourceCounts": {

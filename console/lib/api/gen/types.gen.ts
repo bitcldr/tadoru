@@ -19,6 +19,11 @@ export type Accepting = {
 };
 
 /**
+ * What one change of the account history did.
+ */
+export type AccountChangeAction = 'create' | 'rename' | 'role' | 'display' | 'password' | 'delete' | 'token' | 'revoke-token' | 'unknown';
+
+/**
  * One account change, as a read answers it.
  */
 export type AccountChangeRow = {
@@ -28,9 +33,10 @@ export type AccountChangeRow = {
     account: string;
     /**
      * What was done: `create`, `rename`, `role`, `display`, `password`, `delete`,
-     * `token` or `revoke-token`.
+     * `token` or `revoke-token`. `unknown` for a change that this build cannot name, which a
+     * newer build wrote.
      */
-    action: string;
+    action: AccountChangeAction;
     /**
      * Who did it, by identifier, or `setup` or `cli` for the ones nobody was logged
      * in for.
@@ -390,8 +396,9 @@ export type Blocking = {
     min_refresh_minutes: number | null;
     /**
      * The fewest rules of its action a published list may compile to: block rules for a block
-     * source, and allow rules for an allow source. 100 by default. A source with a `path` keeps
-     * its own floor of 1, because a file in the config root is what you typed.
+     * source, and allow rules for an allow source. 100 by default. A source with a `path` starts
+     * from a floor of 1, because a file in the config root is what you typed. A number written
+     * here applies to that source too.
      */
     min_rules: number | null;
     /**
@@ -552,8 +559,9 @@ export type BlockingPatch = {
     min_refresh_minutes?: number | null;
     /**
      * The fewest rules of its action a published list may compile to: block rules for a block
-     * source, and allow rules for an allow source. 100 by default. A source with a `path` keeps
-     * its own floor of 1, because a file in the config root is what you typed.
+     * source, and allow rules for an allow source. 100 by default. A source with a `path` starts
+     * from a floor of 1, because a file in the config root is what you typed. A number written
+     * here applies to that source too.
      */
     min_rules?: number | null;
     /**
@@ -7032,7 +7040,7 @@ export type Search = {
      * What a query gets now, in the words of the query log: `applied`, `bypassed`, `disabled`
      * or `group-off`.
      */
-    policy: string;
+    policy: QueryPolicy;
     /**
      * The type, as its number.
      */
@@ -7051,18 +7059,23 @@ export type SearchBypass = 'listed' | 'not-listed' | 'not-tested';
 export type SearchDecision = 'blocked' | 'allowed' | 'unlisted';
 
 /**
+ * What one rule that covers the name did in a blocking search.
+ */
+export type SearchEffect = 'decides' | 'cancelled' | 'cancels' | 'unused';
+
+/**
  * One rule that covers the name, and what it did in the test.
  */
 export type SearchMatch = {
     /**
      * `allow` or `block`.
      */
-    action: string;
+    action: SourceAction;
     /**
      * `decides`: this rule is `by`. `cancelled`: a block that an allow of its own source cancels.
      * `cancels`: an allow that cancels the block of its own source. `unused`: it changes nothing.
      */
-    effect: string;
+    effect: SearchEffect;
     /**
      * The source that holds the rule. Absent for an entry of your own, a pattern and a built-in.
      */
@@ -7070,7 +7083,7 @@ export type SearchMatch = {
     /**
      * The words of `block_origin`, as in `SearchRule`.
      */
-    origin: string;
+    origin: QueryBlockOrigin;
     /**
      * The rule, as in `SearchRule`. Absent for `canary` and `private-relay`.
      */
@@ -7088,7 +7101,7 @@ export type SearchRule = {
     /**
      * `allow` or `block`.
      */
-    action: string;
+    action: SourceAction;
     /**
      * The source that holds the rule. Absent for an entry of your own, a pattern and a built-in.
      */
@@ -7097,7 +7110,7 @@ export type SearchRule = {
      * The words of `block_origin`: `source`, `baseline`, `group`, `regex`, `canary` or
      * `private-relay`.
      */
-    origin: string;
+    origin: QueryBlockOrigin;
     /**
      * The rule. Absent for `canary` and `private-relay`.
      */
@@ -8537,8 +8550,8 @@ export type SocketCountsHealth = {
 };
 
 /**
- * What the rules of one blocklist source do: `block` or `allow`, the words of `action` on a
- * pattern rule.
+ * What a rule does: `block` or `allow`, the words of `action` on a pattern rule. The answers name
+ * with it the rules of one blocklist source and a rule of the blocking search.
  */
 export type SourceAction = 'block' | 'allow';
 
@@ -10453,8 +10466,9 @@ export type BlockingWritable = {
     min_refresh_minutes: number | null;
     /**
      * The fewest rules of its action a published list may compile to: block rules for a block
-     * source, and allow rules for an allow source. 100 by default. A source with a `path` keeps
-     * its own floor of 1, because a file in the config root is what you typed.
+     * source, and allow rules for an allow source. 100 by default. A source with a `path` starts
+     * from a floor of 1, because a file in the config root is what you typed. A number written
+     * here applies to that source too.
      */
     min_rules: number | null;
     /**
@@ -10571,8 +10585,9 @@ export type BlockingPatchWritable = {
     min_refresh_minutes?: number | null;
     /**
      * The fewest rules of its action a published list may compile to: block rules for a block
-     * source, and allow rules for an allow source. 100 by default. A source with a `path` keeps
-     * its own floor of 1, because a file in the config root is what you typed.
+     * source, and allow rules for an allow source. 100 by default. A source with a `path` starts
+     * from a floor of 1, because a file in the config root is what you typed. A number written
+     * here applies to that source too.
      */
     min_rules?: number | null;
     /**

@@ -7,7 +7,7 @@ import { test } from "node:test"
 
 import { askOf } from "../../../features/search-lists/ask.ts"
 import { matchRows, stopsOf } from "../../../features/search-lists/answer.ts"
-import type { SearchAnswer, SearchAsk } from "../../../lib/api/search.ts"
+import type { SearchAnswer, SearchAsk, SearchMatch } from "../../../lib/api/search.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
 import { PARITY_BLOCKLISTS_WORDS } from "../../fixtures/words/parity-blocklists.ts"
 import { english, laterWord } from "../../helpers.ts"
@@ -168,11 +168,23 @@ test("each value of a text of the table is a value that the helpers give", () =>
   }
 })
 
-const ORIGINS = ["source", "baseline", "group", "regex", "canary", "private-relay", "feed"]
+// Each set of words of the schema, with a word of a later server at its end.
+const POLICIES: SearchAnswer["policy"][] = ["applied", "bypassed", "disabled", "group-off", laterWord("paused")]
+const ORIGINS: SearchMatch["origin"][] = [
+  "source",
+  "baseline",
+  "group",
+  "regex",
+  "canary",
+  "private-relay",
+  laterWord("feed"),
+]
+const EFFECTS: SearchMatch["effect"][] = ["decides", "cancelled", "cancels", "unused", laterWord("shadowed")]
+const ACTIONS: SearchMatch["action"][] = ["block", "allow", laterWord("rewrite")]
 
 function answers(): SearchAnswer[] {
   const list: SearchAnswer[] = []
-  for (const policy of ["applied", "bypassed", "disabled", "group-off", "paused"]) {
+  for (const policy of POLICIES) {
     const decisions: SearchAnswer["decision"][] = ["blocked", "allowed", "unlisted", laterWord("rewritten")]
     for (const decision of decisions) {
       for (const bypass of ["listed", "not-listed", "not-tested"] as const) {
@@ -186,8 +198,8 @@ function answers(): SearchAnswer[] {
             policy,
             decision,
             by: { action: "block", origin, list: "hagezi-pro", rule: "ads.example.com" },
-            matches: ["decides", "cancelled", "cancels", "unused", "shadowed"].flatMap((effect) =>
-              ["block", "allow", "rewrite"].map((action) => ({
+            matches: EFFECTS.flatMap((effect) =>
+              ACTIONS.map((action) => ({
                 action,
                 origin,
                 effect,

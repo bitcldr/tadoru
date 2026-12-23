@@ -57,6 +57,7 @@ export const ACCOUNTS_WORDS: readonly (readonly [string, string])[] = [
   ["accounts.action.token", "Made a token for {{name}}: {{detail}}"],
   ["accounts.action.tokenNoLabel", "Made a token for {{name}}"],
   ["accounts.action.revokeToken", "Revoked a token of {{name}}"],
+  ["accounts.action.unknown", "Changed {{name}} in a way that this server does not know"],
   ["accounts.action.other", "{{action}}: {{name}}"],
   ["tokens.title", "Tokens"],
   ["tokens.token", "Token"],

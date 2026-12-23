@@ -137,6 +137,10 @@ function whatOf(change: AccountChangeRow): ChangeWhat {
         : { key: "accounts.action.token", values: { name, detail } }
     case "revoke-token":
       return { key: "accounts.action.revokeToken", values: { name } }
+    // The server holds a word of a newer build, and does not say which one.
+    case "unknown":
+      return { key: "accounts.action.unknown", values: { name } }
+    // A word that a later server adds to the set.
     default:
       return { key: "accounts.action.other", values: { action: change.action, name } }
   }

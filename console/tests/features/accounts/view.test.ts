@@ -149,10 +149,14 @@ test("historyRows gives the words of each action", () => {
     key: "accounts.action.revokeToken",
     values: { name: "bob" },
   })
+  assert.deepEqual(what({ action: "unknown" }), { key: "accounts.action.unknown", values: { name: "bob" } })
 })
 
-test("historyRows gives the word of the server for an unknown action and an unknown role", () => {
-  const [other, role] = historyRows([change({ action: "lock" }), change({ action: "role", detail: "auditor" })])
+test("historyRows gives the word of a later server for an action and a role", () => {
+  const [other, role] = historyRows([
+    change({ action: laterWord("lock") }),
+    change({ action: "role", detail: "auditor" }),
+  ])
   assert.ok(other && role)
   assert.deepEqual(other.what, { key: "accounts.action.other", values: { action: "lock", name: "bob" } })
   assert.deepEqual(role.what.role, { key: "accounts.roleOther", values: { role: "auditor" } })
