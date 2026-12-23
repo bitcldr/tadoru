@@ -26,7 +26,7 @@
 //! | `route`     | Route: where a name goes, the suffix forwarders and stub routes, the answer of a zone |
 //! | `cached`    | Answer, cached: the cache, stale data, prefetch, the single flight and its refresh  |
 //! | `forward`   | Answer, forwarded: the forwarder, its race, the judge of an answer, its probe       |
-//! | `chase`     | Answer, chased: the alias chain across routes, its budget and the holds of a failure |
+//! | `chase`     | Answer, chased: the alias chain across routes, the spending of its budget (`resolver::Spend`) and the holds of a failure |
 //! | `answer`    | `Answer`: what a stage decided, before it becomes a message, and its methods       |
 //! | `reply`     | The reply: what a client may read of an answer, its write, ANY and the extended codes |
 //! | `row`       | Finalize: the row of the query log that an answered query makes                      |

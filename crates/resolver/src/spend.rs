@@ -1,4 +1,4 @@
-use crate as resolver;
+//! The budget that one client question shares across the routes that its aliases cross.
 
 /// The work that one client question can still do across the routes that its aliases cross: one
 /// deadline, and the chain questions and the crypto budget that its chases share. Without
@@ -12,11 +12,11 @@ pub struct Spend {
     /// Whether a half of the question began, so the next one is a later half.
     begun: std::sync::atomic::AtomicBool,
     /// The share, `None` while a chase holds it.
-    left: std::sync::Mutex<Option<resolver::Share>>,
+    left: std::sync::Mutex<Option<crate::Share>>,
     /// The size that the datagrams of the question offer, on every route it crosses: once a
     /// datagram of one half that offered more than 1232 bytes was lost, every half after it offers
     /// 1232.
-    offer: resolver::Offer,
+    offer: crate::Offer,
 }
 
 impl Spend {
@@ -25,13 +25,13 @@ impl Spend {
         Self {
             deadline,
             begun: std::sync::atomic::AtomicBool::new(false),
-            left: std::sync::Mutex::new(Some(resolver::Share::default())),
-            offer: resolver::Offer::default(),
+            left: std::sync::Mutex::new(Some(crate::Share::default())),
+            offer: crate::Offer::default(),
         }
     }
 
     /// The offer of the question, which each half shares.
-    fn offer(&self) -> &resolver::Offer {
+    fn offer(&self) -> &crate::Offer {
         &self.offer
     }
 
@@ -42,7 +42,7 @@ impl Spend {
         self.left
             .lock()
             .ok()
-            .and_then(|left| left.as_ref().map(resolver::Share::is_reduced))
+            .and_then(|left| left.as_ref().map(crate::Share::is_reduced))
             .unwrap_or(true)
     }
 
@@ -61,7 +61,7 @@ impl Spend {
 
     /// The share, for one chase. A second chase of the same question at the same moment, which a
     /// question does not start, gets nothing.
-    pub fn take(&self) -> resolver::Share {
+    pub fn take(&self) -> crate::Share {
         self.left
             .lock()
             .ok()
@@ -70,9 +70,9 @@ impl Spend {
     }
 
     /// What `chase` left, or nothing where the chase was lost at its deadline.
-    pub fn give_back(&self, chase: Option<resolver::Chase>) {
+    pub fn give_back(&self, chase: Option<crate::Chase>) {
         self.give_share(match chase {
-            Some(chase) => resolver::Share {
+            Some(chase) => crate::Share {
                 asked: chase.asked(),
                 budget: chase.into_budget(),
             },
@@ -81,17 +81,17 @@ impl Spend {
     }
 
     /// What a chase or a walk left of the share.
-    pub fn give_share(&self, left: resolver::Share) {
+    pub fn give_share(&self, left: crate::Share) {
         if let Ok(mut held) = self.left.lock() {
             *held = Some(left);
         }
     }
 
     /// A share with nothing left.
-    pub fn spent() -> resolver::Share {
-        resolver::Share {
-            asked: resolver::MOST_QUESTIONS,
-            budget: resolver::CryptoBudget::spent(),
+    pub fn spent() -> crate::Share {
+        crate::Share {
+            asked: crate::MOST_QUESTIONS,
+            budget: crate::CryptoBudget::spent(),
         }
     }
 }
@@ -99,10 +99,14 @@ impl Spend {
 /// The offer of a question: that of `spend` where the question crosses routes, so each half
 /// shares its state of the size, else a fresh one. Where `waited` is false, nobody waits on the
 /// question, and the offer says so to each walk of it.
-pub fn offer_of(spend: Option<&Spend>, waited: bool) -> resolver::Offer {
-    let offer = spend.map_or_else(resolver::Offer::default, |spend| spend.offer().clone());
+pub fn offer_of(spend: Option<&Spend>, waited: bool) -> crate::Offer {
+    let offer = spend.map_or_else(crate::Offer::default, |spend| spend.offer().clone());
     match waited {
         true => offer,
         false => offer.unwaited(),
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;

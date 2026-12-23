@@ -1,5 +1,5 @@
-//! The chase of an alias across routes: its state and budget, the holds of a failed chase, the alias
-//! chain and its rewrites.
+//! The chase of an alias across routes: its state, which carries the budget of the question
+//! (`resolver::Spend`), the holds of a failed chase, the alias chain and its rewrites.
 
 use crate::forward::Forwarder;
 use crate::policy::Policy;
