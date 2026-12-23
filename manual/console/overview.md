@@ -113,6 +113,15 @@ When the server says why a certificate failed, its words show in gray right unde
 with a line at their left, and the line that says what to do comes after them. For
 example, the words can name the step of the renewal that the authority refused.
 
+Under "2 of 3 blocklists serve no rules", the panel names each list that serves no rules. Under
+the name, it says why, in the words of the row of the list on the [Blocklists](blocklists.md)
+page. An example is the line that the list is at an address inside your network. An admin also
+reads the words of the server, with a line at their left. These words name the
+address. For a list that a check of the server refused, the panel shows the words of the check.
+For a list that the server did not read yet, or that it read and that holds no rule to serve, the
+panel shows the name alone. The Blocklists page says which. Right after a start, while the server
+has read no list yet, the panel gives the count alone.
+
 "Could not be read" means that the server refused the last read of the certificate files, or
 that a new password of a PKCS #12 file waits for the next read. A PKCS #12 file holds the
 certificate and its key in one file. If a certificate served before, it still serves. If none

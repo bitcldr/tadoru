@@ -60,6 +60,34 @@ test("blocklists that serve no rules are failing and link to the blocklists", ()
   ])
 })
 
+test("the problem of the blocklists carries each list that serves nothing, in the order of the server", () => {
+  const empty: NonNullable<NonNullable<Health["blocking"]>["empty"]> = [
+    { id: "nas", state: "unreachable", problem: "the list is at an address inside this network", unreached: "inside" },
+    { id: "tiny", state: "refused", problem: "3 rules" },
+    { id: "new" },
+  ]
+  const problems = healthProblems({ ...BASE, blocking: { ok: false, serving: 1, sources: 4, empty } }, NOW, null)
+  assert.deepEqual(problems, [
+    {
+      key: "overview.health.blocklists",
+      level: "failing",
+      values: { failing: 3, total: 4 },
+      href: "/blocklists/",
+      lists: empty,
+    },
+  ])
+  // An empty list of an older server, or of a start that names none, gives the count alone.
+  const none = healthProblems({ ...BASE, blocking: { ok: false, serving: 1, sources: 3, empty: [] } }, NOW, null)
+  assert.equal(none[0]?.lists, undefined)
+  // Right after a start, every list waits for its first pass, so the count and the help say it all.
+  const start = healthProblems(
+    { ...BASE, blocking: { ok: false, serving: 0, sources: 2, empty: [{ id: "nas" }, { id: "tiny" }] } },
+    NOW,
+    null,
+  )
+  assert.equal(start[0]?.lists, undefined)
+})
+
 test("blocking off with a time gives the end time and no link", () => {
   withZone("UTC", () => {
     const problems = lineProblems(

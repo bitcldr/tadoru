@@ -31,13 +31,11 @@ import {
   stateOf,
   totalsOf,
   unreadParts,
-  failureLines,
-  unreachedPhrase,
 } from "../../../features/blocklists/view.ts"
 import { nextSend } from "../../../lib/drafts/write.ts"
 import type { Entry } from "../../../lib/drafts/list-changes.ts"
 import { SECOND_MS } from "../../../lib/hours.ts"
-import { laterWord, readFixture, withZone } from "../../helpers.ts"
+import { laterWord, withZone } from "../../helpers.ts"
 
 type Unread = NonNullable<SourceReport["serving"]>["counts"]["unread"]
 type Counts = NonNullable<SourceReport["serving"]>["counts"]
@@ -727,22 +725,6 @@ const INSIDE = {
   unreached: "inside" as const,
 }
 
-test("unreachedPhrase has words for each kind of the schema, and other for a kind it does not know", () => {
-  const schema = readFixture().components?.schemas?.UnreachedKind as { enum?: unknown[] } | undefined
-  const kinds = (schema?.enum ?? []).filter((kind) => typeof kind === "string")
-  assert.equal(kinds.length, 11)
-  for (const kind of kinds) {
-    assert.deepEqual(unreachedPhrase({ state: "unreachable", at: AT, unreached: kind as typeof INSIDE.unreached }), {
-      key: `blocklists.unreached.${kind}`,
-      values: { kind },
-    })
-  }
-  const later = { state: "unreachable", at: AT, unreached: "tunnel" } as unknown as typeof INSIDE
-  assert.deepEqual(unreachedPhrase(later), { key: "blocklists.unreached.other", values: { kind: "tunnel" } })
-  assert.equal(unreachedPhrase({ state: "refused", at: AT, problem: "3 rules" }), null)
-  assert.equal(unreachedPhrase(undefined), null)
-})
-
 test("troubleLines gives the words of the kind to every role, and the text of the server to an admin alone", () => {
   const report = source({ state: "empty", last_attempt: INSIDE })
   const kind = { kind: "phrase", key: "blocklists.unreached.inside", values: { kind: "inside" }, color: null }
@@ -759,18 +741,11 @@ test("a pass with no kind, such as a refusal of a gate or a record of an older s
       { kind: "server", text: "3 rules" },
       { kind: "phrase", key: "blocklists.noChecksum", values: {}, color: null },
     ])
-    assert.deepEqual(failureLines(refused.last_attempt, role), ["3 rules"])
   }
 })
 
-test("failureLines and the toast of a pass give the kind to every role, and the text of the server under it to an admin", () => {
+test("the toast of a pass gives the kind to every role, and the text of the server under it to an admin", () => {
   const kind = { key: "blocklists.unreached.inside", values: { kind: "inside" } }
-  assert.deepEqual(failureLines(INSIDE, "operator"), [kind])
-  assert.deepEqual(failureLines(INSIDE, "viewer"), [kind])
-  assert.deepEqual(failureLines(INSIDE, "admin"), [kind, INSIDE.problem])
-  // A kind with no text, which no server sends now, gives the kind alone to an admin.
-  assert.deepEqual(failureLines({ ...INSIDE, problem: null }, "admin"), [kind])
-  assert.deepEqual(failureLines({ state: "read", at: AT }, "operator"), [])
   const empty = source({ state: "empty", last_attempt: INSIDE })
   assert.deepEqual(passPhrase("hagezi-pro", { kind: "done", source: empty }, "operator").detail, [kind])
   assert.deepEqual(passPhrase("hagezi-pro", { kind: "done", source: empty }, "admin").detail, [kind, INSIDE.problem])

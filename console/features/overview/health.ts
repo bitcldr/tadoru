@@ -20,10 +20,13 @@ export type HealthLevel = "failing" | "degraded" | "normal"
 // popup shows them as they come, under the words of the console. `help` is
 // the line of help where it depends on more than the key, such as the state
 // of a zone. `setting` is the key of ?setting= of the link,
-// so the settings page opens at that setting.
+// so the settings page opens at that setting. `lists` are the blocklists that
+// serve nothing, with why, which `failureLines` gives by the role. They are
+// absent while no list has a pass yet.
 export type HealthProblem = Phrase & {
   level: Exclude<HealthLevel, "normal">
   detail?: string
+  lists?: readonly EmptyList[]
   href?: HealthPage
   setting?: string
   // The id of the zone of the problem, whose page it links to.
@@ -41,6 +44,9 @@ export type HealthPage =
   | "/settings/keys/"
 
 type Certificate = NonNullable<Health["certificates"]>[number]
+
+// A blocklist that serves nothing, in the order of the server.
+type EmptyList = NonNullable<NonNullable<Health["blocking"]>["empty"]>[number]
 
 type Secret = NonNullable<Health["secrets"]>[number]
 
@@ -193,11 +199,15 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
   const { blocking, dnssec, clock, discovery, last_failure: lastFailure } = health
 
   if (blocking && !blocking.ok) {
+    // Right after a start, every list is in `empty` with no pass yet, and the count says it all.
+    const lists = blocking.empty ?? []
+    const passed = lists.some((list) => list.state !== undefined)
     problems.push({
       key: "overview.health.blocklists",
       level: "failing",
       values: { failing: blocking.sources - blocking.serving, total: blocking.sources },
       href: "/blocklists/",
+      ...(passed ? { lists } : {}),
     })
   }
   // The switch is in the top bar of the same page, so it gets no link. The

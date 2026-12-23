@@ -30,6 +30,7 @@ import {
 } from "@/features/overview/health"
 import { runningPhrase } from "@/features/overview/info"
 import { UpdatePart } from "@/features/overview/update-part"
+import { failureLines } from "@/lib/blocking/unreached"
 import type { Role } from "@/lib/session/store"
 import type { Translate } from "@/lib/feedback/problem-message"
 import type { Panel } from "@/lib/polling/panel"
@@ -125,11 +126,8 @@ function knownPopup(
               return (
                 <li key={`${problem.key}-${index}`} className="break-words">
                   <ProblemText problem={problem} role={role} />
-                  {/* The words of the server, such as why a certificate failed, with a line at their
-                    left, so they stand apart from the line of help of the console under them. */}
-                  {problem.detail ? (
-                    <span className="text-muted-foreground mt-0.5 block border-l-2 pl-2">{problem.detail}</span>
-                  ) : null}
+                  {problem.detail ? <ServerWords text={problem.detail} /> : null}
+                  {problem.lists ? <EmptyLists lists={problem.lists} role={role} /> : null}
                   <span className="text-muted-foreground block">
                     {t(problemHelp(problem).key, problemHelp(problem).values)}
                   </span>
@@ -143,6 +141,38 @@ function knownPopup(
       </>
     ),
   }
+}
+
+// The words of the server, such as why a certificate failed, with a line at their left, so they stand
+// apart from the line of help of the console under them.
+function ServerWords({ text }: { text: string }) {
+  return <span className="text-muted-foreground mt-0.5 block border-l-2 pl-2">{text}</span>
+}
+
+// The blocklists that serve nothing, each by its id in the mono face, with why in the words of the
+// console, as the row of the Blocklists page says it. An admin also reads the text of the server, with
+// the address. A list that no pass has read yet, or that the server read and that holds no rule to
+// serve, has its id alone. The Blocklists page says which.
+function EmptyLists({ lists, role }: { lists: NonNullable<HealthProblem["lists"]>; role: Role | null }) {
+  const { t } = useTranslation()
+  return (
+    <ul className="mt-1 flex flex-col gap-1">
+      {lists.map((list) => (
+        <li key={list.id} className="break-words">
+          <span className="block font-mono">{list.id}</span>
+          {failureLines(list, role).map((line, index) =>
+            typeof line === "string" ? (
+              <ServerWords key={index} text={line} />
+            ) : (
+              <span key={index} className="text-muted-foreground block">
+                {t(line.key, line.values)}
+              </span>
+            ),
+          )}
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 // The words of a problem, as the link to the page that fixes it where the role can open one.

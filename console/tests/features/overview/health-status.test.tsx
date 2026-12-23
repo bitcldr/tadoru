@@ -206,6 +206,51 @@ test("each problem of the popup has its line of help under it, after the words o
   assert.equal(item.children[2]?.classList.contains("text-muted-foreground"), true, "the help is not muted")
 })
 
+// Each list that serves nothing shows by its id, with why in the words of the console, before the line
+// of help. An admin also reads the text of the server, with the address, and a gate that refused the
+// body gives the text of the server to every role.
+test("the problem of the blocklists names each list and why it serves nothing, by the role", async () => {
+  const health: Health = {
+    ...BASE,
+    blocking: {
+      ok: false,
+      serving: 1,
+      sources: 4,
+      empty: [
+        { id: "nas", state: "unreachable", problem: "connect 192.168.1.5:443: refused", unreached: "inside" },
+        { id: "tiny", state: "refused", problem: "3 rules" },
+        { id: "new" },
+      ],
+    },
+  }
+  const inside = words("blocklists.unreached.inside")
+  for (const [role, nas] of [
+    ["operator", ["nas", inside]],
+    ["viewer", ["nas", inside]],
+    ["admin", ["nas", inside, "connect 192.168.1.5:443: refused"]],
+  ] as const) {
+    session.role = role
+    const user = userEvent.setup()
+    const { unmount } = status(read(health))
+    await user.click(button())
+    const dialog = await screen.findByRole("dialog")
+    const item = within(dialog)
+      .getAllByRole("listitem")
+      .find((entry) => entry.textContent?.startsWith(words("overview.health.blocklists", { failing: 3, total: 4 })))
+    assert.ok(item !== undefined, `${role}: the popup does not list the blocklists`)
+    const lists = within(item).getAllByRole("listitem")
+    const parts = lists.map((list) => [...list.children].map((part) => part.textContent))
+    assert.deepEqual(parts, [nas, ["tiny", "3 rules"], ["new"]], role)
+    assert.equal(lists[0]?.children[0]?.classList.contains("font-mono"), true, "the id is not in the mono face")
+    assert.equal(lists[0]?.children[1]?.classList.contains("border-l-2"), false, "the words of the console have a line")
+    assert.equal(lists[1]?.children[1]?.classList.contains("border-l-2"), true, "the words of the server have no line")
+    // The line of help comes last, under the lists.
+    assert.equal(item.lastElementChild?.textContent, words("overview.health.help.blocklists"), role)
+    unmount()
+  }
+  session.role = null
+})
+
 test("before the first read the icon is a gray circle, and a live line says that the health loads", () => {
   status({ data: null, problem: null })
   assert.equal(screen.queryByRole("button") === null, true, "the icon is a button before the first read")
