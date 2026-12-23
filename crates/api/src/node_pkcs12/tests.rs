@@ -32,6 +32,8 @@ struct Seen {
 struct Script {
     answers: Mutex<VecDeque<Option<Pkcs12Answer>>>,
     seen: Mutex<Vec<Seen>>,
+    /// Run once by the task before it replies, as a change that lands while the task works.
+    before_reply: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 fn scripted(state: ApiState) -> (ApiState, Arc<Script>) {
@@ -60,6 +62,10 @@ fn scripted(state: ApiState) -> (ApiState, Arc<Script>) {
                 actor,
             });
             let answer = answering.answers.lock().unwrap().pop_front();
+            let hook = answering.before_reply.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
             drop((permit, keep));
             match answer.unwrap_or_else(|| {
                 Some(Ok(Pkcs12Done {
@@ -350,5 +356,122 @@ async fn the_command_holds_the_path_and_no_password() {
         seen.payload.contains("tls_certificate_file"),
         "{}",
         seen.payload
+    );
+}
+
+/// A `server.toml` whose `[zones]` lets every address ask and every address of IPv4 transfer.
+const OPEN: &str = "[zones]\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n\
+                    [[zones.transfer.allow]]\nfrom = [\"0.0.0.0/0\"]\n";
+
+/// The `200` carries `warnings` of the revision that runs, present though empty, and
+/// `waits_for_restart` where a setting waits, as the answer of a save does. A server that holds an
+/// open transfer rule over a zone warns, and a saved `retention_days` that the start did not hand
+/// the log waits. The open rules land while the task works, so the list is of the revision at the
+/// answer. Breaks: leave `warnings` out, answer an empty `waits_for_restart`, or read the
+/// warnings before the ask.
+#[tokio::test]
+async fn the_answer_lists_the_warnings_and_what_waits_for_a_restart() {
+    let (_dir, mut state, manager, token) = crate::testing::served_as(Role::Admin);
+    let snapshot = state.live.snapshot();
+    state.serving = Some(Arc::new(arc_swap::ArcSwap::from_pointee(
+        tadoru_core::Serving {
+            metrics: snapshot.node.metrics_listen(),
+            udp_workers: std::collections::BTreeMap::new(),
+            devices: std::collections::BTreeMap::new(),
+            clock_grace: snapshot.node.clock_grace(),
+            telemetry: Some(snapshot.node.telemetry_served()),
+            retention: Some(snapshot.server.retention_served()),
+        },
+    )));
+    let (state, script) = scripted(state);
+    let router = crate::testing::router(state.clone(), crate::Door::Api);
+    let (status, _, answer) = call(
+        &router,
+        put(Some(&token), &body("/srv/b.p12", PASSWORD), &[]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let plain: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(plain["warnings"], serde_json::json!([]), "{answer}");
+    assert!(plain.get("waits_for_restart").is_none(), "{answer}");
+
+    manager
+        .submit(
+            config::Command {
+                id: tadoru_core::CommandId::new("zones").unwrap(),
+                origin: tadoru_core::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: config::Payload::Batch(vec![
+                    config::Payload::CreateFile {
+                        path: "zones/home/zone.toml".into(),
+                        content: String::from("name = \"home.example\"\n"),
+                    },
+                    config::Payload::CreateFile {
+                        path: "zones/home/records.zone".into(),
+                        content: String::from(
+                            "$TTL 300\n@ IN SOA ns.home.example. admin.home.example. ( 1 3600 \
+                             600 604800 300 )\n@ IN NS ns.home.example.\nns IN A 192.0.2.2\n",
+                        ),
+                    },
+                ]),
+            },
+            tadoru_core::UnixSeconds::new(1000),
+        )
+        .unwrap();
+    // The open rules land while the task works, after the route took the ask and before the
+    // task replies, so only a read made when the answer is made lists the warning.
+    let landing = Arc::clone(&manager);
+    *script.before_reply.lock().unwrap() = Some(Box::new(move || {
+        landing
+            .submit(
+                config::Command {
+                    id: tadoru_core::CommandId::new("open").unwrap(),
+                    origin: tadoru_core::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: config::Payload::ReplaceFile {
+                        path: "server.toml".into(),
+                        content: format!("retention_days = 7\n{OPEN}"),
+                    },
+                },
+                tadoru_core::UnixSeconds::new(2000),
+            )
+            .unwrap();
+    }));
+    let (status, _, answer) = call(
+        &router,
+        put(Some(&token), &body("/srv/b.p12", PASSWORD), &[]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    let warnings = serde_json::to_value(state.live.warnings()).unwrap();
+    assert_eq!(warnings.as_array().unwrap().len(), 1, "{warnings}");
+    assert_eq!(answer["warnings"], warnings, "{answer}");
+    assert_eq!(
+        answer["waits_for_restart"],
+        serde_json::json!(["retention_days"]),
+        "{answer}"
+    );
+}
+
+/// The schema marks `warnings` required and names `waits_for_restart`, which is not required.
+/// Break: take `warnings` out of the answer type.
+#[test]
+fn the_schema_names_both_members() {
+    let document =
+        serde_json::to_value(<crate::routes::ApiDoc as utoipa::OpenApi>::openapi()).unwrap();
+    let schema = &document["components"]["schemas"]["Pkcs12Changed"];
+    let required = schema["required"].as_array().unwrap();
+    assert!(
+        required.contains(&serde_json::json!("warnings")),
+        "{schema}"
+    );
+    assert!(
+        !required.contains(&serde_json::json!("waits_for_restart")),
+        "{schema}"
+    );
+    assert!(
+        schema["properties"].get("waits_for_restart").is_some(),
+        "{schema}"
     );
 }

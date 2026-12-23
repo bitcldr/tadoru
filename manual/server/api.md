@@ -1370,7 +1370,11 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 {
   "command": "api:4f1c0e2a9b7d3c51e8a6f402",
   "reload": "served",
-  "revision": 12
+  "revision": 12,
+  "waits_for_restart": [
+    "udp_workers"
+  ],
+  "warnings": []
 }
 ```
 
@@ -7908,6 +7912,8 @@ durable.
 | `reason` | [`SecretReloadReason`](#schema-secretreloadreason) | no | Why the reload failed. Present with `reload: failed` alone. |
 | `reload` | [`Pkcs12Reload`](#schema-pkcs12reload) | yes |  |
 | `revision` | integer | yes | The revision in force at the end: the one of the change, or a later one of the same file. |
+| `waits_for_restart` | array of string | no | The settings whose change waits for a restart, as they stand when the answer is made, as the answer of a save lists them. Absent while none waits. Another change can land between this one and the answer, so the list is of the revision that runs then. |
+| `warnings` | array of [`RevisionWarning`](#schema-revisionwarning) | yes | What the revision that runs holds that an operator wants to know, though it passed, as the answer of a save lists it. It is read when the answer is made, as `waits_for_restart` is, so another change that lands first gives the list of its revision. Present also where it is empty, also where nothing changed. |
 
 <a id="schema-pkcs12reload"></a>
 

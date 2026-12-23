@@ -52,6 +52,16 @@ pub struct Pkcs12Changed {
     /// already, and nothing changed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// The settings whose change waits for a restart, as they stand when the answer is made, as
+    /// the answer of a save lists them. Absent while none waits. Another change can land between
+    /// this one and the answer, so the list is of the revision that runs then.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waits_for_restart: Vec<String>,
+    /// What the revision that runs holds that an operator wants to know, though it passed, as the
+    /// answer of a save lists it. It is read when the answer is made, as `waits_for_restart` is, so
+    /// another change that lands first gives the list of its revision. Present also where it is
+    /// empty, also where nothing changed.
+    pub warnings: Vec<settings::revision_warnings::RevisionWarning>,
     pub reload: Pkcs12Reload,
     /// Why the reload failed. Present with `reload: failed` alone.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -77,7 +87,7 @@ pub enum Pkcs12Reload {
     params(("If-Match" = Option<String>, Header, description = "The `ETag` of a read of `GET /api/node`. A stale one refuses the change")),
     request_body(content = Pkcs12Change, description = "Two members, `file` and `password`, each once, and no other", example = json!({"file": "/etc/tadoru/tls/node.p12", "password": "the password of the file"})),
     responses(
-        (status = 200, body = Pkcs12Changed, description = "The file and its password are in force and durable", example = json!({"revision": 12, "command": "api:4f1c0e2a9b7d3c51e8a6f402", "reload": "served"})),
+        (status = 200, body = Pkcs12Changed, description = "The file and its password are in force and durable", example = json!({"revision": 12, "command": "api:4f1c0e2a9b7d3c51e8a6f402", "waits_for_restart": ["udp_workers"], "warnings": [], "reload": "served"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "`unreadable-body`: the body is not the object of two strings. The problem holds nothing of the body. `bad-request`: a bad `If-Match`, or an `Idempotency-Key`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an admin, or a session with no forgery token"),
@@ -265,6 +275,8 @@ fn answer_of(state: &ApiState, answered: Pkcs12Answer) -> axum::response::Respon
             Json(Pkcs12Changed {
                 revision: done.revision.value(),
                 command: done.command.map(|id| id.as_str().to_owned()),
+                waits_for_restart: crate::routes::running_waits(state),
+                warnings: crate::routes::Warned::Listed.warnings(state),
                 reload,
                 reason,
             })

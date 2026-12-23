@@ -217,6 +217,11 @@ change, for example with `sync` after you put the file in place:
 - Where the path is a link, the directory of the file that the link names, and the directories
   above it. The server syncs the directories of the path as written.
 
+The `200` answer gives the `revision`, the `command`, `reload`, and the `warnings` of the revision that
+runs, as the answer of any other save does, present also where the list is empty. It adds
+`waits_for_restart` while a setting waits for a restart, such as one of `udp_workers` or
+`retention_days` that an earlier change left.
+
 Send the same file and password again where an answer did not come: a change that landed answers
 with no change. Where the file at its path changes after the save of the change and before its end,
 the server keeps the staged password, and the next start of the server judges the file there.
