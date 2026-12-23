@@ -308,3 +308,61 @@ async fn an_empty_pin_list_is_no_echo() {
     assert_eq!(revision(&served), before);
     assert!(!file_of(&served, "lone").contains("min_refresh"));
 }
+
+/// A member with pinned TLS primaries and a client certificate of its own goes back to its profile
+/// by one `PATCH` that sends `null` for the three settings. The profile is checked by the chain, a
+/// weaker check than the pins, so with no tag the answer is `428` and nothing is recorded. With the
+/// tag of the read, the three keys leave the file, the other settings of the member stay, and the
+/// read shows the list of the profile with no pin and no certificate. Break: a `null` that leaves
+/// its key in the file.
+#[tokio::test]
+async fn a_member_with_its_own_tls_primaries_goes_back_to_its_profile() {
+    let profile = "tls://ns3.partner.example (192.0.2.73)";
+    let catalog = format!(
+        "{}[[group]]\nname = \"web\"\nprimaries = [\"{profile}\"]\n",
+        catalog(CHAIN)
+    );
+    let own = format!(
+        "{}min_refresh = 600\nprimaries = [\"tls://ns2.partner.example (192.0.2.72)\"]\n\
+         primary_pins = [\"{}\"]\nprimary_client_certificate = true\n",
+        SHOP.replace("fast", "web"),
+        pin(4)
+    );
+    let served = served_with(Role::Operator, &[("catalog", &catalog), ("shop", &own)]);
+    let (tag, row) = read(&served, "shop").await;
+    let secondary = &row["secondary"];
+    assert_eq!(
+        secondary["primaries"],
+        json!(["tls://ns2.partner.example (192.0.2.72)"]),
+        "{row}"
+    );
+    assert_eq!(secondary["primary_pins"], json!([pin(4)]), "{row}");
+    assert_eq!(secondary["primary_client_certificate"], true, "{row}");
+
+    let back = json!({
+        "primaries": null,
+        "primary_pins": null,
+        "primary_client_certificate": null,
+    });
+    let before = revision(&served);
+    let (status, answer) = patched(&served, "shop", &back, None).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{answer}");
+    assert_eq!(answer["type"], "/problems/channel-downgrade", "{answer}");
+    assert_eq!(revision(&served), before);
+    assert_eq!(file_of(&served, "shop"), own);
+
+    let (status, answer) = patched(&served, "shop", &back, Some(&tag)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(revision(&served), before + 1, "{answer}");
+    let file = file_of(&served, "shop");
+    for key in ["primaries", "primary_pins", "primary_client_certificate"] {
+        assert!(!file.contains(key), "{key} is in {file}");
+    }
+    assert!(file.contains("member_groups = [\"web\"]"), "{file}");
+    assert!(file.contains("min_refresh = 600"), "{file}");
+    let (_, row) = read(&served, "shop").await;
+    let secondary = &row["secondary"];
+    assert_eq!(secondary["primaries"], json!([profile]), "{row}");
+    assert_eq!(secondary["primary_pins"], Value::Null, "{row}");
+    assert_eq!(secondary["primary_client_certificate"], false, "{row}");
+}
