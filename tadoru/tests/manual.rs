@@ -9,7 +9,7 @@
 //! `manual/server/configuration.md` in `crates/settings/src/raw.rs`, `manual/server/cli.md` in
 //! `tadoru/src/main.rs`, and the generated `manual/server/api.md` in
 //! `crates/api/src/reference.rs`. `manual/server/observability.md` names every metric, and the
-//! names live in six crates, so its test is here and reads their `telemetry.rs` files.
+//! names live in many crates, so its tests are here, in `manual/metrics.rs`, and read the sources.
 //! `manual/server/crates.md` names every crate of `crates/`, and its test is here too, because the
 //! list is the directory and no one crate owns it.
 
@@ -18,6 +18,9 @@
 #![allow(clippy::expect_used)]
 
 use std::path::PathBuf;
+
+#[path = "manual/metrics.rs"]
+mod metrics;
 
 /// The `manual/` directory, from this crate. It holds the index of the manual, `README.md`.
 fn manual() -> PathBuf {
@@ -181,95 +184,6 @@ fn no_page_says_that_the_server_makes_no_member() {
                 "manual/{name} still says that the server {claim:?}"
             );
         }
-    }
-}
-
-/// Every metric name that the scanned files of the workspace declare, sorted.
-///
-/// A metric is a `pub const` whose value starts with `dns_`, which is how each crate names the
-/// metrics it records, in its `telemetry.rs`, the store of the accounts in `auth.rs`, and the serial
-/// witness in `witness.rs`. The files are read as text, because eight crates hold the names and
-/// none of them depends on the others.
-fn metric_names() -> Vec<String> {
-    let crates = manual()
-        .parent()
-        .expect("the workspace root is one directory up")
-        .join("crates");
-    let mut names = Vec::new();
-    // The telemetry module of each crate, and the stores of the accounts and of the
-    // serial witness, whose names live beside them.
-    let files = std::fs::read_dir(&crates)
-        .expect("crates/ is there")
-        .map(|entry| {
-            entry
-                .expect("a directory entry")
-                .path()
-                .join("src/telemetry.rs")
-        })
-        .chain([
-            crates.join("state/src/auth.rs"),
-            crates.join("state/src/witness.rs"),
-        ]);
-    for telemetry in files {
-        let Ok(text) = std::fs::read_to_string(&telemetry) else {
-            continue;
-        };
-        for line in text.lines() {
-            let Some(rest) = line.trim().strip_prefix("pub const ") else {
-                continue;
-            };
-            let Some((_, value)) = rest.split_once(": &str = \"") else {
-                continue;
-            };
-            if let Some(name) = value.strip_suffix("\";")
-                && name.starts_with("dns_")
-            {
-                names.push(name.to_string());
-            }
-        }
-    }
-    names.sort();
-    names.dedup();
-    assert!(
-        names.len() > 50,
-        "the telemetry files name almost no metric"
-    );
-    names
-}
-
-/// `manual/server/observability.md` lists every metric, and no metric that is not there.
-///
-/// The page has one table row per metric, with the name alone in the first cell. A row of
-/// another table, such as an alert, holds an expression there and is not read. A metric that
-/// arrives without its row fails here, and so does a row for a metric that went away.
-#[test]
-fn the_page_of_metrics_names_every_metric() {
-    let page = std::fs::read_to_string(server().join("observability.md"))
-        .expect("manual/server/observability.md reads");
-    let rows: Vec<String> = page
-        .lines()
-        .filter_map(|line| line.strip_prefix("| `"))
-        .filter_map(|rest| rest.split_once('`'))
-        .map(|(name, _)| name.to_string())
-        .filter(|name| {
-            name.starts_with("dns_")
-                && name.chars().all(|character| {
-                    character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
-                })
-        })
-        .collect();
-    let names = metric_names();
-    for name in &names {
-        assert!(
-            rows.contains(name),
-            "manual/server/observability.md has no row for the metric {name}"
-        );
-    }
-    for row in &rows {
-        assert!(
-            names.contains(row),
-            "manual/server/observability.md has a row for {row}, which no scanned file declares"
-        );
     }
 }
 

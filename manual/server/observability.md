@@ -606,7 +606,8 @@ These queries answer the usual questions:
 The histogram of `dns_query_duration_seconds` has bucket edges from 50 microseconds to 5 seconds,
 so a cached answer and a slow walk fall in different buckets. The histogram of
 `dns_zone_witness_sync_seconds` has edges from 0.5 milliseconds to 5 seconds, and the one of
-`dns_zonemd_verification_seconds` from 1 millisecond to 30 seconds.
+`dns_zonemd_verification_seconds` from 1 millisecond to 30 seconds. The one of
+`dns_querylog_sync_seconds` has edges from 1 millisecond to 10 seconds.
 
 These alerts catch what goes wrong most often:
 
@@ -641,12 +642,16 @@ These alerts catch what goes wrong most often:
 
 A counter only goes up, and its name ends in `_total`. A gauge says a value now. A histogram counts
 how long something took, in buckets, and Prometheus reads it as `_bucket`, `_sum` and `_count`.
-`dns_query_duration_seconds`, `dns_zone_witness_sync_seconds` and `dns_zonemd_verification_seconds`
-are the three histograms. A summary
+`dns_query_duration_seconds`, `dns_zone_witness_sync_seconds`, `dns_zonemd_verification_seconds` and
+`dns_querylog_sync_seconds` are the four histograms. A summary
 also measures how long something took, but the server works out its quantiles itself. It comes as
 series with a `quantile` label, from 0 to 1, beside `_sum` and `_count`, and it has no `_bucket`
-series. A summary of one server cannot be added to the summary of another. A time is in seconds, and
-a point in time is a Unix time in seconds.
+series. `dns_upstream_duration_seconds` is the one summary. Its quantiles cover about the last
+minute, and its `_sum` and `_count` cover the time since the start. After a minute with no
+usable answer from an upstream, the quantiles of that upstream read 0. That means no usable answer,
+not a fast one. A reply with a failure code, such as SERVFAIL, is not usable. A summary of one
+server cannot be added to the summary of another. A time is in seconds, and a point in time is a
+Unix time in seconds.
 
 ### Queries and answers
 

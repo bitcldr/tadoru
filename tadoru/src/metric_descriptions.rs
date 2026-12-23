@@ -78,7 +78,6 @@ pub(crate) fn register() {
         pipeline::UDP_DATAGRAMS => "Datagrams that a UDP worker reads from its socket, by listener address and worker.",
         pipeline::UDP_DROPPED => "Datagrams that a UDP worker reads and drops, by listener address, worker, and reason.",
         pipeline::UDP_KERNEL_DROPS => "Datagrams that the Linux kernel drops before a UDP worker reads them, by listener address and worker.",
-        server::UDP_SOCKET_BUFFER => "The receive or send buffer of the UDP sockets of a DNS listener in bytes, as the kernel gave it, by address and direction.",
         pipeline::TCP_REFUSED => "TCP connections refused because the server reached its connection limit.",
         pipeline::TCP_TIMEOUTS => "Connections that a timeout ends, by transport and timeout kind.",
         pipeline::TLS_HANDSHAKE_FAILURES => "DNS over TLS handshakes that fail, by reason.",
@@ -192,6 +191,7 @@ pub(crate) fn register() {
         resolver::TSIG_REPLIES => "Replies to a request that the server signed with a TSIG key, by outcome: valid, unsigned, badsig, badtime, or error from the peer.",
     );
     descriptions!(describe_gauge,
+        server::UDP_SOCKET_BUFFER => "The receive or send buffer of the UDP sockets of a DNS listener in bytes, as the kernel gave it, by address and direction.",
         pipeline::TRANSFERS_IN_FLIGHT => "Zone transfers that stream now.",
         pipeline::ZONE_DIFFERENCES => "Changes of the zones that the server keeps in memory to answer IXFR.",
         pipeline::ZONE_DIFFERENCES_BYTES => "Memory of the changes kept to answer IXFR, in bytes, under a limit of 64 MiB.",
