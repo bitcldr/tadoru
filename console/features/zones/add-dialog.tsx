@@ -20,6 +20,7 @@ import type { Problem } from "@/lib/api/problem"
 import { addZone, importZone, type NewZoneKind } from "@/lib/api/zones"
 import { sendKeyed } from "@/lib/drafts/save"
 import { type FileError, fileTooLarge } from "@/lib/file-text"
+import type { Phrase } from "@/lib/phrase"
 import {
   type AddDraft,
   addBody,
@@ -38,6 +39,7 @@ import {
   withId,
   withKind,
   withName,
+  zoneWarnings,
   type ZonePending,
 } from "@/features/zones/add"
 import { fileProblem, IMPORT_LIMIT, importProblem, importText } from "@/features/zones/import/import"
@@ -60,8 +62,8 @@ type AddZoneProps = {
   onOpenChange: (open: boolean) => void
   // The pending change of the page, so a resend after "unknown" keeps its key.
   pendingRef: React.RefObject<ZonePending>
-  // Shows the toast of an added zone and reads the list again.
-  onAdded: (name: string, revision: number) => void
+  // Shows the toast of an added zone, with what the server warns of in it.
+  onAdded: (name: string, revision: number, warnings: Phrase[]) => void
   signal: () => AbortSignal
 }
 
@@ -230,7 +232,8 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
       // A drawer that closed during the send, and maybe opened again, stays
       // as it is.
       if (!closed) onClose()
-      onAdded(body.name, outcome.answer.revision)
+      const { revision, warnings } = outcome.answer
+      onAdded(body.name, revision, zoneWarnings(body.id, warnings, ("primaries" in body ? body.primaries : null) ?? []))
       return
     }
     const result = zoneOutcome("add", outcome, body.name)

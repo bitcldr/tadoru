@@ -1,10 +1,11 @@
 // The panel "Members" of a secondary catalog: where the catalog stands, the names and the limit
 // that it makes its members inside, a change that waits, its last sync, the members that it made,
 // and the zones of its list that it refused. A secondary catalog copies a catalog zone of another
-// server, and its sync makes and deletes the members, so nothing here changes one. The component
+// server, and its sync makes and deletes the members, so nothing here changes one. A user can only release a
+// change that waits (release.ts). The component
 // calls `t`, so this file gives keys of common.json and no English, except the words of the
 // server. The server gives times in seconds since the Unix epoch.
-import type { ConsumerRow, ZoneRow } from "../../../lib/api/zones.ts"
+import type { ConsumerRow, HeldRow, ZoneRow } from "../../../lib/api/zones.ts"
 import { formatDateTime } from "../../../lib/format.ts"
 import { SECOND_MS } from "../../../lib/hours.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
@@ -20,7 +21,8 @@ export type RefusedMember = { name: string; why: Phrase }
 // - `reason`: the words of the server for a state that needs them. A change that waits has its own
 //   row in place of them, because the server gives only a code there.
 // - `names`: the names at or below which the catalog makes members, with "." for every name.
-// - `held`: the change that waits for the operator: why, and its counts.
+// - `held`: the change that waits for the operator: why, its counts, and the plan as the server
+//   gives it, for the release.
 // - `lastSync`: the last sync, with its counts where it has some to tell, or null before the first since the start of the server.
 // - `freesAt`: when a sync that waits for the bound of the day can run, or null.
 // - `refused` and `more`: the zones that the last plan refused, and how many the read leaves out.
@@ -29,7 +31,7 @@ export type MadeMembers = {
   reason: string | null
   names: string[]
   limit: number
-  held: { why: Phrase; counts: Phrase } | null
+  held: { why: Phrase; counts: Phrase; plan: HeldRow } | null
   lastSync: { at: string; outcome: StateWord; counts: Phrase | null } | null
   freesAt: string | null
   rows: MemberRow[]
@@ -92,14 +94,25 @@ export function consumerOf(zone: Pick<ZoneRow, "catalog">): ConsumerRow | null {
   return typeof catalog === "object" && "state" in catalog ? catalog : null
 }
 
-export function madeMembers(row: ConsumerRow): MadeMembers {
-  const { state, last_sync: last } = row
+// The state of `row` with what the zone itself says. The server plans the catalog again only a moment
+// after a turn off or a turn on, so the read right after it can still hold the state of before.
+function stateNow(row: ConsumerRow, enabled: boolean): ConsumerRow["state"] {
+  if (!enabled) return "off"
+  return row.state === "off" ? "pending" : row.state
+}
+
+// `enabled` is that of the zone.
+export function madeMembers(row: ConsumerRow, enabled: boolean): MadeMembers {
+  const { last_sync: last } = row
+  const state = stateNow(row, enabled)
+  // The reason and the time of a sync belong to the state of the read.
+  const moved = state !== row.state
   const time = (seconds: number) => formatDateTime(seconds * SECOND_MS)
   // The read can keep the plan of before in another state, such as over the limit.
   const held = state === "held" ? row.held : null
   return {
     state: stateOf("zones.made.stateOf", STATES, state),
-    reason: held === null ? (row.reason ?? null) : null,
+    reason: held === null && !moved ? (row.reason ?? null) : null,
     names: row.member_names.map(zoneName),
     limit: row.max_members,
     held:
@@ -117,6 +130,7 @@ export function madeMembers(row: ConsumerRow): MadeMembers {
                 members: held.members,
               },
             },
+            plan: held,
           },
     lastSync:
       last === undefined
@@ -126,7 +140,7 @@ export function madeMembers(row: ConsumerRow): MadeMembers {
             outcome: stateOf("zones.made.syncOf", OUTCOMES, last.outcome),
             counts: last.outcome === "applied" ? syncCounts(last) : null,
           },
-    freesAt: row.frees_at === undefined ? null : time(row.frees_at),
+    freesAt: row.frees_at === undefined || moved ? null : time(row.frees_at),
     rows: row.members.map((member) => {
       const name = withoutFinalDot(member.name)
       return {

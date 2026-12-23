@@ -23,10 +23,16 @@ export function saved(message: string, action?: ToastAction, description?: strin
 }
 
 // A change that took only in part, or whose outcome is not known, such as a password saved whose
-// certificate did not reload. The second line says why. The action is optional, such as "Remove
-// again" after a remove whose outcome is not known.
-export function warned(message: string, description?: string, action?: ToastAction): void {
-  const options = { ...(description ? { description } : {}), ...(action ? { action } : {}) }
+// certificate did not reload. Or a change that the server warns of, such as a zone added whose
+// copy no key signs. The second line says why. The action is optional, such as "Remove
+// again" after a remove whose outcome is not known. The toast gets a duration only where the caller
+// gives one, as in info.
+export function warned(message: string, description?: string, action?: ToastAction, duration?: number): void {
+  const options = {
+    ...(description ? { description } : {}),
+    ...(action ? { action } : {}),
+    ...(duration === undefined ? {} : { duration }),
+  }
   toast.warning(message, Object.keys(options).length > 0 ? options : undefined)
 }
 

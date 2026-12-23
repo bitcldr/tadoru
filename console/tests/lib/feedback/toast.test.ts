@@ -151,6 +151,15 @@ test("warned with an action passes its label and its callback to Sonner", () => 
   ])
 })
 
+test("warned takes a time to stay from its caller alone", () => {
+  const warning = mock.method(toast, "warning", () => 1)
+  warned("Zone cat.example added", "No shared key signs the copy.", undefined, 10_000)
+  assert.deepEqual(warning.mock.calls[0]?.arguments, [
+    "Zone cat.example added",
+    { description: "No shared key signs the copy.", duration: 10_000 },
+  ])
+})
+
 // A done toast wrote no revision, so it has no action, even where the page gives one.
 test("notify shows a done notice as a success with no action, and a warning with its second line", () => {
   const success = mock.method(toast, "success", () => 1)

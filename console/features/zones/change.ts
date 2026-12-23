@@ -16,18 +16,31 @@ export type ReadZone = { data: ZoneRow; at: number; etag: string | undefined }
 // The changes that ask first, and the keys of their question.
 export type Question = "turnOff" | "freeze" | "remove"
 
+// `members` is how many members a secondary catalog made, which its removal
+// deletes too. The caller gives the count to the words.
 export function questionKeys(
   question: Question,
   kind?: ZoneRow["kind"],
+  members = 0,
 ): { title: string; description: string; action: string } {
   switch (question) {
-    case "turnOff":
-      return { title: "zones.turnOffTitle", description: "zones.turnOffDescription", action: "zones.turnOff" }
+    case "turnOff": {
+      // The members of a secondary catalog stay as they are.
+      const description = kind === "secondary_catalog" ? "zones.made.turnOffDescription" : "zones.turnOffDescription"
+      return { title: "zones.turnOffTitle", description, action: "zones.turnOff" }
+    }
     case "freeze":
       return { title: "zones.freezeTitle", description: "zones.freezeDescription", action: "zones.freeze" }
     case "remove": {
-      // A catalog zone adds what its secondaries do.
-      const description = kind === "catalog" ? "zones.catalog.removeDescription" : "zones.removeDescription"
+      // A catalog zone adds what its secondaries do, and a secondary catalog takes its members along.
+      const description =
+        kind === "catalog"
+          ? "zones.catalog.removeDescription"
+          : kind !== "secondary_catalog"
+            ? "zones.removeDescription"
+            : members === 0
+              ? "zones.made.removeDescriptionNone"
+              : "zones.made.removeDescription"
       return { title: "zones.removeTitle", description, action: "zones.remove" }
     }
   }

@@ -281,8 +281,9 @@ export function recordMenu(line: RecordLine, apex: string): RecordMenuItem[] {
 export type RowMenu = "remove" | "thawFirst" | "none"
 
 export function rowMenu(row: Pick<ZoneRow, "kind" | "state">, role: Role | null): RowMenu {
-  if (role === null || !canWrite(role) || (row.kind !== "primary" && row.kind !== "catalog")) return "none"
-  return canChangeZone(row, role) ? "remove" : "thawFirst"
+  if (role === null || !canWrite(role)) return "none"
+  if (canChangeZone(row, role)) return "remove"
+  return row.kind === "primary" ? "thawFirst" : "none"
 }
 
 // One item of the menu of the page of a zone, in the order it shows.
@@ -312,6 +313,7 @@ export type ZoneMenuItem =
 // removal, which the server refuses for a frozen zone. A catalog zone gets
 // "Turn off" or "Turn on" and "Remove zone" alone: the server builds its
 // records, and refuses a freeze, an import, a replace and a change of kind.
+// A secondary catalog gets the same: its records are a copy.
 export function zoneMenu(
   zone: Pick<ZoneRow, "kind" | "state" | "enabled" | "stub" | "made_by">,
   role: Role | null,
@@ -319,7 +321,8 @@ export function zoneMenu(
   if (role === null || !canWrite(role)) return []
   if (zone.kind === "stub") return zone.stub === undefined ? [] : ["convert"]
   if (zone.kind === "secondary") return zone.made_by === undefined ? ["convert"] : []
-  if (zone.kind === "catalog") return [zone.enabled ? "turnOff" : "turnOn", "remove"]
+  if (zone.kind === "catalog" || zone.kind === "secondary_catalog")
+    return [zone.enabled ? "turnOff" : "turnOn", "remove"]
   if (zone.kind !== "primary") return []
   if (!canChangeZone(zone, role)) return ["thaw", "thawFirst"]
   const replace = zone.state === "dynamic" ? "updatesOnServer" : "replace"

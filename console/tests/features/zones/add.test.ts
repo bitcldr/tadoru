@@ -22,6 +22,7 @@ import {
   withId,
   withKind,
   withName,
+  zoneWarnings,
   type ZonePending,
 } from "../../../features/zones/add.ts"
 
@@ -547,4 +548,36 @@ test("the most members need a whole number, which the server then checks, on a s
   for (const text of ["ten", "1.5", "-1", "1e2", "0x10", "9999999999"]) assert.equal(bad(text), true, text)
   for (const text of ["", " ", "0", " 20 ", "201"]) assert.equal(bad(text), false, text)
   assert.equal(bad("ten", SECONDARY), false)
+})
+
+test("the warnings of an add are those of the file of its zone, and an unsigned catalog has the words of the console", () => {
+  const file = "zones/cat/zone.toml"
+  const warnings = [
+    { file: "server.toml", code: "zone_reach_default", detail: "of the node" },
+    { file: "zones/cat-2/zone.toml", code: "catalog_unsigned", detail: "of another zone" },
+    { file, code: "catalog_unsigned", detail: "catalog cat takes its members over an unsigned transfer" },
+    { file, code: "catalog_members_unsigned", detail: "x" },
+    { file, code: "notify_wide", detail: "the words of the server" },
+    { file, code: "notify_wide", detail: "A sentence." },
+  ] as const
+  assert.deepEqual(zoneWarnings("cat", warnings, ["192.0.2.53"]), [
+    { key: "zones.addWarnings.catalogUnsigned", values: {} },
+    { key: "zones.addWarnings.catalogMembersUnsigned", values: {} },
+    { key: "zones.addWarnings.other", values: { detail: "the words of the server." } },
+    { key: "zones.addWarnings.other", values: { detail: "A sentence." } },
+  ])
+  assert.deepEqual(zoneWarnings("cat", [], []), [])
+})
+
+test("a catalog with no shared key has no warning where each primary is encrypted", () => {
+  const file = "zones/cat/zone.toml"
+  const warnings = [
+    { file, code: "catalog_unsigned", detail: "x" },
+    { file, code: "catalog_members_unsigned", detail: "x" },
+  ] as const
+  const keys = (...primaries: string[]) => zoneWarnings("cat", warnings, primaries).map(({ key }) => key)
+  const members = "zones.addWarnings.catalogMembersUnsigned"
+  assert.deepEqual(keys("tls://ns1.example", "quic://192.0.2.53"), [members])
+  assert.deepEqual(keys("tls://ns1.example", "192.0.2.53"), ["zones.addWarnings.catalogUnsigned", members])
+  assert.deepEqual(keys(), ["zones.addWarnings.catalogUnsigned", members])
 })

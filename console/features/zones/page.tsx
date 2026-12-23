@@ -84,15 +84,18 @@ export function Zones() {
             onOpenChange={setAdding}
             pendingRef={pending}
             signal={alive}
-            onAdded={(name, revision) =>
-              savedToast(name === ROOT_NAME ? "zones.localRoot.added" : "zones.added", name, revision)
+            onAdded={(name, revision, warnings) =>
+              savedToast(name === ROOT_NAME ? "zones.localRoot.added" : "zones.added", name, revision, {}, warnings)
             }
           />
           <Ask
             open={remove.open}
             onOpenChange={remove.setOpen}
             question={t("zones.removeTitle", { name: remove.asked?.name ?? "" })}
-            description={t(questionKeys("remove", remove.asked?.kind).description, { name: remove.asked?.name ?? "" })}
+            description={t(questionKeys("remove", remove.asked?.kind, remove.asked?.members).description, {
+              name: remove.asked?.name ?? "",
+              count: remove.asked?.members ?? 0,
+            })}
             action={t("zones.remove")}
             onConfirm={remove.confirm}
           />

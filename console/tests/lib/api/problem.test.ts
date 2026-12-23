@@ -237,3 +237,17 @@ test("a refusal of a removal of a catalog zone keeps the ids of its zones, and a
     assert.equal("zones" in read, false, JSON.stringify(zones))
   }
 })
+
+test("a 409 catalog-moved keeps the plan that waits now, and null where none waits", async () => {
+  const plan = { reason: "removals", serial: 9, digest: "d", adds: 0, removes: 4, changes: 1, members: 5 }
+  const read = async (more: object) => {
+    const document = { type: "/problems/catalog-moved", title: "Another plan", status: 409, ...more }
+    return toProblem(answer(JSON.stringify(document), 409, PROBLEM_JSON))
+  }
+  assert.deepEqual((await read({ held: { ...plan, newer: 1 } })).held, plan)
+  assert.equal((await read({ held: null })).held, null)
+  const broken = Object.keys(plan).map((part) => ({ held: { ...plan, [part]: undefined } }))
+  for (const more of [{}, { held: "d" }, ...broken]) {
+    assert.equal(Object.hasOwn(await read(more), "held"), false, JSON.stringify(more))
+  }
+})

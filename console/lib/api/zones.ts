@@ -2,7 +2,8 @@
 // records in pages and change them, export it as a zone file, and freeze and
 // thaw it. Also make a zone from a zone file, replace the records of one, and
 // import the records of a zone file into one. Change the kind of a zone, check
-// that change first, ask a learned stub to refresh, and resume the zone clock.
+// that change first, ask a learned stub to refresh, release the plan of a
+// secondary catalog that waits, and resume the zone clock.
 // The client sends the forgery token. Tests give their own fetch as the last
 // parameter.
 import type { QueryFunctionContext } from "@tanstack/query-core"
@@ -23,6 +24,7 @@ import {
   patch,
   records,
   refresh,
+  release,
   resume,
   thaw,
 } from "./gen/sdk.gen.ts"
@@ -72,6 +74,9 @@ export type CopyTryOutcome = Gen.CopyTryOutcome
 export type CatalogRow = Gen.CatalogRow
 export type CatalogMemberRow = Gen.CatalogMemberRow
 export type ConsumerRow = Gen.ConsumerRow
+export type HeldRow = Gen.HeldRow
+export type Released = Gen.Released
+export type RevisionWarning = Gen.RevisionWarning
 export type ZoneExpiryRow = Gen.ZoneExpiryRow
 export type ZoneClockResumed = Gen.ZoneClockResumed
 
@@ -272,6 +277,19 @@ export function refreshZone(
   full = false,
 ): Promise<Result<RefreshAsked>> {
   return call(refresh({ path: { id }, ...(full ? { body: { full: true } } : {}), signal, fetch: send }))
+}
+
+// Releases the plan of the secondary catalog `id` that waits for the operator:
+// the server applies the plan of this digest alone, and refuses the release
+// where another plan waits. The route reads no key and no If-Match, and a
+// digest that applied waits no more, so a second send never applies a second plan.
+export function releasePlan(
+  id: string,
+  digest: string,
+  signal?: AbortSignal,
+  send?: typeof fetch,
+): Promise<Result<Released>> {
+  return call(release({ path: { id }, body: { digest }, signal, fetch: send }))
 }
 
 // Resumes the zone clock of this node: the server trusts the wall clock as it

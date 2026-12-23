@@ -312,7 +312,7 @@ test("zoneMenu is empty for a viewer, no role, a stub with no source and a kind 
   assert.deepEqual(zoneMenu(live, "viewer"), [])
   assert.deepEqual(zoneMenu(live, null), [])
   assert.deepEqual(zoneMenu({ kind: "stub", state: "static", enabled: true }, "admin"), [])
-  assert.deepEqual(zoneMenu({ kind: "secondary_catalog", state: "static", enabled: true }, "admin"), [])
+  assert.deepEqual(zoneMenu({ kind: "local_root", state: "static", enabled: true }, "admin"), [])
   assert.deepEqual(zoneMenu({ ...STUB, kind: "stub", state: "static", enabled: true }, "viewer"), [])
 })
 
@@ -431,12 +431,19 @@ test("a catalog zone has its kind word and the gray state of its build, and a se
   assert.equal(zoneState(zone({ ...CATALOG, serving: "stopped" }), NOW).color, "crimson")
 })
 
-test("the menus of a catalog zone: a turn and the removal for a writer, nothing for a viewer", () => {
-  assert.deepEqual(zoneMenu(zone(CATALOG), "operator"), ["turnOff", "remove"])
-  assert.deepEqual(zoneMenu(zone({ ...CATALOG, enabled: false }), "admin"), ["turnOn", "remove"])
-  assert.deepEqual(zoneMenu(zone(CATALOG), "viewer"), [])
-  assert.equal(rowMenu(zone(CATALOG), "operator"), "remove")
-  assert.equal(rowMenu(zone(CATALOG), "viewer"), "none")
+test("the menus of both kinds of catalog: a turn and the removal for a writer, nothing for a viewer", () => {
+  for (const kind of ["catalog", "secondary_catalog"] as const) {
+    const catalog = { ...CATALOG, kind }
+    for (const role of ["operator", "admin"] as const) {
+      assert.deepEqual(zoneMenu(zone(catalog), role), ["turnOff", "remove"], kind)
+      assert.deepEqual(zoneMenu(zone({ ...catalog, enabled: false }), role), ["turnOn", "remove"], kind)
+      assert.equal(rowMenu(zone(catalog), role), "remove", kind)
+    }
+    assert.deepEqual(zoneMenu(zone(catalog), "viewer"), [], kind)
+    assert.equal(rowMenu(zone(catalog), "viewer"), "none", kind)
+  }
+  // The list gives no menu to a secondary, also to a member that a catalog made.
+  assert.equal(rowMenu({ kind: "secondary", state: "static" }, "admin"), "none")
 })
 
 test("a catalog zone that is off never says to turn it on to change its records, and its changes wait for its kind", () => {

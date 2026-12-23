@@ -274,7 +274,6 @@ function ZoneBody({ id }: { id: string }) {
   const stub = zone.data.kind === "stub"
   const showsRecords = readsRecords(zone.data.kind)
   const menu = zoneMenu(zone.data, role)
-  const keys = questionKeys(change.asked ?? "turnOff", zone.data.kind)
   const catalog = zone.data.kind === "catalog"
   // A read of one zone gives the local root with its sources. A read with no sources draws no panel.
   const rootPanel = zone.data.kind === "local_root" ? localRootPanel(zone.data) : null
@@ -282,6 +281,8 @@ function ZoneBody({ id }: { id: string }) {
   const copyRow = copiesZone(zone.data.kind) ? zone.data.secondary : undefined
   // A read of one zone gives a secondary catalog with its members and its last plan.
   const consumer = consumerOf(zone.data)
+  const memberCount = consumer?.members.length ?? 0
+  const keys = questionKeys(change.asked ?? "turnOff", zone.data.kind, memberCount)
   const refreshControl = canRefresh(zone.data, role)
     ? {
         asking: refresh.asking,
@@ -415,7 +416,9 @@ function ZoneBody({ id }: { id: string }) {
     members: (
       <>
         {zone.data.kind === "catalog" ? <MembersPanel zone={zone.data} tag={zone.etag} /> : null}
-        {consumer === null ? null : <MadeMembersPanel id={id} made={madeMembers(consumer)} />}
+        {consumer === null ? null : (
+          <MadeMembersPanel id={id} name={header.name} made={madeMembers(consumer, zone.data.enabled)} />
+        )}
         <TransfersPanel zone={zone.data} tag={zone.etag} />
       </>
     ),
@@ -584,7 +587,7 @@ function ZoneBody({ id }: { id: string }) {
             open={change.open}
             onOpenChange={change.setOpen}
             question={t(keys.title, { name: header.name })}
-            description={t(keys.description, { name: header.name })}
+            description={t(keys.description, { name: header.name, count: memberCount })}
             action={t(keys.action)}
             onConfirm={change.confirm}
           />

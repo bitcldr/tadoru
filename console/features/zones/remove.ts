@@ -5,10 +5,12 @@ import { BAD_BODY_PROBLEM_TYPE, consoleProblem, type Problem } from "../../lib/a
 import type { Result } from "../../lib/api/client.ts"
 import type { ZoneRow } from "../../lib/api/zones.ts"
 import type { Notice } from "../../lib/feedback/toast.ts"
+import { consumerOf } from "./catalog/made-members.ts"
 
 export type AfterZoneRead =
-  // The question opens for this zone, and the removal sends this tag.
-  | { kind: "ask"; tag: string }
+  // The question opens for this zone, and the removal sends this tag. `members` is how many members
+  // a secondary catalog made at that tag, and 0 for every other kind.
+  | { kind: "ask"; tag: string; members: number }
   // A toast, and a read of the list again where `reload` is true.
   | { kind: "toast"; notice: Notice; reload: boolean }
 
@@ -16,7 +18,9 @@ export type AfterZoneRead =
 // as it is. An answer with no tag cannot guard a removal, so it is a failure.
 export function afterZoneRead(result: Result<ZoneRow>, name: string): AfterZoneRead {
   if (result.ok) {
-    if (result.etag !== undefined) return { kind: "ask", tag: result.etag }
+    if (result.etag !== undefined) {
+      return { kind: "ask", tag: result.etag, members: consumerOf(result.data)?.members.length ?? 0 }
+    }
     return toastOf(noTagProblem())
   }
   if (result.problem.status === 404) {

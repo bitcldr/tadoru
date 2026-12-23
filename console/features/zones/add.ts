@@ -1,10 +1,18 @@
 // The rules of the Add dialog and of the keys of the zone changes. The
 // component keeps the text that the user typed, and these functions turn
 // it into the body.
-import type { NewImport, NewStubServer, NewZone, NewZoneKind, SerialScheme } from "../../lib/api/zones.ts"
+import type {
+  NewImport,
+  NewStubServer,
+  NewZone,
+  NewZoneKind,
+  RevisionWarning,
+  SerialScheme,
+} from "../../lib/api/zones.ts"
 import type { Pending } from "../../lib/drafts/draft.ts"
 import { keyFor, pendingAfter } from "../../lib/drafts/key.ts"
 import type { SentOutcome } from "../../lib/drafts/save.ts"
+import type { Phrase } from "../../lib/phrase.ts"
 import { nameFromFile } from "./import/import.ts"
 import type { ZoneAction } from "./outcome.ts"
 import { idFromName, insideZone, needsAddresses } from "./view.ts"
@@ -367,4 +375,28 @@ export function dropPending(pending: ZonePending, action: ZoneAction, id: string
   const next = new Map(pending)
   next.delete(slotOf(action, id))
   return next
+}
+
+// The warnings whose words the console says itself, because the words of the
+// server name a key of the file and not a field of the form.
+const WARNINGS: ReadonlyMap<RevisionWarning["code"], string> = new Map([
+  ["catalog_unsigned", "zones.addWarnings.catalogUnsigned"],
+  ["catalog_members_unsigned", "zones.addWarnings.catalogMembersUnsigned"],
+])
+
+// What the server warns of in the zone `id` after its add, as sentences. The
+// answer lists the warnings of the whole configuration, so those of another file stay out. The
+// server warns of a catalog with no shared key for every transport. Over TLS or QUIC the certificate
+// check protects the copy, so nothing is wrong where every one of `primaries`, the entries that the
+// body sent, is encrypted.
+export function zoneWarnings(id: string, warnings: readonly RevisionWarning[], primaries: readonly string[]): Phrase[] {
+  const encrypted = primaries.length > 0 && primaries.every((primary) => /^(tls|quic):\/\//.test(primary))
+  return warnings
+    .filter((warning) => warning.file === `zones/${id}/zone.toml`)
+    .filter((warning) => !(encrypted && warning.code === "catalog_unsigned"))
+    .map(({ code, detail }): Phrase => {
+      const key = WARNINGS.get(code)
+      if (key !== undefined) return { key, values: {} }
+      return { key: "zones.addWarnings.other", values: { detail: /[.!?]$/.test(detail) ? detail : `${detail}.` } }
+    })
 }

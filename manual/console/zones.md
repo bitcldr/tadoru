@@ -266,6 +266,11 @@ Click "Add zone" in the panel. The page then shows the toast "Zone home.arpa add
 History", closes the panel and reads the list again. For a local root, the toast says "Local root
 added".
 
+If the server warns of something in the new zone, the toast has the yellow-brown mark of a warning,
+stays 10 seconds and says what it is. The zone is there, and it works. For example, a secondary
+catalog with no shared key, whose primaries are not all over TLS or QUIC, says "No shared key signs
+the copy of the catalog, so a forged copy can add or remove members." Most other warnings show in the words of the server.
+
 The field "Zone file" refuses these cases with a red line under it, and moves the focus to "Choose
 a file". The panel sends nothing:
 
@@ -310,7 +315,8 @@ comes, and the panel waits for it before it sends.
 
 ## Remove a zone
 
-An operator and an admin see a menu button at the end of each primary row and each catalog row. Its name for a screen
+An operator and an admin see a menu button at the end of the row of each primary zone, each catalog
+zone and each secondary catalog. Its name for a screen
 reader is "More actions for home.arpa". Click it, then click "Remove zone".
 
 - A stub zone has no menu.
@@ -321,6 +327,10 @@ the zone
 home.arpa?" The server stops answering for the zone. It deletes the files of the zone and keeps
 its journal, the file where it writes the changes of the zone. Click "Remove zone" to go on, or
 "Cancel".
+
+A secondary catalog goes with each member that it made, in one change. The question gives their
+count, such as "The server stops answering for catalog.partner.example and for the 12 zones that it
+made." To keep the members, turn the catalog off instead ([Change a zone](#change-a-zone)).
 
 After the removal, the page shows the toast "Zone home.arpa removed" with "Show in History", and
 reads the list again.
@@ -805,9 +815,10 @@ for [a secondary zone](#a-secondary-zone). Under it are the tabs "Members" and "
 "Members" has the panels "Members" and "Transfers and NOTIFY"
 ([Transfers and NOTIFY](#transfers-and-notify)).
 
-Each role sees the panel "Members", with the count of the members beside its title. It has no button
-and no menu, because the primary decides the list. To add or remove a member, change the catalog on
-its primary. The panel starts with these rows:
+Each role sees the panel "Members", with the count of the members beside its title. No role
+can change a member here, because the primary decides the list. To add or remove a member, change the catalog on
+its primary. An operator and an admin can release a change that waits. The panel starts with these
+rows:
 
 - "State of the catalog": where the catalog stands. The words of the server show under it in gray
   where it gives some.
@@ -817,8 +828,8 @@ its primary. The panel starts with these rows:
     the day, or the server does not trust its clock yet. A sync is one change of the members.
   - "No copy that it can use yet, so no member changes" in yellow-brown: the first copy of the
     catalog did not load, or the copy waits for a whole transfer that is signed or encrypted. The panel of the copy says more.
-  - "Waiting for the refresh task" in yellow-brown: a change is still taking effect. Click "Read
-    again" in a moment.
+  - "Waiting for the refresh task" in yellow-brown: a change is still taking effect, such as
+    just after somebody turned the catalog on. Click "Read again" in a moment.
   - "Over the limit, so no member changes" in red: the new list needs more members than "Most
     members", or this server would hold more than 200 zones. The words of the server give the two
     numbers. The server makes none of the new members, so it does not say which are too many.
@@ -835,11 +846,10 @@ its primary. The panel starts with these rows:
 
 - "Change that waits": why the server waits for you, how many members the change adds, removes and
   changes, and how many there are now. The server waits when the change removes at least 3 members
-  and more than half of them, or when the members changed by another way, such as a rollback. Look at
-  the catalog on its primary first. To let the change through, run
-  `tadoru zone catalog release <zone-id>` on the server
-  ([Catalog zones](../server/zones.md#catalog-zones)). The console cannot do it yet. The row is there
-  only while a change waits.
+  and more than half of them, or when the members changed by another way, such as a rollback. The
+  change waits until somebody releases it, or until the list changes again: the server then looks at
+  the new list. Look at the catalog on its primary first. Then click "Release change" ([Release a
+  change that waits](#release-a-change-that-waits)). The row is there only while a change waits.
 - "Next sync from": the time from which the next sync can run, while the syncs of the day are used
   up.
 - "Member names" and "Most members": the names and the limit of the `zone.toml` of the catalog. To
@@ -879,6 +889,33 @@ names. The server gives the first 100, and a line counts the rest. The reasons a
 - The zone waits, because the server takes 200 new names a day at most.
 
 "Read again" reads the members again. The page does not follow them by itself.
+
+The menu of the page has "Turn off" or "Turn on", and "Remove zone". [Change a zone](#change-a-zone)
+says what each one does to the members.
+
+### Release a change that waits
+
+An operator and an admin see the button "Release change" in the row "Change that waits". Click it.
+The question "Release the change of catalog.partner.example?" gives the counts of the change: how
+many members it adds, removes and changes, and how many there are now. The server gives no names. If
+the change removes members, the server stops answering for each of them and deletes its files. A
+member with a new label counts as removed and as added: it answers again when its new copy loads.
+
+Click "Release change" to go on. The server applies the change at once. The toast says what it did,
+such as "Change of catalog.partner.example released: 0 added, 12 removed, 1 changed", with "Show in
+History".
+
+- If another change waits by then, the server releases nothing. The question stays, says so and shows
+  the new counts. Click "Release change" again only if you want that change.
+- If no change waits any more, the question closes and a toast says so.
+- If the server refuses the release, such as when the syncs of the day are used up, its words show in
+  the question. Try again later.
+- If the server does not say whether it released the change, the question stays and says so. Read
+  "Last sync" on the page. If the change still waits, click "Release change" again. The server never
+  releases it twice.
+
+On the server, `tadoru zone catalog release <zone-id>` does the same
+([Catalog zones](../server/zones.md#catalog-zones)).
 
 ## A local root
 
@@ -1589,16 +1626,23 @@ the server and "Try again".
 
 An operator and an admin see a menu button after "Read again" on the page of a zone. Its name for a
 screen reader is "More actions for home.arpa". A viewer has no menu. The menu of a stub zone has
-"Change kind" alone. The menu of a catalog zone has "Turn off" or "Turn on", and "Remove zone".
+"Change kind" alone. The menu of a catalog zone and of a secondary catalog has "Turn off" or "Turn
+on", and "Remove zone".
 After each change that works, the page reads the zone and its records again. The menu button is
 off while a change or a read is in progress, so you cannot send two changes at once.
 
 - "Turn off" asks "Turn off home.arpa?" The server stops answering for the zone and keeps its
   records. The names go to the next zone or to the upstream. Click "Turn off" to go on. The page
   shows the toast "Zone home.arpa turned off" with "Show in History".
+
+  For a secondary catalog, the question says what happens to its members. They stay: each one answers
+  and copies its records as before. The server stops copying the catalog, so a change of the list
+  reaches no member until you turn the catalog on again.
+
 - "Turn on" turns the zone on at once, with no question. The server checks the zone against the
   other zones first. If it refuses, a toast shows its words. On success, the toast says "Zone
-  home.arpa turned on" with "Show in History".
+  home.arpa turned on" with "Show in History". The members of a secondary catalog follow the list
+  again.
 - "Freeze" asks "Freeze home.arpa?" The server writes the updates of the zone into its files, and
   refuses updates and changes from this console until you thaw it. An update is a change that a
   program sends over DNS, such as a DHCP server that adds the name of a new laptop. The zone still
@@ -1676,8 +1720,8 @@ off while a change or a read is in progress, so you cannot send two changes at o
 - "Change kind" changes a primary zone into a stub, or a stub into a primary zone or into a stub
   with the other source of its servers. [Change the kind of a zone](#change-the-kind-of-a-zone)
   says how.
-- "Remove zone" asks the same question as the list. After the removal, the page goes back to the
-  list.
+- "Remove zone" asks the same question as the list. A secondary catalog goes with its members. After
+  the removal, the page goes back to the list.
 
 A frozen zone shows "Thaw" and the disabled line "Thaw the zone first." It has no "Turn off",
 "Turn on", "Change kind" or "Remove zone". The server refuses them for a frozen zone.

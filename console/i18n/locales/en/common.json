@@ -3605,6 +3605,11 @@
       "plainCertificate": "These primaries use plain DNS, and a client certificate is for primaries over TLS or QUIC alone. Start each line of \"Primaries\" with tls:// or quic://, or turn this off."
     },
     "added": "Zone {{name}} added",
+    "addWarnings": {
+      "catalogUnsigned": "No shared key signs the copy of the catalog, so a forged copy can add or remove members.",
+      "catalogMembersUnsigned": "The catalog names a shared key, but its members do not, so no key signs the copies of the members.",
+      "other": "{{detail}}"
+    },
     "refusedField": "{{title}}: {{detail}}",
     "refusedEntry": "{{title}}. Entry {{entry}}: {{detail}}",
     "addUnknown": "The server did not say whether it added the zone. Click \"Add zone\" to ask again. The same request cannot apply twice.",
@@ -4379,7 +4384,19 @@
         "other": "{{reason}}"
       },
       "heldCounts": "From serial {{serial}} of the catalog: {{adds}} to add, {{removes}} to remove and {{changes}} to change, of {{members}} now.",
-      "heldHelp": "Look at the catalog on its primary first. To let the change through, run tadoru zone catalog release {{id}} on the server.",
+      "heldHelp": "Look at the catalog on its primary first. This change waits until an operator or an admin releases it, or until the list changes again.",
+      "turnOffDescription": "The server stops answering for {{name}} and stops copying it. Its members stay: each one answers and copies its records as before. A change of the list reaches no member until you turn the catalog on again.",
+      "removeDescription_one": "The server stops answering for {{name}} and for the zone that it made. The server deletes the files of both. The names of the member go to the next zone or to the upstream.",
+      "removeDescription": "The server stops answering for {{name}} and for the {{count, number}} zones that it made. The server deletes the files of all of them. The names of the members go to the next zone or to the upstream.",
+      "removeDescriptionNone": "The server stops answering for {{name}}, and deletes the files of the zone. The catalog made no member, so no other zone goes.",
+      "release": "Release change",
+      "releaseTitle": "Release the change of {{name}}?",
+      "releaseDescription": "The change adds {{adds}}, removes {{removes}} and changes {{changes}}. The catalog has {{members}} members now. The server stops answering for each zone that it removes, and deletes the files of the zone.",
+      "releaseDescriptionKeeps": "The change adds {{adds}}, removes {{removes}} and changes {{changes}}. The catalog has {{members}} members now.",
+      "releaseMoved": "Another change waits now. Read its counts, then click \"Release change\" again if you want it.",
+      "releaseUnknown": "The server did not say whether it released the change. Read \"Last sync\" on the page. If the change still waits, click \"Release change\" again. The server never releases it twice.",
+      "releaseNotHeld": "No change of {{name}} waits any more",
+      "released": "Change of {{name}} released: {{added}} added, {{removed}} removed, {{changed}} changed",
       "freesAt": "Next sync from",
       "names": "Member names",
       "namesHelp": "The catalog makes a member only at one of these names or below it.",

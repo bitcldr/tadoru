@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { ConsumerRow, ZoneRow } from "../../../../lib/api/zones.ts"
-import { consumerOf, madeMembers } from "../../../../features/zones/catalog/made-members.ts"
+import { consumerOf, madeMembers as madeOf } from "../../../../features/zones/catalog/made-members.ts"
 import { english } from "../../../helpers.ts"
 
 const consumer = (parts: Partial<ConsumerRow> = {}): ConsumerRow => ({
@@ -20,6 +20,9 @@ const consumer = (parts: Partial<ConsumerRow> = {}): ConsumerRow => ({
   held: null,
   ...parts,
 })
+
+// The panel of a catalog that is on, unless a test turns it off.
+const madeMembers = (row: ConsumerRow, enabled = true) => madeOf(row, enabled)
 
 const HELD = { reason: "removals", serial: 9, digest: "d", adds: 1, removes: 4, changes: 2, members: 5 }
 
@@ -91,7 +94,7 @@ test("each state of the document has its words, and a state of a newer server sh
   const states = schemas.ConsumerState?.enum ?? []
   assert.equal(states.length, 11)
   for (const state of states as ConsumerRow["state"][]) {
-    const { word } = madeMembers(consumer({ state })).state
+    const { word } = madeMembers(consumer({ state }), state !== "off").state
     assert.equal(word.key, `zones.made.stateOf.${state}`)
     assert.equal(typeof english(word.key), "string", state)
   }
@@ -102,7 +105,7 @@ test("each state of the document has its words, and a state of a newer server sh
 })
 
 test("a state that no member changes in is crimson until somebody acts, and off is gray", () => {
-  const color = (state: ConsumerRow["state"]) => madeMembers(consumer({ state })).state.color
+  const color = (state: ConsumerRow["state"]) => madeMembers(consumer({ state }), state !== "off").state.color
   assert.equal(color("valid"), "pine")
   assert.equal(color("off"), null)
   for (const state of ["broken", "expired", "stopped", "over-limit", "failed"] as const) {
@@ -120,12 +123,32 @@ test("the reason of the server shows, but for a change that waits, whose reason 
   assert.deepEqual(held.held, {
     why: { key: "zones.made.heldWhy.removals", values: {} },
     counts: { key: "zones.made.heldCounts", values: { serial: 9, adds: 1, removes: 4, changes: 2, members: 5 } },
+    plan: HELD,
   })
 })
 
 test("a plan of before does not wait in another state", () => {
   assert.equal(madeMembers(consumer({ state: "expired", reason: "r", held: HELD })).held, null)
   assert.equal(madeMembers(consumer({ state: "expired", reason: "r", held: HELD })).reason, "r")
+})
+
+test("a catalog that is off shows off, whatever the read still holds of the time before", () => {
+  const frees_at = 1_798_037_057
+  for (const row of [
+    consumer(),
+    consumer({ state: "held", reason: "removals", held: HELD }),
+    consumer({ state: "paced", reason: "r", frees_at }),
+  ]) {
+    const { state, reason, held, freesAt } = madeMembers(row, false)
+    assert.deepEqual(state, { word: { key: "zones.made.stateOf.off", values: {} }, color: null }, row.state)
+    assert.deepEqual({ reason, held, freesAt }, { reason: null, held: null, freesAt: null }, row.state)
+  }
+})
+
+test("a catalog that is on and whose read still says off waits for its next plan", () => {
+  const { state, reason, held } = madeMembers(consumer({ state: "off", reason: "r", held: HELD }))
+  assert.deepEqual(state, { word: { key: "zones.made.stateOf.pending", values: {} }, color: "ochre" })
+  assert.deepEqual({ reason, held }, { reason: null, held: null })
 })
 
 test("each code of the document has its words: why a change waits, a refusal and the outcome of a sync", () => {

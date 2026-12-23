@@ -1,30 +1,46 @@
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { useId, useMemo } from "react"
+import { useId, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { PanelSection } from "@/components/feedback/states"
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { PhoneLabel } from "@/components/tables/phone-label"
+import { Button } from "@/components/ui/button"
+import { useSession } from "@/contexts/session"
 import { FoundRows } from "@/features/zones/catalog/found-rows"
 import type { MadeMembers, RefusedMember } from "@/features/zones/catalog/made-members"
 import { MembersTable } from "@/features/zones/catalog/members-table"
+import { releaseWords } from "@/features/zones/catalog/release"
+import { useRelease } from "@/features/zones/catalog/use-release"
 import { PanelItem, PanelList, PanelWord } from "@/features/zones/panel-parts"
+import { ZoneQuestion } from "@/features/zones/zone-question"
 import { textOf } from "@/lib/phrase"
+import { canWrite } from "@/lib/session/store"
 
 // The panel "Members" of a secondary catalog: where the catalog stands and what holds its sync
 // back, then the members that it made, then the zones of its list that it refused. Its primary
-// decides the list, so no role changes a member here, and the panel has no button and no menu.
-export function MadeMembersPanel({ id, made }: { id: string; made: MadeMembers }) {
+// decides the list, so no role changes a member here. The one action is "Release change" of a
+// writing role, on a change that waits. `name` is the name of the catalog, with no final dot.
+export function MadeMembersPanel({ id, name, made }: { id: string; name: string; made: MadeMembers }) {
   const { t } = useTranslation()
+  const role = useSession()?.identity.role ?? null
+  const writer = role !== null && canWrite(role)
+  const release = useRelease({ id, name })
+  const releaseButton = useRef<HTMLButtonElement>(null)
+  const headingId = useId()
+  // The button goes with the change that waited, so the focus goes to the heading then.
+  const releaseFocus = () => releaseButton.current ?? document.getElementById(headingId) ?? true
+  const words = release.asked === null ? null : releaseWords(release.asked)
+  const { held } = made
   const refusedId = useId()
   const refusedCount = made.refused.length + made.more
   return (
     <PanelSection
       title={
-        <>
+        <span id={headingId} tabIndex={-1} className="outline-none">
           {t("zones.catalog.members")}{" "}
           <span className="text-muted-foreground font-normal tabular-nums">{made.rows.length}</span>
-        </>
+        </span>
       }
       className="gap-4 text-sm"
     >
@@ -34,11 +50,22 @@ export function MadeMembersPanel({ id, made }: { id: string; made: MadeMembers }
           <PanelWord word={made.state} />
           {made.reason === null ? null : <p className="text-muted-foreground mt-1 wrap-anywhere">{made.reason}</p>}
         </PanelItem>
-        {made.held === null ? null : (
+        {held === null ? null : (
           <PanelItem label={t("zones.made.held")}>
-            <p>{textOf(made.held.why, t)}</p>
-            <p className="mt-1 tabular-nums">{textOf(made.held.counts, t)}</p>
-            <p className="text-muted-foreground mt-1 wrap-anywhere">{t("zones.made.heldHelp", { id })}</p>
+            <p>{textOf(held.why, t)}</p>
+            <p className="mt-1 tabular-nums">{textOf(held.counts, t)}</p>
+            <p className="text-muted-foreground mt-1 wrap-anywhere">{t("zones.made.heldHelp")}</p>
+            {writer ? (
+              <Button
+                ref={releaseButton}
+                size="sm"
+                variant="outline"
+                className="mt-2"
+                onClick={() => release.ask(held.plan)}
+              >
+                {t("zones.made.release")}
+              </Button>
+            ) : null}
           </PanelItem>
         )}
         {made.freesAt === null ? null : (
@@ -93,6 +120,20 @@ export function MadeMembersPanel({ id, made }: { id: string; made: MadeMembers }
           )}
         </section>
       )}
+      {writer && words !== null ? (
+        <ZoneQuestion
+          open={release.open}
+          title={t("zones.made.releaseTitle", { name })}
+          description={textOf(words, t)}
+          action={t("zones.made.release")}
+          moved={t("zones.made.releaseMoved")}
+          unknown={t("zones.made.releaseUnknown")}
+          sending={release.sending}
+          onClose={release.close}
+          onSend={release.send}
+          finalFocus={releaseFocus}
+        />
+      ) : null}
     </PanelSection>
   )
 }

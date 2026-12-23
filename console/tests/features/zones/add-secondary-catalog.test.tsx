@@ -62,6 +62,37 @@ test("a secondary catalog sends its member names, its most members and the field
   await waitFor(() => assert.equal(screen.queryAllByRole("dialog").length, 0))
 })
 
+test("the toast of the add shows what the server warns of in the new zone, and nothing of another file", async () => {
+  const file = (id: string) => `zones/${id}/zone.toml`
+  const warnings = [
+    { file: file("catalog-partner-example"), code: "catalog_unsigned", detail: "words of the server" },
+    { file: file("other"), code: "notify_wide", detail: "about another zone" },
+  ]
+  const { user, field, send } = await openForm(() => json({ command: "a", revision: 9, warnings }))
+  await user.type(field("zones.stub.primaries"), "192.0.2.53")
+  await send()
+  const added = await screen.findByText(words("zones.added").replace("{{name}}", "catalog.partner.example"))
+  const toast = added.closest("li")
+  assert.equal(toast?.getAttribute("data-type"), "warning")
+  assert.equal(toast?.textContent?.includes(words("zones.addWarnings.catalogUnsigned")), true)
+  assert.equal(toast?.textContent?.includes("about another zone"), false)
+  assert.equal(toast?.textContent?.includes(words("settings.showInHistory")), true)
+})
+
+test("the toast of a catalog over TLS does not say that a forged copy can change its members", async () => {
+  // Another name than the test above, whose toast can still be there.
+  const file = "zones/catalog-partner-example-org/zone.toml"
+  const warnings = [{ file, code: "catalog_unsigned", detail: "words of the server" }]
+  const { user, field, send } = await openForm(() => json({ command: "a", revision: 9, warnings }))
+  await user.type(field("zones.name"), ".org")
+  await user.type(field("zones.stub.primaries"), "tls://ns1.partner.example")
+  await send()
+  const added = await screen.findByText(words("zones.added").replace("{{name}}", "catalog.partner.example.org"))
+  const toast = added.closest("li")
+  assert.equal(toast?.getAttribute("data-type"), "success")
+  assert.equal(toast?.textContent?.includes(words("zones.addWarnings.catalogUnsigned")), false)
+})
+
 for (const [setting, key, lead] of [
   ["member_names", NAMES, `${TITLE}: `],
   ["member_names[1]", NAMES, `${TITLE}. Entry 2: `],

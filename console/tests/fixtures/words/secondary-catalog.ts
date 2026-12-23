@@ -1,5 +1,5 @@
-// The words of "Secondary catalog" in "Add zone", of the panel "Members" of a secondary catalog, and
-// of the search and the pages of the members. tests/features/zones/words.test.ts reads this table.
+// The words of "Secondary catalog" in "Add zone", of the warnings of an add, of the panel "Members" of a
+// secondary catalog and its actions, and of the search and the pages of the members. tests/features/zones/words.test.ts reads this table.
 // Each row is a key of common.json and its English text. A change of a word changes this table and
 // common.json together.
 export const SECONDARY_CATALOG_WORDS: readonly (readonly [string, string])[] = [
@@ -51,7 +51,7 @@ export const SECONDARY_CATALOG_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "zones.made.heldHelp",
-    "Look at the catalog on its primary first. To let the change through, run tadoru zone catalog release {{id}} on the server.",
+    "Look at the catalog on its primary first. This change waits until an operator or an admin releases it, or until the list changes again.",
   ],
   ["zones.made.freesAt", "Next sync from"],
   ["zones.made.names", "Member names"],
@@ -109,4 +109,49 @@ export const SECONDARY_CATALOG_WORDS: readonly (readonly [string, string])[] = [
     "It waits, because the server takes a limited number of new names, 200 a day at most.",
   ],
   ["zones.made.refusedWhy.other", "{{reason}}"],
+  [
+    "zones.made.turnOffDescription",
+    "The server stops answering for {{name}} and stops copying it. Its members stay: each one answers and copies its records as before. A change of the list reaches no member until you turn the catalog on again.",
+  ],
+  [
+    "zones.made.removeDescription_one",
+    "The server stops answering for {{name}} and for the zone that it made. The server deletes the files of both. The names of the member go to the next zone or to the upstream.",
+  ],
+  [
+    "zones.made.removeDescription",
+    "The server stops answering for {{name}} and for the {{count, number}} zones that it made. The server deletes the files of all of them. The names of the members go to the next zone or to the upstream.",
+  ],
+  [
+    "zones.made.removeDescriptionNone",
+    "The server stops answering for {{name}}, and deletes the files of the zone. The catalog made no member, so no other zone goes.",
+  ],
+  ["zones.made.release", "Release change"],
+  ["zones.made.releaseTitle", "Release the change of {{name}}?"],
+  [
+    "zones.made.releaseDescription",
+    "The change adds {{adds}}, removes {{removes}} and changes {{changes}}. The catalog has {{members}} members now. The server stops answering for each zone that it removes, and deletes the files of the zone.",
+  ],
+  [
+    "zones.made.releaseDescriptionKeeps",
+    "The change adds {{adds}}, removes {{removes}} and changes {{changes}}. The catalog has {{members}} members now.",
+  ],
+  [
+    "zones.made.releaseMoved",
+    'Another change waits now. Read its counts, then click "Release change" again if you want it.',
+  ],
+  [
+    "zones.made.releaseUnknown",
+    'The server did not say whether it released the change. Read "Last sync" on the page. If the change still waits, click "Release change" again. The server never releases it twice.',
+  ],
+  ["zones.made.releaseNotHeld", "No change of {{name}} waits any more"],
+  ["zones.made.released", "Change of {{name}} released: {{added}} added, {{removed}} removed, {{changed}} changed"],
+  [
+    "zones.addWarnings.catalogUnsigned",
+    "No shared key signs the copy of the catalog, so a forged copy can add or remove members.",
+  ],
+  [
+    "zones.addWarnings.catalogMembersUnsigned",
+    "The catalog names a shared key, but its members do not, so no key signs the copies of the members.",
+  ],
+  ["zones.addWarnings.other", "{{detail}}"],
 ]

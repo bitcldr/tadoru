@@ -44,6 +44,9 @@ export type Problem = {
   // A 409 tsig-key-in-use of a removal of a shared key names each setting of
   // the revision in force that names the key.
   used_by?: readonly KeyUse[]
+  // A 409 catalog-moved of a release of a secondary catalog carries the plan
+  // that waits now, or null where none waits.
+  held?: HeldPlan | null
 }
 
 // One list of a 403 needs-admin: its id, and the reach that the change gives
@@ -54,6 +57,18 @@ export type GrantedSource = { id: string; grant: string }
 // One setting that names a shared key: the id of the zone whose zone.toml
 // names it, or no zone for server.toml, and the setting as its file spells it.
 export type KeyUse = { zone?: string; setting: string }
+
+// The plan of a secondary catalog that waits for a release, as the read of
+// its zone gives it (HeldRow of lib/api/zones.ts).
+export type HeldPlan = {
+  reason: string
+  serial: number
+  digest: string
+  adds: number
+  removes: number
+  changes: number
+  members: number
+}
 
 const PROBLEM_CONTENT_TYPE = "application/problem+json"
 
@@ -170,6 +185,8 @@ function readProblem(value: unknown): Problem | undefined {
   if (Array.isArray(zones) && zones.every((zone) => typeof zone === "string")) problem.zones = zones
   const uses = keyUses(fields.used_by)
   if (uses.length > 0) problem.used_by = uses
+  const held = heldPlan(fields.held)
+  if (held !== undefined) problem.held = held
   const { counts } = fields
   if (typeof counts === "object" && counts !== null && !Array.isArray(counts)) {
     problem.counts = counts as Record<string, unknown>
@@ -199,4 +216,16 @@ function keyUses(value: unknown): KeyUse[] {
     if (zone === undefined) return [{ setting }]
     return typeof zone === "string" ? [{ zone, setting }] : []
   })
+}
+
+// The plan of a catalog-moved: null stays null, because it says that no plan
+// waits. A plan with a part that is missing goes whole.
+function heldPlan(value: unknown): HeldPlan | null | undefined {
+  if (value === null) return null
+  if (typeof value !== "object") return undefined
+  const { reason, serial, digest, adds, removes, changes, members } = value as Record<string, unknown>
+  if (typeof reason !== "string" || typeof digest !== "string") return undefined
+  if (typeof serial !== "number" || typeof members !== "number") return undefined
+  if (typeof adds !== "number" || typeof removes !== "number" || typeof changes !== "number") return undefined
+  return { reason, serial, digest, adds, removes, changes, members }
 }

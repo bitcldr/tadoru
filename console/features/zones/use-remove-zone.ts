@@ -6,7 +6,8 @@ import { useTranslation } from "react-i18next"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { keys } from "@/lib/api/keys"
 import { removeZone, type ZoneRow, type ZonesRead } from "@/lib/api/zones"
-import { failed, notify, saved } from "@/lib/feedback/toast"
+import { failed, notify, saved, warned } from "@/lib/feedback/toast"
+import { type Phrase, textOf } from "@/lib/phrase"
 import { historyHref } from "@/lib/drafts/form"
 import { sendKeyed } from "@/lib/drafts/save"
 import { keepPending, sentFor, startPending, type ZonePending } from "@/features/zones/add"
@@ -15,19 +16,29 @@ import { zoneOutcome } from "@/features/zones/outcome"
 import { askRemoval, changeOf, runZoneChange, zoneChange } from "@/features/zones/reads"
 
 // The zone that the question asks about, with the tag of its read, and its
-// kind, for the words of the question.
-export type AskedZone = { id: string; name: string; tag: string; kind: ZoneRow["kind"] }
+// kind and the count of its members, for the words of the question.
+export type AskedZone = { id: string; name: string; tag: string; kind: ZoneRow["kind"]; members: number }
+
+// The time that a toast with warnings stays: its sentences need longer than the 4 seconds of Sonner.
+const WARNINGS_MS = 10_000
 
 // The toast of a change that landed, with the link to its revision. The
-// mutation of the change reads what it changed.
+// mutation of the change reads what it changed. `warnings` are what the server
+// warns of in the zone: the toast is then a warning, with them on its second line.
 export function useSavedToast() {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  return (key: string, name: string, revision: number, values: Record<string, unknown> = {}) => {
-    saved(t(key, { name, ...values }), {
-      label: t("settings.showInHistory"),
-      onClick: () => void navigate(historyHref(revision)),
-    })
+  return (
+    key: string,
+    name: string,
+    revision: number,
+    values: Record<string, unknown> = {},
+    warnings: readonly Phrase[] = [],
+  ) => {
+    const text = t(key, { name, ...values })
+    const action = { label: t("settings.showInHistory"), onClick: () => void navigate(historyHref(revision)) }
+    if (warnings.length === 0) return saved(text, action)
+    warned(text, warnings.map((warning) => textOf(warning, t)).join(" "), action, WARNINGS_MS)
   }
 }
 
@@ -54,7 +65,7 @@ export function useRemoveZone(pendingRef: React.RefObject<ZonePending>, readAgai
     // A page that closed shows nothing, also not a network failure.
     if (after === null) return
     if (after.kind === "ask") {
-      setAsked({ id, name, tag: after.tag, kind })
+      setAsked({ id, name, tag: after.tag, kind, members: after.members })
       setOpen(true)
       return
     }

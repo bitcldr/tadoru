@@ -1,14 +1,15 @@
 // The panel "Members" of a secondary catalog, features/zones/catalog/made-members-panel.tsx, on the
-// page of the route /zones/<id>/: the members that the catalog made, with no button and no menu,
+// page of the route /zones/<id>/: the members that the catalog made, with no menu,
 // what holds its sync back, and the zones that it refused. Then the search and the pages of the
 // members, which a catalog zone has too. Each assert compares a text, a count or a boolean.
 import assert from "node:assert/strict"
 
-import { screen, waitFor, within } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { test } from "vitest"
 
 import { ZonePage } from "@/features/zones/zone-page"
+import * as session from "@/lib/session/store"
 
 import { english, json } from "../../../helpers.ts"
 import { callsTo, documentAnswer, documentSettled, renderPage, serve } from "../../../render-page.tsx"
@@ -127,7 +128,7 @@ test("a secondary catalog has its members and its transfers in the first tab, an
   assert.equal(transfers[0]?.closest('[role="tabpanel"]') !== null, true)
 })
 
-test("a change that waits says why, its counts and the command that lets it through", async () => {
+test("a change that waits says why and its counts, and a viewer gets no button", async () => {
   const held = { reason: "removals", serial: 9, digest: "d", adds: 1, removes: 4, changes: 0, members: 5 }
   const { panel } = await openPanel(secondaryCatalog({ state: "held", reason: "removals", held }))
   assert.equal(holds(panel, words("zones.made.stateOf.held")), true)
@@ -136,8 +137,13 @@ test("a change that waits says why, its counts and the command that lets it thro
     holds(panel, words("zones.made.heldCounts", { serial: 9, adds: 1, removes: 4, changes: 0, members: 5 })),
     true,
   )
-  assert.equal(holds(panel, "tadoru zone catalog release cat"), true)
+  assert.equal(holds(panel, words("zones.made.heldHelp")), true)
   assert.equal(holds(panel, words("zones.made.empty")), true)
+  const release = () => within(panel).queryAllByRole("button", { name: words("zones.made.release") }).length
+  assert.equal(release(), 1)
+  act(() => session.set({ identity: { id: "2", user: "vi", role: "viewer" }, csrf: "token-2" }))
+  assert.equal(release(), 0)
+  assert.equal(holds(panel, words("zones.made.heldWhy.removals")), true)
 })
 
 test("a list over the limit shows the words of the server and the limit", async () => {

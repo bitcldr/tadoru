@@ -15,6 +15,7 @@ import {
   readZone,
   readZones,
   refreshZone,
+  releasePlan,
   removeZone,
   replaceRecords,
   thawZone,
@@ -530,6 +531,21 @@ test("refreshZone with full sends the body that asks for the whole zone, with no
   assert.equal(headers.get("if-match"), null)
   assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { full: true })
   assert.deepEqual(result, { ok: true, data: asked, etag: undefined })
+})
+
+test("releasePlan sends the digest with the forgery token, no key and no If-Match", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const released = { last_sync: { at: 1, outcome: "applied", revision: 412, added: 0, removed: 12, changed: 1 } }
+  const { calls, send } = stubFetch(() => json(released))
+  const result = await releasePlan("cat", "ab12", undefined, send)
+  assert.equal(calls[0]?.url, "/api/zones/cat/catalog/release")
+  assert.equal(calls[0]?.init.method, "POST")
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.equal(headers.get("idempotency-key"), null)
+  assert.equal(headers.get("if-match"), null)
+  assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { digest: "ab12" })
+  assert.deepEqual(result, { ok: true, data: released, etag: undefined })
 })
 
 test("refreshZone gives the problem of a refusal", async () => {

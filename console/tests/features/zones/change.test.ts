@@ -25,6 +25,20 @@ test("questionKeys names the words of each question", () => {
   assert.equal(questionKeys("turnOff", "catalog").description, "zones.turnOffDescription")
 })
 
+test("questionKeys of a secondary catalog says what happens to its members", () => {
+  assert.deepEqual(questionKeys("turnOff", "secondary_catalog", 3), {
+    title: "zones.turnOffTitle",
+    description: "zones.made.turnOffDescription",
+    action: "zones.turnOff",
+  })
+  assert.deepEqual(questionKeys("remove", "secondary_catalog", 3), {
+    title: "zones.removeTitle",
+    description: "zones.made.removeDescription",
+    action: "zones.remove",
+  })
+  assert.equal(questionKeys("remove", "secondary_catalog").description, "zones.made.removeDescriptionNone")
+})
+
 test("a 404 sends the page back to the list with the gone toast", () => {
   for (const action of ["turnOff", "turnOn", "freeze", "thaw", "remove"] as const) {
     const step = pageStep(action, failed(problem(404, "not-found")), NAME)
