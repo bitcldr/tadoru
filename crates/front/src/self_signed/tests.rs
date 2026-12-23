@@ -1713,6 +1713,20 @@ fn shared_hold(root: &Path) -> std::fs::File {
     })
 }
 
+/// The store held by a [`Store::try_lock`] that finds the flock free, within [`AT_MOST`]. A single
+/// try after a drop can still find the flock, for the reason that [`shared_hold`] gives, so this
+/// tries again until its deadline.
+fn tried_until_free(store: &Store) -> Locked {
+    let deadline = Instant::now() + AT_MOST;
+    loop {
+        if let Some(locked) = store.try_lock().unwrap() {
+            return locked;
+        }
+        assert!(Instant::now() < deadline, "the flock goes in its time");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Run `work` on its own thread, and give its result within [`AT_MOST`], or fail the test.
 fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     let (sent, got) = mpsc::channel();
@@ -1732,7 +1746,7 @@ fn a_shared_hold_waits_for_an_exclusive_flock_that_is_still_there() {
     let key = rcgen::KeyPair::generate().unwrap();
     let (store, _) = Store::open(root.path()).unwrap();
     drop(commit(&store, 1, &key, A));
-    let straggler = store.try_lock().unwrap().unwrap();
+    let straggler = tried_until_free(&store);
     let release = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(200));
         drop(straggler);
@@ -1741,11 +1755,11 @@ fn a_shared_hold_waits_for_an_exclusive_flock_that_is_still_there() {
     release.join().unwrap();
     assert!(store.try_lock().unwrap().is_none(), "the hold holds");
     drop(hold);
-    assert!(store.try_lock().unwrap().is_some());
+    drop(tried_until_free(&store));
 }
 
 /// A change waits for a shared hold, as a backup's, until its one deadline, then gives `Busy`.
-/// Once the hold goes, the same call takes the flock at once. Break: a blocking `flock`, or a
+/// Once the hold goes, a call takes the flock. Break: a blocking `flock`, or a
 /// deadline that each new try of the name starts again.
 #[test]
 fn a_change_waits_for_a_shared_hold_until_its_deadline() {
@@ -1763,7 +1777,7 @@ fn a_change_waits_for_a_shared_hold_until_its_deadline() {
     assert!(matches!(waited, Err(StoreError::Busy { .. })), "{waited:?}");
     assert!(started.elapsed() >= bound, "it waited for its deadline");
     drop(hold);
-    assert!(store.lock(false, bound).unwrap().is_some());
+    assert!(store.lock(false, AT_MOST).unwrap().is_some());
 }
 
 /// A try under a shared hold answers `None` at once, and the try of a change of this process
@@ -1781,7 +1795,7 @@ fn a_try_does_not_wait_for_a_hold() {
     });
     assert_eq!(tried, Ok(false));
     drop(hold);
-    let locked = store.try_lock().unwrap().unwrap();
+    let locked = tried_until_free(&store);
     let again = within({
         let store = store.clone();
         move || store.try_lock().map(|locked| locked.is_some())
