@@ -425,7 +425,7 @@ fn listed(
     }
 
     Ok(Written {
-        content: document.to_string(),
+        content: crate::edit::splice(text, &document.to_string()),
         added: adding.len(),
         already,
         address: None,
@@ -790,7 +790,7 @@ pub fn with_rules(text: &str, rules: &[Pattern]) -> Result<Written, Untaken> {
         (true, None, None) => None,
     };
     Ok(Written {
-        content: document.to_string(),
+        content: crate::edit::splice(text, &document.to_string()),
         added: adding.len(),
         already,
         address,
@@ -1402,5 +1402,22 @@ mod tests {
             "a.example.net\n# one\n# two\nb.example.com\n"
         );
         assert_eq!(exported(&blocking, Which::Block), "c.example.org\n");
+    }
+
+    /// An import of names and one of pattern rules keep the byte order mark, the CRLF line ends
+    /// and the missing last line end of the file. Break: the text of `toml_edit` handed back whole.
+    #[test]
+    fn an_import_keeps_the_layout_of_the_file() {
+        let text = "\u{feff}# mine\r\nrefresh_hours = 12";
+        let names = names_in(b"new.example\n").unwrap();
+        assert_eq!(
+            with_names(text, Which::Allow, &names).unwrap().content,
+            format!("{text}\r\n\r\n[[allow]]\r\nname = \"new.example\"")
+        );
+        let rules = rules_in(b"^ads\n").unwrap();
+        assert_eq!(
+            with_rules(text, &rules).unwrap().content,
+            format!("{text}\r\n\r\n[[regex]]\r\npattern = \"^ads\"\r\naction = \"block\"")
+        );
     }
 }

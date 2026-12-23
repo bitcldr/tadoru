@@ -442,3 +442,14 @@ fn random_writes_read_back_and_keep_the_rest() {
         );
     }
 }
+
+/// A file of LF line ends takes LF for a new table, where only a string of it holds CRLF. Break:
+/// CRLF taken from any line.
+#[test]
+fn a_string_with_crlf_gives_no_crlf_to_a_new_table() {
+    let text = format!("{HEAD}note = \"\"\"a\r\nb\"\"\"\n");
+    assert_eq!(
+        set(&text, Which::Member, "{ min_refresh = 900 }").unwrap(),
+        format!("{text}\n[member]\nmin_refresh = 900\n")
+    );
+}

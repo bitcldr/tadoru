@@ -335,7 +335,7 @@ fn blocks_in_text(
                  replaced here. Send the whole file"
             ))
         })?;
-    let line_end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let line_end = crate::edit::line_end_of(&crate::edit::lines_of(text));
     let mut blocks: Vec<String> = entries
         .iter()
         .enumerate()
@@ -489,17 +489,31 @@ fn inline_in_text(
     }
     let (holder_parents, holder_name) = (&parents[..parents.len() - 1], parents[parents.len() - 1]);
     let above = walk(document.as_table_mut(), holder_parents).ok_or_else(refused)?;
-    let holder = above
-        .get_mut(holder_name)
-        .and_then(toml_edit::Item::as_table_like_mut)
-        .ok_or_else(refused)?;
+    let holder = above.get_mut(holder_name).ok_or_else(refused)?;
     if entries.is_empty() {
-        holder.remove(name);
-        if holder.is_empty() && depth + 1 == parents.len() {
+        crate::edit::remove_key(holder, name);
+        let empty = holder
+            .as_table_like()
+            .is_some_and(toml_edit::TableLike::is_empty);
+        if empty && depth + 1 == parents.len() {
             above.remove(holder_name);
         }
     } else {
-        holder.insert(name, toml_edit::value(list.clone()));
+        let holder = holder.as_table_like_mut().ok_or_else(refused)?;
+        let mut new = toml_edit::Value::Array(list.clone());
+        // The new list takes the place of the old one under the same key, because `insert` makes
+        // the key anew, without the line break and the comment before it.
+        match holder.get_mut(name) {
+            Some(slot) => {
+                if let Some(old) = slot.as_value() {
+                    *new.decor_mut() = old.decor().clone();
+                }
+                *slot = toml_edit::Item::Value(new);
+            }
+            None => {
+                holder.insert(name, toml_edit::Item::Value(new));
+            }
+        }
     }
     let written = list;
     let changed = crate::edit::splice(original, &document.to_string());

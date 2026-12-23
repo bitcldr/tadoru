@@ -711,7 +711,7 @@ fn written(
         Which::Group => Which::Member,
     };
     self::places(file, text, other).map_err(|_| hand_edit(file, which))?;
-    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let end = crate::edit::line_end_of(&crate::edit::lines_of(text));
     let blocks: Vec<String> = entries
         .unwrap_or_default()
         .iter()

@@ -992,3 +992,418 @@ fn a_value_that_is_not_toml_is_refused_by_the_edit() {
     .expect_err("that is not a value");
     assert_eq!(error.setting.as_deref(), Some("max_retries"), "{error}");
 }
+
+/// A `Set` of `value` in `text`, through the entry that each caller of the writer uses.
+fn set(file: &str, text: &str, setting: &str, value: &str) -> String {
+    set_in_text(Path::new(file), text, setting, value).unwrap()
+}
+
+/// A `Set` that goes through the document edit keeps the line ends of the file, its byte order
+/// mark and its missing last line end: a key at the top, a key of a table and a dotted key.
+/// Breaks: the text of `toml_edit` handed back whole, which writes LF alone, no mark and a last
+/// line end.
+#[test]
+fn a_set_keeps_the_line_ends_the_mark_and_the_missing_last_end() {
+    let set = |text, setting, value| set("server.toml", text, setting, value);
+    assert_eq!(
+        set(
+            "# c\r\nmax_retries = 3 # t\r\nminimum_ttl = 60\r\n",
+            "max_retries",
+            "5"
+        ),
+        "# c\r\nmax_retries = 5 # t\r\nminimum_ttl = 60\r\n"
+    );
+    assert_eq!(
+        set(
+            "\u{feff}max_retries = 3\nminimum_ttl = 60\n",
+            "max_retries",
+            "5"
+        ),
+        "\u{feff}max_retries = 5\nminimum_ttl = 60\n"
+    );
+    assert_eq!(
+        set("minimum_ttl = 60\nmax_retries = 3", "max_retries", "5"),
+        "minimum_ttl = 60\nmax_retries = 5"
+    );
+    assert_eq!(
+        set("x = 1\r\n[a]\r\ng.h = 1", "a.g.h", "5"),
+        "x = 1\r\n[a]\r\ng.h = 5"
+    );
+    assert_eq!(
+        set(
+            "\u{feff}[zones]\r\nretry = 60\r\n# end",
+            "zones.retry",
+            "90"
+        ),
+        "\u{feff}[zones]\r\nretry = 90\r\n# end"
+    );
+}
+
+/// A new line that a `Set` writes after a last line with no line end stands on a line of its own,
+/// and the file still has no last line end. A new line above the first one leaves the byte order
+/// mark at the start of the file. Breaks: `splice` that joins the two lines, and one that leaves
+/// the mark on the line it was on.
+#[test]
+fn a_new_line_of_a_set_keeps_the_mark_first_and_no_last_end() {
+    let set = |text, setting, value| set("server.toml", text, setting, value);
+    assert_eq!(
+        set("max_retries = 3", "minimum_ttl", "9"),
+        "max_retries = 3\nminimum_ttl = 9"
+    );
+    assert_eq!(
+        set("max_retries = 3 # why", "minimum_ttl", "9"),
+        "max_retries = 3 # why\nminimum_ttl = 9"
+    );
+    assert_eq!(
+        set("x = 1\r\n[zones]\r\nretry = 60", "zones.refresh", "9"),
+        "x = 1\r\n[zones]\r\nretry = 60\r\nrefresh = 9"
+    );
+    assert_eq!(
+        set("\u{feff}[zones]\r\nretry = 60\r\n", "minimum_ttl", "9"),
+        "\u{feff}minimum_ttl = 9\r\n[zones]\r\nretry = 60\r\n"
+    );
+}
+
+/// In a file of mixed line ends, each line that the `Set` does not write keeps its own.
+#[test]
+fn a_set_in_a_file_of_mixed_line_ends_keeps_every_other_line() {
+    assert_eq!(
+        set(
+            "server.toml",
+            "# a\n# b\r\nmax_retries = 3\r\nminimum_ttl = 60\n# c\r\n",
+            "max_retries",
+            "5"
+        ),
+        "# a\n# b\r\nmax_retries = 5\r\nminimum_ttl = 60\n# c\r\n"
+    );
+}
+
+/// The settings that a convert and the sync of a catalog zone write into `zone.toml`, through the
+/// same `set_in_text`, in a file of CRLF with a mark and no last line end.
+#[test]
+fn a_set_of_a_convert_or_a_catalog_sync_keeps_the_layout_of_zone_toml() {
+    let zone = "\u{feff}# mine\r\nname = \"one.example\"\r\nkind = \"secondary\"\r\n\
+                primaries = [\"192.0.2.1\"]\r\nmember_of = \"x\"\r\nmember_label = \"a\"\r\n\
+                member_groups = [\"g\"]\r\nserial = \"date\"";
+    for (setting, value, old) in [
+        ("kind", "\"stub\"", "kind = \"secondary\""),
+        (
+            "primaries",
+            "[\"192.0.2.2\"]",
+            "primaries = [\"192.0.2.1\"]",
+        ),
+        ("serial", "\"unix\"", "serial = \"date\""),
+        ("member_of", "\"y\"", "member_of = \"x\""),
+        ("member_label", "\"b\"", "member_label = \"a\""),
+        ("member_groups", "[\"h\"]", "member_groups = [\"g\"]"),
+    ] {
+        assert_eq!(
+            set("zones/one/zone.toml", zone, setting, value),
+            zone.replace(old, &format!("{setting} = {value}")),
+            "{setting}"
+        );
+    }
+    // A key that the file does not hold, as a convert to a primary writes `serial`.
+    assert_eq!(
+        set(
+            "zones/one/zone.toml",
+            "name = \"one.example\"\r\nkind = \"primary\"",
+            "serial",
+            "\"date\""
+        ),
+        "name = \"one.example\"\r\nkind = \"primary\"\r\nserial = \"date\""
+    );
+}
+
+/// A `Set` of one key at the top of a text of any mix of line ends, outside and inside strings of
+/// several lines, with or without a mark and a last line end, changes that value and no other
+/// byte.
+#[test]
+fn a_set_of_a_held_key_changes_its_value_alone() {
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    for _ in 0..800 {
+        let mixed = next(3) == 0;
+        let nl = if next(2) == 0 { "\n" } else { "\r\n" };
+        let mut lines: Vec<String> = (0..next(6))
+            .map(|line| {
+                let inner = ["\n", "\r\n"][next(2) as usize];
+                match next(5) {
+                    0 => format!("# note {line}"),
+                    1 => String::new(),
+                    2 => format!("k{line} = \"\"\"a{inner}b{inner}\"\"\""),
+                    3 => format!("k{line} = ['''{inner}c{inner}''']"),
+                    _ => format!("k{line} = [{line}] # why"),
+                }
+            })
+            .collect();
+        let at = next(lines.len() as u64 + 1) as usize;
+        lines.insert(at, String::from("max_retries = 3 # three"));
+        let mut text = String::from(if next(3) == 0 { "\u{feff}" } else { "" });
+        for line in &lines {
+            let end = match mixed {
+                true => ["\n", "\r\n"][next(2) as usize],
+                false => nl,
+            };
+            text.push_str(line);
+            text.push_str(end);
+        }
+        if next(3) == 0 {
+            text.pop();
+            if text.ends_with('\r') {
+                text.pop();
+            }
+        }
+        let after = set("server.toml", &text, "max_retries", "5");
+        let expected = text.replace("max_retries = 3", "max_retries = 5");
+        assert_eq!(after, expected, "{text:?}");
+    }
+}
+
+/// A file that an earlier build turned into LF reads, and a `Set` of the value it holds gives the
+/// same bytes. A `Set` of another value changes that line alone.
+#[test]
+fn a_file_of_lf_line_ends_stays_as_it_is() {
+    let text = "# c\nmax_retries = 3\n\n[zones]\nretry = 60\n";
+    assert_eq!(set("server.toml", text, "max_retries", "3"), text);
+    assert_eq!(set("server.toml", text, "zones.retry", "60"), text);
+    assert_eq!(
+        set("server.toml", text, "max_retries", "5"),
+        "# c\nmax_retries = 5\n\n[zones]\nretry = 60\n"
+    );
+}
+
+/// A `Set` of a key inside an inline table over several lines keeps the line breaks and the
+/// comment around the key. Break: the key replaced with its value, which drops the line break
+/// before it.
+#[test]
+fn a_set_inside_an_inline_table_keeps_its_line_breaks() {
+    let set = |text| set("server.toml", text, "a.b.c", "5");
+    assert_eq!(
+        set("[a]\nb = {\n  c = 1, # x\n  d = 2,\n}\n"),
+        "[a]\nb = {\n  c = 5, # x\n  d = 2,\n}\n"
+    );
+    assert_eq!(
+        set("\u{feff}[a]\r\nb = {\r\n  d = 2,\r\n  # why\r\n  c = 1\r\n}"),
+        "\u{feff}[a]\r\nb = {\r\n  d = 2,\r\n  # why\r\n  c = 5\r\n}"
+    );
+}
+
+/// The strings of several lines, basic and literal, each with the other line end than the file.
+const STRINGS: [(&str, &str); 4] = [
+    ("\r\n", "\"\"\"a\nb\"\"\""),
+    ("\r\n", "'''a\n\nb'''"),
+    ("\n", "\"\"\"a\r\nb\"\"\""),
+    ("\n", "'''\r\na\r\nb'''"),
+];
+
+/// The change through the entry of the write path, for the paths that a list of tables takes.
+fn write(file: &str, text: &str, setting: &str, value: &str) -> String {
+    let path = Path::new(file);
+    let edit = Edit::Set {
+        path,
+        setting,
+        value,
+    };
+    edit_text(&Path::new("/c").join(file), text, &edit).unwrap()
+}
+
+/// A string of several lines that a `Set` writes keeps its line ends, which are part of its value,
+/// in a file of the other line end: a value of its own, in an array, and in an inline table. The
+/// other lines keep the line ends of the file. Breaks: `splice` that writes each line of the
+/// middle with the line end of the file, and a walk for the strings that leaves arrays or inline
+/// tables out.
+#[test]
+fn a_string_of_several_lines_is_written_as_sent() {
+    for (end, string) in STRINGS {
+        let set = |text: &str, setting: &str, value: &str| set("server.toml", text, setting, value);
+        let file = |lines: &[&str]| lines.iter().map(|line| format!("{line}{end}")).collect();
+        let text: String = file(&["x = 1", "y = 2"]);
+        for value in [
+            string.to_owned(),
+            format!("[1, {string}, {{ k = {string} }}]"),
+        ] {
+            let wanted: String = file(&[&format!("x = {value}"), "y = 2"]);
+            assert_eq!(set(&text, "x", &value), wanted);
+        }
+        let text: String = file(&["[a]", "b = { c = 1, d = 2 }", "e = 3"]);
+        let wanted: String = file(&["[a]", &format!("b = {{ c = {string}, d = 2 }}"), "e = 3"]);
+        assert_eq!(set(&text, "a.b.c", string), wanted);
+    }
+}
+
+/// A string of several lines in a key of a `[[block]]` is written as sent, in a file of the other
+/// line end. Break: each line end of a block written as the line end of the file.
+#[test]
+fn a_string_of_several_lines_in_a_block_is_written_as_sent() {
+    for (end, string) in STRINGS {
+        let text = format!("refresh_hours = 12{end}");
+        let value = format!("[{{ name = \"a.example\", note = {string} }}]");
+        let wanted = format!(
+            "refresh_hours = 12{end}{end}[[block]]{end}name = \"a.example\"{end}note = {string}{end}"
+        );
+        assert_eq!(write("blocking.toml", &text, "block", &value), wanted);
+    }
+}
+
+/// A `Set` of another setting leaves a string of several lines byte for byte, whatever its line
+/// ends, and its line ends do not make the file one of CRLF: a value of its own, in an array, in
+/// an inline table and in a block. Breaks: `splice` that writes each line of the middle with the
+/// line end of the file, a walk that leaves arrays of tables out, and CRLF taken from any line.
+#[test]
+fn an_untouched_string_of_several_lines_keeps_its_bytes() {
+    for (end, string) in STRINGS {
+        let set = |text: &str, setting: &str| set("server.toml", text, setting, "5");
+        for held in [
+            format!("s = {string}"),
+            format!("s = [{string}]"),
+            format!("s = {{ k = {string} }}"),
+            format!("[[block]]{end}note = {string}"),
+        ] {
+            let text = format!("x = 1{end}{held}{end}");
+            assert_eq!(set(&text, "x"), format!("x = 5{end}{held}{end}"));
+            // A new key, written in front of the table or after the string.
+            let new = set(&text, "z");
+            assert!(new.contains(&format!("{held}{end}")), "{new:?}");
+            assert!(new.contains(&format!("z = 5{end}")), "{new:?}");
+        }
+        let text = format!("[a]{end}s = {string}{end}b = {{ c = 1 }}{end}");
+        assert_eq!(
+            set(&text, "a.b.c"),
+            format!("[a]{end}s = {string}{end}b = {{ c = 5 }}{end}")
+        );
+        let held = format!("[[block]]{end}name = \"a.example\"{end}note = {string}{end}");
+        let text = format!("refresh_hours = 12{end}{end}{held}");
+        assert_eq!(
+            write("blocking.toml", &text, "refresh_hours", "5"),
+            format!("refresh_hours = 5{end}{end}{held}")
+        );
+        let entries =
+            format!("[{{ name = \"a.example\", note = {string} }}, {{ name = \"b.example\" }}]");
+        let new = write("blocking.toml", &text, "block", &entries);
+        assert!(new.starts_with(&text), "{new:?}");
+    }
+}
+
+/// A `Set` of a string that differs from the one of the file in its line ends alone is written.
+/// Break: the lines of a string compared without their line ends.
+#[test]
+fn a_string_that_differs_in_its_line_ends_alone_is_written() {
+    for (held, sent) in [("\r\n", "\n"), ("\n", "\r\n")] {
+        for quote in ["\"\"\"", "'''"] {
+            let text = format!("x = {quote}a{held}b{held}c{quote}\ny = 2\n");
+            let value = format!("{quote}a{sent}b{sent}c{quote}");
+            assert_eq!(
+                set("server.toml", &text, "x", &value),
+                format!("x = {value}\ny = 2\n")
+            );
+        }
+    }
+}
+
+/// A `Set` of a key that the file holds replaces the bytes of its value and no other: dotted keys
+/// that stand apart keep their order, a quoted key and a header keep their spelling, and a line
+/// keeps its own line end. Break: the document written out whole.
+#[test]
+fn a_set_of_a_held_key_keeps_every_other_byte() {
+    for (text, setting, value, wanted) in [
+        (
+            "zones.retry = 60\nmax_retries = 3\nzones.default_ttl = 300\n",
+            "max_retries",
+            "5",
+            "zones.retry = 60\nmax_retries = 5\nzones.default_ttl = 300\n",
+        ),
+        (
+            "[\"zones\"]\nretry = 60\n\n[zones.transfer]\nallow = []\n",
+            "zones.retry",
+            "90",
+            "[\"zones\"]\nretry = 90\n\n[zones.transfer]\nallow = []\n",
+        ),
+        (
+            "\"max_retries\" = 3\n",
+            "max_retries",
+            "5",
+            "\"max_retries\" = 5\n",
+        ),
+        (
+            "max_retries = 3\n# note\r\n",
+            "max_retries",
+            "5",
+            "max_retries = 5\n# note\r\n",
+        ),
+        // A value over several lines takes the line end of the file.
+        (
+            "x = 1\r\ny = 2\r\n",
+            "x",
+            "[\n  1, # one\n]",
+            "x = [\r\n  1, # one\r\n]\r\ny = 2\r\n",
+        ),
+    ] {
+        assert_eq!(set("server.toml", text, setting, value), wanted);
+    }
+}
+
+/// A `Set` of a key three parts deep keeps the header of a table with no key of its own and the
+/// comments of it, for a key that the file holds and for one that it does not. Break: a table of
+/// the file made implicit, which writes no header.
+#[test]
+fn a_set_three_deep_keeps_the_header_above_it() {
+    let text = "name = \"home.arpa\"\n\n# who may update\n[update] # mine\n\n[update.aging]\n\
+                refresh_interval = \"3d\"\n";
+    let set = |key, value| set("zones/home/zone.toml", text, key, value);
+    assert_eq!(
+        set("update.aging.refresh_interval", "\"7d\""),
+        text.replace("3d", "7d")
+    );
+    assert_eq!(
+        set("update.aging.no_refresh_interval", "\"2d\""),
+        format!("{text}no_refresh_interval = \"2d\"\n")
+    );
+}
+
+/// An `Unset` of a dotted key cuts its line and keeps the comment lines and the banner above it.
+/// The last key of its table leaves the table empty, written in its place with the comment after
+/// the value. Break: the document written out again, whose comment above a key goes with the key.
+#[test]
+fn an_unset_of_a_dotted_key_keeps_the_lines_above_it() {
+    let unset = |text: &str, setting: &str| {
+        unset_in_text(Path::new("server.toml"), text, setting, None).unwrap()
+    };
+    assert_eq!(
+        unset(
+            "# why\nzones.retry = 60\nzones.refresh = 9\n",
+            "zones.retry"
+        ),
+        "# why\nzones.refresh = 9\n"
+    );
+    assert_eq!(
+        unset(
+            "#: banner\n\n# why\nzones.retry = 60 # one\nzones.refresh = 9\nmax_retries = 3\n",
+            "zones.retry"
+        ),
+        "#: banner\n\n# why\nzones.refresh = 9\nmax_retries = 3\n"
+    );
+    assert_eq!(
+        unset(
+            "#: banner\n\n# why\nzones.retry = 60 # one\nmax_retries = 3\n",
+            "zones.retry"
+        ),
+        "#: banner\n\n# why\nzones = {} # one\nmax_retries = 3\n"
+    );
+    assert_eq!(
+        unset(
+            "\u{feff}[update]\r\n# why\r\n  aging . refresh_interval = \"3d\"",
+            "update.aging.refresh_interval"
+        ),
+        "\u{feff}[update]\r\n# why\r\n  aging = {}"
+    );
+    assert_eq!(
+        unset("# why\nzones.retry = 60\n", "zones.retry"),
+        "# why\nzones = {}\n"
+    );
+}

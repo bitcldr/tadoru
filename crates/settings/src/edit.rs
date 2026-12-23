@@ -309,13 +309,17 @@ pub fn set_in_text(
         ));
     }
 
-    // A key that the file holds at the same value, in another spelling, such as `'36h'` for
-    // `"36h"`, keeps the text, so a read sent back spends no revision.
+    // A key that the file holds takes its new value in the place of the old one, so the edit
+    // touches no other byte: the document written out whole gathers dotted keys by their table and
+    // spells a key anew. The same value in another spelling, such as `'36h'` for `"36h"`, keeps
+    // the text, so a read sent back spends no revision.
     if let Some(held) = value_at(&document, &path)
         && let Some(sent) = item.as_value()
-        && same_value(held, sent)
     {
-        return Ok(text.to_string());
+        if same_value(held.as_value(), sent) {
+            return Ok(text.to_string());
+        }
+        return replace_value(file, text, setting, &path, sent);
     }
 
     // A table with no header of its own, which holds only tables: the header of a list of tables
@@ -364,10 +368,18 @@ pub fn set_in_text(
         .split_last()
         .ok_or_else(|| ConfigError::invalid(file, setting, "is not a setting"))?;
     for parent in parents {
+        // An intermediate table that this edit makes, with nothing of its own in it, is not
+        // written out. Setting `user."alice".role` otherwise produced an empty `[user]` header
+        // above the entry, which is noise in a file people read. A table of the file keeps its
+        // header and the comments of it.
+        if table.get(parent).is_none() {
+            let mut made = toml_edit::Table::new();
+            made.set_implicit(true);
+            table.insert(parent, toml_edit::Item::Table(made));
+        }
         table = table
-            .entry(parent.as_str())
-            .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
-            .as_table_mut()
+            .get_mut(parent)
+            .and_then(toml_edit::Item::as_table_mut)
             .ok_or_else(|| {
                 ConfigError::invalid(
                     file,
@@ -375,38 +387,115 @@ pub fn set_in_text(
                     format!("{parent} is a value in this file, not a group of settings"),
                 )
             })?;
-        // An intermediate table with nothing of its own in it is not written out.
-        // Setting `user."alice".role` otherwise produced an empty `[user]` header
-        // above the entry, which is noise in a file people read. A table that does
-        // hold values of its own still prints its header.
-        table.set_implicit(true);
     }
-    // The comment above a setting is the **key's** decoration, so replacing the
-    // pair takes the comment with it. Kept and put back, which is the whole point
-    // of editing the document rather than writing the file out again. Found by a
-    // test that asserted the comments survived and watched them go.
-    let last = last.as_str();
-    let decor = table.key(last).map(|key| key.leaf_decor().clone());
-    // And the comment **after** a value is the value's own decoration, so a
-    // setting written `max_retries = 3 # why` loses the why unless this carries
-    // it across too. Found by review.
-    let after = table
-        .get(last)
-        .and_then(toml_edit::Item::as_value)
-        .map(|value| value.decor().clone());
-    table.insert(last, item);
-    if let Some(decor) = decor
-        && let Some(mut key) = table.key_mut(last)
-    {
-        *key.leaf_decor_mut() = decor;
-    }
-    if let Some(after) = after
-        && let Some(value) = table.get_mut(last).and_then(toml_edit::Item::as_value_mut)
-    {
-        *value.decor_mut() = after;
-    }
+    table.insert(last.as_str(), item);
 
-    Ok(document.to_string())
+    Ok(splice(text, &document.to_string()))
+}
+
+/// `text` with the bytes of the value at `path` replaced by `sent`, and no other byte touched. A
+/// value over several lines takes the line end of the file outside its strings.
+fn replace_value(
+    file: &Path,
+    text: &str,
+    setting: &str,
+    path: &[String],
+    sent: &toml_edit::Value,
+) -> Result<String, ConfigError> {
+    let document = crate::toml_text::spanned(text)
+        .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
+    let span = value_at(&document, path)
+        .and_then(toml_edit::Item::span)
+        .ok_or_else(|| {
+            ConfigError::invalid(
+                file,
+                setting,
+                "has no place in the file that the parser gave",
+            )
+        })?;
+    let mut bare = sent.clone();
+    bare.decor_mut().clear();
+    // Read under a key, so that the strings of the value are found.
+    let key = "value = ";
+    let written = format!("{key}{bare}");
+    let line_end = line_end_of(&lines_of(text));
+    let mut lines = String::with_capacity(written.len());
+    for line in lines_of(&written) {
+        push_line(&mut lines, line, line_end);
+    }
+    let value = lines.get(key.len()..).unwrap_or_default();
+    Ok(format!(
+        "{}{value}{}",
+        &text[..span.start],
+        &text[span.end..]
+    ))
+}
+
+/// A line that `toml_edit` wrote, added to `out`: a line end inside a string is part of its value
+/// and stays, and any other becomes `line_end`.
+fn push_line(out: &mut String, (line, inside): (&str, bool), line_end: &str) {
+    if inside {
+        out.push_str(line);
+        return;
+    }
+    out.push_str(line.trim_end_matches(['\n', '\r']));
+    if line.ends_with('\n') {
+        out.push_str(line_end);
+    }
+}
+
+/// Take `key` out of the table `holder`. In an inline table the parser keeps the comments of the
+/// lines above a key, and the comment after the key before it, in the text before the key. Those
+/// move to the text that follows, in place of the rest of the line of the key, so only the line
+/// of the key goes.
+pub(crate) fn remove_key(holder: &mut toml_edit::Item, key: &str) {
+    let Some(table) = holder.as_inline_table_mut() else {
+        if let Some(table) = holder.as_table_like_mut() {
+            table.remove(key);
+        }
+        return;
+    };
+    let text_of = |raw: Option<&toml_edit::RawString>| {
+        raw.and_then(toml_edit::RawString::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let before = text_of(table.key(key).and_then(|key| key.leaf_decor().prefix()));
+    let next = table
+        .iter()
+        .map(|(name, _)| name.to_owned())
+        .skip_while(|name| name != key)
+        .nth(1);
+    let removed = table.remove(key);
+    let lines = before.rfind('\n').map(|end| &before[..=end]);
+    // On one line, the text after a removed key stays where it is, but for the last key with no
+    // comma after it, whose own blank before the brace moves to the table.
+    if lines.is_none() && (next.is_some() || table.trailing_comma()) {
+        return;
+    }
+    let following = match &next {
+        Some(next) => text_of(table.key(next).and_then(|key| key.leaf_decor().prefix())),
+        None if table.trailing_comma() => text_of(Some(table.trailing())),
+        None => {
+            let suffix = text_of(removed.as_ref().and_then(|value| value.decor().suffix()));
+            format!("{suffix}{}", text_of(Some(table.trailing())))
+        }
+    };
+    let rest = following
+        .split_once('\n')
+        .map_or(following.as_str(), |(_, rest)| rest);
+    let kept = match lines {
+        Some(lines) => format!("{lines}{rest}"),
+        None => following,
+    };
+    match next {
+        Some(next) => {
+            if let Some(mut key) = table.key_mut(&next) {
+                key.leaf_decor_mut().set_prefix(kept);
+            }
+        }
+        None => table.set_trailing(kept),
+    }
 }
 
 /// Whether a table on the way of the keys of `path` in `document` is written inline, such as
@@ -429,23 +518,26 @@ fn under_inline(document: &toml_edit::DocumentMut, path: &[String]) -> bool {
     false
 }
 
-/// The value that the keys of `path` reach in `document`, through tables of any layout, or `None`
-/// where they reach none.
-fn value_at<'d>(
-    document: &'d toml_edit::DocumentMut,
-    path: &[String],
-) -> Option<&'d toml_edit::Value> {
+/// The value that the keys of `path` reach under `table`, through tables of any layout, or `None`
+/// where they reach none. An inline table that dotted keys make is none, because it has no place
+/// of its own in the text.
+fn value_at<'d>(table: &'d toml_edit::Table, path: &[String]) -> Option<&'d toml_edit::Item> {
     let (last, parents) = path.split_last()?;
-    let mut table: &dyn toml_edit::TableLike = document.as_table();
+    let mut table: &dyn toml_edit::TableLike = table;
     for parent in parents {
         table = table.get(parent)?.as_table_like()?;
     }
-    table.get(last)?.as_value()
+    table.get(last).filter(|item| {
+        item.is_value()
+            && !item
+                .as_inline_table()
+                .is_some_and(toml_edit::InlineTable::is_dotted)
+    })
 }
 
 /// Whether two TOML values are the same value, whatever their spelling: the quotes of a string,
 /// the form of a number, the whitespace and the comments around them.
-fn same_value(held: &toml_edit::Value, sent: &toml_edit::Value) -> bool {
+fn same_value(held: Option<&toml_edit::Value>, sent: &toml_edit::Value) -> bool {
     let read = |value: &toml_edit::Value| {
         let mut bare = value.clone();
         bare.decor_mut().clear();
@@ -453,7 +545,7 @@ fn same_value(held: &toml_edit::Value, sent: &toml_edit::Value) -> bool {
             .ok()
             .and_then(|mut table| table.remove("value"))
     };
-    matches!((read(held), read(sent)), (Some(held), Some(sent)) if held == sent)
+    matches!((held.and_then(read), read(sent)), (Some(held), Some(sent)) if held == sent)
 }
 
 /// One setting taken out of a file's text, with everything else left alone, so its default
@@ -468,10 +560,12 @@ fn same_value(held: &toml_edit::Value, sent: &toml_edit::Value) -> bool {
 ///
 /// A setting at the top of the file, or a key of one `[table]` or of a table inside one, such as
 /// `[update.aging]`, by its dotted name. The header of the table stays, also where the table is
-/// then empty. A file that does not hold the setting comes back as it is. A setting that is a table
+/// then empty. A key that the file writes as dotted keys, such as `zones.retry`, is cut as its
+/// line, and the last key of such a table leaves the table empty in its place, `zones = {}`, with
+/// no line of the default file. A file that does not hold the setting comes back as it is. A setting that is a table
 /// itself, a key of a table that the file writes as an array of tables, and a key deeper than two
-/// tables are refused. A key of a table that the file writes inline or as dotted keys goes out in
-/// place ([`unset_inside`]).
+/// tables are refused. A key of a table that the file writes inline goes out in place
+/// ([`unset_inside`]).
 pub fn unset_in_text(
     file: &Path,
     text: &str,
@@ -499,20 +593,22 @@ pub fn unset_in_text(
              table or of a table inside one can be put back to its default",
         ));
     }
-    // Each table on the way is a table of its own: a header, or the table that a header of a table
-    // inside it makes, as `[update.aging]` makes `update`.
+    // Each table on the way is a header, the table that a header of a table inside it makes, as
+    // `[update.aging]` makes `update`, or one that dotted keys make. `dotted` says that the key
+    // stands on a line of dotted keys.
+    let mut dotted = false;
     let mut table = document.as_table();
     for (depth, parent) in parents.iter().enumerate() {
         match table.get(parent) {
             None => return Ok(text.to_string()),
-            Some(toml_edit::Item::Table(inner)) if !inner.is_dotted() => table = inner,
-            // A table that the file writes inline or as dotted keys, as `update = { ... }` or
+            Some(toml_edit::Item::Table(inner)) => {
+                dotted = inner.is_dotted();
+                table = inner;
+            }
+            // A table that the file writes inline, as `update = { ... }` or
             // `aging = { refresh_interval = "3d" }` under `[update]`: the key goes out of it in
             // place.
-            Some(
-                toml_edit::Item::Table(_)
-                | toml_edit::Item::Value(toml_edit::Value::InlineTable(_)),
-            ) => {
+            Some(toml_edit::Item::Value(toml_edit::Value::InlineTable(_))) => {
                 return unset_inside(file, text, setting, &names);
             }
             Some(_) => {
@@ -527,7 +623,7 @@ pub fn unset_in_text(
     let Some((found, item)) = table.get_key_value(key) else {
         return Ok(text.to_string());
     };
-    if !item.is_value() {
+    if !item.is_value() || dotted && item.is_inline_table() {
         return Err(refused(
             "is a table, and only a value can be put back to its default",
         ));
@@ -548,9 +644,10 @@ pub fn unset_in_text(
     if start == 0 && text.starts_with('\u{feff}') {
         start = '\u{feff}'.len_utf8();
     }
+    // Before a dotted key stand the names of its tables.
     let before = &text[start..key_span.start];
     let after = text[value_span.end..end].trim();
-    if !before.chars().all(|c| c == ' ' || c == '\t')
+    if !(dotted || before.chars().all(|c| c == ' ' || c == '\t'))
         || !(after.is_empty() || after.starts_with('#'))
     {
         return Err(refused(
@@ -565,6 +662,24 @@ pub fn unset_in_text(
         ""
     };
     let mut changed = format!("{}{}", &text[..start], &text[end..]);
+    if dotted {
+        if table.len() == 1 {
+            // An empty table can mean something, as an empty `[update.aging]` does, so it stays.
+            let indent = before.len() - before.trim_start_matches([' ', '\t']).len();
+            let name = before[indent..].trim_end().trim_end_matches('.').trim_end();
+            changed = format!(
+                "{}{name} = {{}}{}",
+                &text[..start + indent],
+                &text[value_span.end..]
+            );
+        }
+        if !only_key_gone(text, &changed, parents, key) {
+            return Err(refused(
+                "could not be taken out alone, and the file is left as it is",
+            ));
+        }
+        return Ok(changed);
+    }
     // The commented lines of the default file, a value over several lines whole, where the file
     // does not hold such a line of its own: two would leave the next `Set` no one line to bring to
     // life. A file with no line end after the setting takes the one it has elsewhere.
@@ -572,10 +687,9 @@ pub fn unset_in_text(
         && let [Some(block)] = commented_blocks(documented, &names).as_slice()
         && commented_blocks(&changed, &names).is_empty()
     {
-        let between = match (line_end, text.contains("\r\n")) {
-            ("", true) => "\r\n",
-            ("", false) => "\n",
-            (end, _) => end,
+        let between = match line_end {
+            "" => line_end_of(&lines_of(text)),
+            end => end,
         };
         changed.insert_str(start, &format!("{}{line_end}", block.join(between)));
     }
@@ -595,11 +709,9 @@ pub fn unset_in_text(
     Ok(changed)
 }
 
-/// The text with the key at `names` taken out of a table that the file writes inline or as
-/// dotted keys inside another table, with the rest of the document as it was. A dotted table that
-/// the key leaves empty stays as an empty inline table, because an empty table can mean something,
-/// as an empty `[update.aging]` does. What is left reads as the old text without that one key,
-/// which the check below holds, so a layout that the edit would change otherwise is refused.
+/// The text with the key at `names` taken out of a table that the file writes inline, with the
+/// rest of the document as it was. What is left reads as the old text without that one key, which
+/// the check below holds, so a layout that the edit would change otherwise is refused.
 fn unset_inside(
     file: &Path,
     text: &str,
@@ -634,9 +746,6 @@ fn unset_inside(
     let Some(holder_item) = table.get_mut(inner) else {
         return Ok(text.to_string());
     };
-    let dotted = holder_item
-        .as_table()
-        .is_some_and(toml_edit::Table::is_dotted);
     let Some(holder) = holder_item.as_table_like_mut() else {
         return Ok(text.to_string());
     };
@@ -651,30 +760,33 @@ fn unset_inside(
         }
         Some(_) => {}
     }
-    holder.remove(key);
-    if dotted && holder.is_empty() {
-        *holder_item = toml_edit::value(toml_edit::InlineTable::new());
-    }
+    remove_key(holder_item, key);
     let changed = splice(text, &document.to_string());
-    let read = |text: &str| toml::from_str::<toml::Table>(text).ok();
-    let (Some(mut before), Some(after)) = (read(text), read(&changed)) else {
-        return Err(refused());
-    };
-    let mut at = &mut before;
-    for parent in parents {
-        let Some(toml::Value::Table(inner)) = at.get_mut(*parent) else {
-            return Err(refused());
-        };
-        at = inner;
-    }
-    at.remove(*key);
-    if before != after {
+    if !only_key_gone(text, &changed, parents, key) {
         return Err(refused());
     }
     Ok(changed)
 }
 
-/// The text of a key set to `value` under a table that the file writes inline, such as
+/// Whether `changed` reads as `text` with the key `key` of the table at `parents` taken out, and
+/// nothing else.
+fn only_key_gone(text: &str, changed: &str, parents: &[&str], key: &str) -> bool {
+    let read = |text: &str| toml::from_str::<toml::Table>(text).ok();
+    let (Some(mut before), Some(after)) = (read(text), read(changed)) else {
+        return false;
+    };
+    let mut at = &mut before;
+    for parent in parents {
+        let Some(toml::Value::Table(inner)) = at.get_mut(*parent) else {
+            return false;
+        };
+        at = inner;
+    }
+    at.remove(key);
+    before == after
+}
+
+/// The text of a new key set to `value` under a table that the file writes inline, such as
 /// `aging = { refresh_interval = "3d" }` under `[update]`, in place, with the rest of the document
 /// as it was. A table on the way that the file does not hold is made inline. What comes back reads
 /// as the old text with that one key set, which the check below holds.
@@ -723,9 +835,15 @@ fn set_inside(
                 )
             })?;
     }
-    // The blanks and the comment around the old value stay with the new one.
-    if let Some(old) = table.get(last).and_then(toml_edit::Item::as_value) {
-        *new.decor_mut() = old.decor().clone();
+    // Where dotted keys write the table that the new value replaces, the blank before a brace
+    // after them stands after their last value.
+    if let Some((_, old)) = table
+        .get(last)
+        .and_then(toml_edit::Item::as_inline_table)
+        .and_then(|old| old.iter().last())
+        && let Some(suffix) = old.decor().suffix()
+    {
+        new.decor_mut().set_suffix(suffix.clone());
     }
     table.insert(last, toml_edit::Item::Value(new));
     let changed = splice(text, &document.to_string());
@@ -751,52 +869,133 @@ fn set_inside(
 
 /// `rewritten`, a text that `toml_edit` wrote out whole, spliced into `original`: the lines that
 /// both share at the start and at the end come from `original` byte for byte, and the lines between
-/// from `rewritten`, each with the line end of `original`. `toml_edit` writes `\n` alone and no
-/// byte order mark, so a file of CRLF would otherwise change on every line, and a file with a mark
-/// would lose it.
+/// from `rewritten`, each with CRLF where `original` holds one. A line end inside a string is part
+/// of the value, so it stays as `rewritten` has it, which `toml_edit` keeps from the text it was
+/// parsed from, and it neither counts as a line end of the file nor matches one of another kind.
+/// Outside strings `toml_edit` writes `\n` alone, no byte order mark and a line end after the last line, so a file of CRLF would otherwise change on
+/// every line, and a file with a mark would lose it. The mark of `original` stays at the start,
+/// whatever line now comes first, and a file with no last line end gets none.
 pub(crate) fn splice(original: &str, rewritten: &str) -> String {
-    let old: Vec<&str> = original.split_inclusive('\n').collect();
-    let new: Vec<&str> = rewritten.split_inclusive('\n').collect();
-    // The byte order mark of the file is not part of its first line: the reader skips it, and
-    // `toml_edit` writes none.
-    let bare = |line: &str| {
-        line.trim_start_matches('\u{feff}')
-            .trim_end_matches(['\n', '\r'])
-            .to_owned()
+    const MARK: char = '\u{feff}';
+    let marked = original.starts_with(MARK);
+    let original = original.strip_prefix(MARK).unwrap_or(original);
+    let rewritten = rewritten.strip_prefix(MARK).unwrap_or(rewritten);
+    let old = lines_of(original);
+    let new = lines_of(rewritten);
+    fn bare(line: &str) -> &str {
+        line.trim_end_matches(['\n', '\r'])
+    }
+    let same = |old: (&str, bool), new: (&str, bool)| match old.1 || new.1 {
+        true => old == new,
+        false => bare(old.0) == bare(new.0),
     };
     let mut start = 0;
-    while start < old.len() && start < new.len() && bare(old[start]) == bare(new[start]) {
+    while start < old.len() && start < new.len() && same(old[start], new[start]) {
         start += 1;
     }
     let mut end = 0;
     while end < old.len() - start
         && end < new.len() - start
-        && bare(old[old.len() - 1 - end]) == bare(new[new.len() - 1 - end])
+        && same(old[old.len() - 1 - end], new[new.len() - 1 - end])
     {
         end += 1;
     }
-    let line_end = if original.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let mut out = String::with_capacity(original.len() + rewritten.len());
-    for line in &old[..start] {
+    let line_end = line_end_of(&old);
+    let mut out = String::with_capacity(original.len() + rewritten.len() + MARK.len_utf8());
+    for (line, _) in &old[..start] {
         out.push_str(line);
     }
-    for line in &new[start..new.len() - end] {
-        out.push_str(&bare(line));
-        if line.ends_with('\n') {
-            out.push_str(line_end);
+    // The last line of `original` can have no line end, and a new line may follow it.
+    if start < new.len() - end && !out.is_empty() && !out.ends_with('\n') {
+        out.push_str(line_end);
+    }
+    for &line in &new[start..new.len() - end] {
+        push_line(&mut out, line, line_end);
+    }
+    for (line, _) in &old[old.len() - end..] {
+        out.push_str(line);
+    }
+    if !original.is_empty() && !original.ends_with('\n') && out.ends_with('\n') {
+        out.pop();
+        if out.ends_with('\r') {
+            out.pop();
         }
     }
-    for line in &old[old.len() - end..] {
-        out.push_str(line);
-    }
-    if original.starts_with('\u{feff}') && !out.starts_with('\u{feff}') {
-        out.insert(0, '\u{feff}');
+    if marked {
+        out.insert(0, MARK);
     }
     out
+}
+
+/// The line end of a new line in a file of `lines`: CRLF where one of them ends with it outside a
+/// string, and else LF.
+fn line_end_of(lines: &[(&str, bool)]) -> &'static str {
+    let crlf = |(line, inside): &(&str, bool)| !inside && line.ends_with("\r\n");
+    match lines.iter().any(crlf) {
+        true => "\r\n",
+        false => "\n",
+    }
+}
+
+/// Each line of `text` with its line end, and whether that end stands inside a string, so it is
+/// part of the value. A text that does not read has no string.
+fn lines_of(text: &str) -> Vec<(&str, bool)> {
+    let mut strings = Vec::new();
+    if let Ok(document) = crate::toml_text::spanned(text) {
+        for (_, item) in document.as_table().iter() {
+            strings_of(item, &mut strings);
+        }
+    }
+    strings.sort_unstable_by_key(|span| span.start);
+    let mut at = 0;
+    text.split_inclusive('\n')
+        .map(|line| {
+            at += line.len();
+            let end = at - 1;
+            // The strings do not overlap, so the first that ends past the line end is the one
+            // that can hold it.
+            let next = strings.partition_point(|span| span.end <= end);
+            let inside =
+                line.ends_with('\n') && strings.get(next).is_some_and(|span| span.start <= end);
+            (line, inside)
+        })
+        .collect()
+}
+
+/// The places of the strings of `item`, at any depth.
+fn strings_of(item: &toml_edit::Item, found: &mut Vec<std::ops::Range<usize>>) {
+    match item {
+        toml_edit::Item::None => {}
+        toml_edit::Item::Value(value) => strings_of_value(value, found),
+        toml_edit::Item::Table(table) => {
+            for (_, item) in table.iter() {
+                strings_of(item, found);
+            }
+        }
+        toml_edit::Item::ArrayOfTables(tables) => {
+            for (_, item) in tables.iter().flat_map(toml_edit::Table::iter) {
+                strings_of(item, found);
+            }
+        }
+    }
+}
+
+/// [`strings_of`] for a value: a string, or the strings of an array or an inline table.
+fn strings_of_value(value: &toml_edit::Value, found: &mut Vec<std::ops::Range<usize>>) {
+    match value {
+        toml_edit::Value::String(string) => found.extend(string.span()),
+        toml_edit::Value::Array(items) => {
+            for item in items {
+                strings_of_value(item, found);
+            }
+        }
+        toml_edit::Value::InlineTable(table) => {
+            for (_, value) in table {
+                strings_of_value(value, found);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Each place in `text` that comments out the setting at `path` as a default file writes it,
@@ -883,16 +1082,18 @@ fn aging_out(file: &Path, text: &str, setting: &str) -> Result<String, ConfigErr
     let refused = |why: &str| ConfigError::invalid(file, setting, why);
     let mut document = crate::toml_text::editable(text)
         .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
-    let Some(update) = document
-        .get_mut("update")
-        .and_then(toml_edit::Item::as_table_like_mut)
-    else {
+    let Some(update) = document.get_mut("update").filter(|update| {
+        update
+            .as_table_like()
+            .is_some_and(|update| update.contains_key("aging"))
+    }) else {
         return Ok(text.to_string());
     };
-    if update.remove("aging").is_none() {
-        return Ok(text.to_string());
-    }
-    if update.is_empty() {
+    remove_key(update, "aging");
+    if update
+        .as_table_like()
+        .is_some_and(toml_edit::TableLike::is_empty)
+    {
         document.remove("update");
     }
     let changed = splice(text, &document.to_string());

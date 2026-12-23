@@ -358,3 +358,97 @@ fn an_interval_reset_keeps_aging_and_crlf() {
     assert!(after.ends_with("# end\r\n"), "{after:?}");
     assert!(!after.replace("\r\n", "").contains('\n'), "{after:?}");
 }
+
+/// A new `update.allow` in an inline table over several lines keeps the line breaks and the
+/// comment above its key, and so does an empty list, which takes the key out. Break: the key made
+/// anew by the insert of the list.
+#[test]
+fn a_list_in_an_inline_update_table_keeps_the_lines_around_it() {
+    let rule = "[{ from = [\"192.0.2.1\"], names = [\"home.arpa\"], types = [\"*\"] }]";
+    let text = format!(
+        "{HEAD}update = {{\n  # lan only\n  allow = {rule},\n  aging = {{ refresh_interval = \
+         \"3d\" }},\n}}\n"
+    );
+    let other = rule.replace("192.0.2.1", "192.0.2.2");
+    assert_eq!(
+        rules(&text, Some(&other)).unwrap(),
+        text.replace("192.0.2.1", "192.0.2.2")
+    );
+    assert_eq!(
+        rules(&text, Some("[]")).unwrap(),
+        text.replace(&format!("  allow = {rule},\n"), "")
+    );
+}
+
+/// An `Unset` of a key of an inline table takes out its line and the comment after it, and keeps
+/// the comments of the keys around it: the last key, a middle one, the first one, a last one with
+/// no comma after it, and a table on one line. Break: the text before the key removed with it.
+#[test]
+fn an_unset_in_an_inline_table_keeps_the_comments_of_other_keys() {
+    let aging = |lines: &str| format!("{HEAD}[update]\naging = {{\n{lines}}}\n");
+    assert_eq!(
+        unset(
+            &aging("  no_refresh_interval = \"2d\", # two\n  refresh_interval = \"3d\",\n"),
+            "update.aging.refresh_interval"
+        )
+        .unwrap(),
+        aging("  no_refresh_interval = \"2d\", # two\n")
+    );
+    let file = Path::new("server.toml");
+    let zones =
+        |text: &str, key: &str| unset_in_text(file, text, &format!("zones.{key}"), None).unwrap();
+    let table = |lines: &str| format!("zones = {{\n{lines}}}\n");
+    let three = table(
+        "  # a\n  default_ttl = 1, # one\n  # b\n  retry = 2, # two\n  refresh = 3, # three\n",
+    );
+    assert_eq!(
+        zones(&three, "retry"),
+        table("  # a\n  default_ttl = 1, # one\n  # b\n  refresh = 3, # three\n")
+    );
+    assert_eq!(
+        zones(&three, "default_ttl"),
+        table("  # a\n  # b\n  retry = 2, # two\n  refresh = 3, # three\n")
+    );
+    assert_eq!(
+        zones(&three, "refresh"),
+        table("  # a\n  default_ttl = 1, # one\n  # b\n  retry = 2, # two\n")
+    );
+    assert_eq!(
+        zones(&table("  retry = 2, # two\n  refresh = 3\n"), "refresh"),
+        table("  retry = 2 # two\n")
+    );
+    let line = "zones = { retry = 2, refresh = 3 }\n";
+    assert_eq!(zones(line, "refresh"), "zones = { retry = 2 }\n");
+    assert_eq!(zones(line, "retry"), "zones = { refresh = 3 }\n");
+}
+
+/// A `Set` of a table that an inline table writes as dotted keys, such as `update.aging`, writes
+/// the table as sent. Break: the dotted table taken for a value with a place of its own.
+#[test]
+fn a_set_of_a_dotted_table_in_an_inline_table_writes_the_table() {
+    let text = format!("{HEAD}update = {{ aging.refresh_interval = \"3d\" }}\n");
+    let path = Path::new(PATH);
+    let edit = Edit::Set {
+        path,
+        setting: "update.aging",
+        value: "{ refresh_interval = \"7d\" }",
+    };
+    assert_eq!(
+        edit_text(path, &text, &edit).unwrap(),
+        format!("{HEAD}update = {{ aging = {{ refresh_interval = \"7d\" }} }}\n")
+    );
+}
+
+/// An `Unset` of `update.aging` in an inline table over several lines keeps the comment after the
+/// entry before it. Break: the key taken out with the text before it.
+#[test]
+fn an_unset_of_aging_in_an_inline_table_keeps_the_comment_before_it() {
+    let rule = "allow = [{ from = [\"192.0.2.1\"], names = [\"home.arpa\"], types = [\"*\"] }]";
+    let text = format!(
+        "{HEAD}update = {{\n  {rule}, # lan\n  aging = {{ refresh_interval = \"3d\" }},\n}}\n"
+    );
+    assert_eq!(
+        unset(&text, "update.aging").unwrap(),
+        format!("{HEAD}update = {{\n  {rule}, # lan\n}}\n")
+    );
+}
