@@ -756,7 +756,7 @@ async fn a_body_is_one_object_with_one_string_member() {
             String::from_utf8_lossy(body)
         );
         assert_eq!(answer, first, "{}", String::from_utf8_lossy(body));
-        assert_eq!(body::read(body), Err(body::Unreadable));
+        assert_eq!(body::read(body), Err(body::Unread::Unreadable));
     }
     assert_eq!(kind(&first), "/problems/unreadable-body");
     assert_eq!(script.seen().len(), VALID.len());

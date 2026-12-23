@@ -518,8 +518,10 @@ pub(crate) async fn write_node_secret(
     if !json {
         return not_json().into_response();
     }
-    let Ok(value) = body::read(&body) else {
-        return unreadable().into_response();
+    let value = match body::read(&body) {
+        Ok(value) => value,
+        Err(body::Unread::TooLong) => return bad_value(BadValue::TooLong).into_response(),
+        Err(body::Unread::Unreadable) => return unreadable().into_response(),
     };
     drop(body);
     if let Err(bad) = secret.check(&value) {

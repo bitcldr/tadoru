@@ -145,8 +145,18 @@ pub fn check_secret(bytes: &[u8]) -> Result<(), String> {
     match (expected(bytes), read) {
         (Some(value), Ok(secret)) if secret.expose() == value => Ok(()),
         (Some(_), Ok(_)) => Err(String::from("the value read is not the string of the body")),
+        // A value past one byte over the longest secret is refused as too long, for its rule.
+        (Some(value), Err(api::node_secrets::body::Unread::TooLong)) if value.len() > 1025 => {
+            Ok(())
+        }
         (Some(_), Err(_)) => Err(String::from("a body of one member value was refused")),
         (None, Ok(_)) => Err(String::from("a body that is not one member value was read")),
-        (None, Err(api::node_secrets::body::Unreadable)) => Ok(()),
+        (None, Err(api::node_secrets::body::Unread::Unreadable)) => Ok(()),
+        // A text past the bound is refused as soon as it passes it, so the rest of the body is not
+        // read: a body that is not the object, too, is refused as too long.
+        (None, Err(api::node_secrets::body::Unread::TooLong)) if bytes.len() > 1025 => Ok(()),
+        (None, Err(api::node_secrets::body::Unread::TooLong)) => Err(String::from(
+            "a body that is not one member value was too long, though it is short",
+        )),
     }
 }
