@@ -170,7 +170,7 @@ test("each key of the table of the local root has the text of the table", () => 
   }
 })
 
-test("each key of the table of a new secondary has the text of the table", () => {
+test("each key of the table of a secondary in Add zone and Change kind has the text of the table", () => {
   for (const [key, text] of NEW_SECONDARY_WORDS) assert.equal(english(key), text, key)
 })
 

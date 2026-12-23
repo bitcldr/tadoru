@@ -4090,7 +4090,8 @@
       "now": {
         "primary": "Primary",
         "learned": "Stub, learned from its primaries",
-        "static": "Stub, with its servers in its files"
+        "static": "Stub, with its servers in its files",
+        "secondary": "Secondary"
       },
       "newKind": "New kind",
       "target": {
@@ -4099,7 +4100,9 @@
         "learned": "Stub, learned from its primaries",
         "learnedHelp": "This server asks the primaries for the servers of the zone, and asks again at each refresh.",
         "listed": "Stub, servers that you list",
-        "listedHelp": "This server keeps the servers in the files of the zone. The page of the zone then says \"{{word}}\"."
+        "listedHelp": "This server keeps the servers in the files of the zone. The page of the zone then says \"{{word}}\".",
+        "secondary": "Secondary",
+        "secondaryHelp": "This server copies the zone from its primaries, checks them for changes, and answers from the copy."
       },
       "primaryRecords": "The server writes an SOA and an NS record from the DNS settings, as for a new zone.",
       "primaryRecordsStatic": "The server writes an SOA and an NS record from the DNS settings, as for a new zone. The records of the servers go.",
@@ -4146,7 +4149,11 @@
         "fromPrimary_one": "The {{count, number}} record of the zone goes.",
         "fromPrimary": "The {{count, number}} records of the zone go.",
         "toListed": "The server writes the records of the servers that you list.",
-        "toLearned": "The records of the servers go. The stub learns its servers from its primaries."
+        "toLearned": "The records of the servers go. The stub learns its servers from its primaries.",
+        "toPrimaryFromCopy": "The zone keeps the records of its copy. A ZONEMD record at the name of the zone goes.",
+        "toSecondary": "The servers of the stub go. The server copies the records from the primaries.",
+        "toListedFromCopy": "The copy of the zone goes. The server writes the records of the servers that you list.",
+        "toLearnedFromCopy": "The copy of the zone goes. The stub learns its servers from its primaries."
       },
       "setting": {
         "enabled": "enabled: on or off",
@@ -4157,34 +4164,60 @@
         "serial": "serial: the serial number scheme",
         "query_from": "query_from: the address of the queries to other servers",
         "notify": "notify: the servers to notify",
+        "notify_key": "notify_key: the shared key that signs the NOTIFY messages",
         "transfer": "transfer: who can transfer the zone",
-        "primaries": "primaries: the primaries of a stub",
+        "primaries": "primaries: the primaries of the zone",
         "dnssec": "dnssec: the DNSSEC setting",
-        "rebind_protection": "rebind_protection: the rebinding protection setting"
+        "rebind_protection": "rebind_protection: the rebinding protection setting",
+        "notify_from": "notify_from: the networks that can notify the zone",
+        "primary_key": "primary_key: the shared key of the primaries",
+        "primary_pins": "primary_pins: the certificate pins of the primaries",
+        "primary_client_certificate": "primary_client_certificate: the client certificate for the primaries",
+        "min_refresh": "min_refresh: the shortest time between two checks",
+        "max_refresh": "max_refresh: the longest time between two checks",
+        "min_retry": "min_retry: the shortest time before a new try",
+        "max_retry": "max_retry: the longest time before a new try",
+        "zonemd": "zonemd: the ZONEMD check of a copy",
+        "catalog": "catalog: the catalog zone that lists the zone",
+        "catalog_groups": "catalog_groups: the groups of the zone in the catalog",
+        "catalog_leaving": "catalog_leaving: the catalog zone that the zone leaves",
+        "catalog_epoch": "catalog_epoch: the number behind the label in the catalog"
       },
       "line": {
         "primary": {
           "learned": "Change {{name}} from a primary zone to a stub that learns its servers from its primaries",
-          "listed": "Change {{name}} from a primary zone to a stub with the servers that you list"
+          "listed": "Change {{name}} from a primary zone to a stub with the servers that you list",
+          "secondary": "Change {{name}} from a primary zone to a secondary that copies the zone from its primaries"
         },
         "static": {
           "primary": "Change {{name}} from a stub with its servers in its files to a primary zone",
-          "learned": "Change {{name}} from a stub with its servers in its files to a stub that learns its servers from its primaries"
+          "learned": "Change {{name}} from a stub with its servers in its files to a stub that learns its servers from its primaries",
+          "secondary": "Change {{name}} from a stub with its servers in its files to a secondary that copies the zone from its primaries"
         },
         "learned": {
           "primary": "Change {{name}} from a stub that learns its servers to a primary zone",
-          "listed": "Change {{name}} from a stub that learns its servers to a stub with the servers that you list"
+          "listed": "Change {{name}} from a stub that learns its servers to a stub with the servers that you list",
+          "secondary": "Change {{name}} from a stub that learns its servers to a secondary that copies the zone from its primaries"
+        },
+        "secondary": {
+          "primary": "Change {{name}} from a secondary zone to a primary zone with the records of its copy",
+          "learned": "Change {{name}} from a secondary zone to a stub that learns its servers from its primaries",
+          "listed": "Change {{name}} from a secondary zone to a stub with the servers that you list"
         }
       },
       "saved": {
         "primary": "{{name}} is now a primary zone, as revision {{revision}}",
         "learned": "{{name}} is now a stub that learns its servers from its primaries, as revision {{revision}}",
-        "listed": "{{name}} is now a stub with the servers that you listed, as revision {{revision}}"
+        "listed": "{{name}} is now a stub with the servers that you listed, as revision {{revision}}",
+        "secondary": "{{name}} is now a secondary that copies the zone from its primaries, as revision {{revision}}"
       },
       "savedMoved": "Its id is now {{id}}.",
       "savedDropped": "Dropped: {{keys}}.",
       "moveUnknown": "A change of kind to the id {{id}} did not say whether it landed. Open {{id}} to see whether the zone is there.",
-      "openMoved": "Open {{id}}"
+      "openMoved": "Open {{id}}",
+      "primaryRecordsCopy": "The zone keeps the records of its copy, and you can then change them. The server takes out a ZONEMD record at the name of the zone, because it no longer matches. If the zone holds no copy, the server refuses the change.",
+      "firstCopy": "The zone answers with a server failure (SERVFAIL) until its first copy from the primaries loads. If this server served the zone before, it refuses a copy whose serial is behind the last serial that it served, or a copy with that same serial and other records. The zone then answers with a server failure until the primaries have a higher serial.",
+      "secondarySettings": "A change of kind cannot set a shared key, certificate pins or a client certificate. If the primaries need them, set them in the zone.toml of the zone on the server after the change."
     },
     "catalog": {
       "header_one": "Catalog. {{count}} member. Serial {{serial}}.",

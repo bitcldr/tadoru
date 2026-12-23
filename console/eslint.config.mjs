@@ -147,11 +147,9 @@ export default defineConfig([
     rules: { "@tanstack/query/exhaustive-deps": "off" },
   },
   // No assert of a test takes an element of the page. The rule asks the type of each value, so
-  // the parser reads the types of tests/ and of no other folder. The two files of ignores still
-  // hold the pattern: remove each one here when its asserts compare a boolean.
+  // the parser reads the types of tests/ and of no other folder.
   {
     files: ["tests/**/*.{ts,tsx}"],
-    ignores: ["tests/features/zones/kind-bar.test.tsx", "tests/features/zones/convert/convert-panel.test.tsx"],
     plugins: { console: { rules: { "element-asserts": elementAsserts } } },
     languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },
     rules: {

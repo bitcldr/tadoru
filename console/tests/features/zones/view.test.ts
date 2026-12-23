@@ -312,8 +312,7 @@ test("zoneMenu is empty for a viewer, no role, a stub with no source and a kind 
   assert.deepEqual(zoneMenu(live, "viewer"), [])
   assert.deepEqual(zoneMenu(live, null), [])
   assert.deepEqual(zoneMenu({ kind: "stub", state: "static", enabled: true }, "admin"), [])
-  const later = { kind: "secondary", state: "static", enabled: true } as unknown as ZoneRow
-  assert.deepEqual(zoneMenu(later, "admin"), [])
+  assert.deepEqual(zoneMenu({ kind: "secondary_catalog", state: "static", enabled: true }, "admin"), [])
   assert.deepEqual(zoneMenu({ ...STUB, kind: "stub", state: "static", enabled: true }, "viewer"), [])
 })
 
@@ -326,6 +325,14 @@ test("zoneMenu of a stub, learned or static, on or off, offers the change of kin
   assert.deepEqual(zoneMenu({ ...STUB, kind: "stub", state: "frozen", enabled: false }, "admin"), ["convert"])
   const listed = { stub: { ...STUB.stub, source: "static" } } as const
   assert.deepEqual(zoneMenu({ ...listed, kind: "stub", state: "static", enabled: true }, "admin"), ["convert"])
+})
+
+test("zoneMenu of a secondary, on or off, offers the change of kind alone, and none for a member that a catalog made", () => {
+  const copy = { kind: "secondary", state: "static", enabled: true } as const
+  assert.deepEqual(zoneMenu(copy, "operator"), ["convert"])
+  assert.deepEqual(zoneMenu({ ...copy, enabled: false }, "admin"), ["convert"])
+  assert.deepEqual(zoneMenu({ ...copy, made_by: "catalog" }, "admin"), [])
+  assert.deepEqual(zoneMenu(copy, "viewer"), [])
 })
 
 test("insideZone takes the apex and the names below it, on a label boundary", () => {

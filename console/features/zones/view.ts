@@ -299,7 +299,9 @@ export type ZoneMenuItem =
   | "thawFirst"
 
 // What the menu of the page offers. A viewer gets none. A stub gets "Change
-// kind" alone, where the read names its source. A primary zone that is not
+// kind" alone, where the read names its source, and so does a secondary that
+// no secondary catalog zone made: the server refuses a change of kind of such
+// a member. A primary zone that is not
 // frozen gets "Turn off" or "Turn on", "Freeze", "Import records from a file"
 // where it is on, "Replace records from a file", "Change kind", and "Remove
 // zone". The import is a change of the records, which a zone that is off
@@ -311,11 +313,12 @@ export type ZoneMenuItem =
 // "Turn off" or "Turn on" and "Remove zone" alone: the server builds its
 // records, and refuses a freeze, an import, a replace and a change of kind.
 export function zoneMenu(
-  zone: Pick<ZoneRow, "kind" | "state" | "enabled" | "stub">,
+  zone: Pick<ZoneRow, "kind" | "state" | "enabled" | "stub" | "made_by">,
   role: Role | null,
 ): ZoneMenuItem[] {
   if (role === null || !canWrite(role)) return []
   if (zone.kind === "stub") return zone.stub === undefined ? [] : ["convert"]
+  if (zone.kind === "secondary") return zone.made_by === undefined ? ["convert"] : []
   if (zone.kind === "catalog") return [zone.enabled ? "turnOff" : "turnOn", "remove"]
   if (zone.kind !== "primary") return []
   if (!canChangeZone(zone, role)) return ["thaw", "thawFirst"]

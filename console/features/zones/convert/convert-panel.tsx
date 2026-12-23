@@ -17,17 +17,20 @@ import { writeView, type WriteView } from "@/lib/drafts/write"
 import { problemText } from "@/lib/feedback/problem-message"
 import type { Phrase } from "@/lib/phrase"
 import { withoutFinalDot } from "@/lib/record-line"
+import { ListField } from "@/features/zones/list-field"
 import { SchemeChoice } from "@/features/zones/scheme-choice"
 import { addressesIdOf, StubServers } from "@/features/zones/stub/stub-servers"
 import { noTagProblem } from "@/features/zones/remove"
 import { needsAddresses } from "@/features/zones/view"
 import {
+  becomesStub,
   type ConvertCheck,
   convertBody,
   convertCheckLines,
   type ConvertDraft,
   convertEdited,
   convertMissing,
+  convertNotes,
   type ConvertPlace,
   convertReview,
   convertStart,
@@ -103,12 +106,22 @@ const TARGET_WORDS: Readonly<Record<ConvertTarget, { label: string; help: string
   primary: { label: "zones.convert.target.primary", help: "zones.convert.target.primaryHelp" },
   learned: { label: "zones.convert.target.learned", help: "zones.convert.target.learnedHelp" },
   listed: { label: "zones.convert.target.listed", help: "zones.convert.target.listedHelp" },
+  secondary: { label: "zones.convert.target.secondary", help: "zones.convert.target.secondaryHelp" },
 }
 
 const NOW_WORDS: Readonly<Record<ZoneKindNow, string>> = {
   primary: "zones.convert.now.primary",
   learned: "zones.convert.now.learned",
   static: "zones.convert.now.static",
+  secondary: "zones.convert.now.secondary",
+}
+
+// The line under the fields of a new primary: where its records come from.
+const PRIMARY_LINES: Readonly<Record<ZoneKindNow, string>> = {
+  primary: "zones.convert.primaryRecords",
+  learned: "zones.convert.primaryRecords",
+  static: "zones.convert.primaryRecordsStatic",
+  secondary: "zones.convert.primaryRecordsCopy",
 }
 
 function ConvertForm({ convert, zone, name, tag, ids, blocked, download, onReview }: FormProps) {
@@ -320,10 +333,6 @@ function ConvertForm({ convert, zone, name, tag, ids, blocked, download, onRevie
   if (view.kind === "review" && reviewed !== null) {
     const target = targetOfBody(reviewed)
     const review = convertReview(zone, reviewed, check)
-    const notes: Phrase[] = []
-    if (target !== "primary" && opened === "primary") notes.push({ key: "zones.stub.defaults", values: {} })
-    if (target !== "primary" && opened !== "primary") notes.push({ key: "zones.convert.keepsSettings", values: {} })
-    if (reviewed.id != null) notes.push({ key: "zones.convert.journalStays", values: { id: zone.id } })
     const refusal: WriteRefusal | null =
       sent?.kind === "problem"
         ? { problem: sent.problem, field: false, phrase: null }
@@ -343,7 +352,7 @@ function ConvertForm({ convert, zone, name, tag, ids, blocked, download, onRevie
         from={{ kind: "form", open: convert.open, onBack: back }}
         line={review.line}
         facts={review.facts}
-        notes={notes}
+        notes={convertNotes(opened, reviewed, zone.id)}
         action="zones.convert.action"
         destructive={dropsRecords(opened, target)}
         sending={sending}
@@ -401,23 +410,21 @@ function ConvertForm({ convert, zone, name, tag, ids, blocked, download, onRevie
               ))}
             </RadioGroup>
           </FieldSet>
-          {draft.target === "learned" ? (
-            <Field data-invalid={placed("primaries") === null ? undefined : true}>
-              <FieldLabel htmlFor={ids_.primaries}>{t("zones.stub.primaries")}</FieldLabel>
-              <Textarea
-                id={ids_.primaries}
-                value={draft.primaries}
-                onChange={(event) => setDraft({ ...draft, primaries: event.target.value })}
-                rows={3}
-                spellCheck={false}
-                autoComplete="off"
-                className="font-mono"
-                aria-invalid={placed("primaries") === null ? undefined : true}
-                aria-describedby={`${ids_.primaries}-help`}
-              />
-              <FieldDescription id={`${ids_.primaries}-help`}>{t("zones.stub.primariesHelp")}</FieldDescription>
-              {placed("primaries") === null ? null : <FieldError>{placed("primaries")}</FieldError>}
-            </Field>
+          {draft.target === "learned" || draft.target === "secondary" ? (
+            <ListField
+              id={ids_.primaries}
+              label="zones.stub.primaries"
+              help={draft.target === "secondary" ? "zones.newSecondary.primariesHelp" : "zones.stub.primariesHelp"}
+              value={draft.primaries}
+              onChange={(primaries) => setDraft({ ...draft, primaries })}
+              error={placed("primaries")}
+              rows={3}
+            />
+          ) : null}
+          {draft.target === "secondary" ? (
+            <p className="text-muted-foreground text-sm">
+              {t("zones.convert.firstCopy")} {t("zones.convert.secondarySettings")}
+            </p>
           ) : null}
           {draft.target === "listed" ? (
             <div className="flex flex-col gap-2">
@@ -442,16 +449,18 @@ function ConvertForm({ convert, zone, name, tag, ids, blocked, download, onRevie
           ) : null}
           {draft.target === "primary" ? (
             <>
-              <TextField
-                label="zones.nameServer"
-                help="zones.nameServerHelp"
-                value={draft.nameServer}
-                onChange={(nameServer) => setDraft({ ...draft, nameServer })}
-                autoComplete="off"
-                error={placed("nameServer")}
-                inputRef={nameServerRef}
-              />
-              {needsAddresses(zone.name, draft.nameServer) ? (
+              {opened === "secondary" ? null : (
+                <TextField
+                  label="zones.nameServer"
+                  help="zones.nameServerHelp"
+                  value={draft.nameServer}
+                  onChange={(nameServer) => setDraft({ ...draft, nameServer })}
+                  autoComplete="off"
+                  error={placed("nameServer")}
+                  inputRef={nameServerRef}
+                />
+              )}
+              {opened !== "secondary" && needsAddresses(zone.name, draft.nameServer) ? (
                 <Field data-invalid={placed("addresses") === null ? undefined : true}>
                   <FieldLabel htmlFor={ids_.addresses}>{t("zones.addresses")}</FieldLabel>
                   <Textarea
@@ -475,9 +484,7 @@ function ConvertForm({ convert, zone, name, tag, ids, blocked, download, onRevie
                   {placed("serial")}
                 </p>
               )}
-              <p className="text-muted-foreground text-sm">
-                {t(opened === "static" ? "zones.convert.primaryRecordsStatic" : "zones.convert.primaryRecords")}
-              </p>
+              <p className="text-muted-foreground text-sm">{t(PRIMARY_LINES[opened])}</p>
             </>
           ) : null}
           <div className="flex flex-col gap-2">
@@ -502,7 +509,7 @@ function ConvertForm({ convert, zone, name, tag, ids, blocked, download, onRevie
               </div>
             ) : null}
           </div>
-          {draft.target !== "primary" && opened === "primary" ? (
+          {becomesStub(opened, draft.target) ? (
             <p className="text-muted-foreground text-sm">{t("zones.stub.defaults")}</p>
           ) : null}
           {dropsRecords(opened, draft.target) ? (

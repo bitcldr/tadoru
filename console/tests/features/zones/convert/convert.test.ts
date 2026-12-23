@@ -1,11 +1,20 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { Result } from "../../../../lib/api/client.ts"
 import { NETWORK_PROBLEM_TYPE, type Problem } from "../../../../lib/api/problem.ts"
-import type { ConvertChecked, Converted, ConvertZone, StubRow, ZoneRow } from "../../../../lib/api/zones.ts"
+import type {
+  ConvertChecked,
+  Converted,
+  ConvertZone,
+  SecondaryRow,
+  StubRow,
+  ZoneRow,
+} from "../../../../lib/api/zones.ts"
 import type { SentOutcome } from "../../../../lib/drafts/save.ts"
 import {
+  becomesStub,
   convertBody,
   convertCheck,
   convertCheckLines,
@@ -16,6 +25,7 @@ import {
   convertKeysChecked,
   convertKeysStale,
   convertMissing,
+  convertNotes,
   convertReads,
   convertReview,
   convertStart,
@@ -32,6 +42,7 @@ import {
   targetOfBody,
   targetsOf,
 } from "../../../../features/zones/convert/convert.ts"
+import { english } from "../../../helpers.ts"
 
 const TAG = '"7.0123"'
 const NEWER = '"8.4567"'
@@ -46,6 +57,17 @@ const learned = (stub: Partial<StubRow> = {}) =>
   zone({ id: "corp-example", name: "corp.example.", kind: "stub", state: "static", stub: { ...STUB, ...stub } })
 const listed = () => learned({ source: "static", servers: [{ name: "dc1.corp.example.", addresses: ["10.0.0.53"] }] })
 
+const secondary = (primaries = ["10.0.0.53:53"], parts: Partial<ZoneRow> = {}) =>
+  zone({
+    id: "corp-example",
+    name: "corp.example.",
+    kind: "secondary",
+    state: "static",
+    // The form reads the primaries alone.
+    secondary: { primaries } as SecondaryRow,
+    ...parts,
+  })
+
 const problem = (status: number, type: string, more: Partial<Problem> = {}): Problem => ({
   status,
   type: `/problems/${type}`,
@@ -58,12 +80,15 @@ const draftOf = (parts: Partial<ConvertDraft>): ConvertDraft => ({ ...convertSta
 // A random source that gives the same bytes each time, so a new key is known.
 const random = (fill: number) => (bytes: Uint8Array<ArrayBuffer>) => bytes.fill(fill)
 
-test("kindNow names a primary, a learned and a static stub, and nothing for a kind it does not know", () => {
+test("kindNow names a primary, a learned and a static stub and a secondary, and nothing for a kind it does not know", () => {
   assert.equal(kindNow(zone()), "primary")
   assert.equal(kindNow(learned()), "learned")
   assert.equal(kindNow(listed()), "static")
   assert.equal(kindNow(zone({ kind: "stub" })), null)
-  assert.equal(kindNow({ kind: "secondary" } as unknown as ZoneRow), null)
+  assert.equal(kindNow(secondary()), "secondary")
+  // The server refuses a change of a member that a secondary catalog zone made.
+  assert.equal(kindNow(secondary([], { made_by: "catalog" })), null)
+  assert.equal(kindNow(zone({ kind: "secondary_catalog" })), null)
 })
 
 // The kinds that a zone can change from are a union of the console. The local root is a kind of
@@ -73,9 +98,10 @@ test("kindNow gives nothing for the local root, so its page offers no change of 
 })
 
 test("targetsOf never offers the kind and the source that the zone has now", () => {
-  assert.deepEqual(targetsOf("primary"), ["learned", "listed"])
-  assert.deepEqual(targetsOf("static"), ["primary", "learned"])
-  assert.deepEqual(targetsOf("learned"), ["primary", "listed"])
+  assert.deepEqual(targetsOf("primary"), ["learned", "listed", "secondary"])
+  assert.deepEqual(targetsOf("static"), ["primary", "learned", "secondary"])
+  assert.deepEqual(targetsOf("learned"), ["primary", "listed", "secondary"])
+  assert.deepEqual(targetsOf("secondary"), ["primary", "learned", "listed"])
 })
 
 test("convertBody of each of the six changes holds only the keys of the target", () => {
@@ -318,6 +344,31 @@ test("convertReview names the records of each change, the id after it, and one f
   assert.deepEqual(settingPhrase("transfer"), { key: "zones.convert.setting.transfer", values: {} })
 })
 
+// The settings that a zone.toml can hold, as the manual of the server names them: the keys of the
+// table of zone.toml, and those that a convert carries or drops. `name` and `kind` are in neither
+// list of the answer, and `carried` is a word of the answer.
+test("the review has words for each setting that the server carries or drops, and for no other", () => {
+  const manual = (page: string, start: string, end: string) => {
+    const text = readFileSync(new URL(`../../../../../manual/server/${page}.md`, import.meta.url), "utf8")
+    const from = text.indexOf(start)
+    const to = text.indexOf(end, from)
+    assert.ok(from !== -1 && to !== -1, `${page}: ${start}`)
+    return text.slice(from, to)
+  }
+  const table = manual("configuration", "## `zones/<zone-id>/zone.toml`", "`default_ttl`, `ns_ttl`, `serial` and")
+  const lists = manual(
+    "zones",
+    "The server writes the new `zone.toml` from the old one",
+    "Every other line of the file",
+  )
+  const keys = new Set(
+    [...table.matchAll(/^\| `([a-z_]+)`/gm), ...lists.matchAll(/`([a-z_]+)`/g)].map((match) => String(match[1])),
+  )
+  for (const word of ["name", "kind", "carried"]) keys.delete(word)
+  assert.deepEqual(Object.keys(english("zones.convert.setting") as object).sort(), [...keys].sort())
+  for (const key of keys) assert.deepEqual(settingPhrase(key), { key: `zones.convert.setting.${key}`, values: {} })
+})
+
 test("dropsRecords and targetOfBody", () => {
   assert.equal(dropsRecords("primary", "learned"), true)
   assert.equal(dropsRecords("primary", "listed"), true)
@@ -496,4 +547,127 @@ test("a stale check of the pending body keeps its key and drops its first tag", 
   // Another body leaves the pending send as it is.
   assert.deepEqual(convertKeysStale({ pending: sent, checked: null }, { kind: "primary" }).pending, sent)
   assert.deepEqual(convertKeysStale(NO_KEYS, BODY), NO_KEYS)
+})
+
+test("convertBody to a secondary holds its primaries alone, and from one to a primary the serial alone", () => {
+  const full = draftOf({
+    primaries: "tls://10.0.0.53\n\ntls://10.0.0.54",
+    nameServer: "ns.corp.example",
+    addresses: "1.2.3.4",
+    serial: "date",
+    id: "corp-example",
+  })
+  for (const from of [zone({ id: "corp-example" }), listed(), learned()]) {
+    assert.deepEqual(convertBody({ ...full, target: "secondary" }, from), {
+      kind: "secondary",
+      primaries: ["tls://10.0.0.53", "tls://10.0.0.54"],
+    })
+  }
+  // The records come from the copy, so the route refuses a name server and addresses.
+  assert.deepEqual(convertBody({ ...full, target: "primary" }, secondary()), { kind: "primary", serial: "date" })
+  assert.deepEqual(convertBody({ ...full, target: "primary", nameServer: "", serial: "default" }, secondary()), {
+    kind: "primary",
+  })
+  assert.deepEqual(convertBody({ ...full, target: "learned", primaries: "10.0.0.53", id: "x" }, secondary()), {
+    kind: "stub",
+    primaries: ["10.0.0.53"],
+    id: "x",
+  })
+})
+
+test("convertStart starts Primaries with those of the zone, and with none of a secondary over TLS or QUIC", () => {
+  assert.equal(convertStart(learned({ primaries: ["10.0.0.53", "10.0.0.54"] }), null).primaries, "10.0.0.53\n10.0.0.54")
+  assert.equal(convertStart(secondary(["10.0.0.53:53"]), null).primaries, "10.0.0.53:53")
+  assert.equal(convertStart(secondary(["tls://ns1.corp.example (10.0.0.53)"]), null).primaries, "")
+  assert.equal(convertStart(listed(), null).primaries, "")
+  assert.equal(convertStart(zone(), null).primaries, "")
+  assert.equal(convertStart(secondary(), null).target, "primary")
+})
+
+test("placeOf puts a refusal of an entry of the primaries under Primaries of a secondary", () => {
+  assert.deepEqual(placeOf(problem(422, "invalid-configuration", { setting: "primaries[1]" }), "secondary"), {
+    kind: "field",
+    field: "primaries",
+  })
+  assert.deepEqual(placeOf(problem(409, "zone-unloaded"), "primary"), { kind: "above" })
+  assert.deepEqual(placeOf(problem(409, "zone-kind", { setting: "kind" }), "learned"), { kind: "above" })
+})
+
+test("convertReview of each pair of a secondary: its line, its keys and what happens to the records", () => {
+  const facts = (from: ZoneRow, body: ConvertZone) => {
+    const { line, facts } = convertReview(from, body, null)
+    const short = (key: string) => key.replace("zones.convert.", "")
+    return [
+      short(line.key),
+      ...facts.map((fact) => [
+        fact.label.key.replace("zones.convert.fact.", ""),
+        typeof fact.value === "string" ? fact.value : short(fact.value.key),
+      ]),
+    ]
+  }
+  const id = ["id", "corp-example"]
+  const primaries = { primaries: ["10.0.0.53"] }
+  const primary = ["primary", "10.0.0.53"]
+  assert.deepEqual(facts(zone({ id: "corp-example", records: 3 }), { kind: "secondary", ...primaries }), [
+    "line.primary.secondary",
+    id,
+    primary,
+    ["records", "records.fromPrimary"],
+  ])
+  assert.deepEqual(facts(listed(), { kind: "secondary", ...primaries }), [
+    "line.static.secondary",
+    id,
+    primary,
+    ["records", "records.toSecondary"],
+  ])
+  assert.deepEqual(facts(learned(), { kind: "secondary", ...primaries }), [
+    "line.learned.secondary",
+    id,
+    primary,
+    ["records", "records.toSecondary"],
+  ])
+  // No fact names a name server, because the server writes no NS record.
+  assert.deepEqual(facts(secondary(), { kind: "primary" }), [
+    "line.secondary.primary",
+    id,
+    ["serial", "fact.serialDefault"],
+    ["records", "records.toPrimaryFromCopy"],
+  ])
+  assert.deepEqual(facts(secondary(), { kind: "stub", ...primaries }), [
+    "line.secondary.learned",
+    id,
+    primary,
+    ["records", "records.toLearnedFromCopy"],
+  ])
+  assert.deepEqual(facts(secondary(), { kind: "stub", servers: [{ name: "ns.example.net" }] }), [
+    "line.secondary.listed",
+    id,
+    ["server", "ns.example.net"],
+    ["records", "records.toListedFromCopy"],
+  ])
+})
+
+test("convertNotes says what the new kind does, and what stays under the old id after a move", () => {
+  const notes = (...parts: Parameters<typeof convertNotes>) => convertNotes(...parts).map((note) => note.key)
+  const secondaryBody: ConvertZone = { kind: "secondary", primaries: ["10.0.0.53"] }
+  const stubBody: ConvertZone = { kind: "stub", primaries: ["10.0.0.53"] }
+  assert.deepEqual(notes("primary", secondaryBody, "x"), ["zones.convert.firstCopy"])
+  assert.deepEqual(notes("learned", { ...secondaryBody, id: "y" }, "x"), [
+    "zones.convert.firstCopy",
+    "zones.convert.journalStays",
+  ])
+  assert.deepEqual(notes("secondary", stubBody, "x"), ["zones.stub.defaults"])
+  assert.deepEqual(notes("primary", stubBody, "x"), ["zones.stub.defaults"])
+  assert.deepEqual(notes("static", stubBody, "x"), ["zones.convert.keepsSettings"])
+  assert.deepEqual(notes("secondary", { kind: "primary" }, "x"), [])
+  assert.equal(becomesStub("secondary", "listed"), true)
+  assert.equal(becomesStub("learned", "listed"), false)
+  assert.equal(becomesStub("primary", "secondary"), false)
+})
+
+test("a primary that becomes a secondary loses its records, and a secondary loses none of its own", () => {
+  assert.equal(dropsRecords("primary", "secondary"), true)
+  assert.equal(dropsRecords("secondary", "learned"), false)
+  assert.equal(dropsRecords("secondary", "primary"), false)
+  assert.equal(targetOfBody({ kind: "secondary", primaries: [] }), "secondary")
 })

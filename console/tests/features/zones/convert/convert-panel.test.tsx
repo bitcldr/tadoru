@@ -48,6 +48,22 @@ const LEARNED = {
     rebind_protection: true,
   },
 }
+const SECONDARY = {
+  id: "corp",
+  name: "corp.example.",
+  kind: "secondary",
+  state: "static",
+  enabled: true,
+  serial: 7,
+  records: 2,
+  secondary: {
+    primaries: ["10.0.0.53:53"],
+    primary_client_certificate: false,
+    primary_pins: null,
+    notify_from: null,
+    update_forward: null,
+  },
+}
 const CHECKED = { revision: 7, unchanged: false, carried: ["enabled"], results_owed: false }
 
 type Answer = (request: Request, body: unknown) => Response | Promise<Response>
@@ -92,7 +108,7 @@ async function openPanel(name: string) {
 
 const bodyOf = async (call: { init: RequestInit } | undefined) => JSON.parse(String(call?.init.body)) as unknown
 
-test("a learned stub offers Change kind, the two other kinds, and starts the servers with those it learned", async () => {
+test("a learned stub offers Change kind, the three other kinds, and starts the servers with those it learned", async () => {
   playServer(LEARNED)
   renderPage(ZonePage, { route: "zones/$id", at: "/zones/corp/" })
   const { user, panel } = await openPanel("corp.example")
@@ -101,7 +117,7 @@ test("a learned stub offers Change kind, the two other kinds, and starts the ser
   )
   assert.deepEqual(
     radios.map((radio) => radio.closest("label")?.textContent),
-    [words("zones.convert.target.primary"), words("zones.convert.target.listed")],
+    ["primary", "listed", "secondary"].map((target) => words(`zones.convert.target.${target}`)),
   )
   assert.equal(
     within(panel).getByText(words("zones.convert.now.learned")).textContent,
@@ -119,7 +135,7 @@ test("a primary whose id holds a journal starts with a free id from the list, wi
   const id = within(panel).getByRole("textbox", { name: words("zones.id") }) as HTMLInputElement
   // The list holds home and home-2, so the free id is home-3, once the list is read.
   await waitFor(() => assert.equal(id.value, "home-3"))
-  assert.ok(within(panel).getByText(words("zones.convert.journal", { id: "home" })))
+  assert.ok(within(panel).getByText(words("zones.convert.journal", { id: "home" })) !== null)
 })
 
 test("Review sends the check with the tag and the key, and Change kind sends the same key and opens the new id", async () => {
@@ -137,7 +153,7 @@ test("Review sends the check with the tag and the key, and Change kind sends the
   assert.equal(headersOf(checkCall).get("if-match"), '"7.zone"')
   const key = headersOf(checkCall).get("idempotency-key")
   assert.ok(key)
-  assert.ok(screen.getByText(words("zones.convert.setting.update")))
+  assert.ok(screen.getByText(words("zones.convert.setting.update")) !== null)
   await user.click(screen.getByRole("button", { name: words("zones.convert.action") }))
   await waitFor(() => assert.equal(router.state.location.pathname, "/zones/home-9/"))
   const [convertCall] = callsTo(calls, "POST", "/api/zones/home/convert")
@@ -165,7 +181,7 @@ test("a refusal of the primaries goes back to the form, under Primaries, with th
   await user.click(screen.getByRole("button", { name: words("zones.convert.action") }))
   const primaries = await within(panel).findByRole("textbox", { name: words("zones.stub.primaries") })
   await waitFor(() => assert.ok(document.activeElement === primaries))
-  assert.ok(within(panel).getByText(/the list is empty/))
+  assert.ok(within(panel).getByText(/the list is empty/) !== null)
 })
 
 test("a refusal of the id holds its words under Id", async () => {
@@ -181,7 +197,7 @@ test("a refusal of the id holds its words under Id", async () => {
   await user.click(screen.getByRole("button", { name: words("feedback.back") }))
   const id = await within(panel).findByRole("textbox", { name: words("zones.id") })
   await waitFor(() => assert.ok(document.activeElement === id))
-  assert.ok(within(panel).getByText(new RegExp(detail)))
+  assert.ok(within(panel).getByText(new RegExp(detail)) !== null)
 })
 
 test("a move with an outcome that is not known ends on the page of the new id after Read again", async () => {
@@ -262,7 +278,7 @@ test("a read that changes the kind under the open panel takes it back to the for
     within(within(panel).getByRole("radiogroup", { name: words("zones.convert.newKind") }))
       .getAllByRole("radio")
       .map((radio) => radio.closest("label")?.textContent),
-    [words("zones.convert.target.primary"), words("zones.convert.target.listed")],
+    ["primary", "listed", "secondary"].map((target) => words(`zones.convert.target.${target}`)),
   )
 })
 
@@ -302,7 +318,7 @@ test("the review waits while the page holds changes to the records, with its lin
   )
   await user.click(screen.getByRole("button", { name: words("settings.review") }))
   await screen.findByText(words("zones.convert.check.accepted"))
-  assert.ok(screen.getByText(words("zones.convert.waitsRecords")))
+  assert.ok(screen.getByText(words("zones.convert.waitsRecords")) !== null)
   const send = screen.getByRole("button", { name: words("zones.convert.action") }) as HTMLButtonElement
   assert.equal(send.disabled, true)
   await user.click(send)
@@ -349,7 +365,7 @@ test("a save during a slow check leaves no busy line after its answer", async ()
   await screen.findByText(words("zones.convert.check.checking"))
   await user.click(screen.getByRole("button", { name: words("zones.convert.action") }))
   await screen.findByText(/Other changes landed/)
-  assert.equal(screen.queryByText(words("zones.convert.check.checking")), null)
+  assert.ok(screen.queryByText(words("zones.convert.check.checking")) === null)
 })
 
 test("a read that changes the kind while the review shows sends no second check", async () => {
@@ -391,7 +407,7 @@ test("Read again of an outcome that is not known is off while it runs, and a con
   await user.click(again)
   assert.equal(again.getAttribute("aria-disabled"), "true")
   assert.ok(document.activeElement === again)
-  assert.ok(screen.getByText(words("zones.convert.check.checking")))
+  assert.ok(screen.getByText(words("zones.convert.check.checking")) !== null)
   // A second click while the check is held sends nothing.
   await user.click(again)
   assert.equal(checks, 2)
@@ -399,8 +415,8 @@ test("Read again of an outcome that is not known is off while it runs, and a con
     release()
     await new Promise((done) => setTimeout(done, 100))
   })
-  assert.equal(screen.queryByText(words("zones.convert.unknown")), null)
-  assert.ok(screen.getByText(words("zones.convert.check.accepted")))
+  assert.ok(screen.queryByText(words("zones.convert.unknown")) === null)
+  assert.ok(screen.getByText(words("zones.convert.check.accepted")) !== null)
 })
 
 test("a check after an unknown save that meets a stale revision for its first tag checks again with the new tag", async () => {
@@ -430,7 +446,7 @@ test("a check after an unknown save that meets a stale revision for its first ta
     assert.deepEqual(sent, ['"7.zone"', '"7.zone"', '"8.zone"'])
   })
   await screen.findByText(words("zones.convert.check.accepted"))
-  assert.equal(screen.queryByText(words("zones.convert.check.stale")), null)
+  assert.ok(screen.queryByText(words("zones.convert.check.stale")) === null)
 })
 
 test("a save that starts while Read again runs wins over the answer of the read", async () => {
@@ -464,6 +480,53 @@ test("a save that starts while Read again runs wins over the answer of the read"
     await new Promise((done) => setTimeout(done, 100))
   })
   // The answer of the read came after the save, so the words of the save stay.
-  assert.ok(screen.getByText(/Other changes landed/))
+  assert.ok(screen.getByText(/Other changes landed/) !== null)
   assert.equal(converts, 2)
+})
+
+test("a primary becomes a secondary with its primaries, after a review that says when it answers", async () => {
+  const { calls } = playServer(PRIMARY)
+  renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
+  const { user, panel } = await openPanel("home.arpa")
+  await user.click(within(panel).getByRole("radio", { name: words("zones.convert.target.secondary") }))
+  // The defaults of a new stub do not hold for a secondary.
+  assert.equal(within(panel).queryAllByText(words("zones.stub.defaults")).length, 0)
+  await user.type(within(panel).getByRole("textbox", { name: words("zones.stub.primaries") }), "tls://10.0.0.53")
+  await user.click(within(panel).getByRole("button", { name: words("settings.review") }))
+  await screen.findByText(words("zones.convert.check.accepted"))
+  assert.equal(screen.getAllByText(words("zones.convert.firstCopy")).length, 1)
+  await user.click(screen.getByRole("button", { name: words("zones.convert.action") }))
+  await waitFor(() => assert.equal(callsTo(calls, "POST", "/api/zones/home/convert").length, 1))
+  assert.deepEqual(await bodyOf(callsTo(calls, "POST", "/api/zones/home/convert")[0]), {
+    kind: "secondary",
+    primaries: ["tls://10.0.0.53"],
+  })
+  await screen.findByText(words("zones.convert.saved.secondary", { name: "home.arpa", revision: 8 }))
+})
+
+test("a secondary becomes a primary with no name server field, and a refusal for want of a copy shows on the review", async () => {
+  const detail = "the zone holds no copy yet"
+  const { calls } = playServer(SECONDARY, {
+    check: () => problem(409, { type: "/problems/zone-unloaded", title: "No copy", detail }),
+  })
+  renderPage(ZonePage, { route: "zones/$id", at: "/zones/corp/" })
+  const { user, panel } = await openPanel("corp.example")
+  assert.equal(within(panel).getAllByText(words("zones.convert.now.secondary")).length, 1)
+  assert.equal(within(panel).queryAllByRole("textbox", { name: words("zones.nameServer") }).length, 0)
+  assert.equal(within(panel).queryAllByRole("textbox", { name: words("zones.addresses") }).length, 0)
+  assert.equal(within(panel).getAllByText(words("zones.convert.primaryRecordsCopy")).length, 1)
+  await user.click(within(panel).getByRole("button", { name: words("settings.review") }))
+  await screen.findByText(words("zones.convert.check.refused"))
+  assert.ok(screen.getByText(new RegExp(detail)) !== null)
+  assert.deepEqual(await bodyOf(callsTo(calls, "POST", "/api/zones/corp/convert/check")[0]), { kind: "primary" })
+})
+
+test("a secondary becomes a stub with its primaries in the field, and the defaults of a new stub", async () => {
+  playServer(SECONDARY)
+  renderPage(ZonePage, { route: "zones/$id", at: "/zones/corp/" })
+  const { user, panel } = await openPanel("corp.example")
+  await user.click(within(panel).getByRole("radio", { name: words("zones.convert.target.learned") }))
+  const primaries = within(panel).getByRole("textbox", { name: words("zones.stub.primaries") })
+  assert.equal((primaries as HTMLTextAreaElement).value, "10.0.0.53:53")
+  assert.equal(within(panel).getAllByText(words("zones.stub.defaults")).length, 1)
 })

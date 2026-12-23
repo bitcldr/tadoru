@@ -105,7 +105,7 @@ export const ZONE_KINDS_WORDS: readonly (readonly [string, string])[] = [
   ["zones.convert.setting.query_from", "query_from: the address of the queries to other servers"],
   ["zones.convert.setting.notify", "notify: the servers to notify"],
   ["zones.convert.setting.transfer", "transfer: who can transfer the zone"],
-  ["zones.convert.setting.primaries", "primaries: the primaries of a stub"],
+  ["zones.convert.setting.primaries", "primaries: the primaries of the zone"],
   ["zones.convert.setting.dnssec", "dnssec: the DNSSEC setting"],
   ["zones.convert.setting.rebind_protection", "rebind_protection: the rebinding protection setting"],
   [

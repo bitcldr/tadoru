@@ -94,10 +94,10 @@ such as home.arpa."
 
 An operator and an admin click "Add zone". A panel opens at the right side of the page, beside the
 list. On a phone, it rises from the bottom. The buttons stay at the bottom of the panel, and the
-fields scroll above them. The panel starts with a "Kind" bar of five parts,
-"Primary", "Stub", "Secondary", "Catalog" and "Local root". It starts on "Primary". Use the arrow keys to change the part. Then fill in
-the fields of the kind that you chose. A field that the chosen kind hides keeps what you typed, but
-the panel does not send it.
+fields scroll above them. The panel starts with a "Kind" bar of five parts, "Primary", "Stub",
+"Secondary", "Catalog" and "Local root". It starts on "Primary". Use the arrow keys to change the
+part. Then fill in the fields of the kind that you chose. A field that the chosen kind hides keeps
+what you typed, but the panel does not send it.
 
 These fields are for each kind:
 
@@ -209,12 +209,12 @@ fields are for a secondary zone:
     ZONEMD record loads.
   - `require`: only a copy that matches its ZONEMD record loads.
   - `off`: the server checks nothing.
-- "Certificate pins of the primaries": the pins of the certificates of primaries over TLS or QUIC, one
-  on each line, 8 at most. A pin is the SHA-256 of the public key of a certificate in base64, 44
+- "Certificate pins of the primaries": the pins of the certificates of primaries over TLS or QUIC,
+  one on each line, 8 at most. A pin is the SHA-256 of the public key of a certificate in base64, 44
   characters. With pins, the key of a primary must match one of them. The server then does not check
-  the name, the dates or the issuer of the certificate. Use pins for a primary whose certificate signs
-  itself. Leave the field empty to check the certificate against the trusted authorities of the
-  machine.
+  the name, the dates or the issuer of the certificate. Use pins for a primary whose certificate
+  signs itself. Leave the field empty to check the certificate against the trusted authorities of
+  the machine.
 - "Show a client certificate to the primaries": turn it on for primaries over TLS or QUIC that ask
   for a client certificate. The server shows its transfer identity, and makes one where it has none.
 
@@ -1519,17 +1519,23 @@ cannot apply twice.
 ## Change the kind of a zone
 
 "Change kind" in the menu of the page of a zone changes the kind of the zone in one step. The zone
-keeps its name, and it does not stop answering in between. A secondary server of the zone never sees
-its serial go back. A zone that is off stays off. A frozen zone has no "Change kind": thaw it first.
+keeps its name, and it does not stop answering in between. One case differs: a zone that becomes a
+secondary zone answers with a server failure (SERVFAIL) until its first copy loads. A secondary
+server of the zone never sees its serial go back. A zone that is off stays off. A frozen zone has no
+"Change kind": thaw it first.
 
 The item opens a panel at the right side of the page, or from the bottom on a phone. "Kind now"
-names what the zone is. Under "New kind", choose one of the two other kinds:
+names what the zone is. Under "New kind", choose one of the three other kinds:
 
-| Kind now                            | New kind                                                             |
-| ----------------------------------- | -------------------------------------------------------------------- |
-| Primary                             | "Stub, learned from its primaries", or "Stub, servers that you list" |
-| Stub, learned from its primaries    | "Primary", or "Stub, servers that you list"                          |
-| Stub, with its servers in its files | "Primary", or "Stub, learned from its primaries"                     |
+| Kind now                            | New kind                                                                       |
+| ----------------------------------- | ------------------------------------------------------------------------------ |
+| Primary                             | "Stub, learned from its primaries", "Stub, servers that you list", "Secondary" |
+| Stub, learned from its primaries    | "Primary", "Stub, servers that you list", "Secondary"                          |
+| Stub, with its servers in its files | "Primary", "Stub, learned from its primaries", "Secondary"                     |
+| Secondary                           | "Primary", "Stub, learned from its primaries", "Stub, servers that you list"   |
+
+"Change kind" is the one item in the menu of a secondary zone. A secondary zone that a secondary
+catalog made has no "Change kind", because the server refuses it for a member of such a catalog.
 
 Each new kind has the fields of "Add zone":
 
@@ -1539,11 +1545,39 @@ Each new kind has the fields of "Add zone":
 - "Stub, learned from its primaries": "Primaries", one address on each line.
 - "Stub, servers that you list": the rows of the servers. For a stub that learned its servers, the
   rows start with those servers, so you can keep them as they are.
+- "Secondary": "Primaries", as in "Add zone". For a stub that learned its servers, the field starts
+  with the primaries of the stub. A change of kind cannot set a shared key, certificate pins or a
+  client certificate, and the panel says so. If the primaries need them, set `primary_key`,
+  `primary_pins` or `primary_client_certificate` in the `zone.toml` of the zone on the server after
+  the change.
 
-A primary zone that becomes a stub loses its records. The panel says how many, and offers "Download
-zone file" first, so you can keep a copy. A new stub made of a primary tests its answers with DNSSEC
-and refuses private addresses, as a new stub of "Add zone" does. A stub that changes the source of
-its servers keeps its DNSSEC setting and its rebinding protection setting.
+A secondary zone that becomes a primary zone keeps the records of its copy, and you can then change
+them. So its form has no "Name server" and no "Addresses of the name server". The server takes out a
+ZONEMD record at the name of the zone, because it no longer matches. A copy that expired also works,
+so you can use this change where the primary is gone. A zone with no copy cannot become a primary
+zone: the review shows the words of the server.
+
+A secondary zone that becomes a stub loses its copy. "Primaries" starts with its primaries. If they
+use TLS or QUIC, the field starts empty, because a stub asks over plain DNS alone. A secondary zone
+that a catalog zone of this server lists cannot become a stub, and the review shows the words of the
+server.
+
+A primary zone that becomes a stub or a secondary zone loses its records. The panel says how many,
+and offers "Download zone file" first, so you can keep a copy. A new stub made of a primary or a
+secondary zone tests its answers with DNSSEC and refuses private addresses, as a new stub of "Add
+zone" does. A stub that changes the source of its servers keeps its DNSSEC setting and its rebinding
+protection setting.
+
+The server keeps the last serial that it served for each zone name. If it served the zone before a
+change to a secondary zone, it refuses two kinds of copy: a copy whose serial is behind that serial,
+and a copy with that same serial and other records. The form and the review say so. The zone then
+answers with a server failure, and "Last try" on its page says why. Before the change, compare the
+serial of the zone here with its serial on the primaries. If the primaries are behind, move their
+serial past the serial of this server. If you cannot, start the history of the name again after the
+change. To do that, stop the server, run `tadoru zone witness reset <apex>` with the name of the zone, and
+start the server. Each secondary server that copies the zone from this server then needs a fresh
+transfer of the whole zone. The server manual says more about
+[this command](../server/cli.md#the-serial-witness).
 
 "Id" holds the id of the zone. Type a new id to move the zone to it. Some ids hold a journal: the
 changes that a primary zone took, the rows of that journal in the server, or a freeze state that the

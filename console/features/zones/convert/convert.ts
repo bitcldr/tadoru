@@ -16,17 +16,21 @@ import { withoutFinalDot } from "../../../lib/record-line.ts"
 import { lines, missingAddress, type SerialChoice, type ServerRow, serversBody } from "../add.ts"
 import { needsAddresses } from "../view.ts"
 
-// What a zone is now: a primary, or a stub with one of its two sources.
-export type ZoneKindNow = "primary" | "learned" | "static"
+// What a zone is now: a primary, a stub with one of its two sources, or a
+// secondary.
+export type ZoneKindNow = "primary" | "learned" | "static" | "secondary"
 
 // What a zone can become: a primary, a stub that learns its servers from its
-// primaries, or a stub with the servers that the user lists.
-export type ConvertTarget = "primary" | "learned" | "listed"
+// primaries, a stub with the servers that the user lists, or a secondary that
+// copies the zone from its primaries.
+export type ConvertTarget = "primary" | "learned" | "listed" | "secondary"
 
-// The kind of the zone as the read names it, or null for a kind that this
-// console does not know, and for a stub that the read gives no `stub` for.
-export function kindNow(zone: Pick<ZoneRow, "kind" | "stub">): ZoneKindNow | null {
+// The kind of the zone as the read names it, or null for a kind that takes no
+// change or that this console does not know, for a stub that the read gives no
+// `stub` for, and for a secondary that a secondary catalog zone made.
+export function kindNow(zone: Pick<ZoneRow, "kind" | "stub" | "made_by">): ZoneKindNow | null {
   if (zone.kind === "primary") return "primary"
+  if (zone.kind === "secondary") return zone.made_by === undefined ? "secondary" : null
   if (zone.kind !== "stub" || zone.stub === undefined) return null
   return zone.stub.source === "learned" ? "learned" : "static"
 }
@@ -34,9 +38,10 @@ export function kindNow(zone: Pick<ZoneRow, "kind" | "stub">): ZoneKindNow | nul
 // The kinds that the panel offers, in order: never the kind of the zone now,
 // so the panel never sends a change to the same kind and source.
 const TARGETS: Readonly<Record<ZoneKindNow, readonly ConvertTarget[]>> = {
-  primary: ["learned", "listed"],
-  static: ["primary", "learned"],
-  learned: ["primary", "listed"],
+  primary: ["learned", "listed", "secondary"],
+  static: ["primary", "learned", "secondary"],
+  learned: ["primary", "listed", "secondary"],
+  secondary: ["primary", "learned", "listed"],
 }
 
 export function targetsOf(now: ZoneKindNow): readonly ConvertTarget[] {
@@ -63,7 +68,8 @@ const EMPTY_SERVER: ServerRow = { name: "", addresses: "" }
 // The form as it opens. A learned stub starts the rows of the servers with
 // the servers that it learned, because those are the servers that it uses
 // now. A stub that has learned none yet, and a primary, start with one empty
-// row. Where the id holds a journal, Id starts with a free id. `ids` is the
+// row. Primaries starts with the primaries that the zone asks now, because the
+// new kind asks the same servers. Where the id holds a journal, Id starts with a free id. `ids` is the
 // list of the zones, or null where it is not read.
 export function convertStart(zone: ZoneRow, ids: readonly string[] | null): ConvertDraft {
   const now = kindNow(zone) ?? "primary"
@@ -77,10 +83,20 @@ export function convertStart(zone: ZoneRow, ids: readonly string[] | null): Conv
     nameServer: "",
     addresses: "",
     serial: "default",
-    primaries: "",
+    primaries: primariesNow(zone).join("\n"),
     servers: servers.length > 0 ? servers : [EMPTY_SERVER],
     id: zone.journal === true ? freeId(zone.id, ids) : zone.id,
   }
+}
+
+// The primaries that a learned stub or a secondary asks now. A stub takes no
+// primary over TLS or QUIC, and a secondary encrypts all of its primaries or
+// none, so an encrypted list gives nothing.
+function primariesNow(zone: ZoneRow): string[] {
+  const now = kindNow(zone)
+  if (now === "learned") return zone.stub?.primaries ?? []
+  const primaries = now === "secondary" ? (zone.secondary?.primaries ?? []) : []
+  return primaries.some((primary) => primary.includes("://")) ? [] : primaries
 }
 
 // The first id of the form `<id>-2`, `<id>-3` and on that the list does not
@@ -112,8 +128,10 @@ export function convertEdited(opened: ConvertDraft, draft: ConvertDraft): boolea
 // The body of the convert and of its check. It holds the keys of the target
 // that shows, as POST /api/zones takes them, and `id` only where it differs
 // from the id of the zone. It holds no `name`, no `dnssec` and no
-// `rebind_protection`, which the route refuses. The server checks the rest.
-export function convertBody(draft: ConvertDraft, zone: Pick<ZoneRow, "id" | "name">): ConvertZone {
+// `rebind_protection`, which the route refuses. A secondary that becomes a
+// primary keeps the records of its copy, so the route takes no name server and
+// no addresses there. The server checks the rest.
+export function convertBody(draft: ConvertDraft, zone: Pick<ZoneRow, "id" | "name" | "kind">): ConvertZone {
   const id = draft.id.trim()
   const move = id === zone.id ? {} : { id }
   switch (draft.target) {
@@ -121,9 +139,12 @@ export function convertBody(draft: ConvertDraft, zone: Pick<ZoneRow, "id" | "nam
       return { kind: "stub", primaries: lines(draft.primaries), ...move }
     case "listed":
       return { kind: "stub", servers: serversBody(draft.servers, zone.name), ...move }
+    case "secondary":
+      return { kind: "secondary", primaries: lines(draft.primaries), ...move }
     case "primary": {
-      const nameServer = draft.nameServer.trim()
-      const addresses = needsAddresses(zone.name, nameServer) ? lines(draft.addresses) : []
+      const copy = zone.kind === "secondary"
+      const nameServer = copy ? "" : draft.nameServer.trim()
+      const addresses = !copy && needsAddresses(zone.name, nameServer) ? lines(draft.addresses) : []
       return {
         kind: "primary",
         ...(nameServer === "" ? {} : { name_server: nameServer }),
@@ -153,6 +174,7 @@ const FIELDS: Readonly<
 > = {
   learned: { primaries: "primaries" },
   listed: { servers: "servers" },
+  secondary: { primaries: "primaries" },
   primary: { name_server: "nameServer", addresses: "addresses", serial: "serial" },
 }
 
@@ -274,10 +296,24 @@ const SETTING_WORDS = new Set([
   "serial",
   "query_from",
   "notify",
+  "notify_key",
   "transfer",
   "primaries",
   "dnssec",
   "rebind_protection",
+  "notify_from",
+  "primary_key",
+  "primary_pins",
+  "primary_client_certificate",
+  "min_refresh",
+  "max_refresh",
+  "min_retry",
+  "max_retry",
+  "zonemd",
+  "catalog",
+  "catalog_groups",
+  "catalog_leaving",
+  "catalog_epoch",
 ])
 
 // One setting of zone.toml in the review: the key and its plain word, such
@@ -291,22 +327,31 @@ export type ConvertFact = { label: Phrase; value: Phrase | string; mono?: boolea
 
 const label = (key: string): Phrase => ({ key: `zones.convert.fact.${key}`, values: {} })
 
+// The word of the records of a zone that is no primary, for each target that it can take.
+const RECORDS_WORDS: Readonly<
+  Record<Exclude<ZoneKindNow, "primary">, Readonly<Partial<Record<ConvertTarget, string>>>>
+> = {
+  static: { primary: "toPrimaryFromStatic", learned: "toLearned", secondary: "toSecondary" },
+  learned: { primary: "toPrimary", listed: "toListed", secondary: "toSecondary" },
+  secondary: { primary: "toPrimaryFromCopy", learned: "toLearnedFromCopy", listed: "toListedFromCopy" },
+}
+
 // What happens to the records of the zone, for each change.
-function recordsFact(now: ZoneKindNow, target: ConvertTarget, count: number | undefined): ConvertFact {
-  const records = count ?? 0
-  const value: Phrase =
-    target === "primary"
-      ? {
-          key: now === "static" ? "zones.convert.records.toPrimaryFromStatic" : "zones.convert.records.toPrimary",
-          values: {},
-        }
-      : now === "primary"
-        ? { key: "zones.convert.records.fromPrimary", values: { count: records } }
-        : {
-            key: target === "listed" ? "zones.convert.records.toListed" : "zones.convert.records.toLearned",
-            values: {},
-          }
-  return { label: label("records"), value }
+function recordsFact(now: ZoneKindNow, target: ConvertTarget, count: number | undefined): ConvertFact[] {
+  if (now === "primary") {
+    return target === "primary"
+      ? []
+      : [
+          {
+            label: label("records"),
+            value: { key: "zones.convert.records.fromPrimary", values: { count: count ?? 0 } },
+          },
+        ]
+  }
+  const word = RECORDS_WORDS[now][target]
+  return word === undefined
+    ? []
+    : [{ label: label("records"), value: { key: `zones.convert.records.${word}`, values: {} } }]
 }
 
 // The line and the facts of the review: the change, the id after it, the
@@ -324,7 +369,7 @@ export function convertReview(
   const line: Phrase = { key: `zones.convert.line.${now}.${target}`, values: { name } }
   const after = check?.kind === "accepted" ? check.zone : (body.id ?? zone.id)
   const facts: ConvertFact[] = [{ label: label("id"), value: after, mono: true }]
-  if (target === "learned") {
+  if (target === "learned" || target === "secondary") {
     for (const primary of body.primaries ?? []) facts.push({ label: label("primary"), value: primary, mono: true })
   } else if (target === "listed") {
     for (const server of body.servers ?? []) {
@@ -332,11 +377,14 @@ export function convertReview(
       facts.push({ label: label("server"), value: [server.name, ...addresses].join(" "), mono: true })
     }
   } else {
-    facts.push(
-      body.name_server == null
-        ? { label: label("nameServer"), value: { key: "zones.convert.fact.nameServerDefault", values: {} } }
-        : { label: label("nameServer"), value: body.name_server, mono: true },
-    )
+    // A secondary keeps the records of its copy, so the server writes no NS record.
+    if (now !== "secondary") {
+      facts.push(
+        body.name_server == null
+          ? { label: label("nameServer"), value: { key: "zones.convert.fact.nameServerDefault", values: {} } }
+          : { label: label("nameServer"), value: body.name_server, mono: true },
+      )
+    }
     for (const address of body.addresses ?? []) facts.push({ label: label("address"), value: address, mono: true })
     facts.push(
       body.serial == null
@@ -344,7 +392,7 @@ export function convertReview(
         : { label: label("serial"), value: body.serial, mono: true },
     )
   }
-  facts.push(recordsFact(now, target, zone.records))
+  facts.push(...recordsFact(now, target, zone.records))
   if (check?.kind === "accepted") {
     if (check.carried.length === 0) facts.push({ label: label("carried"), value: label("none") })
     for (const key of check.carried) facts.push({ label: label("carried"), value: settingPhrase(key) })
@@ -354,9 +402,28 @@ export function convertReview(
   return { line, facts }
 }
 
-// The target of a body: a primary, or a stub by the list it sends.
+// The notes under the facts of the review: what the new kind does that no
+// setting of the check says, and what stays under the old id after a move.
+export function convertNotes(now: ZoneKindNow, body: ConvertZone, id: string): Phrase[] {
+  const target = targetOfBody(body)
+  const notes: Phrase[] = []
+  if (target === "secondary") notes.push({ key: "zones.convert.firstCopy", values: {} })
+  if (becomesStub(now, target)) notes.push({ key: "zones.stub.defaults", values: {} })
+  else if (target === "learned" || target === "listed") notes.push({ key: "zones.convert.keepsSettings", values: {} })
+  if (body.id != null) notes.push({ key: "zones.convert.journalStays", values: { id } })
+  return notes
+}
+
+// True where a zone that is no stub becomes one, so it takes the DNSSEC and
+// the rebinding protection of a new stub. A stub that changes its source keeps
+// its own.
+export function becomesStub(now: ZoneKindNow, target: ConvertTarget): boolean {
+  return (target === "learned" || target === "listed") && (now === "primary" || now === "secondary")
+}
+
+// The target of a body: a primary, a secondary, or a stub by the list it sends.
 export function targetOfBody(body: ConvertZone): ConvertTarget {
-  if (body.kind === "primary") return "primary"
+  if (body.kind === "primary" || body.kind === "secondary") return body.kind
   return body.servers == null ? "learned" : "listed"
 }
 

@@ -1,6 +1,7 @@
 // The words of "Secondary" in "Add zone": the line of the kind, and the fields of a new secondary
-// zone. tests/features/zones/words.test.ts reads this table. Each row is
-// a key of common.json and its English text. A change of a word changes this table and common.json together.
+// zone. Then the words of a secondary in "Change kind". tests/features/zones/words.test.ts reads this
+// table. Each row is a key of common.json and its English text. A change of a word changes this
+// table and common.json together.
 export const NEW_SECONDARY_WORDS: readonly (readonly [string, string])[] = [
   [
     "zones.newSecondary.addLine",
@@ -54,4 +55,83 @@ export const NEW_SECONDARY_WORDS: readonly (readonly [string, string])[] = [
   ],
   ["zones.refusedField", "{{title}}: {{detail}}"],
   ["zones.refusedEntry", "{{title}}. Entry {{entry}}: {{detail}}"],
+  ["zones.convert.now.secondary", "Secondary"],
+  ["zones.convert.target.secondary", "Secondary"],
+  [
+    "zones.convert.target.secondaryHelp",
+    "This server copies the zone from its primaries, checks them for changes, and answers from the copy.",
+  ],
+  [
+    "zones.convert.primaryRecordsCopy",
+    "The zone keeps the records of its copy, and you can then change them. The server takes out a ZONEMD record at the name of the zone, because it no longer matches. If the zone holds no copy, the server refuses the change.",
+  ],
+  [
+    "zones.convert.firstCopy",
+    "The zone answers with a server failure (SERVFAIL) until its first copy from the primaries loads. If this server served the zone before, it refuses a copy whose serial is behind the last serial that it served, or a copy with that same serial and other records. The zone then answers with a server failure until the primaries have a higher serial.",
+  ],
+  [
+    "zones.convert.secondarySettings",
+    "A change of kind cannot set a shared key, certificate pins or a client certificate. If the primaries need them, set them in the zone.toml of the zone on the server after the change.",
+  ],
+  [
+    "zones.convert.records.toPrimaryFromCopy",
+    "The zone keeps the records of its copy. A ZONEMD record at the name of the zone goes.",
+  ],
+  [
+    "zones.convert.records.toSecondary",
+    "The servers of the stub go. The server copies the records from the primaries.",
+  ],
+  [
+    "zones.convert.records.toListedFromCopy",
+    "The copy of the zone goes. The server writes the records of the servers that you list.",
+  ],
+  [
+    "zones.convert.records.toLearnedFromCopy",
+    "The copy of the zone goes. The stub learns its servers from its primaries.",
+  ],
+  ["zones.convert.setting.notify_from", "notify_from: the networks that can notify the zone"],
+  ["zones.convert.setting.notify_key", "notify_key: the shared key that signs the NOTIFY messages"],
+  ["zones.convert.setting.primary_key", "primary_key: the shared key of the primaries"],
+  ["zones.convert.setting.primary_pins", "primary_pins: the certificate pins of the primaries"],
+  [
+    "zones.convert.setting.primary_client_certificate",
+    "primary_client_certificate: the client certificate for the primaries",
+  ],
+  ["zones.convert.setting.min_refresh", "min_refresh: the shortest time between two checks"],
+  ["zones.convert.setting.max_refresh", "max_refresh: the longest time between two checks"],
+  ["zones.convert.setting.min_retry", "min_retry: the shortest time before a new try"],
+  ["zones.convert.setting.max_retry", "max_retry: the longest time before a new try"],
+  ["zones.convert.setting.zonemd", "zonemd: the ZONEMD check of a copy"],
+  ["zones.convert.setting.catalog", "catalog: the catalog zone that lists the zone"],
+  ["zones.convert.setting.catalog_groups", "catalog_groups: the groups of the zone in the catalog"],
+  ["zones.convert.setting.catalog_leaving", "catalog_leaving: the catalog zone that the zone leaves"],
+  ["zones.convert.setting.catalog_epoch", "catalog_epoch: the number behind the label in the catalog"],
+  [
+    "zones.convert.line.primary.secondary",
+    "Change {{name}} from a primary zone to a secondary that copies the zone from its primaries",
+  ],
+  [
+    "zones.convert.line.static.secondary",
+    "Change {{name}} from a stub with its servers in its files to a secondary that copies the zone from its primaries",
+  ],
+  [
+    "zones.convert.line.learned.secondary",
+    "Change {{name}} from a stub that learns its servers to a secondary that copies the zone from its primaries",
+  ],
+  [
+    "zones.convert.line.secondary.primary",
+    "Change {{name}} from a secondary zone to a primary zone with the records of its copy",
+  ],
+  [
+    "zones.convert.line.secondary.learned",
+    "Change {{name}} from a secondary zone to a stub that learns its servers from its primaries",
+  ],
+  [
+    "zones.convert.line.secondary.listed",
+    "Change {{name}} from a secondary zone to a stub with the servers that you list",
+  ],
+  [
+    "zones.convert.saved.secondary",
+    "{{name}} is now a secondary that copies the zone from its primaries, as revision {{revision}}",
+  ],
 ]
