@@ -122,11 +122,11 @@ pub struct Health {
     /// `tls-no-identity`. The node never makes a new identity by itself, because a new one has a
     /// new pin that no primary knows. A repair by hand that puts back `current` and its generation
     /// keeps the pin and takes effect at the next start, and `POST /api/node/transfer-identity`
-    /// with `{"replace": true}` makes a new identity with a new pin. `unopened` where the store did
-    /// not open, such as one that a backup held or one of a wrong mode, while a zone that is on
-    /// shows the identity: the server opens it again by itself, every 60 seconds at most, and each
-    /// try of such a zone fails with `tls-no-identity` until it opens. Absent where the node has no
-    /// identity, where it reads, where no call opened the store yet, where a change of the store is
+    /// with `{"replace": true, "pin": null}` makes a new identity with a new pin, and only while none
+    /// that reads is in force. `unopened` where the store did not open, such as one that a backup
+    /// held or one of a wrong mode, while a zone that is on shows the identity: the server opens it
+    /// again by itself, every 60 seconds at most, and each try of such a zone fails with
+    /// `tls-no-identity` until it opens. Absent where the node has no identity, where it reads, where no call opened the store yet, where a change of the store is
     /// not settled yet, where a failed open meets no zone that is on and shows the identity, and on
     /// the answer that needs no credential.
     #[serde(skip_serializing_if = "Option::is_none")]

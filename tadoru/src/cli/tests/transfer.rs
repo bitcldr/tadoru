@@ -220,25 +220,99 @@ fn the_flags_read_and_both_together_are_refused() {
         parsed(&[]).unwrap(),
         Identity {
             make: false,
-            replace: false
+            replace: false,
+            pin: None
         }
     ));
     assert!(matches!(
         parsed(&["--make"]).unwrap(),
         Identity {
             make: true,
-            replace: false
+            replace: false,
+            pin: None
         }
     ));
     assert!(matches!(
         parsed(&["--replace"]).unwrap(),
         Identity {
             make: false,
-            replace: true
+            replace: true,
+            pin: None
         }
     ));
     let error = parsed(&["--make", "--replace"]).unwrap_err();
     assert_eq!(error.exit_code(), 2);
+}
+
+/// `--pin` goes with `--replace` alone, else the command line refuses it with exit code 2. It
+/// takes a pin that reads, or `none`, and any other text is refused before a request with words
+/// that repeat no part of it, a text that starts with a hyphen too. Breaks: drop `requires` or
+/// `conflicts_with` (a `--make` with a pin is then a make); send a replace with no condition where
+/// the pin does not read.
+#[test]
+fn a_pin_goes_with_a_replace_and_a_bad_one_is_not_repeated() {
+    for flags in [&["--pin", PIN][..], &["--make", "--pin", PIN]] {
+        assert_eq!(parsed(flags).unwrap_err().exit_code(), 2, "{flags:?}");
+    }
+    let ask = |pin: &str| asked(parsed(&["--replace", "--pin", pin]).unwrap());
+    assert_eq!(
+        ask(PIN).unwrap(),
+        Ask::ReplaceSeen(Some(KeyPin::from_text(PIN).unwrap()))
+    );
+    assert_eq!(ask("none").unwrap(), Ask::ReplaceSeen(None));
+    for bad in ["", "MARKER-SHORT", "-MARKER", "None", FINGERPRINT] {
+        let stop = ask(bad).unwrap_err();
+        assert_eq!(stop.code, 1);
+        assert!(
+            stop.text.starts_with("nothing changed: --pin takes"),
+            "{}",
+            stop.text
+        );
+        assert!(!stop.text.contains("MARKER") && !stop.text.contains("3F:"));
+    }
+}
+
+/// `--replace --pin` sends the pin beside `replace`, and `none` as `null`. Where another identity is
+/// in force, and where an older server refuses the body, it says that nothing changed. The same
+/// refusal of the body of a replace with no pin is not known. Breaks: leave the pin out of the
+/// body; give the older server the words of an answer that is not known.
+#[test]
+fn a_replace_with_a_pin_says_what_the_server_found() {
+    let with_pin = Ask::ReplaceSeen(KeyPin::from_text(PIN));
+    for (ask, pin) in [
+        (with_pin, serde_json::json!(PIN)),
+        (Ask::ReplaceSeen(None), serde_json::Value::Null),
+    ] {
+        let (result, seen, _) = run(ask, vec![Step::Answer(201, shown_body(Some(true)))]);
+        assert!(words(&result).starts_with("replaced the client identity of transfers"));
+        assert_eq!(seen[0].method, "POST");
+        let body: serde_json::Value = serde_json::from_slice(&seen[0].body).unwrap();
+        assert_eq!(body, serde_json::json!({"replace": true, "pin": pin}));
+    }
+    for (ask, step, wanted) in [
+        (
+            with_pin,
+            problem(409, "transfer-identity-moved", "MARKER"),
+            "nothing changed: the client identity of transfers in force is not the one",
+        ),
+        (
+            with_pin,
+            problem(422, "unreadable-body", "MARKER"),
+            "nothing changed: the running server takes no --pin with a replace",
+        ),
+        (
+            Ask::Replace,
+            problem(422, "unreadable-body", "MARKER"),
+            "it is not known whether the client identity changed",
+        ),
+    ] {
+        let (result, seen, _) = run(ask, vec![step]);
+        let stop = result.unwrap_err();
+        assert_eq!(stop.code, 1);
+        assert!(stop.text.starts_with(wanted), "{}", stop.text);
+        assert!(!stop.text.contains("MARKER"), "{}", stop.text);
+        assert_eq!(seen.len(), 1);
+    }
 }
 
 /// A read goes to `GET` of the route with no body and no credential, and prints the key line of
@@ -334,7 +408,7 @@ fn each_refusal_has_its_words() {
             ),
             &[
                 "does not read, so no pin of it is shown",
-                "--replace",
+                "--replace --pin none",
                 "The server says: pki/transfer-client/current: names no serial",
             ],
             &["nothing changed"],
@@ -359,14 +433,14 @@ fn each_refusal_has_its_words() {
             problem(409, "transfer-identity-exists", ""),
             &[
                 "nothing changed: the node has a client identity of transfers already",
-                "--replace",
+                "--replace --pin PIN",
             ],
             &[],
         ),
         (
             Ask::Make,
             problem(409, "transfer-identity-unreadable", ""),
-            &["nothing changed:", "does not read", "--replace"],
+            &["nothing changed:", "does not read", "--replace --pin none"],
             &[],
         ),
         (
@@ -742,8 +816,17 @@ fn with_the_server_stopped_a_read_writes_nothing() {
         assert!(!line.contains(&body) && !line.contains("PRIVATE"), "{line}");
     }
     assert_eq!(picture(&roots.state.path), before, "the read wrote nothing");
-    for ask in [Ask::Make, Ask::Replace] {
+    for (ask, again) in [
+        (Ask::Make, "--make`"),
+        (Ask::Replace, "--replace`"),
+        (Ask::ReplaceSeen(None), "--replace --pin none`"),
+        (
+            Ask::ReplaceSeen(KeyPin::from_text(PIN)),
+            "--replace --pin PIN`",
+        ),
+    ] {
         let stop = identity(&roots, ask).unwrap_err();
+        assert!(stop.text.contains(again), "{}", stop.text);
         assert!(
             stop.text
                 .starts_with("nothing changed: the server makes the client identity"),
@@ -762,6 +845,7 @@ fn with_the_server_stopped_a_read_writes_nothing() {
         "{}",
         stop.text
     );
+    assert!(stop.text.contains("--replace --pin none"), "{}", stop.text);
     assert!(stop.text.contains("The files say: "), "{}", stop.text);
     assert!(!stop.text.contains("/proc/self/fd"), "{}", stop.text);
     assert_eq!(picture(&roots.state.path), before);

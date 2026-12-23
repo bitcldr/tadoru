@@ -21,6 +21,7 @@ use std::path::Path;
 
 use clap::Subcommand;
 use config::Roots;
+use dns_proto::KeyPin;
 use hyper::Method;
 use zeroize::Zeroizing;
 
@@ -53,6 +54,17 @@ pub enum TransferCommand {
         /// Make a new identity, with a new pin, in place of the one in force.
         #[arg(long)]
         replace: bool,
+        /// Replace the identity only where it is still the one with this key SHA-256, as the
+        /// command printed it, or `none` where it printed none. Refused where another change came
+        /// first. Goes with `--replace`.
+        #[arg(
+            long,
+            value_name = "PIN",
+            requires = "replace",
+            conflicts_with = "make",
+            allow_hyphen_values = true
+        )]
+        pin: Option<String>,
     },
 }
 
@@ -62,6 +74,8 @@ enum Ask {
     Read,
     Make,
     Replace,
+    /// A replace of the identity with this pin alone, or of none that reads.
+    ReplaceSeen(Option<KeyPin>),
 }
 
 impl Ask {
@@ -70,6 +84,8 @@ impl Ask {
             Self::Read => "tadoru transfer identity",
             Self::Make => "tadoru transfer identity --make",
             Self::Replace => "tadoru transfer identity --replace",
+            Self::ReplaceSeen(None) => "tadoru transfer identity --replace --pin none",
+            Self::ReplaceSeen(Some(_)) => "tadoru transfer identity --replace --pin PIN",
         }
     }
 
@@ -77,7 +93,7 @@ impl Ask {
     fn nothing(self) -> &'static str {
         match self {
             Self::Read => "",
-            Self::Make | Self::Replace => "nothing changed: ",
+            Self::Make | Self::Replace | Self::ReplaceSeen(_) => "nothing changed: ",
         }
     }
 
@@ -90,19 +106,18 @@ impl Ask {
                 Method::POST,
                 Some(Zeroizing::new(br#"{"replace":true}"#.to_vec())),
             ),
+            Self::ReplaceSeen(seen) => {
+                let pin = seen.map(|pin| pin.to_string());
+                let body = serde_json::json!({"replace": true, "pin": pin}).to_string();
+                (Method::POST, Some(Zeroizing::new(body.into_bytes())))
+            }
         }
     }
 }
 
 /// Run a `tadoru transfer` command.
 pub fn transfer(command: TransferCommand, roots: &Roots) -> std::process::ExitCode {
-    let TransferCommand::Identity { make, replace } = command;
-    let ask = match (make, replace) {
-        (_, true) => Ask::Replace,
-        (true, false) => Ask::Make,
-        (false, false) => Ask::Read,
-    };
-    match identity(roots, ask) {
+    match asked(command).and_then(|ask| identity(roots, ask)) {
         Ok(lines) => {
             for line in lines {
                 println!("{line}");
@@ -114,6 +129,25 @@ pub fn transfer(command: TransferCommand, roots: &Roots) -> std::process::ExitCo
             std::process::ExitCode::from(stop.code)
         }
     }
+}
+
+/// What the options ask. A `--pin` can be a key pasted there, so its refusal repeats no part of it.
+fn asked(command: TransferCommand) -> Result<Ask, Stop> {
+    let TransferCommand::Identity { make, replace, pin } = command;
+    Ok(match (make, replace, pin.as_deref()) {
+        (_, true, None) => Ask::Replace,
+        (_, true, Some("none")) => Ask::ReplaceSeen(None),
+        (_, true, Some(text)) => {
+            Ask::ReplaceSeen(Some(KeyPin::from_text(text).ok_or_else(|| {
+                Stop::failed(String::from(
+                    "nothing changed: --pin takes the key SHA-256 that `tadoru transfer identity` \
+                     prints, 44 characters of base64, or none where it prints none",
+                ))
+            })?))
+        }
+        (true, false, _) => Ask::Make,
+        (false, false, _) => Ask::Read,
+    })
 }
 
 /// The lines of an answer, or the refusal.
@@ -230,7 +264,7 @@ fn stopped(roots: &Roots, ask: Ask, held: Result<OwnedFd, String>) -> Result<Vec
 
 const UNREADABLE: &str = "the client identity of transfers in force does not read, so no pin of it is shown. \
      With the server stopped, repair its files and the pin stays, or start the server and run \
-     `tadoru transfer identity --replace` for a new identity with a new pin.";
+     `tadoru transfer identity --replace --pin none` for a new identity with a new pin.";
 
 const UNOPENED: &str = "the store of the client identity of transfers did not open: pki/transfer-client/ has \
      a wrong mode or owner, or a call of the system failed. Put that right, then run this again.";
@@ -334,12 +368,12 @@ fn refused(answered: &Answered, ask: Ask) -> String {
         (_, Some(Kind::Unreadable), Ask::Read) => with_reason(
             "the client identity of transfers in force does not read, so no pin of it is shown. \
              Stop the server and repair its files, and the pin stays, or run `tadoru transfer \
-             identity --replace` for a new identity with a new pin.",
+             identity --replace --pin none` for a new identity with a new pin.",
         ),
         (_, Some(Kind::Unreadable), _) => with_reason(
             "the client identity of transfers in force does not read. Stop the server and repair \
-             its files, and the pin stays, or run `tadoru transfer identity --replace` for a new \
-             identity with a new pin.",
+             its files, and the pin stays, or run `tadoru transfer identity --replace --pin \
+             none` for a new identity with a new pin.",
         ),
         (_, Some(Kind::Unopened), _) => with_reason(UNOPENED),
         (_, Some(Kind::Busy), Ask::Read) => String::from(
@@ -355,8 +389,21 @@ fn refused(answered: &Answered, ask: Ask) -> String {
              the key before you run this again"
         ),
         (_, Some(Kind::Exists), _) => format!(
-            "{nothing}the node has a client identity of transfers already. `--replace` makes a new \
-             one, and each primary that pinned the old key then refuses this node"
+            "{nothing}the node has a client identity of transfers already. To make a new one, \
+             run `tadoru transfer identity` for its key SHA-256, then add `--replace --pin PIN` \
+             with that key. It has a new pin, and each primary that pinned the old key then \
+             refuses this node"
+        ),
+        (_, Some(Kind::Moved), _) => format!(
+            "{nothing}the client identity of transfers in force is not the one that --pin names, \
+             so another change came first, which can be an earlier run of this \
+             command. Run `tadoru transfer identity` to see the one in force, and replace that one \
+             only where you still want to"
+        ),
+        // A server that knows no `pin` refuses the body before it asks its store.
+        (_, Some(Kind::UnreadableBody), Ask::ReplaceSeen(_)) if status == 422 => format!(
+            "{nothing}the running server takes no --pin with a replace: it is older than this \
+             command. Without --pin, a replace takes the place of whatever is in force"
         ),
         (_, Some(Kind::Unwritten), _) => with_reason(
             "the identity was not written, and the identity of before stands. The disk may be \

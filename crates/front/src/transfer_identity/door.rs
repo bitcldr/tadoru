@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use api::transfer_identity::{
-    IdentityDoor, TransferIdentityFacts, TransferIdentityLook, TransferIdentityMade,
+    IdentityAsk, IdentityDoor, TransferIdentityFacts, TransferIdentityLook, TransferIdentityMade,
     TransferIdentityRefusal, TransferIdentityReplaced,
 };
 
@@ -69,16 +69,20 @@ impl IdentityDoor for TransferIdentityDoor {
 
     fn make(
         &self,
-        replace: bool,
+        ask: IdentityAsk,
         deadline: Instant,
     ) -> Result<TransferIdentityMade, TransferIdentityRefusal> {
         // A store that does not open is `unopened` for every ask, a replace too, rather than the
         // words of a make that could not write.
         self.identity.open_checked(deadline).map_err(refusal_of)?;
-        let made = self
-            .identity
-            .make_until(self.node_name().as_deref(), replace, deadline)
-            .map_err(refusal_of)?;
+        let name = self.node_name();
+        let name = name.as_deref();
+        let made = match ask {
+            IdentityAsk::Make => self.identity.make_until(name, false, deadline),
+            IdentityAsk::Replace => self.identity.make_until(name, true, deadline),
+            IdentityAsk::ReplaceSeen(seen) => self.identity.replace_seen(name, seen, deadline),
+        }
+        .map_err(refusal_of)?;
         Ok(TransferIdentityMade {
             facts: facts_of(&made.identity),
             replaced: match made.replaced {
@@ -120,6 +124,7 @@ pub(super) fn refusal_of(error: MakeError) -> TransferIdentityRefusal {
     match error {
         MakeError::Exists => TransferIdentityRefusal::Exists,
         MakeError::Unreadable(reason) => TransferIdentityRefusal::Unreadable(reason),
+        MakeError::Moved(in_force) => TransferIdentityRefusal::Moved(in_force),
         MakeError::Busy(reason) => TransferIdentityRefusal::Busy(reason),
         MakeError::Unopened(reason) => TransferIdentityRefusal::Unopened(reason),
         MakeError::Unwritten(reason) => TransferIdentityRefusal::Unwritten(reason),

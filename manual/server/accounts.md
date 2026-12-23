@@ -71,7 +71,8 @@ makes a new one with a new pin, and needs an admin. On the management socket, ro
 the server use both with no account, because they can write `pki/transfer-client/` on the disk
 already. A token or a session on the socket is judged by its role, so an operator's token there
 cannot make one. A replace changes the pin, and each primary that pins the old one refuses this node
-until it gets the new pin. No route returns the key. The log names the account of each make, or
+until it gets the new pin. With the `pin` that the admin saw beside `replace`, the server refuses a
+replace where another admin came first. No route returns the key. The log names the account of each make, or
 `uid:N` for a caller on the socket, how it ended, and the new pin where it made one, never the key.
 
 Three changes let the fetch of a list reach the network of the house, and only an admin makes

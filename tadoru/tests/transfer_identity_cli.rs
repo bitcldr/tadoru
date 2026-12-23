@@ -218,7 +218,9 @@ fn picture(root: &Path) -> Vec<(String, Vec<u8>)> {
 }
 
 /// A node with no identity says so, `--make` makes one, a read gives its pin, `--make` again is
-/// refused, `--replace` gives a new pin, and each pin is the pin of the route. With the server
+/// refused, `--replace` gives a new pin, and each pin is the pin of the route. `--replace --pin` with
+/// a pin that is no longer in force, or `none`, changes nothing, and with the one in force it
+/// replaces. With the server
 /// stopped the read gives the pin of the files and writes nothing, and `--make` is refused. No
 /// output holds a byte of the key. Break: `--replace` sends `{}`, which `exists` refuses.
 #[test]
@@ -272,6 +274,28 @@ fn the_command_makes_reads_and_replaces_the_identity() {
     );
     assert_ne!(second_pin, first_pin);
     assert_eq!(second_pin, roots.pin_of_the_route());
+    for stale in [first_pin.as_str(), "none"] {
+        let moved = roots.command(&["--replace", "--pin", stale]);
+        assert_eq!(moved.status.code(), Some(1));
+        assert!(
+            text(&moved.stderr).contains(
+                "nothing changed: the client identity of transfers in force is not the one"
+            ),
+            "{}",
+            text(&moved.stderr)
+        );
+        assert_eq!(roots.pin_of_the_route(), second_pin);
+    }
+    let replaced = roots.command(&["--replace", "--pin", &second_pin]);
+    assert_eq!(
+        replaced.status.code(),
+        Some(0),
+        "{}",
+        text(&replaced.stderr)
+    );
+    let second = text(&replaced.stdout);
+    let second_pin = roots.pin_of_the_route();
+    assert!(second.contains(&second_pin), "{second}");
     roots.stop(server);
     // The key of the files never reaches an output.
     let generation = std::fs::read_dir(roots.store())

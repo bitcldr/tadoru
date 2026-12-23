@@ -19,6 +19,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::IntoResponse as _;
+use dns_proto::KeyPin;
 use serde::Serialize;
 use tokio::sync::Semaphore;
 
@@ -89,6 +90,29 @@ impl TransferIdentityLook {
     }
 }
 
+/// What a make asks of the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityAsk {
+    /// A new identity where none is in force.
+    Make,
+    /// A new identity in the place of the one in force, whatever that one is.
+    Replace,
+    /// A replace of the identity that the caller saw alone: its pin, or `None` where the caller
+    /// saw no identity that reads. The store compares it with the identity in force under the lock
+    /// of the change.
+    ReplaceSeen(Option<KeyPin>),
+}
+
+impl IdentityAsk {
+    /// Whether a make for this ask replaces the identity in force, as the audit line says it.
+    fn replaces(self) -> bool {
+        match self {
+            Self::Make => false,
+            Self::Replace | Self::ReplaceSeen(_) => true,
+        }
+    }
+}
+
 /// What a make took the place of, as the store decided it under its lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferIdentityReplaced {
@@ -113,6 +137,9 @@ pub enum TransferIdentityRefusal {
     Exists,
     /// A make without a replace, where the identity in force does not read.
     Unreadable(String),
+    /// A replace of the identity that the caller saw, where another one is in force: the pin of
+    /// that one, or `None` where none that reads is in force. Nothing changed.
+    Moved(Option<KeyPin>),
     /// A backup or another change held the store until the deadline, so no change started.
     Busy(String),
     /// The store did not open.
@@ -135,11 +162,11 @@ pub trait IdentityDoor: Send + Sync {
     /// store owed a put-back of `current`.
     fn opened(&self, deadline: Instant) -> Result<TransferIdentityLook, TransferIdentityRefusal>;
 
-    /// A make, or with `replace` a replace, waiting for the store until `deadline` at most. The
-    /// deadline admits work: work that the store started goes on past it.
+    /// What `ask` asks, waiting for the store until `deadline` at most. The deadline admits work:
+    /// work that the store started goes on past it.
     fn make(
         &self,
-        replace: bool,
+        ask: IdentityAsk,
         deadline: Instant,
     ) -> Result<TransferIdentityMade, TransferIdentityRefusal>;
 }
@@ -215,7 +242,7 @@ impl IdentityControl {
         self
     }
 
-    /// One make, or with `replace` one replace, asked by `actor`. It takes the one make permit, and
+    /// One make of `ask`, asked by `actor`. It takes the one make permit, and
     /// its worker holds it until it ends. The worker calls no door where it starts at or past the
     /// deadline of the store, because the blocking pool can queue it for that long. It logs the
     /// audit line whatever the request does meanwhile, also after its wait passed or its client
@@ -223,7 +250,7 @@ impl IdentityControl {
     async fn make(
         &self,
         actor: String,
-        replace: bool,
+        ask: IdentityAsk,
         bound: Option<crate::RequestBound>,
     ) -> Making {
         let Ok(permit) = Arc::clone(&self.changing).try_acquire_owned() else {
@@ -235,7 +262,7 @@ impl IdentityControl {
         // `uncertain` in place of its bare 503.
         if let Some(bound) = &bound {
             if bound.passed() {
-                audit(&actor, replace, &Worked::Skipped);
+                audit(&actor, ask.replaces(), &Worked::Skipped);
                 return Making::Worked(Worked::Skipped);
             }
             bound.answer_late_with(late);
@@ -255,13 +282,13 @@ impl IdentityControl {
         let worker = tokio::task::spawn_blocking(move || {
             let audit = Audit {
                 actor,
-                replace,
+                replace: ask.replaces(),
                 logged: false,
                 _permit: permit,
             };
             hooks::starting(&door, deadline);
             let worked = match Instant::now() < deadline {
-                true => match door.make(replace, deadline) {
+                true => match door.make(ask, deadline) {
                     Ok(made) => Worked::Made(made),
                     Err(refusal) => Worked::Refused(refusal),
                 },
@@ -332,7 +359,7 @@ impl IdentityControl {
                 | TransferIdentityRefusal::Unreadable(reason)
                 | TransferIdentityRefusal::Unwritten(reason),
             ))) => Looked::Unopened(reason),
-            Ok(Ok(Err(TransferIdentityRefusal::Exists))) => {
+            Ok(Ok(Err(TransferIdentityRefusal::Exists | TransferIdentityRefusal::Moved(_)))) => {
                 Looked::Unopened(String::from("the open of the store answered as a make"))
             }
             Ok(Err(_)) => {
@@ -413,6 +440,7 @@ fn audit(actor: &str, replace: bool, worked: &Worked) {
         }
         Worked::Refused(TransferIdentityRefusal::Exists) => "exists",
         Worked::Refused(TransferIdentityRefusal::Unreadable(_)) => "unreadable",
+        Worked::Refused(TransferIdentityRefusal::Moved(_)) => "moved",
         Worked::Refused(TransferIdentityRefusal::Busy(_)) => "busy",
         Worked::Refused(TransferIdentityRefusal::Unopened(_)) => "unopened",
         Worked::Refused(TransferIdentityRefusal::Unwritten(_)) => "unwritten",
@@ -505,8 +533,8 @@ impl From<TransferIdentityMade> for MadeTransferIdentity {
     }
 }
 
-/// The body of `POST /api/node/transfer-identity`: `{}`, or `{"replace": true}`. The route reads it
-/// with a fixed reader of its own, so this type is for the document alone.
+/// The body of `POST /api/node/transfer-identity`: `{}`, or `{"replace": true}` with or without a
+/// `pin`. The route reads it with a fixed reader of its own, so this type is for the document alone.
 #[derive(Debug, utoipa::ToSchema)]
 pub struct TransferIdentityAsk {
     /// `true` makes a new identity in the place of the one in force, readable or not, with a new
@@ -514,6 +542,11 @@ pub struct TransferIdentityAsk {
     /// `false`, or no member, makes one only where none is in force.
     #[schema(nullable = false)]
     pub replace: Option<bool>,
+    /// The pin that you saw, `public_key_sha256` of `GET`, or `null` where you saw no identity that
+    /// reads. It goes only with `"replace": true`. The server then replaces the identity only where
+    /// that is still so, and refuses with `409 transfer-identity-moved` where it is not. With no
+    /// `pin`, a replace takes the place of whatever is in force.
+    pub pin: Option<String>,
 }
 
 /// The client identity of transfers that this node shows to a primary that asks for a client
@@ -624,13 +657,16 @@ fn answer(looked: Looked, sees: Sees) -> axum::response::Response {
 }
 
 /// The advice of the API for an identity that does not read.
-const REPLACE_ADVICE: &str = "`POST /api/node/transfer-identity` with `{\"replace\": true}` makes \
-     a new one, with a new pin, and each primary that pins the old one then refuses this node until \
-     it gets the new pin";
+const REPLACE_ADVICE: &str = "`POST /api/node/transfer-identity` with `{\"replace\": true, \
+     \"pin\": null}` makes a new one, with a new pin, and each primary that pins the old one then \
+     refuses this node until it gets the new pin";
 
 /// Make the client identity of transfers of this node, or with `{"replace": true}` make a new one in
 /// the place of the one in force. A replace gives a new pin: each primary that pins the old one
 /// refuses this node until it gets the new one. No answer and no line of the log holds the key.
+///
+/// Send the `pin` that you saw with a replace. Another admin can replace the identity between your
+/// read and your request, and a replace with no `pin` then destroys the key of that admin.
 ///
 /// One make runs at a time. A make that outlasts the wait of its request goes on, and the log says
 /// how it ended: read `GET` and compare the pin before you send a replace again.
@@ -641,15 +677,15 @@ const REPLACE_ADVICE: &str = "`POST /api/node/transfer-identity` with `{\"replac
     post,
     path = "/api/node/transfer-identity",
     tag = "configuration",
-    request_body(content = TransferIdentityAsk, description = "`{}`, or `{\"replace\": true}`. `{\"replace\": false}` is the same as `{}`. No other member", example = json!({"replace": true})),
+    request_body(content = TransferIdentityAsk, description = "`{}`, or `{\"replace\": true}`, which can also hold `pin`. `{\"replace\": false}` is the same as `{}`. No other member", example = json!({"replace": true, "pin": "mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8="})),
     responses(
         (status = 201, body = MadeTransferIdentity, description = "The new identity in force, and whether it replaced one", example = json!({"public_key_sha256": "mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8=", "certificate_sha256": "3F:9A:...:C1", "certificate": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n", "not_before": 1796000000, "not_after": 2111360000, "replaced": true})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "`unreadable-body`: the body is not JSON, or is empty. The problem holds nothing of the body"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an admin, or a session with no forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "`transfer-identity-exists`: a make without `replace` where an identity is in force. `transfer-identity-unreadable`: a make without `replace` where the identity in force does not read. A replace makes a new one, with a new pin"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "`transfer-identity-exists`: a make without `replace` where an identity is in force. `transfer-identity-unreadable`: a make without `replace` where the identity in force does not read. A replace makes a new one, with a new pin: send it with the `pin` that `GET` shows, or with `\"pin\": null` where the identity does not read. `transfer-identity-moved`: a replace whose `pin` is not the one in force. Nothing changed, and `detail` names the pin in force where one reads. Read `GET`, and ask again"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "`unreadable-body`: the body is not one object, names a member twice, names a member other than `replace`, or holds a `replace` that is not a boolean. The problem holds nothing of the body"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "`unreadable-body`: the body is not one object, names a member twice, names a member other than `replace` and `pin`, holds a `replace` that is not a boolean, holds a `pin` that is not a pin or `null`, or holds a `pin` without `\"replace\": true`. The problem holds nothing of the body"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "`busy`: another make runs. The answer carries `Retry-After: 1`"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "`transfer-identity-busy`: a backup or another change held the store until the deadline of this request, or the server could not start the make before then, so no change of the identity started, with `Retry-After: 5`. `transfer-identity-unopened`: the store did not open. `transfer-identity-unwritten`: the change did not take, and the identity of before stands. `transfer-identity-uncertain`: whether the change took is not known, or the make did not answer within 20 seconds, or within the 35 seconds of the request: read `GET` and compare the pin before a replace. `unavailable`: nothing answers the route"),
     ),
@@ -667,8 +703,8 @@ pub(crate) async fn make_transfer_identity(
         Ok(actor) => actor,
         Err(problem) => return problem.into_response(),
     };
-    let replace = match ask_of(&headers, &body) {
-        Ok(replace) => replace,
+    let ask = match ask_of(&headers, &body) {
+        Ok(ask) => ask,
         Err(problem) => return problem.into_response(),
     };
     let Some(control) = state.transfer_identity.clone() else {
@@ -677,7 +713,7 @@ pub(crate) async fn make_transfer_identity(
     };
     let wait = control.wait;
     let bound = bound.map(|axum::Extension(bound)| bound);
-    made_answer(control.make(actor, replace, bound).await, wait)
+    made_answer(control.make(actor, ask, bound).await, wait)
 }
 
 /// Who asks for a make, as the audit line names them: the kernel's word on the socket where no
@@ -700,10 +736,22 @@ async fn maker(
     Ok(caller.id)
 }
 
-/// What the body asks: `{}` or `{"replace": false}` is a make, and `{"replace": true}` a replace.
-/// Each refusal has one fixed detail, so no member name and no value of the body comes back. The
-/// text is checked for a member named twice, because the parsed value keeps only the last one.
-fn ask_of(headers: &HeaderMap, body: &[u8]) -> Result<bool, Problem> {
+/// The detail of each refusal of a body but the one of a `pin` of a wrong shape.
+const BODY_WORDS: &str = "the body is `{}` or `{\"replace\": true}`, and `{\"replace\": false}` is the \
+                          same as `{}`. A `pin` goes only with `\"replace\": true`. This answer \
+                          repeats no part of the body";
+
+/// The detail of the refusal of a `pin` of a wrong shape.
+const PIN_WORDS: &str = "`pin` is the pin that you saw, 44 characters of base64 as `public_key_sha256` \
+                         of `GET` shows it, or null where you saw no identity that reads. This \
+                         answer repeats no part of the body";
+
+/// What the body asks: `{}` or `{"replace": false}` is a make, and `{"replace": true}` a replace,
+/// of the identity that `pin` names alone where the body holds one. A `pin` can be a key pasted
+/// into the wrong field, so each refusal has a fixed detail, and no member name and no
+/// value of the body comes back. The text is checked for a member named twice, because the parsed
+/// value keeps only the last one.
+fn ask_of(headers: &HeaderMap, body: &[u8]) -> Result<IdentityAsk, Problem> {
     let json = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -716,15 +764,15 @@ fn ask_of(headers: &HeaderMap, body: &[u8]) -> Result<bool, Problem> {
             "send `content-type: application/json` with the body",
         ));
     }
-    let unreadable = |status| {
+    let refused = |status, detail: &str| {
         Problem::new(
             status,
             "unreadable-body",
             "The body is not one this route can use",
-            "the body is `{}` or `{\"replace\": true}`, and `{\"replace\": false}` is the same as \
-             `{}`. This answer repeats no part of the body",
+            detail,
         )
     };
+    let unreadable = |status| refused(status, BODY_WORDS);
     let text = std::str::from_utf8(body).map_err(|_| unreadable(StatusCode::BAD_REQUEST))?;
     let value = serde_json::from_str::<serde_json::Value>(text)
         .map_err(|_| unreadable(StatusCode::BAD_REQUEST))?;
@@ -734,9 +782,16 @@ fn ask_of(headers: &HeaderMap, body: &[u8]) -> Result<bool, Problem> {
     if crate::routes::names_one_thing_twice(text, std::iter::empty()) {
         return Err(unreadable(StatusCode::UNPROCESSABLE_ENTITY));
     }
-    match (members.len(), members.get("replace")) {
-        (0, _) => Ok(false),
-        (1, Some(serde_json::Value::Bool(replace))) => Ok(*replace),
+    match (members.len(), members.get("replace"), members.get("pin")) {
+        (0, ..) | (1, Some(serde_json::Value::Bool(false)), _) => Ok(IdentityAsk::Make),
+        (1, Some(serde_json::Value::Bool(true)), _) => Ok(IdentityAsk::Replace),
+        (2, Some(serde_json::Value::Bool(true)), Some(pin)) => match pin {
+            serde_json::Value::Null => Ok(IdentityAsk::ReplaceSeen(None)),
+            serde_json::Value::String(text) => KeyPin::from_text(text)
+                .map(|pin| IdentityAsk::ReplaceSeen(Some(pin)))
+                .ok_or_else(|| refused(StatusCode::UNPROCESSABLE_ENTITY, PIN_WORDS)),
+            _ => Err(refused(StatusCode::UNPROCESSABLE_ENTITY, PIN_WORDS)),
+        },
         _ => Err(unreadable(StatusCode::UNPROCESSABLE_ENTITY)),
     }
 }
@@ -791,8 +846,9 @@ fn made_answer(making: Making, wait: Duration) -> axum::response::Response {
             "transfer-identity-exists",
             "The node has a client identity of transfers",
             "the node has a client identity of transfers in force, and a make without `replace` \
-             keeps it. `{\"replace\": true}` makes a new one, with a new pin, and each primary that \
-             pins the old one then refuses this node until it gets the new pin",
+             keeps it. To make a new one, read `GET`, then send `\"replace\": true` with that `pin`. \
+             It has a new pin, and each primary that pins the old one then refuses this node until \
+             it gets the new pin",
         )
         .into_response(),
         TransferIdentityRefusal::Unreadable(reason) => Problem::new(
@@ -801,9 +857,24 @@ fn made_answer(making: Making, wait: Duration) -> axum::response::Response {
             "The client identity of transfers does not read",
             format!(
                 "the client identity of transfers in force does not read, and a make without \
-                 `replace` keeps it: {reason}. `{{\"replace\": true}}` makes a new one, with a new \
-                 pin, and each primary that pins the old one then refuses this node until it gets \
-                 the new pin"
+                 `replace` keeps it: {reason}. `{{\"replace\": true, \"pin\": null}}` makes a \
+                 new one, with a new pin, and each primary that pins the old one then \
+                 refuses this node until it gets the new pin"
+            ),
+        )
+        .into_response(),
+        TransferIdentityRefusal::Moved(in_force) => Problem::new(
+            StatusCode::CONFLICT,
+            "transfer-identity-moved",
+            "The client identity of transfers is not the one that you saw",
+            format!(
+                "{}, which is not what `pin` says that you saw, so nothing changed. Read `GET`, \
+                 decide on what it shows, and ask again with that `pin`, or with null where it \
+                 shows none",
+                match in_force {
+                    Some(pin) => format!("the client identity of transfers in force has the pin {pin}"),
+                    None => String::from("no client identity of transfers that reads is in force"),
+                }
             ),
         )
         .into_response(),

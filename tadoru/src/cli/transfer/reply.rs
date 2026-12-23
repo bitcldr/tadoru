@@ -19,6 +19,8 @@ pub(super) enum Kind {
     Unopened,
     Busy,
     Exists,
+    /// The identity in force is not the one that the replace names.
+    Moved,
     Unwritten,
     Uncertain,
     Unavailable,
@@ -26,6 +28,8 @@ pub(super) enum Kind {
     NotFound,
     /// A server that has the read and no make: `method-not-allowed`.
     MethodNotAllowed,
+    /// The server refused the body: an older server that knows no `pin`.
+    UnreadableBody,
     /// A problem of another kind.
     Other,
 }
@@ -49,6 +53,8 @@ pub(super) fn kind(body: &[u8]) -> Option<Kind> {
         "/problems/transfer-identity-unopened" => Kind::Unopened,
         "/problems/transfer-identity-busy" | "/problems/busy" => Kind::Busy,
         "/problems/transfer-identity-exists" => Kind::Exists,
+        "/problems/transfer-identity-moved" => Kind::Moved,
+        "/problems/unreadable-body" => Kind::UnreadableBody,
         "/problems/transfer-identity-unwritten" => Kind::Unwritten,
         "/problems/transfer-identity-uncertain" => Kind::Uncertain,
         "/problems/unavailable" => Kind::Unavailable,

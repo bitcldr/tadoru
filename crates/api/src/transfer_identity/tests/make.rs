@@ -5,9 +5,12 @@
 
 use super::*;
 
-/// The words of every refusal of the body.
+mod seen;
+
+/// The words of every refusal of the body, but the one of a `pin` of a wrong shape.
 const BODY_WORDS: &str = "the body is `{}` or `{\"replace\": true}`, and `{\"replace\": false}` is \
-                          the same as `{}`. This answer repeats no part of the body";
+                          the same as `{}`. A `pin` goes only with `\"replace\": true`. This \
+                          answer repeats no part of the body";
 
 /// A door of a test for a make: what `known` gives, what a make answers, and a gate that holds a
 /// make. With no answer set, a make without a replace over an identity in force is `Exists`, and
@@ -26,7 +29,7 @@ struct Maker {
     /// Whether each make panics once it is let go.
     panics: std::sync::atomic::AtomicBool,
     /// What each make asked, and its deadline.
-    asked: Mutex<Vec<(bool, Instant)>>,
+    asked: Mutex<Vec<(IdentityAsk, Instant)>>,
 }
 
 impl Maker {
@@ -63,7 +66,7 @@ impl Maker {
         self.entered.load(Ordering::SeqCst)
     }
 
-    fn asked(&self) -> Vec<(bool, Instant)> {
+    fn asked(&self) -> Vec<(IdentityAsk, Instant)> {
         self.asked.lock().unwrap().clone()
     }
 
@@ -84,11 +87,11 @@ impl IdentityDoor for Maker {
 
     fn make(
         &self,
-        replace: bool,
+        ask: IdentityAsk,
         deadline: Instant,
     ) -> Result<TransferIdentityMade, TransferIdentityRefusal> {
         self.entered.fetch_add(1, Ordering::SeqCst);
-        self.asked.lock().unwrap().push((replace, deadline));
+        self.asked.lock().unwrap().push((ask, deadline));
         self.entry.notify_one();
         let end = Instant::now() + HANG;
         let mut held = self.held.lock().unwrap();
@@ -105,7 +108,7 @@ impl IdentityDoor for Maker {
         }
         let mut known = self.known.lock().unwrap();
         let replaced = match &*known {
-            TransferIdentityLook::Ready(_) if !replace => {
+            TransferIdentityLook::Ready(_) if ask == IdentityAsk::Make => {
                 return Err(TransferIdentityRefusal::Exists);
             }
             TransferIdentityLook::Ready(_) => TransferIdentityReplaced::Readable,
@@ -858,7 +861,7 @@ async fn the_store_deadline_is_three_quarters_of_the_wait() {
     let answer = call(&router, post("{}")).await;
     let after = Instant::now();
     assert_eq!(answer.status, StatusCode::CREATED, "{answer:?}");
-    let [(false, deadline)] = maker.asked()[..] else {
+    let [(IdentityAsk::Make, deadline)] = maker.asked()[..] else {
         panic!("one make: {:?}", maker.asked());
     };
     let fifteen = Duration::from_secs(15);
@@ -868,9 +871,9 @@ async fn the_store_deadline_is_three_quarters_of_the_wait() {
 
 /// Each answer of the door gives its status, its `type` and its words, and the audit line names
 /// its outcome. A make is 201 with the five fields and `replaced`. `exists` and `unreadable` are
-/// 409, and both say that a replace makes a new pin, which each primary that pins the old one then
-/// refuses. A store that let nothing in is 503 `busy`, whose words say that no change started and
-/// not that the request wrote nothing. `unwritten` says that the identity of before stands, and
+/// 409, and both say which `pin` a replace names and that it makes a new pin, which each primary
+/// that pins the old one then refuses. A store that let nothing in is 503 `busy`, whose words say
+/// that no change started and not that the request wrote nothing. `unwritten` says that the identity of before stands, and
 /// `uncertain` that the put-back can fail again. The reason of the store, which names paths, goes
 /// to these callers, who see it in full. The detail of `unreadable` on `GET` for a full view names
 /// the replace. No line of the log holds a reason. Breaks: map `Exists` to 201, `Uncertain` to
@@ -966,17 +969,17 @@ fn post_answers_each_refusal() {
                 "exists" => assert_eq!(
                     detail,
                     "the node has a client identity of transfers in force, and a make without \
-                     `replace` keeps it. `{\"replace\": true}` makes a new one, with a new pin, and \
-                     each primary that pins the old one then refuses this node until it gets the \
-                     new pin"
+                     `replace` keeps it. To make a new one, read `GET`, then send `\"replace\": true` \
+                     with that `pin`. It has a new pin, and each primary that pins the old one \
+                     then refuses this node until it gets the new pin"
                 ),
                 "unreadable" => assert_eq!(
                     detail,
                     format!(
                         "the client identity of transfers in force does not read, and a make \
-                         without `replace` keeps it: {SENTINEL}. `{{\"replace\": true}}` makes a \
-                         new one, with a new pin, and each primary that pins the old one then \
-                         refuses this node until it gets the new pin"
+                         without `replace` keeps it: {SENTINEL}. `{{\"replace\": true, \
+                         \"pin\": null}}` makes a new one, with a new pin, and each primary that \
+                         pins the old one then refuses this node until it gets the new pin"
                     )
                 ),
                 "busy" => {
@@ -1045,38 +1048,46 @@ fn post_answers_each_refusal() {
             read.detail(),
             format!(
                 "the client identity of transfers does not read: {SENTINEL}. `POST \
-                 /api/node/transfer-identity` with `{{\"replace\": true}}` makes a new one, with a \
-                 new pin, and each primary that pins the old one then refuses this node until it \
-                 gets the new pin"
+                 /api/node/transfer-identity` with `{{\"replace\": true, \"pin\": null}}` makes a \
+                 new one, with a new pin, and each primary that pins the old one then refuses \
+                 this node until it gets the new pin"
             )
         );
     });
     assert!(!text.contains(SENTINEL), "{text}");
 }
 
-/// The body is `{}`, `{"replace": true}` or `{"replace": false}`, and nothing else reaches the door.
+/// A body with no `pin` is `{}`, `{"replace": true}` or `{"replace": false}`, and no other reaches the door.
 /// Every other body is refused with the one fixed detail, so no answer repeats a byte of it: 400 for
 /// a body that does not read, 422 for one that reads, 415 for one that is not JSON. Then every
 /// deletion of one byte from a good body, and every change of one byte to one of 16 bytes, gives
 /// the make of a good body or the fixed words. Breaks: read the body into a struct with serde, drop
 /// the check of a member named twice, or read with the reader of the settings.
 #[test]
-fn the_body_is_one_of_three() {
+fn the_body_with_no_pin_is_one_of_three() {
     let text = captured(|_kept| async move {
         let maker = Maker::new(TransferIdentityLook::Absent);
         let (_dir, state, _token, control) = served(Role::Admin, &maker, STEP);
         let router = crate::testing::router(state, crate::Door::Socket);
         // The three good bodies, each a make of its own: absent, then over the one it made.
-        for (body, replace, status) in [
-            ("{}", false, StatusCode::CREATED),
-            ("{\"replace\": false}", false, StatusCode::CONFLICT),
-            ("{\"replace\": true}", true, StatusCode::CREATED),
+        for (body, ask, status) in [
+            ("{}", IdentityAsk::Make, StatusCode::CREATED),
+            (
+                "{\"replace\": false}",
+                IdentityAsk::Make,
+                StatusCode::CONFLICT,
+            ),
+            (
+                "{\"replace\": true}",
+                IdentityAsk::Replace,
+                StatusCode::CREATED,
+            ),
         ] {
             let before = maker.asked().len();
             let answer = call(&router, post(body)).await;
             assert_eq!(answer.status, status, "{body}: {answer:?}");
             assert_eq!(maker.asked().len(), before + 1, "{body}");
-            assert_eq!(maker.asked()[before].0, replace, "{body}");
+            assert_eq!(maker.asked()[before].0, ask, "{body}");
             assert!(freed(&control).await);
         }
         let asked = maker.asked().len();
@@ -1153,8 +1164,8 @@ fn the_body_is_one_of_three() {
             .filter(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
             .collect();
         match &bare[..] {
-            b"{}" | b"{\"replace\":false}" => Some(false),
-            b"{\"replace\":true}" => Some(true),
+            b"{}" | b"{\"replace\":false}" => Some(IdentityAsk::Make),
+            b"{\"replace\":true}" => Some(IdentityAsk::Replace),
             _ => None,
         }
     };
@@ -1176,7 +1187,7 @@ fn the_body_is_one_of_three() {
             cases += 1;
             let shown = String::from_utf8_lossy(&text).into_owned();
             match (ask_of(&json, &text), good(&text)) {
-                (Ok(replace), Some(expected)) => assert_eq!(replace, expected, "{shown:?}"),
+                (Ok(ask), Some(expected)) => assert_eq!(ask, expected, "{shown:?}"),
                 (Err(problem), None) => {
                     let value = serde_json::to_value(&problem).unwrap();
                     assert_eq!(value["detail"], BODY_WORDS, "{shown:?}");
@@ -1294,7 +1305,7 @@ fn the_row_of_the_make() {
 }
 
 /// The document names the make with each answer. The answer of a make is the five fields and
-/// `replaced`, each required, and the body is the one optional member `replace`. No field can hold
+/// `replaced`, each required, and the body is the two optional members `pin`, which can be null, and `replace`. No field can hold
 /// a key. Break: leave the 409 out of the document, or `replaced` out of the answer.
 #[test]
 fn the_document_names_the_make_and_no_key() {
@@ -1365,7 +1376,12 @@ fn the_document_names_the_make_and_no_key() {
     }
     let ask = &document["components"]["schemas"]["TransferIdentityAsk"];
     let members: Vec<&String> = ask["properties"].as_object().unwrap().keys().collect();
-    assert_eq!(members, ["replace"]);
+    assert_eq!(members, ["pin", "replace"]);
+    assert_eq!(
+        ask["properties"]["pin"]["type"],
+        serde_json::json!(["string", "null"]),
+        "{ask}"
+    );
     assert!(
         ask["required"]
             .as_array()

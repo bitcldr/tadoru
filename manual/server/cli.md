@@ -1944,11 +1944,12 @@ prints that pin, and makes the identity where the node has none.
 ```bash
 sudo -u tadoru tadoru transfer identity
 sudo -u tadoru tadoru transfer identity --make
+sudo -u tadoru tadoru transfer identity --replace --pin mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8=
 ```
 
-| Command             | Argument | Options               |
-| ------------------- | -------- | --------------------- |
-| `transfer identity` | None     | `--make`, `--replace` |
+| Command             | Argument | Options                            |
+| ------------------- | -------- | ---------------------------------- |
+| `transfer identity` | None     | `--make`, `--replace`, `--pin PIN` |
 
 Without an option, the command prints two lines. The first is the pin of the key and the fingerprint
 of the certificate:
@@ -1966,6 +1967,11 @@ certificate is valid for ten years, and nothing renews it: the pin stays until a
 - `--replace` makes a new identity, with a new pin, in place of the one in force, or makes the first
   one where none is. Each primary that pinned the old key then refuses this node until it gets the
   new pin, so run it on purpose. The two options are refused together, with exit code 2.
+- `--pin PIN` goes with `--replace`, and is refused without it, with exit code 2. It names the key
+  SHA-256 that the command printed before, or `none` where it printed none. The server then replaces
+  the identity only where that one is still in force. Where another admin replaced it first, the
+  command says `nothing changed`, and the new key of that admin stays. Without `--pin`, a replace
+  takes the place of whatever is in force.
 
 Both ask the server, which makes the identity. The key never leaves the server and is not printed.
 
@@ -2007,8 +2013,9 @@ and `--replace` are refused with `nothing changed`: start the server first.
 
 Exit code 0 where the command printed an identity, or made or replaced one. Exit code 1 for every
 refusal, failure or answer that is not known: no identity yet, an identity that does not read, a
-store that does not open, a busy store, an identity that exists, a server that refused the user, an
-older server, and a make whose result is not known. Exit code 2 for options that cannot go together.
+store that does not open, a busy store, an identity that exists, one that is not the one of `--pin`,
+a `--pin` that does not read, a server that refused the user, an older server, and a make whose
+result is not known. Exit code 2 for options that cannot go together.
 
 ## `tadoru health`
 

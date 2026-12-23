@@ -2,7 +2,8 @@
 //! state and each refusal in the plain types of `api`, and no key in any of them.
 
 use api::transfer_identity::{
-    IdentityDoor as _, TransferIdentityLook, TransferIdentityRefusal, TransferIdentityReplaced,
+    IdentityAsk, IdentityDoor as _, TransferIdentityLook, TransferIdentityRefusal,
+    TransferIdentityReplaced,
 };
 use rustix::fs::FlockOperation;
 
@@ -67,11 +68,11 @@ fn a_failed_open_is_unopened_for_every_ask() {
             matches!(identity.open_checked(far()), Err(MakeError::Unopened(_))),
             "{broken}"
         );
-        for replace in [false, true] {
-            let answer = door.make(replace, far());
+        for ask in [IdentityAsk::Make, IdentityAsk::Replace] {
+            let answer = door.make(ask, far());
             assert!(
                 matches!(answer, Err(TransferIdentityRefusal::Unopened(_))),
-                "{broken} {replace}: {answer:?}"
+                "{broken} {ask:?}: {answer:?}"
             );
         }
         assert!(!identity.seen().store_opened, "{broken}");
@@ -112,8 +113,8 @@ fn a_failed_open_is_unopened_for_every_ask() {
         door.opened(deadline()),
         Err(TransferIdentityRefusal::Busy(_))
     ));
-    for replace in [false, true] {
-        let answer = door.make(replace, deadline());
+    for ask in [IdentityAsk::Make, IdentityAsk::Replace] {
+        let answer = door.make(ask, deadline());
         assert!(
             matches!(answer, Err(TransferIdentityRefusal::Busy(_))),
             "{answer:?}"
@@ -131,12 +132,12 @@ fn a_failed_open_is_unopened_for_every_ask() {
     let seen = identity.seen();
     assert!(matches!(seen.state, IdentityState::Unreadable(_)) && seen.store_opened);
     assert!(matches!(door.known(), TransferIdentityLook::Unreadable(_)));
-    let answer = door.make(false, far());
+    let answer = door.make(IdentityAsk::Make, far());
     assert!(
         matches!(answer, Err(TransferIdentityRefusal::Unreadable(_))),
         "{answer:?}"
     );
-    let answer = door.make(true, far());
+    let answer = door.make(IdentityAsk::Replace, far());
     assert!(
         matches!(answer, Err(TransferIdentityRefusal::Unwritten(_))),
         "{answer:?}"
@@ -153,7 +154,7 @@ fn the_door_maps_each_state() {
     let identity = open(root.path());
     let door = TransferIdentityDoor::new(identity.clone(), Some(live_named("lab")));
     assert_eq!(door.known(), TransferIdentityLook::Absent);
-    let made = door.make(false, far()).unwrap();
+    let made = door.make(IdentityAsk::Make, far()).unwrap();
     assert_eq!(made.replaced, TransferIdentityReplaced::Nothing);
     let der = CertificateDer::from_pem_slice(made.facts.certificate.as_bytes()).unwrap();
     let (_, parsed) = x509_parser::parse_x509_certificate(der.as_ref()).unwrap();
@@ -169,10 +170,10 @@ fn the_door_maps_each_state() {
         TransferIdentityLook::Ready(made.facts.clone())
     );
     assert_eq!(
-        door.make(false, far()),
+        door.make(IdentityAsk::Make, far()),
         Err(TransferIdentityRefusal::Exists)
     );
-    let again = door.make(true, far()).unwrap();
+    let again = door.make(IdentityAsk::Replace, far()).unwrap();
     assert_eq!(again.replaced, TransferIdentityReplaced::Readable);
     let key = std::fs::read(
         store_of(root.path())
@@ -198,7 +199,7 @@ fn the_door_maps_each_state() {
     let broken = open(root.path());
     let door = TransferIdentityDoor::new(broken.clone(), None);
     assert!(matches!(door.known(), TransferIdentityLook::Unreadable(_)));
-    let replaced = door.make(true, far()).unwrap();
+    let replaced = door.make(IdentityAsk::Replace, far()).unwrap();
     assert_eq!(replaced.replaced, TransferIdentityReplaced::Unreadable);
     std::fs::set_permissions(
         store_of(root.path()),
@@ -220,6 +221,11 @@ fn the_door_maps_each_state() {
             MakeError::Unreadable(reason()),
             TransferIdentityRefusal::Unreadable(reason()),
         ),
+        (
+            MakeError::Moved(Some(KeyPin::new([7; 32]))),
+            TransferIdentityRefusal::Moved(Some(KeyPin::new([7; 32]))),
+        ),
+        (MakeError::Moved(None), TransferIdentityRefusal::Moved(None)),
         (
             MakeError::Busy(reason()),
             TransferIdentityRefusal::Busy(reason()),

@@ -733,6 +733,94 @@ fn key_lines(store: &Path) -> Vec<String> {
     lines
 }
 
+/// Admin A reads the pin, admin B replaces the identity, and then A confirms its replace with the
+/// pin that it read: 409 `transfer-identity-moved`, which names the pin of B, and the files of B
+/// stay byte for byte. A reads again, and its replace with that pin is 201. Then `current` is
+/// broken by hand and the server starts again: a replace with the last pin is 409 and changes
+/// nothing, one with `null` is 201, and a second one with `null`, of another admin who saw the
+/// same, is 409. A body with no `pin` still replaces whatever is in force. No answer and no line of
+/// a log holds a line of a key. Break: the route drops the `pin` of the body.
+#[test]
+fn a_replace_with_a_pin_that_is_no_longer_in_force_changes_nothing() {
+    let roots = Roots::new(false);
+    let mut keys = Vec::new();
+    let mut answers = Vec::new();
+    let with = |pin: Option<&str>| serde_json::json!({"replace": true, "pin": pin}).to_string();
+    let pin_of = |body: &str| {
+        json(body)["public_key_sha256"]
+            .as_str()
+            .expect("a pin")
+            .to_owned()
+    };
+    let files = || {
+        let store = roots.store();
+        let serial = current(&store);
+        let key = std::fs::read(store.join(&serial).join("key.pem")).expect("the key");
+        let chain = std::fs::read(store.join(&serial).join("chain.pem")).expect("the chain");
+        (serial, key, chain)
+    };
+    let server = roots.start(0);
+    assert_eq!(roots.make("{}").0, 201);
+    keys.extend(key_lines(&roots.store()));
+    let seen_by_a = pin_of(&roots.read().1);
+    let (status, body) = roots.make(&with(Some(&seen_by_a)));
+    assert_eq!(status, 201, "{body}");
+    let of_b = pin_of(&body);
+    keys.extend(key_lines(&roots.store()));
+    let before = files();
+    for stale in [Some(seen_by_a.as_str()), None] {
+        let (status, body) = roots.make(&with(stale));
+        assert_eq!(status, 409, "{body}");
+        let refused = json(&body);
+        assert_eq!(refused["type"], "/problems/transfer-identity-moved");
+        let detail = refused["detail"].as_str().expect("a detail");
+        assert!(detail.contains(&of_b), "{detail}");
+        assert!(detail.contains("Read `GET`"), "{detail}");
+        assert!(files() == before, "the refused replace changed the files");
+        assert_eq!(pin_of(&roots.read().1), of_b);
+        answers.push(body);
+    }
+    let (status, body) = roots.make(&with(Some(&of_b)));
+    assert_eq!(status, 201, "{body}");
+    let last = pin_of(&body);
+    keys.extend(key_lines(&roots.store()));
+    answers.push(body);
+    roots.stop(server);
+
+    std::fs::write(roots.store().join("current"), "zz\n").expect("current is broken");
+    let server = roots.start(1);
+    let (status, body) = roots.make(&with(Some(&last)));
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(json(&body)["type"], "/problems/transfer-identity-moved");
+    assert!(!body.contains(&last), "{body}");
+    answers.push(body);
+    assert_eq!(current(&roots.store()), "zz");
+    let (status, body) = roots.make(&with(None));
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(json(&body)["replaced"], true, "{body}");
+    let repaired = pin_of(&body);
+    keys.extend(key_lines(&roots.store()));
+    let (status, body) = roots.make(&with(None));
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains(&repaired), "{body}");
+    answers.push(body);
+    let (status, body) = roots.make("{\"replace\": true}");
+    assert_eq!(status, 201, "{body}");
+    assert_ne!(pin_of(&body), repaired);
+    keys.extend(key_lines(&roots.store()));
+    roots.stop(server);
+
+    let logs = [0, 1].map(|run| std::fs::read_to_string(roots.log_path(run)).expect("the log"));
+    for text in answers.iter().chain(&logs) {
+        assert!(!text.contains("PRIVATE KEY"), "{text}");
+        for line in &keys {
+            assert!(!text.contains(line.as_str()), "a line of a key in {text}");
+        }
+    }
+    let moved = |log: &str| log.matches("\"outcome\":\"moved\"").count();
+    assert_eq!((moved(&logs[0]), moved(&logs[1])), (2, 2));
+}
+
 /// A make through the route over a node with none is 201 with `replaced: false`, and the read shows
 /// its pin. A second make without a replace is 409 `transfer-identity-exists`. A replace is 201
 /// with `replaced: true` and a new pin. A restart keeps the last pin, the store holds its one

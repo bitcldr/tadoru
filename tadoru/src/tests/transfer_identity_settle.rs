@@ -7,7 +7,7 @@
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use api::transfer_identity::{TransferIdentityLook, TransferIdentityRefusal};
+use api::transfer_identity::{IdentityAsk, TransferIdentityLook, TransferIdentityRefusal};
 use dns_proto::KeyPin;
 use front::transfer_identity::{IdentityState, TransferIdentity};
 
@@ -248,7 +248,7 @@ fn the_stop_drains_the_writes_and_refuses_new_ones() {
     rig.handle.run_after_the_commit(hook);
     let door = rig.identity.door();
     let replacing = Arc::clone(&door);
-    let replace = std::thread::spawn(move || replacing.make(true, far()).map(drop));
+    let replace = std::thread::spawn(move || replacing.make(IdentityAsk::Replace, far()).map(drop));
     inside.arrived("the commit of the replace");
     assert_eq!(rig.identity.admitted(), 1);
     std::thread::scope(|scope| {
@@ -262,7 +262,7 @@ fn the_stop_drains_the_writes_and_refuses_new_ones() {
     replace.join().unwrap().unwrap();
     assert_eq!(rig.identity.admitted(), 0);
     for answer in [
-        door.make(true, far()).map(drop),
+        door.make(IdentityAsk::Replace, far()).map(drop),
         door.opened(far()).map(drop),
     ] {
         assert!(

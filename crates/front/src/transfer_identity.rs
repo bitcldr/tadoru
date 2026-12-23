@@ -43,6 +43,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use dns_proto::KeyPin;
+
 use crate::self_signed::make::{self, Leaf};
 use crate::self_signed::{
     CommitError, Entering, Generation, InForce, Kind, LOCK_BOUND, LockFailure, Store, StoreError,
@@ -160,6 +162,10 @@ pub enum MakeError {
     /// A make without a replace, where the identity in force does not read.
     #[error("the client identity of transfers does not read: {0}")]
     Unreadable(String),
+    /// A replace of the identity that the caller saw, where another one is in force: the pin of
+    /// that one, or `None` where none that reads is in force.
+    #[error("the client identity of transfers in force is not the one that the replace names")]
+    Moved(Option<KeyPin>),
     /// A backup or another change held the store until the deadline.
     #[error("{0}")]
     Busy(String),
@@ -219,6 +225,9 @@ enum Ask {
     Make,
     /// A new identity in every state.
     Replace,
+    /// A new identity in the place of the one that the caller saw alone: its pin, or `None` where
+    /// the caller saw none that reads.
+    ReplaceSeen(Option<KeyPin>),
 }
 
 /// A step that a test runs once inside a call.
@@ -550,13 +559,18 @@ impl TransferIdentity {
         let locked = flock(&store, deadline)?;
         let _running = Running::start(&self.shared);
         let in_force = self.swept(&store, &locked)?;
+        self.write_state(in_force);
+        Ok(())
+    }
+
+    /// Write the state from `in_force`, what [`TransferIdentity::swept`] found, under the flock.
+    fn write_state(&self, in_force: InForceRead) {
         match in_force {
             // The read of the generation wrote the state.
             Some(Ok(_)) => {}
             Some(Err(reason)) => *self.shared.state() = IdentityState::Unreadable(reason),
             None => *self.shared.state() = IdentityState::Absent,
         }
-        Ok(())
     }
 
     /// The step of a request to make the identity: a new one where none is, or with `replace`, a
@@ -580,6 +594,21 @@ impl TransferIdentity {
         };
         let deadline = deadline.min(Instant::now() + self.shared.bound);
         self.change(node_name, ask, deadline)
+    }
+
+    /// A replace of the identity that the caller saw alone, with the waits of
+    /// [`TransferIdentity::make_until`]: `seen` is its pin, or `None` where the caller saw none
+    /// that reads. [`MakeError::Moved`] where another one is in force, and nothing changed. The
+    /// compare runs under the flock, after a put-back that the store owed, so no change comes
+    /// between it and the replace.
+    pub fn replace_seen(
+        &self,
+        node_name: Option<&str>,
+        seen: Option<KeyPin>,
+        deadline: Instant,
+    ) -> Result<Made, MakeError> {
+        let deadline = deadline.min(Instant::now() + self.shared.bound);
+        self.change(node_name, Ask::ReplaceSeen(seen), deadline)
     }
 
     /// The store, opened where no call opened it yet, within `deadline`. The slot is not held
@@ -776,6 +805,16 @@ impl TransferIdentity {
         // state for the disk while `current` may move.
         let _running = Running::start(&self.shared);
         let in_force = self.swept(store, &locked)?;
+        if let Ask::ReplaceSeen(seen) = ask {
+            let pin = match &in_force {
+                Some(Ok(identity)) => Some(KeyPin::new(identity.fingerprints.public_key)),
+                Some(Err(_)) | None => None,
+            };
+            if pin != seen {
+                self.write_state(in_force);
+                return Err(MakeError::Moved(pin));
+            }
+        }
         let replaced = match (in_force, ask) {
             (Some(Ok(identity)), Ask::Ensure) => {
                 return Ok(Made {
@@ -788,10 +827,10 @@ impl TransferIdentity {
                 *self.shared.state() = IdentityState::Unreadable(reason.clone());
                 return Err(MakeError::Unreadable(reason));
             }
-            (Some(Ok(identity)), Ask::Replace) => {
+            (Some(Ok(identity)), Ask::Replace | Ask::ReplaceSeen(_)) => {
                 Replaced::Readable(identity.fingerprints.public_key)
             }
-            (Some(Err(_)), Ask::Replace) => Replaced::Unreadable,
+            (Some(Err(_)), Ask::Replace | Ask::ReplaceSeen(_)) => Replaced::Unreadable,
             (None, _) => Replaced::Nothing,
         };
         let pair = new_pair(node_name, self.shared.floor).map_err(MakeError::Unwritten)?;
@@ -1193,7 +1232,7 @@ fn open_refusal(error: StoreError, ask: Ask) -> MakeError {
         StoreError::Busy { .. } => MakeError::Busy(error.to_string()),
         // A failure of the open is `Unopened`, a failed call of the system too, as in
         // `open_checked`: its reason stays out of the refusal of a revision and the log.
-        error if ask != Ask::Replace => MakeError::Unopened(error.to_string()),
+        error if matches!(ask, Ask::Ensure | Ask::Make) => MakeError::Unopened(error.to_string()),
         error => MakeError::Unwritten(error.to_string()),
     }
 }

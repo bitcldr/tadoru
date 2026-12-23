@@ -1226,8 +1226,11 @@ connection: a transfer that runs during it goes on with the key it started with.
 
 **Replace the identity.** A replace gives a new pin, so plan it as a maintenance window:
 
-1. On S, send `POST /api/node/transfer-identity` with `{"replace": true}`. From here to step 3, each
-   try fails at each primary that pins the old key, and the copies serve until they expire.
+1. On S, read `public_key_sha256` from `GET /api/node/transfer-identity`. Then send
+   `POST /api/node/transfer-identity` with `{"replace": true, "pin": "<that pin>"}`. From here to
+   step 3, each try fails at each primary that pins the old key, and the copies serve until they
+   expire. If another admin replaced the identity after your read, the answer is `409
+   transfer-identity-moved` and nothing changed. Send `"pin": null` where the identity does not read.
 2. Read the new pin, `public_key_sha256`, from the answer.
 3. Add it to `client_certificate` of the rule on each primary, beside the old one.
 4. Check one transfer from each primary, as in step 4 above.

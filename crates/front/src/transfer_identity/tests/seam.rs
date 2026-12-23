@@ -322,7 +322,7 @@ fn replaced_says_what_the_make_replaced() {
 
 /// A replace over a readable identity that leaves the store owing a put-back of `current`: the
 /// rename and the rollback both took, and no sync of them works.
-fn owing(root: &Path) -> (TransferIdentity, Arc<Identity>) {
+pub(super) fn owing(root: &Path) -> (TransferIdentity, Arc<Identity>) {
     let identity = open(root);
     let first = identity.ensure(None).unwrap();
     identity

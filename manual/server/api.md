@@ -1534,6 +1534,9 @@ Make the client identity of transfers of this node, or with `{"replace": true}` 
 the place of the one in force. A replace gives a new pin: each primary that pins the old one
 refuses this node until it gets the new one. No answer and no line of the log holds the key.
 
+Send the `pin` that you saw with a replace. Another admin can replace the identity between your
+read and your request, and a replace with no `pin` then destroys the key of that admin.
+
 One make runs at a time. A make that outlasts the wait of its request goes on, and the log says
 how it ended: read `GET` and compare the pin before you send a replace again.
 
@@ -1542,6 +1545,7 @@ session sent on the socket is judged by its role.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
+| body | `pin` | string | no | The pin that you saw, `public_key_sha256` of `GET`, or `null` where you saw no identity that reads. It goes only with `"replace": true`. The server then replaces the identity only where that is still so, and refuses with `409 transfer-identity-moved` where it is not. With no `pin`, a replace takes the place of whatever is in force. |
 | body | `replace` | boolean | no | `true` makes a new identity in the place of the one in force, readable or not, with a new pin. Each primary that pins the old one then refuses this node until it gets the new pin. `false`, or no member, makes one only where none is in force. |
 
 | Answer | Body | Means |
@@ -1551,17 +1555,17 @@ session sent on the socket is judged by its role.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | `transfer-identity-exists`: a make without `replace` where an identity is in force. `transfer-identity-unreadable`: a make without `replace` where the identity in force does not read. A replace makes a new one, with a new pin |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | `transfer-identity-exists`: a make without `replace` where an identity is in force. `transfer-identity-unreadable`: a make without `replace` where the identity in force does not read. A replace makes a new one, with a new pin: send it with the `pin` that `GET` shows, or with `"pin": null` where the identity does not read. `transfer-identity-moved`: a replace whose `pin` is not the one in force. Nothing changed, and `detail` names the pin in force where one reads. Read `GET`, and ask again |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
-| 422 | [`Problem`](#schema-problem) as `application/problem+json` | `unreadable-body`: the body is not one object, names a member twice, names a member other than `replace`, or holds a `replace` that is not a boolean. The problem holds nothing of the body |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | `unreadable-body`: the body is not one object, names a member twice, names a member other than `replace` and `pin`, holds a `replace` that is not a boolean, holds a `pin` that is not a pin or `null`, or holds a `pin` without `"replace": true`. The problem holds nothing of the body |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | `busy`: another make runs. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | `transfer-identity-busy`: a backup or another change held the store until the deadline of this request, or the server could not start the make before then, so no change of the identity started, with `Retry-After: 5`. `transfer-identity-unopened`: the store did not open. `transfer-identity-unwritten`: the change did not take, and the identity of before stands. `transfer-identity-uncertain`: whether the change took is not known, or the make did not answer within 20 seconds, or within the 35 seconds of the request: read `GET` and compare the pin before a replace. `unavailable`: nothing answers the route. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
   -H 'content-type: application/json' \
-  -d '{"replace":true}' \
+  -d '{"pin":"mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8=","replace":true}' \
   http://localhost/api/node/transfer-identity
 ```
 
@@ -6848,7 +6852,7 @@ Whether the server is answering, and what it is answering with.
 | `revision` | integer | yes | The generation the query path is using. |
 | `secrets` | array of [`SecretHealth`](#schema-secrethealth) | no | Each secret of the node that is unreadable, not absent, with the word of why. No setting reads a secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where every secret is set or not set, and on the answer that needs no credential. |
 | `telemetry` | [`TelemetryHealth`](#schema-telemetryhealth) | no | Where the query log is asked to run and where it runs, why it is off, full or beside an old copy, and the health of its flow: retention, damage, set asides, uncounted hours, how far its writes are behind, and each wait or stop of its writes, its counts and its redactions. Absent on the answer that needs no credential, and where this build has no query log. |
-| `transfer_identity` | [`TransferIdentityHealth`](#schema-transferidentityhealth) | no | The client identity of zone transfers, while the identity in force does not read: its key does not match its certificate, its chain holds more than one certificate, or `current` of `pki/transfer-client/` under the state root does not name a generation that reads. While it does not, each try of a zone that shows a client certificate fails with `tls-no-identity`. The node never makes a new identity by itself, because a new one has a new pin that no primary knows. A repair by hand that puts back `current` and its generation keeps the pin and takes effect at the next start, and `POST /api/node/transfer-identity` with `{"replace": true}` makes a new identity with a new pin. `unopened` where the store did not open, such as one that a backup held or one of a wrong mode, while a zone that is on shows the identity: the server opens it again by itself, every 60 seconds at most, and each try of such a zone fails with `tls-no-identity` until it opens. Absent where the node has no identity, where it reads, where no call opened the store yet, where a change of the store is not settled yet, where a failed open meets no zone that is on and shows the identity, and on the answer that needs no credential. |
+| `transfer_identity` | [`TransferIdentityHealth`](#schema-transferidentityhealth) | no | The client identity of zone transfers, while the identity in force does not read: its key does not match its certificate, its chain holds more than one certificate, or `current` of `pki/transfer-client/` under the state root does not name a generation that reads. While it does not, each try of a zone that shows a client certificate fails with `tls-no-identity`. The node never makes a new identity by itself, because a new one has a new pin that no primary knows. A repair by hand that puts back `current` and its generation keeps the pin and takes effect at the next start, and `POST /api/node/transfer-identity` with `{"replace": true, "pin": null}` makes a new identity with a new pin, and only while none that reads is in force. `unopened` where the store did not open, such as one that a backup held or one of a wrong mode, while a zone that is on shows the identity: the server opens it again by itself, every 60 seconds at most, and each try of such a zone fails with `tls-no-identity` until it opens. Absent where the node has no identity, where it reads, where no call opened the store yet, where a change of the store is not settled yet, where a failed open meets no zone that is on and shows the identity, and on the answer that needs no credential. |
 | `tsig_keys` | [`TsigKeysHealth`](#schema-tsigkeyshealth) | no | Why the key file of TSIG, `secrets/tsig/keys.toml` under the state root, does not read. While it does not, the server holds no TSIG key at all, and a change of the keys is refused until a read of the file passes again. Fix the owner, the mode or the text of the file, or remove it. A fix by hand takes effect at the next start, or at the next change of the keys, which reads the file again first. `unsettled` clears the same way: the next start or the next change of the keys reads the disk again. Absent where the file reads or is absent, and on the answer that needs no credential. |
 | `upstreams` | integer | yes | How many upstreams are configured. |
 | `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A secondary zone with no copy yet, or whose copy expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. Absent where every zone takes updates. |
@@ -9458,11 +9462,12 @@ The client identity of transfers of this node, all of it public. No field holds 
 
 ### TransferIdentityAsk
 
-The body of `POST /api/node/transfer-identity`: `{}`, or `{"replace": true}`. The route reads it
-with a fixed reader of its own, so this type is for the document alone.
+The body of `POST /api/node/transfer-identity`: `{}`, or `{"replace": true}` with or without a
+`pin`. The route reads it with a fixed reader of its own, so this type is for the document alone.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `pin` | string | no | The pin that you saw, `public_key_sha256` of `GET`, or `null` where you saw no identity that reads. It goes only with `"replace": true`. The server then replaces the identity only where that is still so, and refuses with `409 transfer-identity-moved` where it is not. With no `pin`, a replace takes the place of whatever is in force. |
 | `replace` | boolean | no | `true` makes a new identity in the place of the one in force, readable or not, with a new pin. Each primary that pins the old one then refuses this node until it gets the new pin. `false`, or no member, makes one only where none is in force. |
 
 <a id="schema-transferidentityhealth"></a>

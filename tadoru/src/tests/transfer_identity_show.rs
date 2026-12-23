@@ -5,7 +5,7 @@
 
 use std::sync::atomic::Ordering;
 
-use api::transfer_identity::{TransferIdentityLook, TransferIdentityRefusal};
+use api::transfer_identity::{IdentityAsk, TransferIdentityLook, TransferIdentityRefusal};
 use dns_proto::KeyPin;
 use front::transfer_identity::TransferIdentity;
 use resolver::testing::xot::{Clients, Fake, Setup, self_signed};
@@ -140,13 +140,13 @@ fn a_replace_through_the_door_shows_the_new_key() {
     rig.identity.prepare(&snapshot(true, true), || {}).unwrap();
     let first = rig.pin();
     let door = rig.identity.door();
-    door.make(true, far()).unwrap();
+    door.make(IdentityAsk::Replace, far()).unwrap();
     let second = rig.pin();
     assert_ne!(second, first);
     primary.link(&rig.runtime).unwrap();
     assert_eq!(primary.seen(&rig.runtime, 0).0, second);
     assert!(matches!(
-        door.make(false, far()),
+        door.make(IdentityAsk::Make, far()),
         Err(TransferIdentityRefusal::Exists)
     ));
     primary.link(&rig.runtime).unwrap();
@@ -155,6 +155,31 @@ fn a_replace_through_the_door_shows_the_new_key() {
         Some(HandshakeKind::Resumed),
         "a refused make moved the turn"
     );
+}
+
+/// A replace that names the pin that the caller saw goes through the door as any other: the next
+/// link shows the new pin. One that names the old pin is `Moved` with the pin in force, and the
+/// link after it still shows that one. Break: a refused replace leaves the key withdrawn (the
+/// link fails `tls-no-identity`).
+#[test]
+fn a_replace_of_another_identity_keeps_the_key_shown() {
+    let rig = Rig::opened();
+    let mut primary = primary(&rig);
+    rig.identity.prepare(&snapshot(true, true), || {}).unwrap();
+    let first = rig.pin();
+    let door = rig.identity.door();
+    door.make(IdentityAsk::ReplaceSeen(first), far()).unwrap();
+    let second = rig.pin();
+    assert_ne!(second, first);
+    primary.link(&rig.runtime).unwrap();
+    assert_eq!(primary.seen(&rig.runtime, 0).0, second);
+    assert_eq!(
+        door.make(IdentityAsk::ReplaceSeen(first), far()),
+        Err(TransferIdentityRefusal::Moved(second))
+    );
+    assert_eq!(rig.pin(), second);
+    primary.link(&rig.runtime).unwrap();
+    assert_eq!(primary.seen(&rig.runtime, 1).0, second);
 }
 
 /// A change that does not read back, here a replace on the handle whose commit fails its read,
@@ -278,7 +303,10 @@ fn a_replace_shows_no_key_from_before_its_commit_to_its_end() {
             *second.lock().unwrap() = Some(primary.link(&rig.runtime));
             inside.release();
         });
-        rig.identity.door().make(true, far()).unwrap();
+        rig.identity
+            .door()
+            .make(IdentityAsk::Replace, far())
+            .unwrap();
         links.join().unwrap();
     });
     for (what, link) in [("inside the replace", &inside), ("after a revision", &kept)] {

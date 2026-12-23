@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use tadoru_core::Role;
 
 use crate::transfer_identity::{
-    IdentityControl, IdentityDoor, TransferIdentityFacts, TransferIdentityLook,
+    IdentityAsk, IdentityControl, IdentityDoor, TransferIdentityFacts, TransferIdentityLook,
     TransferIdentityMade, TransferIdentityRefusal,
 };
 
@@ -74,7 +74,7 @@ impl IdentityDoor for Fake {
 
     fn make(
         &self,
-        _replace: bool,
+        _ask: IdentityAsk,
         _deadline: Instant,
     ) -> Result<TransferIdentityMade, TransferIdentityRefusal> {
         self.makes.fetch_add(1, Ordering::SeqCst);

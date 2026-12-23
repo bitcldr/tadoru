@@ -14,6 +14,7 @@ use crate::self_signed::tests::{Fault, Faults};
 
 mod backup;
 mod door;
+mod moved;
 mod opens;
 mod seam;
 mod standing;

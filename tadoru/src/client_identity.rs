@@ -33,7 +33,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use api::transfer_identity::{
-    IdentityDoor, TransferIdentityLook, TransferIdentityMade, TransferIdentityRefusal,
+    IdentityAsk, IdentityDoor, TransferIdentityLook, TransferIdentityMade, TransferIdentityRefusal,
 };
 use front::transfer_identity::{IdentityState, MakeError, TransferIdentity, TransferIdentityDoor};
 
@@ -734,18 +734,18 @@ impl IdentityDoor for IdentityDoorOf {
 
     fn make(
         &self,
-        replace: bool,
+        ask: IdentityAsk,
         deadline: Instant,
     ) -> Result<TransferIdentityMade, TransferIdentityRefusal> {
         let Some(admitted) = self.inner.writes.admit() else {
             return Err(TransferIdentityRefusal::Busy(String::from(STOPPING)));
         };
-        let made = match replace {
-            true => {
+        let made = match ask {
+            IdentityAsk::Replace | IdentityAsk::ReplaceSeen(_) => {
                 let _withdrawn = self.inner.withdrawn();
-                self.front.make(true, deadline)
+                self.front.make(ask, deadline)
             }
-            false => self.front.make(false, deadline),
+            IdentityAsk::Make => self.front.make(ask, deadline),
         };
         drop(admitted);
         self.inner.show();
