@@ -3997,32 +3997,40 @@ pub(crate) mod tests {
     #[test]
     fn the_manual_names_the_layout() {
         let examples = examples();
-        let tree = examples
+        let at = examples
             .iter()
-            .find(|body| body.contains(DIR))
+            .position(|body| body.contains(DIR))
             .unwrap_or_else(|| panic!("no example of manual/server/zones.md draws {DIR:?}"));
+        let tree = &examples[at];
         for name in [META, RECORDS] {
             assert!(
                 tree.contains(name),
                 "the layout example of manual/server/zones.md does not name {name:?}"
             );
         }
-        // Every line that sets the kind, in every example, and a commented-out line is not one. An
-        // example that sets a second kind and names the right one in a comment reads as correct to
-        // this test and wrong to whoever copies it. Review wrote that example.
+        // Every line that sets the kind in the `zone.toml` of the layout, the example right after
+        // the tree, and a commented-out line is not one. A layout that sets a second kind and
+        // names the right one in a comment reads as correct to this test and wrong to whoever
+        // copies it. Review wrote that example. A later example of the page shows a zone file of
+        // another kind, such as a secondary, so only the layout is held to the one kind.
+        let meta = examples
+            .get(at + 1)
+            .filter(|body| body.lines().next().is_some_and(|line| line.contains(META)))
+            .unwrap_or_else(|| {
+                panic!("the layout example of manual/server/zones.md is not followed by its {META}")
+            });
         // The key is `kind` as it is written here, because serde takes it from the field name of
         // `raw::Zone`. `the_manual_names_every_setting` holds the key itself to the page that lists
         // the settings, so this test holds the value the one kind takes.
-        let set: Vec<&str> = examples
-            .iter()
-            .flat_map(|body| body.lines())
+        let set: Vec<&str> = meta
+            .lines()
             .map(str::trim)
             .filter(|line| line.starts_with("kind"))
             .collect();
         assert_eq!(
             set,
             [format!("kind = \"{KIND}\"")],
-            "the examples of manual/server/zones.md set the kind wrong"
+            "the layout example of manual/server/zones.md sets the kind wrong"
         );
     }
 
