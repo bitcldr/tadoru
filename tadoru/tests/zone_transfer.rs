@@ -24,7 +24,10 @@ use dns_proto::{Class, Edns, Message, Name, Opcode, Question, RData, Rcode, Reco
 mod common;
 mod witness;
 
-use witness::{a_zone_in, command, logged, records_of, said, started, started_on, stop};
+use witness::{a_zone_in, logged, records_of, started, started_on, stop};
+// For the tests of a restore, which run on Linux alone.
+#[cfg(target_os = "linux")]
+use witness::{command, said};
 
 /// The rule of `zone.toml` that opens a zone to 127.0.0.1 alone.
 const LOOPBACK: &str = "\n[[transfer.allow]]\nfrom = [\"127.0.0.1\"]\n";

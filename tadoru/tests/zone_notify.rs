@@ -23,7 +23,10 @@ use dns_proto::{Class, Message, Name, Opcode, Question, RData, RecordType};
 mod common;
 mod witness;
 
-use witness::{BINARY, a_zone_in, command, logged, records_of, said, started_on, stop};
+use witness::{BINARY, a_zone_in, logged, started_on, stop};
+// For the test of a restore, which runs on Linux alone.
+#[cfg(target_os = "linux")]
+use witness::{command, records_of, said};
 // For the tests of the debug holds alone.
 #[cfg(all(debug_assertions, target_os = "linux"))]
 use witness::soa;
@@ -32,6 +35,7 @@ use witness::{Server, revision};
 
 /// The rule of `zone.toml` that opens a zone to a transfer from 127.0.0.1. It is a table, so a key
 /// of the zone goes before it.
+#[cfg(target_os = "linux")]
 const TRANSFER: &str = "\n[[transfer.allow]]\nfrom = [\"127.0.0.1\"]\n";
 
 /// [`TRANSFER`], and the rule that takes an update of an A record below `lab.test` from 127.0.0.1,
@@ -51,6 +55,8 @@ const COMES: Duration = Duration::from_secs(10);
 struct Got {
     apex: String,
     serial: Option<u32>,
+    /// Read by the tests that run on Linux alone.
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
     from: SocketAddr,
 }
 

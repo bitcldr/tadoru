@@ -556,8 +556,8 @@ fn a_relative_root_reports_an_absolute_directory() {
 
 /// `tadoru` with `args` on the roots of `roots`, with the variables `variables`, run to its end
 /// under [`LIMIT`]: a child that runs longer is killed and reaped, and the test fails. Only the
-/// crash test uses it, which needs debug assertions.
-#[cfg(debug_assertions)]
+/// crash test uses it, which needs debug assertions and Linux.
+#[cfg(all(debug_assertions, target_os = "linux"))]
 fn command(roots: &Roots, args: &[&str], variables: &[(&str, &str)]) -> std::process::Output {
     let mut command = Command::new(BINARY);
     command

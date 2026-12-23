@@ -3,6 +3,7 @@
 //! VRF device are in the crate `front`, in a network namespace of their own
 //! (`crates/front/src/listeners/device.rs`).
 
+#[cfg(target_os = "linux")]
 use std::io::Write as _;
 
 use super::*;

@@ -1557,6 +1557,7 @@ fn over_the_socket(runtime: &Path, path: &str) -> (u16, Option<String>, String) 
 
 /// A change of `body` to the API of the server over `api.sock`, by `method` at `path`, written
 /// against the entity tag `against`: the status and the body.
+#[cfg(target_os = "linux")]
 fn change_over_the_socket(
     runtime: &Path,
     method: &str,

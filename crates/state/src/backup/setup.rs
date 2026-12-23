@@ -713,6 +713,7 @@ pub(in crate::backup) fn overlap(state: &Path, config: &Path) -> Unsupported {
 
 /// The first mount point of `points` that lies strictly below one of `roots`, by parts, the state
 /// root first.
+#[cfg(target_os = "linux")]
 pub(in crate::backup) fn mounts_under<'a>(
     points: impl Iterator<Item = &'a Path> + Clone,
     roots: [&Path; 2],

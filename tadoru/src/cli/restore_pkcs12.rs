@@ -145,6 +145,8 @@ pub(super) enum Cannot {
     Process,
     OtherPath,
     Moves,
+    /// Read from the flags of a directory, which the check does on Linux alone.
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
     FoldsCase,
     NormalForms,
     SideEffect,
