@@ -8,12 +8,13 @@ import { kindWord } from "@/features/zones/view"
 import type { NewZoneKind } from "@/lib/api/zones"
 import { textOf } from "@/lib/phrase"
 
-const KINDS: readonly NewZoneKind[] = ["primary", "stub", "secondary", "catalog", "local_root"]
+const KINDS: readonly NewZoneKind[] = ["primary", "stub", "secondary", "catalog", "secondary_catalog", "local_root"]
 
 // The gray line under the bar of a kind whose form has no choice that says what the zone holds.
 const LINES: Partial<Record<NewZoneKind, string>> = {
   secondary: "zones.newSecondary.addLine",
   catalog: "zones.catalog.addLine",
+  secondary_catalog: "zones.newSecondaryCatalog.addLine",
   local_root: "zones.localRoot.addLine",
 }
 
@@ -22,11 +23,11 @@ type KindBarProps = {
   onChange: (kind: NewZoneKind) => void
 }
 
-// The kind of the new zone, as one bar of five equal parts, in two rows on a
-// phone, where five parts do not fit side by side. It is a radio group, so the
+// The kind of the new zone, as one bar of six equal parts in two rows, because
+// six do not fit side by side in the drawer. It is a radio group, so the
 // arrow keys move the choice. The radio itself is hidden, and its label draws
 // the part, with the focus ring and the checked fill. A secondary, a catalog
-// zone and a local root get a gray line under the bar, because their forms
+// zone, a secondary catalog and a local root get a gray line under the bar, because their forms
 // have no choice that says what they hold.
 export function KindBar({ value, onChange }: KindBarProps) {
   const { t } = useTranslation()
@@ -43,7 +44,7 @@ export function KindBar({ value, onChange }: KindBarProps) {
         aria-describedby={lineKey === undefined ? undefined : line}
         value={value}
         onValueChange={(next) => onChange(KINDS.find((kind) => kind === next) ?? "primary")}
-        className="grid-cols-3 gap-1 rounded-lg border p-1 sm:grid-cols-5"
+        className="grid-cols-3 gap-1 rounded-lg border p-1"
       >
         {KINDS.map((kind) => (
           <Label

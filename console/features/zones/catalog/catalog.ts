@@ -73,12 +73,15 @@ export function otherCatalogs(list: Read<readonly ZoneRow[]>, reads: readonly Re
 // id of the zone where it is not the id that the name gives, else null.
 // `salt` is the mark of a salt, `moving` the name of the catalog zone that
 // the member moves to, and `movingHere` the name of the catalog zone that it
-// moves here from. `menu` is true where the row offers "Remove from catalog".
+// moves here from. `profile` is the group whose settings a member of a
+// secondary catalog takes, and null for a member of a catalog zone of this
+// server. `menu` is true where the row offers "Remove from catalog".
 export type MemberRow = {
   zone: string
   name: string
   id: string | null
   groups: readonly string[]
+  profile: string | null
   label: string
   salt: Phrase | null
   moving: string | null
@@ -108,6 +111,7 @@ export function memberRows(catalog: ZoneRow, others: OtherCatalogs, role: Role |
       name,
       id: idFromName(name) === member.zone ? null : member.zone,
       groups: member.groups,
+      profile: null,
       label: member.label,
       salt: member.salt > 0 ? saltMark(member.meets) : null,
       moving: member.coo === null ? null : withoutFinalDot(member.coo),

@@ -60,8 +60,8 @@ export type AddDraft = {
   idEdited: boolean
   nameServer: string
   addresses: string
-  // The primaries of a stub that learns its servers, or of a secondary, one on each line. Both
-  // name the servers that hold the zone, so the two kinds share the text.
+  // The primaries of a stub that learns its servers, of a secondary or of a secondary catalog, one
+  // on each line. Each names the servers that hold the zone, so the kinds share the text.
   primaries: string
   // The sources of a local root, one address on each line. Empty takes the built-in list. It is
   // apart from the primaries of a stub, which name other servers.
@@ -81,6 +81,10 @@ export type AddDraft = {
   zonemd: ZonemdChoice
   pins: string
   clientCertificate: boolean
+  // The names at or below which a secondary catalog makes its members, one on each line, and the
+  // most members that it makes, as typed. Empty takes the number of the server.
+  memberNames: string
+  maxMembers: string
 }
 
 export const EMPTY_ADD: AddDraft = {
@@ -102,6 +106,8 @@ export const EMPTY_ADD: AddDraft = {
   zonemd: "default",
   pins: "",
   clientCertificate: false,
+  memberNames: "",
+  maxMembers: "",
 }
 
 // The name of the root zone, which a local root always takes, and the id that its form starts
@@ -182,6 +188,8 @@ const SHOWN_KEYS = [
   "zonemd",
   "pins",
   "clientCertificate",
+  "memberNames",
+  "maxMembers",
 ] as const satisfies readonly (keyof AddDraft)[]
 
 // The draft after the user typed an id.
@@ -233,6 +241,13 @@ export function missingAddress(rows: readonly ServerRow[], apex: string): number
   return at === -1 ? null : at
 }
 
+// True where the most members of a new secondary catalog are no whole number, so the body cannot
+// hold them. The server checks the bounds of a number.
+export function badMaxMembers(draft: AddDraft): boolean {
+  const text = draft.maxMembers.trim()
+  return draft.kind === "secondary_catalog" && text !== "" && !/^\d{1,9}$/.test(text)
+}
+
 // The body of the add. A choice keeps the text of the fields that it hides,
 // but the body holds only the fields that show. A primary has no `kind`, as
 // before. A stub sends its primaries or its servers as they are, so the server
@@ -246,7 +261,8 @@ export function missingAddress(rows: readonly ServerRow[], apex: string): number
 // A secondary sends its primaries as they are, and the shared key, the ZONEMD check, the pins and
 // the client certificate only where the user set them. The pins and the certificate go whatever the primaries
 // are, so none of them is lost in silence. The server refuses them beside plain primaries, but its words
-// do not say why, so fieldRefusal of outcome.ts adds the reason.
+// do not say why, so fieldRefusal of outcome.ts adds the reason. A secondary catalog sends the
+// same, its member names as they are, and its most members where the user wrote a number.
 export function addBody(draft: AddDraft): NewZone {
   const name = draft.name.trim()
   const id = draft.id.trim()
@@ -255,14 +271,17 @@ export function addBody(draft: AddDraft): NewZone {
     const primaries = lines(draft.rootPrimaries)
     return { name: ROOT_NAME, id, kind: "local_root", ...(primaries.length === 0 ? {} : { primaries }) }
   }
-  if (draft.kind === "secondary") {
+  if (draft.kind === "secondary" || draft.kind === "secondary_catalog") {
     const key = draft.primaryKey.trim()
     const pins = lines(draft.pins)
+    const max = draft.maxMembers.trim()
     return {
       name,
       id,
-      kind: "secondary",
+      kind: draft.kind,
       primaries: lines(draft.primaries),
+      ...(draft.kind === "secondary_catalog" ? { member_names: lines(draft.memberNames) } : {}),
+      ...(draft.kind === "secondary_catalog" && max !== "" ? { max_members: Number(max) } : {}),
       ...(key === "" ? {} : { primary_key: key }),
       ...(draft.zonemd === "default" ? {} : { zonemd: draft.zonemd }),
       ...(pins.length === 0 ? {} : { primary_pins: pins }),

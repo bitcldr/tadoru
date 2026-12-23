@@ -71,6 +71,7 @@ export type ZonemdPolicy = Gen.ZonemdPolicy
 export type CopyTryOutcome = Gen.CopyTryOutcome
 export type CatalogRow = Gen.CatalogRow
 export type CatalogMemberRow = Gen.CatalogMemberRow
+export type ConsumerRow = Gen.ConsumerRow
 export type ZoneExpiryRow = Gen.ZoneExpiryRow
 export type ZoneClockResumed = Gen.ZoneClockResumed
 

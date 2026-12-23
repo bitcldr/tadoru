@@ -593,7 +593,8 @@ test("a local root takes no change of records and shows no transfers panel", () 
 test("a primary zone opens on its records, a catalog zone on its members, and another kind has no tab", () => {
   assert.deepEqual(zoneTabs("primary"), ["records", "settings"])
   assert.deepEqual(zoneTabs("catalog"), ["members", "records"])
-  for (const kind of ["secondary", "stub", "local_root", "secondary_catalog"]) assert.deepEqual(zoneTabs(kind), [])
+  assert.deepEqual(zoneTabs("secondary_catalog"), ["members", "records"])
+  for (const kind of ["secondary", "stub", "local_root"]) assert.deepEqual(zoneTabs(kind), [])
 })
 
 test("the tab of the address opens, and a word that no tab has opens the first one", () => {

@@ -22,6 +22,7 @@ import { NEW_SECONDARY_WORDS } from "../../fixtures/words/new-secondary.ts"
 import { PRIMARY_CHECK_WORDS } from "../../fixtures/words/primary-check.ts"
 import { RECORD_FIELDS_WORDS } from "../../fixtures/words/record-fields.ts"
 import { REPLACE_AND_NOTES_WORDS } from "../../fixtures/words/replace-and-notes.ts"
+import { SECONDARY_CATALOG_WORDS } from "../../fixtures/words/secondary-catalog.ts"
 import { ZONE_FILES_WORDS } from "../../fixtures/words/zone-files.ts"
 import { ZONE_KINDS_WORDS } from "../../fixtures/words/zone-kinds.ts"
 import { ZONE_TRANSFERS_WORDS } from "../../fixtures/words/zone-transfers.ts"
@@ -179,6 +180,10 @@ test("each key of the table of the check of the primaries has the text of the ta
   for (const [key, text] of PRIMARY_CHECK_WORDS) assert.equal(english(key), text, key)
 })
 
+test("each key of the table of the secondary catalog has the text of the table", () => {
+  for (const [key, text] of SECONDARY_CATALOG_WORDS) assert.equal(english(key), text, key)
+})
+
 test("no key is in two tables", () => {
   const seen = new Set<string>()
   const rows = [
@@ -191,6 +196,7 @@ test("no key is in two tables", () => {
     ...LOCAL_ROOT_WORDS,
     ...NEW_SECONDARY_WORDS,
     ...PRIMARY_CHECK_WORDS,
+    ...SECONDARY_CATALOG_WORDS,
   ]
   for (const [key] of rows) {
     assert.ok(!seen.has(key), key)
@@ -209,6 +215,7 @@ test("no key of the table is both a text and the parent of other keys", () => {
     ...LOCAL_ROOT_WORDS,
     ...NEW_SECONDARY_WORDS,
     ...PRIMARY_CHECK_WORDS,
+    ...SECONDARY_CATALOG_WORDS,
   ].map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)

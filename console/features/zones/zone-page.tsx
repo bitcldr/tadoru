@@ -20,6 +20,8 @@ import { RecordsPart } from "@/features/zones/records/records-part"
 import type { RecordsEditing } from "@/features/zones/records/records-table"
 import { NsTtlPanel } from "@/features/zones/ns-ttl-panel"
 import { RecordExpiryPanel } from "@/features/zones/record-expiry-panel"
+import { consumerOf, madeMembers } from "@/features/zones/catalog/made-members"
+import { MadeMembersPanel } from "@/features/zones/catalog/made-members-panel"
 import { MembersPanel } from "@/features/zones/catalog/members-panel"
 import { StubPanel } from "@/features/zones/stub/stub-panel"
 import { LocalRootPanel } from "@/features/zones/local-root/local-root-panel"
@@ -103,7 +105,7 @@ import { canChangeRecords } from "@/lib/zone-rights"
 
 // The page of one zone, /zones/<id>/: its header, its records page by page,
 // and "Download zone file". A primary zone has its records and its settings in
-// two tabs, and a catalog zone its members and its records, so the list that
+// two tabs, and a catalog zone and a secondary catalog their members and their records, so the list that
 // most visits are for comes first. The id comes from the path. The page does not
 // poll. It reads on open and on "Read again".
 export function ZonePage() {
@@ -278,6 +280,8 @@ function ZoneBody({ id }: { id: string }) {
   const rootPanel = zone.data.kind === "local_root" ? localRootPanel(zone.data) : null
   // A read of one zone gives a secondary zone with `secondary`. The list gives none.
   const copyRow = copiesZone(zone.data.kind) ? zone.data.secondary : undefined
+  // A read of one zone gives a secondary catalog with its members and its last plan.
+  const consumer = consumerOf(zone.data)
   const refreshControl = canRefresh(zone.data, role)
     ? {
         asking: refresh.asking,
@@ -410,7 +414,8 @@ function ZoneBody({ id }: { id: string }) {
   const parts: Record<ZoneTab, React.ReactNode> = {
     members: (
       <>
-        <MembersPanel zone={zone.data} tag={zone.etag} />
+        {zone.data.kind === "catalog" ? <MembersPanel zone={zone.data} tag={zone.etag} /> : null}
+        {consumer === null ? null : <MadeMembersPanel id={id} made={madeMembers(consumer)} />}
         <TransfersPanel zone={zone.data} tag={zone.etag} />
       </>
     ),
@@ -484,8 +489,10 @@ function ZoneBody({ id }: { id: string }) {
       {copyRow === undefined ? null : <PrimaryCheckPanel zone={zone.data} tag={zone.etag} />}
       {rootPanel === null ? null : <LocalRootPanel panel={rootPanel} />}
       {/* A secondary zone passes its copy on: who can transfer it, and whom it notifies. It has
-          no tabs, so the panel stands above its records. */}
-      {copyRow !== undefined && hasTransfers(zone.data) ? <TransfersPanel zone={zone.data} tag={zone.etag} /> : null}
+          no tabs, so the panel stands above its records. A secondary catalog has it in its first tab. */}
+      {tabs.length === 0 && copyRow !== undefined && hasTransfers(zone.data) ? (
+        <TransfersPanel zone={zone.data} tag={zone.etag} />
+      ) : null}
       {tabs.length === 0 ? (
         recordsPart
       ) : (

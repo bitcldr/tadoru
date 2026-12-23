@@ -229,13 +229,20 @@ test("fieldRefusal gives the title, the entry from 1 and the detail, and says wh
   }
 })
 
-test("showsField gives Name to each kind but a local root, and the fields of a secondary to it alone", () => {
+test("showsField gives Name to each kind but a local root, and the fields of a secondary to it and to a secondary catalog alone", () => {
   assert.equal(showsField("local_root", "id"), true)
   assert.equal(showsField("local_root", "name"), false)
   assert.equal(showsField("secondary", "name"), true)
   for (const field of ["primaries", "primaryKey", "zonemd", "pins", "clientCertificate"] as const) {
     assert.equal(showsField("secondary", field), true, field)
+    assert.equal(showsField("secondary_catalog", field), true, field)
     for (const kind of ["primary", "stub", "catalog", "local_root"] as const) {
+      assert.equal(showsField(kind, field), false, `${kind} ${field}`)
+    }
+  }
+  for (const field of ["memberNames", "maxMembers"] as const) {
+    assert.equal(showsField("secondary_catalog", field), true, field)
+    for (const kind of ["primary", "stub", "secondary", "catalog", "local_root"] as const) {
       assert.equal(showsField(kind, field), false, `${kind} ${field}`)
     }
   }

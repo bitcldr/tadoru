@@ -11,7 +11,9 @@ export type ZoneAction = "add" | "remove" | "turnOff" | "turnOn" | "freeze" | "t
 
 // The field of the Add dialog that the server names.
 export type SecondaryField = "primaries" | "primaryKey" | "zonemd" | "pins" | "clientCertificate"
-export type ZoneField = "id" | "name" | SecondaryField
+// The two more fields of a secondary catalog.
+export type CatalogField = "memberNames" | "maxMembers"
+export type ZoneField = "id" | "name" | SecondaryField | CatalogField
 
 export type ZoneResult =
   // The change landed. The page shows its own toast, which needs the answer.
@@ -50,6 +52,8 @@ const FIELDS: ReadonlyMap<string, ZoneField> = new Map([
   ["zonemd", "zonemd"],
   ["primary_pins", "pins"],
   ["primary_client_certificate", "clientCertificate"],
+  ["member_names", "memberNames"],
+  ["max_members", "maxMembers"],
 ])
 
 // The field of the Add dialog that a problem belongs to: Id for `zone-exists`,
@@ -88,11 +92,13 @@ export function fieldRefusal(problem: Problem, primaries: readonly string[], t: 
 }
 
 // True where the form of this kind shows words under the field. A local root
-// has no Name, and only a secondary has the other fields with a place for
-// their words. The words of a field that does not show go above the fields.
+// has no Name. A secondary and a secondary catalog have the other fields with
+// a place for their words, and the secondary catalog alone has its own two. The words of a field that does not show go above the fields.
 export function showsField(kind: NewZoneKind, field: ZoneField): boolean {
   if (field === "id") return true
-  return field === "name" ? kind !== "local_root" : kind === "secondary"
+  if (field === "name") return kind !== "local_root"
+  if (field === "memberNames" || field === "maxMembers") return kind === "secondary_catalog"
+  return kind === "secondary" || kind === "secondary_catalog"
 }
 
 // What the page shows for the outcome of `action`. `name` is the name of the

@@ -94,8 +94,8 @@ such as home.arpa."
 
 An operator and an admin click "Add zone". A panel opens at the right side of the page, beside the
 list. On a phone, it rises from the bottom. The buttons stay at the bottom of the panel, and the
-fields scroll above them. The panel starts with a "Kind" bar of five parts, "Primary", "Stub",
-"Secondary", "Catalog" and "Local root". It starts on "Primary". Use the arrow keys to change the
+fields scroll above them. The panel starts with a "Kind" bar of six parts, "Primary", "Stub",
+"Secondary", "Catalog", "Secondary catalog" and "Local root". It starts on "Primary". Use the arrow keys to change the
 part. Then fill in the fields of the kind that you chose. A field that the chosen kind hides keeps
 what you typed, but the panel does not send it.
 
@@ -225,6 +225,29 @@ A catalog zone has only "Name" and "Id". Under the bar, a gray line says: "The s
 records of a catalog zone from the zones that you add to it. A secondary that reads it copies
 each of those zones." The new catalog lists no zone. Open its page to add its members.
 
+A secondary catalog is a copy of a catalog zone that another server holds. This server reads the
+list in the copy and makes a secondary zone, a member, for each zone of the list. It deletes the
+member when the zone leaves the list. A gray line under the bar says so. Write the name of the
+catalog zone of the primary in "Name", such as `catalog.partner.example`. The panel has each field
+of a secondary zone, and these two fields before them:
+
+- "Member names": the catalog makes a member only at one of these names or below it. Write one name
+  on each line, such as `partner.example`, 1 to 64. A line with one dot, `.`, takes every name. The
+  primary can then add any zone that no zone and no forward of this server covers, so use it only
+  for a primary that you trust.
+- "Most members": the most members that the catalog makes, 1 to 200. Leave it empty for 50. If a
+  change of the list needs more members than this, no member changes. If the text is not a whole number, the
+  panel sends nothing and says so under the field.
+
+A member copies its records from the primaries of the catalog, with the same pins and the same
+client certificate. The shared key signs the requests for the catalog alone. Without
+a shared key or TLS, a forged copy of the catalog could add or remove members, so use one of them
+where the primary takes it. If the primaries also
+want signed requests for the members, write `primary_key` in the table `[member]` of the `zone.toml`
+of the catalog on the server
+([A secondary catalog zone](../server/configuration.md#a-secondary-catalog-zone)). The console
+cannot set the settings of the members yet.
+
 A local root is a copy of the root zone for the resolver of this server ([A local root](#a-local-root)).
 Its panel has no "Name", because the name of a local root is always ".". It has these fields:
 
@@ -259,7 +282,8 @@ file over a slow link can end in a time-out. Then run `tadoru zone import` on th
 If the id is in use or not valid, the words of the server show under "Id". If the name is not valid,
 such as a name with `*` or a name that is too long, its words show under "Name". For a secondary
 zone, the words also show under "Primaries", "Shared key of the primaries", "ZONEMD check",
-"Certificate pins of the primaries" and "Show a client certificate to the primaries". If the server
+"Certificate pins of the primaries" and "Show a client certificate to the primaries". For a
+secondary catalog, they also show under "Member names" and "Most members". If the server
 refuses something else, its words show above the fields. For one line of a list, such as a pin, the
 words give its number, such as "Entry 2". Empty lines do not count. If you set pins or a client
 certificate, the server repeats no part of what you sent, so its words can be general.
@@ -369,7 +393,8 @@ A secondary zone has the header, such as "Secondary. Serves its copy. Serial 1. 
 panel of its copy ([A secondary zone](#a-secondary-zone)), the panel "Connection to the primaries"
 ([Connection to the primaries](#connection-to-the-primaries)), the panel "Transfers and NOTIFY"
 ([Transfers and NOTIFY](#transfers-and-notify)), and its records below. Nobody can change its
-records here, because they come from its primaries. A secondary catalog has the same panels. A stub zone has the header, such as "Stub,
+records here, because they come from its primaries. A secondary catalog has the same header and the same panel of its copy, then the tabs
+"Members" and "Records" ([A secondary catalog](#a-secondary-catalog)). A stub zone has the header, such as "Stub,
 learned from its primaries.", and the panel below. It has no records and no download. An operator and an admin see the menu button with one item,
 "Change kind" ([Change the kind of a zone](#change-the-kind-of-a-zone)). A catalog zone has the tabs "Members" and "Records"
 ([A catalog zone](#a-catalog-zone)). A local root has the header, its panel, the gray line of its
@@ -649,7 +674,8 @@ zone". A catalog has no "Add record", no "Freeze", no import and no "Change kind
 builds its records.
 
 The tab "Members" has the panels "Members" and "Transfers and NOTIFY". The panel "Members" shows the count of the members beside its title, and one row for each member,
-in the order of their labels:
+in the order of their labels. "Find a member" shows the members whose name, id or group holds the
+text. A list of more than 25 members has pages. The columns are:
 
 - "Zone": the name of the member. Click it to open the page of the member. If the id of the zone
   is not the id that its name gives, the id shows under the name in gray.
@@ -770,6 +796,90 @@ A member that moves between two catalogs has no menu: a row that says "Moving to
 here from ...". A removal there would also take out the key of the move. Edit the `zone.toml` of the
 zone on the server instead.
 
+## A secondary catalog
+
+A secondary catalog is a copy of a catalog zone of another server, its primary. This server makes a
+member, a secondary zone, for each zone that the catalog lists inside "Member names". It deletes the
+member when the zone leaves the list. The panel under the header shows the copy of the catalog, as
+for [a secondary zone](#a-secondary-zone). Under it are the tabs "Members" and "Records". The tab
+"Members" has the panels "Members" and "Transfers and NOTIFY"
+([Transfers and NOTIFY](#transfers-and-notify)).
+
+Each role sees the panel "Members", with the count of the members beside its title. It has no button
+and no menu, because the primary decides the list. To add or remove a member, change the catalog on
+its primary. The panel starts with these rows:
+
+- "State of the catalog": where the catalog stands. The words of the server show under it in gray
+  where it gives some.
+  - "In step with its list" in green: the members follow the list, but for the zones under "Refused".
+  - "A change of the members waits for you" in yellow-brown: read the row "Change that waits".
+  - "Waiting for the time of its next sync" in yellow-brown: the catalog made its syncs of
+    the day, or the server does not trust its clock yet. A sync is one change of the members.
+  - "No copy that it can use yet, so no member changes" in yellow-brown: the first copy of the
+    catalog did not load, or the copy waits for a whole transfer that is signed or encrypted. The panel of the copy says more.
+  - "Waiting for the refresh task" in yellow-brown: a change is still taking effect. Click "Read
+    again" in a moment.
+  - "Over the limit, so no member changes" in red: the new list needs more members than "Most
+    members", or this server would hold more than 200 zones. The words of the server give the two
+    numbers. The server makes none of the new members, so it does not say which are too many.
+  - "Not a valid catalog, so no member changes" in red: the primary sent a zone that is not a
+    catalog.
+  - "The copy expired, so no member changes" in red: no primary answered before the deadline of the
+    copy.
+  - "Stopped, so no member changes" and "A problem with its sync" in red: the words of the server
+    say why.
+  - "Off, so no member changes": somebody turned the catalog off.
+  - Another word in yellow-brown: a newer server sent a state that this console does not know.
+
+  In each state, the members that the catalog made before stay and answer as they are.
+
+- "Change that waits": why the server waits for you, how many members the change adds, removes and
+  changes, and how many there are now. The server waits when the change removes at least 3 members
+  and more than half of them, or when the members changed by another way, such as a rollback. Look at
+  the catalog on its primary first. To let the change through, run
+  `tadoru zone catalog release <zone-id>` on the server
+  ([Catalog zones](../server/zones.md#catalog-zones)). The console cannot do it yet. The row is there
+  only while a change waits.
+- "Next sync from": the time from which the next sync can run, while the syncs of the day are used
+  up.
+- "Member names" and "Most members": the names and the limit of the `zone.toml` of the catalog. To
+  change them, edit the file on the server.
+- "Last sync": the date and time of the last sync, and what came of it. A sync that changed the
+  members gives how many it added, removed and changed. A later check of the list that finds nothing
+  to change keeps this row as it is. The server forgets the last sync when it stops, so after a
+  restart the row says "No sync since the server started".
+
+Then comes one row for each member, in the order of their labels, with the same search and the same
+pages as for [a catalog zone](#a-catalog-zone):
+
+- "Zone": the name of the member. Click it to open the page of the member. The id shows under
+  the name in gray, because the server makes it from the name and the label. A gray line such as "Moving
+  to other.invalid." says that the primary moves the member to another catalog.
+- "Groups": the groups of the member that have settings in the `zone.toml` of the catalog, or a dash.
+- "Settings from": the group that gives the member its settings. A dash means that the member takes
+  the settings that the catalog gives each member.
+- "Label": the name of the member inside the catalog. If the primary gives the member a new label,
+  this server makes the zone again.
+
+If the catalog made no member, the panel says "The catalog made no member yet."
+
+"Refused" shows the zones that the last plan of the catalog refused, each with the reason. A plan is
+what the next sync would change. A refused zone can still be a member in the list above, such as
+after you narrow "Member names". That member goes when the change applies. "Refused" is there only
+where the server refused a zone. "Find a refused zone" searches their
+names. The server gives the first 100, and a line counts the rest. The reasons are:
+
+- The name is the root, a name that the server keeps for itself, such as `localhost`, or a name
+  inside the catalog.
+- The name is outside "Member names", or the member would take names from a zone of this server.
+- The group of the zone has `take = false` in the `zone.toml` of the catalog.
+- Another zone of this server has the name or the id, or the name is below a zone of this server.
+- A forward or a stub covers the name, or is below it.
+- The name is at or below a DNAME record of another zone.
+- The zone waits, because the server takes 200 new names a day at most.
+
+"Read again" reads the members again. The page does not follow them by itself.
+
 ## A local root
 
 A local root is a copy of the root zone, the zone at the top of DNS. The server copies it from the
@@ -841,8 +951,8 @@ file `zones/<zone-id>/zone.toml` of the [config root](../server/glossary.md#conf
 the server.
 
 A primary zone has the panel in its tab "Settings", and a catalog zone beside its members. A
-secondary zone and a secondary catalog have it under the panel of their copy, because they can pass
-their copy on to other secondary servers. A secondary catalog also shows the two lines of a catalog
+secondary zone has it under the panel of its copy, and a secondary catalog beside its members,
+because they can pass their copy on to other secondary servers. A secondary catalog also shows the two lines of a catalog
 under the rows: the ochre line when no secondary can read it, and the line of its `query_from`
 ([A catalog zone](#a-catalog-zone)). With no `query_from`, it answers only this host, as a catalog
 does. A member of a secondary catalog has no panel: a rule that its own `zone.toml` does not write

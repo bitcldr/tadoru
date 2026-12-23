@@ -1,5 +1,5 @@
-// KindBar of the Add panel: one bar of five parts, Primary, Stub, Secondary, Catalog and Local root.
-// A secondary, a catalog zone and a local root each get the gray line that says what they hold, as
+// KindBar of the Add panel: one bar of six parts, Primary, Stub, Secondary, Catalog,
+// Secondary catalog and Local root. A secondary, a catalog zone, a secondary catalog and a local root each get the gray line that says what they hold, as
 // the description of the radio group. Each assert compares a text or a count, never an element.
 import assert from "node:assert/strict"
 import { useState } from "react"
@@ -24,13 +24,15 @@ function Host() {
   return <KindBar value={kind} onChange={onChange} />
 }
 
-test("the bar offers five kinds, and Catalog gives the line of a catalog zone", async () => {
+test("the bar offers six kinds, and Catalog gives the line of a catalog zone", async () => {
   const user = userEvent.setup()
   render(<Host />)
   const group = screen.getByRole("radiogroup", { name: String(english("zones.kind")) })
   assert.deepEqual(
     screen.getAllByRole("radio").map((radio) => radio.closest("label")?.textContent),
-    ["primary", "stub", "secondary", "catalog", "localRoot"].map((kind) => english(`zones.kindWord.${kind}`)),
+    ["primary", "stub", "secondary", "catalog", "secondaryCatalog", "localRoot"].map((kind) =>
+      english(`zones.kindWord.${kind}`),
+    ),
   )
   const line = String(english("zones.catalog.addLine"))
   assert.ok(screen.queryByText(line) === null)
@@ -64,6 +66,19 @@ test("Secondary gives its own line, and the choice sends the kind secondary", as
   assert.deepEqual(kinds, ["secondary"])
   assert.equal(
     screen.getByText(String(english("zones.newSecondary.addLine"))).id,
+    group.getAttribute("aria-describedby"),
+  )
+})
+
+test("Secondary catalog gives its own line, and the choice sends the kind secondary_catalog", async () => {
+  const user = userEvent.setup()
+  kinds.length = 0
+  render(<Host />)
+  const group = screen.getByRole("radiogroup", { name: String(english("zones.kind")) })
+  await user.click(screen.getByText(String(english("zones.kindWord.secondaryCatalog"))))
+  assert.deepEqual(kinds, ["secondary_catalog"])
+  assert.equal(
+    screen.getByText(String(english("zones.newSecondaryCatalog.addLine"))).id,
     group.getAttribute("aria-describedby"),
   )
 })

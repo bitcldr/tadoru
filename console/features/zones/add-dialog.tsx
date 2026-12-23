@@ -9,6 +9,7 @@ import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Textarea } from "@/components/ui/textarea"
+import { CatalogScopeFields } from "@/features/zones/catalog-scope-fields"
 import { KindBar } from "@/features/zones/kind-bar"
 import { RecordsChoice } from "@/features/zones/records-choice"
 import { SchemeChoice } from "@/features/zones/scheme-choice"
@@ -16,13 +17,14 @@ import { addressesIdOf } from "@/features/zones/stub/stub-servers"
 import { SecondarySource, secondaryFieldId } from "@/features/zones/secondary-source"
 import { StubSource } from "@/features/zones/stub/stub-source"
 import type { Problem } from "@/lib/api/problem"
-import { addZone, importZone } from "@/lib/api/zones"
+import { addZone, importZone, type NewZoneKind } from "@/lib/api/zones"
 import { sendKeyed } from "@/lib/drafts/save"
 import { type FileError, fileTooLarge } from "@/lib/file-text"
 import {
   type AddDraft,
   addBody,
   addEdited,
+  badMaxMembers,
   EMPTY_ADD,
   importBody,
   importQuery,
@@ -47,6 +49,12 @@ const PROBLEM_ID = "add-zone-problem"
 const SERVER_ID = "add-zone-server"
 const SECONDARY_ID = "add-zone-secondary"
 
+// The help of Name, for a kind whose name needs one.
+const NAME_HELP: Partial<Record<NewZoneKind, string>> = {
+  catalog: "zones.catalog.nameHelp",
+  secondary_catalog: "zones.newSecondaryCatalog.nameHelp",
+}
+
 type AddZoneProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -61,7 +69,8 @@ type AddZoneProps = {
 // and, where the server needs them, its addresses, or a zone file, and the
 // serial scheme. A stub takes its primaries or the servers that the user
 // lists. A secondary takes its primaries, their shared key, its ZONEMD check, the pins of the
-// primaries and the client certificate. A local root takes the name of the root zone and, where the user
+// primaries and the client certificate. A secondary catalog takes the same, the names of its
+// members and the most that it makes. A local root takes the name of the root zone and, where the user
 // writes them, its sources. The form opens in the form drawer beside the
 // list, and lives inside it, so closing it drops what the user typed. With a change,
 // the first Cancel asks for a second click. While the add is in flight,
@@ -173,6 +182,13 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
         return
       }
     }
+    if (badMaxMembers(draft)) {
+      setProblem(null)
+      setUnknown(false)
+      setFieldError({ field: "maxMembers", text: t("zones.newSecondaryCatalog.maxMembersNumber") })
+      setRefused((count) => count + 1)
+      return
+    }
     // The flight starts before the read, so Cancel and a second click do
     // nothing while the file is read. It ends whatever the outcome.
     if (!flight.begin()) return
@@ -262,7 +278,7 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
           {root ? null : (
             <TextField
               label="zones.name"
-              help={draft.kind === "catalog" ? "zones.catalog.nameHelp" : undefined}
+              help={NAME_HELP[draft.kind]}
               value={draft.name}
               onChange={(name) => setDraft(withName(draft, name))}
               autoComplete="off"
@@ -283,8 +299,13 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
           />
           {draft.kind === "catalog" ? null : draft.kind === "stub" ? (
             <StubSource draft={draft} onDraft={setDraft} missing={missing} idPrefix={SERVER_ID} />
-          ) : draft.kind === "secondary" ? (
-            <SecondarySource draft={draft} onDraft={setDraft} error={fieldError} idPrefix={SECONDARY_ID} />
+          ) : draft.kind === "secondary" || draft.kind === "secondary_catalog" ? (
+            <>
+              {draft.kind === "secondary_catalog" ? (
+                <CatalogScopeFields draft={draft} onDraft={setDraft} error={fieldError} idPrefix={SECONDARY_ID} />
+              ) : null}
+              <SecondarySource draft={draft} onDraft={setDraft} error={fieldError} idPrefix={SECONDARY_ID} />
+            </>
           ) : root ? (
             <Field>
               <FieldLabel htmlFor={rootId}>{t("zones.localRoot.sources")}</FieldLabel>

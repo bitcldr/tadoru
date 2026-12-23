@@ -344,7 +344,7 @@ export type ZoneTab = "members" | "records" | "settings"
 
 export function zoneTabs(kind: string): readonly ZoneTab[] {
   if (kind === "primary") return ["records", "settings"]
-  return kind === "catalog" ? ["members", "records"] : []
+  return kind === "catalog" || kind === "secondary_catalog" ? ["members", "records"] : []
 }
 
 // The tab of ?tab=. No parameter, and a word that no tab has, give the first tab.
@@ -352,8 +352,8 @@ export function zoneTab(tabs: readonly ZoneTab[], word: string | undefined): Zon
   return tabs.find((tab) => tab === word) ?? tabs[0]
 }
 
-// The tab in the address that holds the panel "Transfers and NOTIFY". A catalog zone has it in its
-// first tab, which stays out of the address.
+// The tab in the address that holds the panel "Transfers and NOTIFY". A catalog zone and a secondary
+// catalog have it in their first tab, which stays out of the address.
 export function transfersTab(kind: string | undefined): ZoneTab | undefined {
   return kind === "primary" ? "settings" : undefined
 }

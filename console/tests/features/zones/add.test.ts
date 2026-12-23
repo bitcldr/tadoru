@@ -5,6 +5,7 @@ import { test } from "node:test"
 import {
   addBody,
   addEdited,
+  badMaxMembers,
   type AddDraft,
   MAX_SERVERS,
   withMoreServers,
@@ -298,6 +299,8 @@ test("each field of the Add form that the user sees counts as a change", () => {
     { pins: "pin" },
     { primaryKey: "xfr.corp.example" },
     { clientCertificate: true },
+    { memberNames: "partner.example" },
+    { maxMembers: "20" },
   ]
   for (const change of changed) assert.equal(addEdited({ ...EMPTY_ADD, ...change }), true, JSON.stringify(change))
   // A field the draft gains later must count too, or say why it does not.
@@ -505,4 +508,43 @@ test("a secondary with no primaries sends the empty list, which the server refus
 test("a secondary and back is no change", () => {
   assert.equal(addEdited(withKind(EMPTY_ADD, SECONDARY)), true)
   assert.equal(addEdited(withKind(withKind(EMPTY_ADD, SECONDARY), "primary")), false)
+})
+
+// A secondary catalog is a copy of a catalog zone of another server, and makes its members.
+const CATALOG_COPY: NewZoneKind = "secondary_catalog"
+
+test("a secondary catalog sends its member names as they are, and no most members where the field is empty", () => {
+  const draft: AddDraft = {
+    ...withKind(withName(EMPTY_ADD, "catalog.partner.example"), CATALOG_COPY),
+    primaries: "192.0.2.53",
+    memberNames: " partner.example \n\n. ",
+    maxMembers: "  ",
+  }
+  const body = {
+    name: "catalog.partner.example",
+    id: "catalog-partner-example",
+    kind: "secondary_catalog",
+    primaries: ["192.0.2.53"],
+    member_names: ["partner.example", "."],
+  }
+  assert.deepEqual(addBody(draft), body)
+  assert.deepEqual(addBody({ ...draft, maxMembers: " 20 " }), { ...body, max_members: 20 })
+  assert.deepEqual(addBody({ ...draft, clientCertificate: true, pins: "p" }), {
+    ...body,
+    primary_pins: ["p"],
+    primary_client_certificate: true,
+  })
+  // The server refuses an empty list under its field.
+  assert.deepEqual(addBody({ ...draft, memberNames: "" }).member_names, [])
+  // A secondary takes neither of the two.
+  const secondary = addBody({ ...draft, kind: SECONDARY, maxMembers: "20" })
+  assert.equal("member_names" in secondary || "max_members" in secondary, false)
+})
+
+test("the most members need a whole number, which the server then checks, on a secondary catalog alone", () => {
+  const bad = (maxMembers: string, kind: NewZoneKind = CATALOG_COPY) =>
+    badMaxMembers({ ...EMPTY_ADD, kind, maxMembers })
+  for (const text of ["ten", "1.5", "-1", "1e2", "0x10", "9999999999"]) assert.equal(bad(text), true, text)
+  for (const text of ["", " ", "0", " 20 ", "201"]) assert.equal(bad(text), false, text)
+  assert.equal(bad("ten", SECONDARY), false)
 })
