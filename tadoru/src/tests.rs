@@ -26,6 +26,8 @@ mod local_root;
 mod machine_refusals;
 /// The task of NOTIFY with the clients that the binary makes for each revision.
 mod notify_clients;
+/// A revision of each setting of the forwarders reaches the next request, through the commit.
+mod revision_shows;
 /// The refresh task of the secondary zones as the binary starts it, woken by NOTIFY. Its hooks of
 /// `config` live in a build with debug assertions alone.
 #[cfg(debug_assertions)]

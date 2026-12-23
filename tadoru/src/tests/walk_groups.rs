@@ -585,3 +585,85 @@ async fn a_walk_keeps_its_setting_across_a_reload() {
         "the new walk asks three"
     );
 }
+
+/// A revision of `recursion_parallel` reaches the next walk of the same service: the servers of
+/// `example.org` hear one query at 1, three at 3, two at 2, and one again at 1. Each question is
+/// a new name, so no answer of the cache stands in for a walk. Break: keep the policy of the
+/// first revision when the service reloads (the counts stay at one).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revision_of_the_parallel_shows_on_the_next_walk() {
+    let world = World::new(1).await;
+    let service = DnsService::new();
+    for (revision, members) in [(1u64, 1usize), (2, 3), (3, 2), (4, 1)] {
+        service.reload(
+            tadoru_core::Revision::new(revision),
+            world.settings(
+                &format!("resolution = \"recurse\"\nrecursion_parallel = {members}\n"),
+                None,
+            ),
+        );
+        world
+            .example
+            .0
+            .members
+            .store(members, std::sync::atomic::Ordering::SeqCst);
+        let asked = format!("revision{revision}.example.org");
+        assert!(ask(&service, &asked, LOOPBACK).await, "{members}");
+        assert_eq!(
+            world.example.0.heard(&format!("{asked}.")),
+            members,
+            "revision {revision}"
+        );
+    }
+}
+
+/// A revision of `ecs_network` reaches the next query of a client on a private address: with none
+/// the query carries no option, with a network it carries that network, with another network
+/// the other, and with none again no option. Break: keep the network of the first revision when
+/// the service reloads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revision_of_the_ecs_network_shows_on_the_next_query() {
+    let client = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5));
+    let subnet = |octet: u8| {
+        Some(dns_proto::ClientSubnet::new(
+            IpAddr::V4(Ipv4Addr::new(octet, 0, 2, 0)),
+            24,
+        ))
+    };
+    let world = World::new(1).await;
+    let service = DnsService::new();
+    // With none, the query goes in a group of two, and each query of it has no option.
+    let steps = [
+        ("[]", 2, vec![None, None]),
+        ("[\"93.0.2.0/24\"]", 1, vec![subnet(93)]),
+        ("[\"198.0.2.0/24\"]", 1, vec![subnet(198)]),
+        ("[]", 2, vec![None, None]),
+    ];
+    for (at, (network, members, sent)) in steps.into_iter().enumerate() {
+        let revision = at as u64 + 1;
+        service.reload(
+            tadoru_core::Revision::new(revision),
+            world.settings(
+                &format!(
+                    "resolution = \"recurse\"\nrecursion_parallel = 2\necs_send = \"24/56\"\n\
+                     ecs_network = {network}\n"
+                ),
+                None,
+            ),
+        );
+        world
+            .example
+            .0
+            .members
+            .store(members, std::sync::atomic::Ordering::SeqCst);
+        let before = world.example.0.options().len();
+        let asked = format!("revision{revision}.example.org");
+        assert!(ask(&service, &asked, client).await, "{network}");
+        let options = world.example.0.options();
+        assert_eq!(
+            options[before..],
+            sent[..],
+            "revision {revision}: {network}"
+        );
+    }
+}
