@@ -2279,7 +2279,7 @@ fn records_version(manager: &ConfigManager) -> Option<String> {
 }
 
 /// The warnings of the log under `f` that hold `text`, at the warn level and above.
-fn warnings(text: &str, f: impl FnOnce()) -> usize {
+pub(in crate::command) fn warnings(text: &str, f: impl FnOnce()) -> usize {
     #[derive(Clone, Default)]
     struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for Kept {

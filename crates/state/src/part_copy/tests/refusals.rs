@@ -191,7 +191,7 @@ fn the_copy_tells_an_unknown_version_from_a_version_past_the_build() {
             Err(CopyError::FromTheFuture {
                 part: Part::RecordTimes,
                 found: 99,
-                known: 1
+                known: 2
             })
         ),
         "{found:?}"

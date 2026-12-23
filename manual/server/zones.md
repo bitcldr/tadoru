@@ -1756,15 +1756,22 @@ serial.
 A change that the running server makes has the time at which the server made it. Such changes are an
 update or a change through the API, for example. A hand edit has the time at which the running
 server took the edit in, which is later than the save of the file. A change of the records with the
-server stopped leaves the zone with no times in this release.
+server stopped removes the times of the zone at the next start, and each record then shows a time
+again once it changes.
 
 Where the time is not known, the record has no `modified_at` at all, never `null` or 0. That holds
 for a record from before this release, until it changes. It holds for every record after a restore
-or a loss of the times in `state.sqlite`. It holds for a zone where the server could not keep a time exact
-([Change times of records that are not
-known](troubleshooting.md#change-times-of-records-that-are-not-known)). The server never shows a
-guess. Each machine keeps its own times, from the changes that it saw, so two servers can give two
-times for one record.
+or a loss of the times in `state.sqlite`. It also holds after the upgrade that empties them once
+([`state.sqlite`](databases.md#statesqlite)). The server never shows a guess. Each machine keeps
+its own times, from the changes that it saw, so two servers can give two times for one record.
+
+If the server cannot save a change time, the records of that zone show no change time until you
+restart the server. At the restart, the server keeps each time that it can prove and removes the
+others. After it, a record shows a time again once it changes. DNS answers and updates are not
+affected. A zone that was stopped while the configuration changed shows no change times until the
+next restart after it serves again. [Change times of records that are not
+known](troubleshooting.md#change-times-of-records-that-are-not-known) has the causes and the lines
+of the log.
 
 The times are outside the version of the records and its `ETag`. Two reads of one version can give
 different times. A rollback or a hand edit that brings back the same records brings back the same

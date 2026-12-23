@@ -156,6 +156,7 @@ finding	b	crates/config/src/command/hand_edit.rs	check_frozen_touched	a statemen
 finding	b	crates/config/src/command/hand_edit.rs	check_hand_edit	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): if HAND_EDITS_UNCHECKED.with
 finding	b	crates/config/src/command/record_times.rs	delete	a statement under cfg(test): -
 finding	b	crates/config/src/command/record_times.rs	handled	a statement under cfg(test): if PANIC_IN_DRAIN.with
+finding	b	crates/config/src/command/record_times.rs	ran	a statement under cfg(test): let ran
 finding	b	crates/config/src/command/record_times.rs	times_queue_frames	a statement under cfg(test): if SKIP_QUEUE.with
 finding	b	crates/config/src/command/record_times.rs	write	a statement under cfg(test): -
 finding	b	crates/config/src/command/rollback.rs	take	a statement under cfg(test): let

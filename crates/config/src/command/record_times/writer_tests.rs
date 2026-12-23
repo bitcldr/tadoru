@@ -223,8 +223,8 @@ fn a_freeze_keeps_every_row_and_writes_none() {
 }
 
 /// A write of the store that fails sends the zone unrepaired: no rows in memory, nothing written
-/// for it after, and the change stands; the next start keeps it so. Break: keep writing a zone that
-/// is unrepaired.
+/// for it after, and the change stands. The next start deletes the rows, and the zone starts with
+/// none. Breaks: keep writing a zone that is unrepaired; leave it so at the start.
 #[test]
 fn a_write_that_fails_sends_the_zone_unrepaired() {
     let (dir, manager, live) = ready();
@@ -262,8 +262,8 @@ fn a_write_that_fails_sends_the_zone_unrepaired() {
     let (manager, _live, _replayed) = restarted(&dir);
     manager.zones().start_record_times_as_a_start();
     assert_eq!(
-        manager.locked_for_tests(|locked| locked.times_known(&example())),
-        Some(None),
+        known(&manager).as_deref(),
+        Some(&KnownTimes::default()),
         "behind its head at the start"
     );
 }

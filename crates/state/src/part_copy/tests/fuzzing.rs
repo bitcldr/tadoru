@@ -97,7 +97,7 @@ fn the_source_of_the_harness_without_a_crafted_text_is_copied_whole() {
     let input = file(Part::RecordTimes, Source::Alone, &bytes);
     let found = copy_for_fuzzing(&input);
     assert!(
-        matches!(found, Outcome::Copied(copied) if copied.version == 1),
+        matches!(found, Outcome::Copied(copied) if copied.version == 2),
         "{found:?}"
     );
 }

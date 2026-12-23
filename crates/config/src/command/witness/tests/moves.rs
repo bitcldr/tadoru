@@ -213,6 +213,128 @@ fn a_generation_that_lifts_a_wait_times_no_record() {
     );
 }
 
+/// The time of each record of a zone, by its identity.
+type Times = Vec<([u8; 32], i64)>;
+
+/// What the process knows of the times of `lab.test`.
+fn lab_times(manager: &ConfigManager) -> Option<Option<Times>> {
+    let known = manager.locked_for_tests(|locked| locked.times_known(&lab()));
+    known.map(|known| {
+        known.map(|known| {
+            known
+                .rows
+                .iter()
+                .map(|(digest, timed)| (*digest, timed.at().value()))
+                .collect()
+        })
+    })
+}
+
+/// The identity of the record of type `kind` of `lab.test` as `live` serves it.
+fn lab_record(live: &Live, kind: dns_proto::RecordType) -> [u8; 32] {
+    let snapshot = live.load();
+    let zone = snapshot.zones.iter().find(|zone| zone.id() == &lab());
+    let record = zone
+        .unwrap()
+        .holds()
+        .find(|record| record.record_type() == kind)
+        .unwrap();
+    zone::RecordIdentity::of(record).octets()
+}
+
+/// A zone that is stopped at the start, and that a generation of a setting meets so, shows no time
+/// and takes none for the rest of the process, also once a later generation lifts the stop. After
+/// one more start, a change has its time. Break: let the drain write a zone that is unrepaired.
+#[test]
+fn a_zone_that_a_generation_met_stopped_takes_times_after_one_more_start() {
+    let (dir, manager, live) = waiting();
+    manager.zones().start_record_times_as_a_start();
+    assert_eq!(lab_times(&manager), Some(Some(vec![])), "control");
+    generation(
+        &manager,
+        "note",
+        crate::command::journal::updates::tests::note(),
+        NOW + 190,
+    );
+    assert!(stop_in(&live, "lab-test").unwrap().is_some(), "control");
+    assert_eq!(lab_times(&manager), Some(None));
+    edit_lab(&manager, 5, 9, NOW + 200);
+    assert_eq!(stop_in(&live, "lab-test"), Some(None), "control: it serves");
+    assert_eq!(lab_times(&manager), Some(None), "it serves again");
+    edit_lab(&manager, 6, 10, NOW + 210);
+    assert_eq!(lab_times(&manager), Some(None), "a change after it");
+    drop(manager);
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 300, |_| {});
+    replayed.unwrap();
+    manager.zones().start_record_times_as_a_start();
+    assert_eq!(lab_times(&manager), Some(Some(vec![])));
+    edit_lab(&manager, 7, 11, NOW + 310);
+    let address = lab_record(&live, dns_proto::RecordType::A);
+    let times = lab_times(&manager).flatten().expect("known");
+    assert!(times.contains(&(address, NOW + 310)), "{times:?}");
+    assert!(times.iter().all(|(_, at)| *at == NOW + 310), "{times:?}");
+}
+
+/// The start deletes the old rows of a stopped zone before the first move of its serial, so the
+/// move right after it gives the SOA its time, no old row stays in the store, and the next start
+/// keeps that time. Break: delete the rows after the moves.
+#[test]
+fn a_move_right_after_the_start_has_its_time_over_no_old_row() {
+    let (dir, manager, _live) = waiting();
+    let old = [7; 32];
+    let stored = || {
+        state::state_file::open_at_start(&state_root(&dir), &mut |_| {})
+            .unwrap()
+            .record_times()
+            .unwrap()
+    };
+    let point = state::record_times::TimesPoint {
+        version: [1; 16],
+        revision: tadoru_core::Revision::new(1),
+        record: [0; 32],
+        files: [0; 32],
+        head: state::record_times::TimesHead::Files,
+    };
+    let row =
+        state::record_times::Timed::new(300, state::record_times::Switch::On, UnixSeconds::new(50));
+    stored()
+        .store
+        .write(
+            "lab-test",
+            state::record_times::TimesWrite::Whole {
+                rows: &[(old, row.unwrap())],
+            },
+            &point,
+        )
+        .unwrap();
+    manager.zones().start_record_times_as_a_start();
+    assert!(
+        !stored().zones.contains_key("lab-test"),
+        "deleted by the start"
+    );
+    // The frame of a move takes the wall clock.
+    let clock = || {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        i64::try_from(since.unwrap().as_secs()).unwrap()
+    };
+    let from = clock();
+    let moved = manager
+        .witness()
+        .run_serial_moves(UnixSeconds::new(NOW + 150));
+    let to = clock();
+    assert!(matches!(moved[0].1, MoveOutcome::Moved { .. }), "{moved:?}");
+    drop(manager);
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 200, |_| {});
+    replayed.unwrap();
+    manager.zones().start_record_times_as_a_start();
+    let soa = lab_record(&live, dns_proto::RecordType::SOA);
+    let times = lab_times(&manager).flatten().expect("known");
+    assert!(
+        matches!(times[..], [(digest, at)] if digest == soa && (from..=to).contains(&at)),
+        "the SOA alone: {times:?}"
+    );
+}
+
 /// The address of `ns.lab.test` as `live` serves it.
 #[cfg(debug_assertions)]
 fn lab_host(live: &Live) -> Option<String> {

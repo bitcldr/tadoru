@@ -104,14 +104,28 @@ The state file. It holds five parts. The part `auth` holds the accounts, the par
 `serials` the serial witness, and the part `query_log` the small state of the query log. The times
 belong to this node and are derived, so a backup does not carry them and a restore empties the part.
 
-A start opens the file first, before any other store and before the server answers: it finishes a publication that a
-crash cut short, makes the file on a first start, checks the part, and makes it again empty where it is damaged. The
-check reads each table of the part once, and every row. The server writes the part after each change of the records of
-a zone commits, before the new view is published. A change writes the rows of the records that it changed, and the
-point of the zone moves with it. A start checks the point of each zone against the zone. Where the files of the zone
-are unchanged, it moves the point forward. For any other mismatch it shows no times for that zone. Where the server
-cannot keep a time exact, it keeps none for that zone and logs it once ([Troubleshooting](troubleshooting.md) has the
-line). DNS answers do not change.
+A start opens the file first, before any other store and before the server answers: it finishes a publication that
+a crash cut short, makes the file on a first start, checks the part, and makes it again empty where it is damaged.
+The check reads each table of the part once, and every row. The server writes the part after each change of the
+records of a zone commits, before the new view is published. A change writes the rows of the records that it
+changed, and the point of the zone moves with it. The point is the place at which the times of the zone are true. A
+start keeps the times of a zone only where it can prove them. The point must be the zone that it serves, or only
+other parts of the configuration changed since. No cut, remake or rollback can stand between. The start removes
+every other time. It begins no removal later than five seconds after the first. A removal that began goes on to its
+end, and it can wait up to five more seconds for another writer of the file. The next start judges again what is
+left. While the server runs, a write of the times that fails leaves the zone with no times until the next start.
+The log has a line for each such zone
+([Troubleshooting](troubleshooting.md#change-times-of-records-that-are-not-known)). DNS answers do not change.
+
+The part `record_times` is at schema version 2. The first start of this build after an older build removes the time
+of every record once. An older build sometimes kept a time that was wrong. The log shows the usual `migrating` and
+`migrated` lines for the part, and no line names the times. After it, `modified_at` is absent until the record
+changes again. The records, the DNS answers, the refresh times and the history stay. The step is one transaction,
+and for each million times it needs about 100 MB of free space for a short time. If the step runs out of disk
+space, the start stops with `migration to version 2 failed`, and the server answers no DNS. Nothing is lost. Free
+the space and start the server again ([Troubleshooting](troubleshooting.md#a-database-that-does-not-upgrade)). Do
+not run an older build on this state root afterwards. It reads version 2 as damage and makes a new state file with the part
+empty. It keeps the old file as `state.sqlite.damaged`, which holds the accounts, so keep that file secret.
 
 A damaged part `record_times`, or one that a newer build wrote, has the effect of a loss of the times: every record
 shows no time until it changes again. A start makes a new file with the part empty as `state.sqlite.new`, and puts it in place

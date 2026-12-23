@@ -2277,21 +2277,46 @@ witness. Each refusal names its way out.
 ## Change times of records that are not known
 
 The server keeps the time that each record of a zone last changed in the part `record_times` of
-`state.sqlite` in the state root. `GET /api/zones/{id}/records` gives it as `modified_at` ([Local zones](zones.md)), and
-a later release prints it in `tadoru zone records`. Where the server cannot keep a time exact, it
-keeps none, and the log says so once for the zone:
+`state.sqlite` in the state root. `GET /api/zones/{id}/records` gives it as `modified_at` ([Local
+zones](zones.md)), and `tadoru zone records` prints it as the comment `; changed <time>` ([Command
+line](cli.md#tadoru-zone)). If the server cannot save a change time, the records of that zone show
+no change time until you restart the server. The log says so once for the zone:
 
 ```
-WARN zone=home cause="..." the change times of the records of the zone are not known from now on, so its records show none. The zone answers as before
+WARN zone=home cause="..." the change times of the records of the zone are not known from now on, so its records show none until the next start. The zone answers as before
 ```
 
-The zone answers DNS questions and takes updates as before. Only the change times are gone for
-it. The most common cause is a change of the records made with the server stopped, such as a hand
-edit of `records.zone` that the next start adopts. Others are a write of the times that failed,
-such as a full disk, a start that finds the times behind or ahead of the zone, as after a crash,
-and a change that the server made with no time. Nothing needs doing for DNS. A record shows a time
-again once a later release repairs the zone, or once the record changes again. Do not delete
-`state.sqlite` to drop the times: it is the state file, and the other stores move into it.
+At the restart, the server keeps each time that it can prove and removes the others. After it, a
+record shows a time again once it changes. DNS answers and updates are not affected. The start logs
+one line for each zone that it serves and whose times it removed:
+
+```
+WARN zone="home" the stored change times of the records of the zone have no proof, so the start removed them. A record shows a time again once it changes. The zone answers as before
+```
+
+These causes take the times of a zone while the server runs, and they last until the next start:
+
+- A write of the times that failed, such as on a full disk.
+- A change of the configuration while the zone is stopped. The zone shows no change times until the
+  next restart after it serves again.
+- A change that the server made with no time, which is a defect of the server.
+
+These causes take the times of a zone at a start:
+
+- A crash or a power cut between a change and the write of its times.
+- A change of the records with the server stopped, such as a hand edit of `records.zone` that the
+  start adopts.
+- A cut or a remake of the journal of the zone (`tadoru zone journal cut` and
+  `tadoru zone journal remake`).
+- A rollback with the server stopped, of a zone that has a journal.
+
+The start removes the times of the zones that it serves first, then those of the stopped zones. It
+begins no removal later than five seconds after the first, and it stops at the first removal that
+fails. A removal that began goes on to its end, and it can wait up to five more seconds for another
+writer of the file. A zone that the start did not reach gets the first line above, with that cause.
+The next start judges its times again. Nothing needs doing for DNS. If a zone must show change
+times again after a failed write, restart the server. Do not delete `state.sqlite` to drop the
+times: it is the state file, and it holds the accounts and the ledger too.
 
 A write of the times that fails stops the times of its own zone alone. A writer of the
 configuration, or the write of the times itself, that fails part way, a defect of the server,

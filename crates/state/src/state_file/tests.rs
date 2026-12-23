@@ -94,7 +94,7 @@ fn a_new_state_root_has_the_state_file_and_no_store_of_the_times() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
     // A second open from the same start is refused, so a part opens once.
     assert!(matches!(
         state.record_times(),
@@ -104,6 +104,63 @@ fn a_new_state_root_has_the_state_file_and_no_store_of_the_times() {
         opened(root.path()).unwrap().times.unwrap().0,
         TimesFound::Read
     );
+}
+
+/// Every row of each table of the state file but those of the part of the times and the versions.
+fn other_rows(root: &Path) -> Vec<String> {
+    let connection = raw(root);
+    let mut names = connection
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap();
+    let names: Vec<String> = names
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|name: &String| !["points", "times", "schema_parts"].contains(&name.as_str()))
+        .collect();
+    let mut held = Vec::new();
+    for name in names {
+        let mut rows = connection
+            .prepare(&format!("SELECT * FROM \"{name}\""))
+            .unwrap();
+        let width = rows.column_count();
+        let mut found = rows.query([]).unwrap();
+        while let Some(row) = found.next().unwrap() {
+            let values: Vec<rusqlite::types::Value> =
+                (0..width).map(|at| row.get(at).unwrap()).collect();
+            held.push(format!("{name}: {values:?}"));
+        }
+    }
+    held
+}
+
+/// The start of this build empties a part of version 1 once: no point and no row stays, at the
+/// files or in a journal, with the part read as whole and every row of the other parts as it was.
+/// The next start deletes nothing. Break: delete the points alone, and the rows stay with no zone.
+#[test]
+fn the_step_to_version_2_empties_the_part_once() {
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(written(root.path()).len(), 2);
+    raw(root.path())
+        .execute_batch("UPDATE schema_parts SET version = 1 WHERE part = 'record_times'")
+        .unwrap();
+    let before = other_rows(root.path());
+    let first = start(root.path());
+    assert_eq!(first.found, TimesFound::Read);
+    assert!(first.zones.is_empty());
+    let left: (i64, i64, i64) = raw(root.path())
+        .query_row(
+            "SELECT (SELECT count(*) FROM points), (SELECT count(*) FROM times),
+                    (SELECT version FROM schema_parts WHERE part = 'record_times')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(left, (0, 0, 2));
+    assert_eq!(other_rows(root.path()), before);
+    drop(first);
+    let rows = written(root.path());
+    assert_eq!(start(root.path()).zones, rows, "the step ran once");
 }
 
 /// Each value that the checks refuse, and a part past the build, makes the part damaged: the start
@@ -123,7 +180,7 @@ fn a_value_that_fails_a_check_salvages_the_part() {
         "UPDATE points SET revision = -1",
         "UPDATE points SET zone = 'A-Zone' WHERE zone = 'b'",
         "DELETE FROM points WHERE zone = 'a'",
-        "UPDATE schema_parts SET version = 2 WHERE part = 'record_times'",
+        "UPDATE schema_parts SET version = 3 WHERE part = 'record_times'",
         "DROP TABLE times",
     ];
     for (n, case) in cases.iter().enumerate() {

@@ -8,14 +8,20 @@
 //! published, so the order commit, store, view holds for every writer. A known zone whose point
 //! moved with nothing queued for it is unrepaired: its records show no time for the rest of the
 //! process, and nothing more is written for it. A failure of the store does the same and never
-//! fails a change.
+//! fails a change. Nothing mends such a zone while the process runs. The next start keeps the times
+//! of a zone only where it proves them, and deletes every other row before a writer comes.
+//!
+//! A delta never lands over rows of an older state. It needs a point in memory, which comes only
+//! from the proof of a start or from a write that succeeded, and the first write of a zone with no
+//! point replaces every row of the zone.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tadoru_core::{Revision, UnixSeconds};
 
 use state::record_times::{
-    RecordTimes, Switch, Timed, TimedRow, TimesPoint, TimesStart, TimesWrite,
+    RecordTimes, Switch, Timed, TimedRow, TimesHead, TimesPoint, TimesStart, TimesWrite,
 };
 use zone::RecordTimesChange;
 
@@ -68,7 +74,13 @@ impl TimedRows {
 }
 
 #[cfg(test)]
+mod clean_tests;
+#[cfg(test)]
 mod generation_tests;
+#[cfg(test)]
+mod proof_tests;
+#[cfg(test)]
+mod property_tests;
 #[cfg(test)]
 mod start_tests;
 #[cfg(test)]
@@ -111,7 +123,7 @@ pub(super) enum Known {
     /// The rows are those of the zone at their point.
     Rows(Arc<KnownTimes>),
     /// The times of the zone are not known: a write failed, a change moved its point with nothing
-    /// queued, or the start found its point anywhere but at the zone. Nothing is written for the
+    /// queued, or the start could not delete rows that it did not prove. Nothing is written for the
     /// zone in this process, and its records show no time for the rest of the process.
     Unrepaired,
 }
@@ -240,7 +252,16 @@ pub(super) fn warn_unrepaired(id: &zone::ZoneId, cause: &str) {
         zone = %id,
         cause,
         "the change times of the records of the zone are not known from now on, so its records \
-         show none. The zone answers as before"
+         show none until the next start. The zone answers as before"
+    );
+}
+
+/// The warning of a zone that serves and whose stored times the start deleted.
+fn warn_cleaned(id: &zone::ZoneId) {
+    tracing::warn!(
+        zone = id.as_str(),
+        "the stored change times of the records of the zone have no proof, so the start removed \
+         them. A record shows a time again once it changes. The zone answers as before"
     );
 }
 
@@ -263,8 +284,15 @@ thread_local! {
     pub(super) static FAIL_WRITES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The deletion of a zone from the store fails, for a test.
     pub(super) static FAIL_DELETES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The deletions of a zone from the store that failed so, for a test.
+    static FAILED_DELETES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The deletions of a zone from the store, for a test.
     pub(super) static DELETES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How long each deletion takes by the clock of the start, on top of its real time, for a test.
+    pub(super) static DELETE_TAKES: std::cell::Cell<Duration> =
+        const { std::cell::Cell::new(Duration::ZERO) };
+    /// How far the deletions so far moved that clock ahead, for a test.
+    static CLOCK_AHEAD: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
     /// Seconds that the applier adds to `finished_at` of a generation, so a test tells it from
     /// `received_at`.
     pub(super) static FINISHED_LATER: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
@@ -483,11 +511,12 @@ impl ZonesHandle<'_> {
     /// applier, so its judgment and the first view with times are one writer. A part that does not
     /// open leaves no time in this process.
     ///
-    /// A zone keeps its rows where its point is the zone: the version of its records, the digest
-    /// of its files and its head, and the revision and its record, or a later revision where each
-    /// record from the point to it holds the same files of the zone (rule 0 of the repair). A zone
-    /// with no point starts with no rows. Any other zone is unrepaired: the rules of the repair that replay frames or read an older generation are task
-    /// 4's.
+    /// A zone keeps its rows only where the start proves them ([`RecordsRead::proved`]). The start
+    /// deletes the rows of every other zone that the store holds, before the store opens for the
+    /// writers: a zone with no proof, a stopped zone, and a zone that the running revision does not
+    /// hold. Each writer of the zones starts after this, so none waits for the lock meanwhile.
+    /// Where no revision is live, there is nothing to judge against, so the start deletes nothing
+    /// and the times stay unavailable in this process.
     pub fn start_record_times(self, opened: Result<TimesStart, state::StoreError>) {
         let start = match opened {
             Ok(start) => start,
@@ -518,10 +547,11 @@ impl ZonesHandle<'_> {
         };
         let TimesStart { store, zones, .. } = start;
         let store = Arc::new(store);
-        let judged = match applying.locked().built_view() {
-            Some(view) => self.manager.times_judge(&store, &view, zones),
-            None => BTreeMap::new(),
+        let Some(view) = applying.locked().built_view() else {
+            applying.locked().zone_book().times_unavailable();
+            return;
         };
+        let judged = self.manager.times_judge(&store, &view, zones);
         applying.locked().zone_book().times_open(judged, store);
         drop(applying);
     }
@@ -542,8 +572,9 @@ impl ZonesHandle<'_> {
 
 impl ConfigManager {
     /// The judgment of the start for each zone of an operator of `view`, against `stored`, the
-    /// rows and the point of each zone that the store holds (rule 0 of the repair). The points that
-    /// rule 0 keeps at an older revision move to the revision of the view in one statement.
+    /// rows and the point of each zone that the store holds. The proved points at an older revision
+    /// move to the revision of the view in one statement. Then every zone of `stored` that is not
+    /// proved goes from the store ([`clean`]).
     fn times_judge(
         &self,
         store: &RecordTimes,
@@ -552,7 +583,8 @@ impl ConfigManager {
     ) -> BTreeMap<zone::ZoneId, Known> {
         let mut judged = BTreeMap::new();
         let mut moved = Vec::new();
-        // Each record that rule 0 reads, once for every zone.
+        let mut unproved = Vec::new();
+        // Each record that the proof reads, once for every zone.
         let mut records = RecordsRead::default();
         for zone in view
             .snapshot
@@ -561,34 +593,29 @@ impl ConfigManager {
             .filter(|zone| zone.origin() == zone::Origin::Operator)
         {
             let id = zone.id();
-            let known = match (stored.remove(id.as_str()), view.times_point(id)) {
-                // A zone that the store holds nothing of has no row to be wrong about. A zone that
-                // waits stopped for a move of its serial gives no point until the move, and the
-                // move takes its times from its candidate.
-                (None, _) => Known::Rows(Arc::default()),
-                (Some(_), None) => Known::Unrepaired,
-                (Some(held), Some(point)) if held.point == point => {
-                    Known::Rows(Arc::new(KnownTimes {
-                        point: Some(point),
-                        rows: Arc::new(held.rows),
-                    }))
-                }
-                (Some(held), Some(point))
-                    if moved_alone(&held.point, &point)
-                        && records.kept(self, id, &held.point, point.revision.value()) =>
-                {
-                    moved.push(id.clone());
-                    Known::Rows(Arc::new(KnownTimes {
-                        point: Some(point),
-                        rows: Arc::new(held.rows),
-                    }))
-                }
-                (Some(_), Some(_)) => Known::Unrepaired,
+            // A zone that the store holds nothing of has no row to be wrong about.
+            let Some(held) = stored.remove(id.as_str()) else {
+                judged.insert(id.clone(), Known::Rows(Arc::default()));
+                continue;
             };
-            if let Known::Unrepaired = known {
-                warn_unrepaired(id, "its point is not the zone that the start serves");
+            // A stopped zone gives no point, so nothing proves its rows.
+            let proved = view
+                .times_point(id)
+                .filter(|point| records.proved(self, id, &held.point, point));
+            let Some(point) = proved else {
+                unproved.push((id.clone(), zone.stopped().is_some()));
+                continue;
+            };
+            if held.point != point {
+                moved.push(id.clone());
             }
-            judged.insert(id.clone(), known);
+            judged.insert(
+                id.clone(),
+                Known::Rows(Arc::new(KnownTimes {
+                    point: Some(point),
+                    rows: Arc::new(held.rows),
+                })),
+            );
         }
         if let (Some(revision), Some(record)) = (Some(view.snapshot.revision), view.identity())
             && !moved.is_empty()
@@ -601,8 +628,74 @@ impl ConfigManager {
                 }
             }
         }
+        // A stopped zone goes after each zone that serves.
+        unproved.sort_by_key(|(_, stopped)| *stopped);
+        judged.extend(clean(store, unproved, stored.keys()));
         judged
     }
+}
+
+/// How long the start asks for deletions of times that it did not prove, from the first of them.
+/// The store has no limit on its rows, and the updates and the API of the server wait for this
+/// step. A full set of zones takes about 2 s on a server. A deletion that began goes on to its end.
+const CLEAN_FOR: Duration = Duration::from_secs(5);
+
+/// Delete the rows and the points of `unproved` in its order, each with whether the zone is stopped,
+/// then those of `gone`, the zones that the running revision does not hold. Each has a transaction
+/// of its own. Give what is known of each zone of `unproved`. A deleted zone is known with no row,
+/// as a new zone is, and the log names it where it serves.
+///
+/// The deletions stop at the first that fails, and once [`CLEAN_FOR`] passed. A zone of `unproved`
+/// that then remains is unrepaired, and the next start judges it again. One of `gone` that remains
+/// is in no map: where a generation makes it again, its first write replaces its rows.
+fn clean<'a>(
+    store: &RecordTimes,
+    unproved: Vec<(zone::ZoneId, bool)>,
+    gone: impl Iterator<Item = &'a String>,
+) -> Vec<(zone::ZoneId, Known)> {
+    let began = Instant::now();
+    let mut stopped: Option<String> = None;
+    let mut deleted = |zone: &str| -> Result<(), String> {
+        if stopped.is_none() && ran(began) >= CLEAN_FOR {
+            stopped = Some(String::from(
+                "the start had no time left to remove the times that it did not prove",
+            ));
+        }
+        if let Some(cause) = &stopped {
+            return Err(cause.clone());
+        }
+        delete(store, zone).map_err(|error| stopped.insert(error.to_string()).clone())
+    };
+    let mut known = Vec::with_capacity(unproved.len());
+    for (id, is_stopped) in unproved {
+        let now = match deleted(id.as_str()) {
+            Ok(()) => {
+                if !is_stopped {
+                    warn_cleaned(&id);
+                }
+                Known::Rows(Arc::default())
+            }
+            Err(cause) => {
+                warn_unrepaired(&id, &cause);
+                Known::Unrepaired
+            }
+        };
+        known.push((id, now));
+    }
+    for zone in gone {
+        if deleted(zone).is_err() {
+            break;
+        }
+    }
+    known
+}
+
+/// How long the deletions of the start ran since `began`, by a clock that a test can move.
+fn ran(began: Instant) -> Duration {
+    let ran = began.elapsed();
+    #[cfg(test)]
+    let ran = ran + CLOCK_AHEAD.with(std::cell::Cell::get);
+    ran
 }
 
 /// The records of the revisions that the judgment of the start reads, each read once: its files of
@@ -615,6 +708,10 @@ struct RecordsRead {
 struct RecordRead {
     identity: [u8; 32],
     files: BTreeMap<zone::ZoneId, Vec<(std::path::PathBuf, [u8; 32])>>,
+    /// The marks of the journals of the zones.
+    journals: Vec<crate::generation::ZoneMarks>,
+    /// The zones that the record lists as marking no journal of theirs.
+    unmarked: Vec<String>,
 }
 
 impl RecordsRead {
@@ -626,6 +723,8 @@ impl RecordsRead {
                     Ok(Some((record, bytes))) => Some(RecordRead {
                         identity: record.identity(&bytes),
                         files: super::view::zone_files_of(&record),
+                        journals: record.journals,
+                        unmarked: record.unmarked,
                     }),
                     _ => None,
                 },
@@ -633,11 +732,85 @@ impl RecordsRead {
             .as_ref()
     }
 
+    /// Whether the rows of zone `id` at the point `stored` are its times at `now`, the point of the
+    /// zone that serves: the two are one point, or no generation between them changed the files of
+    /// the zone, and nothing took a change back.
+    fn proved(
+        &mut self,
+        manager: &ConfigManager,
+        id: &zone::ZoneId,
+        stored: &TimesPoint,
+        now: &TimesPoint,
+    ) -> bool {
+        let current = now.revision.value();
+        (stored == now || moved_alone(stored, now) && self.kept(manager, id, stored, current))
+            && self.nothing_taken_back(manager, id, stored, current)
+    }
+
+    /// Whether nothing from the point `stored` of zone `id` to the revision `current` can have taken
+    /// a change of the zone back.
+    ///
+    /// A point in a journal names the journal and the place in it, and its version covers every frame
+    /// up to that place, so it never comes back. A point at the files names no place. A cut, a remake or a
+    /// rollback with the server stopped gives the zone the same files again, and the write of a
+    /// change between can be lost. Two facts rule that out:
+    ///
+    /// - The ledger holds no journal of the zone that was made under the revision of the point or a
+    ///   later one, except the journal that the revision of the point marks. A cut and a remake each
+    ///   make a journal, and so does the first change of a zone. A row that names no zone can be
+    ///   the zone's, and a journal with no first revision can be of any time, so both count.
+    /// - Each revision from the point to `current` marks the journal of the zone in the same way, or
+    ///   lists the zone as unmarked in the same way. A rollback lists it.
+    fn nothing_taken_back(
+        &mut self,
+        manager: &ConfigManager,
+        id: &zone::ZoneId,
+        stored: &TimesPoint,
+        current: u64,
+    ) -> bool {
+        if stored.head != TimesHead::Files {
+            return true;
+        }
+        let from = stored.revision.value();
+        let standing = |read: &RecordRead| {
+            (
+                read.journals
+                    .iter()
+                    .find(|marks| marks.zone == id.as_str())
+                    .cloned(),
+                read.unmarked.iter().any(|zone| zone == id.as_str()),
+            )
+        };
+        let Some(at) = self.of(manager, from).map(standing) else {
+            return false;
+        };
+        let marked = at.0.as_ref().map(|marks| marks.base.journal);
+        let Ok(journals) = manager.control.journals_of(id.as_str(), &[]) else {
+            return false;
+        };
+        journals
+            .iter()
+            .filter(|made| Some(made.journal) != marked)
+            .filter(|made| {
+                made.row
+                    .zone
+                    .as_deref()
+                    .is_none_or(|zone| zone == id.as_str())
+            })
+            .all(|made| {
+                made.first_revision
+                    .is_some_and(|first| first.value() < from)
+            })
+            && (from + 1..=current)
+                .all(|revision| self.of(manager, revision).map(standing).as_ref() == Some(&at))
+    }
+
     /// Whether every revision after the point `stored` of zone `id`, up to `current`, has its
     /// record, and each holds the files of the zone that the point names, and the record of the
-    /// revision of the point is the one that it names: rule 0 of the repair, where no generation
-    /// since the point changed the files of the zone. A revision that the prune removed proves
-    /// nothing.
+    /// revision of the point is the one that it names: no generation since the point changed the
+    /// files of the zone. The version alone does not say so, since a generation that changes the
+    /// zone and a later one that puts the same records back give the same version. A revision that
+    /// the prune removed proves nothing.
     fn kept(
         &mut self,
         manager: &ConfigManager,
@@ -755,7 +928,7 @@ fn decide(
         // A zone that the lock dropped and did not make again goes from the store. One that it made
         // again takes its rows whole, in one transaction.
         if fold.deleted {
-            match delete(store, &id) {
+            match delete(store, id.as_str()) {
                 Ok(()) => decided.push((id, Decided::Gone)),
                 Err(error) => decided.push((id, Decided::Unrepaired(error.to_string()))),
             }
@@ -867,18 +1040,20 @@ fn write_rows(
     })))
 }
 
-/// The deletion of zone `id` from the store, which a test can make fail.
-fn delete(store: &RecordTimes, id: &zone::ZoneId) -> Result<(), state::StoreError> {
+/// The deletion of `zone` from the store, which a test can make fail.
+fn delete(store: &RecordTimes, zone: &str) -> Result<(), state::StoreError> {
     #[cfg(test)]
     {
         if FAIL_DELETES.with(std::cell::Cell::get) {
+            FAILED_DELETES.with(|failed| failed.set(failed.get() + 1));
             return Err(state::StoreError::Refused {
                 problem: "a deletion of the times that fails, for a test".to_string(),
             });
         }
         DELETES.with(|deletes| deletes.set(deletes.get() + 1));
+        CLOCK_AHEAD.with(|ahead| ahead.set(ahead.get() + DELETE_TAKES.with(std::cell::Cell::get)));
     }
-    store.delete_zone(id.as_str())
+    store.delete_zone(zone)
 }
 
 /// One write of the store, which a test can make fail, and whose rows a test counts.

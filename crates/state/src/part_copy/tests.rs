@@ -344,7 +344,7 @@ fn a_check_of_the_part_tells_damage_from_a_failure_of_the_disk() {
         assert_eq!(points, 0);
         Ok(())
     });
-    assert_eq!(found.unwrap().version, 1);
+    assert_eq!(found.unwrap().version, 2);
 }
 
 /// A change of the source between the hold of its schema and the read of its rows, by a writer

@@ -86,7 +86,7 @@ fn a_hand_edit_takes_received_at_and_not_finished_at() {
 
 /// A change of a setting keeps every row, shares them, and moves the point of each zone to the new
 /// revision, in the store too. Breaks: write each zone
-/// again; leave the point behind, and the next start leaves the zone unrepaired.
+/// again; leave the point behind, and the next start proves nothing.
 #[test]
 fn a_change_of_a_setting_keeps_every_row() {
     let (dir, manager, live) = ready();
@@ -115,7 +115,7 @@ fn a_change_of_a_setting_keeps_every_row() {
 
 /// A checkpoint keeps every row, and its point, whose head is the files, is the point that the
 /// next start finds. Break: take the head of the point from the head map of the
-/// process, and the start leaves the zone unrepaired.
+/// process, and the start proves nothing.
 #[test]
 fn a_checkpoint_keeps_every_row_across_a_restart() {
     let (dir, manager, live) = ready();

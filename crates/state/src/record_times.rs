@@ -35,9 +35,13 @@ pub const MAX_TTL: u32 = 2_147_483_647;
 const MAX_ZONE_ID: usize = 40;
 
 /// The steps of the part. The state file has one application id, so no step sets one.
-pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    statements: "
+///
+/// The file keeps the text of each `CREATE`, with its spaces, and the copy of a part holds a file
+/// to that text. So the text of a step never changes, not even its indent.
+pub(crate) const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        statements: "
         CREATE TABLE points (
             zone     TEXT PRIMARY KEY NOT NULL
                      CHECK (length(zone) BETWEEN 1 AND 40 AND zone NOT GLOB '*[^a-z0-9-]*'),
@@ -58,7 +62,19 @@ pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
             PRIMARY KEY (zone, digest)
         ) STRICT, WITHOUT ROWID;
     ",
-}];
+    },
+    // Empties the part once. A build before this step could take times as proved that a cut, a
+    // remake or a rollback with the server stopped had made wrong, and store them at a later point.
+    // Nothing tells such a row from a true one. Both tables are named, because a step runs with the
+    // foreign keys off.
+    Migration {
+        version: 2,
+        statements: "
+            DELETE FROM times;
+            DELETE FROM points;
+        ",
+    },
+];
 
 /// Whether a record is served or turned off, which the off flag of a row holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

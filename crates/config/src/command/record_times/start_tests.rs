@@ -70,7 +70,7 @@ fn a_store_that_does_not_open_leaves_the_times_unavailable() {
 
 /// Give `example-test` the rows `rows` at the point of the view now, in the store and in memory,
 /// as a writer of an earlier change would have left them.
-fn seed(manager: &ConfigManager, rows: &[TimedRow]) {
+pub(super) fn seed(manager: &ConfigManager, rows: &[TimedRow]) {
     let applying = manager.hold_applying().unwrap();
     let point = applying
         .locked()
@@ -135,8 +135,8 @@ fn a_zone_with_no_point_starts_with_no_rows_and_no_start_writes_nothing() {
 
 /// A restart keeps the rows of a zone whose point is the zone. A point ahead of the head that the
 /// start serves, as after a frame that the start cuts, and a point behind it, as after a change
-/// that wrote no time, leave the zone unrepaired. Breaks: keep a point of the same revision
-/// whatever its head.
+/// that wrote no time, prove nothing: the zone starts with no row. Break: keep a point of the same
+/// revision whatever its head.
 #[test]
 fn the_start_keeps_a_point_at_the_zone_alone() {
     let (dir, manager, _live) = ready();
@@ -157,8 +157,8 @@ fn the_start_keeps_a_point_at_the_zone_alone() {
     let (manager, _live, _replayed) = restarted(&dir);
     manager.zones().start_record_times_as_a_start();
     assert_eq!(
-        manager.locked_for_tests(|locked| locked.times_known(&example())),
-        Some(None),
+        known(&manager).as_deref(),
+        Some(&KnownTimes::default()),
         "behind"
     );
 
@@ -180,15 +180,15 @@ fn the_start_keeps_a_point_at_the_zone_alone() {
     let (manager, _live, _replayed) = restarted(&dir);
     manager.zones().start_record_times_as_a_start();
     assert_eq!(
-        manager.locked_for_tests(|locked| locked.times_known(&example())),
-        Some(None),
+        known(&manager).as_deref(),
+        Some(&KnownTimes::default()),
         "ahead"
     );
 }
 
-/// A zone that the start stops gives no point: with rows in the store it is unrepaired, and with
-/// none it starts with no rows, which no frame of its stopped stand-in fills. Breaks: keep the rows
-/// of a zone that gives no point; take the stand-in as the zone before a frame.
+/// A zone that the start stops gives no point: the start deletes the rows that the store holds, and
+/// no frame of its stopped stand-in fills them. Breaks: keep the rows of a zone that gives no
+/// point; take the stand-in as the zone before a frame.
 #[test]
 fn a_zone_that_the_start_stops() {
     let damage = |dir: &tempfile::TempDir| {
@@ -208,10 +208,11 @@ fn a_zone_that_the_start_stops() {
     assert_eq!(replayed.stopped.len(), 1, "control: the zone is stopped");
     manager.zones().start_record_times_as_a_start();
     assert_eq!(
-        manager.locked_for_tests(|locked| locked.times_known(&example())),
-        Some(None),
+        known(&manager).as_deref(),
+        Some(&KnownTimes::default()),
         "rows and no point"
     );
+    assert!(stored(&dir).is_none(), "the store holds no row of it");
 
     let (dir, manager, _live) = serving();
     manager
@@ -269,8 +270,8 @@ fn a_change_of_a_setting_moves_the_point_alone() {
     assert_eq!(stored(&dir).unwrap().point.revision, revision);
 }
 
-/// A change with the server stopped: a change of a setting keeps every time at the next start (rule
-/// 0 of the repair), a change of the records and a change with its undo leave the zone unrepaired.
+/// A change with the server stopped: a change of a setting keeps every time at the next start. A
+/// change of the records and a change with its undo prove nothing, so the zone starts with no row.
 /// Breaks: judge the revision of the point alone; judge the files of the last revision alone.
 #[test]
 fn a_start_judges_the_changes_made_with_the_server_stopped() {
@@ -302,8 +303,8 @@ fn a_start_judges_the_changes_made_with_the_server_stopped() {
     let (manager, _live, _replayed) = restarted(&dir);
     manager.zones().start_record_times_as_a_start();
     assert_eq!(
-        manager.locked_for_tests(|locked| locked.times_known(&example())),
-        Some(None),
+        known(&manager).as_deref(),
+        Some(&KnownTimes::default()),
         "a change of records"
     );
 
@@ -325,8 +326,8 @@ fn a_start_judges_the_changes_made_with_the_server_stopped() {
     let (manager, _live, _replayed) = restarted(&dir);
     manager.zones().start_record_times_as_a_start();
     assert_eq!(
-        manager.locked_for_tests(|locked| locked.times_known(&example())),
-        Some(None),
+        known(&manager).as_deref(),
+        Some(&KnownTimes::default()),
         "a change and its undo"
     );
 }
