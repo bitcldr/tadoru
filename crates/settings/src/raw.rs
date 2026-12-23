@@ -987,7 +987,8 @@ impl<'de> Deserialize<'de> for Moment {
 
 /// `enabled` of `blocking.toml`, where a value that is not a bool is refused with the name of the
 /// setting. The refusal of `serde` names a type alone, and a key that turns blocking off for every
-/// client is one that a refusal must name.
+/// client is one that a refusal must name. The refusal is serde's own of a wrong type, so its words
+/// are fixed as those of every other setting, and name the kind of the value alone.
 fn enabled_of<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1001,9 +1002,19 @@ where
     match Option::<Read>::deserialize(deserializer)? {
         None => Ok(None),
         Some(Read::Bool(value)) => Ok(Some(value)),
-        Some(Read::Other(value)) => Err(serde::de::Error::custom(format!(
-            "enabled is {value}, and it takes true or false"
-        ))),
+        Some(Read::Other(value)) => {
+            use serde::de::Unexpected;
+            let found = match &value {
+                toml::Value::String(text) => Unexpected::Str(text),
+                toml::Value::Integer(number) => Unexpected::Signed(*number),
+                toml::Value::Float(number) => Unexpected::Float(*number),
+                toml::Value::Boolean(flag) => Unexpected::Bool(*flag),
+                toml::Value::Array(_) => Unexpected::Seq,
+                toml::Value::Table(_) => Unexpected::Map,
+                toml::Value::Datetime(_) => Unexpected::Other("a date"),
+            };
+            Err(serde::de::Error::invalid_type(found, &"true or false"))
+        }
     }
 }
 

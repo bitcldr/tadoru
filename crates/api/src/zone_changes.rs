@@ -2026,3 +2026,10 @@ mod xot_choke_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "zone_changes/catalog_xot_tests.rs"]
 mod catalog_xot_tests;
+
+// A value of the wrong type of each kind of setting through each settings route, through the
+// server of `xot_tests`.
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "zone_changes/decode_words_tests.rs"]
+mod decode_words_tests;

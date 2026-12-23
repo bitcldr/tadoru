@@ -450,7 +450,7 @@ async fn the_rules_of_the_raw_types_refuse_through_the_applier() {
         (
             SettingsFile::Blocking,
             r#"{"refresh_hours": "six"}"#,
-            "expected u32",
+            "where it takes a whole number",
         ),
         (
             SettingsFile::Blocking,

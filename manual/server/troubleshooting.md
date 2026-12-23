@@ -119,6 +119,24 @@ A value that its type refuses, such as `-1` for a setting of whole numbers, name
 well, such as `max_retries`, `zones.default_ttl` or `source[2].min_rules`. A key that the server does
 not know names its table and not itself, and a file that is not TOML at all names no setting.
 
+A refusal of a value of the wrong type names the kind of the fault and what the setting takes. It
+repeats no part of the value, which can be a key pasted into the wrong field:
+
+```
+tadoru: ./data/config/server.toml, setting max_retries, line 4: is a string where it takes a whole number from 0 to 4294967295. This error repeats no part of the value
+```
+
+That holds for an edit by hand and for the settings routes of the API: the `PATCH`, the `PUT` and
+the check of `server.toml`, `node.toml`, `blocking.toml` and `clients.toml`, and the `PATCH` of a
+zone and its check. The list of revisions shows such a change with its value left out. A file that
+holds a whole number past what 64 bits hold names no setting, only the line. The JSON body of
+`POST /api/zones`, `POST /api/zones/{id}/convert` and its check, `POST /api/accounts`,
+`PATCH /api/accounts/{account}`, `PUT /api/blocking/state`,
+`POST /api/blocking/sources/{id}/accept`, `POST /api/cache/flush`, `POST /api/queries/redact`
+and `POST /api/zones/{id}/thaw` is refused the same way, with the line and the column of the
+value. The body of `POST /api/zones/{id}/records` keeps the words of its own reader, which can
+repeat the value.
+
 A refusal that names no setting, no line and no rule says `the file could not be used`. A refusal that the
 [ledger](glossary.md#ledger) answered says `refused before, as the ledger says`. For the reason, run
 `tadoru config validate <file>`, or read the revision in the audit trail.

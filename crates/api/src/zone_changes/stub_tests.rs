@@ -233,7 +233,7 @@ async fn a_stub_takes_the_keys_of_a_stub_and_refuses_those_of_a_primary() {
         (
             "corp-stub",
             r#"{"rebind_protection": "no"}"#,
-            "expected a boolean",
+            "where it takes true or false",
         ),
         (
             "corp-stub",

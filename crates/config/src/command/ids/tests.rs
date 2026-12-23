@@ -118,3 +118,97 @@ fn summarize_leaves_out_a_value_of_xot() {
     let plain = summarize(&set("member", &format!("{{ primaries = [\"{S}\"] }}")));
     assert!(plain.contains(S), "{plain}");
 }
+
+/// The summary of a change leaves out a value that does not decode as its setting, in each file
+/// whose settings this build reads, as the refusal of the change leaves it out: a number, a list,
+/// a flag, a table and a setting that the file does not know, alone and in a batch, and a table of
+/// a catalog that takes keys out keeps the words of those keys. Controls: a value of the type of
+/// its setting stays. Break: no check of the decode in `summarize` (every case fails), or the check
+/// after `taken_out_summary` (the case of `member` fails).
+#[test]
+fn summarize_leaves_out_a_value_that_does_not_decode() {
+    let quoted = format!("\"{S}\"");
+    let at = |path: &str, setting: &str, value: &str| Payload::Set {
+        path: PathBuf::from(path),
+        setting: setting.to_owned(),
+        value: value.to_owned(),
+    };
+    let cases = [
+        (
+            at(ZONE, "default_ttl", &quoted),
+            "set default_ttl in zones/corp/zone.toml",
+        ),
+        (
+            at("server.toml", "max_retries", &format!("[{quoted}]")),
+            "set max_retries in server.toml",
+        ),
+        (
+            at("server.toml", "zones.default_ttl", &quoted),
+            "set zones.default_ttl in server.toml",
+        ),
+        (
+            at("server.toml", "zones", &quoted),
+            "set zones in server.toml",
+        ),
+        (
+            at("server.toml", "nosuch", &quoted),
+            "set nosuch in server.toml",
+        ),
+        (
+            at("node.toml", "listen", &quoted),
+            "set listen in node.toml",
+        ),
+        (
+            at("blocking.toml", "enabled", &quoted),
+            "set enabled in blocking.toml",
+        ),
+        (
+            at("clients.toml", "client", &quoted),
+            "set client in clients.toml",
+        ),
+        (
+            at(
+                ZONE,
+                "member",
+                &format!("{{ taken_out = [\"notify_key\"], min_refresh = {quoted} }}"),
+            ),
+            "take out member.notify_key in zones/corp/zone.toml, and set member in \
+             zones/corp/zone.toml",
+        ),
+    ];
+    for (payload, said) in &cases {
+        assert_eq!(
+            summarize(payload),
+            format!("{said}, with its value left out")
+        );
+    }
+    let batch = summarize(&Payload::Batch(
+        cases.iter().map(|(payload, _)| payload.clone()).collect(),
+    ));
+    assert!(!batch.contains(S), "{batch}");
+    for (payload, said) in [
+        (
+            at("server.toml", "max_retries", "4"),
+            "set max_retries to 4 in server.toml",
+        ),
+        (
+            at("node.toml", "listen", &format!("[{quoted}]")),
+            &*format!("set listen to [{quoted}] in node.toml"),
+        ),
+        (
+            at("blocking.toml", "enabled", "false"),
+            "set enabled to false in blocking.toml",
+        ),
+        (
+            at(
+                ZONE,
+                "member",
+                "{ taken_out = [\"notify_key\"], min_refresh = 900 }",
+            ),
+            "take out member.notify_key in zones/corp/zone.toml, and set member to { min_refresh \
+             = 900 }",
+        ),
+    ] {
+        assert_eq!(summarize(&payload), said);
+    }
+}

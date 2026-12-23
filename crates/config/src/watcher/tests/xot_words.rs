@@ -82,9 +82,10 @@ fn wrong_files() -> Vec<(&'static str, String, &'static str)> {
 
 /// Each whole file of a wrong shape of a setting of transfers over TLS is refused by the check of
 /// one file with the fixed words at its place, and no part of the value. Controls: a value of
-/// another key keeps the words of serde, and `[[member]]` of a wrong type names no setting and
-/// keeps them. Break: a reader of `zones/` with its own `toml::from_str` and no `unparsable`, or
-/// a walk of the first table of an array of tables alone.
+/// another key has the fixed words of a decode, which repeat no part of it either, and
+/// `[[member]]` of a wrong type names no setting. Break: a reader of `zones/` with its own
+/// `toml::from_str` and no `unparsable`, or a walk of the first table of an array of tables
+/// alone.
 #[test]
 fn a_whole_file_gives_fixed_words_for_xot() {
     for (file, text, setting) in wrong_files() {
@@ -113,9 +114,11 @@ fn a_whole_file_gives_fixed_words_for_xot() {
         let error = settings::check_file(Path::new(file), &text).expect_err(&text);
         assert_eq!(error.setting.as_deref(), setting, "{text}");
         assert_ne!(error.problem, settings::xot_input::WORDS, "{text}");
-        if setting.is_some() {
-            assert!(error.problem.contains(S), "{error}");
-        }
+        assert!(
+            error.problem.ends_with(settings::xot_input::NO_PART),
+            "{error}"
+        );
+        assert!(!error.to_string().contains(S), "{error}");
     }
 }
 

@@ -15,6 +15,7 @@ pub mod changes;
 pub mod check;
 pub mod clients;
 pub mod cross_file;
+pub mod decode_words;
 pub mod defaults;
 pub mod edit;
 pub mod error;

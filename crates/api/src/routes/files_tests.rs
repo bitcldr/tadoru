@@ -51,7 +51,8 @@ async fn a_value_the_server_refuses_names_the_setting() {
 
 /// A negative number for a whole-number setting is refused by its type, and the refusal names the
 /// setting, through `PATCH` and through `PUT` alike, with the line of `max_retries` in the merged
-/// file and the words of the parser. Nothing becomes a revision. Break: the setting dropped from
+/// file and the fixed words of a decode, which repeat no part of the value. Nothing becomes a
+/// revision. Break: the setting dropped from
 /// the parse refusal, a refusal of `PATCH` with no line, or only `PATCH` naming it.
 #[tokio::test]
 async fn a_negative_number_names_its_setting_on_both_routes() {
@@ -68,8 +69,11 @@ async fn a_negative_number_names_its_setting_on_both_routes() {
         .expect("the file shows the default of max_retries")
         + 1;
     assert_eq!(by_patch["line"], at, "{body}");
-    assert!(
-        by_patch["detail"].as_str().unwrap().contains("-1"),
+    // The fixed words of a decode: the kind of the fault, and no part of the value.
+    assert_eq!(
+        by_patch["detail"],
+        "is outside what it takes: a whole number from 0 to 4294967295. This error repeats no \
+         part of the value",
         "{body}"
     );
 

@@ -95,13 +95,28 @@ impl ConfigError {
     /// [`crate::xot_input::WORDS`], since the words of the parser repeat the value. A table whose
     /// header holds the span, such as `[zones.transfer.allow]` where a list of tables belongs,
     /// names that place where no key does.
+    ///
+    /// Every other decode error, of a text that is TOML and does not decode as the file, gets the
+    /// fixed words of [`crate::decode_words::words`]: the kind of the fault, never the value. The
+    /// words of a text that is not TOML are the parser's, which the parser wrote and which repeat no
+    /// part of the text. A whole number past what 64 bits hold is TOML and a fault of the decode:
+    /// the reader of the places refuses it, so such a file names no setting, and its words are
+    /// still the fixed words of a decode.
     pub fn unparsable(file: &Path, source: &toml::de::Error, text: &str) -> Self {
         let setting = source
             .span()
             .and_then(|span| setting_at(text, &span).or_else(|| xot_table_at(text, &span)));
-        let problem = match setting.as_deref().is_some_and(crate::xot_input::at_place) {
-            true => crate::xot_input::WORDS.to_owned(),
-            false => source.message().to_string(),
+        // The parse of the same parser alone, with no decode of any value: where it takes the text,
+        // the error is one of the decode. A read into `toml::Table` decodes each number as well,
+        // so a number past 64 bits would pass the words of serde, and the value with them.
+        let decode = toml::de::DeTable::parse(text).is_ok();
+        let problem = match (
+            setting.as_deref().is_some_and(crate::xot_input::at_place),
+            decode,
+        ) {
+            (true, _) => crate::xot_input::WORDS.to_owned(),
+            (false, true) => crate::decode_words::words(source.message()),
+            (false, false) => source.message().to_string(),
         };
         Self {
             file: file.to_path_buf(),
@@ -350,8 +365,9 @@ mod tests {
     use super::*;
 
     /// The summary of a refusal names the file, the setting, the line and the rule, and never the
-    /// text of the problem, which quotes the value here. An error that names no setting, no line
-    /// and no rule says that the file could not be used. Break: the problem added to the summary.
+    /// text of the problem, which can quote the value, as the words of a check do here. A decode
+    /// error quotes no value in either. An error that names no setting, no line and no rule says
+    /// that the file could not be used. Break: the problem added to the summary.
     #[test]
     fn the_summary_of_a_refusal_quotes_no_value() {
         let file = Path::new("/etc/tadoru/node.toml");
@@ -369,8 +385,9 @@ mod tests {
         let text = "log_level = \"info\"\nacme_terms_agreed = \"hunter2\"\n";
         let typed = toml::from_str::<crate::raw::Node>(text).unwrap_err();
         let unparsable = ConfigError::unparsable(file, &typed, text);
-        // The text of the refusal quotes the value, so a log line of it would show it.
-        assert!(unparsable.to_string().contains("hunter2"), "{unparsable}");
+        // The text of a decode error has the fixed words of a decode, which quote no value.
+        assert!(!unparsable.to_string().contains("hunter2"), "{unparsable}");
+        assert!(invalid.to_string().contains("hunter2"), "{invalid}");
         assert!(!unparsable.logged().to_string().contains("hunter2"));
         assert!(
             unparsable
@@ -386,14 +403,19 @@ mod tests {
     }
 
     /// A value that its type refuses names the key whose value the parser marks, as a dotted path
-    /// with the index of an entry of an array of tables or of an array. The words are the parser's.
-    /// Break: the path of the table alone, or an index that is left out.
+    /// with the index of an entry of an array of tables or of an array. The words are the fixed
+    /// words of a decode, made from the parser's. Break: the path of the table alone, or an index
+    /// that is left out.
     #[test]
     fn a_value_that_its_type_refuses_names_its_key() {
         let server = |text: &str| {
             let source = toml::from_str::<crate::raw::Server>(text).expect_err(text);
             let error = ConfigError::unparsable(Path::new("server.toml"), &source, text);
-            assert_eq!(error.problem, source.message(), "{text}");
+            assert_eq!(
+                error.problem,
+                crate::decode_words::words(source.message()),
+                "{text}"
+            );
             error
         };
         for (text, setting) in [
@@ -422,7 +444,8 @@ mod tests {
     /// place, also where the parser puts its span on the header of a table, with the bad table in
     /// the second entry and the second rule of an array of tables. A syntax error and a key named
     /// twice keep the words of the parser, which repeat no part of the text. Controls: a value of
-    /// another key keeps the words of serde, and `[[member]]` of a wrong type names no setting.
+    /// another key has the fixed words of a decode, and `[[member]]` of a wrong type names no
+    /// setting.
     /// Break: no call of `at_place` in `unparsable`, no `xot_table_at` (each header case names no
     /// setting), a header outside the settings of transfers (`[[member]]` names one), or a walk of
     /// the first table of an array of tables alone (the `[1]` cases fail).
@@ -567,7 +590,7 @@ mod tests {
             assert_eq!(error.setting, None, "{text}");
             assert!(!error.to_string().contains(S), "{error}");
         }
-        // The scope: the words of another key stay.
+        // The scope: another key has the fixed words of a decode, not those of transfers over TLS.
         for (text, setting) in [
             (format!("max_retries = \"{S}\"\n"), "max_retries"),
             (
@@ -578,14 +601,14 @@ mod tests {
             let source = toml::from_str::<crate::raw::Server>(&text).expect_err(&text);
             let error = ConfigError::unparsable(Path::new("server.toml"), &source, &text);
             assert_eq!(error.setting.as_deref(), Some(setting));
-            assert_eq!(error.problem, source.message());
-            assert!(error.problem.contains(S), "{error}");
+            assert_eq!(error.problem, crate::decode_words::words(source.message()));
+            assert!(!error.problem.contains(S), "{error}");
         }
         let text = zone("[[member]]\nname = \"a\"\n");
         let source = toml::from_str::<crate::raw::Zone>(&text).expect_err(&text);
         let error = ConfigError::unparsable(Path::new("zone.toml"), &source, &text);
         assert_eq!(error.setting, None);
-        assert_eq!(error.problem, source.message());
+        assert_eq!(error.problem, crate::decode_words::words(source.message()));
     }
 
     /// An unknown key is text of the request, so a refusal names its table and never the key, and

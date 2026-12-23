@@ -557,9 +557,31 @@ pub fn json_of<T: serde::de::DeserializeOwned>(
             status,
             "unreadable-body",
             "The body is not one this route can use",
-            error.to_string(),
+            data_words(&error),
         )
     })
+}
+
+/// The words of a refusal of a JSON body by `error`. The words of serde for a value of the wrong
+/// type repeat the value, as in `invalid type: string "..."`, so a fault of the data gives the
+/// fixed words of the settings, the kind of the fault and what the field takes
+/// ([`settings::decode_words::words`]), with the line and the column. A syntax error keeps the
+/// words of the parser, which repeat no part of the body.
+fn data_words(error: &serde_json::Error) -> String {
+    let said = error.to_string();
+    if !error.is_data() {
+        return said;
+    }
+    let place = format!(" at line {} column {}", error.line(), error.column());
+    let message = said.strip_suffix(&place).unwrap_or(&said);
+    let words = match settings::decode_words::words(message) {
+        kept if kept == message => kept,
+        words => format!("a member of the body {words}"),
+    };
+    match error.line() {
+        0 => words,
+        line => format!("{words}. At line {line}, column {}", error.column()),
+    }
 }
 
 /// One JSON body that holds a secret, such as a password, read after the caller is known.

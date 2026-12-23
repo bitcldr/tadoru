@@ -13,6 +13,9 @@ mod owed;
 /// A whole file and a hand edit with a setting of transfers over TLS of a wrong shape.
 mod xot_words;
 
+/// A hand edit with a value of the wrong type of any other setting.
+mod decode_words;
+
 fn setup() -> (tempfile::TempDir, Arc<ConfigManager>, Reconciler) {
     let dir = tempfile::tempdir().unwrap();
     let decided = |name: &str| Decided {
@@ -1936,9 +1939,9 @@ fn logged_as(json: bool, f: impl FnOnce()) -> String {
 /// file: a level that is no level, a string where a boolean goes, and a source URL with a user,
 /// a password, a path and a query, each with its own sentinel. In both forms of the log the
 /// line of the refusal is there and names the file, and no sentinel is in the log. The reason
-/// that the pass gives back quotes the level and the string, so a line that logged it would
-/// show them; the reason of the URL quotes none of its parts. Break: the reason logged in place
-/// of the summary.
+/// that the pass gives back quotes the level, so a line that logged it would show it. The reason
+/// of the string where a boolean goes has the fixed words of a decode, and that of the URL quotes
+/// none of its parts. Break: the reason logged in place of the summary.
 #[test]
 fn a_refused_edit_logs_no_value_of_the_file() {
     let edits = [
@@ -1953,7 +1956,7 @@ fn a_refused_edit_logs_no_value_of_the_file() {
             "node.toml",
             "acme_terms_agreed = \"hunter2-type\"\n",
             "hunter2-type",
-            true,
+            false,
             "node.toml, setting acme_terms_agreed, line 1: refused",
         ),
         (

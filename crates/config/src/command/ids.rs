@@ -454,6 +454,22 @@ pub(crate) fn summarize(payload: &Payload) -> String {
                 None => set,
             }
         }
+        // A value that does not decode as its setting is left out, as its refusal leaves it out:
+        // it can be a key pasted into the wrong field, and the row is listed to a viewer.
+        Payload::Set {
+            path,
+            setting,
+            value,
+        } if !settings::decode_words::decodes(path, setting, value) => {
+            let set = format!(
+                "set {setting} in {}, with its value left out",
+                path.display()
+            );
+            match settings::edit::taken_out_places(path, setting, value) {
+                Some(words) => format!("{words}, and {set}"),
+                None => set,
+            }
+        }
         // A table of a secondary catalog zone that takes settings out shows them, and not the
         // member of the body that names them, which no file holds.
         Payload::Set {

@@ -19,7 +19,9 @@ const JSON: &str = "application/json";
 const TEXT: &str = "text/plain; charset=utf-8";
 
 /// Each route that takes a settings body, with a body that names a setting of transfers over TLS
-/// and holds `S` where a check repeats it, and its control without such a name.
+/// and holds `S` where a check repeats it, and its control without such a name. A value of the
+/// wrong type has fixed words of its own, so a control holds `S` where a check of a value of the
+/// right type repeats it: a mode of `resolution` that is not one.
 fn cases() -> Vec<(Asked, Asked)> {
     let both = |method, path, kind, named: String, control: String| {
         ((method, path, kind, named), (method, path, kind, control))
@@ -27,9 +29,9 @@ fn cases() -> Vec<(Asked, Asked)> {
     let server_json = || {
         (
             format!(
-                r#"{{"zones.transfer.allow": [{{"from": ["10.0.0.0/8"]}}], "max_retries": "{S}"}}"#
+                r#"{{"zones.transfer.allow": [{{"from": ["10.0.0.0/8"]}}], "resolution": "{S}"}}"#
             ),
-            format!(r#"{{"max_retries": "{S}"}}"#),
+            format!(r#"{{"resolution": "{S}"}}"#),
         )
     };
     // A whole file passes the choke point as it is, so its sentinel is at a place of transfers
@@ -37,7 +39,7 @@ fn cases() -> Vec<(Asked, Asked)> {
     let server_text = || {
         (
             format!("[[zones.transfer.allow]]\nfrom = [\"{S}\"]\n"),
-            format!("max_retries = \"{S}\"\n"),
+            format!("resolution = \"{S}\"\n"),
         )
     };
     let unknown = || {
@@ -252,7 +254,8 @@ async fn a_quoted_key_that_reads_as_an_index_ends_the_place() {
 async fn a_whole_file_keeps_the_words_of_another_setting() {
     let served = served();
     let router = served.router();
-    let text = format!("# a rule of zones.transfer.allow goes below\nmax_retries = \"{S}\"\n");
+    // A mode that is not one: its check repeats it, as a value of the wrong type no longer is.
+    let text = format!("# a rule of zones.transfer.allow goes below\nresolution = \"{S}\"\n");
     let typed = [("content-type", TEXT)];
     for (method, path, headers) in [
         ("PUT", "/api/server", &typed[..]),
@@ -261,7 +264,7 @@ async fn a_whole_file_keeps_the_words_of_another_setting() {
     ] {
         let (status, refused) = answer(&router, send(method, path, headers, &text)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
-        assert_eq!(refused["setting"], "max_retries", "{refused}");
+        assert_eq!(refused["setting"], "resolution", "{refused}");
         assert!(holds(&refused.to_string(), S), "{refused}");
     }
 }
