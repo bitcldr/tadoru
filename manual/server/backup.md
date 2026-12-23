@@ -652,8 +652,10 @@ and in the shell's history.
 
 ## What a restore does
 
-A restore first checks that it runs in a setup that it supports, as [The supported
-setup](#the-supported-setup) says, before it makes or narrows a root or makes a lock file. It checks
+A restore first opens the archive and the passphrase file. It then checks that it runs in a setup
+that it supports, as [The supported setup](#the-supported-setup) says, and that neither of the two
+is a file of a root, as [Where to keep the archive](#where-to-keep-the-archive) says. It does so
+before it makes or narrows a root or makes a lock file. It checks
 the MAC of the archive next, where it has the passphrase. It then checks the names of the archive,
 as the rules above say, before it makes its staging folder. Before that check, it changes the disk
 only in these ways:
@@ -987,6 +989,50 @@ command then waits 7 days and 1 hour from its own stamp. The start brings each s
 of its own clock back to that clock. So a repeat of an id still gets its first answer for at least 7
 days. An archive with no ledger keeps the ledger here, with its stamps.
 
+### Where to keep the archive
+
+Keep the archive and the passphrase file outside the state root and the config root. A restore
+deletes and replaces files in both, so it could take its own archive. It refuses an archive or a
+passphrase file that is a file of either root, in the preview too, before it changes anything:
+
+```
+this restore is refused: the archive ./data/state/before.tar.gz is the file /srv/tadoru/data/state/before.tar.gz of the state root, by its path, by a link or by a hard link. A restore deletes and replaces files there, so it could take that file. Copy it to a directory outside both roots, and run this again with the copy. Nothing was changed.
+```
+
+The restore tells a file by its device and its inode, not by its path. So it also refuses a path
+that reaches a root through a link or through a bind mount of a root, and a file outside the roots
+that has a hard link inside one. That holds under any name, also one that the restore would leave
+alone. A copy is another file, so it passes.
+
+A FUSE file system that mirrors a root, or a second mount of a network share, can give the same file
+another device, and the restore does not see that. Do not give a path through one.
+
+**Do not move or link the archive or the passphrase file into either root, or from one directory of a
+root to another, while a restore runs.**
+The restore searches the roots once, at its start. It looks again only where it removes the staging
+folders that a stopped restore left. If it finds an entry there that is one of the two files, it stops,
+keeps the file, and says what it removed before. It does not look into a staging folder that it cannot
+read: that folder stays, and the restore goes on. No later step looks.
+
+The restore reads both files through the files that it opened at its start. So another file that takes
+one of the two paths later changes nothing.
+
+The start of a restore has these rules too:
+
+- The archive is a regular file. A pipe, a device or a directory refuses. A link to a regular file
+  is fine.
+- The passphrase file is a regular file or a pipe, such as `--passphrase-file <(command)`, or
+  `--passphrase-file /dev/stdin` behind a pipe. The restore reads the pipe once, and waits until its
+  writer opens it and closes it. A terminal, a device or a directory refuses.
+- The path of the archive holds no control character, such as a line break, since the mark of a
+  restore names the archive on one line. Give the archive another name.
+- The search passes over a directory of a root that the user of the restore may not open, such as
+  `lost+found` at the top of a volume, and a line that starts with `warning:` names it. The restore
+  does not know what is in there, so keep both files out of it.
+- Where an entry of a root does not read for another reason, the restore refuses and names it, as
+  it cannot tell whether one of the two files is there. Repair the entry, or move it out of the root,
+  and run the restore again.
+
 ## The supported setup
 
 A restore judges each file that it leaves by its path under the state root or the config root.
@@ -1012,7 +1058,9 @@ this restore is refused: /srv/tadoru/state/pki/m is a mount point under the stat
 
 The restore checks the setup four times: by the paths of the roots before it makes them, after it
 takes the lock of the state root, after it waits for a backup that still copies, and right before
-its mark. A refusal at the last two ends with `Nothing was replaced.`, or, where the mark of an
+its mark. A refusal at the first ends with `Nothing was changed.`, or it names a probe that stays. A
+refusal at the second says that a root, a lock file or a mode that the run made stays. A refusal at
+the last two ends with `Nothing was replaced.`, or, where the mark of an
 earlier run of the restore stands, with the words that the mark stays and the server does not start
 until a run of the archive finishes. Off Linux the first check refuses by the path of the state
 root, before the restore makes a root. Two roots that the restore would make below two bind mounts

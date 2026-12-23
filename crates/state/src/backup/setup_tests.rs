@@ -25,6 +25,16 @@ fn checked(state: &Path, config: &Path) -> Result<Setup, Unsupported> {
     supported_setup(&PinnedRoot::open(state).unwrap(), config)
 }
 
+/// The check by path of two roots, for a restore whose archive lies outside both.
+fn by_path(state: &Path, config: &Path) -> Result<Vec<PathBuf>, Unsupported> {
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let inputs = Inputs::opened(outside.path(), None).unwrap();
+    supported_setup_at(state, config, &inputs).map_err(|refused| match refused {
+        StartRefused::Setup(unsupported) => unsupported,
+        other => panic!("{other}"),
+    })
+}
+
 /// The setup of a check of two roots of the tests, which tell case and the Unicode forms apart on
 /// Linux. Off Linux the check refuses every root, since it cannot read the access control list of
 /// an open root there, and this gives none.
@@ -261,7 +271,8 @@ fn every_probe_that_does_not_go_is_named() {
     };
     let words = refused.to_string();
     assert!(
-        words.starts_with("the removal of a probe did not read (")
+        matches!(&refused, Unsupported::ProbeStays(left) if left.len() == 2)
+            && words.starts_with("the check could not remove its probe, which stays: /")
             && words.contains(&format!("{} (", left.join(FORMS.0).display()))
             && words.contains(&format!("{} (", left.display())),
         "{words}"
@@ -501,14 +512,14 @@ fn the_check_by_path_judges_a_missing_root_by_where_it_would_be_made() {
     let (dir, state, config) = two_roots();
     let base = std::fs::canonicalize(dir.path()).unwrap();
     let before = (top_of(&state), top_of(&config));
-    supported_setup_at(&state, &config).unwrap();
+    by_path(&state, &config).unwrap();
     assert_eq!((top_of(&state), top_of(&config)), before);
-    supported_setup_at(&base.join("new/state"), &base.join("new/config")).unwrap();
+    by_path(&base.join("new/state"), &base.join("new/config")).unwrap();
     for (state, config) in [
         (state.clone(), state.join("pki/new/config")),
         (base.join("new/state"), base.join("new/state/config")),
     ] {
-        let refused = supported_setup_at(&state, &config).unwrap_err();
+        let refused = by_path(&state, &config).unwrap_err();
         assert!(
             matches!(refused, Unsupported::Overlap { .. }),
             "{config:?}: {refused}"
@@ -525,7 +536,7 @@ fn off_linux_the_check_by_path_refuses_before_it_reads_a_root() {
     let dir = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(dir.path()).unwrap();
     let (state, config) = (base.join("new/state"), base.join("new/config"));
-    let refused = supported_setup_at(&state, &config).unwrap_err();
+    let refused = by_path(&state, &config).unwrap_err();
     assert!(
         matches!(&refused, Unsupported::NotSupportedHere { root: Root::State, path } if *path == state),
         "{refused}"

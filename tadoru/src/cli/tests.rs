@@ -199,6 +199,9 @@ mod restore_era;
 #[cfg(debug_assertions)]
 #[cfg(target_os = "linux")]
 mod restore_frozen;
+/// The archive and the passphrase file of a restore, which are no files of a root.
+#[cfg(target_os = "linux")]
+mod restore_inputs;
 /// A place of a journal here that cannot be read, which refuses a restore without a wait.
 #[cfg(target_os = "linux")]
 mod restore_journal_place;

@@ -3230,6 +3230,21 @@ at `info`, once each time a new content serves.
 A PKCS #12 file cannot go with `tls_certificate_file`, `tls_private_key_file` or `acme_names`. One
 certificate serves every name, so the revision names one source.
 
+## A restore that refuses its archive or its passphrase file
+
+A restore refuses an archive or a passphrase file that is a file of the state root or the config
+root, or that is no file it can use. [Where to keep the archive](backup.md#where-to-keep-the-archive)
+has the rules:
+
+| The refusal says                                         | What to change                                                                                       |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `is the file ... of the state root`, `is the file ... of the config root` | Copy the archive or the passphrase file to a directory outside both roots, and run the restore with the copy |
+| `so the restore cannot tell whether its archive or its passphrase file is there` | The entry of the root that the line names does not read. Repair it, or move it out of the root |
+| `is now the file ... of the state root, so the restore stops` | Somebody moved the file, or a directory opened, while the restore ran. Copy the file out of both roots, and run the restore with the copy. The line names what the restore removed before it stopped |
+| `is not a regular file`                                  | Save the archive in a file, and name that file                                                       |
+| `is neither a regular file nor a pipe`                   | Put the passphrase in a file, or give it through a pipe                                              |
+| `has a control character in its path`                    | Give the archive a name with no line break or other control character                               |
+
 ## A secret of the node that is unreadable
 
 A secret of the node is a file under `secrets/node/` of the state root, such as

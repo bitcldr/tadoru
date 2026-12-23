@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use super::*;
 use crate::cli::archive::{STAGE_CHECK_OFF, backup};
+use crate::cli::restore::ROOTS_STAY;
 use crate::cli::restore::hooks::{BEFORE_THE_PRUNE_LOCK, set as set_hook};
 use crate::cli::restore::restore_checking;
 use crate::cli::restore_pkcs12::Pkcs12Password;
@@ -134,7 +135,7 @@ fn a_restore_refuses_over_a_stage_at_the_front() {
     let refused = restored(&roots, &archive, &passphrase).unwrap_err();
     assert!(refused.starts_with("this restore is refused:"), "{refused}");
     assert!(refused.contains("staged password"), "{refused}");
-    assert!(refused.ends_with("Nothing was changed."), "{refused}");
+    assert!(refused.ends_with(ROOTS_STAY), "{refused}");
     assert!(!reached.get(), "it waited for prune.lock");
     assert_eq!(stage_names(&roots).len(), 2);
     assert_eq!(password(&roots), "secret");
@@ -168,7 +169,7 @@ fn a_restore_refuses_an_archive_that_holds_a_stage() {
         refused.contains("the archive holds secrets/node/.tls_pkcs12_password."),
         "{refused}"
     );
-    assert!(refused.ends_with("Nothing was changed."), "{refused}");
+    assert!(refused.ends_with(ROOTS_STAY), "{refused}");
     assert!(
         !state::backup::unfinished(&roots.state.path),
         "no mark stands"

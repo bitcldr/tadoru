@@ -37,16 +37,12 @@ fn root_refuses_a_state_root_of_another_user_before_it_writes() {
     let roots = fake_roots(dir.path());
     std::fs::create_dir(&roots.state.path).unwrap();
     std::os::unix::fs::chown(&roots.state.path, Some(65534), Some(65534)).unwrap();
+    // The restore opens its archive first, so one is there.
+    let archive = dir.path().join("backup.tar.gz");
+    std::fs::write(&archive, b"no archive").unwrap();
     let mut report = Vec::new();
-    let refused = restore_reporting(
-        &roots,
-        &dir.path().join("backup.tar.gz"),
-        None,
-        true,
-        "0.1.0",
-        &mut report,
-    )
-    .expect_err("root over the state root of another user");
+    let refused = restore_reporting(&roots, &archive, None, true, "0.1.0", &mut report)
+        .expect_err("root over the state root of another user");
     assert!(refused.contains("belongs to user 65534"), "{refused}");
     assert_eq!(std::fs::read_dir(&roots.state.path).unwrap().count(), 0);
     assert!(!roots.config.path.exists(), "a root was made");

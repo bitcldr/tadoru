@@ -655,7 +655,8 @@ fn each_call_of_the_setup_check_refuses_before_any_change() {
         let (ran, _) = run(&node, true, Pkcs12Password::Keep);
         let refused = ran.unwrap_err();
         let end = match call {
-            0 | 1 => "Nothing was changed.",
+            0 => "Nothing was changed.",
+            1 => crate::cli::restore::ROOTS_STAY,
             _ => "Nothing was replaced.",
         };
         assert!(
@@ -820,9 +821,11 @@ fn the_check_by_path_refuses_before_the_roots_and_the_locks_are_made() {
         config: roots.config.path.clone(),
     }));
     let mut report = Vec::new();
+    let archive = dir.path().join("backup.tar.gz");
+    std::fs::write(&archive, b"no archive").unwrap();
     let refused = restore_checking(
         &roots,
-        &dir.path().join("backup.tar.gz"),
+        &archive,
         None,
         true,
         "0.1.0",
@@ -964,9 +967,11 @@ fn a_real_mount_below_the_state_root_refuses_before_any_change() {
             .unwrap();
         assert!(mounted.success());
         let mut report = Vec::new();
+        let archive = dir.path().join("backup.tar.gz");
+        std::fs::write(&archive, b"no archive").unwrap();
         let refused = restore_checking(
             &roots,
-            &dir.path().join("backup.tar.gz"),
+            &archive,
             None,
             true,
             "0.1.0",
@@ -1029,9 +1034,11 @@ fn two_missing_roots_below_two_binds_of_one_directory_refuse_before_any_change()
             runtime: decided(base.join("run")),
         };
         let mut report = Vec::new();
+        let archive = base.join("backup.tar.gz");
+        std::fs::write(&archive, b"no archive").unwrap();
         let refused = restore_checking(
             &roots,
-            &base.join("backup.tar.gz"),
+            &archive,
             None,
             true,
             "0.1.0",

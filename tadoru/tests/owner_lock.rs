@@ -169,6 +169,14 @@ fn with_output(dir: &Path, args: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// A file beside the roots that opens and is no archive: a restore of it gets past the open of its
+/// inputs, and stops where it reads the head of the archive.
+fn no_archive(dir: &Path) -> String {
+    let file = dir.join("no-archive.tar.gz");
+    std::fs::write(&file, b"no archive").expect("the file can be written");
+    file.display().to_string()
+}
+
 /// A data directory with a state root that holds `owner.sqlite` and no `owner.lock`, and a
 /// `node.toml` that a start serves. Each root has mode 0755, which a make of the roots narrows.
 fn older(dir: &Path) -> PathBuf {
@@ -202,8 +210,8 @@ fn the_lock_of_an_older_build_refuses_every_command() {
                 .expect("the older build holds it");
             connection
         });
+        let archive = no_archive(dir.path());
         let before = snapshot(dir.path());
-        let archive = dir.path().join("missing.tar.gz").display().to_string();
         let mut runs: Vec<Vec<String>> =
             vec![Vec::new(), vec!["restore".into(), archive, "--yes".into()]];
         runs.extend(
@@ -279,7 +287,7 @@ fn only_the_start_and_a_restore_make_the_lock_file() {
         }
     }
 
-    let archive = dir.path().join("missing.tar.gz").display().to_string();
+    let archive = no_archive(dir.path());
     match run(dir.path(), &["restore", &archive, "--yes"]) {
         Ended::Stopped(false, _) => {}
         other => panic!("a restore of no archive: {other:?}"),
@@ -305,8 +313,8 @@ fn an_unreadable_state_root_changes_no_root() {
     let state = older(dir.path());
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o300))
         .expect("the mode of the state root");
+    let archive = no_archive(dir.path());
     let before = snapshot(dir.path());
-    let archive = dir.path().join("missing.tar.gz").display().to_string();
     let mut runs: Vec<Vec<String>> =
         vec![Vec::new(), vec!["restore".into(), archive, "--yes".into()]];
     runs.extend(

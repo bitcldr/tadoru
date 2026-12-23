@@ -178,6 +178,7 @@ fn staged(
     std::fs::create_dir_all(&state_root).unwrap();
     let root = PinnedRoot::open(&state_root).unwrap();
     hooks::ASKED.with(|asked| asked.set(None));
+    let archive = inputs::Archive::opened(&archive).unwrap();
     let staged = stage_leaving_out(&root, &archive, "0.9.0", None, (WithoutMac::Refuse, leave));
     let asked = hooks::ASKED.with(std::cell::Cell::take);
     (staged.map_err(|refused| refused.error), asked, dir)

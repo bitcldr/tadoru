@@ -38,7 +38,7 @@ fn staged_into(target: &Path, archive: &Path, what: &What) -> Result<Staged, Sto
     let root = PinnedRoot::open(target).unwrap();
     stage_in(
         &root,
-        archive,
+        &inputs::Archive::opened(archive).unwrap(),
         "0.1.0",
         what.passphrase.as_ref(),
         WithoutMac::Refuse,
@@ -267,7 +267,7 @@ fn a_state_root_that_moved_under_its_pin_refuses_the_restore() {
     let fresh = folder(&target, 0o755);
     let error = stage_in(
         &root,
-        &archive,
+        &inputs::Archive::opened(&archive).unwrap(),
         "0.1.0",
         what.passphrase.as_ref(),
         WithoutMac::Refuse,

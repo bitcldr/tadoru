@@ -844,15 +844,18 @@ const SLACK_PER_ENTRY: u64 = 4096;
 
 /// Read the manifest without unpacking anything else.
 pub fn manifest_of(archive: &Path) -> Result<Manifest, StoreError> {
-    head_of(archive).map(|head| head.manifest)
+    head_of(&opened(archive)?).map(|head| head.manifest)
 }
 
-/// The head of the archive at `archive`: its manifest, the bytes that hold it, and its MAC
+fn opened(archive: &Path) -> Result<inputs::Archive, StoreError> {
+    inputs::Archive::opened(archive)
+        .map_err(|error| StoreError::failed("opening the archive", &error))
+}
+
+/// The head of `archive`: its manifest, the bytes that hold it, and its MAC
 /// ([`Head::read`]).
-fn head_of(archive: &Path) -> Result<Head, StoreError> {
-    let file = std::fs::File::open(archive)
-        .map_err(|error| StoreError::failed("opening the archive", &error))?;
-    Head::read(flate2::read::GzDecoder::new(file))
+fn head_of(archive: &inputs::Archive) -> Result<Head, StoreError> {
+    Head::read(flate2::read::GzDecoder::new(archive.read_from_start()))
 }
 
 /// A refusal of [`stage_in`] or [`stage_leaving_out`], with the fingerprint of the manifest that
@@ -1017,7 +1020,7 @@ pub fn stage_with(
 ) -> Result<Staged, StoreError> {
     staged_at(
         None,
-        archive,
+        &opened(archive)?,
         version,
         passphrase,
         (without_mac, names::Leave::Refuse, &mut None),
@@ -1028,7 +1031,7 @@ pub fn stage_with(
 /// place ([`staging::Place::state_root`]) with room for the files of the archive.
 pub fn stage_in(
     root: &PinnedRoot,
-    archive: &Path,
+    archive: &inputs::Archive,
     version: &str,
     passphrase: Option<&tadoru_core::Secret>,
     without_mac: WithoutMac,
@@ -1053,7 +1056,7 @@ pub fn stage_in(
 /// placed.
 pub fn stage_leaving_out(
     root: &PinnedRoot,
-    archive: &Path,
+    archive: &inputs::Archive,
     version: &str,
     passphrase: Option<&tadoru_core::Secret>,
     (without_mac, leave): (WithoutMac, names::Leave),
@@ -1075,7 +1078,7 @@ pub fn stage_leaving_out(
 /// The stage of [`stage_with`], in the state root `root` where one is given, else in `TMPDIR`.
 fn staged_at(
     root: Option<&PinnedRoot>,
-    archive: &Path,
+    archive: &inputs::Archive,
     version: &str,
     passphrase: Option<&tadoru_core::Secret>,
     (without_mac, leave, read): (WithoutMac, names::Leave, &mut Option<String>),
@@ -1195,9 +1198,8 @@ fn staged_at(
     };
     let room = allowed.saturating_sub(left_out_bytes);
     let directory = staging::for_restore(&place, room)?;
-    let file = std::fs::File::open(archive)
-        .map_err(|error| StoreError::failed("opening the archive", &error))?;
-    let mut reading = tar::Archive::new(flate2::read::GzDecoder::new(file).take(allowed));
+    let body = flate2::read::GzDecoder::new(archive.read_from_start());
+    let mut reading = tar::Archive::new(body.take(allowed));
     let unpacking = |error: std::io::Error| {
         StoreError::failed(
             "unpacking the archive",
@@ -3020,6 +3022,7 @@ mod acme_tests;
 pub mod acme;
 mod clock;
 mod hooks;
+pub mod inputs;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use hooks::stops;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]

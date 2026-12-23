@@ -14,6 +14,9 @@ use rustix::fs::{AtFlags, Mode, OFlags};
 use rustix::io::Errno;
 
 use super::PinnedRoot;
+use super::inputs::{Inputs, StartRefused};
+#[cfg(target_os = "linux")]
+use super::inputs::{looked_at, searched};
 #[cfg(not(target_os = "linux"))]
 use super::mount_walk;
 #[cfg(target_os = "linux")]
@@ -34,7 +37,7 @@ impl Root {
         }
     }
 
-    fn words(self) -> &'static str {
+    pub(in crate::backup) fn words(self) -> &'static str {
         match self {
             Self::State => "the state root",
             Self::Config => "the config root",
@@ -69,6 +72,9 @@ pub enum Unsupported {
     /// names in a root. Off Linux a root can carry an access control list, and no safe call reads
     /// it from the open root. On Linux the mode bits of the root tell it.
     NotSupportedHere { root: Root, path: PathBuf },
+    /// A probe of the check did not go, so the check left it: each path, with the error of its
+    /// removal.
+    ProbeStays(Vec<String>),
     /// What the check needs did not read.
     Unreadable {
         what: &'static str,
@@ -87,11 +93,15 @@ pub enum Shared {
     NoOwners,
 }
 
+/// `path` for the words of a refusal, with a control character written as its escape.
+pub(in crate::backup) fn shown(path: &Path) -> String {
+    path.display().to_string().escape_debug().to_string()
+}
+
 impl std::fmt::Display for Unsupported {
     /// The reason, then the sentence of the supported setup. The caller says what the restore
     /// changed, after this.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let shown = |path: &Path| path.display().to_string().escape_debug().to_string();
         match self {
             Self::Moved { root, path } => write!(
                 formatter,
@@ -147,6 +157,11 @@ impl std::fmt::Display for Unsupported {
                  change it. See \"The supported setup\" in manual/server/backup.md",
                 root.words(),
                 shown(path)
+            ),
+            Self::ProbeStays(left) => write!(
+                formatter,
+                "the check could not remove its probe, which stays: {}",
+                left.join(", ").escape_debug()
             ),
             Self::Unreadable { what, source } => write!(
                 formatter,
@@ -499,13 +514,17 @@ impl<'a> Held<'a> {
     }
 }
 
-/// Check by their paths that a restore into the state root `state_root` and the config root
-/// `config_root` runs in a setup that it supports, before the restore makes, narrows or locks
+/// Check by their paths that a restore of `inputs` into the state root `state_root` and the config
+/// root `config_root` runs in a setup that it supports, before the restore makes, narrows or locks
 /// anything: the rules of [`supported_setup`], for each root that stands. A root that is not there
 /// holds nothing yet, so only the path where the restore would make it is judged: it must not lie
 /// in the other root, by its path, by `..` from the directory above it that stands, or by its
 /// place in the mount table, the place of that directory with the rest of the path. So two
 /// missing roots that the restore would make as one directory, below two bind mounts of it, refuse.
+///
+/// Before the probes of the volumes, which are its first write, it looks for each input of the
+/// restore in the roots that stand. The answer is the directories that this user may not open, where
+/// it did not look.
 ///
 /// Off Linux the check refuses at once, by the path of the state root, before it opens or makes
 /// anything: [`supported_setup`] refuses every root there, so a restore there is not supported.
@@ -515,26 +534,39 @@ impl<'a> Held<'a> {
 ///
 /// # Errors
 ///
-/// The [`Unsupported`] of the first rule that fails.
-pub fn supported_setup_at(state_root: &Path, config_root: &Path) -> Result<(), Unsupported> {
+/// The [`Unsupported`] of the first rule that fails, and an input that is a file of a root, or an
+/// entry of a root that does not read.
+pub fn supported_setup_at(
+    state_root: &Path,
+    config_root: &Path,
+    inputs: &Inputs,
+) -> Result<Vec<PathBuf>, StartRefused> {
     if let Some(answer) = super::hooks::setup::taken() {
-        return answer.map(drop);
+        return Ok(answer.map(|_| Vec::new())?);
     }
-    checked_at(state_root, config_root)
+    checked_at(state_root, config_root, inputs)
 }
 
 /// [`supported_setup_at`] off Linux: refused by the path alone.
 #[cfg(not(target_os = "linux"))]
-fn checked_at(state_root: &Path, _config_root: &Path) -> Result<(), Unsupported> {
-    Err(Unsupported::NotSupportedHere {
+fn checked_at(
+    state_root: &Path,
+    _config_root: &Path,
+    _inputs: &Inputs,
+) -> Result<Vec<PathBuf>, StartRefused> {
+    Err(StartRefused::Setup(Unsupported::NotSupportedHere {
         root: Root::State,
         path: state_root.to_path_buf(),
-    })
+    }))
 }
 
 /// [`supported_setup_at`] on Linux, with no answer of a test.
 #[cfg(target_os = "linux")]
-fn checked_at(state_root: &Path, config_root: &Path) -> Result<(), Unsupported> {
+fn checked_at(
+    state_root: &Path,
+    config_root: &Path,
+    inputs: &Inputs,
+) -> Result<Vec<PathBuf>, StartRefused> {
     let found = [
         At::of(Root::State, state_root)?,
         At::of(Root::Config, config_root)?,
@@ -569,7 +601,7 @@ fn checked_at(state_root: &Path, config_root: &Path) -> Result<(), Unsupported> 
     // The place of each root: where it stands, or where the restore would make it, below the
     // directory above it that stands. Also where neither root stands.
     let place = |held: &Option<Held<'_>>, at: &At<'_>| match (held, at) {
-        (Some(held), _) => Ok((held.kernel.clone(), held.mount, PathBuf::new())),
+        (Some(held), _) => Ok::<_, Unsupported>((held.kernel.clone(), held.mount, PathBuf::new())),
         (
             None,
             At::Absent {
@@ -596,7 +628,7 @@ fn checked_at(state_root: &Path, config_root: &Path) -> Result<(), Unsupported> 
     let places =
         [&state_place, &config_place].map(|(real, id, rest)| (real.as_path(), *id, rest.as_path()));
     if mounts::places_overlap(&table, places).map_err(table_unreadable)? {
-        return Err(refused());
+        return Err(refused().into());
     }
     let above = |held: &Option<Held<'_>>, at: &At<'_>| match (held, at) {
         (Some(held), _) => held.kernel.clone(),
@@ -610,11 +642,17 @@ fn checked_at(state_root: &Path, config_root: &Path) -> Result<(), Unsupported> 
         if let Some(other) = other
             && holds(&one, other.identity).map_err(unreadable("the tree above a root"))?
         {
-            return Err(refused());
+            return Err(refused().into());
         }
     }
     for held in &standing {
         held.still()?;
+    }
+    // The last read before the first write: the probes make and remove names in the roots.
+    let mut passed_over = Vec::new();
+    for held in &standing {
+        let place = (held.root, held.descriptor, held.kernel.as_path());
+        passed_over.extend(searched(place, inputs, &looked_at)?);
     }
     for held in &standing {
         probed(held.descriptor, held.root, &held.kernel, &looked_up)?;
@@ -622,7 +660,7 @@ fn checked_at(state_root: &Path, config_root: &Path) -> Result<(), Unsupported> 
     for held in &standing {
         held.still()?;
     }
-    Ok(())
+    Ok(passed_over)
 }
 
 /// A root as the check by path finds it.
@@ -742,7 +780,7 @@ pub(in crate::backup) fn overlapping_paths(state: &Path, config: &Path) -> Resul
 }
 
 #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
-fn identity(stat: &rustix::fs::Stat) -> Identity {
+pub(in crate::backup) fn identity(stat: &rustix::fs::Stat) -> Identity {
     (stat.st_dev as u64, stat.st_ino as u64)
 }
 
@@ -833,10 +871,7 @@ fn probed(
     }
     match stays.is_empty() {
         true => found,
-        false => Err(Unsupported::Unreadable {
-            what: "the removal of a probe",
-            source: std::io::Error::other(format!("{} stays", stays.join(", "))),
-        }),
+        false => Err(Unsupported::ProbeStays(stays)),
     }
 }
 

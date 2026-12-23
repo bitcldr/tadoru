@@ -2330,6 +2330,10 @@ server running and says so in its output. It refuses a state root with no `state
 server starts once. Such an archive carries the revisions it
 checked, rather than every one on disk. [Backup and restore](backup.md) has the difference.
 
+Keep the archive and the passphrase file of a `restore` outside the state root and the config root,
+and move neither into them while it runs. The restore refuses a file of either root, as [Where to
+keep the archive](backup.md#where-to-keep-the-archive) says.
+
 Run `restore` as the user of the server. Run as root, it refuses a state root that another user
 owns, before it makes a root or takes the lock. The files it writes would be root's, and the server
 could not open them.

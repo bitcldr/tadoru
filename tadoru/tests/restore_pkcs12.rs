@@ -150,6 +150,7 @@ fn off_linux_the_binary_refuses_a_restore_with_its_reason() {
             .expect("the mode is set");
     }
     let archive = dir.join("backup.tar.gz");
+    std::fs::write(&archive, b"no archive").expect("the file is written");
     let refused = command(
         &dir,
         &["restore", archive.to_str().expect("a path"), "--yes"],

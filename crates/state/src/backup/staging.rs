@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags, Stat};
 use rustix::io::Errno;
 
+use super::inputs::Spared;
 use super::safe_path::safe_path;
 use super::{Message, StoreError, failed_at};
 
@@ -429,6 +430,7 @@ impl Folder {
             &self.folder,
             self.made,
             &self.path,
+            &mut Spared::default(),
         )
     }
 }
@@ -442,6 +444,7 @@ impl Drop for Folder {
                 &self.folder,
                 self.made,
                 &self.path,
+                &mut Spared::default(),
             );
         }
     }
@@ -478,9 +481,10 @@ fn removed(
     folder: &OwnedFd,
     made: (u64, u64),
     path: &Path,
+    spared: &mut Spared<'_>,
 ) -> Result<(), StoreError> {
     hooks::removing(path)?;
-    emptied(folder, path)?;
+    emptied(folder, path, spared)?;
     if named(parent, name) != Some(made) {
         return Err(StoreError::failed(
             "removing a staging folder",
@@ -495,8 +499,9 @@ fn removed(
 }
 
 /// Remove each entry of the open folder `folder`, which `path` names: each file and each link by
-/// `unlinkat`, each folder by its own descriptor, opened with no link followed, then `rmdir`.
-fn emptied(folder: &OwnedFd, path: &Path) -> Result<(), StoreError> {
+/// `unlinkat`, each folder by its own descriptor, opened with no link followed, then `rmdir`. It
+/// stops at an input of `spared`.
+fn emptied(folder: &OwnedFd, path: &Path, spared: &mut Spared<'_>) -> Result<(), StoreError> {
     let listing = rustix::fs::Dir::read_from(folder)
         .map_err(|error| failed_at("reading a staging folder", path, error))?;
     let mut names = Vec::new();
@@ -514,15 +519,34 @@ fn emptied(folder: &OwnedFd, path: &Path) -> Result<(), StoreError> {
         if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
             let child = rustix::fs::openat(folder, name.as_os_str(), FOLDER, Mode::empty())
                 .map_err(|error| failed_at("opening a staging folder", &shown, error))?;
-            emptied(&child, &shown)?;
+            emptied(&child, &shown, spared)?;
             rustix::fs::unlinkat(folder, name.as_os_str(), AtFlags::REMOVEDIR)
                 .map_err(|error| failed_at("removing a staging folder", &shown, error))?;
+        } else if spared.keeps(&stat, &shown) {
+            return Err(StoreError::failed("removing a staged file", &INPUT));
         } else {
             rustix::fs::unlinkat(folder, name.as_os_str(), AtFlags::empty())
                 .map_err(|error| failed_at("removing a staged file", &shown, error))?;
         }
+        spared.count_removed();
     }
     Ok(())
+}
+
+/// Why an entry stays that is an input of the restore. [`Spared::after`] has the words for the user.
+const INPUT: &str = "it is an input of this restore";
+
+/// The stale staging folders of a restore in its state root `place`, removed as [`stale`] removes
+/// them, but for the inputs of the restore that runs.
+///
+/// # Errors
+///
+/// An input that lies there now. The sweep stops before it, and the words name what went until then.
+pub fn stale_beside(
+    place: &Place,
+    inputs: &super::inputs::Inputs,
+) -> Result<Vec<Stale>, StoreError> {
+    swept(place, RESTORE_PREFIX, false, &mut Spared::of(inputs))
 }
 
 /// The stale folders of `prefix` in `place`, before a run makes its own. With `claim`, the folders
@@ -530,6 +554,15 @@ fn emptied(folder: &OwnedFd, path: &Path) -> Result<(), StoreError> {
 /// stays, with the test that kept it. Without, the folders of a restore in the state root, which
 /// the caller holds by its claim: each entry of the prefix goes, a link as a link.
 pub fn stale(place: &Place, prefix: &str, claim: bool) -> Result<Vec<Stale>, StoreError> {
+    swept(place, prefix, claim, &mut Spared::default())
+}
+
+fn swept(
+    place: &Place,
+    prefix: &str,
+    claim: bool,
+    spared: &mut Spared<'_>,
+) -> Result<Vec<Stale>, StoreError> {
     let listing = place.listing()?;
     let mut names = Vec::new();
     for entry in rustix::fs::Dir::read_from(&listing)
@@ -548,8 +581,11 @@ pub fn stale(place: &Place, prefix: &str, claim: bool) -> Result<Vec<Stale>, Sto
         let path = place.path.join(&name);
         let swept = match claim {
             true => claimed_stale(&listing, &name, &path),
-            false => unclaimed_swept(&listing, &name, &path),
+            false => unclaimed_swept(&listing, &name, &path, spared),
         };
+        spared
+            .after(&path, swept.is_ok())
+            .map_err(|why| StoreError::failed("removing a stale staging folder", &why))?;
         found.push(match swept {
             Ok(()) => Stale::Removed(path),
             Err(why) => Stale::Kept(path, why),
@@ -626,16 +662,25 @@ fn claimed_stale(listing: &OwnedFd, name: &OsStr, path: &Path) -> Result<(), Str
             ));
         }
     }
-    removed(listing, name, &folder, made, path).map_err(|error| error.to_string())
+    let none = &mut Spared::default();
+    removed(listing, name, &folder, made, path, none).map_err(|error| error.to_string())
 }
 
 /// Remove the entry `name` of the state root `listing`, a stale staging folder of a restore: a
 /// folder through its descriptor with no link followed, and anything else, a link too, by
-/// `unlinkat`.
-fn unclaimed_swept(listing: &OwnedFd, name: &OsStr, path: &Path) -> Result<(), String> {
+/// `unlinkat`. An input of `spared` stays.
+fn unclaimed_swept(
+    listing: &OwnedFd,
+    name: &OsStr,
+    path: &Path,
+    spared: &mut Spared<'_>,
+) -> Result<(), String> {
     let stat = rustix::fs::statat(listing, name, AtFlags::SYMLINK_NOFOLLOW)
         .map_err(|error| error.to_string())?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+        if spared.keeps(&stat, path) {
+            return Err(String::from(INPUT));
+        }
         return rustix::fs::unlinkat(listing, name, AtFlags::empty())
             .map_err(|error| std::io::Error::from(error).to_string());
     }
@@ -646,7 +691,7 @@ fn unclaimed_swept(listing: &OwnedFd, name: &OsStr, path: &Path) -> Result<(), S
     if made != id(&stat) {
         return Err(String::from("it changed while the run looked at it"));
     }
-    removed(listing, name, &folder, made, path).map_err(|error| error.to_string())
+    removed(listing, name, &folder, made, path, spared).map_err(|error| error.to_string())
 }
 
 /// The name of this host, by `uname`, which needs no `/proc` and holds on macOS too. It can be

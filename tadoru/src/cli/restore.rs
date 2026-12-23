@@ -1,7 +1,7 @@
 //! `tadoru restore`: an archive staged and held to the state root here, its preview, and the run
 //! with `--yes` that puts its files in place and records the revision of the restore.
 
-use super::archive::read_passphrase;
+use super::archive::passphrase_in;
 use super::config_command::setting_off_line;
 use super::restore_pkcs12::{Checked as Pkcs12Checked, Pkcs12Password};
 use super::restore_query_log::{query_log_source, redactions_reported, tree_lines};
@@ -13,6 +13,8 @@ use super::{
     ConfigManager, Owner, Path, PathBuf, Payload, RESTORE_WAY_OUT, Roots, claim_or_make, open_made,
     print_lines, restore_witness, skipped_names, skipped_names_at_restore,
 };
+use state::backup::Unsupported;
+use state::backup::inputs::{Inputs, StartRefused};
 use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
@@ -89,8 +91,12 @@ pub(super) fn restore_checking(
 ) -> Result<(), String> {
     let (without_mac, leave, pkcs12) = choices;
     let choices = (without_mac, leave);
+    // The archive and the passphrase file, opened once, before anything is read of the roots, and
+    // held open to the return. Every read of them goes through these files.
+    let inputs = Inputs::opened(archive, passphrase_file)
+        .map_err(|error| format!("this restore is refused: {error} Nothing was changed."))?;
     // Bound whole: the state root, the lock of the accounts and the claim are held to the return.
-    let claimed = claimed(roots)?;
+    let claimed = claimed(roots, &inputs, report)?;
     let setup = setup_checked(&claimed.pinned, roots, "changed")?;
     // A staged password of a change of the PKCS #12 file here is a password that the next start
     // can put in place, so the check of the password below cannot judge what the next start
@@ -99,7 +105,7 @@ pub(super) fn restore_checking(
     stage_checked(&claimed.pinned)?;
     let mut staged = staged_archive(
         (archive, &claimed.pinned, yes),
-        passphrase_file,
+        &inputs,
         version,
         choices,
         report,
@@ -114,7 +120,7 @@ pub(super) fn restore_checking(
     {
         return Err(format!(
             "this restore is refused: the archive holds {}, a staged password of a change of the \
-             PKCS #12 file, and no backup writes one. Nothing was changed.",
+             PKCS #12 file, and no backup writes one. {ROOTS_STAY}",
             entry.path.display()
         ));
     }
@@ -465,6 +471,11 @@ struct Claimed {
     _claim: Owner,
 }
 
+/// What a refusal says of the disk after the run made the roots and took its locks, and before it
+/// puts a file in place.
+pub(super) const ROOTS_STAY: &str = "This run replaced nothing. A root or a lock file that it made \
+                                     stays, and so does a mode that it gave one.";
+
 /// What a refusal under the mark of an earlier run of a restore says of the node, in place of
 /// "Nothing was replaced.": that run replaced files already.
 pub(super) const MARK_STAYS: &str = "The mark of this restore stays. The server does not start, and \
@@ -482,6 +493,9 @@ fn setup_checked(
     state::backup::supported_setup(pinned, &roots.config.path).map_err(|unsupported| {
         match done == "replaced" && state::backup::unfinished(pinned.path()) {
             true => format!("this restore is refused: {unsupported} {MARK_STAYS}"),
+            false if done == "changed" => {
+                format!("this restore is refused: {unsupported} {ROOTS_STAY}")
+            }
             false => format!("this restore is refused: {unsupported} Nothing was {done}."),
         }
     })
@@ -495,17 +509,23 @@ fn stage_checked(pinned: &state::backup::PinnedRoot) -> Result<(), String> {
         Ok(Some(file)) => Err(format!(
             "this restore is refused: {file} is a staged password of a change of the PKCS #12 \
              file that waits for its settle. Start the server once, or run tadoru secret set \
-             tls_pkcs12_password with the server stopped. Nothing was changed."
+             tls_pkcs12_password with the server stopped. {ROOTS_STAY}"
         )),
         Err(error) => Err(format!(
             "this restore is refused: secrets/node does not list, so whether a staged password is \
-             there is not known: {error}. Nothing was changed."
+             there is not known: {error}. {ROOTS_STAY}"
         )),
     }
 }
 
-/// The claim of the state root, the lock of the accounts, and the state root held open.
-fn claimed(roots: &Roots) -> Result<Claimed, String> {
+/// The claim of the state root, the lock of the accounts, and the state root held open, where none of
+/// `inputs` is a file of a root. A line of `report` names each directory of a root where the search
+/// for them could not look.
+fn claimed(
+    roots: &Roots,
+    inputs: &Inputs,
+    report: &mut dyn std::io::Write,
+) -> Result<Claimed, String> {
     // The lock of an older build first, before anything opens, makes or narrows a root: its
     // refusal changes nothing. The claim looks again.
     state::owner::refuse_older(&roots.state.path).map_err(|error| error.to_string())?;
@@ -520,11 +540,32 @@ fn claimed(roots: &Roots) -> Result<Claimed, String> {
         ),
         Err(_) => None,
     };
-    // The setup that a restore supports, by the paths of the roots, before a root is made or
-    // narrowed and before a lock file is made: a refusal leaves the disk as it was.
-    state::backup::supported_setup_at(&roots.state.path, &roots.config.path).map_err(
-        |unsupported| format!("this restore is refused: {unsupported} Nothing was changed."),
-    )?;
+    // The setup that a restore supports, by the paths of the roots, and no input of the run in a
+    // root, before a root is made or narrowed and before a lock file is made: a refusal leaves the
+    // disk as it was.
+    let passed_over =
+        state::backup::supported_setup_at(&roots.state.path, &roots.config.path, inputs).map_err(
+            |refused| {
+                let changed = match &refused {
+                    StartRefused::Setup(Unsupported::ProbeStays(_)) => {
+                        "Remove it by hand. Nothing else was changed."
+                    }
+                    _ => "Nothing was changed.",
+                };
+                format!("this restore is refused: {refused} {changed}")
+            },
+        )?;
+    for directory in passed_over {
+        reported(
+            report,
+            &format!(
+                "warning: {} does not open for this user, so the restore did not look for its \
+                 archive or its passphrase file there. Keep both outside the state root and the \
+                 config root",
+                directory.display()
+            ),
+        )?;
+    }
     // The directories first, then the lock. A restore is the one command whose
     // whole point is that the state root may not be there, and the lock lives in it.
     config::make_roots(roots).map_err(|error| error.to_string())?;
@@ -558,22 +599,26 @@ fn claimed(roots: &Roots) -> Result<Claimed, String> {
 }
 
 /// The archive staged, with the line of the revision that it holds and the line of a MAC that
-/// nothing checked. The passphrase is read here, and drops once the stage is made.
+/// nothing checked. The archive and the passphrase are read through `inputs`, and `archive` is for the
+/// words alone. The passphrase is read here, and drops once the stage is made.
 fn staged_archive(
     (archive, pinned, yes): (&Path, &state::backup::PinnedRoot, bool),
-    passphrase_file: Option<&Path>,
+    inputs: &Inputs,
     version: &str,
     choices: (state::backup::WithoutMac, state::backup::names::Leave),
     report: &mut dyn std::io::Write,
 ) -> Result<state::backup::Staged, String> {
-    let passphrase = read_passphrase(passphrase_file)?;
+    let passphrase = inputs
+        .passphrase_text()
+        .map(|(file, text)| passphrase_in(file, text))
+        .transpose()?;
     // The staging folders that a restore which stopped left in the state root: a run removes them
     // before it stages, under the claim of the state root, and a preview names them alone.
     let place =
         state::backup::staging::Place::state_root(pinned).map_err(|error| error.to_string())?;
     let prefix = state::backup::staging::RESTORE_PREFIX;
     let stale = match yes {
-        true => state::backup::staging::stale(&place, prefix, false)
+        true => state::backup::staging::stale_beside(&place, inputs)
             .map(|found| found.iter().map(ToString::to_string).collect()),
         false => state::backup::staging::left_in(&place, prefix).map(|found| {
             let said = |path: &PathBuf| {
@@ -593,8 +638,9 @@ fn staged_archive(
     // A refusal of the names, the pointer or the path of an entry of the archive is one that this
     // build gives on every volume, so where the mark of an earlier run stands it names the way out
     // of that run.
+    let held = inputs.archive();
     let staged =
-        state::backup::stage_leaving_out(pinned, archive, version, passphrase.as_ref(), choices)
+        state::backup::stage_leaving_out(pinned, held, version, passphrase.as_ref(), choices)
             .map_err(
                 |refused| match state::backup::names::unrestorable(&refused.error) {
                     true => {

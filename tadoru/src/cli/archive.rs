@@ -659,13 +659,20 @@ pub(super) fn read_passphrase(file: Option<&Path>) -> Result<Option<tadoru_core:
     let Some(file) = file else {
         return Ok(None);
     };
-    let text =
-        std::fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    passphrase_in(file, std::fs::read_to_string(file)).map(Some)
+}
+
+/// The passphrase in `text`, which was read from `file`, by the rules of [`read_passphrase`].
+pub(super) fn passphrase_in(
+    file: &Path,
+    text: std::io::Result<String>,
+) -> Result<tadoru_core::Secret, String> {
+    let text = text.map_err(|error| format!("{}: {error}", file.display()))?;
     let text = text.trim();
     if text.is_empty() {
         return Err(format!("{} is empty", file.display()));
     }
-    Ok(Some(tadoru_core::Secret::new(text)))
+    Ok(tadoru_core::Secret::new(text))
 }
 
 #[cfg(test)]
