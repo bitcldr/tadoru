@@ -255,6 +255,17 @@ test("a zone that is off and holds ANAME records gives the line of the zone that
   })
 })
 
+test("transfersNote names a secondary zone with no copy that it serves", () => {
+  const noCopy = { key: "zones.transfers.noCopy", values: {} }
+  assert.deepEqual(transfersNote(zone({ kind: "secondary", serving: "unloaded" })), noCopy)
+  assert.deepEqual(transfersNote(zone({ kind: "secondary", serving: "expired" })), noCopy)
+  // A zone that is off says so first.
+  assert.deepEqual(transfersNote(zone({ kind: "secondary", serving: "off" })), {
+    key: "zones.transfers.off",
+    values: {},
+  })
+})
+
 test("a zone at its files, an unsettled zone and a zone that serves as usual give no line", () => {
   assert.equal(transfersNote(zone({ serving: "at_files", reason: "x" })), null)
   assert.equal(transfersNote(zone({ serving: "unsettled", reason: "x" })), null)
@@ -264,7 +275,12 @@ test("a zone at its files, an unsettled zone and a zone that serves as usual giv
 
 test("each key that transfersNote gives is a row of ZONE_TRANSFERS_WORDS", () => {
   const keys = new Set(ZONE_TRANSFERS_WORDS.map(([key]) => key))
-  const notes = [zone({ serving: "off" }), zone({ serving: "stopped" }), zone({ anames: ANAMES })].map(transfersNote)
+  const notes = [
+    zone({ serving: "off" }),
+    zone({ serving: "stopped" }),
+    zone({ serving: "unloaded" }),
+    zone({ anames: ANAMES }),
+  ].map(transfersNote)
   for (const note of notes) {
     assert.ok(note !== null && keys.has(note.key), String(note?.key))
   }
@@ -283,6 +299,18 @@ test("an operator and an admin change the transfers of a primary zone that is no
 test("a zone that is off keeps its Edit", () => {
   assert.equal(canChangeTransfers(zone({ enabled: false, serving: "off" }), "operator"), true)
   assert.equal(transfersEdit(zone({ enabled: false, serving: "off" }), "operator"), "edit")
+})
+
+test("an operator and an admin change the transfers of a secondary zone and of a secondary catalog", () => {
+  const expected: Record<string, boolean> = { admin: true, operator: true, viewer: false, null: false }
+  for (const role of ROLES) {
+    for (const kind of ["secondary", "secondary_catalog"] as const) {
+      assert.equal(canChangeTransfers(zone({ kind, state: "static" }), role), expected[String(role)], String(role))
+      assert.equal(transfersEdit(zone({ kind, state: "static" }), role), expected[String(role)] ? "edit" : "none")
+    }
+    // A member of a secondary catalog has no panel, so nobody changes its transfers there.
+    assert.equal(canChangeTransfers(zone({ kind: "secondary", made_by: "cat" }), role), false, String(role))
+  }
 })
 
 test("nobody changes the transfers of a frozen zone or of a stub", () => {

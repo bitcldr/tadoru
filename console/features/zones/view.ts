@@ -10,6 +10,7 @@ import type { Phrase } from "../../lib/phrase.ts"
 import { splitRecord, withoutFinalDot, zoneName } from "../../lib/record-line.ts"
 import { canWrite, type Role } from "../../lib/session/store.ts"
 import { canChangeRecords, canChangeZone } from "../../lib/zone-rights.ts"
+import { copiesZone } from "./refresh.ts"
 
 // The word of a state. A state that the console does not know gets the key
 // `zones.stateWord.other`, with the word of the server. A `null` color is
@@ -354,6 +355,16 @@ export function transfersTab(kind: string | undefined): ZoneTab | undefined {
   return kind === "primary" ? "settings" : undefined
 }
 
+// True where the page of the zone has the panel "Transfers and NOTIFY": a
+// primary, a catalog zone, and a secondary zone or a secondary catalog, which
+// pass their copy on. A member of a secondary catalog has none: a rule that
+// its own file leaves out comes from its catalog, not from the DNS settings,
+// so the panel would name the wrong source.
+export function hasTransfers(zone: Pick<ZoneRow, "kind" | "made_by">): boolean {
+  if (zone.kind === "primary" || zone.kind === "catalog") return true
+  return copiesZone(zone.kind) && zone.made_by === undefined
+}
+
 // The id of the panel "Transfers and NOTIFY" on the page of a zone, which a
 // link with ?panel=transfers opens.
 export const TRANSFERS_PANEL_ID = "zone-transfers"
@@ -365,22 +376,22 @@ export const TRANSFERS_PANEL_ID = "zone-transfers"
 // take the key out of the address, then scroll to the panel, focus it and
 // mark it. "drop": take the key out, and move no focus, because the page shows
 // no such panel: a word that the console does not know, a zone that is gone,
-// a first read that failed, a stub or a secondary zone, which have no
-// transfers panel, or an OpenAPI document that does not read, which the panel
+// a first read that failed, a zone with no transfers panel (hasTransfers),
+// or an OpenAPI document that does not read, which the panel
 // needs. A later read that fails keeps the zone that the page had, so the
 // panel still shows.
 export type PanelStep = "none" | "wait" | "show" | "drop"
 
 export function panelStep(
   panel: string | undefined,
-  read: { zone: Pick<ZoneRow, "kind"> | null; problem: Problem | null; reading: boolean },
+  read: { zone: Pick<ZoneRow, "kind" | "made_by"> | null; problem: Problem | null; reading: boolean },
   api: "loading" | "error" | "ready",
 ): PanelStep {
   if (panel === undefined) return "none"
   if (panel !== "transfers") return "drop"
   if (read.problem !== null && zoneGone(read.problem)) return "drop"
   if (read.zone === null) return read.problem !== null && !read.reading ? "drop" : "wait"
-  if (read.zone.kind !== "primary" && read.zone.kind !== "catalog") return "drop"
+  if (!hasTransfers(read.zone)) return "drop"
   if (api === "loading") return "wait"
   return api === "ready" ? "show" : "drop"
 }

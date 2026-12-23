@@ -16,9 +16,10 @@ import { copyMoved, type RefreshLine, type RefreshWords, refreshStep } from "@/f
 // answer stays after that read, and goes with "Read again" of the page or a
 // change of the zone (`clear`). `asking` is true from the click to the
 // answer, so a second click sends nothing. `words` names the kind whose words
-// the line takes. A secondary zone shows its records too: where the read
-// after the ask holds another copy, the records read again from their first
-// page, as "Read again" reads them.
+// the line takes. `ask(true)` asks a secondary zone for its whole zone, and
+// its line takes the words of a whole transfer. A secondary zone shows its
+// records too: where the read after the ask holds another copy, the records
+// read again from their first page, as "Read again" reads them.
 export function useRefreshNow({ id, name, words }: { id: string; name: string; words: RefreshWords }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -28,7 +29,7 @@ export function useRefreshNow({ id, name, words }: { id: string; name: string; w
   const [line, setLine] = useState<RefreshLine | null>(null)
   const inFlight = useRef(false)
 
-  async function ask() {
+  async function ask(full = false) {
     if (inFlight.current) return
     inFlight.current = true
     setAsking(true)
@@ -36,9 +37,9 @@ export function useRefreshNow({ id, name, words }: { id: string; name: string; w
     // where the zone is gone.
     const read = (key: readonly unknown[]) => void client.invalidateQueries({ queryKey: key, exact: true })
     try {
-      const result = await refreshZone(id, alive())
+      const result = await refreshZone(id, alive(), undefined, full)
       if (alive().aborted) return
-      const step = refreshStep(result, words)
+      const step = refreshStep(result, full ? "whole" : words)
       if (step.kind === "gone") {
         info(t("zones.gone", { name }))
         read(keys.zones)

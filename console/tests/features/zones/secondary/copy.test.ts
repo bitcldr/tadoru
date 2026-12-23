@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { SecondaryRow } from "../../../../lib/api/zones.ts"
-import { secondaryPanel } from "../../../../features/zones/secondary/copy.ts"
+import { secondaryPanel, zonemdLine } from "../../../../features/zones/secondary/copy.ts"
 import { withZone } from "../../../helpers.ts"
 
 // 2026-12-23 14:44:17 UTC, in seconds: the end of the first transfer of a secondary of a
@@ -158,4 +158,72 @@ test("a zone that the task does not follow shows no try, and a check whose time 
   assert.equal(panel.refreshFrom, null)
   assert.equal(utc(COPIED, (AT + 3600) * 1000).nextCheck?.passed, true)
   assert.equal(utc(COPIED, (AT + 60) * 1000).refreshFrom, null)
+})
+
+const CHECKED = { at: AT, serial: 1, dnssec: false, detail: "the SHA-384 digest of 3 records matches" }
+
+test("the last ZONEMD check gives its outcome, the copy that it checked, the words of the server and the setting", () => {
+  const verified = utc({ ...COPIED, zonemd: "require", verification: { ...CHECKED, outcome: "verified" } }).zonemd
+  assert.deepEqual(verified, {
+    check: { word: { key: "zones.secondary.zonemd.outcome.verified", values: {} }, color: "pine" },
+    of: { serial: 1, at: "2026-12-23 14:44:17" },
+    detail: "the SHA-384 digest of 3 records matches",
+    setting: {
+      key: "zones.secondary.zonemd.inFile",
+      policy: { key: "zones.secondary.zonemd.policy.require", values: {} },
+    },
+  })
+  const absent = zonemdLine({ ...COPIED, verification: { ...CHECKED, outcome: "absent" } }, "verify")
+  assert.deepEqual(absent.check, { word: { key: "zones.secondary.zonemd.outcome.absent", values: {} }, color: null })
+  assert.deepEqual(absent.setting, {
+    key: "zones.secondary.zonemd.inDns",
+    policy: { key: "zones.secondary.zonemd.policy.verify", values: {} },
+  })
+  const unsupported = zonemdLine({ ...COPIED, verification: { ...CHECKED, outcome: "unsupported" } }, null)
+  assert.equal(unsupported.check.color, "ochre")
+  assert.deepEqual(unsupported.setting, { key: "zones.secondary.zonemd.fromDns", policy: null })
+  const later = zonemdLine({ ...COPIED, verification: { ...CHECKED, outcome: "skipped" as "absent" } }, null)
+  assert.deepEqual(later.check, {
+    word: { key: "zones.secondary.zonemd.outcome.other", values: { state: "skipped" } },
+    color: "ochre",
+  })
+})
+
+test("a refused copy names its reason, and a reason of the check of the root shows as it comes", () => {
+  for (const reason of ["absent", "unsupported", "digest", "serial", "length", "twice", "malformed", "soa"] as const) {
+    const line = zonemdLine({ ...COPIED, verification: { ...CHECKED, outcome: "refused", reason } }, null)
+    assert.deepEqual(line.check, {
+      word: { key: `zones.secondary.zonemd.refused.${reason}`, values: {} },
+      color: "crimson",
+    })
+  }
+  const root = zonemdLine({ ...COPIED, verification: { ...CHECKED, outcome: "refused", reason: "signature" } }, null)
+  assert.deepEqual(root.check.word, { key: "zones.secondary.zonemd.refused.other", values: { reason: "signature" } })
+})
+
+test("with no check, the row says Off where the setting in force is off, and No check yet else", () => {
+  const word = (row: SecondaryRow, inDns: "off" | "verify" | null) => zonemdLine(row, inDns).check.word.key
+  assert.equal(word({ ...COPIED, zonemd: "off" }, "verify"), "zones.secondary.zonemd.off")
+  assert.equal(word({ ...COPIED, zonemd: null }, "off"), "zones.secondary.zonemd.off")
+  assert.equal(word({ ...COPIED, zonemd: null }, "verify"), "zones.secondary.zonemd.notYet")
+  assert.equal(word({ ...COPIED, zonemd: "verify" }, "off"), "zones.secondary.zonemd.notYet")
+  // While the DNS settings read, the setting in force is not known.
+  assert.equal(word({ ...COPIED, zonemd: null }, null), "zones.secondary.zonemd.notYet")
+  assert.equal(zonemdLine({ ...COPIED, zonemd: null }, "off").of, null)
+})
+
+test("a read that could not read zone.toml says that the setting did not read", () => {
+  const unread: SecondaryRow = { ...COPIED }
+  delete unread.zonemd
+  const line = zonemdLine(unread, "off")
+  assert.deepEqual(line.setting, { key: "zones.secondary.zonemd.unread", policy: null })
+  assert.equal(line.check.word.key, "zones.secondary.zonemd.notYet")
+})
+
+test("the ZONEMD row shows where the task follows the zone or where a check is in the read", () => {
+  assert.notEqual(secondaryPanel(COPIED).zonemd, null)
+  const unfollowed: SecondaryRow = { ...COPIED }
+  delete unfollowed.running
+  assert.equal(secondaryPanel(unfollowed).zonemd, null)
+  assert.notEqual(secondaryPanel({ ...unfollowed, verification: { ...CHECKED, outcome: "absent" } }).zonemd, null)
 })

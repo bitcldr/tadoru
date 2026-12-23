@@ -96,6 +96,7 @@ export const ZONE_TRANSFERS_WORDS: readonly (readonly [string, string])[] = [
     "zones.transfers.stopped",
     "The zone is stopped. A transfer gets SERVFAIL, the answer that says that the server failed, and the zone sends no NOTIFY.",
   ],
+  ["zones.transfers.noCopy", "The zone serves no copy, so a transfer fails until it serves one."],
   [
     "zones.transfers.aname",
     "This zone holds ANAME records. No transfer carries them, so the server refuses every transfer of it and sends no NOTIFY.",

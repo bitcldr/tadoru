@@ -41,9 +41,16 @@ export function copyMoved(before: CopyRead | undefined, after: CopyRead | undefi
   )
 }
 
-// Whose words the lines take: a stub asks for its servers, and a secondary
-// zone for its copy.
-export type RefreshWords = "stub" | "secondary"
+// "Transfer the whole zone" asks a secondary zone or a secondary catalog for
+// its whole zone, with no check of the serial first, for the same roles and
+// the same zones as "Refresh now". A stub has no zone to transfer.
+export function canTransferWhole(zone: Pick<ZoneRow, "kind" | "enabled" | "stub">, role: Role | null): boolean {
+  return copiesZone(zone.kind) && canRefresh(zone, role)
+}
+
+// Whose words the lines take: a stub asks for its servers, a secondary zone
+// for its copy, and `whole` for its whole zone.
+export type RefreshWords = "stub" | "secondary" | "whole"
 
 export function refreshWords(kind: ZoneRow["kind"]): RefreshWords {
   return kind === "stub" ? "stub" : "secondary"
@@ -66,13 +73,25 @@ const ZONE_OFF = "/problems/zone-off"
 const REFRESH_BUSY = "/problems/refresh-busy"
 const NOT_RUNNING = "/problems/refresh-not-running"
 
+// The answers whose lines a whole transfer words in its own way. While a try
+// runs, the task starts nothing and keeps no mark of the ask, so the whole
+// transfer does not come after it. An ask that waits for a free place marks
+// the zone, and the try that it starts is whole. Each other answer takes the
+// line of "Refresh now" of a secondary zone.
+const WHOLE_LINES: ReadonlySet<string> = new Set(["started", "queued", "running"])
+
+function lineKey(words: RefreshWords, key: string): string {
+  if (words !== "whole") return `zones.${words}.refreshNow.${key}`
+  return WHOLE_LINES.has(key) ? `zones.secondary.wholeNow.${key}` : `zones.secondary.refreshNow.${key}`
+}
+
 // The step of the answer to an ask. The server owns the minute between two
 // tries: an ask inside it starts nothing, and the line names the time from
 // which an ask can start one.
 export function refreshStep(result: Result<RefreshAsked>, words: RefreshWords): RefreshStep {
   const line = (tone: "pine" | "ochre" | "crimson", key: string, values: Phrase["values"] = {}): RefreshStep => ({
     kind: "line",
-    line: { tone, phrase: { key: `zones.${words}.refreshNow.${key}`, values } },
+    line: { tone, phrase: { key: lineKey(words, key), values } },
   })
   if (result.ok) {
     const { started, running, queued, next_refresh_at: next } = result.data

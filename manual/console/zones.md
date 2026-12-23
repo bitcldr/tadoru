@@ -325,8 +325,9 @@ The page of a primary zone has two tabs under the header:
 The address keeps the open tab and the search, so you can send a link or keep a bookmark.
 
 A secondary zone has the header, such as "Secondary. Serves its copy. Serial 1. 3 records.", the
-panel of its copy ([A secondary zone](#a-secondary-zone)), and its records below. Nobody can change
-its records here, because they come from its primaries. A stub zone has the header, such as "Stub,
+panel of its copy ([A secondary zone](#a-secondary-zone)), the panel "Transfers and NOTIFY"
+([Transfers and NOTIFY](#transfers-and-notify)), and its records below. Nobody can change its
+records here, because they come from its primaries. A secondary catalog has the same panels. A stub zone has the header, such as "Stub,
 learned from its primaries.", and the panel below. It has no records and no download. An operator and an admin see the menu button with one item,
 "Change kind" ([Change the kind of a zone](#change-the-kind-of-a-zone)). A catalog zone has the tabs "Members" and "Records"
 ([A catalog zone](#a-catalog-zone)). A local root has the header, its panel, the gray line of its
@@ -457,6 +458,23 @@ that waits for the refresh task, has no tries, so these rows are not there:
 - "Refresh runs": a try runs now. Click "Read again" a moment later for its result.
 - "Refresh now works from": the time from which "Refresh now" can start a try. The row is there
   only while that time is ahead.
+- "ZONEMD check": the last check of a copy against its ZONEMD record. A ZONEMD record holds a
+  digest of the whole zone, from its publisher. The row shows what the check decided:
+  - "Matches its ZONEMD record" in green: the copy is the zone that its publisher hashed.
+  - "No ZONEMD record": the copy has none, and the setting lets it load.
+  - "Not checked: this server cannot check its ZONEMD records" in yellow-brown: the records use a
+    scheme or an algorithm that this server does not check, and the setting lets the copy load.
+  - "Refused" in red, with the reason, such as "Refused: the digest does not match the records".
+    The zone keeps the copy that it had. [A copy fails its ZONEMD
+    verification](../server/troubleshooting.md#a-copy-fails-its-zonemd-verification) says what to
+    do for each reason.
+  - "Off: no copy is checked": the setting in force is Off.
+  - "No check yet in this run of the server": no copy was checked since the server started.
+
+  Under it are the serial of the copy that it checked, the time of the check, and the words of the
+  server. The last line names the setting in force: "Verify" checks a copy that has a ZONEMD
+  record, "Require" refuses a copy without one that matches, and "Off" checks nothing. The line
+  says whether it comes from `zone.toml` of the zone or from the DNS settings.
 
 ### Refresh a secondary zone now
 
@@ -480,6 +498,27 @@ once, and a line under the button says what the server did:
 
 The line stays until you click "Read again" or change the zone. A zone that is off has no "Refresh
 now". A viewer sees the rows and no button.
+
+### Transfer the whole zone again
+
+"Refresh now" copies only a newer serial, and an IXFR can bring only the changes. A whole transfer
+asks for every record, with no check of the serial first. An operator and an admin see "Transfer
+the whole zone" beside "Refresh now". Click it, then "Transfer the whole zone" in the question.
+
+- If the records are the same, the zone keeps its copy, and "Found current" and "Copy expires"
+  move.
+- If the primary changed its records and kept its serial, the server refuses the new records,
+  because one serial never names two contents. "Last try" says so. Use the button to find such a
+  primary, then raise the serial on the primary, so that the next try copies the records.
+- If the transfer fails, nothing changes for the zone.
+
+The line under the buttons says what the server did, as for "Refresh now", with three lines of its
+own:
+
+- "The whole transfer started": click "Read again" in a moment to see the result in "Last try".
+- "The whole transfer waits for a free place": it starts at the next free place.
+- "A refresh runs already, so the whole transfer did not start": the server does not keep the ask
+  for later. Click again when the refresh ends.
 
 ## A catalog zone
 
@@ -685,6 +724,14 @@ operator and an admin change both settings with "Edit"
 file `zones/<zone-id>/zone.toml` of the [config root](../server/glossary.md#config-root), the directory that holds the settings files of
 the server.
 
+A primary zone has the panel in its tab "Settings", and a catalog zone beside its members. A
+secondary zone and a secondary catalog have it under the panel of their copy, because they can pass
+their copy on to other secondary servers. A secondary catalog also shows the two lines of a catalog
+under the rows: the ochre line when no secondary can read it, and the line of its `query_from`
+([A catalog zone](#a-catalog-zone)). With no `query_from`, it answers only this host, as a catalog
+does. A member of a secondary catalog has no panel: a rule that its own `zone.toml` does not write
+comes from its catalog, not from the DNS page.
+
 A line of the box "Not removed" on the [Shared keys](shared-keys.md#remove-a-key) page opens the
 page of a zone at this panel. The page scrolls to the panel, gives it the focus and marks it for a
 moment.
@@ -739,6 +786,8 @@ A line under the rows says when the server does not transfer the zone:
 - "The zone is off. It transfers to nobody and sends no NOTIFY."
 - "The zone is stopped. A transfer gets SERVFAIL, the answer that says that the server failed,
   and the zone sends no NOTIFY."
+- "The zone serves no copy, so a transfer fails until it serves one.": a secondary zone with no
+  copy yet, or whose copy expired.
 - "This zone holds ANAME records. No transfer carries them, so the server refuses every transfer
   of it and sends no NOTIFY."
 

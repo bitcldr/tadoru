@@ -18,6 +18,7 @@ import type { Phrase } from "../../../lib/phrase.ts"
 import { canWrite, type Role } from "../../../lib/session/store.ts"
 import { canChangeZone } from "../../../lib/zone-rights.ts"
 import { KEPT_NOWHERE } from "../records/records-outcome.ts"
+import { copiesZone } from "../refresh.ts"
 
 // One row of the panel, in the order of the panel.
 export type TransfersRow = "transfer" | "notify" | "servedSerial" | "firstSerial"
@@ -156,21 +157,26 @@ export const CHOICE_WORDS = {
 } as const
 
 // The line under the rows, by the first rule that holds: a zone that is
-// off, a zone that is stopped, then a zone with ANAME records, which no
-// transfer carries. The server documents no rule for the other values of
-// `serving`, so they give no line, as a zone that serves as usual does.
+// off, a zone that is stopped, a secondary zone with no copy that it serves,
+// then a zone with ANAME records, which no transfer carries. The server
+// documents no rule for the other values of `serving`, so they give no line,
+// as a zone that serves as usual does.
 export function transfersNote(zone: Pick<ZoneRow, "serving" | "anames">): Phrase | null {
   if (zone.serving === "off") return { key: "zones.transfers.off", values: {} }
   if (zone.serving === "stopped") return { key: "zones.transfers.stopped", values: {} }
+  if (zone.serving === "unloaded" || zone.serving === "expired") return { key: "zones.transfers.noCopy", values: {} }
   if (zone.anames !== undefined && zone.anames.length > 0) return { key: "zones.transfers.aname", values: {} }
   return null
 }
 
 // An `operator` or an `admin` changes the settings of a primary zone that is
-// not frozen, because the route refuses a stub and a frozen zone. A zone
-// that is off can change them.
-export function canChangeTransfers(zone: Pick<ZoneRow, "kind" | "state">, role: Role | null): boolean {
-  return role !== null && canChangeZone(zone, role)
+// not frozen, of a catalog zone, and of a secondary zone or a secondary
+// catalog, because the route refuses a stub and a frozen zone. A secondary
+// is never frozen. A member of a secondary catalog has no panel. A zone that
+// is off can change them.
+export function canChangeTransfers(zone: Pick<ZoneRow, "kind" | "state" | "made_by">, role: Role | null): boolean {
+  if (role === null) return false
+  return canChangeZone(zone, role) || (canWrite(role) && copiesZone(zone.kind) && zone.made_by === undefined)
 }
 
 // What the panel offers in its header: "Edit" where canChangeTransfers
@@ -178,7 +184,7 @@ export function canChangeTransfers(zone: Pick<ZoneRow, "kind" | "state">, role: 
 // zone, and nothing for a viewer and for a stub.
 export type TransfersEdit = "edit" | "thawFirst" | "none"
 
-export function transfersEdit(zone: Pick<ZoneRow, "kind" | "state">, role: Role | null): TransfersEdit {
+export function transfersEdit(zone: Pick<ZoneRow, "kind" | "state" | "made_by">, role: Role | null): TransfersEdit {
   if (canChangeTransfers(zone, role)) return "edit"
   // A writer of a primary zone that cannot change it holds a frozen zone.
   return role !== null && canWrite(role) && zone.kind === "primary" ? "thawFirst" : "none"

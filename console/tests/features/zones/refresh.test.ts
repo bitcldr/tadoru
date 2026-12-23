@@ -4,7 +4,14 @@ import { test } from "node:test"
 import type { Result } from "../../../lib/api/client.ts"
 import type { Problem } from "../../../lib/api/problem.ts"
 import type { RefreshAsked, StubRow, ZoneRow } from "../../../lib/api/zones.ts"
-import { canRefresh, copiesZone, copyMoved, refreshStep, refreshWords } from "../../../features/zones/refresh.ts"
+import {
+  canRefresh,
+  canTransferWhole,
+  copiesZone,
+  copyMoved,
+  refreshStep,
+  refreshWords,
+} from "../../../features/zones/refresh.ts"
 import { stubPanel } from "../../../features/zones/stub/stub.ts"
 import { withZone } from "../../helpers.ts"
 
@@ -18,7 +25,7 @@ const refused = (status: number, type: string): Result<RefreshAsked> => ({
   problem: { status, type: `/problems/${type}`, title: type } satisfies Problem,
 })
 
-const lineKey = (result: Result<RefreshAsked>, words: "stub" | "secondary" = "stub") => {
+const lineKey = (result: Result<RefreshAsked>, words: "stub" | "secondary" | "whole" = "stub") => {
   const step = refreshStep(result, words)
   return step.kind === "line" && "phrase" in step.line ? [step.line.tone, step.line.phrase.key] : step.kind
 }
@@ -185,4 +192,39 @@ test("copyMoved is true where a read of a secondary zone holds another serial or
   assert.equal(copyMoved(zone({}), zone({ serial: 2 })), false)
   const catalog = (serial: number) => ({ ...secondary(serial, 100), kind: "secondary_catalog" as const })
   assert.equal(copyMoved(catalog(1), catalog(2)), true)
+})
+
+test("a whole transfer words its start, its wait and a try that runs, and takes the lines of a secondary zone else", () => {
+  assert.deepEqual(lineKey(asked({ started: true, running: true }), "whole"), [
+    "pine",
+    "zones.secondary.wholeNow.started",
+  ])
+  assert.deepEqual(lineKey(asked({ queued: true }), "whole"), ["ochre", "zones.secondary.wholeNow.queued"])
+  assert.deepEqual(lineKey(asked({ running: true }), "whole"), ["ochre", "zones.secondary.wholeNow.running"])
+  assert.deepEqual(lineKey(asked({}), "whole"), ["ochre", "zones.secondary.refreshNow.floorSoon"])
+  assert.deepEqual(lineKey(refused(409, "zone-pending"), "whole"), ["ochre", "zones.secondary.refreshNow.pending"])
+  assert.deepEqual(lineKey(refused(503, "refresh-not-running"), "whole"), [
+    "crimson",
+    "zones.secondary.refreshNow.notRunning",
+  ])
+  assert.equal(lineKey(refused(409, "zone-off"), "whole"), "read")
+  const floor = withZone("UTC", () => refreshStep(asked({ next_refresh_at: 1_795_680_060 }), "whole"))
+  assert.deepEqual(floor, {
+    kind: "line",
+    line: { tone: "ochre", phrase: { key: "zones.secondary.refreshNow.floor", values: { time: "08:01:00" } } },
+  })
+})
+
+test("canTransferWhole is for a writing role on a secondary zone or a secondary catalog that is on", () => {
+  for (const kind of ["secondary", "secondary_catalog"] as const) {
+    const copied = zone({ kind, stub: undefined })
+    assert.equal(canTransferWhole(copied, "operator"), true, kind)
+    assert.equal(canTransferWhole(copied, "admin"), true, kind)
+    assert.equal(canTransferWhole(copied, "viewer"), false, kind)
+    assert.equal(canTransferWhole(copied, null), false, kind)
+    assert.equal(canTransferWhole({ ...copied, enabled: false }, "admin"), false, kind)
+  }
+  // A learned stub can refresh, and has no zone to transfer.
+  assert.equal(canRefresh(zone({}), "admin"), true)
+  assert.equal(canTransferWhole(zone({}), "admin"), false)
 })

@@ -517,6 +517,21 @@ test("refreshZone sends POST with the forgery token, no key, no If-Match and no 
   assert.deepEqual(result, { ok: true, data: asked, etag: undefined })
 })
 
+test("refreshZone with full sends the body that asks for the whole zone, with no key and no If-Match", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const asked = { zone: "sec", started: true, running: true, queued: false, next_refresh_at: 1_795_680_060 }
+  const { calls, send } = stubFetch(() => json(asked, 202))
+  const result = await refreshZone("sec", undefined, send, true)
+  assert.equal(calls[0]?.url, "/api/zones/sec/refresh")
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("content-type"), "application/json")
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.equal(headers.get("idempotency-key"), null)
+  assert.equal(headers.get("if-match"), null)
+  assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { full: true })
+  assert.deepEqual(result, { ok: true, data: asked, etag: undefined })
+})
+
 test("refreshZone gives the problem of a refusal", async () => {
   const { send } = stubFetch(() => problem(503, { type: "/problems/refresh-busy", title: "The queue is full" }))
   const result = await refreshZone("corp-example", undefined, send)

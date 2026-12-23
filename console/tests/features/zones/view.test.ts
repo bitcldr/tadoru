@@ -17,6 +17,7 @@ import {
   needsAddresses,
   oneLabel,
   kindWord,
+  hasTransfers,
   panelStep,
   transfersTab,
   readsRecords,
@@ -474,11 +475,21 @@ test("panelStep drops the key for a zone that is gone and for a first read that 
 })
 
 test("panelStep drops the key where the page shows no transfers panel", () => {
-  for (const kind of ["stub", "secondary"] as const) {
-    assert.equal(panelStep("transfers", { zone: zone({ kind }), problem: null, reading: false }, "ready"), "drop")
-    assert.equal(panelStep("transfers", { zone: zone({ kind }), problem: null, reading: false }, "loading"), "drop")
+  const member = zone({ kind: "secondary", made_by: "cat" })
+  for (const shown of [zone({ kind: "stub" }), zone({ kind: "local_root" }), member]) {
+    assert.equal(panelStep("transfers", { zone: shown, problem: null, reading: false }, "ready"), "drop")
+    assert.equal(panelStep("transfers", { zone: shown, problem: null, reading: false }, "loading"), "drop")
   }
   assert.equal(panelStep("transfers", { zone: zone(), problem: null, reading: false }, "error"), "drop")
+})
+
+test("a secondary zone and a secondary catalog have the transfers panel, and a member of a catalog has none", () => {
+  for (const kind of ["primary", "catalog", "secondary", "secondary_catalog"] as const) {
+    assert.equal(hasTransfers(zone({ kind })), true, kind)
+    assert.equal(panelStep("transfers", { zone: zone({ kind }), problem: null, reading: false }, "ready"), "show")
+  }
+  for (const kind of ["stub", "local_root"] as const) assert.equal(hasTransfers(zone({ kind })), false, kind)
+  assert.equal(hasTransfers(zone({ kind: "secondary", made_by: "cat" })), false)
 })
 
 // The local root: a copy of the root zone that the walk of the resolver reads in place of the root

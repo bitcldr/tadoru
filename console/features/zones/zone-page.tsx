@@ -35,7 +35,7 @@ import { sweepLine } from "@/features/zones/expiry-sweep"
 import { useClockResume } from "@/features/zones/use-clock-resume"
 import { ConvertPanel } from "@/features/zones/convert/convert-panel"
 import { useConvert } from "@/features/zones/convert/use-convert"
-import { canRefresh, copiesZone, refreshWords } from "@/features/zones/refresh"
+import { canRefresh, canTransferWhole, copiesZone, refreshWords } from "@/features/zones/refresh"
 import { useRefreshNow } from "@/features/zones/use-refresh-now"
 import { ZoneMenu } from "@/features/zones/zone-menu"
 import { zoneNames } from "@/features/zones/catalog/catalog"
@@ -51,6 +51,7 @@ import { useZoneChange } from "@/features/zones/use-zone-change"
 import { useFindPanel } from "@/features/zones/use-find-panel"
 import { exportChange, recordsQuery, recordsView, zoneQuery } from "@/features/zones/reads"
 import { keys as cacheKeys } from "@/lib/api/keys"
+import { settingsQuery } from "@/lib/api/settings"
 import { type RecordLine, type ZonesRead, zonesQuery } from "@/lib/api/zones"
 import { downloadText } from "@/lib/download"
 import { failed } from "@/lib/feedback/toast"
@@ -84,6 +85,7 @@ import { noteFields, notesOfLine } from "@/features/zones/records/notes"
 import { anameLines, stubPanel } from "@/features/zones/stub/stub"
 import {
   draftWaits,
+  hasTransfers,
   type RecordMenuItem,
   type ZoneTab,
   readsRecords,
@@ -159,6 +161,12 @@ function ZoneBody({ id }: { id: string }) {
   // The ids of the list, for a free id in "Change kind". The list reads
   // while the panel is open.
   const list = useQuery({ ...zonesQuery(), enabled: convert.open })
+  // The `zonemd` of [zones] in the DNS settings, for the row of the last ZONEMD check of a
+  // secondary zone whose zone.toml names none. The transfers panel shares the query. The server
+  // takes `verify` where [zones] names none either.
+  const zonemdFromDns = zone !== null && copiesZone(zone.data.kind) && zone.data.secondary?.zonemd === null
+  const dns = useQuery({ ...settingsQuery("server"), enabled: zonemdFromDns })
+  const zonemdInDns = dns.data === undefined ? null : (dns.data.settings.zones?.zonemd ?? "verify")
   const ids = list.data?.data.map((row) => row.id) ?? null
   // "Read again" also reads the DNS settings, where the transfers panel shows
   // them. An invalidation reads only a query that a component uses.
@@ -270,7 +278,14 @@ function ZoneBody({ id }: { id: string }) {
   // A read of one zone gives a secondary zone with `secondary`. The list gives none.
   const copyRow = copiesZone(zone.data.kind) ? zone.data.secondary : undefined
   const refreshControl = canRefresh(zone.data, role)
-    ? { asking: refresh.asking, line: refresh.line, onAsk: () => void refresh.ask() }
+    ? {
+        asking: refresh.asking,
+        line: refresh.line,
+        onAsk: () => void refresh.ask(),
+        ...(canTransferWhole(zone.data, role)
+          ? { whole: { name: header.name, onAsk: () => void refresh.ask(true) } }
+          : {}),
+      }
     : undefined
   const { stub: stubRow, anames } = zone.data
   const apex = zone.data.name
@@ -463,9 +478,12 @@ function ZoneBody({ id }: { id: string }) {
         />
       ) : null}
       {copyRow === undefined ? null : (
-        <SecondaryPanel panel={secondaryPanel(copyRow, i18n.language, zone.at)} refresh={refreshControl} />
+        <SecondaryPanel panel={secondaryPanel(copyRow, i18n.language, zone.at, zonemdInDns)} refresh={refreshControl} />
       )}
       {rootPanel === null ? null : <LocalRootPanel panel={rootPanel} />}
+      {/* A secondary zone passes its copy on: who can transfer it, and whom it notifies. It has
+          no tabs, so the panel stands above its records. */}
+      {copyRow !== undefined && hasTransfers(zone.data) ? <TransfersPanel zone={zone.data} tag={zone.etag} /> : null}
       {tabs.length === 0 ? (
         recordsPart
       ) : (

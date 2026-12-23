@@ -4,7 +4,7 @@
 // see "Refresh now" at its end, and a viewer sees the rows alone.
 import assert from "node:assert/strict"
 
-import { screen, waitFor } from "@testing-library/react"
+import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { test } from "vitest"
 
@@ -18,6 +18,9 @@ import { callsTo, documentAnswer, documentSettled, renderPage, serve } from "../
 // its values, and an element of the page is too large to print.
 
 const words = (key: string) => String(english(key))
+// A word with its values, as the page fills them.
+const filled = (key: string, values: Record<string, string | number>) =>
+  Object.entries(values).reduce((text, [name, value]) => text.replace(`{{${name}}}`, String(value)), words(key))
 
 // 2026-12-23 14:44:17 UTC, in seconds.
 const AT = 1_798_037_057
@@ -48,7 +51,11 @@ const COPIED = {
     next_check_at: AHEAD,
     last_try: { at: AT, outcome: "loaded", transfer: "axfr", detail: "127.0.0.1:5380 gave serial 1 by AXFR" },
     running: false,
+    verification: { at: AT, serial: 1, outcome: "absent", dnssec: false, detail: "the apex holds no ZONEMD record" },
   },
+  replication: { transfer: null, notify: null, notify_key: null, primary_key: null },
+  served_serial: 1,
+  first_serial: 1,
 }
 
 // A secondary zone while a try runs, with a check after its transfer and the minute of an ask
@@ -118,8 +125,13 @@ const FAILED = {
 }
 
 // Each GET of the zone takes the next read of `zones`, and keeps the last one. The records follow
-// the serial of the read that the page holds.
-function play(zones: readonly object[], refresh?: () => Response, records?: (serial: number) => string[]) {
+// the serial of the read that the page holds. GET /api/server gives `zonemd` of [zones], or none.
+function play(
+  zones: readonly object[],
+  refresh?: (request: Request) => Response,
+  records?: (serial: number) => string[],
+  zonemd?: string,
+) {
   let reads = 0
   let serial = 0
   return serve((request, path) => {
@@ -134,7 +146,12 @@ function play(zones: readonly object[], refresh?: () => Response, records?: (ser
       const lines = (records?.(serial) ?? []).map((record) => ({ record, off: false }))
       return json({ records: lines, version: `v${serial}`, zone: "sec" })
     }
-    if (path === "/api/zones/sec/refresh" && request.method === "POST" && refresh) return refresh()
+    if (path === "/api/zones/sec/refresh" && request.method === "POST" && refresh) return refresh(request)
+    if (path === "/api/server") {
+      return json({ zones: { transfer: { allow: [] }, notify: [], ...(zonemd ? { zonemd } : {}) } }, 200, {
+        etag: '"7.server"',
+      })
+    }
     return undefined
   })
 }
@@ -155,9 +172,15 @@ async function showPage(
     viewer = false,
     refresh,
     records,
-  }: { viewer?: boolean; refresh?: () => Response; records?: (serial: number) => string[] } = {},
+    zonemd,
+  }: {
+    viewer?: boolean
+    refresh?: (request: Request) => Response
+    records?: (serial: number) => string[]
+    zonemd?: string
+  } = {},
 ) {
-  const served = play(Array.isArray(zone) ? zone : [zone], refresh, records)
+  const served = play(Array.isArray(zone) ? zone : [zone], refresh, records, zonemd)
   const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/sec/" })
   if (viewer) session.set({ identity: { id: "2", user: "vic", role: "viewer" }, csrf: "token-2" })
   await documentSettled(queryClient, "loaded")
@@ -168,6 +191,8 @@ async function showPage(
 
 const refreshButton = () => screen.queryByRole("button", { name: words("zones.stub.refreshNow.action") })
 const hasRefresh = () => refreshButton() !== null
+const hasWhole = () => screen.queryByRole("button", { name: words("zones.secondary.wholeNow.action") }) !== null
+const hasTransfersPanel = () => screen.queryByRole("heading", { name: words("zones.transfers.title") }) !== null
 
 async function clickRefresh(user: ReturnType<typeof userEvent.setup>) {
   const button = refreshButton()
@@ -215,6 +240,7 @@ test("a viewer sees the rows and no Refresh now", async () => {
   await showPage(COPIED, { viewer: true })
   assert.equal(row("zones.secondary.serial").textContent, "1")
   assert.equal(hasRefresh(), false)
+  assert.equal(hasWhole(), false)
 })
 
 test("a zone with no copy says so, has no copy rows, and shows the try that failed", async () => {
@@ -304,4 +330,108 @@ test("a refusal of no refresh task shows its line in crimson words of a secondar
   await clickRefresh(user)
   const line = await screen.findByText(words("zones.secondary.refreshNow.notRunning"))
   assert.equal(line.className.includes("text-crimson"), true)
+})
+
+test("Transfer the whole zone asks first, then sends the body of a whole transfer and shows its line", async () => {
+  const user = userEvent.setup()
+  const bodies: string[] = []
+  const { calls } = await showPage(COPIED, {
+    refresh: (request) => {
+      void request
+        .clone()
+        .text()
+        .then((body) => bodies.push(body))
+      return json({ zone: "sec", started: true, running: true, queued: false, next_refresh_at: AHEAD }, 202)
+    },
+  })
+  await user.click(screen.getByRole("button", { name: words("zones.secondary.wholeNow.action") }))
+  const question = await screen.findByRole("alertdialog")
+  const asked = filled("zones.secondary.wholeNow.question", { name: "sec.test" })
+  assert.equal(question.textContent?.includes(asked), true)
+  assert.equal(callsTo(calls, "POST", "/api/zones/sec/refresh").length, 0)
+  await user.click(within(question).getByRole("button", { name: words("zones.secondary.wholeNow.action") }))
+  await screen.findByText(words("zones.secondary.wholeNow.started"))
+  const [ask] = callsTo(calls, "POST", "/api/zones/sec/refresh")
+  assert.equal(headersOf(ask).get("idempotency-key"), null)
+  assert.equal(headersOf(ask).get("if-match"), null)
+  await waitFor(() => assert.equal(bodies.join(), '{"full":true}'))
+})
+
+test("a Cancel of the question of a whole transfer sends nothing", async () => {
+  const user = userEvent.setup()
+  const { calls } = await showPage(COPIED, {
+    refresh: () => json({ zone: "sec", started: true, running: true, queued: false }, 202),
+  })
+  await user.click(screen.getByRole("button", { name: words("zones.secondary.wholeNow.action") }))
+  const question = await screen.findByRole("alertdialog")
+  await user.click(within(question).getByRole("button", { name: words("feedback.cancel") }))
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true))
+  assert.equal(callsTo(calls, "POST", "/api/zones/sec/refresh").length, 0)
+  assert.equal(shown(words("zones.secondary.wholeNow.started")), false)
+})
+
+test("a try that runs answers a whole transfer with the line that it did not start", async () => {
+  const user = userEvent.setup()
+  await showPage(COPIED, { refresh: () => json({ zone: "sec", started: false, running: true, queued: false }, 202) })
+  await user.click(screen.getByRole("button", { name: words("zones.secondary.wholeNow.action") }))
+  const question = await screen.findByRole("alertdialog")
+  await user.click(within(question).getByRole("button", { name: words("zones.secondary.wholeNow.action") }))
+  await screen.findByText(words("zones.secondary.wholeNow.running"))
+})
+
+test("the ZONEMD check shows its outcome, its copy and the setting of the DNS settings in force", async () => {
+  // The zone names its own rules, so the transfers panel reads no DNS settings, and the page reads
+  // them for the setting of ZONEMD alone.
+  const replication = { transfer: { allow: [] }, notify: [], notify_key: null, primary_key: null }
+  await showPage({ ...COPIED, replication }, { zonemd: "require" })
+  const text = () => row("zones.secondary.zonemd.label").textContent ?? ""
+  assert.equal(text().includes(words("zones.secondary.zonemd.outcome.absent")), true)
+  const of = filled("zones.secondary.zonemd.of", { serial: 1, time: "2026-12-23 14:44:17" })
+  assert.equal(text().includes(of), true)
+  assert.equal(text().includes("the apex holds no ZONEMD record"), true)
+  const setting = filled("zones.secondary.zonemd.inDns", { policy: words("zones.secondary.zonemd.policy.require") })
+  await waitFor(() => assert.equal(text().includes(setting), true))
+})
+
+test("a zone whose zone.toml turns ZONEMD off says that no copy is checked", async () => {
+  const off = { ...COPIED, secondary: { ...COPIED.secondary, zonemd: "off", verification: undefined } }
+  await showPage(off)
+  const text = row("zones.secondary.zonemd.label").textContent ?? ""
+  assert.equal(text.includes(words("zones.secondary.zonemd.off")), true)
+  const setting = filled("zones.secondary.zonemd.inFile", { policy: words("zones.secondary.zonemd.policy.off") })
+  assert.equal(text.includes(setting), true)
+})
+
+test("a secondary zone has the panel Transfers and NOTIFY with Edit", async () => {
+  await showPage(COPIED)
+  await screen.findByRole("heading", { name: words("zones.transfers.title") })
+  assert.equal(screen.queryAllByRole("button", { name: words("zones.edit.edit") }).length > 0, true)
+})
+
+test("a member of a secondary catalog has no panel Transfers and NOTIFY", async () => {
+  await showPage({ ...COPIED, made_by: "cat", member: { label: "m1", groups: [], profile: null, set_here: [] } })
+  assert.equal(row("zones.secondary.serial").textContent, "1")
+  assert.equal(hasTransfersPanel(), false)
+})
+
+test("a secondary catalog has the panel Transfers and NOTIFY and Transfer the whole zone", async () => {
+  const catalog = { member_names: ["."], max_members: 50, member: {}, group: [], state: "fresh", members: [] }
+  await showPage({ ...COPIED, kind: "secondary_catalog", catalog: { ...catalog, refused: [], held: null } })
+  await screen.findByRole("heading", { name: words("zones.transfers.title") })
+  assert.equal(hasWhole(), true)
+})
+
+test("the transfers panel of a secondary catalog with no query_from says that it answers this host alone", async () => {
+  const catalog = { member_names: ["."], max_members: 50, member: {}, group: [], state: "fresh", members: [] }
+  await showPage({ ...COPIED, kind: "secondary_catalog", catalog: { ...catalog, refused: [], held: null } })
+  await screen.findByRole("heading", { name: words("zones.transfers.title") })
+  assert.equal(pageHolds(words("zones.catalog.queryFrom")), true)
+  // The DNS settings hold no rule, and the zone takes them, so no secondary can read it.
+  await waitFor(() => assert.equal(pageHolds(words("zones.catalog.noRule")), true))
+})
+
+test("the transfers panel of a secondary zone shows no line of a catalog", async () => {
+  await showPage(COPIED)
+  await screen.findByRole("heading", { name: words("zones.transfers.title") })
+  assert.equal(pageHolds(words("zones.catalog.queryFrom")), false)
 })

@@ -279,6 +279,14 @@ export function zoneNames(list: readonly Pick<ZoneRow, "id" | "name">[] = [], ca
   return names
 }
 
+// True where the panel "Transfers and NOTIFY" shows the reach of a catalog: the
+// line of no transfer rule and the line of `query_from`. A catalog zone and a
+// secondary catalog both answer this host alone with no `query_from`, and a
+// client of a transfer must be inside it too.
+export function showsCatalogReach(kind: ZoneRow["kind"]): boolean {
+  return kind === "catalog" || kind === "secondary_catalog"
+}
+
 // True where no secondary can transfer the catalog zone: the zone names no
 // rule, or it takes the rules of [zones] and they hold none. While the read of
 // the DNS settings runs or fails, the panel does not know, so it is false.

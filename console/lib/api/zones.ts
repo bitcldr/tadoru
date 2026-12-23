@@ -67,6 +67,7 @@ export type LastTryRow = Gen.LastTryRow
 export type LocalRootRow = Gen.LocalRootRow
 export type LocalRootSources = Gen.LocalRootSources
 export type SecondaryRow = Gen.SecondaryRow
+export type ZonemdPolicy = Gen.ZonemdPolicy
 export type CopyTryOutcome = Gen.CopyTryOutcome
 export type CatalogRow = Gen.CatalogRow
 export type CatalogMemberRow = Gen.CatalogMemberRow
@@ -259,9 +260,16 @@ export function checkConvert(
 }
 
 // Asks a learned stub or a secondary zone to refresh now. The route reads no
-// key and no If-Match, and the body is empty. The answer says what the ask did.
-export function refreshZone(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<RefreshAsked>> {
-  return call(refresh({ path: { id }, signal, fetch: send }))
+// key and no If-Match. The body is empty, or `{"full": true}` with `full`,
+// which asks a secondary zone for the whole zone with no check of the serial
+// first. The answer says what the ask did.
+export function refreshZone(
+  id: string,
+  signal?: AbortSignal,
+  send?: typeof fetch,
+  full = false,
+): Promise<Result<RefreshAsked>> {
+  return call(refresh({ path: { id }, ...(full ? { body: { full: true } } : {}), signal, fetch: send }))
 }
 
 // Resumes the zone clock of this node: the server trusts the wall clock as it

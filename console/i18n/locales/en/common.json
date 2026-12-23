@@ -3741,6 +3741,7 @@
       "firstSerialInfo": "The serial that the history of this name starts from, also for an earlier zone of the same name. Each serial of the zone must stay less than 2^31, about 2.1 billion, ahead of it, because a secondary server cannot compare two serials further apart. Few zones ever reach it: with the unixtime scheme from the first serial on, it takes about 68 years. Then the zone stops until a command on the server starts a new history.",
       "off": "The zone is off. It transfers to nobody and sends no NOTIFY.",
       "stopped": "The zone is stopped. A transfer gets SERVFAIL, the answer that says that the server failed, and the zone sends no NOTIFY.",
+      "noCopy": "The zone serves no copy, so a transfer fails until it serves one.",
       "aname": "This zone holds ANAME records. No transfer carries them, so the server refuses every transfer of it and sends no NOTIFY.",
       "noNetwork": "Add a network, a key or a pin, or remove the rule.",
       "noRule": "Add a rule, or pick Nobody.",
@@ -4279,6 +4280,48 @@
         "pending": "The server does not follow this zone yet, as for a moment after a change. Ask again.",
         "busy": "The server is busy, and nothing started. Ask again.",
         "notRunning": "No task refreshes the copies of the zones, so nothing started. The server log says why. A restart of the server starts it again."
+      },
+      "wholeNow": {
+        "action": "Transfer the whole zone",
+        "question": "Transfer the whole zone {{name}} again?",
+        "description": "The primary sends every record of the zone again, with no check of the serial first. Use it to find a primary that changed its records and kept its serial. The server then refuses the new records, and Last try says so. Raise the serial on the primary to copy them. Where the records are the same, the zone keeps its copy. If the transfer fails, nothing changes for the zone.",
+        "started": "The whole transfer started. Read the zone again for its result.",
+        "queued": "The whole transfer waits for a free place, and starts at the next one.",
+        "running": "A refresh runs already, so the whole transfer did not start. Ask again when the refresh ends."
+      },
+      "zonemd": {
+        "label": "ZONEMD check",
+        "help": "A ZONEMD record holds a digest of the whole zone, from its publisher. Verify checks a copy that has one against it. Require refuses a copy without one that matches. Off checks nothing.",
+        "of": "Copy with serial {{serial}}, checked {{time}}",
+        "outcome": {
+          "verified": "Matches its ZONEMD record",
+          "absent": "No ZONEMD record",
+          "unsupported": "Not checked: this server cannot check its ZONEMD records",
+          "other": "{{state}}"
+        },
+        "refused": {
+          "absent": "Refused: the copy holds no ZONEMD record",
+          "unsupported": "Refused: this server cannot check its ZONEMD records",
+          "digest": "Refused: the digest does not match the records",
+          "serial": "Refused: the ZONEMD record covers another serial",
+          "length": "Refused: the digest has the wrong length",
+          "twice": "Refused: two ZONEMD records have the same scheme and algorithm",
+          "malformed": "Refused: a ZONEMD record is too short",
+          "soa": "Refused: the copy has no single SOA record at its apex",
+          "other": "Refused: {{reason}}"
+        },
+        "off": "Off: no copy is checked",
+        "notYet": "No check yet in this run of the server",
+        "inFile": "Setting: {{policy}}, in zone.toml",
+        "inDns": "Setting: {{policy}}, from the DNS settings",
+        "fromDns": "Setting: from the DNS settings",
+        "unread": "The setting did not read.",
+        "policy": {
+          "off": "Off",
+          "verify": "Verify",
+          "require": "Require",
+          "other": "{{policy}}"
+        }
       }
     }
   },

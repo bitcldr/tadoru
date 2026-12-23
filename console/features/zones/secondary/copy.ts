@@ -3,9 +3,10 @@
 // task. The component calls `t`, so this file gives keys of common.json and no English, except
 // the words of the server, the addresses and the numbers. The server gives times in seconds since
 // the Unix epoch.
-import type { SecondaryRow } from "../../../lib/api/zones.ts"
+import type { SecondaryRow, ZonemdPolicy } from "../../../lib/api/zones.ts"
 import { formatDateTime } from "../../../lib/format.ts"
 import { SECOND_MS } from "../../../lib/hours.ts"
+import type { Phrase } from "../../../lib/phrase.ts"
 import { stateOf, type Timer, timerSpan } from "../stub/stub.ts"
 import type { StateWord } from "../view.ts"
 
@@ -24,6 +25,8 @@ import type { StateWord } from "../view.ts"
 //   try waits for a free place. Null while a try runs and where the task does not follow the zone.
 // - `lastTry`, `running` and `refreshFrom`: as for a learned stub. They show only where the
 //   refresh task follows the zone, because the server gives `running` only then.
+// - `zonemd`: the last ZONEMD check of a copy, and the setting in force. It shows where the
+//   refresh task follows the zone, as the tries do, or where the read gives a check.
 export type SecondaryPanel = {
   primaries: string[]
   state: StateWord | null
@@ -39,6 +42,21 @@ export type SecondaryPanel = {
   lastTry: { at: string; outcome: StateWord; detail: string } | "notYet" | null
   running: boolean
   refreshFrom: string | null
+  zonemd: ZonemdLine | null
+}
+
+// The row of the last ZONEMD check (RFC 8976) of a copy.
+// - `check`: what the check decided, with the reason of a refusal, or "Off" where the setting in
+//   force checks nothing, or "No check yet" before the first check of this run of the server.
+// - `of`: the serial of the copy that it checked and the time of the check, or null with no check.
+// - `detail`: the words of the server, or null with no check.
+// - `setting`: where the setting in force comes from, as the key of its line, and its word:
+//   zone.toml, or the DNS settings, whose word is null while their read runs or failed.
+export type ZonemdLine = {
+  check: StateWord
+  of: { serial: number; at: string } | null
+  detail: string | null
+  setting: { key: string; policy: Phrase | null }
 }
 
 // A copy that serves is green, a copy that waits for a check or a retry is ochre, and an expired
@@ -60,8 +78,68 @@ const TRY_OUTCOMES: Readonly<Record<string, StateWord["color"]>> = {
   failed: "crimson",
 }
 
-// `at` is the time of the read in milliseconds.
-export function secondaryPanel(row: SecondaryRow, lang = "en", at = 0): SecondaryPanel {
+const ZONEMD_OUTCOMES: Readonly<Record<string, StateWord["color"]>> = {
+  verified: "pine",
+  absent: null,
+  unsupported: "ochre",
+}
+
+// The reasons of a refusal that a secondary zone meets. The reasons of the DNSSEC check of a copy
+// of the root, and a reason that a newer server sends, show as they come.
+const ZONEMD_REASONS = new Set(["absent", "unsupported", "digest", "serial", "length", "twice", "malformed", "soa"])
+
+const POLICIES = new Set(["off", "verify", "require"])
+
+function policyWord(policy: string): Phrase {
+  return POLICIES.has(policy)
+    ? { key: `zones.secondary.zonemd.policy.${policy}`, values: {} }
+    : { key: "zones.secondary.zonemd.policy.other", values: { policy } }
+}
+
+// `inDns` is the `zonemd` of [zones] in the DNS settings, the value of a zone whose zone.toml
+// names none, or null while that read runs or failed.
+export function zonemdLine(row: SecondaryRow, inDns: ZonemdPolicy | null): ZonemdLine {
+  // The read gives no `zonemd` where it could not read zone.toml, so the setting is not known.
+  const own = row.zonemd
+  const inForce = own === undefined ? null : (own ?? inDns)
+  const setting =
+    own === undefined
+      ? { key: "zones.secondary.zonemd.unread", policy: null }
+      : own !== null
+        ? { key: "zones.secondary.zonemd.inFile", policy: policyWord(own) }
+        : inDns !== null
+          ? { key: "zones.secondary.zonemd.inDns", policy: policyWord(inDns) }
+          : { key: "zones.secondary.zonemd.fromDns", policy: null }
+  const check = row.verification
+  if (check === undefined) {
+    const key = inForce === "off" ? "zones.secondary.zonemd.off" : "zones.secondary.zonemd.notYet"
+    return { check: { word: { key, values: {} }, color: null }, of: null, detail: null, setting }
+  }
+  const of = { serial: check.serial, at: formatDateTime(check.at * SECOND_MS) }
+  if (check.outcome === "refused") {
+    // Each reason words the whole refusal, such as "Refused: the digest does not match".
+    const reason = check.reason ?? ""
+    const word: Phrase = ZONEMD_REASONS.has(reason)
+      ? { key: `zones.secondary.zonemd.refused.${reason}`, values: {} }
+      : { key: "zones.secondary.zonemd.refused.other", values: { reason } }
+    return { check: { word, color: "crimson" }, of, detail: check.detail, setting }
+  }
+  return {
+    check: stateOf("zones.secondary.zonemd.outcome", ZONEMD_OUTCOMES, check.outcome),
+    of,
+    detail: check.detail,
+    setting,
+  }
+}
+
+// `at` is the time of the read in milliseconds. `zonemdInDns` is the `zonemd` of [zones] in
+// the DNS settings, or null while that read runs or failed.
+export function secondaryPanel(
+  row: SecondaryRow,
+  lang = "en",
+  at = 0,
+  zonemdInDns: ZonemdPolicy | null = null,
+): SecondaryPanel {
   const { copy, timers, last_try: last, next_check_at: check, next_refresh_at: next } = row
   const time = (seconds: number | undefined) => (seconds === undefined ? null : formatDateTime(seconds * SECOND_MS))
   const tries = row.running !== undefined
@@ -98,5 +176,6 @@ export function secondaryPanel(row: SecondaryRow, lang = "en", at = 0): Secondar
           },
     running: row.running === true,
     refreshFrom: tries && next !== undefined && next * SECOND_MS > at ? formatDateTime(next * SECOND_MS) : null,
+    zonemd: tries || row.verification !== undefined ? zonemdLine(row, zonemdInDns) : null,
   }
 }

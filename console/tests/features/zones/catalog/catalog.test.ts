@@ -25,6 +25,7 @@ import {
   otherCatalogs,
   type OtherCatalogs,
   queryFromLine,
+  showsCatalogReach,
   zoneNames,
 } from "../../../../features/zones/catalog/catalog.ts"
 
@@ -344,4 +345,12 @@ test("noTransferRule holds where the catalog zone names no rule, or takes the ru
   assert.equal(noTransferRule(line("dns"), { data: undefined, error: new Error("lost") }), false)
   // A later read that failed keeps the older entries.
   assert.equal(noTransferRule(line("dns"), { data: settings([]), error: new Error("lost") }), true)
+})
+
+test("the reach of a catalog shows for a catalog zone and a secondary catalog alone", () => {
+  assert.equal(showsCatalogReach("catalog"), true)
+  assert.equal(showsCatalogReach("secondary_catalog"), true)
+  for (const kind of ["primary", "secondary", "stub", "local_root"] as const) {
+    assert.equal(showsCatalogReach(kind), false, kind)
+  }
 })

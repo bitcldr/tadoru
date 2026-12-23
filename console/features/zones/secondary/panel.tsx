@@ -2,7 +2,8 @@ import { useTranslation } from "react-i18next"
 
 import { PanelItem, PanelList, PanelWord } from "@/features/zones/panel-parts"
 import { type RefreshControl, RefreshNow } from "@/features/zones/refresh-now"
-import type { SecondaryPanel as Panel } from "@/features/zones/secondary/copy"
+import type { SecondaryPanel as Panel, ZonemdLine } from "@/features/zones/secondary/copy"
+import { textOf } from "@/lib/phrase"
 
 // The panel of a secondary zone: its primaries, where its copy stands, the copy with its serial
 // and its deadline, the timers, and the tries of the refresh task. Each role sees the rows. A
@@ -81,6 +82,7 @@ export function SecondaryPanel({ panel, refresh }: { panel: Panel; refresh?: Ref
             )}
           </PanelItem>
         )}
+        {panel.zonemd === null ? null : <ZonemdRow line={panel.zonemd} />}
         {panel.running ? (
           <PanelItem label={t("zones.stub.running")}>
             <span className="text-ochre">{t("zones.stub.runningNow")}</span>
@@ -94,5 +96,26 @@ export function SecondaryPanel({ panel, refresh }: { panel: Panel; refresh?: Ref
       </dl>
       {refresh ? <RefreshNow refresh={refresh} /> : null}
     </div>
+  )
+}
+
+// The last ZONEMD check of a copy: what it decided, the copy that it checked and when, the words
+// of the server, and the setting in force with where it comes from.
+function ZonemdRow({ line }: { line: ZonemdLine }) {
+  const { t } = useTranslation()
+  const { setting } = line
+  return (
+    <PanelItem label={t("zones.secondary.zonemd.label")} note={t("zones.secondary.zonemd.help")}>
+      <PanelWord word={line.check} />
+      {line.of === null ? null : (
+        <p className="text-muted-foreground mt-1 tabular-nums">
+          {t("zones.secondary.zonemd.of", { serial: line.of.serial, time: line.of.at })}
+        </p>
+      )}
+      {line.detail === null ? null : <p className="text-muted-foreground mt-1 wrap-anywhere">{line.detail}</p>}
+      <p className="text-muted-foreground mt-1">
+        {t(setting.key, setting.policy === null ? {} : { policy: textOf(setting.policy, t) })}
+      </p>
+    </PanelItem>
   )
 }
