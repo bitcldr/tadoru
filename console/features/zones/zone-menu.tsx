@@ -22,7 +22,7 @@ type ZoneMenuProps = {
 // The menu of the page of one zone. The items come from zoneMenu. A frozen
 // zone shows "Thaw the zone first." as a disabled item in place of the turn
 // and the removal. A zone that takes updates shows a disabled line in place of
-// the replace.
+// the replace, and a member of a secondary catalog one in place of the removal.
 export function ZoneMenu({
   items,
   disabled,
@@ -106,6 +106,12 @@ export function ZoneMenu({
               return (
                 <DropdownMenuItem key={item} disabled>
                   {t("zones.thawFirst")}
+                </DropdownMenuItem>
+              )
+            case "removeAtPrimary":
+              return (
+                <DropdownMenuItem key={item} disabled>
+                  {t("zones.removeAtPrimary")}
                 </DropdownMenuItem>
               )
           }

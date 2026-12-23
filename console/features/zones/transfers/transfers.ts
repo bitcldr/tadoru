@@ -18,7 +18,6 @@ import type { Phrase } from "../../../lib/phrase.ts"
 import { canWrite, type Role } from "../../../lib/session/store.ts"
 import { canChangeZone } from "../../../lib/zone-rights.ts"
 import { KEPT_NOWHERE } from "../records/records-outcome.ts"
-import { copiesZone } from "../refresh.ts"
 
 // One row of the panel, in the order of the panel.
 export type TransfersRow = "transfer" | "notify" | "servedSerial" | "firstSerial"
@@ -175,8 +174,7 @@ export function transfersNote(zone: Pick<ZoneRow, "serving" | "anames">): Phrase
 // is never frozen. A member of a secondary catalog has no panel. A zone that
 // is off can change them.
 export function canChangeTransfers(zone: Pick<ZoneRow, "kind" | "state" | "made_by">, role: Role | null): boolean {
-  if (role === null) return false
-  return canChangeZone(zone, role) || (canWrite(role) && copiesZone(zone.kind) && zone.made_by === undefined)
+  return role !== null && zone.made_by === undefined && canChangeZone(zone, role)
 }
 
 // What the panel offers in its header: "Edit" where canChangeTransfers

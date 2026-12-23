@@ -315,18 +315,24 @@ comes, and the panel waits for it before it sends.
 
 ## Remove a zone
 
-An operator and an admin see a menu button at the end of the row of each primary zone, each catalog
-zone and each secondary catalog. Its name for a screen
+An operator and an admin see a menu button at the end of the row of each primary zone, each
+secondary zone, each catalog zone and each secondary catalog. Its name for a screen
 reader is "More actions for home.arpa". Click it, then click "Remove zone".
 
 - A stub zone has no menu.
 - A frozen zone shows the line "Thaw the zone first." in its menu, and no "Remove zone".
+- A zone that a secondary catalog made shows the line "Its catalog made it. Remove it at the primary of
+  the catalog." The server refuses to remove such a zone alone, because the catalog would make it
+  again. The other way is to remove the catalog, which removes all its members.
 
 The page first reads the zone, so that the question is about the zone you saw. Then it asks "Remove
 the zone
 home.arpa?" The server stops answering for the zone. It deletes the files of the zone and keeps
 its journal, the file where it writes the changes of the zone. Click "Remove zone" to go on, or
 "Cancel".
+
+A secondary zone goes with its copy. The primaries keep their zone, and the question says so. To get
+the zone back, add it again: the server then takes a new copy.
 
 A secondary catalog goes with each member that it made, in one change. The question gives their
 count, such as "The server stops answering for catalog.partner.example and for the 12 zones that it
@@ -516,8 +522,8 @@ for each role:
 - "Found current": the last check of the primaries that found the copy current.
 - "Copy expires": the deadline of the copy. Each check of the primaries that works moves it. Past
   it, the zone answers each name with a server failure (SERVFAIL) until a check works or a new copy
-  loads. An expired copy has no such row. A zone that is off has none either, because no check runs
-  for it and it does not expire while it is off.
+  loads. An expired copy has no such row. A zone that is off has none either. No check runs for it,
+  but its deadline goes on: see [Change a zone](#change-a-zone).
 - "Timers": how long the copy stays fresh before a check ("Refresh"), how long the server waits
   after a try that failed ("Retry"), and how long the copy answers with no check that works
   ("Expire"). They come from the SOA record of the copy, inside the limits of its `zone.toml` or
@@ -1627,7 +1633,8 @@ the server and "Try again".
 An operator and an admin see a menu button after "Read again" on the page of a zone. Its name for a
 screen reader is "More actions for home.arpa". A viewer has no menu. The menu of a stub zone has
 "Change kind" alone. The menu of a catalog zone and of a secondary catalog has "Turn off" or "Turn
-on", and "Remove zone".
+on", and "Remove zone". The menu of a secondary zone has these and "Change kind". A zone that a
+secondary catalog made has "Turn off" or "Turn on" alone, with a line that says where to remove the zone.
 After each change that works, the page reads the zone and its records again. The menu button is
 off while a change or a read is in progress, so you cannot send two changes at once.
 
@@ -1635,14 +1642,19 @@ off while a change or a read is in progress, so you cannot send two changes at o
   records. The names go to the next zone or to the upstream. Click "Turn off" to go on. The page
   shows the toast "Zone home.arpa turned off" with "Show in History".
 
+  For a secondary zone, the server also stops copying the zone. It keeps the copy that it has,
+  with its deadline. If that time passes while the zone is off, the zone answers each name with a server
+  failure (SERVFAIL) after you turn it on, until a check of its primaries works or a new copy loads.
+
   For a secondary catalog, the question says what happens to its members. They stay: each one answers
   and copies its records as before. The server stops copying the catalog, so a change of the list
   reaches no member until you turn the catalog on again.
 
 - "Turn on" turns the zone on at once, with no question. The server checks the zone against the
   other zones first. If it refuses, a toast shows its words. On success, the toast says "Zone
-  home.arpa turned on" with "Show in History". The members of a secondary catalog follow the list
-  again.
+  home.arpa turned on" with "Show in History". A secondary zone answers from the copy that it
+  kept, and the server asks the primaries for a newer one. The members of a secondary catalog follow the
+  list again. If you turned a member off, its catalog does not turn it on again.
 - "Freeze" asks "Freeze home.arpa?" The server writes the updates of the zone into its files, and
   refuses updates and changes from this console until you thaw it. An update is a change that a
   program sends over DNS, such as a DHCP server that adds the name of a new laptop. The zone still
@@ -1763,7 +1775,7 @@ names what the zone is. Under "New kind", choose one of the three other kinds:
 | Stub, with its servers in its files | "Primary", "Stub, learned from its primaries", "Secondary"                     |
 | Secondary                           | "Primary", "Stub, learned from its primaries", "Stub, servers that you list"   |
 
-"Change kind" is the one item in the menu of a secondary zone. A secondary zone that a secondary
+A secondary zone that a secondary
 catalog made has no "Change kind", because the server refuses it for a member of such a catalog.
 
 Each new kind has the fields of "Add zone":

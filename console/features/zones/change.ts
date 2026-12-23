@@ -25,25 +25,29 @@ export function questionKeys(
 ): { title: string; description: string; action: string } {
   switch (question) {
     case "turnOff": {
-      // The members of a secondary catalog stay as they are.
-      const description = kind === "secondary_catalog" ? "zones.made.turnOffDescription" : "zones.turnOffDescription"
-      return { title: "zones.turnOffTitle", description, action: "zones.turnOff" }
+      return { title: "zones.turnOffTitle", description: turnOffWords(kind), action: "zones.turnOff" }
     }
     case "freeze":
       return { title: "zones.freezeTitle", description: "zones.freezeDescription", action: "zones.freeze" }
     case "remove": {
-      // A catalog zone adds what its secondaries do, and a secondary catalog takes its members along.
-      const description =
-        kind === "catalog"
-          ? "zones.catalog.removeDescription"
-          : kind !== "secondary_catalog"
-            ? "zones.removeDescription"
-            : members === 0
-              ? "zones.made.removeDescriptionNone"
-              : "zones.made.removeDescription"
-      return { title: "zones.removeTitle", description, action: "zones.remove" }
+      return { title: "zones.removeTitle", description: removeWords(kind, members), action: "zones.remove" }
     }
   }
+}
+
+// A secondary stops its copies too. The members of a secondary catalog stay as they are.
+function turnOffWords(kind: ZoneRow["kind"] | undefined): string {
+  if (kind === "secondary") return "zones.secondary.turnOffDescription"
+  return kind === "secondary_catalog" ? "zones.made.turnOffDescription" : "zones.turnOffDescription"
+}
+
+// A catalog zone adds what its secondaries do, a secondary says what its primaries keep, and a
+// secondary catalog takes its members along.
+function removeWords(kind: ZoneRow["kind"] | undefined, members: number): string {
+  if (kind === "catalog") return "zones.catalog.removeDescription"
+  if (kind === "secondary") return "zones.secondary.removeDescription"
+  if (kind !== "secondary_catalog") return "zones.removeDescription"
+  return members === 0 ? "zones.made.removeDescriptionNone" : "zones.made.removeDescription"
 }
 
 export type PageStep =

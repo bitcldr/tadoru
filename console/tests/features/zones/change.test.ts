@@ -25,6 +25,19 @@ test("questionKeys names the words of each question", () => {
   assert.equal(questionKeys("turnOff", "catalog").description, "zones.turnOffDescription")
 })
 
+test("questionKeys of a secondary says what happens to its copy", () => {
+  assert.deepEqual(questionKeys("turnOff", "secondary"), {
+    title: "zones.turnOffTitle",
+    description: "zones.secondary.turnOffDescription",
+    action: "zones.turnOff",
+  })
+  assert.deepEqual(questionKeys("remove", "secondary"), {
+    title: "zones.removeTitle",
+    description: "zones.secondary.removeDescription",
+    action: "zones.remove",
+  })
+})
+
 test("questionKeys of a secondary catalog says what happens to its members", () => {
   assert.deepEqual(questionKeys("turnOff", "secondary_catalog", 3), {
     title: "zones.turnOffTitle",

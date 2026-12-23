@@ -4,11 +4,12 @@
 import type { ZoneRow } from "./api/zones.ts"
 import { canWrite, type Role } from "./session/store.ts"
 
-const CHANGED: ReadonlySet<ZoneRow["kind"]> = new Set(["primary", "catalog", "secondary_catalog"])
+const CHANGED: ReadonlySet<ZoneRow["kind"]> = new Set(["primary", "catalog", "secondary", "secondary_catalog"])
 
 // "Remove zone", "Turn off" and "Turn on" are for an `operator` or an `admin`
-// on a primary zone that is not frozen, on a catalog zone, or on a secondary
-// catalog, because the routes refuse a stub and a frozen zone. Freeze and thaw have their own
+// on a primary zone that is not frozen, on a catalog zone, on a secondary zone, or on a secondary
+// catalog, because the routes refuse a stub and a frozen zone. The server refuses the removal of a
+// member of a secondary catalog, which its menu says. Freeze and thaw have their own
 // rule: the page offers one of the two to a primary zone.
 export function canChangeZone(row: Pick<ZoneRow, "kind" | "state">, role: Role): boolean {
   return canWrite(role) && CHANGED.has(row.kind) && row.state !== "frozen"

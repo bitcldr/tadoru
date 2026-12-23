@@ -138,10 +138,13 @@ function ZoneBody({ id }: { id: string }) {
   // "Read again" and a landed change read the zone, and the records from the
   // first page with no older page. The records show their loading rows then.
   const [recordsNotice, setRecordsNotice] = useState<Phrase | null>(null)
-  const reload = () => {
-    readAgain()
+  const resetRecords = () => {
     setRecordsNotice(null)
     void client.resetQueries({ queryKey: cacheKeys.records(id), exact: true })
+  }
+  const reload = () => {
+    readAgain()
+    resetRecords()
   }
   // "Refresh now" of a learned stub or a secondary zone, whose line stays
   // until "Read again" or a change of the zone.
@@ -185,6 +188,13 @@ function ZoneBody({ id }: { id: string }) {
     tag: zone?.etag,
     pendingRef: pending,
     onRecordsReset: () => setRecordsNotice(null),
+    // The line of an ask speaks of a try from before the turn. The copy of a zone moves on its own,
+    // so its records can be older than the zone that the page reads now. The records of a primary
+    // stay, because its draft depends on their read.
+    onTurned: () => {
+      refresh.clear()
+      if (zone !== null && copiesZone(zone.data.kind)) resetRecords()
+    },
     names: zoneNames(client.getQueryData<ZonesRead>(cacheKeys.zones)?.data, zone?.data),
   })
   // The changes of the records that the review sends as one request,

@@ -166,6 +166,15 @@ export const ZONE_KINDS_WORDS: readonly (readonly [string, string])[] = [
     "zones.stub.refreshNow.notRunning",
     "No task refreshes the stubs, so nothing started. The server log says why. A restart of the server starts it again.",
   ],
+  ["zones.removeAtPrimary", "Its catalog made it. Remove it at the primary of the catalog."],
+  [
+    "zones.secondary.turnOffDescription",
+    "The server stops answering for {{name}} and stops copying it. It keeps the copy that it has. The names go to the next zone or to the upstream.",
+  ],
+  [
+    "zones.secondary.removeDescription",
+    "The server stops answering for {{name}}, and deletes the files of the zone with its copy. The primaries keep their zone. The names go to the next zone or to the upstream.",
+  ],
   ["zones.secondary.primaries", "Primaries"],
   ["zones.secondary.serial", "Serial of the copy"],
   ["zones.secondary.noCopy", "No copy yet"],

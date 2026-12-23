@@ -11,8 +11,8 @@ type RowMenuProps = {
   onRemove: () => void
 }
 
-// The menu of one row, with "Remove zone". A frozen zone shows the line
-// "Thaw the zone first." in its place.
+// The menu of one row, with "Remove zone". A frozen zone and a member of a
+// secondary catalog show a line in its place that says what to do first.
 export function ZoneRowMenu({ menu, name, onRemove }: RowMenuProps) {
   const { t } = useTranslation()
   return (
@@ -28,7 +28,9 @@ export function ZoneRowMenu({ menu, name, onRemove }: RowMenuProps) {
             {t("zones.remove")}
           </DropdownMenuItem>
         ) : (
-          <DropdownMenuItem disabled>{t("zones.thawFirst")}</DropdownMenuItem>
+          <DropdownMenuItem disabled>
+            {t(menu === "thawFirst" ? "zones.thawFirst" : "zones.removeAtPrimary")}
+          </DropdownMenuItem>
         )}
       </DropdownMenuContent>
     </DropdownMenu>

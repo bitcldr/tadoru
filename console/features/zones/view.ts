@@ -36,6 +36,8 @@ export type ZoneListRow = {
   // The kind and the state as the server gave them, for the menu of the row.
   rawKind: ZoneRow["kind"]
   rawState: ZoneRow["state"]
+  // The id of the secondary catalog that made the zone, where one did.
+  madeBy: string | undefined
 }
 
 // The longest id that the server takes.
@@ -56,6 +58,7 @@ export function zoneRows(zones: readonly ZoneRow[], now: number, lang = "en"): Z
       forgottenFreeze: forgottenFreeze(zone, now) ? { key: "zones.forgottenFreeze", values: {} } : null,
       rawKind: zone.kind,
       rawState: zone.state,
+      madeBy: zone.made_by,
     }))
     .sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }))
 }
@@ -277,11 +280,13 @@ export function recordMenu(line: RecordLine, apex: string): RecordMenuItem[] {
 
 // What the menu of a row offers: "Remove zone" where canChangeZone holds, the
 // line "Thaw the zone first." for a frozen primary zone, and no menu for a stub
-// and for a viewer.
-export type RowMenu = "remove" | "thawFirst" | "none"
+// and for a viewer. A member of a secondary catalog has a line that says where
+// to remove it, because the server refuses to: its next sync would make it again.
+export type RowMenu = "remove" | "thawFirst" | "removeAtPrimary" | "none"
 
-export function rowMenu(row: Pick<ZoneRow, "kind" | "state">, role: Role | null): RowMenu {
+export function rowMenu(row: Pick<ZoneRow, "kind" | "state" | "made_by">, role: Role | null): RowMenu {
   if (role === null || !canWrite(role)) return "none"
+  if (row.made_by !== undefined) return "removeAtPrimary"
   if (canChangeZone(row, role)) return "remove"
   return row.kind === "primary" ? "thawFirst" : "none"
 }
@@ -298,11 +303,13 @@ export type ZoneMenuItem =
   | "thaw"
   | "remove"
   | "thawFirst"
+  | "removeAtPrimary"
 
 // What the menu of the page offers. A viewer gets none. A stub gets "Change
-// kind" alone, where the read names its source, and so does a secondary that
-// no secondary catalog zone made: the server refuses a change of kind of such
-// a member. A primary zone that is not
+// kind" alone, where the read names its source. A secondary gets "Turn off" or
+// "Turn on", "Change kind" and "Remove zone". A member that a secondary catalog
+// made gets the turn, and a line that says where to remove it, because the
+// server refuses its change of kind and its removal. A primary zone that is not
 // frozen gets "Turn off" or "Turn on", "Freeze", "Import records from a file"
 // where it is on, "Replace records from a file", "Change kind", and "Remove
 // zone". The import is a change of the records, which a zone that is off
@@ -320,7 +327,10 @@ export function zoneMenu(
 ): ZoneMenuItem[] {
   if (role === null || !canWrite(role)) return []
   if (zone.kind === "stub") return zone.stub === undefined ? [] : ["convert"]
-  if (zone.kind === "secondary") return zone.made_by === undefined ? ["convert"] : []
+  if (zone.kind === "secondary") {
+    const turn = zone.enabled ? "turnOff" : "turnOn"
+    return zone.made_by === undefined ? [turn, "convert", "remove"] : [turn, "removeAtPrimary"]
+  }
   if (zone.kind === "catalog" || zone.kind === "secondary_catalog")
     return [zone.enabled ? "turnOff" : "turnOn", "remove"]
   if (zone.kind !== "primary") return []

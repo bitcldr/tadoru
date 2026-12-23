@@ -327,12 +327,30 @@ test("zoneMenu of a stub, learned or static, on or off, offers the change of kin
   assert.deepEqual(zoneMenu({ ...listed, kind: "stub", state: "static", enabled: true }, "admin"), ["convert"])
 })
 
-test("zoneMenu of a secondary, on or off, offers the change of kind alone, and none for a member that a catalog made", () => {
+test("the menus of a secondary: the turn, the change of kind and the removal", () => {
   const copy = { kind: "secondary", state: "static", enabled: true } as const
-  assert.deepEqual(zoneMenu(copy, "operator"), ["convert"])
-  assert.deepEqual(zoneMenu({ ...copy, enabled: false }, "admin"), ["convert"])
-  assert.deepEqual(zoneMenu({ ...copy, made_by: "catalog" }, "admin"), [])
+  for (const role of ["operator", "admin"] as const) {
+    assert.deepEqual(zoneMenu(copy, role), ["turnOff", "convert", "remove"])
+    assert.deepEqual(zoneMenu({ ...copy, enabled: false }, role), ["turnOn", "convert", "remove"])
+    assert.equal(rowMenu(copy, role), "remove")
+  }
   assert.deepEqual(zoneMenu(copy, "viewer"), [])
+  assert.equal(rowMenu(copy, "viewer"), "none")
+})
+
+test("the menus of a member that a catalog made: the turn, and a line in place of the removal", () => {
+  const member = { kind: "secondary", state: "static", enabled: true, made_by: "catalog" } as const
+  for (const role of ["operator", "admin"] as const) {
+    assert.deepEqual(zoneMenu(member, role), ["turnOff", "removeAtPrimary"])
+    assert.deepEqual(zoneMenu({ ...member, enabled: false }, role), ["turnOn", "removeAtPrimary"])
+    assert.equal(rowMenu(member, role), "removeAtPrimary")
+  }
+  assert.deepEqual(zoneMenu(member, "viewer"), [])
+  assert.equal(rowMenu(member, "viewer"), "none")
+  assert.deepEqual(
+    zoneRows([zone(member), zone({ kind: "secondary" })], NOW).map(({ madeBy }) => madeBy),
+    ["catalog", undefined],
+  )
 })
 
 test("insideZone takes the apex and the names below it, on a label boundary", () => {
@@ -442,8 +460,6 @@ test("the menus of both kinds of catalog: a turn and the removal for a writer, n
     assert.deepEqual(zoneMenu(zone(catalog), "viewer"), [], kind)
     assert.equal(rowMenu(zone(catalog), "viewer"), "none", kind)
   }
-  // The list gives no menu to a secondary, also to a member that a catalog made.
-  assert.equal(rowMenu({ kind: "secondary", state: "static" }, "admin"), "none")
 })
 
 test("a catalog zone that is off never says to turn it on to change its records, and its changes wait for its kind", () => {

@@ -44,7 +44,7 @@ const RowPartsOf = createContext<RowParts | null>(null)
 function MenuCell({ zone }: { zone: ZoneListRow }) {
   const parts = useContext(RowPartsOf)
   if (parts === null) throw new Error("A cell of the zones table needs its ZoneTable.")
-  const menu = rowMenu({ kind: zone.rawKind, state: zone.rawState }, parts.role)
+  const menu = rowMenu({ kind: zone.rawKind, state: zone.rawState, made_by: zone.madeBy }, parts.role)
   if (menu === "none") return null
   return <ZoneRowMenu menu={menu} name={zone.name} onRemove={() => parts.onRemove(zone)} />
 }

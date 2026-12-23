@@ -19,7 +19,8 @@ import type { StateWord } from "../view.ts"
 //   `checked` and `expires` are null where the server gives none. A copy that stopped, as one
 //   that expired, has no `expires`, and the state and the header say why. A zone that is off
 //   has no `expires` either: the refresh task does not follow it, so no check moves the
-//   deadline, and the zone does not expire while it is off. The read then gives no `state`.
+//   deadline. The deadline goes on, and a copy past it expires when the zone turns on. The read
+//   of a zone that is off gives no `state`.
 // - `timers`: refresh, retry and expire of the copy, or null with no copy.
 // - `nextCheck`: when the timers start the next try, and whether that time passed, so that the
 //   try waits for a free place. Null while a try runs and where the task does not follow the zone.

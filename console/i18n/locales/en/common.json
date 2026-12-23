@@ -3620,6 +3620,7 @@
     "removeDescription": "The server stops answering for {{name}}. The server deletes the files of the zone, and keeps its journal: the file where it writes the changes of the zone.",
     "removed": "Zone {{name}} removed",
     "thawFirst": "Thaw the zone first.",
+    "removeAtPrimary": "Its catalog made it. Remove it at the primary of the catalog.",
     "gone": "{{name}} is gone. Another change removed it.",
     "download": "Download zone file",
     "loadMore_one": "Load the next {{count}} record",
@@ -4471,6 +4472,8 @@
       }
     },
     "secondary": {
+      "turnOffDescription": "The server stops answering for {{name}} and stops copying it. It keeps the copy that it has. The names go to the next zone or to the upstream.",
+      "removeDescription": "The server stops answering for {{name}}, and deletes the files of the zone with its copy. The primaries keep their zone. The names go to the next zone or to the upstream.",
       "primaries": "Primaries",
       "serial": "Serial of the copy",
       "noCopy": "No copy yet",

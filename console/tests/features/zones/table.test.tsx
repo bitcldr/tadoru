@@ -38,6 +38,7 @@ const ROWS: ZoneListRow[] = [
     forgottenFreeze: null,
     rawKind: "primary",
     rawState: "dynamic",
+    madeBy: undefined,
   },
   {
     id: "lab",
@@ -50,6 +51,7 @@ const ROWS: ZoneListRow[] = [
     forgottenFreeze: null,
     rawKind: "primary",
     rawState: "static",
+    madeBy: undefined,
   },
 ]
 
@@ -112,6 +114,7 @@ test("on a phone, the name and the menu share the first line, and the state take
       forgottenFreeze: null,
       rawKind: "catalog",
       rawState: "static",
+      madeBy: undefined,
     },
   ]
   render(<ZoneTable {...SORT} rows={rows} role={ADMIN} onRemove={() => undefined} />)

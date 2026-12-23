@@ -16,14 +16,14 @@ test("canChangeZone is for an operator and an admin on a primary zone that is no
   assert.equal(canChangeZone(zone({ state: "frozen" }), "admin"), false)
 })
 
-test("canChangeZone holds for a writer on both kinds of catalog, and canChangeRecords never does", () => {
-  for (const kind of ["catalog", "secondary_catalog"] as const) {
+test("canChangeZone holds for a writer on a secondary and on both kinds of catalog, and canChangeRecords never does", () => {
+  for (const kind of ["catalog", "secondary", "secondary_catalog"] as const) {
     const catalog = zone({ kind, state: "static" })
     assert.equal(canChangeZone(catalog, "operator"), true, kind)
     assert.equal(canChangeZone(catalog, "viewer"), false, kind)
     assert.equal(canChangeRecords(catalog, "admin"), false, kind)
   }
-  assert.equal(canChangeZone(zone({ kind: "secondary", state: "static" }), "admin"), false)
+  assert.equal(canChangeZone(zone({ kind: "local_root", state: "static" }), "admin"), false)
 })
 
 test("canChangeRecords holds for a writer on a primary zone that is on and not frozen", () => {

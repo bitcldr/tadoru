@@ -27,6 +27,8 @@ type Options = {
   pendingRef: React.RefObject<ZonePending>
   // A thaw or a replace reset the records: the page drops its line about a move.
   onRecordsReset: () => void
+  // A turn off or a turn on landed, and the zone reads again.
+  onTurned: () => void
   // The names of the zones by their ids, for the toast of a catalog zone that
   // zones name.
   names?: ReadonlyMap<string, string>
@@ -45,8 +47,9 @@ const NO_REPLACE: ReplaceShown = { problem: null, line: null, count: 0 }
 // known outcome, so the same action of the same zone sends it again. Each change
 // is the mutation of zoneChange, which reads the zone and its records once,
 // after the outcome: a turn and a freeze the zone, a thaw and a replace the
-// records too, and a removal the list.
-export function useZoneChange({ id, name, tag, pendingRef, onRecordsReset, names }: Options) {
+// records too, and a removal the list. The page itself reads the records again
+// after the turn of a copy (`onTurned`).
+export function useZoneChange({ id, name, tag, pendingRef, onRecordsReset, onTurned, names }: Options) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const alive = useUnmountSignal()
@@ -135,6 +138,7 @@ export function useZoneChange({ id, name, tag, pendingRef, onRecordsReset, names
     const outcome = await tagged(action, { enabled }, (guard) => changeZone(id, { enabled }, guard))
     if (outcome === null) return
     if (outcome.kind === "saved") {
+      onTurned()
       savedToast(enabled ? "zones.turnedOn" : "zones.turnedOff", name, outcome.answer.revision)
       return
     }
