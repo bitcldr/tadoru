@@ -97,6 +97,7 @@ DNS over an encrypted connection.
 | [RFC 7858](https://datatracker.ietf.org/doc/html/rfc7858) | Defines DNS over TLS (DoT), on port 853.                                              | Done    |
 | [RFC 8310](https://datatracker.ietf.org/doc/html/rfc8310) | Gives the profiles that say how strict a client is with the identity of a DoT server. | Partial |
 | [RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484) | Defines DNS over HTTPS (DoH), which carries a DNS message in an HTTP request.         | Done    |
+| [RFC 9103](https://datatracker.ietf.org/doc/html/rfc9103) | Defines the transfer of a zone over TLS (XoT): AXFR and IXFR on port 853 with ALPN `xfr`. The server sends and takes zones over TLS, and over QUIC with the same rules. Not yet checked against another implementation of XoT or of the transfer over DoQ. | Partial |
 | [RFC 9250](https://datatracker.ietf.org/doc/html/rfc9250) | Defines DNS over QUIC (DoQ), which carries DNS over a QUIC connection.                | Partial |
 | [RFC 9000](https://datatracker.ietf.org/doc/html/rfc9000) | Defines QUIC, the encrypted transport that runs over UDP.                             | Partial |
 | [RFC 9001](https://datatracker.ietf.org/doc/html/rfc9001) | Defines how QUIC uses TLS.                                                            | Partial |

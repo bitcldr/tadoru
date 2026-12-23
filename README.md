@@ -52,7 +52,7 @@ Not built yet: the changes of a zone kept across a restart. After a restart, an 
 
 ## Supported RFCs
 
-Tadoru implements 104 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](manual/server/rfcs.md) lists each one
+Tadoru implements 105 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](manual/server/rfcs.md) lists each one
 with a link, what it defines, and its state.
 
 ## Installation
