@@ -2019,6 +2019,21 @@ curl -s --unix-socket $S -X PATCH http://localhost/api/zones/partner-catalog \
                  {"name": "skip", "take": false}]}'
 ```
 
+A table can give its members TLS or QUIC, with `tls://` or `quic://` entries and `primary_pins`
+beside them. Every member of every secondary catalog zone of a node then takes TLS or QUIC, its own
+list too: [A secondary catalog zone](configuration.md#a-secondary-catalog-zone) gives the rules.
+The catalog fetches its own copy over plain DNS in this build.
+
+```bash
+curl -s --unix-socket $S -X PATCH http://localhost/api/zones/partner-catalog \
+  -H 'content-type: application/json' \
+  -d '{"member": {"primaries": ["tls://ns1.partner.example (192.0.2.54)"],
+                  "primary_pins": ["mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8="]}}'
+```
+
+A change that weakens how a later member asks, such as a pin taken out of `[member]`, answers
+`428 channel-downgrade` with no `If-Match`: send the `ETag` of a read of the catalog.
+
 The read of the catalog sent back unchanged changes nothing. A profile with `"transfer": {}` closes
 the transfers of its members, and a profile with no `transfer` leaves them to `[member]` and
 `[zones]`. Where you wrote the file by hand with another table between a profile and its rules,

@@ -262,7 +262,7 @@ fn each_refusal_of_the_two_keys_names_its_place_in_both_files() {
             (
                 format!("from = [\"192.0.2.53\"]\n{}", pins([4, 5, 4])),
                 String::from(".client_certificate[2]"),
-                format!("{} is named twice in this list", pin(4)),
+                String::from(super::TWICE_A_PIN),
             ),
         ];
         for (lines, under, words) in cases {

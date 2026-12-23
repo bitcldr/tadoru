@@ -566,14 +566,14 @@ fn the_strengths_and_the_side_that_does_not_read() {
     .collect();
     let strengths = strengths_of(std::path::Path::new(""), &files).unwrap();
     let id = |text: &str| zone::ZoneId::new(text).unwrap();
-    assert_eq!(strengths.get(&id("chain")), Some(&Strength::Chain));
-    assert_eq!(strengths.get(&id("pinned")), Some(&Strength::Pinned));
-    assert_eq!(strengths.get(&id("plain")), None);
+    assert_eq!(strengths.zones.get(&id("chain")), Some(&Strength::Chain));
+    assert_eq!(strengths.zones.get(&id("pinned")), Some(&Strength::Pinned));
+    assert_eq!(strengths.zones.get(&id("plain")), None);
     assert!(Strength::Plain < Strength::Chain && Strength::Chain < Strength::Pinned);
     assert!(weakened(None, &strengths).is_some(), "an unread side");
     assert!(weakened(Some(&strengths), &strengths).is_none());
     let mut less = strengths.clone();
-    less.insert(id("pinned"), Strength::Chain);
+    less.zones.insert(id("pinned"), Strength::Chain);
     let said = weakened(Some(&strengths), &less).unwrap();
     assert!(
         said.contains("zone pinned from TLS or QUIC checked by pins to TLS"),

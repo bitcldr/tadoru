@@ -188,3 +188,109 @@ async fn two_entries_at_one_port_each_name_their_own_transport() {
         assert_eq!(held_over(&running), StoredOver::Known(over));
     }
 }
+
+/// A member of a secondary catalog zone whose `[member]` writes a TLS list asks that list over
+/// TLS: the refresh task loads its copy over TLS, the header names the transport, and no octet
+/// that the member sent shows its name in clear. The member's own file writes no primaries, and
+/// the catalog fetches its own copy over plain DNS from a primary that does not answer. Break: the
+/// channel of a member read from its own file, which asks the TLS address over plain DNS.
+#[tokio::test]
+async fn a_member_of_a_tls_table_loads_over_tls() {
+    let source = source(10).await;
+    let (authority, clients) = trusted();
+    let tls = TlsPrimary::start(ip(2), &source, dot(&authority)).await;
+    let catalog = format!(
+        "name = \"catalog.test\"\nkind = \"secondary_catalog\"\nprimaries = [\"127.0.0.9:9\"]\n\
+         member_names = [\"copy.test\"]\nmin_retry = 3600\nmax_retry = 3600\n\
+         [member]\nprimaries = [\"{}\"]\n",
+        tls.entry()
+    );
+    let member = String::from(
+        "name = \"copy.test\"\nkind = \"secondary\"\nmember_of = \"catalog-test\"\n\
+         member_label = \"xcagvnti\"\n",
+    );
+    let running = started_xot(&[("catalog.test", catalog), ("copy.test", member)], clients);
+    running.tries_end(2, Duration::from_secs(60)).await;
+    let (outcome, _, detail, _) = running.last("copy.test");
+    assert_eq!(outcome, CopyOutcome::Loaded, "{detail}");
+    assert_eq!(header(&running).over(), StoredOver::Known(CopyOver::Tls));
+    let accepted = tls.relay.accepted();
+    assert!(!accepted.is_empty());
+    for connection in accepted {
+        assert!(!shows(&connection.octets(), "copy.test"));
+    }
+}
+
+/// A member asks with the pins of the table of its primaries in force, `[member]` or its profile.
+/// With a pin of another key, its try fails on the pin and loads nothing. A revision that rotates
+/// the pins of that table to the pin of the leaf of the primary starts a try at once, which loads
+/// the copy over TLS. The member's own file stays as the catalog wrote it, with no `primaries`.
+/// Break: the channel of a member kept from an older revision, which asks with the old pins.
+#[tokio::test]
+async fn a_member_asks_with_the_rotated_pins_of_its_table() {
+    for profile in [false, true] {
+        let source = source(10).await;
+        let (authority, clients) = trusted();
+        let leaf = authority.issue(&[NAME]);
+        let setup = resolver::testing::xot::Setup::dot(leaf.certified());
+        let tls = TlsPrimary::start(ip(4), &source, setup).await;
+        let list = |pin: dns_proto::KeyPin| {
+            format!(
+                "primaries = [\"{}\"]\nprimary_pins = [\"{pin}\"]\n",
+                tls.entry()
+            )
+        };
+        let catalog = |pin: dns_proto::KeyPin| {
+            let head = "name = \"catalog.test\"\nkind = \"secondary_catalog\"\n\
+                        primaries = [\"127.0.0.9:9\"]\nmember_names = [\"copy.test\"]\n\
+                        min_retry = 3600\nmax_retry = 3600\n";
+            let slow = "min_retry = 3600\nmax_retry = 3600\n";
+            match profile {
+                false => format!("{head}[member]\n{}{slow}", list(pin)),
+                // `[member]` gives the same primary with a pin that the profile replaces.
+                true => format!(
+                    "{head}[member]\n{}{slow}[[group]]\nname = \"fast\"\n{}",
+                    list(dns_proto::KeyPin::new([8; 32])),
+                    list(pin)
+                ),
+            }
+        };
+        let member = format!(
+            "name = \"copy.test\"\nkind = \"secondary\"\nmember_of = \"catalog-test\"\n\
+             member_label = \"xcagvnti\"\n{}",
+            match profile {
+                true => "member_groups = [\"fast\"]\n",
+                false => "",
+            }
+        );
+        let other = dns_proto::KeyPin::new([9; 32]);
+        let running = started_xot(
+            &[
+                ("catalog.test", catalog(other)),
+                ("copy.test", member.clone()),
+            ],
+            clients,
+        );
+        running.tries_end(2, Duration::from_secs(60)).await;
+        let (outcome, _, detail, _) = running.last("copy.test");
+        assert_ne!(outcome, CopyOutcome::Loaded, "{profile}: {detail}");
+        assert!(detail.contains("tls-pin"), "{profile}: {detail}");
+        running.revise(
+            "rotate",
+            Payload::ReplaceFile {
+                path: meta_path("catalog.test"),
+                content: catalog(leaf.pin()),
+            },
+        );
+        running.tries_end(3, Duration::from_secs(60)).await;
+        let (outcome, _, detail, _) = running.last("copy.test");
+        assert_eq!(outcome, CopyOutcome::Loaded, "{profile}: {detail}");
+        assert_eq!(header(&running).over(), StoredOver::Known(CopyOver::Tls));
+        let generations = running.manager.generations();
+        let files = generations
+            .files(generations.current().unwrap().unwrap())
+            .unwrap();
+        let own = &files[&meta_path("copy.test")].0;
+        assert_eq!(String::from_utf8_lossy(own), member, "{profile}");
+    }
+}

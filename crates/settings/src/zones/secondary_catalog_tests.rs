@@ -713,56 +713,93 @@ fn a_rule_of_a_profile_takes_a_key() {
     }
 }
 
-/// A table takes plain primaries alone in this build. An encrypted entry of `[member]` or of
-/// `group[1]` is refused at its place, with no advice to write TLS. `primary_pins` and
-/// `primary_client_certificate`, `false` too, are refused at their place in a table. A wrong shape of
-/// either key gets the fixed words of a setting of transfers over TLS, in the check of a file as a
-/// hand edit meets it. Break: the refusal of the two keys left out, or the encrypted entry read
-/// as a URL of the plain reader.
+/// A pin of the tests, in padded standard base64 of 32 octets, quoted for TOML.
+fn quoted_pin(fill: u8) -> String {
+    format!("{:?}", dns_proto::KeyPin::new([fill; 32]).to_string())
+}
+
+/// A catalog whose `[member]` writes a pinned TLS list, then `lines` after it.
+fn tls_catalog(lines: &str) -> String {
+    format!(
+        "{CATALOG_TEXT}[member]\nprimaries = [\"tls://192.0.2.70\"]\nprimary_pins = [{}]\n{lines}",
+        quoted_pin(7)
+    )
+}
+
+/// A table reads encrypted primaries with the pins of the table, at its place, in
+/// `[member]` and in `group[1]`. A key with no `primaries` in the table, a pin beside a plain list,
+/// a mix, and a pin that does not read are each refused at their place. A wrong shape of a key gets
+/// the fixed words of a setting of transfers over TLS. Breaks: the pins of `[member]` given to a
+/// profile; the prefix of a place dropped.
 #[test]
-fn a_table_takes_no_encrypted_primaries_in_this_build() {
-    let pin = dns_proto::KeyPin::new([1; 32]);
+fn a_table_reads_encrypted_primaries_and_their_pins() {
+    let read = kind_of_text(&tls_catalog(&format!(
+        "[[group]]\nname = \"a\"\n[[group]]\nname = \"b\"\nprimaries = [\"quic://192.0.2.71\"]\n\
+         primary_pins = [{}, {}]\n",
+        quoted_pin(8),
+        quoted_pin(9)
+    )));
+    assert!(read.gives_encrypted());
+    let pins = |settings: &MemberSettings| {
+        settings
+            .channel()
+            .encrypted()
+            .map(|encrypted| encrypted.pins().to_vec())
+    };
+    assert_eq!(
+        pins(read.member()),
+        Some(vec![dns_proto::KeyPin::new([7; 32])])
+    );
+    assert_eq!(
+        read.groups()[0].settings().channel(),
+        &PrimaryChannel::Plain
+    );
+    assert_eq!(
+        pins(read.groups()[1].settings()),
+        Some(vec![
+            dns_proto::KeyPin::new([8; 32]),
+            dns_proto::KeyPin::new([9; 32])
+        ])
+    );
     for (group, place) in [(false, "member"), (true, "group[1]")] {
-        let (setting, words) = refusal(checked(&with_setting(
-            "primaries = [\"192.0.2.54\", \"tls://ns1.partner.example (192.0.2.55)\"]",
-            group,
-        )));
-        assert_eq!(
-            setting.as_deref(),
-            Some(format!("{place}.primaries[1]").as_str())
-        );
-        assert!(
-            words.contains("tls://ns1.partner.example is encrypted, and a table of a secondary catalog zone takes plain primaries in this build"),
-            "{words}"
-        );
-        assert!(!words.contains("Write tls://"), "{words}");
-        for (line, key) in [
-            (format!("primary_pins = [\"{pin}\"]"), "primary_pins"),
+        let table = |line: &str| match group {
+            false => format!("{CATALOG_TEXT}[member]\n{line}\n"),
+            true => tls_catalog(&format!(
+                "[[group]]\nname = \"a\"\n[[group]]\nname = \"b\"\n{line}\n"
+            )),
+        };
+        let cases = [
             (
-                String::from("primary_client_certificate = true"),
-                "primary_client_certificate",
+                format!("primary_pins = [{}]", quoted_pin(1)),
+                format!("{place}.primary_pins"),
+                format!("is here without {place}.primaries"),
             ),
             (
-                String::from("primary_client_certificate = false"),
-                "primary_client_certificate",
+                format!(
+                    "primaries = [\"192.0.2.54\"]\nprimary_pins = [{}]",
+                    quoted_pin(1)
+                ),
+                format!("{place}.primary_pins"),
+                String::from("needs encrypted primaries"),
             ),
-        ] {
-            let text = with_setting(&format!("primaries = [\"192.0.2.54\"]\n{line}"), group);
-            let (setting, words) = refusal(checked(&text));
-            assert_eq!(
-                setting.as_deref(),
-                Some(format!("{place}.{key}").as_str()),
-                "{line}"
-            );
-            assert!(
-                words.contains("is a key of encrypted primaries, and a table of a secondary catalog zone takes plain primaries in this build. Delete it"),
-                "{words}"
-            );
-            let plain = text.replace(&format!("{line}\n"), "");
-            kind_of_text(&plain);
+            (
+                String::from("primaries = [\"192.0.2.54\", \"tls://192.0.2.55\"]"),
+                format!("{place}.primaries"),
+                String::from("mixes plain and encrypted primaries"),
+            ),
+            (
+                String::from("primaries = [\"tls://192.0.2.55\"]\nprimary_pins = [\"AAAA\"]"),
+                format!("{place}.primary_pins[0]"),
+                String::from("is not a pin"),
+            ),
+        ];
+        for (line, at, words) in cases {
+            let (setting, said) = refusal(checked(&table(&line)));
+            assert_eq!(setting.as_deref(), Some(at.as_str()), "{line}: {said}");
+            assert!(said.contains(&words), "{line}: {said}");
         }
         for line in ["primary_pins = [1]", "primary_client_certificate = \"yes\""] {
-            let text = with_setting(&format!("primaries = [\"192.0.2.54\"]\n{line}"), group);
+            let text = table(&format!("primaries = [\"tls://192.0.2.55\"]\n{line}"));
             let refused = crate::check_file(Path::new("zones/catalog/zone.toml"), &text)
                 .expect_err("a wrong shape");
             assert_eq!(
@@ -779,4 +816,262 @@ fn a_table_takes_no_encrypted_primaries_in_this_build() {
             );
         }
     }
+}
+
+/// A table refuses `primary_client_certificate` in this build, `false` too, also beside an
+/// encrypted list: no reader of the client identity reads a table yet. The control: the same table
+/// without the key. Break: the flag of a table taken.
+#[test]
+fn a_table_refuses_the_client_certificate_in_this_build() {
+    for (lines, place) in [
+        ("primary_client_certificate = true\n", "member"),
+        ("primary_client_certificate = false\n", "member"),
+        (
+            "[[group]]\nname = \"a\"\nprimaries = [\"tls://192.0.2.72\"]\n\
+             primary_client_certificate = true\n",
+            "group[0]",
+        ),
+    ] {
+        let text = tls_catalog(lines);
+        let (setting, said) = refusal(checked(&text));
+        assert_eq!(
+            setting.as_deref(),
+            Some(format!("{place}.primary_client_certificate").as_str()),
+            "{text}"
+        );
+        assert!(
+            said.contains(super::encrypted_primaries::TABLE_FLAG),
+            "{said}"
+        );
+        let without = text.replace(lines.lines().last().unwrap(), "");
+        kind_of_text(&without);
+    }
+}
+
+/// A catalog whose tables give TLS gives it to every member. A plain `[member]`, a
+/// `[member]` with no list, which gives the plain list of the catalog, and a plain profile are each
+/// refused at their place, with words that name the table that makes the members encrypted. The
+/// controls: every list of the tables encrypted, and a profile with no list. Breaks: the rule
+/// dropped; the rule that skips `[member]` with no list.
+#[test]
+fn a_catalog_gives_one_transport_to_its_members() {
+    let tls_group = "[[group]]\nname = \"a\"\nprimaries = [\"tls://192.0.2.72\"]\n";
+    let cases = [
+        (
+            format!("{CATALOG_TEXT}[member]\nprimaries = [\"192.0.2.54\"]\n{tls_group}"),
+            "member.primaries",
+            "is plain, and the members of this secondary catalog zone take TLS or QUIC, because \
+             group[0].primaries is encrypted",
+        ),
+        (
+            format!("{CATALOG_TEXT}{tls_group}"),
+            "primaries",
+            "is plain, and each member of no profile takes it, and the members of this secondary \
+             catalog zone take TLS or QUIC, because group[0].primaries is encrypted",
+        ),
+        (
+            tls_catalog(
+                "[[group]]\nname = \"a\"\n[[group]]\nname = \"b\"\nprimaries = [\"192.0.2.9\"]\n",
+            ),
+            "group[1].primaries",
+            "is plain, and the members of this secondary catalog zone take TLS or QUIC, because \
+             member.primaries is encrypted",
+        ),
+    ];
+    for (text, at, words) in cases {
+        let (setting, said) = refusal(checked(&text));
+        assert_eq!(setting.as_deref(), Some(at), "{text}");
+        assert!(said.contains(words), "{said}");
+    }
+    let taken = kind_of_text(&tls_catalog(&format!(
+        "[[group]]\nname = \"b\"\n{tls_group}"
+    )));
+    assert!(taken.gives_encrypted());
+    assert!(!kind_of_text(CATALOG_TEXT).gives_encrypted());
+}
+
+/// Two secondary catalog zones of a node that give their members two transports are
+/// refused at the later id: at its first table with an encrypted list where it gives TLS, and at
+/// its `primaries` where it gives plain DNS. A catalog that is off counts. The controls: two
+/// catalogs that give TLS, and a TLS catalog beside a plain secondary that no catalog made.
+/// Breaks: the rule dropped; the rule that skips a catalog that is off; the rule that counts a
+/// secondary of its own; the rule at another setting.
+#[test]
+fn every_catalog_of_a_node_gives_one_transport() {
+    let plain = String::from(CATALOG_TEXT);
+    let off = format!("enabled = false\n{CATALOG_TEXT}");
+    let other = |text: &str| text.replace("catalog.partner.example", "other.partner.example");
+    let tls = tls_catalog("");
+    for (first, second, at, words) in [
+        (
+            plain.clone(),
+            other(&tls),
+            "member.primaries",
+            "gives the members of this secondary catalog zone TLS or QUIC, and the secondary \
+             catalog zone a gives its members plain DNS",
+        ),
+        (
+            tls.clone(),
+            other(&plain),
+            "primaries",
+            "gives the members of this secondary catalog zone plain DNS, and the secondary \
+             catalog zone a gives its members TLS or QUIC",
+        ),
+        (
+            off.clone(),
+            other(&tls),
+            "member.primaries",
+            "gives the members of this secondary catalog zone TLS or QUIC",
+        ),
+    ] {
+        let files = [meta_file("a", &first), meta_file("b", &second)];
+        let refused = assembled(&files).expect_err("two transports");
+        assert_eq!(
+            refused.file,
+            Path::new(DIR).join("b").join(META),
+            "{refused}"
+        );
+        assert_eq!(refused.setting.as_deref(), Some(at), "{refused}");
+        assert!(refused.problem.starts_with(words), "{refused}");
+    }
+    let both = [meta_file("a", &tls), meta_file("b", &other(&tls))];
+    assembled(&both).expect("two catalogs of one transport");
+    let own = meta_file(
+        "corp",
+        "name = \"corp.example\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.9\"]\n",
+    );
+    assembled(&[meta_file("a", &tls), own]).expect("a plain secondary of its own");
+}
+
+/// Each layout of one catalog, one profile and one member: the catalog's own list is plain, and
+/// `[member]`, the profile and the member's own file each write no list, a plain one or an
+/// encrypted one, with pins of their own. Each layout runs with the profile as `group[0]`, and as
+/// `group[1]` behind a `group[0]` with no list. The rules of one transport take 12 of the 27 and
+/// refuse 15. Each
+/// layout that is taken gives the member the whole channel of the place of its primaries in force,
+/// through both readers of a set. Break: a member that takes the pins of another place.
+#[test]
+fn the_layouts_of_one_catalog_and_one_member() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum List {
+        None,
+        Plain,
+        Tls,
+    }
+    let lists = [List::None, List::Plain, List::Tls];
+    let line = |list: List, at: u8| match list {
+        List::None => String::new(),
+        List::Plain => format!("primaries = [\"192.0.2.{at}\"]\n"),
+        List::Tls => format!(
+            "primaries = [\"tls://192.0.2.{at}\"]\nprimary_pins = [{}]\n",
+            quoted_pin(at)
+        ),
+    };
+    let defaults = crate::zone_defaults::ZoneDefaults::default();
+    let mut taken = 0;
+    for behind in [false, true] {
+        taken = 0;
+        for member in lists {
+            for group in lists {
+                for own in lists {
+                    let spacer = match behind {
+                        true => "[[group]]\nname = \"spacer\"\n",
+                        false => "",
+                    };
+                    let catalog = format!(
+                        "{CATALOG_TEXT}[member]\n{}{spacer}[[group]]\nname = \"g\"\n{}",
+                        line(member, 11),
+                        line(group, 22)
+                    );
+                    let shop = format!(
+                        "name = \"shop.partner.example\"\nkind = \"secondary\"\n\
+                         member_of = \"catalog\"\nmember_label = \"xcagvnti\"\n\
+                         member_groups = [\"g\"]\n{}",
+                        line(own, 33)
+                    );
+                    let files = [meta_file("catalog", &catalog), meta_file("shop", &shop)];
+                    let encrypted = member == List::Tls || group == List::Tls;
+                    let r2 = !encrypted || (member == List::Tls && group != List::Plain);
+                    let r3 = own == List::None || (own == List::Tls) == encrypted;
+                    let read = secondaries_in(Path::new(""), &parts_of(&files), &defaults);
+                    let found = encrypted_secondaries_in(Path::new(""), &parts_of(&files));
+                    let layout = format!("{catalog}{shop}");
+                    if !(r2 && r3) {
+                        assert!(read.is_err(), "{layout}");
+                        assert!(found.is_err(), "{layout}");
+                        continue;
+                    }
+                    taken += 1;
+                    let place = match (own, group, member) {
+                        (List::None, List::None, List::None) => List::None,
+                        (List::None, List::None, member) => member,
+                        (List::None, group, _) => group,
+                        (own, _, _) => own,
+                    };
+                    let fill = match (own, group) {
+                        (List::None, List::None) => 11,
+                        (List::None, _) => 22,
+                        _ => 33,
+                    };
+                    let zone = read
+                        .unwrap_or_else(|error| panic!("{layout}: {error}"))
+                        .into_iter()
+                        .find(|zone| zone.id().as_str() == "shop")
+                        .unwrap();
+                    let found = found.unwrap_or_else(|error| panic!("{layout}: {error}"));
+                    match place {
+                        List::Tls => {
+                            let pins = zone
+                                .channel()
+                                .encrypted()
+                                .map(|encrypted| encrypted.pins().to_vec());
+                            assert_eq!(
+                                pins,
+                                Some(vec![dns_proto::KeyPin::new([fill; 32])]),
+                                "{layout}"
+                            );
+                            assert_eq!(
+                                found.get(zone.id()),
+                                zone.channel().encrypted(),
+                                "{layout}"
+                            );
+                        }
+                        List::Plain | List::None => {
+                            assert_eq!(zone.channel(), &PrimaryChannel::Plain, "{layout}");
+                            assert!(!found.contains(zone.id()), "{layout}");
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(taken, 12, "behind {behind}");
+    }
+    assert_eq!(taken, 12);
+}
+
+/// The encrypted lists of the tables of each catalog count in the preflight of the trust
+/// store, used by a member or not: a profile with no member and no pin is the first unpinned list,
+/// at its place. The control: pins in every table. Break: the tables left out of the places.
+#[test]
+fn an_unpinned_table_with_no_member_is_named_for_the_trust_store() {
+    let text = tls_catalog(
+        "[[group]]\nname = \"a\"\nprimaries = [\"tls://ns1.partner.example (192.0.2.73)\"]\n",
+    );
+    let files = [meta_file("catalog", &text)];
+    let found = encrypted_secondaries_in(Path::new(""), &parts_of(&files)).unwrap();
+    assert_eq!(found.iter().count(), 0, "no member");
+    let unpinned = found.unpinned();
+    assert_eq!(
+        unpinned
+            .as_ref()
+            .map(|(id, setting)| (id.as_str(), setting.as_str())),
+        Some(("catalog", "group[0].primaries[0]"))
+    );
+    let pinned = text.replace(
+        "(192.0.2.73)\"]\n",
+        &format!("(192.0.2.73)\"]\nprimary_pins = [{}]\n", quoted_pin(5)),
+    );
+    let files = [meta_file("catalog", &pinned)];
+    let found = encrypted_secondaries_in(Path::new(""), &parts_of(&files)).unwrap();
+    assert!(found.unpinned().is_none());
 }

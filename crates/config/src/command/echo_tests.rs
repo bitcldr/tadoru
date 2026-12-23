@@ -197,6 +197,50 @@ fn a_member_with_its_own_primaries_takes_a_new_list() {
     assert!(shop_file(&manager).contains("primaries = [\"192.0.2.53\"]"));
 }
 
+/// A member that takes a pinned TLS list from `[member]` and sends a list of its own with no
+/// pins is refused at `primaries` of its file, with words that say how to keep or leave the table,
+/// and nothing is written. The control: the same list with pins of its own is taken. Break: the
+/// refusal left out.
+#[test]
+fn a_member_that_leaves_pinned_primaries_names_its_own_pins() {
+    let pin = format!("\"{}\"", dns_proto::KeyPin::new([3; 32]));
+    let (_dir, manager, made) = with_member(&format!(
+        "primaries = [\"tls://192.0.2.60\"]\nprimary_pins = [{pin}]\n"
+    ));
+    let own = from(
+        "own",
+        api(),
+        set(SHOP, "primaries", "[\"tls://192.0.2.61\"]"),
+    );
+    let refused = manager
+        .submit(own, UnixSeconds::new(NOW + 10))
+        .expect_err("no pins of its own");
+    let CommandError::Invalid(error) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(error.setting.as_deref(), Some("primaries"));
+    assert!(error.file.ends_with(SHOP), "{error}");
+    assert!(
+        error
+            .problem
+            .contains("leaves the primaries that pins check"),
+        "{error}"
+    );
+    assert_eq!(manager.generations.current().unwrap().unwrap(), made);
+    let pinned = from(
+        "pinned",
+        api(),
+        Payload::Batch(vec![
+            set(SHOP, "primaries", "[\"tls://192.0.2.61\"]"),
+            set(SHOP, "primary_pins", &format!("[{pin}]")),
+        ]),
+    );
+    manager
+        .submit(pinned, UnixSeconds::new(NOW + 20))
+        .expect("pins of its own");
+    assert!(shop_file(&manager).contains("tls://192.0.2.61"));
+}
+
 /// The save with no key reads, for the echo, the running `zone.toml` of the zone of the change and
 /// that of the catalog of a member alone, each held to its record, and no other file of the
 /// revision. A zone that is no member gives its own file alone. Break: the whole running set read.
@@ -227,4 +271,42 @@ fn the_echo_of_a_save_with_no_key_reads_the_zone_and_its_catalog_alone() {
     };
     assert_eq!(read(SHOP), [CATALOG, SHOP]);
     assert_eq!(read("zones/other/zone.toml"), ["zones/other/zone.toml"]);
+}
+
+/// A member that takes TLS checked by the chain from `[member]`, sent its inherited list with an
+/// empty `primary_pins` and another setting, is refused at `primary_pins`: an empty list names no
+/// pin, so it is no echo of the pins in force, and the other setting does not land. The control:
+/// the same list with no `primary_pins` is an echo, and the other setting lands alone. Break: an
+/// empty list taken as the pins in force, which drops the three keys and lands `min_refresh`.
+#[test]
+fn an_empty_pin_list_is_no_echo_of_a_chain() {
+    let tls = "primaries = [\"tls://ns1.partner.example (192.0.2.60)\"]\n";
+    let batch = |pins: Option<&str>| {
+        let mut members = vec![set(
+            SHOP,
+            "primaries",
+            "[\"tls://ns1.partner.example (192.0.2.60)\"]",
+        )];
+        if let Some(pins) = pins {
+            members.push(set(SHOP, "primary_pins", pins));
+        }
+        members.push(set(SHOP, "min_refresh", "600"));
+        Payload::Batch(members)
+    };
+    let (_dir, manager, made) = with_member(tls);
+    let refused = manager.submit(
+        from("empty", api(), batch(Some("[]"))),
+        UnixSeconds::new(NOW + 10),
+    );
+    let Err(CommandError::Invalid(error)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(error.setting.as_deref(), Some("primary_pins"), "{error}");
+    assert_eq!(manager.generations.current().unwrap().unwrap(), made);
+    manager
+        .submit(from("echo", api(), batch(None)), UnixSeconds::new(NOW + 20))
+        .expect("an echo and another setting");
+    let file = shop_file(&manager);
+    assert!(file.contains("min_refresh = 600"), "{file}");
+    assert!(!file.contains("primaries"), "{file}");
 }

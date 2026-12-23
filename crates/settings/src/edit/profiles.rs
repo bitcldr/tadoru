@@ -69,10 +69,17 @@ const KEYS: &[&str] = &[
 ];
 
 /// The settings of a table that a change cannot drop with no sign: a key that the table of the
-/// file holds, or a `transfer` of the file with a rule of `key`, is refused where the sent table
-/// leaves it out and does not name it in [`TAKEN_OUT`]. The pins of a profile join it when a
-/// profile takes them.
-pub const PROTECTED: &[&str] = &["primary_key", "notify_key", "transfer"];
+/// file holds, a `transfer` of the file with a rule of `key`, or a `primaries` of the file with an
+/// encrypted entry, is refused where the sent table leaves it out and does not name it in
+/// [`TAKEN_OUT`].
+pub const PROTECTED: &[&str] = &[
+    "primary_key",
+    "notify_key",
+    "transfer",
+    "primaries",
+    "primary_pins",
+    "primary_client_certificate",
+];
 
 /// The member of a sent table that names the settings of [`PROTECTED`] that the change takes out:
 /// the `null` members of a `PATCH` body, which the API writes here. No file holds it, since
@@ -278,8 +285,8 @@ fn taken_out_of(
     Ok(out)
 }
 
-/// The settings of [`PROTECTED`] that `table`, a table of the file, holds: each key, and a
-/// `transfer` that holds a rule of `key`.
+/// The settings of [`PROTECTED`] that `table`, a table of the file, holds: each key, a `transfer`
+/// that holds a rule of `key`, and a `primaries` with an encrypted entry.
 fn protected_in(table: &toml::Table) -> Vec<&'static str> {
     PROTECTED
         .iter()
@@ -290,9 +297,37 @@ fn protected_in(table: &toml::Table) -> Vec<&'static str> {
                 .and_then(|transfer| transfer.get("allow"))
                 .and_then(toml::Value::as_array)
                 .is_some_and(|rules| rules.iter().any(|rule| rule.get("key").is_some())),
+            "primaries" => encrypted_list(table.get("primaries")),
             key => table.contains_key(key),
         })
         .collect()
+}
+
+/// Whether `value`, a `primaries` of a table, holds an entry over TLS or QUIC.
+fn encrypted_list(value: Option<&toml::Value>) -> bool {
+    value.and_then(toml::Value::as_array).is_some_and(|list| {
+        list.iter()
+            .filter_map(toml::Value::as_str)
+            .any(encrypted_entry)
+    })
+}
+
+/// Whether `text`, one entry of `primaries`, is over TLS or QUIC.
+fn encrypted_entry(text: &str) -> bool {
+    matches!(text.split_once("://"), Some(("tls" | "quic", _)))
+}
+
+/// Whether `value`, a `primaries` that a change sends, holds entries and none over TLS or QUIC.
+fn plain_sent(value: Option<&toml_edit::Value>) -> bool {
+    value
+        .and_then(toml_edit::Value::as_array)
+        .is_some_and(|list| {
+            !list.is_empty()
+                && list
+                    .iter()
+                    .filter_map(toml_edit::Value::as_str)
+                    .all(|text| !encrypted_entry(text))
+        })
 }
 
 /// Refuse a change that leaves out a setting of [`PROTECTED`] that the table of `text`, the file
@@ -334,6 +369,23 @@ fn no_silent_drop(
             continue;
         };
         let named = taken_out.get(at).unwrap_or(&empty);
+        // A plain list in place of an encrypted one moves the members of the table to plain DNS,
+        // so the change names the two keys of the encrypted list as taken out beside it.
+        let keys = ["primary_pins", "primary_client_certificate"];
+        if encrypted_list(old.get("primaries"))
+            && plain_sent(entry.get("primaries"))
+            && !keys.iter().all(|key| named.iter().any(|name| name == key))
+        {
+            return Err(refused(
+                file,
+                &format!("{}.primaries", place_of_entry(which, at)),
+                String::from(
+                    "holds encrypted primaries in the file, and this change sends plain ones. \
+                     Send primary_pins and primary_client_certificate as null beside them to move \
+                     the table to plain DNS",
+                ),
+            ));
+        }
         for setting in protected_in(old) {
             if entry.contains_key(setting) || named.iter().any(|name| name == setting) {
                 continue;

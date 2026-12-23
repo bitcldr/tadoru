@@ -3909,7 +3909,8 @@ name of a secondary:
 
 | Key           | Range                                                   | What it does                                 |
 | ------------- | ------------------------------------------------------- | -------------------------------------------- |
-| `primaries`   | 1 to 8 addresses, port 53 when left out                 | Where a member copies its records from       |
+| `primaries`   | 1 to 8 addresses, port 53 when left out, or 1 to 8 `tls://` and `quic://` entries | Where a member copies its records from |
+| `primary_pins` | 1 to 8 pins, beside encrypted `primaries` of the same table | The pins that check the primaries of the table |
 | `query_from`  | Up to 64 entries                                        | The networks whose clients get answers there |
 | `notify`      | Up to 16 entries                                        | The secondaries that a member notifies       |
 | `transfer`    | `[[member.transfer.allow]]` or `[[group.transfer.allow]]` rules, 16 at most, with no `encrypted` or `client_certificate` in this build | Who can transfer a member |
@@ -3926,8 +3927,43 @@ A refusal names the place of the setting, such as `member.min_refresh` or `group
 a `max_retry` below the `min_retry`. `[member]` and a `[[group]]` refuse every other key of
 `zone.toml`: a key of a primary or of a stub with the words of its kind, `enabled`, because a
 member turns off in its own `zone.toml`, and `zonemd`, because a member takes it from its own
-`zone.toml` or from `[zones]`. A table takes plain primaries alone in this build: it refuses a
-`tls://` or `quic://` entry, and `primary_pins` and `primary_client_certificate`, at their place.
+`zone.toml` or from `[zones]`.
+
+A table can give its members TLS or QUIC: write `tls://` or `quic://` entries in its `primaries`,
+as for a [secondary over TLS or QUIC](#a-secondary-over-tls-or-quic), and its pins in
+`primary_pins` beside them. Each place that writes `primaries` carries its own pins: the catalog's
+own keys, `[member]`, each `[[group]]`, and the `zone.toml` of a member. A member takes its pins with
+its primaries, from the place of its primaries in force. A table that writes `primary_pins` and no
+`primaries` is refused at `primary_pins`. A table refuses `primary_client_certificate` in this
+build, `false` too: write it in the `zone.toml` of a member that writes its own primaries. The
+catalog's own `primaries` stay plain in this build, so the catalog fetches its own copy over plain
+DNS.
+
+The members of a catalog take one transport, and so do the members of every secondary catalog zone
+of a node:
+
+- Where a table of a catalog writes encrypted primaries, `[member]` and each `[[group]]` that writes
+  `primaries` write encrypted ones. `[member]` with no `primaries` gives the members of no profile
+  the plain list of the catalog, so it is refused at `primaries` of the catalog.
+- A member's own `primaries` have the transport of its catalog: an own encrypted list in a catalog
+  that gives plain DNS is refused at `primaries` of the member, and so is an own plain list in a
+  catalog that gives TLS or QUIC.
+- Two secondary catalog zones of a node that give their members two transports are refused, at the
+  catalog of the later id. A catalog that is off counts. Keep one catalog on another node, or give
+  them all one transport.
+
+So no sync of a catalog changes how a member asks its primaries: not a new label, a removal and a
+later add, or a move to another catalog of the node. A change of a table that weakens how a later
+member asks, such as `[member]` from pins to the chain, or a profile of the chain moved before a
+pinned one, needs the `ETag` of a read in `If-Match` when it comes through the API, as
+[a weaker change of a secondary](#a-secondary-over-tls-or-quic) does. That holds for a catalog with
+no member and for one that is off. A table sent whole that leaves out its `primary_pins` or its
+encrypted `primaries` is refused at its place. A plain list in place of an encrypted one needs
+`primary_pins` and `primary_client_certificate` sent as `null` beside it.
+
+A catalog fetched over plain DNS whose members take TLS shows the names of its members in clear
+text. A party on the path can then choose which members exist and which profile each takes, unless
+`primary_key` signs the copy. The primaries of a member still come from your tables alone.
 
 A member takes `primary_key`, `notify_key` and its transfer rules as it takes every other member
 setting: from its own `zone.toml` first, then from its first profile, then from `[member]`. A rule of
@@ -4027,12 +4063,16 @@ the catalog's `zone.toml`, at the table of the upper key, or else of the lower k
 `tadoru config validate` of the directory of a member checks its own file alone, so a member with
 no `primaries` passes there.
 
-`GET /api/zones/{id}` of a member shows the `primaries` in force. A `PATCH` that sends back that
-list, where the member's own `zone.toml` writes no `primaries`, writes nothing: the member keeps
-taking the list of its catalog, so a later change of `[member]` or of its profile still reaches it.
-With no `Idempotency-Key`, such a `PATCH` spends no revision. The server compares the list with the
-one in force when it saves, so a list that a revision changed since the read is a list of the
-member's own. A hand edit writes what it says.
+`GET /api/zones/{id}` of a member shows the `primaries` in force, with their `primary_pins` and
+`primary_client_certificate`. A `PATCH` that sends back that list, where the member's own
+`zone.toml` writes no `primaries`, writes nothing, with the pins and the flag in force or none: the
+member keeps taking the channel of its catalog, so a later change of `[member]` or of its profile,
+such as a new pin, still reaches it. With no `Idempotency-Key`, such a `PATCH` spends no revision.
+Where one of the three differs, all three go into the member's own file, so the file never holds
+pins with no list. The server compares them with the values in force when it saves, so a list
+that a revision changed since the read is a list of the member's own. A member that takes primaries
+that pins check, and sends a list of its own, sends `primary_pins` beside it, else the change is
+refused at `primaries`. A hand edit writes what it says.
 
 ### Updates: `[[update.allow]]`
 

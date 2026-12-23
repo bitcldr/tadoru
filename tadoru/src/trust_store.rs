@@ -120,11 +120,11 @@ impl TrustStore {
                  the ca-certificates package, and restart the server"
             ),
             None => {
-                let Some((zone, at)) = copies.unpinned() else {
+                let Some((zone, setting)) = copies.unpinned() else {
                     return Ok(());
                 };
                 format!(
-                    "zones/{zone}/zone.toml: primaries[{at}] is encrypted and names no pin, and the \
+                    "zones/{zone}/zone.toml: {setting} is encrypted and names no pin, and the \
                      trust store of this machine holds no certificate this build can use, so no \
                      certificate of a primary can be checked. Certificates that did not parse: \
                      {unparsed}. Install the CA bundle of the system, such as the ca-certificates \

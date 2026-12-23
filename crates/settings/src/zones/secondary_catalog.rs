@@ -16,8 +16,8 @@ use zone::catalog::GroupValue;
 use zone::{NotifyTargets, TransferRules, ZoneId};
 
 use super::{
-    LOCAL_ROOT, META, Parts, Primaries, SECONDARY_CATALOG, Secondary, WrittenBounds, ZoneKind,
-    ZonemdPolicy,
+    LOCAL_ROOT, META, Parts, Primaries, PrimaryChannel, SECONDARY_CATALOG, Secondary,
+    WrittenBounds, ZoneKind, ZonemdPolicy,
 };
 use crate::error::ConfigError;
 use crate::raw;
@@ -55,9 +55,26 @@ pub struct SecondaryCatalog {
     max_members: u32,
     member: MemberSettings,
     groups: Vec<Profile>,
+    /// The setting of the first table with an encrypted list, `member.primaries` or
+    /// `group[i].primaries`, where the catalog gives its members TLS or QUIC. `None` where it gives
+    /// them plain DNS.
+    cause: Option<String>,
 }
 
 impl SecondaryCatalog {
+    /// Whether the catalog gives its members TLS or QUIC: a table of it writes an encrypted list.
+    /// Each member of it then takes TLS or QUIC, and so does each member of every other secondary
+    /// catalog zone of the node.
+    pub fn gives_encrypted(&self) -> bool {
+        self.cause.is_some()
+    }
+
+    /// The setting of the first table with an encrypted list, where the catalog gives its members
+    /// TLS or QUIC.
+    pub(super) fn cause(&self) -> Option<&str> {
+        self.cause.as_deref()
+    }
+
     /// The servers that the catalog copies its own records from, in the order of the file.
     pub fn primaries(&self) -> &Primaries {
         &self.primaries
@@ -124,6 +141,9 @@ impl SecondaryCatalog {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemberSettings {
     primaries: Option<Primaries>,
+    /// How a member that takes the list of this table asks it: plain where the table writes no
+    /// list or a plain one.
+    channel: PrimaryChannel,
     query_from: Option<Vec<IpNet>>,
     notify: Option<NotifyTargets>,
     transfer: Option<TransferRules>,
@@ -136,6 +156,12 @@ pub struct MemberSettings {
 impl MemberSettings {
     pub fn primaries(&self) -> Option<&Primaries> {
         self.primaries.as_ref()
+    }
+
+    /// How a member that takes the `primaries` of this table asks them, with the pins of the
+    /// table: plain where the table writes no list or a plain one.
+    pub fn channel(&self) -> &PrimaryChannel {
+        &self.channel
     }
 
     pub fn query_from(&self) -> Option<&[IpNet]> {
@@ -232,6 +258,10 @@ pub(super) fn secondary_catalog_of(
     };
     let groups = groups_of(raw.group.as_deref().unwrap_or_default(), meta)?;
     profile_keys_within_cap(&member, &groups, meta)?;
+    let cause = encrypted_cause(&member, &groups);
+    if let Some(cause) = &cause {
+        refuse_plain_tables(&member, &groups, cause, meta)?;
+    }
     Ok(SecondaryCatalog {
         primaries,
         notifiers,
@@ -242,7 +272,66 @@ pub(super) fn secondary_catalog_of(
         max_members,
         member,
         groups,
+        cause,
     })
+}
+
+/// The setting of the first table of `member` and `groups`, in the order of the file, that writes
+/// an encrypted list, or `None` where no table does.
+fn encrypted_cause(member: &MemberSettings, groups: &[Profile]) -> Option<String> {
+    std::iter::once((String::from("member"), member))
+        .chain(
+            groups
+                .iter()
+                .enumerate()
+                .map(|(at, profile)| (format!("group[{at}]"), &profile.settings)),
+        )
+        .find(|(_, settings)| settings.channel.encrypted().is_some())
+        .map(|(place, _)| format!("{place}.primaries"))
+}
+
+/// The refusal of a plain list of a catalog whose members take TLS or QUIC because of `cause`: one
+/// transport for every member of a catalog. `[member]` that writes no list gives each member of no
+/// profile the primaries of the catalog, which are plain, so it is refused at `primaries`.
+fn refuse_plain_tables(
+    member: &MemberSettings,
+    groups: &[Profile],
+    cause: &str,
+    meta: &Path,
+) -> Result<(), ConfigError> {
+    let because = format!(
+        "and the members of this secondary catalog zone take TLS or QUIC, because {cause} is \
+         encrypted. The members of one catalog take one transport"
+    );
+    if member.primaries.is_none() {
+        return Err(ConfigError::invalid(
+            meta,
+            "primaries",
+            format!(
+                "is plain, and each member of no profile takes it, {because}: write encrypted \
+                 primaries in [member], or make every list of the tables plain"
+            ),
+        ));
+    }
+    let tables = std::iter::once((String::from("member"), member)).chain(
+        groups
+            .iter()
+            .enumerate()
+            .map(|(at, profile)| (format!("group[{at}]"), &profile.settings)),
+    );
+    for (place, settings) in tables {
+        if settings.primaries.is_some() && settings.channel.encrypted().is_none() {
+            return Err(ConfigError::invalid(
+                meta,
+                &format!("{place}.primaries"),
+                format!(
+                    "is plain, {because}: make every list of the tables encrypted, or every list \
+                     plain"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The refusal of the name of a key past [`MAX_PROFILE_KEYS`] in the transfer rules of `member`
@@ -432,19 +521,19 @@ fn settings_of(
         ),
         ("name", !profile && table.name.is_some(), group),
         ("take", !profile && table.take.is_some(), group),
-        ("primary_pins", table.primary_pins.is_some(), TABLE_CHANNEL),
-        (
-            "primary_client_certificate",
-            table.primary_client_certificate.is_some(),
-            TABLE_CHANNEL,
-        ),
     ];
     if let Some((key, _, why)) = refused.iter().find(|(_, set, _)| *set) {
         return Err(ConfigError::invalid(meta, &format!("{place}.{key}"), *why));
     }
     let setting = |key: &str| format!("{place}.{key}");
-    let primaries = match table.primaries.as_deref() {
-        None => None,
+    let prefix = format!("{place}.");
+    let at = super::encrypted_primaries::Place::table(&prefix);
+    let keys = super::encrypted_primaries::Keys::of_table(table);
+    let (primaries, channel) = match table.primaries.as_deref() {
+        None => (
+            None,
+            super::encrypted_primaries::channel_of(keys, meta, &at, Vec::new())?,
+        ),
         Some([]) => {
             return Err(ConfigError::invalid(
                 meta,
@@ -454,9 +543,10 @@ fn settings_of(
             ));
         }
         Some(written) => {
-            let prefix = format!("{place}.");
-            let at = super::encrypted_primaries::Place::table(&prefix);
-            Some(super::encrypted_primaries::primaries_of(written, meta, &at)?.0)
+            let (primaries, entries) =
+                super::encrypted_primaries::primaries_of(written, meta, &at)?;
+            let channel = super::encrypted_primaries::channel_of(keys, meta, &at, entries)?;
+            (Some(primaries), channel)
         }
     };
     let query_from = table
@@ -511,6 +601,7 @@ fn settings_of(
     let notify_key = key("notify_key", table.notify_key.as_deref())?;
     Ok(MemberSettings {
         primaries,
+        channel,
         query_from,
         notify,
         transfer,
@@ -715,11 +806,6 @@ pub(super) fn every_name_warning() -> String {
          that is not meant"
     )
 }
-
-/// The refusal of `primary_pins` and `primary_client_certificate` in a table of a secondary catalog
-/// zone, in this build: a table takes plain primaries alone, as its catalog does.
-const TABLE_CHANNEL: &str = "is a key of encrypted primaries, and a table of a secondary catalog \
-                             zone takes plain primaries in this build. Delete it";
 
 /// The refusal of `encrypted` or `client_certificate` in a rule of a table of a secondary catalog
 /// zone, in words of its own.

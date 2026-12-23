@@ -226,10 +226,19 @@ impl ConsumerState {
 /// the table writes none, in the shape that `PATCH /api/zones/{id}` takes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct MemberSettingsRow {
-    /// The primaries of a member, each an address with its port.
+    /// The primaries of a member, each an address with its port, or each entry in its written form
+    /// where the table writes encrypted primaries, such as `tls://ns1.corp.example (10.0.0.53)`. So
+    /// a table sent back unchanged keeps its transport.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub primaries: Option<Vec<String>>,
+    /// The pins of `primary_pins` of the table, each the SHA-256 of the SubjectPublicKeyInfo of a
+    /// certificate in 44 characters of padded standard base64. Absent where the table writes none.
+    /// A `PATCH` that leaves it out of a table that holds it is refused: send it as `null` to take
+    /// it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub primary_pins: Option<Vec<String>>,
     /// The networks whose clients get answers from a member.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -281,10 +290,27 @@ impl MemberSettingsRow {
     fn of(settings: &settings::zones::MemberSettings) -> Self {
         let strings = |nets: &[dns_proto::IpNet]| nets.iter().map(ToString::to_string).collect();
         let [min_refresh, max_refresh, min_retry, max_retry] = settings.bounds();
-        Self {
-            primaries: settings
+        let primaries = match settings.channel().encrypted() {
+            Some(encrypted) => Some(
+                encrypted
+                    .entries()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
+            None => settings
                 .primaries()
                 .map(|primaries| primaries.iter().map(ToString::to_string).collect()),
+        };
+        let primary_pins = settings
+            .channel()
+            .encrypted()
+            .map(settings::zones::EncryptedPrimaries::pins)
+            .filter(|pins| !pins.is_empty())
+            .map(|pins| pins.iter().map(ToString::to_string).collect());
+        Self {
+            primaries,
+            primary_pins,
             query_from: settings.query_from().map(strings),
             notify: settings
                 .notify()
@@ -740,6 +766,9 @@ mod read_tests;
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod release_tests;
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tls_tests;
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod write_tests;

@@ -2025,8 +2025,12 @@ impl ConfigManager {
                 let Some(whole) = echo_files(&generation, &source, &touched) else {
                     return Ok(None);
                 };
-                echo::without_echo(command, &whole, &self.roots.config.path)
-                    .map(std::borrow::Cow::into_owned)
+                // A refusal goes on to the ordinary path, which refuses and records it.
+                let Ok(payload) = echo::without_echo(command, &whole, &self.roots.config.path)
+                else {
+                    return Ok(None);
+                };
+                payload.map(std::borrow::Cow::into_owned)
             }
             false => Some(command.payload.clone()),
         };
@@ -3035,7 +3039,7 @@ impl ConfigManager {
         };
         // A row of a member sent back with the primaries that it takes from its catalog changes
         // nothing, judged on the running files under this lock.
-        if let Some(payload) = echo::without_echo(command, &files, &self.roots.config.path) {
+        if let Some(payload) = echo::without_echo(command, &files, &self.roots.config.path)? {
             apply_payload(&payload, &mut files, &self.roots)?;
         }
         // No new name that a volume can take for another, over the whole set that the stage would

@@ -19,6 +19,11 @@ use crate::zone_defaults::ZoneDefaults;
 pub(crate) const NOT_A_PIN: &str = "is not a pin. A pin is the SHA-256 of the SubjectPublicKeyInfo \
                                     of a certificate, in padded standard base64: 44 characters";
 
+/// The refusal of a pin that an earlier entry of its list names too, in words that repeat no part
+/// of it: a refusal goes to the ledger of the revisions and the health report too.
+pub(crate) const TWICE_A_PIN: &str = "names a pin that an earlier entry of this list names too. \
+                                      Name each pin once. This error repeats no part of the pin";
+
 /// The pins of a list at `place`, such as `transfer.allow[0].client_certificate`, whose key in the
 /// file is `key`: 1 to [`TransferRule::MAX_CLIENT_KEYS`], each read by [`KeyPin::from_text`], and
 /// each once. A refusal of one pin names its place in the list, such as
@@ -55,11 +60,7 @@ pub(crate) fn pins_of(
             )
         })?;
         if pins.contains(&pin) {
-            return Err(ConfigError::invalid(
-                file,
-                &here,
-                format!("{pin} is named twice in this list"),
-            ));
+            return Err(ConfigError::invalid(file, &here, TWICE_A_PIN));
         }
         pins.push(pin);
     }
@@ -127,8 +128,9 @@ impl ChannelWarning {
 /// with the file it is about, in the order of the set: for each zone, the mix, then the rule that
 /// proves no client, then a secondary of `copies`, whose copy comes over TLS or QUIC, with a rule that takes plain TCP, then the
 /// listener. The zones are those of [`super::warnings`]: an operator's zone that is turned on and
-/// has a rule. The file of the first three is the one of the rules, `zones/<id>/zone.toml` or
-/// `server.toml`, and the file of the last is `node.toml`.
+/// has a rule. The file of the first three is the one of the rules: `zones/<id>/zone.toml`, the
+/// `zone.toml` of the catalog of a member that takes the rules of a table, or `server.toml`. The
+/// file of the last is `node.toml`.
 pub fn channel_warnings(
     defaults: &ZoneDefaults,
     node: &Node,
@@ -150,9 +152,16 @@ pub fn channel_warnings(
             continue;
         }
         let id = zone.id();
-        let path = match zone.overrides().transfer() {
+        let overrides = zone.overrides();
+        // The file of the rules in force: the zone's own, the catalog's where a member takes them
+        // from a table of its catalog, or `server.toml` for those of `[zones]`.
+        let owner = match (overrides.transfer_written(), overrides.consumer()) {
+            (None, Some(consumer)) => consumer.catalog(),
+            _ => id,
+        };
+        let path = match overrides.transfer() {
             Some(_) => Path::new(crate::zones::DIR)
-                .join(id.as_str())
+                .join(owner.as_str())
                 .join(crate::zones::META),
             None => PathBuf::from(crate::server::FILE),
         };

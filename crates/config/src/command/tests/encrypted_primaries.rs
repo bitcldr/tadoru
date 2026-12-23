@@ -14,6 +14,7 @@ use settings::zones::META;
 /// - the start of a generation that an earlier build stored with it, which `snapshot_of` reads
 ///
 /// Once the file is plain again, the pass of a start takes the edit, and the revision runs.
+/// The refusal is the rule of one transport for a member and its catalog, which reads the set.
 /// Break: the refusal dropped.
 #[cfg(unix)]
 #[test]
@@ -35,9 +36,11 @@ fn each_path_of_a_revision_refuses_a_member_with_its_own_encrypted_list() {
     let plain = format!("{member}primaries = [\"192.0.2.53\"]\n");
     let at_the_member = |said: String| {
         assert!(said.contains(&meta("shop")), "{said}");
-        assert!(said.contains("setting primaries[0]"), "{said}");
+        assert!(said.contains("setting primaries:"), "{said}");
         assert!(
-            said.contains("a member of a secondary catalog zone"),
+            said.contains(
+                "gives its members plain DNS. A member takes the transport of its catalog"
+            ),
             "{said}"
         );
     };
@@ -104,4 +107,60 @@ fn each_path_of_a_revision_refuses_a_member_with_its_own_encrypted_list() {
     let running = current(&manager).unwrap();
     assert!(running > applied.revision);
     assert!(manager.snapshot_of(running).is_ok());
+}
+
+/// A pin named twice in `[member].primary_pins` is refused at its place, `member.primary_pins[1]`,
+/// in words that repeat no part of the pin: in the check of the change, in the refusal of the save
+/// of a hand edit, and in the row that the ledger of the revisions keeps of it. The control: the
+/// same table with the pin once is taken. Break: the words of a duplicate that name the pin.
+#[test]
+fn a_pin_named_twice_in_a_table_shows_no_part_of_it() {
+    use crate::command::tests::{command, manager};
+    use crate::command::{CommandError, Payload};
+    let (_dir, manager) = manager();
+    let pin = dns_proto::KeyPin::new([5; 32]).to_string();
+    let table = |pins: &str| {
+        format!(
+            "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
+             primaries = [\"10.0.0.4\"]\nmember_names = [\"partner.example\"]\n[member]\n\
+             primaries = [\"tls://192.0.2.70\"]\nprimary_pins = [{pins}]\n"
+        )
+    };
+    let path = std::path::PathBuf::from(format!("{DIR}/catalog/{META}"));
+    let make = Payload::CreateFile {
+        path: path.clone(),
+        content: table(&format!("{pin:?}")),
+    };
+    manager
+        .submit(command("make", make), UnixSeconds::new(100))
+        .expect("the pin once");
+    let mut edit = command(
+        "twice",
+        Payload::ReplaceFile {
+            path,
+            content: table(&format!("{pin:?}, {pin:?}")),
+        },
+    );
+    edit.origin = tadoru_core::ChangeOrigin::Filesystem;
+    let shows = |words: &str| words.contains(&pin) || words.contains(&pin[..20]);
+    let checked = manager.check(&edit, false, UnixSeconds::new(150)).outcome;
+    let Err(CommandError::Invalid(error)) = checked else {
+        panic!("{checked:?}");
+    };
+    assert_eq!(error.setting.as_deref(), Some("member.primary_pins[1]"));
+    assert!(!shows(&error.to_string()), "{error}");
+    let saved = manager.submit(edit, UnixSeconds::new(200));
+    let Err(CommandError::Invalid(error)) = saved else {
+        panic!("{saved:?}");
+    };
+    assert_eq!(error.setting.as_deref(), Some("member.primary_pins[1]"));
+    assert!(!shows(&error.to_string()), "{error}");
+    let rows = manager.audit(UnixSeconds::new(0), 100).unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row.problem.is_some())
+        .expect("the refusal is recorded");
+    let problem = row.problem.clone().unwrap_or_default();
+    assert!(problem.contains("member.primary_pins[1]"), "{problem}");
+    assert!(!shows(&problem), "{problem}");
 }

@@ -1139,15 +1139,14 @@ fn read_entry_with(
         // `[member]` (`Taken::primary_key`), as `secondaries_in` gives it to the tries. A read of
         // one zone alone knows no catalog, so a member there keeps the key of its own file: such a
         // read feeds the checks of one zone, and never a reader of its key.
-        // A member keeps the mark of the channel of its own file, so no update of a zone with
-        // encrypted primaries goes to them over plain DNS. In this build a member writes no
-        // encrypted primaries of its own, so the mark of a member is off.
+        // A member takes the mark of its channel in force, its own or that of the table of its
+        // primaries, so no update of a zone with encrypted primaries goes to them over plain DNS.
         let notifiers = match (&taken, checked.kind()) {
-            (Some(taken), ZoneKind::Secondary(secondary)) => Some(
+            (Some(taken), ZoneKind::Secondary(_)) => Some(
                 taken
                     .notifiers(&meta_path)?
                     .with_key(taken.primary_key().cloned())
-                    .with_encrypted(secondary.channel().encrypted().is_some()),
+                    .with_encrypted(taken.channel().encrypted().is_some()),
             ),
             (Some(taken), _) => Some(taken.notifiers(&meta_path)?),
             (None, _) => checked
@@ -1319,8 +1318,8 @@ impl SecondaryZone {
         self.primary_key.as_ref()
     }
 
-    /// How the zone asks its primaries, from its own `zone.toml`: a member that takes the
-    /// primaries of its catalog asks them over plain DNS in this build.
+    /// How the zone asks its primaries in force: from its own `zone.toml`, and for a member that
+    /// takes the primaries of its catalog, by the channel of the table that gives them.
     pub fn channel(&self) -> &PrimaryChannel {
         &self.channel
     }
@@ -1350,26 +1349,32 @@ pub fn secondaries_in(
         let Some(copy) = checked.kind().copy() else {
             continue;
         };
-        // A member takes its primaries and its bounds in force from its catalog too.
-        let (primaries, bounds, primary_key) =
-            match consumers.taken(root, &meta_path, checked.kind())? {
-                Some(taken) => (
-                    taken.primaries().clone(),
-                    taken.bounds(&meta_path, defaults.copy_bounds())?,
-                    taken.primary_key().cloned(),
-                ),
-                None => (
-                    copy.primaries.cloned().ok_or_else(|| {
-                        ConfigError::invalid(
-                            &meta_path,
-                            "primaries",
-                            "is missing, which the read of a set refuses first",
-                        )
-                    })?,
-                    copy.bounds(defaults, &meta_path)?,
-                    copy.primary_key.cloned(),
-                ),
-            };
+        // A member takes its primaries, their channel and its bounds in force from its catalog
+        // too.
+        let taken = consumers.taken(root, &meta_path, checked.kind())?;
+        let channel = match (&taken, checked.kind()) {
+            (Some(taken), _) => taken.channel(),
+            (None, ZoneKind::Secondary(secondary)) => secondary.channel.clone(),
+            (None, _) => PrimaryChannel::Plain,
+        };
+        let (primaries, bounds, primary_key) = match taken {
+            Some(taken) => (
+                taken.primaries().clone(),
+                taken.bounds(&meta_path, defaults.copy_bounds())?,
+                taken.primary_key().cloned(),
+            ),
+            None => (
+                copy.primaries.cloned().ok_or_else(|| {
+                    ConfigError::invalid(
+                        &meta_path,
+                        "primaries",
+                        "is missing, which the read of a set refuses first",
+                    )
+                })?,
+                copy.bounds(defaults, &meta_path)?,
+                copy.primary_key.cloned(),
+            ),
+        };
         secondaries.push(SecondaryZone {
             id: id.clone(),
             apex: checked.apex().clone(),
@@ -1379,10 +1384,7 @@ pub fn secondaries_in(
             written_zonemd: copy.written_zonemd,
             catalog: matches!(checked.kind(), ZoneKind::SecondaryCatalog(_)),
             primary_key,
-            channel: match checked.kind() {
-                ZoneKind::Secondary(secondary) => secondary.channel.clone(),
-                _ => PrimaryChannel::Plain,
-            },
+            channel,
         });
     }
     Ok(secondaries)
@@ -1923,6 +1925,16 @@ fn secondary_of(
         SECONDARY => consumer_member::member_of(raw, meta)?,
         _ => None,
     };
+    let holder = match member {
+        Some(_) => encrypted_primaries::Holder::Member,
+        None => encrypted_primaries::Holder::Zone,
+    };
+    let place = encrypted_primaries::Place {
+        holder,
+        prefix: "",
+        word,
+        kind,
+    };
     let (primaries, entries) = match raw.primaries.as_deref() {
         None if member.is_some() => (None, Vec::new()),
         None => {
@@ -1942,21 +1954,12 @@ fn secondary_of(
             ));
         }
         Some(written) => {
-            let holder = match member {
-                Some(_) => encrypted_primaries::Holder::Member,
-                None => encrypted_primaries::Holder::Zone,
-            };
-            let place = encrypted_primaries::Place {
-                holder,
-                prefix: "",
-                word,
-                kind,
-            };
             let (primaries, entries) = encrypted_primaries::primaries_of(written, meta, &place)?;
             (Some(primaries), entries)
         }
     };
-    let channel = encrypted_primaries::channel_of(raw, meta, word, entries)?;
+    let keys = encrypted_primaries::Keys::of_zone(raw);
+    let channel = encrypted_primaries::channel_of(keys, meta, &place, entries)?;
     let bounds = written_bounds(raw);
     // A key that the file leaves out takes the key of `[zones]`, so such a pair is judged beside
     // `server.toml` (the bounds of [`ZoneKind::copy`]).

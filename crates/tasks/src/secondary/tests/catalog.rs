@@ -8,5 +8,6 @@ mod logs;
 mod meters;
 mod pace;
 mod release;
+mod tls;
 mod triggers;
 mod tsig;

@@ -963,26 +963,32 @@ transfers as soon as the store opens. At a start, the first try can come before 
 the zone tries again as soon as the key is in force. A replace gives this reason too while it
 runs.
 
-A member of a secondary catalog zone takes plain primaries in this build, as its catalog does. A
-revision whose member writes `tls://` or `quic://` entries in its own `zone.toml` is refused:
+A member of a secondary catalog zone takes the transport of its catalog. A member whose own
+`zone.toml` writes `tls://` or `quic://` entries, in a catalog whose tables give plain DNS, is
+refused:
 
 ```
-zones/<id>/zone.toml, setting primaries[0]: tls://192.0.2.53 is encrypted, and a member of a secondary catalog zone takes plain primaries in this build, as its catalog does. Delete primaries to take those of the catalog, or write plain addresses
+zones/<id>/zone.toml, setting primaries: is encrypted, and the secondary catalog zone <catalog> gives its members plain DNS. A member takes the transport of its catalog. Delete primaries to take those of the catalog, or write plain addresses
 ```
 
-Delete `primaries`, `primary_pins` and `primary_client_certificate` from the file of the member, so it
-takes the primaries of its catalog, or write plain addresses in `primaries` and delete the two other
-keys. A member refuses `primary_pins` and `primary_client_certificate` on plain primaries too, with
-`A member takes plain primaries in this build, as its catalog does. Delete it`. An earlier build
-took a member with encrypted primaries of its own, so a node that ran it fixes the file before it
-starts this build.
+A member with an own plain list in a catalog whose tables give TLS or QUIC gets the same words with
+`is plain` and `write tls:// or quic:// entries`. Delete `primaries`, `primary_pins` and
+`primary_client_certificate` from the file of the member, so it takes the channel of its catalog,
+or write a list of the transport of the catalog. A node that ran a build between the encrypted
+primaries of a secondary and this check, with a member's own encrypted list in a plain catalog,
+fixes that file before it starts this build.
 
-`[member]` and each `[[group]]` of a secondary catalog zone take plain primaries in this build too. A
-`tls://` or `quic://` entry there is refused at its place, such as `member.primaries[0]`, with `is
-encrypted, and a table of a secondary catalog zone takes plain primaries in this build`. So are
-`primary_pins` and `primary_client_certificate`, with `is a key of encrypted primaries, and a table
-of a secondary catalog zone takes plain primaries in this build`. Write plain addresses in the table,
-and delete the two keys.
+The other refusals of a catalog over TLS, each at its place:
+
+| The words of the refusal                                       | What to do                                                    |
+| -------------------------------------------------------------- | ------------------------------------------------------------- |
+| `is plain, and the members of this secondary catalog zone take TLS or QUIC, because <table> is encrypted` | Make every list of `[member]` and of the profiles encrypted, or every list plain |
+| `is plain, and each member of no profile takes it`             | Write encrypted `primaries` in `[member]`, or make every list of the tables plain |
+| `gives the members of this secondary catalog zone TLS or QUIC, and the secondary catalog zone <id> gives its members plain DNS`, or the reverse | Give every secondary catalog zone of the node one transport, or keep one catalog on another node |
+| `is here without member.primaries`, or `is here without primaries` | Write `primaries` beside `primary_pins` in the same place, or delete the pins |
+| `is a key that a table takes in a later build`                 | Delete `primary_client_certificate` from the table, or write it in the `zone.toml` of a member that writes its own primaries |
+| `holds encrypted primaries in the file, and this change sends plain ones` | Send `primary_pins` and `primary_client_certificate` as `null` beside the plain list |
+| `leaves the primaries that pins check`                          | Send `primary_pins` beside the own list of the member, or send the list in force to keep taking it |
 
 A revision that changes how a secondary asks its primaries, such as from a plain address to
 `tls://` at the same address, stops a try that runs under the revision before. The try sends no

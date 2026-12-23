@@ -20,8 +20,8 @@ use zone::copy::{CopyBounds, CopyBoundsError};
 use zone::{NotifyTargets, TransferRules, ZoneId};
 
 use super::{
-    DIR, META, MemberSettings, Parts, Primaries, SECONDARY, SECONDARY_CATALOG, Secondary,
-    SecondaryCatalog, ZoneKind,
+    DIR, EncryptedPrimaries, META, MemberSettings, Parts, Primaries, PrimaryChannel, SECONDARY,
+    SECONDARY_CATALOG, Secondary, SecondaryCatalog, ZoneKind,
 };
 use crate::error::ConfigError;
 use crate::raw;
@@ -178,30 +178,33 @@ pub fn secondary_catalogs_in(
 }
 
 /// What a member of a set takes from its catalog where its own `zone.toml` writes no `primaries`:
-/// the primaries in force. A `PATCH` that sends the row of such a member back sends them again, and
-/// that changes nothing ([`inherited_of`]).
+/// the primaries in force and their channel, with the pins of the table that gives them. A `PATCH`
+/// that sends the row of such a member back sends them again, and that changes nothing
+/// ([`inherited_of`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Inherited {
     primaries: Primaries,
+    channel: PrimaryChannel,
+}
+
+/// The list of strings of `value`, the TOML text of a list, or `None` where it is not one.
+fn strings_of(value: &str) -> Option<Vec<String>> {
+    let table = toml::from_str::<toml::Table>(&format!("value = {value}")).ok()?;
+    table
+        .get("value")?
+        .as_array()?
+        .iter()
+        .map(|entry| entry.as_str().map(str::to_owned))
+        .collect()
 }
 
 impl Inherited {
     /// Whether `value`, the TOML text of a `primaries` that a change sends, names the primaries in
-    /// force, read as the check of the file reads them. A text that does not read is no list of
-    /// them: the change goes on as it was sent, and the check refuses it.
+    /// force, read as the check of the file reads them: the same addresses, or the same entries
+    /// over TLS or QUIC. A text that does not read is no list of them: the change goes on as it
+    /// was sent, and the check refuses it.
     pub fn sends_primaries(&self, value: &str) -> bool {
-        let Ok(table) = toml::from_str::<toml::Table>(&format!("primaries = {value}")) else {
-            return false;
-        };
-        let Some(written) = table
-            .get("primaries")
-            .and_then(toml::Value::as_array)
-            .and_then(|list| {
-                list.iter()
-                    .map(|entry| entry.as_str().map(str::to_owned))
-                    .collect::<Option<Vec<String>>>()
-            })
-        else {
+        let Some(written) = strings_of(value).filter(|written| !written.is_empty()) else {
             return false;
         };
         let at = super::encrypted_primaries::Place {
@@ -210,9 +213,61 @@ impl Inherited {
             word: SECONDARY,
             kind: "a secondary",
         };
-        !written.is_empty()
-            && super::encrypted_primaries::primaries_of(&written, Path::new(META), &at)
-                .is_ok_and(|(primaries, _)| primaries == self.primaries)
+        let Ok((primaries, entries)) =
+            super::encrypted_primaries::primaries_of(&written, Path::new(META), &at)
+        else {
+            return false;
+        };
+        match self.channel.encrypted() {
+            Some(encrypted) => entries == encrypted.entries(),
+            None => entries.is_empty() && primaries == self.primaries,
+        }
+    }
+
+    /// Whether `value`, the TOML text of a `primary_pins` that a change sends, or `None` where it
+    /// sends none or `null`, names the pins in force. The member's own file holds none, and `null`
+    /// takes out nothing, so no value counts as the same. A list that the change sends names 1 to 8
+    /// pins: an empty list is no list of pins in force, also where the table names none, and the
+    /// check of the file refuses it.
+    pub fn sends_pins(&self, value: Option<&str>) -> bool {
+        let in_force = self
+            .channel
+            .encrypted()
+            .map_or(&[][..], |encrypted| encrypted.pins());
+        let Some(value) = value else {
+            return true;
+        };
+        let Some(written) = strings_of(value).filter(|written| !written.is_empty()) else {
+            return false;
+        };
+        let sent: Option<Vec<dns_proto::KeyPin>> = written
+            .iter()
+            .map(|text| dns_proto::KeyPin::from_text(text))
+            .collect();
+        sent.is_some_and(|sent| sent == in_force)
+    }
+
+    /// Whether `value`, the TOML text of a `primary_client_certificate` that a change sends, or
+    /// `None` where it sends none or `null`, names the flag in force.
+    pub fn sends_flag(&self, value: Option<&str>) -> bool {
+        let in_force = self
+            .channel
+            .encrypted()
+            .is_some_and(EncryptedPrimaries::shows_client_certificate);
+        match value.map(str::trim) {
+            None => true,
+            Some("true") => in_force,
+            Some("false") => !in_force,
+            Some(_) => false,
+        }
+    }
+
+    /// Whether pins check the primaries in force, so a member that leaves them for a list of its
+    /// own names pins of its own.
+    pub fn pinned(&self) -> bool {
+        self.channel
+            .encrypted()
+            .is_some_and(|encrypted| !encrypted.pins().is_empty())
     }
 }
 
@@ -240,6 +295,7 @@ pub fn inherited_of(
         .flatten()?;
     Some(Inherited {
         primaries: taken.primaries().clone(),
+        channel: taken.channel(),
     })
 }
 
@@ -268,10 +324,20 @@ impl Consumers {
                 catalogs.insert(id.clone(), *catalog);
             }
         }
+        one_member_transport(root, &catalogs)?;
         Ok(Self::Set {
             catalogs,
             ids: parts.keys().cloned().collect(),
         })
+    }
+
+    /// Each secondary catalog zone of the read, by id, where it is the read of a set.
+    pub(super) fn catalogs(&self) -> impl Iterator<Item = (&ZoneId, &SecondaryCatalog)> {
+        let catalogs = match self {
+            Self::Set { catalogs, .. } => Some(catalogs.iter()),
+            Self::Alone => None,
+        };
+        catalogs.into_iter().flatten()
     }
 
     /// What the zone of `kind` at `meta` takes from its secondary catalog zone, where it is a
@@ -307,6 +373,27 @@ impl Consumers {
                 ),
             ));
         };
+        // A member's own list takes the transport of its catalog, so no sync of the catalog
+        // gives it another: a new label, a removal and a later add, or a move to another catalog
+        // of the node, whose members take the same transport.
+        if own.primaries.is_some() {
+            let own_encrypted = own.channel().encrypted().is_some();
+            if own_encrypted != catalog.gives_encrypted() {
+                let (this, its, way_out) = match own_encrypted {
+                    true => ("encrypted", "plain DNS", "write plain addresses"),
+                    false => ("plain", "TLS or QUIC", "write tls:// or quic:// entries"),
+                };
+                return Err(ConfigError::invalid(
+                    meta,
+                    "primaries",
+                    format!(
+                        "is {this}, and the secondary catalog zone {id} gives its members {its}. \
+                         A member takes the transport of its catalog. Delete primaries to take \
+                         those of the catalog, or {way_out}"
+                    ),
+                ));
+            }
+        }
         // The order of the profiles in the file decides, not the order of `member_groups`.
         let profile = catalog
             .groups()
@@ -323,6 +410,43 @@ impl Consumers {
             primaries: catalog.primaries(),
         }))
     }
+}
+
+/// The refusal of two secondary catalog zones of `catalogs` that give their members two
+/// transports: every member of a node takes one. It names the `zone.toml` of the later id, at
+/// `primaries` where that catalog gives plain DNS, and else at its first table with an encrypted
+/// list. A catalog that is off counts, and a secondary that no catalog made does not.
+fn one_member_transport(
+    root: &Path,
+    catalogs: &BTreeMap<ZoneId, SecondaryCatalog>,
+) -> Result<(), ConfigError> {
+    let mut catalogs = catalogs.iter();
+    let Some((first, kind)) = catalogs
+        .next()
+        .map(|(id, catalog)| (id, catalog.gives_encrypted()))
+    else {
+        return Ok(());
+    };
+    for (id, catalog) in catalogs {
+        if catalog.gives_encrypted() == kind {
+            continue;
+        }
+        let (setting, this, other) = match catalog.cause() {
+            Some(cause) => (cause, "TLS or QUIC", "plain DNS"),
+            None => ("primaries", "plain DNS", "TLS or QUIC"),
+        };
+        return Err(ConfigError::invalid(
+            &meta_of(root, id),
+            setting,
+            format!(
+                "gives the members of this secondary catalog zone {this}, and the secondary \
+                 catalog zone {first} gives its members {other}. The members of every secondary \
+                 catalog zone of a node take one transport: give them all one, or keep one \
+                 catalog on another node"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The places that a member takes its settings from, after its own `zone.toml`: its first profile
@@ -440,6 +564,17 @@ impl<'a> Taken<'a> {
             .as_ref()
             .or_else(|| self.first(MemberSettings::primaries))
             .unwrap_or(self.primaries)
+    }
+
+    /// How the member asks its primaries in force: by the channel of the place of
+    /// [`Taken::primaries`], with the pins of that place. Its own file, else its first table that
+    /// writes `primaries`, else the catalog's own list, which is plain in this build.
+    pub(super) fn channel(&self) -> PrimaryChannel {
+        if self.own.primaries.is_some() {
+            return self.own.channel().clone();
+        }
+        self.first(|settings| settings.primaries().map(|_| settings.channel().clone()))
+            .unwrap_or(PrimaryChannel::Plain)
     }
 
     /// Who can notify the member: its primaries in force, and the `notify_from` in force, or none
