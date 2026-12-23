@@ -5736,7 +5736,7 @@ mod homebrew {
     #[test]
     fn the_token_of_the_tap_reaches_the_push_alone() {
         let workflow = release_workflow();
-        assert_eq!(workflow.matches("secrets.").count(), 1);
+        assert_eq!(workflow.matches("secrets.HOMEBREW_TAP_TOKEN").count(), 1);
         let job = job("homebrew");
         assert!(job.contains("needs: [plan, build, publish]"));
         assert!(job.contains("if: needs.plan.outputs.macos == 'true'"));
@@ -5750,5 +5750,25 @@ mod homebrew {
             !workflow.contains("@github.com/"),
             "an address holds a login"
         );
+    }
+
+    /// GitHub starts no workflow for a release that the token of a run published, so the release calls
+    /// the deploy hook of the site on its own, with the words of site.yml. It waits for `publish`
+    /// alone, so a failure of the formula leaves no old site behind.
+    #[test]
+    fn a_published_release_builds_the_site_again() {
+        let workflow = release_workflow();
+        assert_eq!(workflow.matches("secrets.").count(), 2);
+        let job = job("site");
+        assert!(job.contains("    needs: publish\n"));
+        assert!(!job.contains("    if:") && !job.contains("permissions:"));
+        let site = super::workflow("site.yml");
+        assert!(
+            !site.contains("\n  release:"),
+            "site.yml waits for an event that never comes"
+        );
+        let (_, hook) = jobs(&site).remove(0);
+        assert_eq!(steps(&job), steps(&hook));
+        assert_eq!(steps(&job).len(), 1);
     }
 }

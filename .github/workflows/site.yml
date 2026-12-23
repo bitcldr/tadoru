@@ -1,17 +1,16 @@
 name: Site
 
 # The build of the public site on Cloudflare Pages, which takes its docs from manual/ and cookbook/
-# of this repository. A push to main that changes either of them, a published release, or a run by
-# hand calls the deploy hook of the Pages project, and Pages builds the site again. The URL of the
-# hook is the secret CLOUDFLARE_DEPLOY_HOOK: anyone with it can start a build, so no log shows it.
+# of this repository. A push to main that changes either of them, or a run by hand, calls the deploy
+# hook of the Pages project, and Pages builds the site again. The URL of the hook is the secret
+# CLOUDFLARE_DEPLOY_HOOK: anyone with it can start a build, so no log shows it. A release calls the
+# hook from release.yml, because GitHub starts no workflow for what the token of a run publishes.
 on:
   push:
     branches: [main]
     paths:
       - "manual/**"
       - "cookbook/**"
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions: {}

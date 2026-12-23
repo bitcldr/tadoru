@@ -1883,3 +1883,20 @@ jobs:
           [ -n "$TAP_TOKEN" ] || { echo "::error::the secret HOMEBREW_TAP_TOKEN is not set"; exit 1; }
           packaging/release/push-formula.sh https://github.com/bitcldr/homebrew-tap.git \
             "$RUNNER_TEMP/tadoru.rb" "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The site shows the manual of the newest release, so it builds again once the release is out. The
+  # release event would not start site.yml, because the token of this run made the release. The step
+  # is the one of site.yml. It does not wait for the formula, and a re-run of this job alone calls
+  # the hook again.
+  site:
+    name: build the site
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Call the deploy hook of Cloudflare Pages
+        env:
+          HOOK: ${{ secrets.CLOUDFLARE_DEPLOY_HOOK }}
+        run: |
+          [ -n "$HOOK" ] || { echo "::error::no secret CLOUDFLARE_DEPLOY_HOOK"; exit 1; }
+          curl --fail --silent --show-error --retry 3 --max-time 30 -X POST "$HOOK" -o /dev/null
