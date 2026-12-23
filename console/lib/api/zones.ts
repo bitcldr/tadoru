@@ -86,6 +86,7 @@ export type ZoneChange =
   | { "transfer.allow"?: TransferRuleBody[] | null; notify?: string[] | null }
   | { ns_ttl?: number | null }
   | { record_expiry?: boolean }
+  | { primaries?: string[]; primary_pins?: string[] | null; primary_client_certificate?: boolean }
   | MemberChange
 
 // The member keys of a primary: the id of the catalog zone that lists it, its

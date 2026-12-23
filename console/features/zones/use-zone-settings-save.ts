@@ -16,9 +16,10 @@ import type { LeaveStep, MemberStep } from "@/features/zones/catalog/catalog"
 import type { NsTtlStep } from "@/features/zones/ns-ttl"
 import { runZoneChange, zoneChange } from "@/features/zones/reads"
 import { noTagProblem } from "@/features/zones/remove"
+import type { CheckStep } from "@/features/zones/secondary-check/check"
 import { transfersPendingAfter, type TransfersStep } from "@/features/zones/transfers/transfers"
 
-type Step = TransfersStep | NsTtlStep | MemberStep | LeaveStep
+type Step = TransfersStep | NsTtlStep | CheckStep | MemberStep | LeaveStep
 
 type Options<S extends Step> = {
   id: string
@@ -27,7 +28,7 @@ type Options<S extends Step> = {
   // The tag of the read of the zone, for If-Match.
   tag: string | undefined
   // What the drawer does with an outcome: transfersStep, nsTtlStep,
-  // memberStep or leaveStep.
+  // checkStep, memberStep or leaveStep.
   step: (outcome: SentOutcome<Applied>, name: string) => S
   // The zone that a save changes, where it is not the zone of the page: a
   // member, from the page of its catalog zone. The tag of the read of the

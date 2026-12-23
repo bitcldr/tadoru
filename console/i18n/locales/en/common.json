@@ -3534,6 +3534,19 @@
       "unixtime": "The time of the change, in seconds since 1 January 1970. If that number is not higher than the old one, the server adds one to the old one.",
       "date": "The date of the change in UTC, then two digits, such as 2026110600. A second change on the same day adds one."
     },
+    "primaryCheck": {
+      "title": "Primaries over TLS or QUIC",
+      "titleOf": "Primaries over TLS or QUIC of {{name}}",
+      "titleInfo": "The zone copies its records over DNS over TLS or DNS over QUIC. Pins say which primaries this server trusts. A client certificate shows the primaries which server asks.",
+      "noPins": "No pins. The server checks the certificate of each primary against the trusted authorities of the machine.",
+      "fromCatalog": "The zone takes its primaries and both settings from its secondary catalog.",
+      "ownSettings": "The zone has its own primaries and settings. A change of them in its secondary catalog does not reach it. To take those of the catalog again, delete primaries, primary_pins and primary_client_certificate from its zone.toml.",
+      "leavesCatalog": "The zone takes its primaries and both settings from its secondary catalog. A save writes all three into the zone itself. After that, a change in the catalog, such as a new pin, no longer reaches the zone. To go back, delete primaries, primary_pins and primary_client_certificate from its zone.toml.",
+      "reachesMembers": "These settings also apply to each member that has no primaries in its own zone.toml, in its profile or in [member] of this catalog. After a save, the catalog needs a new full copy. Until that copy loads, the catalog adds, changes and removes no member.",
+      "memberNeedsPin": "The zone takes its pins from its secondary catalog, so it needs one pin at least. To use no pins, change the catalog.",
+      "tooManyPins": "A zone holds {{most, number}} pins at most. Remove a pin.",
+      "saved": "Primaries over TLS or QUIC of {{name}} saved as revision {{revision}}"
+    },
     "newSecondary": {
       "addLine": "A copy of a zone that another server holds. This server takes the records from the primaries, checks them for changes, and answers from the copy. Until the first copy loads, the zone answers with a server failure (SERVFAIL).",
       "primariesHelp": "The servers that hold the zone, one on each line, such as 10.0.0.53 or [2001:db8::53]:5300. One to eight. For a copy over TLS or QUIC, write tls:// or quic://, the name in the certificate and the address, such as tls://ns1.corp.example (10.0.0.53). Encrypt every line or none.",
@@ -4253,7 +4266,7 @@
       "openMoved": "Open {{id}}",
       "primaryRecordsCopy": "The zone keeps the records of its copy, and you can then change them. The server takes out a ZONEMD record at the name of the zone, because it no longer matches. If the zone holds no copy, the server refuses the change.",
       "firstCopy": "The zone answers with a server failure (SERVFAIL) until its first copy from the primaries loads. If this server served the zone before, it refuses a copy whose serial is behind the last serial that it served, or a copy with that same serial and other records. The zone then answers with a server failure until the primaries have a higher serial.",
-      "secondarySettings": "A change of kind cannot set a shared key, certificate pins or a client certificate. If the primaries need them, set them in the zone.toml of the zone on the server after the change."
+      "secondarySettings": "A change of kind cannot set a shared key, certificate pins or a client certificate. For primaries over TLS or QUIC, set pins and a client certificate after the change in the panel \"Primaries over TLS or QUIC\" of the zone. Set a shared key in the zone.toml of the zone on the server."
     },
     "catalog": {
       "header_one": "Catalog. {{count}} member. Serial {{serial}}.",

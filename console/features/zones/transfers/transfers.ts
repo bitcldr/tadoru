@@ -452,7 +452,7 @@ function notifyValue({ choice, servers }: TransfersInputs["notify"]): string[] |
 
 // The entries of a text area: one on each line, with no space around it and
 // no empty line.
-function linesOf(text: string): string[] {
+export function linesOf(text: string): string[] {
   return text
     .split("\n")
     .map((line) => line.trim())

@@ -561,6 +561,51 @@ own:
 - "A refresh runs already, so the whole transfer did not start": the server does not keep the ask
   for later. Click again when the refresh ends.
 
+### Primaries over TLS or QUIC
+
+A secondary zone can take its copy over DNS over TLS or DNS over QUIC. Its page then has the panel
+"Primaries over TLS or QUIC" under the panel of the copy. A zone with plain primaries has no such
+panel. A secondary catalog shows the same panel. Its settings are for its own copy, and also for
+each member that has no `primaries` in its own `zone.toml`, in its profile or in `[member]` of the
+catalog.
+
+- "Certificate pins of the primaries": the pins that the key of a primary must match, one on each
+  line. A pin is the SHA-256 of the public key of a certificate in base64. With no pin, the server
+  checks the certificate of each primary against the trusted authorities of the machine.
+- "Show a client certificate to the primaries": "On" or "Off". If it is on, this server shows its
+  transfer identity to a primary that asks for a certificate.
+
+An operator and an admin see "Edit", which opens both settings at the right. A viewer sees the
+rows alone. To save a change:
+
+1. Change the pins, one on each line, or the switch.
+2. Click "Review". The panel shows the old and the new value of each setting that changes.
+3. Click "Save changes".
+
+A zone takes 8 pins at most. If you take all pins out, the server checks the certificates against
+the trusted authorities. If the server refuses a value, its words show under the field, or above the
+fields if they are about the primaries. The console does not change the primaries: change
+`primaries` of the `zone.toml`, as [A secondary over TLS or QUIC](../server/configuration.md#a-secondary-over-tls-or-quic) shows.
+
+A member of a secondary catalog takes its primaries, its pins and its certificate setting from that
+catalog, and a line in the panel says so. A save writes all three into the member itself. After
+that, a change in the catalog, such as a new pin, no longer reaches the member. So if a primary
+gets a new key, change the pins in the `zone.toml` of the catalog, beside the `primaries` that the
+member takes: in its profile, in `[member]`, or in the own keys of the catalog. The panel on the page
+of the catalog changes its own keys alone. Such a member cannot take out all the pins that it has
+from its catalog, and the form says so.
+
+A member with its own primaries has its own pins and certificate setting too, and a line in the panel
+says so. The console has no button that gives the member back to its catalog. To take the settings of
+the catalog again, delete `primaries`, `primary_pins` and `primary_client_certificate` from the
+`zone.toml` of the member.
+
+A save on a secondary catalog also changes how the server asks the primaries for each member that has
+no `primaries` in its own `zone.toml`, in its profile or in `[member]`. If a pin is
+wrong, the transfers of all these members fail. After the save, the catalog needs a new full copy.
+Until that copy loads, the catalog adds, changes and removes no member, and its members stay as they
+are. The form and the review say this before you save.
+
 ## A catalog zone
 
 A catalog zone lists other zones of this server. These zones are its members. The server builds the
@@ -1547,9 +1592,10 @@ Each new kind has the fields of "Add zone":
   rows start with those servers, so you can keep them as they are.
 - "Secondary": "Primaries", as in "Add zone". For a stub that learned its servers, the field starts
   with the primaries of the stub. A change of kind cannot set a shared key, certificate pins or a
-  client certificate, and the panel says so. If the primaries need them, set `primary_key`,
-  `primary_pins` or `primary_client_certificate` in the `zone.toml` of the zone on the server after
-  the change.
+  client certificate, and the panel says so. For primaries over TLS or QUIC, set
+  pins and a client certificate after the change in the panel "Primaries over TLS or QUIC" of the zone. A
+  zone with plain primaries has no such panel, and takes neither. Set a shared key as `primary_key` in the
+  `zone.toml` of the zone on the server.
 
 A secondary zone that becomes a primary zone keeps the records of its copy, and you can then change
 them. So its form has no "Name server" and no "Addresses of the name server". The server takes out a

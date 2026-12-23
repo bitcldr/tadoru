@@ -24,6 +24,7 @@ import { MembersPanel } from "@/features/zones/catalog/members-panel"
 import { StubPanel } from "@/features/zones/stub/stub-panel"
 import { LocalRootPanel } from "@/features/zones/local-root/local-root-panel"
 import { localRootPanel } from "@/features/zones/local-root/local-root"
+import { PrimaryCheckPanel } from "@/features/zones/secondary-check/check-panel"
 import { SecondaryPanel } from "@/features/zones/secondary/panel"
 import { secondaryPanel } from "@/features/zones/secondary/copy"
 import { TransfersPanel } from "@/features/zones/transfers/transfers-panel"
@@ -480,6 +481,7 @@ function ZoneBody({ id }: { id: string }) {
       {copyRow === undefined ? null : (
         <SecondaryPanel panel={secondaryPanel(copyRow, i18n.language, zone.at, zonemdInDns)} refresh={refreshControl} />
       )}
+      {copyRow === undefined ? null : <PrimaryCheckPanel zone={zone.data} tag={zone.etag} />}
       {rootPanel === null ? null : <LocalRootPanel panel={rootPanel} />}
       {/* A secondary zone passes its copy on: who can transfer it, and whom it notifies. It has
           no tabs, so the panel stands above its records. */}
