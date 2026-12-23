@@ -441,6 +441,40 @@ async fn a_stalled_proxy_and_a_stalled_tunnel_time_out_with_the_proxy() {
     }
 }
 
+/// The rule of the outbound proxy, for the requests of ACME: where the proxy
+/// cannot carry the request, the request fails and no direct socket opens. The fixture knows the
+/// host and the authority listens there, so a direct attempt would succeed. The proxy of each
+/// kind refuses the host, and an HTTP proxy refuses the login too. Break: fall back to a direct leg
+/// after a refusal of the proxy.
+#[tokio::test]
+async fn a_proxy_that_cannot_carry_the_request_leaves_no_direct_socket() {
+    // A SOCKS5 proxy asks for a login only of a client that has a password, so its refusal of the
+    // login is not a case here.
+    for (kind, login) in [
+        (ProxyKind::Socks5, false),
+        (ProxyKind::Http, false),
+        (ProxyKind::Http, true),
+    ] {
+        let authority = Authority::named("ca.invalid", Vec::new()).await;
+        let proxy = FakeProxy::to(kind, &authority, &["ca.invalid"]).await;
+        if login {
+            proxy.act(Act::RefuseLogin);
+        } else {
+            proxy.refuse("ca.invalid");
+        }
+        let lookups = Lookups::new(&[("ca.invalid", LOOPBACK)]);
+        let client = authority.client_through(proxied_way(&proxy, &[]), &lookups);
+        let refused = client
+            .send(&get(&authority.url("/dir")))
+            .await
+            .expect_err("the proxy cannot carry it");
+        let case = format!("{kind:?} {login}: {refused}");
+        assert!(lookups.asked().is_empty(), "{case}: a lookup");
+        assert_eq!(lookups.opened(), [proxy.address()], "{case}");
+        assert!(authority.seen().is_empty(), "{case}: reached the authority");
+    }
+}
+
 /// The text of a leg, for the tests of [`leg`]: `direct`, `direct <address>`, `proxy <destination>`
 /// or `refused`.
 fn shown(leg: Result<Leg, ClientError>) -> String {

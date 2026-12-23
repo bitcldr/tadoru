@@ -701,6 +701,54 @@ async fn no_status_holds_the_credential() {
     }
 }
 
+/// The rule of the outbound proxy, for the downloads of lists: where the proxy
+/// cannot carry the request, the fetch fails and no direct socket opens. The fixture knows the
+/// host and an origin listens there, so a direct attempt would succeed. Each case is a proxy of
+/// each kind that is down, that does not know the host, and that answers what is not a proxy's.
+/// Break: fall back to a direct hop after a failure of the proxy.
+#[tokio::test]
+async fn a_proxy_that_cannot_carry_the_request_leaves_no_direct_socket() {
+    for kind in [ProxyKind::Socks5, ProxyKind::Http] {
+        for case in ["down", "unmapped", "not a proxy"] {
+            let origin = Origin::start_named("list.invalid", vec![Canned::ok(BODY)]).await;
+            let act = match case {
+                "not a proxy" => Act::Answer(b"SSH-2.0-OpenSSH\r\n".to_vec()),
+                _ => Act::Tunnel,
+            };
+            let mut proxy = match kind {
+                ProxyKind::Socks5 => Proxy::socks5(&[], act, None).await,
+                ProxyKind::Http => Proxy::http(&[], act).await,
+            };
+            if case == "down" {
+                proxy.stop().await;
+            }
+            let fixture = Lookups::new(&[("list.invalid", LOOPBACK)]);
+            let way = Way::new(
+                routes(kind, proxy.address(), &[RequestKind::Blocklists], &[], None),
+                Password::default(),
+            );
+            let got = fetched(
+                &origin.strict().with_net(fixture.net()),
+                origin.url_at("list.invalid", "/l"),
+                &way,
+            )
+            .await;
+            let said = got.expect_err(case).to_string();
+            assert!(
+                said.contains("through the proxy"),
+                "{kind:?} {case}: {said}"
+            );
+            assert!(fixture.asked().is_empty(), "{kind:?} {case}: a lookup");
+            let opened = fixture.opened();
+            assert!(
+                opened.iter().all(|at| *at == proxy.address()),
+                "{kind:?} {case}: a direct socket {opened:?}"
+            );
+            assert!(origin.requests().is_empty(), "{kind:?} {case}: reached");
+        }
+    }
+}
+
 /// The `Debug` of a way says whether a password is set, and never the password or the user.
 #[test]
 fn a_way_prints_no_credential() {

@@ -380,6 +380,39 @@ fn a_check_that_the_proxy_does_not_cover_goes_direct() {
     assert_eq!(fake.accepted(), 1);
 }
 
+/// The rule of the outbound proxy, for the update check: where the proxy cannot
+/// carry the request (it maps no name), the check fails and no direct socket opens. The fixture
+/// knows the feed and the feed listens, so a direct attempt would succeed. Break: fall back to a
+/// direct hop after a failure of the proxy.
+#[cfg(debug_assertions)]
+#[test]
+fn a_proxy_that_cannot_carry_the_request_leaves_no_direct_socket() {
+    for kind in [ProxyKind::Socks5, ProxyKind::Http] {
+        let runtime = runtime();
+        let lookups = Lookups::new(&[(NAME, std::net::IpAddr::from([127, 0, 0, 1]))]);
+        let (_authority, fake, feed) = runtime.block_on(fake_feed(one_release, &lookups));
+        let proxy = runtime.block_on(async {
+            match kind {
+                ProxyKind::Socks5 => Proxy::socks5(&[], Act::Tunnel).await,
+                ProxyKind::Http => Proxy::http(&[], Act::Tunnel).await,
+            }
+        });
+        let rig = Rig::new(&runtime, feed, "0.1.0");
+        rig.commit(&format!(
+            "update_check = true\n{}",
+            through(kind, proxy.address())
+        ));
+        runtime.block_on(async {
+            to_check(&rig.probe, 0).await;
+            within(|| rig.field()["state"] == "failed", "a failed check").await;
+        });
+        assert!(!proxy.sent().connects.is_empty(), "{kind:?}: not asked");
+        assert!(lookups.asked().is_empty(), "{kind:?}: a lookup");
+        assert_eq!(lookups.opened(), [proxy.address()], "{kind:?}");
+        assert_eq!(fake.accepted(), 0, "{kind:?}: the feed was reached");
+    }
+}
+
 /// A revision that adds the proxy: the next check takes it. Break: read the routes once, when the
 /// check starts, and the second check goes direct again.
 #[cfg(debug_assertions)]
