@@ -604,3 +604,92 @@ fn a_job_of_an_older_revision_does_not_warn_after_a_newer_one() {
     until("the job ended", || rig.settled() == 1);
     assert_eq!(warnings(), 1, "the job of revision 1 warned again");
 }
+
+/// The `zone.toml` of a secondary catalog zone that is on, over pinned TLS, whose `[member]` shows
+/// the client identity where `shows`. No member stands.
+fn catalog_text(shows: bool) -> String {
+    format!(
+        "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
+         primaries = [\"tls://192.0.2.53\"]\nprimary_pins = [\"{pin}\"]\n\
+         member_names = [\"partner.example\"]\n[member]\nprimaries = [\"tls://192.0.2.60\"]\n\
+         primary_pins = [\"{pin}\"]\nprimary_client_certificate = {shows}\n",
+        pin = KeyPin::new([2; 32])
+    )
+}
+
+/// The revision 1 in force under `root`, with the catalog of [`catalog_text`] alone.
+fn catalog_in_force(root: &std::path::Path, shows: bool) {
+    let zone = root
+        .join("generations")
+        .join("1")
+        .join("zones")
+        .join("catalog");
+    std::fs::create_dir_all(&zone).unwrap();
+    std::fs::write(zone.join("zone.toml"), catalog_text(shows)).unwrap();
+    std::fs::write(root.join("generations").join("current"), "1\n").unwrap();
+}
+
+/// The snapshot of revision 1 with the catalog of [`catalog_text`], which holds no copy yet, and
+/// the encrypted secondaries that the reader of a set gives it.
+fn catalog_snapshot(shows: bool) -> settings::Snapshot {
+    let text = catalog_text(shows);
+    let parts = [(
+        zone::ZoneId::new("catalog").unwrap(),
+        settings::zones::Parts {
+            meta: Some(std::borrow::Cow::Borrowed(text.as_str())),
+            ..settings::zones::Parts::default()
+        },
+    )]
+    .into_iter()
+    .collect();
+    let found =
+        settings::zones::encrypted_secondaries_in(std::path::Path::new(""), &parts).unwrap();
+    let node: settings::raw::Node = toml::from_str("").unwrap();
+    settings::Snapshot::new(
+        Revision::new(1),
+        settings::Node::validate(node, std::path::Path::new("node.toml")).unwrap(),
+        settings::Server::default(),
+        settings::Blocking::default(),
+        settings::clients::Checked::default(),
+        std::collections::BTreeMap::new(),
+        Arc::default(),
+    )
+    .with_encrypted_secondaries(Arc::new(found))
+}
+
+/// A start with a catalog that is on, whose `[member]` shows the identity and makes no member yet,
+/// over an empty store, and over no store at all, as a restore of a backup that leaves the
+/// identity out gives: the settle job makes the identity after the start. The control: the same
+/// catalog with no flag starts no job. Break: `needing_identity` that skips the tables.
+#[test]
+fn a_flagged_table_with_no_member_makes_the_identity_at_the_start() {
+    for store in [true, false] {
+        let rig = Rig::new(
+            |root| {
+                catalog_in_force(root, true);
+                if store {
+                    empty_store(root);
+                }
+            },
+            |root| TransferIdentity::unopened(root, &clock::gate(Duration::ZERO)),
+        );
+        let showing = catalog_snapshot(true);
+        rig.identity.prepare(&showing, || {}).unwrap();
+        rig.identity.published(&showing);
+        until("the job settled the store", || rig.settled() == 1);
+        assert!(rig.pin().is_some(), "store {store}");
+    }
+    let rig = Rig::new(
+        |root| {
+            catalog_in_force(root, false);
+            empty_store(root);
+        },
+        |root| TransferIdentity::unopened(root, &clock::gate(Duration::ZERO)),
+    );
+    let plain = catalog_snapshot(false);
+    rig.identity.prepare(&plain, || {}).unwrap();
+    rig.identity.published(&plain);
+    std::thread::sleep(PAUSE * 3);
+    assert_eq!(rig.started(), 0, "a catalog with no flag started the job");
+    assert!(rig.pin().is_none());
+}

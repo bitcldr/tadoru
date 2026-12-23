@@ -195,6 +195,31 @@ impl Server {
         self.live = live;
     }
 
+    /// Stop the server, take `payload` as a hand edit while no server runs, through a manager that
+    /// writes alone, as the fixture writes its first revision, and start it again at the next
+    /// moment.
+    pub(super) fn restart_revised(&mut self, payload: Payload) {
+        self.slot = None;
+        let writer = ConfigManager::open(&roots_of(&self.dir)).unwrap();
+        let now = self.now();
+        writer
+            .submit(
+                Command {
+                    id: id(&self.next("stopped")),
+                    origin: ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload,
+                },
+                UnixSeconds::new(now),
+            )
+            .unwrap();
+        drop(writer);
+        let now = self.now();
+        let (manager, live) = start(&self.dir, now, &self.refuse, &self.panic_commit);
+        self.slot = Some(manager);
+        self.live = live;
+    }
+
     /// Submit `payload` as a change of the configuration.
     pub(super) fn revise(&self, payload: Payload) -> Result<Revision, CommandError> {
         let command = Command {

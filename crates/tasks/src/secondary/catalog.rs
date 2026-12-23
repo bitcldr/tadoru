@@ -631,6 +631,13 @@ fn unplanned_report(
                  primary_key, so no member changes",
             )),
         ),
+        Unplanned::Unencrypted => (
+            CatalogState::Unloaded,
+            Some(String::from(
+                "the copy of the catalog zone waits for a whole transfer over its TLS or QUIC in \
+                 force, so no member changes",
+            )),
+        ),
         Unplanned::Unloaded => (
             CatalogState::Unloaded,
             Some(detail(id).unwrap_or_else(|| String::from("the catalog zone holds no copy yet"))),

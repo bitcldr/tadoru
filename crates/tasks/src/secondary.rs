@@ -81,6 +81,7 @@ use dns_proto::{Name, Serial, Soa};
 use settings::local_root_state::StartCheck;
 use settings::zones::ZonemdPolicy;
 use tadoru_core::tsig::ReplyFault;
+use wall::Wall;
 use zone::ZoneId;
 use zone::copy::{
     CopyBounds, CopyDeadline, CopyLastTry, CopyOutcome, CopyState, CopyTimers, CopyTransferKind,
@@ -96,6 +97,7 @@ mod root;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+mod wall;
 mod zonemd;
 
 use attempt::{Places, Tried, Way, Why};
@@ -303,6 +305,12 @@ impl Definition {
             channel: secondary.channel().clone(),
         }
     }
+
+    /// Whether the zone is a secondary catalog zone over TLS or QUIC, whose copy plans its members
+    /// only once a whole transfer over its channel proves it.
+    fn proves_catalog(&self) -> bool {
+        self.catalog && self.channel.encrypted().is_some()
+    }
 }
 
 /// What the task saw of the copy that the applier holds: the SOA of its zone, the cell of its
@@ -326,59 +334,6 @@ impl Seen {
 
     fn timers(&self, bounds: CopyBounds) -> CopyTimers {
         CopyTimers::of(&self.soa, bounds)
-    }
-}
-
-/// The wall clock of the task: the system clock, or in a test a clock that runs with the paused
-/// clock of tokio from a start.
-#[derive(Debug, Clone, Copy, Default)]
-struct Wall {
-    #[cfg(test)]
-    paused: Option<(SystemTime, tokio::time::Instant)>,
-}
-
-impl Wall {
-    fn now(self) -> SystemTime {
-        #[cfg(test)]
-        if let Some((wall, at)) = self.paused {
-            return shifted(wall + at.elapsed(), at);
-        }
-        SystemTime::now()
-    }
-}
-
-/// The shifts of the paused wall clocks of the tests, each by the start of its clock, in seconds.
-#[cfg(test)]
-static SHIFTS: Mutex<Vec<(tokio::time::Instant, i64)>> = Mutex::new(Vec::new());
-
-/// `wall` moved by the shift that a test gave the paused wall clock that started at `at`.
-#[cfg(test)]
-fn shifted(wall: SystemTime, at: tokio::time::Instant) -> SystemTime {
-    let shift = SHIFTS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .filter(|(start, _)| *start == at)
-        .map(|(_, seconds)| *seconds)
-        .sum::<i64>();
-    let by = Duration::from_secs(shift.unsigned_abs());
-    match shift >= 0 {
-        true => wall + by,
-        false => wall.checked_sub(by).unwrap_or(wall),
-    }
-}
-
-// The tests of the catalog zones alone move the wall clock, in a build with debug assertions.
-#[cfg(all(test, debug_assertions))]
-impl Wall {
-    /// Move the paused wall clock by `seconds`, as a wall clock that jumps does.
-    fn shift(self, seconds: i64) {
-        if let Some((_, at)) = self.paused {
-            SHIFTS
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((at, seconds));
-        }
     }
 }
 
@@ -1058,6 +1013,7 @@ impl Followed {
         let doubted =
             start.is_some_and(|start| start.doubted() || start.policy() != definition.zonemd);
         let marked = start.and_then(StartCheck::marked);
+        let proves = definition.proves_catalog();
         let verification = start.and_then(StartCheck::reported).cloned();
         Self {
             kind: Kind::Secondary,
@@ -1066,7 +1022,9 @@ impl Followed {
             key_turn: 0,
             channel: attempt::Channel::unread(),
             definition,
-            again: worked.is_none() || doubted,
+            // A secondary catalog zone over TLS or QUIC has no proof of its copy after a start, and
+            // plans nothing until a whole transfer over its channel loads, so it is due at once.
+            again: worked.is_none() || doubted || (at_start && proves),
             seen,
             worked,
             failed: None,
@@ -1448,6 +1406,12 @@ impl Task {
                         followed.again = true;
                     }
                     if followed.definition.zonemd != definition.zonemd {
+                        followed.again = true;
+                    }
+                    // A zone that turns into a secondary catalog zone over TLS or QUIC needs the
+                    // proof of its copy, so it is due at once. Each other revision keeps the time
+                    // of its next try: a change of the channel moves its turn below.
+                    if !followed.definition.proves_catalog() && definition.proves_catalog() {
                         followed.again = true;
                     }
                     // A new key starts a try at once, and so does a turn of the key that the task

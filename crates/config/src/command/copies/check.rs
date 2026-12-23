@@ -76,8 +76,9 @@ impl ZonesHandle<'_> {
     ///
     /// A refusal writes nothing: no copy at the serial of the check, a zone or a primary that the
     /// revision no longer holds, a refusal of the witness or of the set, or other records that the
-    /// zone in force serves at the serial. A failed write of the row writes nothing more, and a
-    /// failed write of the check moves no deadline.
+    /// zone in force serves at the serial, or a copy of a secondary catalog zone over TLS or QUIC
+    /// that no whole transfer over its channel proved ([`LoadRefused::Unencrypted`]). A failed
+    /// write of the row writes nothing more, and a failed write of the check moves no deadline.
     pub fn checked(
         self,
         id: &ZoneId,
@@ -163,6 +164,12 @@ impl ZonesHandle<'_> {
             if super::unproven(secondary.primary_key(), Some(&held)) {
                 return Err(CheckRefused::Refused(LoadRefused::Unproven));
             }
+        }
+        // A copy of a catalog over TLS or QUIC with no proof of its channel moves no deadline, on
+        // either path of a check: only a whole transfer over that channel proves it.
+        let turn = locked.zone_book().channel_turn_of(&published, id).0;
+        if super::unencrypted(&published, id, turn, Some(&held)) {
+            return Err(CheckRefused::Refused(LoadRefused::Unencrypted));
         }
         let checked = &make(&held, &secondary);
         let expire =

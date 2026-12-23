@@ -100,3 +100,51 @@ fn the_revision_in_force_says_whether_it_shows_the_identity() {
         "the snapshot of revision 1"
     );
 }
+
+/// At the start, a secondary catalog zone of the revision in force shows the identity with the
+/// flag on its own list over TLS, on `[member]`, or on a profile, used by a member or not. The
+/// control: a catalog over TLS with no flag. Break: the start reader that reads secondaries alone.
+#[test]
+fn the_start_reads_the_flags_of_a_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let generations = crate::Generations::new(dir.path());
+    let root = dir.path().join("generations");
+    let pin = format!("{:?}", dns_proto::KeyPin::new([3; 32]).to_string());
+    let head = |own: &str| {
+        format!(
+            "name = \"catalog.example\"\nkind = \"secondary_catalog\"\nprimaries = [\"{own}\"]\n\
+             member_names = [\"partner.example\"]\n"
+        )
+    };
+    let table = format!(
+        "primaries = [\"tls://192.0.2.60\"]\nprimary_pins = [{pin}]\n\
+         primary_client_certificate = true\n"
+    );
+    let own = format!(
+        "{}primary_client_certificate = true\n",
+        head("tls://192.0.2.53")
+    );
+    let member = format!("{}[member]\n{table}", head("192.0.2.53"));
+    let group = format!(
+        "{}[member]\nprimaries = [\"tls://192.0.2.61\"]\nprimary_pins = [{pin}]\n\
+         [[group]]\nname = \"g\"\n{table}",
+        head("192.0.2.53")
+    );
+    let none = head("tls://192.0.2.53");
+    for (revision, text, shows) in [
+        (1, own, true),
+        (2, member, true),
+        (3, group, true),
+        (4, none, false),
+    ] {
+        let zone = root.join(revision.to_string()).join(DIR).join("catalog");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join(META), &text).unwrap();
+        std::fs::write(root.join("current"), format!("{revision}\n")).unwrap();
+        assert_eq!(
+            in_force_shows_client_identity(&generations, None),
+            shows,
+            "{text}"
+        );
+    }
+}

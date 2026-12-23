@@ -46,6 +46,9 @@ pub const MAX_PROFILE_KEYS: usize = 32;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecondaryCatalog {
     primaries: Primaries,
+    /// How the catalog asks its primaries for its own copy: plain, or over TLS or QUIC with the
+    /// pins and the client certificate of its own keys.
+    channel: PrimaryChannel,
     notifiers: zone::Notifiers,
     bounds: WrittenBounds,
     zonemd: Option<ZonemdPolicy>,
@@ -55,24 +58,30 @@ pub struct SecondaryCatalog {
     max_members: u32,
     member: MemberSettings,
     groups: Vec<Profile>,
-    /// The setting of the first table with an encrypted list, `member.primaries` or
-    /// `group[i].primaries`, where the catalog gives its members TLS or QUIC. `None` where it gives
-    /// them plain DNS.
+    /// The setting of the first list that makes the members TLS or QUIC: the catalog's own
+    /// `primaries`, then `member.primaries`, then `group[i].primaries`. `None` where the catalog
+    /// gives its members plain DNS.
     cause: Option<String>,
 }
 
 impl SecondaryCatalog {
-    /// Whether the catalog gives its members TLS or QUIC: a table of it writes an encrypted list.
+    /// Whether the catalog gives its members TLS or QUIC: its own list or a table of it is
+    /// encrypted.
     /// Each member of it then takes TLS or QUIC, and so does each member of every other secondary
     /// catalog zone of the node.
     pub fn gives_encrypted(&self) -> bool {
         self.cause.is_some()
     }
 
-    /// The setting of the first table with an encrypted list, where the catalog gives its members
-    /// TLS or QUIC.
+    /// The setting of the first encrypted list, where the catalog gives its members TLS or QUIC.
     pub(super) fn cause(&self) -> Option<&str> {
         self.cause.as_deref()
+    }
+
+    /// How the catalog asks its primaries for its own copy, with the pins and the client
+    /// certificate of its own keys. A member of `[member]` with no list takes it too.
+    pub fn channel(&self) -> &PrimaryChannel {
+        &self.channel
     }
 
     /// The servers that the catalog copies its own records from, in the order of the file.
@@ -237,6 +246,7 @@ pub(super) fn secondary_catalog_of(
         zonemd,
         notifiers: Some(notifiers),
         primary_key,
+        channel,
         ..
     } = super::secondary_of(raw, meta, SECONDARY_CATALOG, "a secondary catalog zone")?
     else {
@@ -258,12 +268,21 @@ pub(super) fn secondary_catalog_of(
     };
     let groups = groups_of(raw.group.as_deref().unwrap_or_default(), meta)?;
     profile_keys_within_cap(&member, &groups, meta)?;
-    let cause = encrypted_cause(&member, &groups);
+    let cause = match channel.encrypted() {
+        Some(_) => Some(String::from("primaries")),
+        None => encrypted_cause(&member, &groups),
+    };
     if let Some(cause) = &cause {
-        refuse_plain_tables(&member, &groups, cause, meta)?;
+        refuse_plain_tables(
+            &member,
+            &groups,
+            (cause, channel.encrypted().is_some()),
+            meta,
+        )?;
     }
     Ok(SecondaryCatalog {
         primaries,
+        channel,
         notifiers,
         bounds,
         zonemd,
@@ -290,20 +309,25 @@ fn encrypted_cause(member: &MemberSettings, groups: &[Profile]) -> Option<String
         .map(|(place, _)| format!("{place}.primaries"))
 }
 
-/// The refusal of a plain list of a catalog whose members take TLS or QUIC because of `cause`: one
-/// transport for every member of a catalog. `[member]` that writes no list gives each member of no
-/// profile the primaries of the catalog, which are plain, so it is refused at `primaries`.
+/// The refusal of a plain list of a catalog whose members take TLS or QUIC because of `cause`, and
+/// whether its own list is encrypted: one transport for every member of a catalog. `[member]` that
+/// writes no list gives each member of no profile the primaries of the catalog, so where those are
+/// plain it is refused at `primaries`.
 fn refuse_plain_tables(
     member: &MemberSettings,
     groups: &[Profile],
-    cause: &str,
+    (cause, own_encrypted): (&str, bool),
     meta: &Path,
 ) -> Result<(), ConfigError> {
+    let cause = match cause {
+        "primaries" => String::from("the primaries of the catalog are"),
+        table => format!("{table} is"),
+    };
     let because = format!(
-        "and the members of this secondary catalog zone take TLS or QUIC, because {cause} is \
+        "and the members of this secondary catalog zone take TLS or QUIC, because {cause} \
          encrypted. The members of one catalog take one transport"
     );
-    if member.primaries.is_none() {
+    if member.primaries.is_none() && !own_encrypted {
         return Err(ConfigError::invalid(
             meta,
             "primaries",

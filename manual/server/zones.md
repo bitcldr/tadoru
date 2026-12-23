@@ -2022,7 +2022,9 @@ curl -s --unix-socket $S -X PATCH http://localhost/api/zones/partner-catalog \
 A table can give its members TLS or QUIC, with `tls://` or `quic://` entries and `primary_pins`
 beside them. Every member of every secondary catalog zone of a node then takes TLS or QUIC, its own
 list too: [A secondary catalog zone](configuration.md#a-secondary-catalog-zone) gives the rules.
-The catalog fetches its own copy over plain DNS in this build.
+The catalog's own `primaries` can be encrypted too: it then fetches its own copy over TLS or QUIC,
+and plans members only after a whole transfer over that channel in this run of the server, so each
+start takes one at once.
 
 ```bash
 curl -s --unix-socket $S -X PATCH http://localhost/api/zones/partner-catalog \

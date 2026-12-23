@@ -814,7 +814,6 @@ finding	b	crates/tasks/src/expiry_sweep/task.rs	sweep	a statement under cfg(test
 finding	b	crates/tasks/src/secondary.rs	-	a field under cfg(test): between: Option<Box<dyn FnOnce
 finding	b	crates/tasks/src/secondary.rs	-	a field under cfg(test): firsts: Vec<
 finding	b	crates/tasks/src/secondary.rs	-	a field under cfg(test): hooks: Hooks
-finding	b	crates/tasks/src/secondary.rs	-	a field under cfg(test): paused: Option<
 finding	b	crates/tasks/src/secondary.rs	admitted	a statement under cfg(not(test)): let tried
 finding	b	crates/tasks/src/secondary.rs	admitted	a statement under cfg(test): let _alive
 finding	b	crates/tasks/src/secondary.rs	admitted	a statement under cfg(test): let _alive
@@ -822,7 +821,6 @@ finding	b	crates/tasks/src/secondary.rs	admitted	a statement under cfg(test): le
 finding	b	crates/tasks/src/secondary.rs	admitted	a statement under cfg(test): self.firsts
 finding	b	crates/tasks/src/secondary.rs	admitted	a statement under cfg(test): self.firsts
 finding	b	crates/tasks/src/secondary.rs	admitted	a statement under cfg(test): shared.hooks.at_spawn.run
-finding	b	crates/tasks/src/secondary.rs	now	a statement under cfg(test): if let Some
 finding	b	crates/tasks/src/secondary.rs	read	a statement under cfg(not(test)): let _
 finding	b	crates/tasks/src/secondary.rs	read	a statement under cfg(test): if shared.hooks.before_read
 finding	b	crates/tasks/src/secondary.rs	remove_copy_files	a statement under cfg(not(test)): let _
@@ -897,6 +895,8 @@ finding	b	crates/tasks/src/secondary/root/follow.rs	start_root_index	a statement
 finding	b	crates/tasks/src/secondary/root/follow.rs	start_root_index	a statement under cfg(test): let hooked
 finding	b	crates/tasks/src/secondary/root/follow.rs	withdraw	a statement under cfg(not(test)): let _
 finding	b	crates/tasks/src/secondary/root/follow.rs	withdraw	a statement under cfg(test): shared
+finding	b	crates/tasks/src/secondary/wall.rs	-	a field under cfg(test): pub
+finding	b	crates/tasks/src/secondary/wall.rs	now	a statement under cfg(test): if let Some
 finding	b	crates/tasks/src/snapshots.rs	stop	a statement under cfg(all(debug_assertions, feature = "test-support")): held_after_stop
 finding	b	crates/tasks/src/snapshots.rs	write	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): held::at_encoded
 finding	b	crates/tasks/src/snapshots.rs	write	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): let _ended

@@ -818,33 +818,59 @@ fn a_table_reads_encrypted_primaries_and_their_pins() {
     }
 }
 
-/// A table refuses `primary_client_certificate` in this build, `false` too, also beside an
-/// encrypted list: no reader of the client identity reads a table yet. The control: the same table
-/// without the key. Break: the flag of a table taken.
+/// A table takes `primary_client_certificate` beside an encrypted list, `true` and `false`, and a
+/// member that takes the list takes the flag with it. The flag shows for the identity of the
+/// node from a table with no member, by the id of its catalog. On a plain list of a table the flag
+/// is refused at its place, and so it is in a table that writes no list. Breaks: the flag of a
+/// table refused; the flag of a table left out of the readers of the identity.
 #[test]
-fn a_table_refuses_the_client_certificate_in_this_build() {
-    for (lines, place) in [
-        ("primary_client_certificate = true\n", "member"),
-        ("primary_client_certificate = false\n", "member"),
+fn a_table_takes_the_client_certificate_beside_an_encrypted_list() {
+    for (lines, flag) in [
+        ("primary_client_certificate = true\n", true),
+        ("primary_client_certificate = false\n", false),
+    ] {
+        let read = kind_of_text(&tls_catalog(lines));
+        let shows = read
+            .member()
+            .channel()
+            .encrypted()
+            .map(EncryptedPrimaries::shows_client_certificate);
+        assert_eq!(shows, Some(flag), "{lines}");
+        let files = [meta_file("catalog", &tls_catalog(lines))];
+        let found = encrypted_secondaries_in(Path::new(""), &parts_of(&files)).unwrap();
+        let showing: Vec<&str> = found.showing().map(ZoneId::as_str).collect();
+        assert_eq!(showing.is_empty(), !flag, "{lines}");
+        assert_eq!(
+            found.showing_client_certificate().map(ZoneId::as_str),
+            flag.then_some("catalog")
+        );
+    }
+    let group = "[[group]]\nname = \"a\"\nprimaries = [\"tls://192.0.2.72\"]\n\
+                 primary_client_certificate = true\n";
+    let files = [meta_file("catalog", &tls_catalog(group))];
+    let found = encrypted_secondaries_in(Path::new(""), &parts_of(&files)).unwrap();
+    assert_eq!(
+        found.showing_client_certificate().map(ZoneId::as_str),
+        Some("catalog")
+    );
+    for (text, at, words) in [
         (
-            "[[group]]\nname = \"a\"\nprimaries = [\"tls://192.0.2.72\"]\n\
-             primary_client_certificate = true\n",
-            "group[0]",
+            format!(
+                "{CATALOG_TEXT}[member]\nprimaries = [\"192.0.2.54\"]\n\
+                 primary_client_certificate = true\n"
+            ),
+            "member.primary_client_certificate",
+            "needs encrypted primaries",
+        ),
+        (
+            tls_catalog("[[group]]\nname = \"b\"\nprimary_client_certificate = true\n"),
+            "group[0].primary_client_certificate",
+            "is here without group[0].primaries",
         ),
     ] {
-        let text = tls_catalog(lines);
         let (setting, said) = refusal(checked(&text));
-        assert_eq!(
-            setting.as_deref(),
-            Some(format!("{place}.primary_client_certificate").as_str()),
-            "{text}"
-        );
-        assert!(
-            said.contains(super::encrypted_primaries::TABLE_FLAG),
-            "{said}"
-        );
-        let without = text.replace(lines.lines().last().unwrap(), "");
-        kind_of_text(&without);
+        assert_eq!(setting.as_deref(), Some(at), "{text}");
+        assert!(said.contains(words), "{said}");
     }
 }
 
@@ -892,8 +918,9 @@ fn a_catalog_gives_one_transport_to_its_members() {
 
 /// Two secondary catalog zones of a node that give their members two transports are
 /// refused at the later id: at its first table with an encrypted list where it gives TLS, and at
-/// its `primaries` where it gives plain DNS. A catalog that is off counts. The controls: two
-/// catalogs that give TLS, and a TLS catalog beside a plain secondary that no catalog made.
+/// its `primaries` where it gives plain DNS or where its own list is the cause. A catalog that is
+/// off counts. The controls: two catalogs that give TLS, and a TLS catalog beside a plain
+/// secondary that no catalog made.
 /// Breaks: the rule dropped; the rule that skips a catalog that is off; the rule that counts a
 /// secondary of its own; the rule at another setting.
 #[test]
@@ -902,6 +929,14 @@ fn every_catalog_of_a_node_gives_one_transport() {
     let off = format!("enabled = false\n{CATALOG_TEXT}");
     let other = |text: &str| text.replace("catalog.partner.example", "other.partner.example");
     let tls = tls_catalog("");
+    // A catalog whose own list is pinned TLS, with no table: its own list is the cause.
+    let own = CATALOG_TEXT.replace(
+        "primaries = [\"192.0.2.53\"]\n",
+        &format!(
+            "primaries = [\"tls://192.0.2.53\"]\nprimary_pins = [{}]\n",
+            quoted_pin(5)
+        ),
+    );
     for (first, second, at, words) in [
         (
             plain.clone(),
@@ -909,6 +944,20 @@ fn every_catalog_of_a_node_gives_one_transport() {
             "member.primaries",
             "gives the members of this secondary catalog zone TLS or QUIC, and the secondary \
              catalog zone a gives its members plain DNS",
+        ),
+        (
+            plain.clone(),
+            other(&own),
+            "primaries",
+            "gives the members of this secondary catalog zone TLS or QUIC, and the secondary \
+             catalog zone a gives its members plain DNS",
+        ),
+        (
+            own.clone(),
+            other(&plain),
+            "primaries",
+            "gives the members of this secondary catalog zone plain DNS, and the secondary \
+             catalog zone a gives its members TLS or QUIC",
         ),
         (
             tls.clone(),
@@ -943,13 +992,14 @@ fn every_catalog_of_a_node_gives_one_transport() {
     assembled(&[meta_file("a", &tls), own]).expect("a plain secondary of its own");
 }
 
-/// Each layout of one catalog, one profile and one member: the catalog's own list is plain, and
-/// `[member]`, the profile and the member's own file each write no list, a plain one or an
-/// encrypted one, with pins of their own. Each layout runs with the profile as `group[0]`, and as
-/// `group[1]` behind a `group[0]` with no list. The rules of one transport take 12 of the 27 and
-/// refuse 15. Each
-/// layout that is taken gives the member the whole channel of the place of its primaries in force,
-/// through both readers of a set. Break: a member that takes the pins of another place.
+/// Each layout of one catalog, one profile and one member: the catalog's own list is plain or
+/// pinned TLS, and `[member]`, the profile and the member's own file each write no list, a plain
+/// one or an encrypted one, with pins of their own. Each layout runs with the profile as
+/// `group[0]`, and as `group[1]` behind a `group[0]` with no list. The rules of one transport take
+/// 12 of the 27 with the plain own list, and 8 of the 27 with the encrypted one. Each layout that
+/// is taken gives the member the whole channel of the place of its primaries in force, through
+/// both readers of a set. Breaks: a member that takes the pins of another place, and the rule of
+/// an encrypted catalog without its own list as a cause.
 #[test]
 fn the_layouts_of_one_catalog_and_one_member() {
     #[derive(Clone, Copy, PartialEq)]
@@ -969,84 +1019,113 @@ fn the_layouts_of_one_catalog_and_one_member() {
     };
     let defaults = crate::zone_defaults::ZoneDefaults::default();
     let mut taken = 0;
-    for behind in [false, true] {
-        taken = 0;
-        for member in lists {
-            for group in lists {
-                for own in lists {
-                    let spacer = match behind {
-                        true => "[[group]]\nname = \"spacer\"\n",
-                        false => "",
-                    };
-                    let catalog = format!(
-                        "{CATALOG_TEXT}[member]\n{}{spacer}[[group]]\nname = \"g\"\n{}",
-                        line(member, 11),
-                        line(group, 22)
-                    );
-                    let shop = format!(
-                        "name = \"shop.partner.example\"\nkind = \"secondary\"\n\
+    for (own_tls, head, expected) in [
+        (false, String::from(CATALOG_TEXT), 12),
+        (
+            true,
+            CATALOG_TEXT.replace(
+                "primaries = [\"192.0.2.53\"]\n",
+                &format!(
+                    "primaries = [\"tls://192.0.2.44\"]\nprimary_pins = [{}]\n",
+                    quoted_pin(44)
+                ),
+            ),
+            8,
+        ),
+    ] {
+        for behind in [false, true] {
+            taken = 0;
+            for member in lists {
+                for group in lists {
+                    for own in lists {
+                        let spacer = match behind {
+                            true => "[[group]]\nname = \"spacer\"\n",
+                            false => "",
+                        };
+                        let catalog = format!(
+                            "{head}[member]\n{}{spacer}[[group]]\nname = \"g\"\n{}",
+                            line(member, 11),
+                            line(group, 22)
+                        );
+                        let shop = format!(
+                            "name = \"shop.partner.example\"\nkind = \"secondary\"\n\
                          member_of = \"catalog\"\nmember_label = \"xcagvnti\"\n\
                          member_groups = [\"g\"]\n{}",
-                        line(own, 33)
-                    );
-                    let files = [meta_file("catalog", &catalog), meta_file("shop", &shop)];
-                    let encrypted = member == List::Tls || group == List::Tls;
-                    let r2 = !encrypted || (member == List::Tls && group != List::Plain);
-                    let r3 = own == List::None || (own == List::Tls) == encrypted;
-                    let read = secondaries_in(Path::new(""), &parts_of(&files), &defaults);
-                    let found = encrypted_secondaries_in(Path::new(""), &parts_of(&files));
-                    let layout = format!("{catalog}{shop}");
-                    if !(r2 && r3) {
-                        assert!(read.is_err(), "{layout}");
-                        assert!(found.is_err(), "{layout}");
-                        continue;
-                    }
-                    taken += 1;
-                    let place = match (own, group, member) {
-                        (List::None, List::None, List::None) => List::None,
-                        (List::None, List::None, member) => member,
-                        (List::None, group, _) => group,
-                        (own, _, _) => own,
-                    };
-                    let fill = match (own, group) {
-                        (List::None, List::None) => 11,
-                        (List::None, _) => 22,
-                        _ => 33,
-                    };
-                    let zone = read
-                        .unwrap_or_else(|error| panic!("{layout}: {error}"))
-                        .into_iter()
-                        .find(|zone| zone.id().as_str() == "shop")
-                        .unwrap();
-                    let found = found.unwrap_or_else(|error| panic!("{layout}: {error}"));
-                    match place {
-                        List::Tls => {
-                            let pins = zone
-                                .channel()
-                                .encrypted()
-                                .map(|encrypted| encrypted.pins().to_vec());
-                            assert_eq!(
-                                pins,
-                                Some(vec![dns_proto::KeyPin::new([fill; 32])]),
-                                "{layout}"
-                            );
-                            assert_eq!(
-                                found.get(zone.id()),
-                                zone.channel().encrypted(),
-                                "{layout}"
-                            );
+                            line(own, 33)
+                        );
+                        let files = [meta_file("catalog", &catalog), meta_file("shop", &shop)];
+                        let encrypted = own_tls || member == List::Tls || group == List::Tls;
+                        let r2 = match own_tls {
+                            true => member != List::Plain && group != List::Plain,
+                            false => !encrypted || (member == List::Tls && group != List::Plain),
+                        };
+                        let r3 = own == List::None || (own == List::Tls) == encrypted;
+                        let read = secondaries_in(Path::new(""), &parts_of(&files), &defaults);
+                        let found = encrypted_secondaries_in(Path::new(""), &parts_of(&files));
+                        let layout = format!("{catalog}{shop}");
+                        if !(r2 && r3) {
+                            assert!(read.is_err(), "{layout}");
+                            assert!(found.is_err(), "{layout}");
+                            if own_tls && !r2 {
+                                let said = read.unwrap_err().to_string();
+                                assert!(
+                                    said.contains(
+                                        "because the primaries of the catalog are encrypted"
+                                    ),
+                                    "{layout}: {said}"
+                                );
+                            }
+                            continue;
                         }
-                        List::Plain | List::None => {
-                            assert_eq!(zone.channel(), &PrimaryChannel::Plain, "{layout}");
-                            assert!(!found.contains(zone.id()), "{layout}");
+                        taken += 1;
+                        let place = match (own, group, member) {
+                            (List::None, List::None, List::None) if own_tls => List::Tls,
+                            (List::None, List::None, List::None) => List::None,
+                            (List::None, List::None, member) => member,
+                            (List::None, group, _) => group,
+                            (own, _, _) => own,
+                        };
+                        let fill = match (own, group, member) {
+                            (List::None, List::None, List::None) => 44,
+                            (List::None, List::None, _) => 11,
+                            (List::None, _, _) => 22,
+                            _ => 33,
+                        };
+                        let zone = read
+                            .unwrap_or_else(|error| panic!("{layout}: {error}"))
+                            .into_iter()
+                            .find(|zone| zone.id().as_str() == "shop")
+                            .unwrap();
+                        let found = found.unwrap_or_else(|error| panic!("{layout}: {error}"));
+                        match place {
+                            List::Tls => {
+                                let pins = zone
+                                    .channel()
+                                    .encrypted()
+                                    .map(|encrypted| encrypted.pins().to_vec());
+                                assert_eq!(
+                                    pins,
+                                    Some(vec![dns_proto::KeyPin::new([fill; 32])]),
+                                    "{layout}"
+                                );
+                                assert_eq!(
+                                    found.get(zone.id()),
+                                    zone.channel().encrypted(),
+                                    "{layout}"
+                                );
+                            }
+                            List::Plain | List::None => {
+                                assert_eq!(zone.channel(), &PrimaryChannel::Plain, "{layout}");
+                                assert!(!found.contains(zone.id()), "{layout}");
+                            }
                         }
                     }
                 }
             }
+            assert_eq!(taken, expected, "own {own_tls}, behind {behind}");
         }
-        assert_eq!(taken, 12, "behind {behind}");
     }
-    assert_eq!(taken, 12);
+    assert_eq!(taken, 8);
 }
 
 /// The encrypted lists of the tables of each catalog count in the preflight of the trust

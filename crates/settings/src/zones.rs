@@ -1355,6 +1355,7 @@ pub fn secondaries_in(
         let channel = match (&taken, checked.kind()) {
             (Some(taken), _) => taken.channel(),
             (None, ZoneKind::Secondary(secondary)) => secondary.channel.clone(),
+            (None, ZoneKind::SecondaryCatalog(catalog)) => catalog.channel().clone(),
             (None, _) => PrimaryChannel::Plain,
         };
         let (primaries, bounds, primary_key) = match taken {
@@ -1932,7 +1933,6 @@ fn secondary_of(
     let place = encrypted_primaries::Place {
         holder,
         prefix: "",
-        word,
         kind,
     };
     let (primaries, entries) = match raw.primaries.as_deref() {

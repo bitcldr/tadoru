@@ -109,7 +109,7 @@ pub use command::copies::root::{RootAside, RootCheck, RootLoad, RootLoaded};
 // The load of the copy of a secondary zone, which the task of a secondary calls.
 pub use command::copies::{
     CheckDone, CheckRefused, Committed, CopyExpired, CopyGone, CopyLoad, CopyLoaded, CopyTransfer,
-    HeldCopy, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND,
+    HeldCopy, LoadRefused, Proof, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND,
 };
 pub use command::{
     DryCopies, FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoredRow, RunningKind,

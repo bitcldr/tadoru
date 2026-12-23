@@ -275,8 +275,9 @@ async fn a_new_secondary_takes_the_pins_and_the_flag() {
     }
 }
 
-/// Either key on each other kind is `422 invalid-zone` with the key in `setting`, and writes no
-/// zone. The control is the secondary of the test above. Break: no check for one kind.
+/// Either key on a kind that has no primaries over TLS is `422 invalid-zone` with the key in
+/// `setting`, and writes no zone. The controls are the secondary of the test above and the
+/// secondary catalog zone of the tests of catalogs over TLS. Break: no check for one kind.
 #[tokio::test]
 async fn the_two_keys_on_another_kind_are_invalid_zone() {
     let served = served();
@@ -286,7 +287,6 @@ async fn the_two_keys_on_another_kind_are_invalid_zone() {
         json!({"id": "k-stub", "name": "k-stub.example", "kind": "stub", "primaries": ["192.0.2.53"]}),
         json!({"id": "k-catalog", "name": "k-catalog.example", "kind": "catalog"}),
         json!({"id": "k-root", "name": ".", "kind": "local_root"}),
-        json!({"id": "k-consumer", "name": "k-consumer.example", "kind": "secondary_catalog", "primaries": ["192.0.2.53"], "member_names": ["a.example"]}),
     ];
     for kind in kinds {
         for (key, value) in [

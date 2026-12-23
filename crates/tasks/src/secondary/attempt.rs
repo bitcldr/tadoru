@@ -421,7 +421,8 @@ pub(super) fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
         | LoadRefused::Changed { .. }
         | LoadRefused::KeyChanged { .. }
         | LoadRefused::ChannelChanged
-        | LoadRefused::Unproven => Stop::End(Why::Other(refused.to_string())),
+        | LoadRefused::Unproven
+        | LoadRefused::Unencrypted => Stop::End(Why::Other(refused.to_string())),
         LoadRefused::SameSerial { serial } => Stop::Next(Why::KeptSerial { serial: *serial }),
         LoadRefused::Behind { serial, witness } => Stop::Next(Why::Behind {
             serial: *serial,
@@ -458,6 +459,7 @@ pub(super) fn load_class(refused: &LoadRefused) -> Ended {
         | LoadRefused::KeyChanged { .. }
         | LoadRefused::ChannelChanged
         | LoadRefused::Unproven
+        | LoadRefused::Unencrypted
         | LoadRefused::Source(_)
         | LoadRefused::Check(_)
         | LoadRefused::Row(_)
@@ -623,7 +625,7 @@ pub(super) async fn attempt_linked(
     let read = on_manager(&shared, move |manager, _| {
         manager.zones().held_copy_proof(&looked)
     });
-    let (held, unproven) = match tokio::time::timeout_at(until, read).await {
+    let (held, proof) = match tokio::time::timeout_at(until, read).await {
         Ok(Ok(held)) => held,
         Ok(Err(why)) => return Tried::failed(vec![Failure { primary: None, why }]),
         Err(_) => {
@@ -633,9 +635,10 @@ pub(super) async fn attempt_linked(
             return Tried::failed(vec![Failure { primary: None, why }]);
         }
     };
-    // A copy that the key in force did not sign: it came unsigned or under another key. Only a
-    // whole transfer signed under the key replaces it.
-    let way = match unproven {
+    // A copy that the key in force did not sign, which came unsigned or under another key, or the
+    // copy of a catalog over TLS or QUIC that no whole transfer under its channel proved in this
+    // run. Only a whole transfer replaces it.
+    let way = match proof.whole {
         true => Way::Whole,
         false => way,
     };
@@ -719,7 +722,7 @@ pub(super) async fn attempt_linked(
             definition: &definition,
             gate: &gate,
             key: key.as_ref(),
-            rekey: unproven,
+            rekey: proof.rekey,
             primary,
             until,
             transfer: tried.transfer,
@@ -763,7 +766,7 @@ pub(super) async fn attempt_linked(
                     tried.unsupported = std::mem::take(&mut with.unsupported);
                 }
                 tried.outcome = outcome;
-                tried.proved = unproven;
+                tried.proved = proof.whole;
                 tried.primary = Some(primary);
                 tried.transport = Some(with.over.transport());
                 tried.serial = Some(serial);

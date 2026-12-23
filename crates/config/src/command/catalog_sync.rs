@@ -113,6 +113,14 @@ mod key_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod channel_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod channel_restart_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod records;
 
 #[cfg(test)]
@@ -149,6 +157,10 @@ pub enum Unplanned {
     /// The copy of the catalog zone came unsigned or under another key than its `primary_key` in
     /// force, so no member changes until a whole transfer signed by that key loads.
     Unproven,
+    /// The catalog zone asks its own primaries over TLS or QUIC, and no whole transfer over that
+    /// channel, under its pins and its entries in force, proved its copy in this run of the
+    /// server. So no member changes until one loads. A start proves no copy.
+    Unencrypted,
     /// The copy of the catalog zone is past its deadline.
     Expired,
     /// The copy does not read as a catalog zone.
@@ -751,6 +763,13 @@ impl Locked<'_> {
         let key = zone.overrides().notifiers().and_then(zone::Notifiers::key);
         if super::copies::unproven(key, Some(&held)) {
             return Err(Unplanned::Unproven);
+        }
+        // A catalog over TLS or QUIC plans only from a copy that a whole transfer over its channel
+        // in force proved in this run: a copy over TCP, one that the start read, or one of an older
+        // channel proves nothing of the members.
+        let turn = self.zone_book().channel_turn_of(published, id).0;
+        if super::copies::unencrypted(published, id, turn, Some(&held)) {
+            return Err(Unplanned::Unencrypted);
         }
         let at = u64::try_from(now)
             .ok()

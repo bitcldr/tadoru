@@ -983,12 +983,48 @@ The other refusals of a catalog over TLS, each at its place:
 | The words of the refusal                                       | What to do                                                    |
 | -------------------------------------------------------------- | ------------------------------------------------------------- |
 | `is plain, and the members of this secondary catalog zone take TLS or QUIC, because <table> is encrypted` | Make every list of `[member]` and of the profiles encrypted, or every list plain |
+| `is plain, and the members of this secondary catalog zone take TLS or QUIC, because the primaries of the catalog are encrypted` | Make every list of the tables encrypted, or make the catalog's own `primaries` plain |
 | `is plain, and each member of no profile takes it`             | Write encrypted `primaries` in `[member]`, or make every list of the tables plain |
 | `gives the members of this secondary catalog zone TLS or QUIC, and the secondary catalog zone <id> gives its members plain DNS`, or the reverse | Give every secondary catalog zone of the node one transport, or keep one catalog on another node |
 | `is here without member.primaries`, or `is here without primaries` | Write `primaries` beside `primary_pins` in the same place, or delete the pins |
-| `is a key that a table takes in a later build`                 | Delete `primary_client_certificate` from the table, or write it in the `zone.toml` of a member that writes its own primaries |
+| `needs encrypted primaries, because the client identity of this node shows only over TLS or QUIC` | Write `tls://` or `quic://` entries in the `primaries` of the same place, or delete `primary_client_certificate` |
 | `holds encrypted primaries in the file, and this change sends plain ones` | Send `primary_pins` and `primary_client_certificate` as `null` beside the plain list |
 | `leaves the primaries that pins check`                          | Send `primary_pins` beside the own list of the member, or send the list in force to keep taking it |
+
+A secondary catalog zone whose own `primaries` are TLS or QUIC plans nothing after a start, or
+after a change of its entries, its pins or its flag, until a whole transfer over that channel
+loads. The try comes at once, and the members serve as they are. Until then the report of the
+catalog reads `unloaded`, with this reason:
+
+```
+the copy of the catalog zone waits for a whole transfer over its TLS or QUIC in force, so no member changes
+```
+
+Where that try fails, its `last_try` names the reason, as for a secondary over TLS: fix the
+primary, the pins or the client identity. A check or an IXFR of the copy before the proof is
+refused in `last_try` with these words, and the next try asks a whole transfer:
+
+```
+no whole transfer over TLS or QUIC under the channel in force proved the copy of this catalog zone yet, so the check moves no deadline and no differences load
+```
+
+Two answers of the producer keep the catalog waiting after that whole transfer:
+
+- The same serial as the copy that this server serves, with other records: `the copy holds serial
+  <serial>, which this server served with other records`.
+- A lower serial: `the copy holds serial <serial>, behind the serial <witness> that this server
+  served`.
+
+A change of the channel does not move the serial witness back, as a new `primary_key` does once.
+Raise the serial of the catalog at the producer past the one that this server holds. Do not delete
+the secondary catalog zone to get past it: the serial witness keeps the row of its apex after the
+zone goes, so a catalog made again at that apex waits the same way, and the delete removes every
+member. Where the copy cannot wait for a new serial, start the history of the apex again on
+purpose, as [A zone that the serial witness stops](#a-zone-that-the-serial-witness-stops) says:
+stop the server, run `tadoru zone witness reset <apex>`, and start the server.
+
+Each start of the server costs one whole transfer of each catalog whose own `primaries` are TLS or
+QUIC. A catalog whose own `primaries` are plain costs nothing more.
 
 A revision that changes how a secondary asks its primaries, such as from a plain address to
 `tls://` at the same address, stops a try that runs under the revision before. The try sends no

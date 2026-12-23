@@ -210,7 +210,6 @@ impl Inherited {
         let at = super::encrypted_primaries::Place {
             holder: super::encrypted_primaries::Holder::Member,
             prefix: "",
-            word: SECONDARY,
             kind: "a secondary",
         };
         let Ok((primaries, entries)) =
@@ -408,6 +407,7 @@ impl Consumers {
             profile,
             member: catalog.member(),
             primaries: catalog.primaries(),
+            channel: catalog.channel(),
         }))
     }
 }
@@ -459,6 +459,8 @@ pub(super) struct Taken<'a> {
     profile: Option<(usize, &'a GroupValue, &'a MemberSettings)>,
     member: &'a MemberSettings,
     primaries: &'a Primaries,
+    /// The channel of the catalog's own list, which a member with no list of its tables takes.
+    channel: &'a PrimaryChannel,
 }
 
 /// The place of a bound in force.
@@ -568,13 +570,13 @@ impl<'a> Taken<'a> {
 
     /// How the member asks its primaries in force: by the channel of the place of
     /// [`Taken::primaries`], with the pins of that place. Its own file, else its first table that
-    /// writes `primaries`, else the catalog's own list, which is plain in this build.
+    /// writes `primaries`, else the catalog's own list.
     pub(super) fn channel(&self) -> PrimaryChannel {
         if self.own.primaries.is_some() {
             return self.own.channel().clone();
         }
         self.first(|settings| settings.primaries().map(|_| settings.channel().clone()))
-            .unwrap_or(PrimaryChannel::Plain)
+            .unwrap_or_else(|| self.channel.clone())
     }
 
     /// Who can notify the member: its primaries in force, and the `notify_from` in force, or none

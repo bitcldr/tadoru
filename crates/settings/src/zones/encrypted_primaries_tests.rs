@@ -399,10 +399,12 @@ fn a_member_takes_the_transport_of_its_catalog() {
     }
 }
 
-/// Each new key is refused on every other kind, and an encrypted entry on a stub, a local root
-/// and a secondary catalog zone, which refuses it before the scheme of another entry. Breaks: the
-/// two keys left out of the keys of a secondary; the local root takes them; a secondary catalog
-/// zone takes an encrypted entry; the advice of the schemes before the refusal of the catalog.
+/// Each new key is refused on every kind that copies nothing from encrypted primaries, and an
+/// encrypted entry on a stub and a local root. A secondary catalog zone takes both keys beside its
+/// own encrypted list, and refuses them on its own plain list with the words of a secondary. A
+/// text of another scheme in its list is refused at its place. Breaks: the two keys left out of the
+/// keys of a secondary; the local root takes them; a secondary catalog zone refuses its own
+/// encrypted list.
 #[test]
 fn every_other_kind_refuses_the_keys() {
     let keys = [
@@ -433,7 +435,7 @@ fn every_other_kind_refuses_the_keys() {
         (
             "secondary_catalog",
             "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\nprimaries = [\"10.0.0.4\"]\nmember_names = [\"partner.example\"]\n",
-            "is a key of a secondary zone, and a secondary catalog zone takes its copy over plain DNS",
+            "needs encrypted primaries",
         ),
     ];
     for (kind, head, words) in heads {
@@ -443,28 +445,31 @@ fn every_other_kind_refuses_the_keys() {
             assert!(said.starts_with(words), "{kind}: {said}");
         }
     }
-    let (setting, words) = refused(
-        "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
-         primaries = [\"tls://192.0.2.53\"]\nmember_names = [\"partner.example\"]\n",
-    );
+    let catalog = |list: &str, lines: &str| {
+        format!(
+            "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
+             primaries = {list}\nmember_names = [\"partner.example\"]\n{lines}"
+        )
+    };
+    let read = meta(&catalog("[\"tls://192.0.2.53\"]", &keys.concat())).expect("a TLS catalog");
+    let ZoneKind::SecondaryCatalog(read) = read.kind else {
+        panic!("a secondary catalog zone");
+    };
+    let own = read
+        .channel()
+        .encrypted()
+        .expect("its own channel over TLS");
+    assert_eq!(own.pins(), [KeyPin::new([1; 32])]);
+    assert!(own.shows_client_certificate());
+    let (setting, words) = refused(&catalog(
+        "[\"https://192.0.2.54/dns\", \"tls://192.0.2.53\"]",
+        "",
+    ));
     assert_eq!(setting, "primaries[0]");
     assert!(
-        words.starts_with("tls://192.0.2.53 is encrypted, and a secondary catalog zone"),
+        words.contains(tadoru_core::PrimaryError::Scheme.to_string().as_str()),
         "{words}"
     );
-    // An entry of another scheme before it gets no advice to write TLS or QUIC, which a secondary
-    // catalog zone refuses too: the refusal of the catalog comes first.
-    let (setting, words) = refused(
-        "name = \"catalog.partner.example\"\nkind = \"secondary_catalog\"\n\
-         primaries = [\"https://192.0.2.54/dns\", \"tls://192.0.2.53\"]\n\
-         member_names = [\"partner.example\"]\n",
-    );
-    assert_eq!(setting, "primaries[1]");
-    assert!(
-        words.starts_with("tls://192.0.2.53 is encrypted, and a secondary catalog zone"),
-        "{words}"
-    );
-    assert!(!words.contains("quic://"), "{words}");
     for head in [
         "name = \"corp.example\"\nkind = \"stub\"\n",
         "name = \".\"\nkind = \"local_root\"\n",

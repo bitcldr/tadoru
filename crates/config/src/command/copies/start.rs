@@ -457,6 +457,7 @@ impl Locked<'_> {
             stamp,
             start,
             key,
+            proof: None,
         };
         // A copy whose rekey left its mark proves nothing under its key: a crash came after the
         // load marked the apex and before the batch of its row, so the copy on the disk can be the

@@ -11,3 +11,4 @@ mod release;
 mod tls;
 mod triggers;
 mod tsig;
+mod xot;

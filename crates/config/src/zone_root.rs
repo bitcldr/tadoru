@@ -433,11 +433,13 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
 }
 
 /// Whether the revision in force of `generations` names `primary_client_certificate = true` on a
-/// secondary with encrypted primaries. Where `published`, the snapshot in force, is that revision,
-/// its encrypted secondaries answer, and no file is read. Else, at the start, the `zone.toml` of each zone of
-/// its directory answers. Each zone opens through held directories with no link followed. `false`
-/// where no revision is in force, and where the pointer or the directory does not read: a caller
-/// then takes the need of the identity as new. A `zone.toml` that does not read names nothing.
+/// secondary with encrypted primaries, on the own list of a secondary catalog zone, or on a table
+/// of one, used by a member or not. Where `published`, the snapshot in force, is that revision,
+/// its encrypted secondaries answer, and no file is read. Else, at the start, the `zone.toml` of
+/// each zone of its directory answers. Each zone opens through held directories with no link
+/// followed. `false` where no revision is in force, and where the pointer or the directory does
+/// not read: a caller then takes the need of the identity as new. A `zone.toml` that does not read
+/// names nothing.
 ///
 /// The binary reads it under the lock of the applier, which alone moves the pointer, so the
 /// answer is the revision in force at that moment.
@@ -482,19 +484,37 @@ pub fn in_force_shows_client_identity(
         let Ok(text) = std::str::from_utf8(&bytes) else {
             continue;
         };
-        if !zones::says_kind(text, zones::SECONDARY) {
+        if !zones::says_kind(text, zones::SECONDARY)
+            && !zones::says_kind(text, zones::SECONDARY_CATALOG)
+        {
             continue;
         }
         let Ok(raw) = toml::from_str::<settings::raw::Zone>(text) else {
             continue;
         };
-        if let Ok(checked) = zones::validate_meta(&raw, &meta)
-            && let zones::ZoneKind::Secondary(secondary) = checked.kind()
-            && secondary
-                .channel()
+        let shows = |channel: &zones::PrimaryChannel| {
+            channel
                 .encrypted()
                 .is_some_and(zones::EncryptedPrimaries::shows_client_certificate)
-        {
+        };
+        let Ok(checked) = zones::validate_meta(&raw, &meta) else {
+            continue;
+        };
+        // A secondary catalog zone shows the identity with its own list, and with each table that
+        // shows it, used by a member or not, as the snapshot counts it.
+        let showing = match checked.kind() {
+            zones::ZoneKind::Secondary(secondary) => shows(secondary.channel()),
+            zones::ZoneKind::SecondaryCatalog(catalog) => {
+                shows(catalog.channel())
+                    || shows(catalog.member().channel())
+                    || catalog
+                        .groups()
+                        .iter()
+                        .any(|profile| shows(profile.settings().channel()))
+            }
+            _ => false,
+        };
+        if showing {
             return true;
         }
     }

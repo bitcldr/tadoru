@@ -3530,12 +3530,12 @@ name or the address of the entry.
 primaries, for a primary that asks for a client certificate (mutual TLS). Both keys apply to every
 primary of the zone, as `primary_key` does, and both need encrypted primaries. On a zone with plain
 primaries they are refused, `primary_client_certificate = false` included. A member of a secondary
-catalog zone takes the transport of its catalog, and every catalog takes plain DNS in this build.
-So a member refuses `tls://` and `quic://` entries in its own `zone.toml`, at `primaries`. A
-catalog that gave the member a new label, or removed it and listed it again, would make it again
-with the plain primaries of the catalog. A member that writes no `primaries` takes the plain
-primaries of its catalog, so it refuses both keys. A secondary catalog zone, a primary, a stub, a
-catalog zone and a local root refuse both keys and the encrypted entries.
+catalog zone takes the transport of its catalog, as [A secondary catalog
+zone](#a-secondary-catalog-zone) says, so its own list of another transport is refused at
+`primaries`. A member that writes no `primaries` takes the list of its tables or of its catalog,
+with the pins and the flag of that place, so it refuses both keys. A secondary catalog zone takes
+both keys beside its own encrypted `primaries`, for its own copy. A primary, a stub, a catalog
+zone and a local root refuse both keys and the encrypted entries.
 
 A try of such a zone asks one primary at a time, in the order of the file, over one link of TLS or
 QUIC each. The primary of a NOTIFY goes first. A primary that fails moves the try to the next
@@ -3911,6 +3911,7 @@ name of a secondary:
 | ------------- | ------------------------------------------------------- | -------------------------------------------- |
 | `primaries`   | 1 to 8 addresses, port 53 when left out, or 1 to 8 `tls://` and `quic://` entries | Where a member copies its records from |
 | `primary_pins` | 1 to 8 pins, beside encrypted `primaries` of the same table | The pins that check the primaries of the table |
+| `primary_client_certificate` | `true` or `false`, beside encrypted `primaries` of the same table | Whether a member shows the client identity of this node to the primaries of the table |
 | `query_from`  | Up to 64 entries                                        | The networks whose clients get answers there |
 | `notify`      | Up to 16 entries                                        | The secondaries that a member notifies       |
 | `transfer`    | `[[member.transfer.allow]]` or `[[group.transfer.allow]]` rules, 16 at most, with no `encrypted` or `client_certificate` in this build | Who can transfer a member |
@@ -3933,11 +3934,47 @@ A table can give its members TLS or QUIC: write `tls://` or `quic://` entries in
 as for a [secondary over TLS or QUIC](#a-secondary-over-tls-or-quic), and its pins in
 `primary_pins` beside them. Each place that writes `primaries` carries its own pins: the catalog's
 own keys, `[member]`, each `[[group]]`, and the `zone.toml` of a member. A member takes its pins with
-its primaries, from the place of its primaries in force. A table that writes `primary_pins` and no
-`primaries` is refused at `primary_pins`. A table refuses `primary_client_certificate` in this
-build, `false` too: write it in the `zone.toml` of a member that writes its own primaries. The
-catalog's own `primaries` stay plain in this build, so the catalog fetches its own copy over plain
-DNS.
+its primaries, from the place of its primaries in force, and so does its
+`primary_client_certificate`. A table that writes `primary_pins` or `primary_client_certificate`
+and no `primaries` is refused at that key, and so is a table with a plain list, `false` included.
+The client identity of the node is made once a table that is on shows it, with no member yet, so a
+restart or a restore of a backup that leaves the identity out makes it again at the start.
+
+The catalog's own `primaries` can be encrypted too, with its own `primary_pins` and
+`primary_client_certificate`. The catalog then fetches its own copy over TLS or QUIC, and gives
+its members that transport. Here the catalog and `[member]` both ask a primary over pinned TLS and
+show the identity of this node:
+
+```toml
+name = "catalog.partner.example"
+kind = "secondary_catalog"
+primaries = ["tls://ns1.partner.example (192.0.2.53)"]
+primary_pins = ["mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8="]
+primary_client_certificate = true
+member_names = ["partner.example"]
+
+[member]
+primaries = ["tls://ns1.partner.example (192.0.2.53)"]
+primary_pins = ["mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8="]
+primary_client_certificate = true
+```
+
+A catalog whose own `primaries` are encrypted plans its members only from a copy that a whole
+transfer over TLS or QUIC proved in this run of the server, under the entries, the pins and the
+flag in force. Only memory holds that proof. So each start, and each change of those three
+settings, needs a new whole transfer, and the try comes at once. Until it loads, the catalog makes,
+changes and removes no member, and its members serve as they are. Its report reads `unloaded`, with
+the reason "the copy of the catalog zone waits for a whole transfer over its TLS or QUIC in force,
+so no member changes". A check or an IXFR of a copy with no proof moves no deadline and loads
+nothing. Where the primary is down, the catalog waits for its retry in the same state. The trust
+store of the machine is read once, at the start, so a new root takes effect at the next start. A
+catalog whose own `primaries` are plain needs no such transfer.
+
+A proving whole transfer at the serial that the catalog serves, with other records, is refused.
+So is one at a lower serial, because a change of the channel does not move the serial witness
+back, as a new `primary_key` does once. The catalog then waits for its producer to raise the
+serial. [Troubleshooting](troubleshooting.md)
+gives the ways out.
 
 The members of a catalog take one transport, and so do the members of every secondary catalog zone
 of a node:
@@ -3945,6 +3982,9 @@ of a node:
 - Where a table of a catalog writes encrypted primaries, `[member]` and each `[[group]]` that writes
   `primaries` write encrypted ones. `[member]` with no `primaries` gives the members of no profile
   the plain list of the catalog, so it is refused at `primaries` of the catalog.
+- Where the catalog's own `primaries` are encrypted, each table that writes `primaries` writes
+  encrypted ones too. `[member]` with no `primaries` then gives the members the catalog's own
+  list, with its pins and its flag.
 - A member's own `primaries` have the transport of its catalog: an own encrypted list in a catalog
   that gives plain DNS is refused at `primaries` of the member, and so is an own plain list in a
   catalog that gives TLS or QUIC.

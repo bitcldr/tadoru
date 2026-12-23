@@ -105,8 +105,8 @@ impl Routes {
                 .map(|_| Strength::of(settings.channel()))
         };
         Self {
-            // `[member]` with no list gives the catalog's own primaries, plain in this build.
-            member: own(catalog.member()).unwrap_or(Strength::Plain),
+            // `[member]` with no list gives the catalog's own primaries.
+            member: own(catalog.member()).unwrap_or_else(|| Strength::of(catalog.channel())),
             profiles: catalog
                 .groups()
                 .iter()

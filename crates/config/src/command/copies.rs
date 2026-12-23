@@ -41,7 +41,7 @@ use tadoru_core::UnixSeconds;
 
 use dns_proto::transfer::Difference;
 use dns_proto::{Name, Serial};
-use zone::copy::{Copy, CopyDeadline, CopyStamp, CopyTimers, StoredOver};
+use zone::copy::{Copy, CopyDeadline, CopyOver, CopyStamp, CopyTimers, StoredOver};
 use zone::{ContentDigest, Origin, ZoneId, ZoneWarning};
 use zone_store::secondary_copies::{Checked, PlaceError, Staged};
 
@@ -297,6 +297,14 @@ pub enum LoadRefused {
          deadline and no differences load"
     )]
     Unproven,
+    /// A check, or a load of differences, of a copy of a secondary catalog zone over TLS or QUIC
+    /// that no whole transfer under the channel in force proved in this run. Only a whole transfer
+    /// over that channel proves it, so the check moves no deadline and the differences do not load.
+    #[error(
+        "no whole transfer over TLS or QUIC under the channel in force proved the copy of this \
+         catalog zone yet, so the check moves no deadline and no differences load"
+    )]
+    Unencrypted,
     /// The serial of the row, with other records. The primary changed its zone and kept its
     /// serial.
     #[error(
@@ -359,6 +367,11 @@ pub struct HeldCopy {
     /// The TSIG key that signed the transfer of the copy, as the header of its file names it, or
     /// `None` for a copy that came unsigned. Boxed, so a copy of no key stays small.
     key: Option<Box<Name<'static>>>,
+    /// The channel turn of the zone at the whole transfer over TLS or QUIC in this run of the
+    /// server that proved the copy, or that a load of differences on such a copy kept. `None` for
+    /// a copy that came over TCP, for a copy that the start read from the disk, and for a load with
+    /// no try. Only memory holds it, so each start proves each copy again.
+    proof: Option<u64>,
 }
 
 impl HeldCopy {
@@ -393,6 +406,12 @@ impl HeldCopy {
     /// The TSIG key that signed the transfer of the copy, or `None` for a copy that came unsigned.
     pub fn key(&self) -> Option<&Name<'static>> {
         self.key.as_deref()
+    }
+
+    /// The channel turn of the whole transfer over TLS or QUIC in this run that proved the copy,
+    /// where one did.
+    pub fn proof(&self) -> Option<u64> {
+        self.proof
     }
 
     /// This copy of the book with `copy` in its place, the same copy with other values of
@@ -471,23 +490,34 @@ impl ZonesHandle<'_> {
         applying.locked().held_copy(id)
     }
 
-    /// The copy of zone `id` that the applier holds, as [`ZonesHandle::held_copy`], and whether
-    /// the `primary_key` in force did not sign it ([`unproven`]): each try of such a zone is a
-    /// whole transfer. Read in one hold of the lock, against the revision in force.
-    pub fn held_copy_proof(self, id: &ZoneId) -> (Option<HeldCopy>, bool) {
+    /// The copy of zone `id` that the applier holds, as [`ZonesHandle::held_copy`], and what it
+    /// lacks of its proof: the `primary_key` in force did not sign it ([`unproven`]), or it is the
+    /// copy of a secondary catalog zone over TLS or QUIC that no whole transfer under the channel
+    /// in force proved in this run ([`unencrypted`]). Each try of such a zone is a whole
+    /// transfer. Read in one hold of the lock, against the revision in force.
+    pub fn held_copy_proof(self, id: &ZoneId) -> (Option<HeldCopy>, Proof) {
         let Ok(applying) = self.manager.hold_applying() else {
-            return (None, false);
+            return (None, Proof::default());
         };
         let locked = applying.locked();
         let held = locked.held_copy(id);
-        let key = self.manager.live.as_ref().and_then(|live| {
-            served_zone(&live.snapshot(), id)
-                .and_then(|zone| zone.overrides().notifiers())
-                .and_then(zone::Notifiers::key)
-                .cloned()
-        });
-        let unproven = unproven(key.as_ref(), held.as_ref());
-        (held, unproven)
+        let Some(snapshot) = self.manager.live.as_ref().map(|live| live.snapshot()) else {
+            return (held, Proof::default());
+        };
+        let key = served_zone(&snapshot, id)
+            .and_then(|zone| zone.overrides().notifiers())
+            .and_then(zone::Notifiers::key)
+            .cloned();
+        let key = unproven(key.as_ref(), held.as_ref());
+        let turn = locked.zone_book().channel_turn_of(&snapshot, id).0;
+        let channel = unencrypted(&snapshot, id, turn, held.as_ref());
+        (
+            held,
+            Proof {
+                whole: key || channel,
+                rekey: key,
+            },
+        )
     }
 
     /// The octets that the copies in memory hold ([`Copy::footprint`]): each the zone that it
@@ -572,6 +602,18 @@ impl ConfigManager {
         if unproven && load.transfer != CopyTransfer::Whole {
             return Err(LoadRefused::Unproven.into());
         }
+        // A copy of a secondary catalog zone over TLS or QUIC that no whole transfer under the
+        // channel in force proved takes only a whole transfer too. It moves no serial witness back:
+        // a channel is no key, and the witness keeps the history of the zone.
+        let turn = locked.zone_book().channel_turn_of(&published, id).0;
+        let held_before = locked.held_copy(id);
+        if ask.is_some()
+            && unencrypted(&published, id, turn, held_before.as_ref())
+            && load.transfer != CopyTransfer::Whole
+        {
+            return Err(LoadRefused::Unencrypted.into());
+        }
+        let proof = proof_of_load(&published, &load, ask, held_before.as_ref());
         let rekey = unproven;
         // The deadline of the copy from the bounds in force now, and the header of the staged copy
         // with it, before anything is written.
@@ -591,7 +633,7 @@ impl ConfigManager {
         // the disk name one transport.
         let over = StoredOver::Known(load.staged.over());
         let stamp = CopyStamp::new(load.from, over, load.transferred, load.transferred);
-        let ended = Kept::of(&load, ask);
+        let ended = Kept::of(&load, ask, proof);
         let copy = Arc::new(
             with_served_values(&published, id, load.copy)
                 .with_deadline(&CopyDeadline::new(load.expires))
@@ -907,6 +949,7 @@ impl Locked<'_> {
             stamp,
             start: None,
             key: load.key.map(Box::new),
+            proof: load.proof,
         };
         self.zone_book().keep_copy(id, held.clone());
         held
@@ -982,18 +1025,73 @@ struct Kept {
     expires: SystemTime,
     /// The key that signed the try of the load, which the header of the staged copy names.
     key: Option<Name<'static>>,
+    /// The proof of the channel that the copy keeps ([`proof_of_load`]).
+    proof: Option<u64>,
 }
 
 impl Kept {
-    fn of(load: &CopyLoad, ask: Option<&CopyAsk>) -> Self {
+    fn of(load: &CopyLoad, ask: Option<&CopyAsk>, proof: Option<u64>) -> Self {
         Self {
             from: load.from,
             over: StoredOver::Known(load.staged.over()),
             transferred: load.transferred,
             expires: load.expires,
             key: ask.and_then(|ask| ask.key.clone()),
+            proof,
         }
     }
+}
+
+/// What a load lacks or keeps of its proof: whether the try is a whole transfer, and whether that
+/// whole transfer can move the serial witness back once ([`ZonesHandle::held_copy_proof`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Proof {
+    /// The copy lacks the proof of its key or of its channel, so each try is a whole transfer.
+    pub whole: bool,
+    /// The copy lacks the proof of its key, so the first whole copy under the key may move the
+    /// serial witness back once. A channel alone never does.
+    pub rekey: bool,
+}
+
+/// The proof of the channel that the copy of `load` keeps, against `published`, the revision in
+/// force under the lock, and `held`, the copy before. A whole transfer over TLS or QUIC of a try
+/// on a zone whose channel in force is encrypted proves the copy at the channel turn of the try,
+/// which the lock checked. A load of differences keeps the proof of its base only where that base
+/// holds a proof at the same turn. A load of no try, and a load over TCP, prove nothing.
+fn proof_of_load(
+    published: &Snapshot,
+    load: &CopyLoad,
+    ask: Option<&CopyAsk>,
+    held: Option<&HeldCopy>,
+) -> Option<u64> {
+    let ask = ask?;
+    let encrypted = matches!(load.staged.over(), CopyOver::Tls | CopyOver::Quic)
+        && published.encrypted_secondaries.contains(&load.id);
+    if !encrypted {
+        return None;
+    }
+    match load.transfer {
+        CopyTransfer::Whole => Some(ask.channel_turn),
+        CopyTransfer::Incremental { .. } => held
+            .and_then(HeldCopy::proof)
+            .filter(|turn| *turn == ask.channel_turn),
+    }
+}
+
+/// Whether the copy `held` of the zone `id` lacks the proof of its channel: the zone is a
+/// secondary catalog zone of `published` whose own channel is TLS or QUIC, and no whole transfer
+/// over that channel at `turn`, its channel turn now, proved the copy in this run. A start proves
+/// no copy, so each such catalog asks a whole transfer after each start, and plans nothing until it
+/// loads. Its members serve as they are.
+pub(in crate::command) fn unencrypted(
+    published: &Snapshot,
+    id: &ZoneId,
+    turn: u64,
+    held: Option<&HeldCopy>,
+) -> bool {
+    published.secondary_catalogs.contains_key(id)
+        && published.encrypted_secondaries.contains(id)
+        && held.and_then(HeldCopy::proof) != Some(turn)
 }
 
 /// Whether the copy `held` is unproven under `key`, the `primary_key` in force: a key stands, and

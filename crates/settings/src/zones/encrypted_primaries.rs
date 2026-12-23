@@ -8,8 +8,8 @@
 //!
 //! A list is read at its place: the `zone.toml` of a zone, the `zone.toml` of a member of a
 //! secondary catalog zone, or `[member]` or a `[[group]]` of a secondary catalog zone. Each place
-//! carries its own pins beside its own list. A secondary catalog zone takes plain primaries for its
-//! own copy in this build. Whether a member's list and the lists of its catalog's tables have one
+//! carries its own pins beside its own list. Whether a member's list, the lists of its catalog's
+//! tables and the catalog's own list have one
 //! transport is a rule of the set (`consumer_member`).
 
 use std::collections::BTreeMap;
@@ -103,12 +103,27 @@ impl EncryptedSecondaries {
         self.0.iter()
     }
 
-    /// The first zone, by id, that shows the client identity of this node.
+    /// The first zone, by id, that shows the client identity of this node, then the first secondary
+    /// catalog zone with a table that shows it, used by a member or not.
     pub fn showing_client_certificate(&self) -> Option<&ZoneId> {
-        self.0
+        self.showing().next()
+    }
+
+    /// Each zone, by id, that shows the client identity of this node, then each secondary catalog
+    /// zone with a table that shows it, in the order of the file, used by a member or not. A
+    /// catalog can come more than once.
+    pub fn showing(&self) -> impl Iterator<Item = &ZoneId> {
+        let zones = self
+            .0
             .iter()
-            .find(|(_, encrypted)| encrypted.client_certificate)
-            .map(|(id, _)| id)
+            .filter(|(_, encrypted)| encrypted.client_certificate)
+            .map(|(id, _)| id);
+        let tables = self
+            .1
+            .iter()
+            .filter(|place| place.primaries.client_certificate)
+            .map(|place| &place.catalog);
+        zones.chain(tables)
     }
 
     /// The first list whose primaries are checked by their chain because it names no pin, with the
@@ -159,9 +174,7 @@ pub(super) struct Place<'a> {
     pub(super) holder: Holder,
     /// The prefix of each setting of the list, empty in a `zone.toml` of its own.
     pub(super) prefix: &'a str,
-    /// The kind of the zone, a secondary or a secondary catalog zone.
-    pub(super) word: &'a str,
-    /// The same, in the words of a refusal, such as "a secondary".
+    /// The kind of the zone that takes the list, in the words of a refusal, such as "a secondary".
     pub(super) kind: &'a str,
 }
 
@@ -171,7 +184,6 @@ impl<'a> Place<'a> {
         Self {
             holder: Holder::Table,
             prefix,
-            word: super::SECONDARY,
             kind: "a member",
         }
     }
@@ -182,54 +194,29 @@ impl<'a> Place<'a> {
     }
 }
 
-/// The primaries of a secondary or a secondary catalog zone of the kind `word`, written as
-/// `written`, and its encrypted entries. A list of plain entries reads as the primaries of a stub
-/// do, and gives no entry. Each entry with `://` and another scheme is refused at its place, by a
-/// secondary also in a list with no encrypted entry. A list that mixes plain and encrypted entries
-/// is refused at `primaries`. A secondary catalog zone refuses each encrypted entry before any
-/// other, and reads a list with no encrypted entry as before. So does a `member`, a member of a
-/// secondary catalog zone, which takes the plain transport of its catalog in this build: a catalog
-/// that gave it a new label, or removed it and listed it again, would make it again with the plain
-/// primaries of the catalog, and its records would then travel in clear text. Each refusal shows an
-/// entry by its scheme and host alone. A table of a secondary catalog zone takes plain primaries
-/// alone in this build too, and each refusal there names the setting under its prefix.
+/// The primaries written as `written` at `at_place`, and its encrypted entries. A list of plain
+/// entries reads as the primaries of a stub do, and gives no entry. Each entry with `://` and
+/// another scheme is refused at its place, also in a list with no encrypted entry. A list that
+/// mixes plain and encrypted entries is refused at its `primaries`. Whether the transport of a list
+/// of a member or of a table fits its catalog is a rule of the set. Each refusal shows an entry by
+/// its scheme and host alone, and names the setting under the prefix of its place.
 pub(super) fn primaries_of(
     written: &[String],
     meta: &Path,
     at_place: &Place<'_>,
 ) -> Result<(Primaries, Vec<EncryptedPrimary>), ConfigError> {
-    let (word, kind) = (at_place.word, at_place.kind);
+    let kind = at_place.kind;
     let most = crate::server::Server::MAX_DESTINATIONS;
     let list = at_place.setting("primaries");
     let place = |at: usize| format!("{list}[{at}]");
     let shown = crate::server::shown_forwarder;
-    // A secondary catalog zone refuses each encrypted entry of its own list first, so it gets no
-    // advice to write TLS or QUIC, which it refuses too.
-    let plain_only = word == SECONDARY_CATALOG && at_place.holder == Holder::Zone;
-    if plain_only
-        && let Some((at, text)) = written
-            .iter()
-            .enumerate()
-            .find(|(_, text)| is_encrypted(text))
-    {
-        return Err(ConfigError::invalid(
-            meta,
-            &place(at),
-            format!(
-                "{} is encrypted, and a secondary catalog zone takes its copy over plain DNS in \
-                 this build. Write the address of the primary",
-                shown(text)
-            ),
-        ));
-    }
     // A text of another scheme is no entry of either kind, so a secondary refuses it at its place
     // first, with the schemes that it takes, also where no entry is encrypted.
     let encrypted = written.iter().any(|text| is_encrypted(text));
-    if !plain_only
-        && let Some((at, text)) = written
-            .iter()
-            .enumerate()
-            .find(|(_, text)| text.contains("://") && !is_encrypted(text))
+    if let Some((at, text)) = written
+        .iter()
+        .enumerate()
+        .find(|(_, text)| text.contains("://") && !is_encrypted(text))
     {
         return Err(ConfigError::invalid(
             meta,
@@ -310,19 +297,11 @@ impl<'a> Keys<'a> {
     }
 }
 
-/// The refusal of `primary_client_certificate` in a table of a secondary catalog zone in this
-/// build, `false` too: no reader of the client identity reads a table yet.
-pub(super) const TABLE_FLAG: &str = "is a key that a table takes in a later build. Write \
-                                     primary_client_certificate in the zone.toml of a member \
-                                     that writes its own primaries, or delete it";
-
 /// The channel of the list at `at_place`, with the encrypted `entries` of its `primaries`, which
 /// are none for plain primaries or none written, and the two keys beside it. `primary_pins` reads
 /// through [`crate::transfer::pins_of`]. Both keys are refused on plain primaries, and
 /// `primary_client_certificate` whatever it says. A place that writes no list refuses both keys: a
-/// member takes its pins and its client certificate whole from the place of its primaries. A
-/// secondary catalog zone refuses both keys for its own copy, and a table refuses the client
-/// certificate, in this build.
+/// member takes its pins and its client certificate whole from the place of its primaries.
 pub(super) fn channel_of(
     keys: Keys<'_>,
     meta: &Path,
@@ -334,24 +313,6 @@ pub(super) fn channel_of(
         ("primary_client_certificate", keys.flag.is_some()),
     ];
     let setting = |key: &str| at_place.setting(key);
-    if at_place.word == SECONDARY_CATALOG && at_place.holder == Holder::Zone {
-        if let Some((key, _)) = written.iter().find(|(_, set)| *set) {
-            return Err(ConfigError::invalid(
-                meta,
-                key,
-                "is a key of a secondary zone, and a secondary catalog zone takes its copy over \
-                 plain DNS in this build. Delete it",
-            ));
-        }
-        return Ok(PrimaryChannel::Plain);
-    }
-    if at_place.holder == Holder::Table && keys.flag.is_some() {
-        return Err(ConfigError::invalid(
-            meta,
-            &setting("primary_client_certificate"),
-            TABLE_FLAG,
-        ));
-    }
     if keys.listless {
         if let Some((key, _)) = written.iter().find(|(_, set)| *set) {
             let problem = match at_place.holder {
@@ -407,9 +368,10 @@ pub(super) fn channel_of(
 }
 
 /// The encrypted secondaries of `parts`, the zones of a revision: each `zone.toml` that says
-/// `kind = "secondary"` and asks its primaries in force over TLS or QUIC, a member by the channel
-/// of the place of its primaries. The read of the set refuses a file that does not read, and a set
-/// whose members break the rules of their catalogs, so this refuses them in the same words.
+/// `kind = "secondary"` or `kind = "secondary_catalog"` and asks its primaries in force over TLS or
+/// QUIC, a member by the channel of the place of its primaries, a catalog by its own list. The
+/// read of the set refuses a file that does not read, and a set whose members break the rules of
+/// their catalogs, so this refuses them in the same words.
 pub fn encrypted_secondaries_in(
     root: &Path,
     parts: &BTreeMap<ZoneId, Parts<'_>>,
@@ -417,11 +379,9 @@ pub fn encrypted_secondaries_in(
     let consumers = super::Consumers::of(root, parts)?;
     let mut found = BTreeMap::new();
     for (id, parts) in parts {
-        let Some(meta) = parts
-            .meta
-            .as_deref()
-            .filter(|meta| super::says_kind(meta, super::SECONDARY))
-        else {
+        let Some(meta) = parts.meta.as_deref().filter(|meta| {
+            super::says_kind(meta, super::SECONDARY) || super::says_kind(meta, SECONDARY_CATALOG)
+        }) else {
             continue;
         };
         let meta_path = root.join(super::DIR).join(id.as_str()).join(META);
@@ -432,6 +392,7 @@ pub fn encrypted_secondaries_in(
             Some(taken) => taken.channel(),
             None => match checked.kind() {
                 ZoneKind::Secondary(secondary) => secondary.channel.clone(),
+                ZoneKind::SecondaryCatalog(catalog) => catalog.channel().clone(),
                 _ => PrimaryChannel::Plain,
             },
         };

@@ -753,21 +753,19 @@ impl IdentityDoor for IdentityDoorOf {
     }
 }
 
-/// The first zone of `snapshot`, by id, that is on and shows the client identity, where one does.
-/// A zone that the set of the snapshot does not hold counts as on.
+/// The first zone of `snapshot`, by id, that is on and shows the client identity, then the first
+/// secondary catalog zone that is on with a table that shows it, where one does. A zone that the
+/// set of the snapshot does not hold counts as on.
 fn needing_identity(snapshot: &settings::Snapshot) -> Option<&zone::ZoneId> {
-    snapshot
-        .encrypted_secondaries
-        .iter()
-        .filter(|(_, encrypted)| encrypted.shows_client_certificate())
-        .map(|(id, _)| id)
-        .find(|id| {
-            snapshot
-                .zones
-                .iter()
-                .find(|zone| zone.id() == *id)
-                .is_none_or(zone::Zone::enabled)
-        })
+    // A zone that shows the identity, and a secondary catalog zone with a table that shows it, used
+    // by a member or not, so a restart or a restore makes the identity before the first member.
+    snapshot.encrypted_secondaries.showing().find(|id| {
+        snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.id() == *id)
+            .is_none_or(zone::Zone::enabled)
+    })
 }
 
 /// The warning of a zone that shows the client identity, which is not made yet: the word of the

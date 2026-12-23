@@ -79,11 +79,27 @@ pub(super) fn boot(
     wall: SystemTime,
     sync: Option<Sync>,
 ) -> Running {
-    boot_delayed(dir, now, wall, sync, &Arc::default(), None, None)
+    boot_delayed(
+        dir,
+        now,
+        wall,
+        sync,
+        &Arc::default(),
+        None,
+        Extras::default(),
+    )
+}
+
+/// What a start of these tests holds beside its revision: the TSIG keys that it serves from its
+/// start, and the clients that its task asks encrypted primaries with.
+#[derive(Clone, Default)]
+pub(super) struct Extras {
+    pub(super) keys: Option<Arc<arc_swap::ArcSwap<tadoru_core::TsigKeys>>>,
+    pub(super) xot: Option<resolver::xot::XotClients>,
 }
 
 /// [`boot`], where the publish of the next revision takes ten seconds of the wall clock of the
-/// task while `delay` is set.
+/// task while `delay` is set, with the keys and the clients of `extras`.
 pub(super) fn boot_delayed(
     dir: tempfile::TempDir,
     now: i64,
@@ -91,11 +107,11 @@ pub(super) fn boot_delayed(
     sync: Option<Sync>,
     delay: &Arc<std::sync::atomic::AtomicBool>,
     releases: Option<tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>>,
-    keys: Option<Arc<arc_swap::ArcSwap<tadoru_core::TsigKeys>>>,
+    extras: Extras,
 ) -> Running {
     let roots = roots(&dir);
     let live = Arc::new(Live::starting());
-    if let Some(keys) = keys {
+    if let Some(keys) = extras.keys {
         live.serve_tsig_keys(keys);
     }
     let clock = Wall {
@@ -144,6 +160,9 @@ pub(super) fn boot_delayed(
     }
     if let Some(releases) = releases {
         asks_of = asks_of.with_catalog_releases(releases);
+    }
+    if let Some(xot) = extras.xot {
+        asks_of = asks_of.with_xot(xot);
     }
     let ended = run(&live, Arc::clone(&shared), asks_of, |_| {
         resolver::UpstreamClient::new()
@@ -225,6 +244,12 @@ pub(super) fn syncing_keyed(
     trusted: bool,
     keys: Option<Arc<arc_swap::ArcSwap<tadoru_core::TsigKeys>>>,
 ) -> Synced {
+    syncing_with(zones, trusted, Extras { keys, xot: None })
+}
+
+/// [`syncing`], with the keys and the clients of `extras`. A restart keeps the clients.
+pub(super) fn syncing_with(zones: &[(&str, String)], trusted: bool, extras: Extras) -> Synced {
+    let xot = extras.xot.clone();
     let dir = tempfile::tempdir().unwrap();
     let roots = roots(&dir);
     config::prepare(&roots).unwrap();
@@ -258,13 +283,14 @@ pub(super) fn syncing_keyed(
         Some(sync.clone()),
         &delay,
         Some(releasing),
-        keys,
+        extras,
     );
     Synced {
         running,
         sync,
         delay,
         releases,
+        xot,
     }
 }
 
@@ -276,6 +302,8 @@ pub(super) struct Synced {
     pub(super) delay: Arc<std::sync::atomic::AtomicBool>,
     /// The sender of the releases, as the route of the API holds it.
     pub(super) releases: tokio::sync::mpsc::Sender<zone::catalog::CatalogRelease>,
+    /// The clients of the encrypted primaries, which a restart gives the new start.
+    pub(super) xot: Option<resolver::xot::XotClients>,
 }
 
 /// The address that the catalog zones of the tests that load their copies by hand name as their
@@ -476,7 +504,12 @@ impl Synced {
         gate: Arc<ClockGate>,
         wrong: i64,
     ) -> Self {
-        let Synced { running, delay, .. } = self;
+        let Synced {
+            running,
+            delay,
+            xot,
+            ..
+        } = self;
         let (releases, releasing) = tokio::sync::mpsc::channel(64);
         let wall = running.shared.wall.now() + after;
         let Running {
@@ -508,13 +541,17 @@ impl Synced {
             Some(sync.clone()),
             &delay,
             Some(releasing),
-            None,
+            Extras {
+                keys: None,
+                xot: xot.clone(),
+            },
         );
         let server = Synced {
             running,
             sync,
             delay,
             releases,
+            xot,
         };
         server.followed().await;
         server

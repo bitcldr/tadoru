@@ -165,9 +165,9 @@ fn readers_key(server: &Server, id: &zone::ZoneId) -> Option<Name<'static>> {
         .expect("the member")
         .primary_key()
         .cloned();
-    let (_, unproven) = server.manager().zones().held_copy_proof(id);
+    let (_, proof) = server.manager().zones().held_copy_proof(id);
     assert_eq!(
-        unproven,
+        proof.whole,
         read.is_some(),
         "{id}: a key with no copy is unproven"
     );
