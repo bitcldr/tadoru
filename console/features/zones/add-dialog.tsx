@@ -13,6 +13,7 @@ import { KindBar } from "@/features/zones/kind-bar"
 import { RecordsChoice } from "@/features/zones/records-choice"
 import { SchemeChoice } from "@/features/zones/scheme-choice"
 import { addressesIdOf } from "@/features/zones/stub/stub-servers"
+import { SecondarySource, secondaryFieldId } from "@/features/zones/secondary-source"
 import { StubSource } from "@/features/zones/stub/stub-source"
 import type { Problem } from "@/lib/api/problem"
 import { addZone, importZone } from "@/lib/api/zones"
@@ -25,6 +26,7 @@ import {
   EMPTY_ADD,
   importBody,
   importQuery,
+  lines,
   dropPending,
   pendingAfterSend,
   missingAddress,
@@ -37,12 +39,13 @@ import {
   type ZonePending,
 } from "@/features/zones/add"
 import { fileProblem, IMPORT_LIMIT, importProblem, importText } from "@/features/zones/import/import"
-import { type ZoneField, zoneOutcome } from "@/features/zones/outcome"
+import { fieldRefusal, showsField, type ZoneField, zoneOutcome } from "@/features/zones/outcome"
 import { changeOf, runZoneChange, zoneChange } from "@/features/zones/reads"
 import { needsAddresses } from "@/features/zones/view"
 
 const PROBLEM_ID = "add-zone-problem"
 const SERVER_ID = "add-zone-server"
+const SECONDARY_ID = "add-zone-secondary"
 
 type AddZoneProps = {
   open: boolean
@@ -57,7 +60,8 @@ type AddZoneProps = {
 // "Add zone": the kind, the name, the id and, for a primary, the name server
 // and, where the server needs them, its addresses, or a zone file, and the
 // serial scheme. A stub takes its primaries or the servers that the user
-// lists. A local root takes the name of the root zone and, where the user
+// lists. A secondary takes its primaries, their shared key, its ZONEMD check, the pins of the
+// primaries and the client certificate. A local root takes the name of the root zone and, where the user
 // writes them, its sources. The form opens in the form drawer beside the
 // list, and lives inside it, so closing it drops what the user typed. With a change,
 // the first Cancel asks for a second click. While the add is in flight,
@@ -115,7 +119,7 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
   const { mutateAsync, reset } = useMutation(zoneChange())
   const [draft, setDraftState] = useState(EMPTY_ADD)
   const [problem, setProblem] = useState<Problem | null>(null)
-  // The words of the server under Id or under Name.
+  // The words of the server under a field.
   const [fieldError, setFieldError] = useState<{ field: ZoneField; text: string } | null>(null)
   const idError = fieldError?.field === "id" ? fieldError.text : null
   const nameError = fieldError?.field === "name" ? fieldError.text : null
@@ -144,13 +148,17 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
     setFileAttempt((count) => count + 1)
   }
 
-  // A refusal moves the focus: to Id or Name for their own words, else to the
-  // lines above the fields.
+  // A refusal moves the focus: to the field of its words, else to the lines
+  // above the fields.
   useEffect(() => {
     if (refused === 0) return
     const field = fieldError?.field
     const target =
-      field === "id" ? idRef.current : field === "name" ? nameRef.current : document.getElementById(PROBLEM_ID)
+      field === "id"
+        ? idRef.current
+        : field === "name"
+          ? nameRef.current
+          : document.getElementById(field === undefined ? PROBLEM_ID : secondaryFieldId(SECONDARY_ID, field))
     target?.focus()
   }, [refused, fieldError])
 
@@ -212,9 +220,12 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
     const result = zoneOutcome("add", outcome, body.name)
     switch (result.kind) {
       case "field":
-        // The form of a local root has no Name, so a refusal of the name shows above the fields.
-        if (root && result.field === "name") setProblem(result.problem)
-        else setFieldError({ field: result.field, text: result.problem.detail ?? result.problem.title })
+        // A refusal of a field that the form of this kind does not show goes above the fields.
+        if (!showsField(draft.kind, result.field)) setProblem(result.problem)
+        else {
+          const text = fieldRefusal(result.problem, lines(draft.primaries), t)
+          setFieldError({ field: result.field, text })
+        }
         break
       case "form":
         setProblem(fromFile && draft.file ? importProblem(result.problem, draft.file.name) : result.problem)
@@ -272,6 +283,8 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
           />
           {draft.kind === "catalog" ? null : draft.kind === "stub" ? (
             <StubSource draft={draft} onDraft={setDraft} missing={missing} idPrefix={SERVER_ID} />
+          ) : draft.kind === "secondary" ? (
+            <SecondarySource draft={draft} onDraft={setDraft} error={fieldError} idPrefix={SECONDARY_ID} />
           ) : root ? (
             <Field>
               <FieldLabel htmlFor={rootId}>{t("zones.localRoot.sources")}</FieldLabel>

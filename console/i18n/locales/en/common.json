@@ -3498,7 +3498,35 @@
       "unixtime": "The time of the change, in seconds since 1 January 1970. If that number is not higher than the old one, the server adds one to the old one.",
       "date": "The date of the change in UTC, then two digits, such as 2026110600. A second change on the same day adds one."
     },
+    "newSecondary": {
+      "addLine": "A copy of a zone that another server holds. This server takes the records from the primaries, checks them for changes, and answers from the copy. Until the first copy loads, the zone answers with a server failure (SERVFAIL).",
+      "primariesHelp": "The servers that hold the zone, one on each line, such as 10.0.0.53 or [2001:db8::53]:5300. One to eight. For a copy over TLS or QUIC, write tls:// or quic://, the name in the certificate and the address, such as tls://ns1.corp.example (10.0.0.53). Encrypt every line or none.",
+      "primaryKey": "Shared key of the primaries",
+      "primaryKeyHelp": "For primaries that take signed requests only. Write the name of the key, such as xfr.corp.example, and not its secret. The Shared keys page lists the keys of this server. If this server does not hold the key, the zone copies nothing until you add it there. Leave it empty to send the requests unsigned.",
+      "zonemd": "ZONEMD check",
+      "zonemdHelp": "A ZONEMD record holds a check value of all the records of the zone, so the server can see that a copy is complete and unchanged.",
+      "zonemdWord": {
+        "default": "The check of the DNS settings",
+        "verify": "verify",
+        "require": "require",
+        "off": "off"
+      },
+      "zonemdInfo": {
+        "default": "The zone uses the check of the DNS settings, also after a change of those settings.",
+        "verify": "A copy with a ZONEMD record that the server can check must match it. A copy with no ZONEMD record loads.",
+        "require": "Only a copy that matches its ZONEMD record loads.",
+        "off": "The server checks nothing."
+      },
+      "pins": "Certificate pins of the primaries",
+      "pinsHelp": "For primaries over TLS or QUIC alone. A pin is the SHA-256 of the public key of a certificate in base64, 44 characters. Write one on each line, 8 at most. With pins, the key of a primary must match one of them, and nothing else of its certificate counts. Leave it empty to check the certificate against the trusted authorities of the machine.",
+      "clientCertificate": "Show a client certificate to the primaries",
+      "clientCertificateHelp": "For primaries over TLS or QUIC that ask for one. The server shows its transfer identity, and makes one where it has none.",
+      "plainPins": "These primaries use plain DNS, and pins are for primaries over TLS or QUIC alone. Start each line of \"Primaries\" with tls:// or quic://, or empty this field.",
+      "plainCertificate": "These primaries use plain DNS, and a client certificate is for primaries over TLS or QUIC alone. Start each line of \"Primaries\" with tls:// or quic://, or turn this off."
+    },
     "added": "Zone {{name}} added",
+    "refusedField": "{{title}}: {{detail}}",
+    "refusedEntry": "{{title}}. Entry {{entry}}: {{detail}}",
     "addUnknown": "The server did not say whether it added the zone. Click \"Add zone\" to ask again. The same request cannot apply twice.",
     "rowActions": "More actions for {{name}}",
     "actions": "Actions",

@@ -2,18 +2,21 @@
 // toast, and whether the page reads again. The component calls `t`, so
 // this file gives keys of common.json and the problem of the server.
 import type { Problem } from "../../lib/api/problem.ts"
+import type { NewZoneKind } from "../../lib/api/zones.ts"
+import { problemMessage, type Translate } from "../../lib/feedback/problem-message.ts"
 import type { Notice } from "../../lib/feedback/toast.ts"
 import type { SentOutcome } from "../../lib/drafts/save.ts"
 
 export type ZoneAction = "add" | "remove" | "turnOff" | "turnOn" | "freeze" | "thaw" | "replace"
 
 // The field of the Add dialog that the server names.
-export type ZoneField = "id" | "name"
+export type SecondaryField = "primaries" | "primaryKey" | "zonemd" | "pins" | "clientCertificate"
+export type ZoneField = "id" | "name" | SecondaryField
 
 export type ZoneResult =
   // The change landed. The page shows its own toast, which needs the answer.
   | { kind: "saved" }
-  // The words of the server under the Id field of the Add dialog.
+  // The words of the server under a field of the Add dialog.
   | { kind: "field"; field: ZoneField; problem: Problem }
   // The words of the server above the fields of the Add dialog, or in the
   // Thaw or the Replace dialog.
@@ -38,13 +41,58 @@ const CATALOG_IN_USE = "/problems/catalog-in-use"
 // The rest it counts.
 const IN_USE_NAMED = 3
 
-// The field of the Add dialog that a problem belongs to: Id for `zone-exists`
-// and for the setting `id`, and Name for the setting `name`, which the server
-// names for the name of a catalog zone. Every other problem gives null and
-// shows above the fields.
+// The field of each setting that the server names in a refusal of an add.
+const FIELDS: ReadonlyMap<string, ZoneField> = new Map([
+  ["id", "id"],
+  ["name", "name"],
+  ["primaries", "primaries"],
+  ["primary_key", "primaryKey"],
+  ["zonemd", "zonemd"],
+  ["primary_pins", "pins"],
+  ["primary_client_certificate", "clientCertificate"],
+])
+
+// The field of the Add dialog that a problem belongs to: Id for `zone-exists`,
+// else the field of its setting. An entry of a list, such as
+// `primary_pins[1]`, belongs to the field of the list. Every other problem
+// gives null and shows above the fields.
 export function fieldOfZoneProblem(problem: Problem): ZoneField | null {
-  if (problem.type === ZONE_EXISTS || problem.setting === "id") return "id"
-  return problem.setting === "name" ? "name" : null
+  if (problem.type === ZONE_EXISTS) return "id"
+  return FIELDS.get(problem.setting?.replace(/\[.*$/, "") ?? "") ?? null
+}
+
+// The sentence of the console for a refusal of a field that only primaries over TLS or QUIC take.
+const PLAIN_PRIMARIES: ReadonlyMap<ZoneField, string> = new Map([
+  ["pins", "zones.newSecondary.plainPins"],
+  ["clientCertificate", "zones.newSecondary.plainCertificate"],
+])
+
+// The words under a field after a refusal: the title of the problem, the number of the entry where
+// the setting names one of a list, from 1, and the detail. A body with pins or a client certificate
+// gets the same fixed detail for almost each refusal, so the detail alone does not say what is
+// wrong. For the same reason, the console says itself that pins and the client certificate need
+// primaries over TLS or QUIC. `primaries` holds the entries that the body sent.
+export function fieldRefusal(problem: Problem, primaries: readonly string[], t: Translate): string {
+  const { title, detail } = problemMessage(problem, t)
+  const at = /^[^[]*\[(\d+)\]/.exec(problem.setting ?? "")?.[1]
+  const said =
+    detail === undefined
+      ? title
+      : at === undefined
+        ? t("zones.refusedField", { title, detail })
+        : t("zones.refusedEntry", { title, detail, entry: Number(at) + 1 })
+  const plain = primaries.some((primary) => /^(tls|quic):\/\//.test(primary))
+    ? undefined
+    : PLAIN_PRIMARIES.get(fieldOfZoneProblem(problem) ?? "id")
+  return plain === undefined ? said : `${t(plain)} ${said}`
+}
+
+// True where the form of this kind shows words under the field. A local root
+// has no Name, and only a secondary has the other fields with a place for
+// their words. The words of a field that does not show go above the fields.
+export function showsField(kind: NewZoneKind, field: ZoneField): boolean {
+  if (field === "id") return true
+  return field === "name" ? kind !== "local_root" : kind === "secondary"
 }
 
 // What the page shows for the outcome of `action`. `name` is the name of the

@@ -19,6 +19,8 @@ type TextFieldProps = {
   error?: Phrase | string | null
   // For a dialog that moves the focus to the field after a refusal.
   inputRef?: React.Ref<HTMLInputElement>
+  // For a form that finds the field by its element id.
+  inputId?: string
 }
 
 // One field of a dialog form: the label, the input, the help and the problem
@@ -34,9 +36,11 @@ export function TextField({
   required = false,
   error,
   inputRef,
+  inputId,
 }: TextFieldProps) {
   const { t } = useTranslation()
-  const id = useId()
+  const ownId = useId()
+  const id = inputId ?? ownId
   const helpId = `${id}-help`
   const errorId = `${id}-error`
   const describedBy = [help ? helpId : "", error ? errorId : ""].filter(Boolean).join(" ")

@@ -1464,13 +1464,14 @@ export const list = <ThrowOnError extends boolean = false>(options?: Options<Lis
  * the step of the scheme from 0. A stub with `servers` gets its `zone.toml` and a `records.zone`
  * of those servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers
  * from them. A catalog zone gets its `zone.toml` alone, and the server builds its records from
- * the zones that name it. A secondary zone gets its `zone.toml` alone, with its primaries and
- * its `zonemd` where the request names one, and holds no copy until the first transfer from them.
+ * the zones that name it. A secondary zone gets its `zone.toml` alone, with its primaries, and
+ * its `zonemd` and its `primary_key` where the request names them. It holds no copy until the first
+ * transfer from them, which `primary_key` signs.
  * The local root gets its `zone.toml` alone, with the name `.` and its `primaries` where the request
  * names them, and the walk reads its copy once a transfer of the root loads.
  * A secondary catalog zone gets its `zone.toml` alone, with its primaries, its `member_names`, and
- * its `max_members` and `zonemd` where the request names them. Its sync makes its members once its
- * first copy loads.
+ * its `max_members`, `zonemd` and `primary_key` where the request names them. `primary_key` signs
+ * the transfer of its own copy. Its sync makes its members once its first copy loads.
  *
  * Role: `operator` or `admin`, or the server's own uid or root on the socket.
  */

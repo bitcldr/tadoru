@@ -39,6 +39,18 @@ const SCHEMES = { increment: "increment", unixtime: "unixtime", date: "date" } a
 // The choices of the serial, in the order of the form.
 export const SERIAL_CHOICES: readonly SerialChoice[] = ["default", ...Object.values(SCHEMES)]
 
+// What a copy of a secondary needs of its ZONEMD record: the rule of the DNS settings, which
+// sends no `zonemd`, or a rule that the zone keeps in its zone.toml.
+export type ZonemdRule = NonNullable<NewZone["zonemd"]>
+export type ZonemdChoice = "default" | ZonemdRule
+
+const ZONEMD_RULES = { verify: "verify", require: "require", off: "off" } as const satisfies {
+  [rule in ZonemdRule]: rule
+}
+
+// The choices of the ZONEMD check, in the order of the form.
+export const ZONEMD_CHOICES: readonly ZonemdChoice[] = ["default", ...Object.values(ZONEMD_RULES)]
+
 export type AddDraft = {
   kind: NewZoneKind
   name: string
@@ -48,7 +60,8 @@ export type AddDraft = {
   idEdited: boolean
   nameServer: string
   addresses: string
-  // The primaries of a stub that learns its servers, one address on each line.
+  // The primaries of a stub that learns its servers, or of a secondary, one on each line. Both
+  // name the servers that hold the zone, so the two kinds share the text.
   primaries: string
   // The sources of a local root, one address on each line. Empty takes the built-in list. It is
   // apart from the primaries of a stub, which name other servers.
@@ -61,6 +74,13 @@ export type AddDraft = {
   file: File | null
   // The serial scheme of a primary.
   serial: SerialChoice
+  // The name of the shared key that a secondary signs its requests to the primaries with.
+  primaryKey: string
+  // The ZONEMD check of a secondary, the pins of its primaries, one on each line, and whether it
+  // shows them the client certificate of this server.
+  zonemd: ZonemdChoice
+  pins: string
+  clientCertificate: boolean
 }
 
 export const EMPTY_ADD: AddDraft = {
@@ -78,6 +98,10 @@ export const EMPTY_ADD: AddDraft = {
   records: "defaults",
   file: null,
   serial: "default",
+  primaryKey: "",
+  zonemd: "default",
+  pins: "",
+  clientCertificate: false,
 }
 
 // The name of the root zone, which a local root always takes, and the id that its form starts
@@ -154,6 +178,10 @@ const SHOWN_KEYS = [
   "records",
   "file",
   "serial",
+  "primaryKey",
+  "zonemd",
+  "pins",
+  "clientCertificate",
 ] as const satisfies readonly (keyof AddDraft)[]
 
 // The draft after the user typed an id.
@@ -215,6 +243,10 @@ export function missingAddress(rows: readonly ServerRow[], apex: string): number
 // because the server builds its records and refuses any other key. The server
 // checks the rest. A local root sends the name of the root zone, and its sources only where the
 // user wrote some: without them, the server takes the built-in list, and it refuses an empty list.
+// A secondary sends its primaries as they are, and the shared key, the ZONEMD check, the pins and
+// the client certificate only where the user set them. The pins and the certificate go whatever the primaries
+// are, so none of them is lost in silence. The server refuses them beside plain primaries, but its words
+// do not say why, so fieldRefusal of outcome.ts adds the reason.
 export function addBody(draft: AddDraft): NewZone {
   const name = draft.name.trim()
   const id = draft.id.trim()
@@ -222,6 +254,20 @@ export function addBody(draft: AddDraft): NewZone {
   if (draft.kind === "local_root") {
     const primaries = lines(draft.rootPrimaries)
     return { name: ROOT_NAME, id, kind: "local_root", ...(primaries.length === 0 ? {} : { primaries }) }
+  }
+  if (draft.kind === "secondary") {
+    const key = draft.primaryKey.trim()
+    const pins = lines(draft.pins)
+    return {
+      name,
+      id,
+      kind: "secondary",
+      primaries: lines(draft.primaries),
+      ...(key === "" ? {} : { primary_key: key }),
+      ...(draft.zonemd === "default" ? {} : { zonemd: draft.zonemd }),
+      ...(pins.length === 0 ? {} : { primary_pins: pins }),
+      ...(draft.clientCertificate ? { primary_client_certificate: true } : {}),
+    }
   }
   if (draft.kind === "stub") {
     return draft.source === "listed"

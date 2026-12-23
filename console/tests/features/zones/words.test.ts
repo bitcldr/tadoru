@@ -15,9 +15,10 @@ import { nameHint, recordFieldErrors } from "../../../features/zones/records/rec
 import { paramNotes, type SvcKey } from "../../../features/zones/records/svc-params.ts"
 import { recordsStep } from "../../../features/zones/records/records-outcome.ts"
 import { zoneRows } from "../../../features/zones/view.ts"
-import { SERIAL_CHOICES } from "../../../features/zones/add.ts"
+import { SERIAL_CHOICES, ZONEMD_CHOICES } from "../../../features/zones/add.ts"
 import { CATALOG_ZONES_WORDS } from "../../fixtures/words/catalog-zones.ts"
 import { LOCAL_ROOT_WORDS } from "../../fixtures/words/local-root.ts"
+import { NEW_SECONDARY_WORDS } from "../../fixtures/words/new-secondary.ts"
 import { RECORD_FIELDS_WORDS } from "../../fixtures/words/record-fields.ts"
 import { REPLACE_AND_NOTES_WORDS } from "../../fixtures/words/replace-and-notes.ts"
 import { ZONE_FILES_WORDS } from "../../fixtures/words/zone-files.ts"
@@ -169,6 +170,10 @@ test("each key of the table of the local root has the text of the table", () => 
   }
 })
 
+test("each key of the table of a new secondary has the text of the table", () => {
+  for (const [key, text] of NEW_SECONDARY_WORDS) assert.equal(english(key), text, key)
+})
+
 test("no key is in two tables", () => {
   const seen = new Set<string>()
   const rows = [
@@ -179,6 +184,7 @@ test("no key is in two tables", () => {
     ...ZONE_KINDS_WORDS,
     ...CATALOG_ZONES_WORDS,
     ...LOCAL_ROOT_WORDS,
+    ...NEW_SECONDARY_WORDS,
   ]
   for (const [key] of rows) {
     assert.ok(!seen.has(key), key)
@@ -195,6 +201,7 @@ test("no key of the table is both a text and the parent of other keys", () => {
     ...ZONE_KINDS_WORDS,
     ...CATALOG_ZONES_WORDS,
     ...LOCAL_ROOT_WORDS,
+    ...NEW_SECONDARY_WORDS,
   ].map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
@@ -404,4 +411,15 @@ test("each landed key of the table of the replace and the notes has the text of 
   for (const key of REPLACE_LANDED) {
     assert.equal(english(key), rows.get(key), key)
   }
+})
+
+test("each choice of the ZONEMD check has its word and its line, and the choices hold each rule of the server", () => {
+  for (const choice of ZONEMD_CHOICES) {
+    assert.equal(typeof english(`zones.newSecondary.zonemdWord.${choice}`), "string", choice)
+    assert.equal(typeof english(`zones.newSecondary.zonemdInfo.${choice}`), "string", choice)
+  }
+  const document = JSON.parse(readFileSync(new URL("../../fixtures/openapi.json", import.meta.url), "utf8")) as {
+    components: { schemas: { ZonemdPolicy: { enum: string[] } } }
+  }
+  assert.deepEqual([...ZONEMD_CHOICES].sort(), ["default", ...document.components.schemas.ZonemdPolicy.enum].sort())
 })

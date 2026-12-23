@@ -94,8 +94,8 @@ such as home.arpa."
 
 An operator and an admin click "Add zone". A panel opens at the right side of the page, beside the
 list. On a phone, it rises from the bottom. The buttons stay at the bottom of the panel, and the
-fields scroll above them. The panel starts with a "Kind" bar of four parts,
-"Primary", "Stub", "Catalog" and "Local root". It starts on "Primary". Use the arrow keys to change the part. Then fill in
+fields scroll above them. The panel starts with a "Kind" bar of five parts,
+"Primary", "Stub", "Secondary", "Catalog" and "Local root". It starts on "Primary". Use the arrow keys to change the part. Then fill in
 the fields of the kind that you chose. A field that the chosen kind hides keeps what you typed, but
 the panel does not send it.
 
@@ -184,6 +184,43 @@ A new stub tests its answers with DNSSEC, and it refuses answers with private ad
 `10.0.0.53`. The dialog cannot set that, and the page of the stub shows the two settings after you add it.
 To change them, edit `rebind_protection` and `dnssec` in the `zone.toml` of the zone on the server.
 
+A secondary zone is a copy of a zone that another server holds, its primary. This server takes the
+records from the primaries, checks them for changes, and answers from the copy. Until the first copy
+loads, the zone answers with a server failure (SERVFAIL). A gray line under the bar says so. These
+fields are for a secondary zone:
+
+- "Primaries": the servers that hold the zone, one on each line, such as `10.0.0.53` or
+  `[2001:db8::53]:5300`. An address with no port uses port 53. Write one to eight. For a copy over
+  TLS or QUIC, start the line with `tls://` or `quic://`. Then write the name in the certificate of
+  the primary and its address, such as `tls://ns1.corp.example (10.0.0.53)`, or the address alone,
+  such as `tls://10.0.0.53`. The port is then 853. Encrypt every line or none: the server refuses a
+  list that mixes the two.
+- "Shared key of the primaries": the name of the key that signs the requests to the primaries, with
+  TSIG, such as `xfr.corp.example`. Write it for primaries that take signed requests only. The field
+  takes the name and never the secret. The [Shared keys](shared-keys.md) page lists the keys of this
+  server. If this server does not hold the key, it takes the zone, but the zone copies nothing until
+  you add the key on that page. Leave the field empty to send the requests unsigned.
+- "ZONEMD check": what a copy needs of its ZONEMD record before it loads. This record holds a check
+  value of all the records of the zone. Pick one of four choices. Each choice has a line under it
+  that says what it does.
+  - "The check of the DNS settings": the zone uses "ZONEMD check of a secondary zone" of the DNS
+    settings, also after a change of that setting. This is the first choice.
+  - `verify`: a copy with a ZONEMD record that the server can check must match it. A copy with no
+    ZONEMD record loads.
+  - `require`: only a copy that matches its ZONEMD record loads.
+  - `off`: the server checks nothing.
+- "Certificate pins of the primaries": the pins of the certificates of primaries over TLS or QUIC, one
+  on each line, 8 at most. A pin is the SHA-256 of the public key of a certificate in base64, 44
+  characters. With pins, the key of a primary must match one of them. The server then does not check
+  the name, the dates or the issuer of the certificate. Use pins for a primary whose certificate signs
+  itself. Leave the field empty to check the certificate against the trusted authorities of the
+  machine.
+- "Show a client certificate to the primaries": turn it on for primaries over TLS or QUIC that ask
+  for a client certificate. The server shows its transfer identity, and makes one where it has none.
+
+The server refuses pins and a client certificate beside primaries without TLS or QUIC. The words
+under the field then say so.
+
 A catalog zone has only "Name" and "Id". Under the bar, a gray line says: "The server builds the
 records of a catalog zone from the zones that you add to it. A secondary that reads it copies
 each of those zones." The new catalog lists no zone. Open its page to add its members.
@@ -219,9 +256,13 @@ The server can find an error in the file. Then the panel shows its words above t
 name of the file, such as "home.arpa.zone: line 7: ...". Fix the file, then choose it again. A large
 file over a slow link can end in a time-out. Then run `tadoru zone import` on the server.
 
-If the id is in use or not valid, the words of the server show under "Id". If the name is not
-valid, such as a name with `*` or a name that is too long, its words show under "Name". If the
-server refuses something else, its words show above the fields.
+If the id is in use or not valid, the words of the server show under "Id". If the name is not valid,
+such as a name with `*` or a name that is too long, its words show under "Name". For a secondary
+zone, the words also show under "Primaries", "Shared key of the primaries", "ZONEMD check",
+"Certificate pins of the primaries" and "Show a client certificate to the primaries". If the server
+refuses something else, its words show above the fields. For one line of a list, such as a pin, the
+words give its number, such as "Entry 2". Empty lines do not count. If you set pins or a client
+certificate, the server repeats no part of what you sent, so its words can be general.
 
 A server holds one local root, so the server refuses a second one. The server checks the id first.
 If the second local root also takes the id `root`, the words of the server show under "Id", because

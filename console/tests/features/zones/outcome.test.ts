@@ -3,7 +3,13 @@ import { test } from "node:test"
 
 import type { Problem } from "../../../lib/api/problem.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
-import { fieldOfZoneProblem, type ZoneAction, zoneOutcome } from "../../../features/zones/outcome.ts"
+import {
+  fieldOfZoneProblem,
+  fieldRefusal,
+  showsField,
+  type ZoneAction,
+  zoneOutcome,
+} from "../../../features/zones/outcome.ts"
 
 const NAME = "home.arpa"
 
@@ -188,4 +194,49 @@ test("a 422 of a replace shows in the dialog, and a frozen zone says to thaw fir
     reload: false,
   })
   assert.deepEqual(zoneOutcome("replace", failed(problem(404, "not-found")), NAME).kind, "gone")
+})
+
+test("fieldOfZoneProblem of the settings of a secondary, of an entry of a list too", () => {
+  const field = (setting: string) => fieldOfZoneProblem(problem(422, "invalid-zone", { setting }))
+  assert.equal(field("primaries"), "primaries")
+  assert.equal(field("primaries[1]"), "primaries")
+  assert.equal(field("primary_pins[0]"), "pins")
+  assert.equal(field("primary_key"), "primaryKey")
+  assert.equal(field("zonemd"), "zonemd")
+  assert.equal(field("primary_client_certificate"), "clientCertificate")
+  // A field of the console alone, a key of a table and a member of each object give nothing.
+  assert.equal(field("pins"), null)
+  assert.equal(field("transfer.primaries"), null)
+  assert.equal(field("constructor"), null)
+})
+
+test("fieldRefusal gives the title, the entry from 1 and the detail, and says why plain primaries take no pins", () => {
+  const t = (key: string, values: object = {}) => [key, ...Object.values(values)].join("|")
+  const said = (setting: string, primaries: string[], detail?: string) =>
+    fieldRefusal(problem(422, "invalid-configuration", { title: "T", setting, detail }), primaries, t)
+  const plain = ["10.0.0.53"]
+  assert.equal(said("primaries[0]", plain, "D"), "zones.refusedEntry|T|D|1")
+  assert.equal(said("primary_key", plain, "D"), "zones.refusedField|T|D")
+  assert.equal(said("zonemd", plain), "T")
+  assert.equal(said("primary_pins", plain, "D"), "zones.newSecondary.plainPins zones.refusedField|T|D")
+  assert.equal(
+    said("primary_client_certificate", plain, "D"),
+    "zones.newSecondary.plainCertificate zones.refusedField|T|D",
+  )
+  for (const primary of ["tls://10.0.0.53", "quic://10.0.0.53"]) {
+    assert.equal(said("primary_pins[2]", [primary], "D"), "zones.refusedEntry|T|D|3")
+    assert.equal(said("primary_client_certificate", [primary], "D"), "zones.refusedField|T|D")
+  }
+})
+
+test("showsField gives Name to each kind but a local root, and the fields of a secondary to it alone", () => {
+  assert.equal(showsField("local_root", "id"), true)
+  assert.equal(showsField("local_root", "name"), false)
+  assert.equal(showsField("secondary", "name"), true)
+  for (const field of ["primaries", "primaryKey", "zonemd", "pins", "clientCertificate"] as const) {
+    assert.equal(showsField("secondary", field), true, field)
+    for (const kind of ["primary", "stub", "catalog", "local_root"] as const) {
+      assert.equal(showsField(kind, field), false, `${kind} ${field}`)
+    }
+  }
 })

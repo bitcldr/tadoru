@@ -294,6 +294,10 @@ test("each field of the Add form that the user sees counts as a change", () => {
     { records: "file" },
     { file },
     { serial: "date" },
+    { zonemd: "off" },
+    { pins: "pin" },
+    { primaryKey: "xfr.corp.example" },
+    { clientCertificate: true },
   ]
   for (const change of changed) assert.equal(addEdited({ ...EMPTY_ADD, ...change }), true, JSON.stringify(change))
   // A field the draft gains later must count too, or say why it does not.
@@ -438,4 +442,67 @@ test("a local root and back is no change, and typed sources are one", () => {
   // Sources typed under a local root, then another kind: the form keeps them, so a close asks.
   const typed: AddDraft = { ...withKind(EMPTY_ADD, ROOT), rootPrimaries: "192.0.32.132" }
   assert.equal(addEdited(withKind(typed, "primary")), true)
+})
+
+// A secondary is a copy of a zone of another server.
+const SECONDARY: NewZoneKind = "secondary"
+
+test("a secondary sends its primaries alone where the user set nothing else", () => {
+  const draft: AddDraft = {
+    ...withKind(withName(EMPTY_ADD, "corp.example"), SECONDARY),
+    primaries: " 10.0.0.53\n\n[2001:db8::53]:5300 ",
+    primaryKey: "  ",
+    pins: " \n ",
+    // The fields of a primary, a stub and a local root stay out.
+    nameServer: "ns.corp.example",
+    addresses: "192.0.2.1",
+    serial: "date",
+    source: "listed",
+    servers: [{ name: "dc1.corp.example", addresses: "192.0.2.3" }],
+    rootPrimaries: "192.0.32.132",
+  }
+  assert.deepEqual(addBody(draft), {
+    name: "corp.example",
+    id: "corp-example",
+    kind: "secondary",
+    primaries: ["10.0.0.53", "[2001:db8::53]:5300"],
+  })
+})
+
+test("a secondary sends the shared key, the ZONEMD check, the pins and the client certificate that the user set", () => {
+  const draft: AddDraft = {
+    ...withKind(withName(EMPTY_ADD, "corp.example"), SECONDARY),
+    primaries: "tls://ns1.corp.example (10.0.0.53)",
+    primaryKey: " xfr.corp.example ",
+    zonemd: "require",
+    pins: "pin-one\n pin-two",
+    clientCertificate: true,
+  }
+  assert.deepEqual(addBody(draft), {
+    name: "corp.example",
+    id: "corp-example",
+    kind: "secondary",
+    primaries: ["tls://ns1.corp.example (10.0.0.53)"],
+    primary_key: "xfr.corp.example",
+    zonemd: "require",
+    primary_pins: ["pin-one", "pin-two"],
+    primary_client_certificate: true,
+  })
+  // Another kind takes none of the four.
+  assert.deepEqual(addBody({ ...draft, kind: "stub" }), {
+    name: "corp.example",
+    id: "corp-example",
+    kind: "stub",
+    primaries: ["tls://ns1.corp.example (10.0.0.53)"],
+  })
+})
+
+test("a secondary with no primaries sends the empty list, which the server refuses under Primaries", () => {
+  const draft = withKind(withName(EMPTY_ADD, "corp.example"), SECONDARY)
+  assert.deepEqual(addBody(draft).primaries, [])
+})
+
+test("a secondary and back is no change", () => {
+  assert.equal(addEdited(withKind(EMPTY_ADD, SECONDARY)), true)
+  assert.equal(addEdited(withKind(withKind(EMPTY_ADD, SECONDARY), "primary")), false)
 })

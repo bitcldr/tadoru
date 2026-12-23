@@ -83,7 +83,7 @@ test("a zone at the id root shows the words of the server under Id", async () =>
   playServer(() => problem(409, { type: "/problems/zone-exists", title: "Zone exists", detail, setting: "id" }))
   const { user, drawer } = await openLocalRoot()
   await user.click(within(drawer).getByRole("button", { name: words("zones.add") }))
-  await within(drawer).findByText(detail)
+  await within(drawer).findByText(`Zone exists: ${detail}`)
   const id = within(drawer).getByRole("textbox", { name: words("zones.id") })
   assert.equal(id.getAttribute("aria-invalid"), "true")
   await waitFor(() => assert.equal(document.activeElement?.getAttribute("aria-invalid"), "true"))
