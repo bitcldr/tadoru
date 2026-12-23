@@ -488,3 +488,149 @@ fn each_script_of_tools_finds_the_workspace_root() {
     }
     assert!(seen >= 6, "found only {seen} scripts with a repo= line");
 }
+
+/// `run.sh --xot` is parsed, read from `xot.sh`, written up in the README and run by the workflow,
+/// and its helper files are whole: `xot.sh` is valid shell, and a failed case of it exits with
+/// status 1, never the 2 of a run that could not start.
+#[test]
+fn the_xot_form_is_wired_and_its_files_read() {
+    let tools = workspace().join("tools/differential");
+    let run = std::fs::read_to_string(tools.join("run.sh")).expect("run.sh");
+    assert!(
+        run.contains("--xot) form \"$1\"; XOT=1; shift ;;"),
+        "run.sh does not parse --xot as a form"
+    );
+    assert!(
+        run.contains(". \"$here/xot.sh\"") && run.contains("xot_run"),
+        "run.sh does not read xot.sh and call xot_run"
+    );
+    let script = std::fs::read_to_string(tools.join("xot.sh")).expect("xot.sh");
+    let fail = script
+        .split("\nfail() {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("xot.sh defines fail()");
+    assert!(
+        fail.contains("exit 1") && !fail.contains("die "),
+        "fail() of xot.sh does not exit with status 1: {fail}"
+    );
+    let readme = std::fs::read_to_string(tools.join("README.md")).expect("README.md");
+    assert!(
+        readme.contains("run.sh --xot"),
+        "the README does not name --xot"
+    );
+    let workflow = std::fs::read_to_string(workspace().join(".github/workflows/scheduled.yml"))
+        .expect("scheduled.yml");
+    assert!(
+        workflow.contains("run: ./tools/differential/run.sh --xot"),
+        "scheduled.yml does not run --xot"
+    );
+    let checked = Command::new("bash")
+        .arg("-n")
+        .arg(tools.join("xot.sh"))
+        .output()
+        .expect("bash runs");
+    assert!(
+        checked.status.success(),
+        "xot.sh is not valid shell: {}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+}
+
+/// The listeners of a process in the form that `sockets.py` reads: one socket in the table of TCP,
+/// in the state LISTEN, on 127.0.0.1:5303.
+const LISTENING_5303: &str = "fd socket:[4242]\n== tcp\n  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:14B7 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1 0 0 0 0\n";
+
+/// `sockets.py --expect-tcp` asks for a TCP listener on each port, and fails where one is missing.
+#[test]
+fn sockets_asks_for_each_tcp_port_it_is_given() {
+    let run = |ports: &[&str]| {
+        let mut command = Command::new("python3");
+        command
+            .arg("-I")
+            .arg(workspace().join("tools/differential/sockets.py"))
+            .args(["--who", "test"]);
+        for port in ports {
+            command.args(["--expect-tcp", port]);
+        }
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("python3 runs");
+        std::io::Write::write_all(
+            child.stdin.as_mut().expect("a pipe"),
+            LISTENING_5303.as_bytes(),
+        )
+        .expect("the snapshot is written");
+        child.wait_with_output().expect("sockets.py ends")
+    };
+    let held = run(&["5303"]);
+    assert!(held.status.success(), "5303 is listened on: {held:?}");
+    let missing = run(&["5303", "5304"]);
+    assert_eq!(missing.status.code(), Some(1), "5304 is not listened on");
+    assert!(
+        String::from_utf8_lossy(&missing.stdout)
+            .contains("does not listen on 127.0.0.1:5304 over TCP"),
+        "{missing:?}"
+    );
+}
+
+/// The tripwire of `--xot` writes its file once it listens, records the first octet of a
+/// connection and each datagram, and reads a connection that sends nothing as `null`.
+#[test]
+fn the_tripwire_records_the_first_octet_and_the_datagrams() {
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream, UdpSocket};
+
+    let port = TcpListener::bind("127.0.0.1:0")
+        .expect("a free port")
+        .local_addr()
+        .expect("an address")
+        .port();
+    let directory = std::env::temp_dir().join(format!("tadoru-tripwire-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a scratch directory");
+    let file = directory.join("seen.json");
+    // A guard, so a failed read below never leaves the tripwire running.
+    struct Stop(std::process::Child);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.0.kill().ok();
+            self.0.wait().ok();
+        }
+    }
+    let _tripwire = Stop(
+        Command::new("python3")
+            .arg("-I")
+            .arg(workspace().join("tools/differential/xot-tripwire.py"))
+            .args(["--port", &port.to_string(), "--out"])
+            .arg(&file)
+            .spawn()
+            .expect("python3 runs"),
+    );
+    let read = |wanted: &dyn Fn(&str) -> bool| {
+        for _ in 0..100 {
+            if let Ok(text) = std::fs::read_to_string(&file)
+                && wanted(&text)
+            {
+                return text;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("the tripwire never wrote the wanted state");
+    };
+    read(&|text| text.contains("\"connections\": 0"));
+    TcpStream::connect(("127.0.0.1", port))
+        .expect("the tripwire listens")
+        .write_all(&[0x16, 3, 1])
+        .expect("a write");
+    read(&|text| text.contains("\"first_octets\": [22]"));
+    TcpStream::connect(("127.0.0.1", port)).expect("the tripwire listens");
+    UdpSocket::bind("127.0.0.1:0")
+        .expect("a socket")
+        .send_to(b"x", ("127.0.0.1", port))
+        .expect("a datagram");
+    let text = read(&|text| text.contains("\"datagrams\": 1") && text.contains("[22, null]"));
+    std::fs::remove_dir_all(&directory).expect("the scratch is removed");
+    assert!(text.contains("\"connections\": 2"), "{text}");
+}

@@ -1075,15 +1075,16 @@ jobs:
     # about 3 minutes with BIND as the consumer, where each change waits 33 seconds for the pacing of
     # NOTIFY, and about 5 with BIND as the producer, where each change of a catalog waits 61 seconds
     # for the gap between two syncs. The form of TSIG adds about 2 minutes and the build of the image
-    # of its tools. No log of a run gave the margin with all of them, so the limit is 85.
+    # of its tools, and the form of XoT about 20 seconds. No log of a run gave the margin with all of
+    # them, so the limit is 85.
     timeout-minutes: 85
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # BIND runs in a container that `tools/differential/run.sh` builds and removes, on ports 5300, 5301
-      # and 5302 of the loopback. The image of the runner may lack dig.
+      # BIND runs in a container that `tools/differential/run.sh` builds and removes, on ports 5300 to 5305
+      # of the loopback. The image of the runner may lack dig.
       - name: Install dig
         run: |
           command -v dig >/dev/null || {
@@ -1153,6 +1154,9 @@ jobs:
 
       - name: Sign the transfers, updates and NOTIFY of this server and of BIND with TSIG keys
         run: ./tools/differential/run.sh --tsig
+
+      - name: Carry zone transfers between this server and BIND over TLS
+        run: ./tools/differential/run.sh --xot
 
   bounds:
     if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bounds') }}

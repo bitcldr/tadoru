@@ -15,7 +15,8 @@ socket in another state is a connection this process opened or took, so it is no
 
 `--expect PORT` also asks for a listener of TCP and one of UDP on 127.0.0.1:PORT, so a snapshot of
 the wrong process, or of none, fails rather than pass with nothing in it. With `--udp-only`, it asks
-for the one of UDP alone, for the relay of `run.sh --tsig`, which takes datagrams alone.
+for the one of UDP alone, for the relay of `run.sh --tsig`, which takes datagrams alone. `--expect-tcp PORT`, which can be
+repeated, asks for a listener of TCP alone on 127.0.0.1:PORT, for the TLS port of `run.sh --xot`.
 
 The exit status is 0 where every listener is on loopback, and 1 where one is not or where an
 expected one is missing.
@@ -69,6 +70,8 @@ def main():
     parser.add_argument("--expect", type=int, help="a port it must listen on, on 127.0.0.1")
     parser.add_argument("--udp-only", action="store_true",
                         help="with --expect, ask for the listener of UDP alone")
+    parser.add_argument("--expect-tcp", type=int, action="append", default=[],
+                        help="a port it must listen on over TCP alone, on 127.0.0.1")
     arguments = parser.parse_args()
 
     inodes, rows = snapshot(sys.stdin.read())
@@ -102,6 +105,10 @@ def main():
                 missing.append(kind)
                 print(f"{arguments.who} does not listen on "
                       f"127.0.0.1:{arguments.expect} over {kind.upper()}")
+    for port in arguments.expect_tcp:
+        if ("tcp", ipaddress.ip_address("127.0.0.1"), port) not in listeners:
+            missing.append("tcp")
+            print(f"{arguments.who} does not listen on 127.0.0.1:{port} over TCP")
     return 1 if wrong or missing else 0
 
 

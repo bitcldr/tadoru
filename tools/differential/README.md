@@ -12,7 +12,7 @@ validates, the zones read as one set, and every question reads.
 ## Run it
 
 You need `docker`, `dig` and `python3`. The forms with BIND as the primary also need `nsupdate` and `curl`, and the
-forms of catalog zones need `curl`, and `--catalog-producer` also needs `nsupdate`. `--tsig` needs `curl`, and runs
+forms of catalog zones need `curl`, and `--catalog-producer` also needs `nsupdate`. `--xot` needs `curl`, `nsupdate`, `openssl` and a `dig` with `+tls` (BIND 9.18 or later). `--tsig` needs `curl`, and runs
 nsupdate and faketime in the container of BIND.
 
 ```bash
@@ -379,6 +379,59 @@ to BIND, whose BADTRUNC must come with no MAC, and a change fails the run.
 A run took 44 seconds here with the release build, and 59 with a dev build. The build of the image of the tools takes
 about a minute the first time.
 
+## Zone transfers over TLS (XoT)
+
+```bash
+./tools/differential/run.sh --xot
+```
+
+`--xot` carries AXFR and IXFR over TLS between this server and BIND 9.20 (RFC 9103), on loopback, in the network of the
+host. This server answers plain DNS on 127.0.0.1:5300 and DNS over TLS on 127.0.0.1:5303 (`--tls-ours`). BIND answers on
+127.0.0.1:5301, over TLS on 5304 (`--tls-theirs`) and, with a client certificate asked for, on 5305. A refusal of BIND, or a
+refusal of this server for another reason than the one named, fails the run with status 1: no case is chosen while it runs.
+`openssl` makes the certificate of BIND and one that is wrong on purpose, into the scratch, for two days. The certificate
+of this server is its own, from `tls_self_signed = true` and `tls_server_name = "ns1.xot.test"`, a leaf that signs itself.
+The run copies its `chain.pem` out of the private state root, where `pki/self-signed/current` names the directory, and BIND
+takes that file as its authority (`ca-file`, with `remote-hostname`). Each zone is a revision of its own. The run takes two
+phases, each with a server of its own and a state root of its own.
+
+**Phase A: this server is the primary, BIND is the secondary.** Every rule is `from = ["127.0.0.0/8"]` with
+`encrypted = true`, and each zone of BIND has a `transfer-source` of its own (127.0.1.1 and on), because one address starts
+6 transfers a minute.
+
+- The first copy. BIND takes `example.test` and `sub.example.test` over TLS, and `xotkey.test` under a TSIG key over TLS.
+  The rule of `sub.example.test` names the pin of the key that BIND shows (`client_certificate`, mutual TLS), and BIND
+  shows it from its `tls` block. This server logs the pin as `client_key`, and every transfer it logs has `transport` `tls`.
+- A change. `tadoru zone change` adds a record to `example.test`. BIND must hold the new serial within 10 seconds, log the
+  NOTIFY, answer the record, and this server must log an IXFR. The refresh is an hour, and the SOA query of BIND goes over
+  TLS too, so nothing but the NOTIFY moves it.
+- The answers to `questions.txt` agree.
+- The denials, beside each pass. `dig +tls` with the client certificate of BIND gets NOERROR for `sub.example.test`, with
+  the wrong one and with none REFUSED. A plain IXFR of `example.test` is REFUSED with `this zone transfers over TLS or QUIC
+  alone`. A BIND that checks this server against the wrong authority logs `TLS peer certificate verification failed` and
+  loads nothing. A BIND with no client certificate gets REFUSED for `sub.example.test`. A BIND with the wrong secret of the
+  key gets REFUSED for `xotkey.test`. A BIND that asks for a plain AXFR of `example.test` gets REFUSED, and so does one that
+  asks for `xotkey.test` over TLS with no key. For each, this server logs no transfer to the address that BIND sends from.
+
+**Phase B: BIND is the primary, this server is the secondary.** BIND answers on its plain port for the questions and the
+updates, on 5304 over TLS with `allow-transfer port 5304 transport tls`, and on 5305 with `ca-file` set to the certificate
+of the client identity of this node, which the route `/api/node/transfer-identity` gives as `certificate`.
+
+- The first copy by AXFR of `example.test`, with `primary_pins` and no name, and of `sub.example.test` over 5305 with
+  `primary_client_certificate = true`, and of `xotkey.test` with `primary_key`. BIND logs the key of the transfer.
+- A change on BIND by `nsupdate` arrives by IXFR within 10 seconds, brought by the NOTIFY of BIND. The answers agree.
+- A plain IXFR from the plain port of BIND is REFUSED.
+- The zones that must not load, each with its reason in `last_try.detail`. `wrongpin.test` with a wrong pin: `tls-pin`.
+  `nocert.test` over 5305 with no client certificate: `tls-client-certificate`. `badkey.test` with another secret:
+  `tsig-badsig`, and BIND logs the BADSIG.
+- No clear text. A tripwire, `xot-tripwire.py`, holds UDP on both TLS ports of BIND for the whole phase and must see no
+  datagram. Then BIND stops, the tripwire takes its TCP port, and a new zone makes a try: the first octet of the connection
+  must be `0x16`, a TLS handshake. Port 53 needs a privilege and is not safe on a shared host, so the test of a plain
+  listener on port 53 stays with the tests of the server, and this run holds the TLS ports.
+
+BIND has no DoQ, so there is no case of QUIC here. `sockets.py` stops the run where either server listens beyond loopback,
+and with `--expect-tcp` it asks for each TLS port. The run takes about 20 seconds.
+
 ## The zone with an ANAME
 
 `zones/aname-test` holds an ANAME, which BIND reads in no file and which no transfer carries. So
@@ -401,11 +454,13 @@ records file, and holds it to what the zone reader finds.
 | `run.sh`        | Starts both servers, writes `named.conf`, and runs the comparison         |
 | `compare.py`    | Asks both servers with `dig` and compares the answers                     |
 | `bind-primary.sh` | The steps of the forms with BIND as the primary, which `run.sh` reads    |
-| `sockets.py`    | Reads where a server listens, for `--secondary`, `--bind-primary`, the catalog forms and `--tsig`, and refuses beyond loopback |
+| `sockets.py`    | Reads where a server listens, for `--secondary`, `--bind-primary`, the catalog forms, `--tsig` and `--xot`, and refuses beyond loopback |
 | `local-root.sh` | The steps of `--local-root`, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `catalog-consumer.sh` | The steps of the forms with BIND as a consumer of catalog zones, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `tsig.sh`       | The keys and the loads of `--tsig`, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `tsig-checks.sh` | The checks of `--tsig` after the loads, which `run.sh` reads after `tsig.sh` |
+| `xot.sh`        | The steps of `--xot`, which `run.sh` reads with the helpers of `bind-primary.sh` |
+| `xot-tripwire.py` | A listener of TCP and UDP that records the first octet of each connection and each datagram, for `--xot` |
 | `tsig/tool.py`  | The relay, the replay, the AXFR, the probe and the short MAC (`trunc`) of `--tsig`, on dnspython in the container of BIND |
 | `catalog-producer.sh` | The steps of the forms with BIND as the producer of catalog zones, which `run.sh` reads with the helpers of `bind-primary.sh` and `catalog-consumer.sh` |
 | `local-root/questions.txt` | The questions of `--local-root`: absolute names, each with `do tcp` |

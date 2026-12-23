@@ -14,6 +14,10 @@
 #   --theirs PORT   where BIND answers on 127.0.0.1. Default 5301
 #   --second PORT   where the second BIND of --bind-primary, or the second server of --catalog-cross,
 #                   answers on 127.0.0.1. Default 5302
+#   --tls-ours PORT where this server answers DNS over TLS on 127.0.0.1 in --xot. Default 5303
+#   --tls-theirs PORT
+#                   where BIND answers DNS over TLS on 127.0.0.1 in --xot, and PORT + 1 for the listener
+#                   that asks for a client certificate. Default 5304
 #   --base IMAGE    the image BIND is installed on. Default the Debian of bind/Dockerfile
 #   --exports       BIND serves what `tadoru zone export` prints for each zone, rather than the
 #                   files. named-checkzone reads each export, and it must warn about nothing that
@@ -95,6 +99,17 @@
 #                   the NOTIFY both ways, and the wire name of the truncated forms. BIND runs from
 #                   the image of tsig-record/, which adds its tools. It takes about 2 minutes, and
 #                   needs curl. tools/differential/README.md has each step.
+#   --xot           Zone transfers over TLS (XoT, RFC 9103) between this server and BIND, on loopback.
+#                   Phase A: this server is the primary on its own certificate, and BIND the secondary
+#                   of every zone over TLS, with a client certificate for one zone and a TSIG key for
+#                   another, a change that arrives by IXFR within 10 seconds, and BIND that fails in
+#                   each way (the wrong authority, no client certificate, the wrong secret, a plain
+#                   AXFR) and loads nothing. Phase B: BIND is the primary over TLS, and this server
+#                   the secondary by the pin of its key, with mutual TLS, a TSIG key, an IXFR, and
+#                   the zones that a wrong pin, no client certificate and a wrong secret refuse, each
+#                   with its reason. A tripwire sees no clear text at the TLS ports. BIND has no DoQ,
+#                   so no QUIC case. It needs curl, nsupdate and openssl, and a dig with +tls. It takes
+#                   about 20 seconds. tools/differential/README.md has each step.
 #   --catalog-cross The cross-check: this server is the producer of a catalog, and BIND on
 #                   127.0.0.1:THEIRS and a second scratch server on 127.0.0.1:SECOND both consume
 #                   it. Both must make each member, and a zone that joins within 10 seconds. It
@@ -114,6 +129,8 @@ BINARY="$repo/target/release/tadoru"
 OURS=5300
 THEIRS=5301
 SECOND=5302
+TLS_OURS=5303
+TLS_THEIRS=5304
 BASE=""
 EXPORTS=""
 SECONDARY=""
@@ -127,10 +144,15 @@ CATALOG_RUN=""
 PRODUCER=""
 PRODUCER_RUN=""
 TSIG=""
+XOT=""
 REPLIES="$repo/target/debug/examples/local_root_replies"
 REPLIES_PID=""
 # The relay of --tsig, a tool in the container of BIND.
 RELAY_PID=""
+# The tripwires of --xot.
+XOT_TRIP_UDP_PID=""
+XOT_TRIP_UDP_PID2=""
+XOT_TRIP_TCP_PID=""
 # The fake root servers of --local-root, and their network once it is made.
 ROOT_CONTAINERS=("tadoru-differential-root-a-$$" "tadoru-differential-root-b-$$")
 ROOT_NETWORK=""
@@ -167,6 +189,8 @@ while [ $# -gt 0 ]; do
 	--ours) OURS="$2"; shift 2 ;;
 	--theirs) THEIRS="$2"; shift 2 ;;
 	--second) SECOND="$2"; shift 2 ;;
+	--tls-ours) TLS_OURS="$2"; shift 2 ;;
+	--tls-theirs) TLS_THEIRS="$2"; shift 2 ;;
 	--base) BASE="$2"; shift 2 ;;
 	--exports) form "$1"; EXPORTS=1; shift ;;
 	--secondary) form "$1"; SECONDARY=1; shift ;;
@@ -182,6 +206,7 @@ while [ $# -gt 0 ]; do
 	--catalog-producer-control) form "$1"; PRODUCER=1; PRODUCER_RUN=scope; shift ;;
 	--catalog-cross) form "$1"; PRODUCER=1; PRODUCER_RUN=cross; shift ;;
 	--tsig) form "$1"; TSIG=1; shift ;;
+	--xot) form "$1"; XOT=1; shift ;;
 	--replies) REPLIES="$2"; shift 2 ;;
 	*) die "unknown option $1" ;;
 	esac
@@ -245,7 +270,8 @@ SECOND_PID=""
 # scratch directory, each part even where the one before it failed.
 stop() {
 	local pid
-	for pid in "$PID" "$REPLIES_PID" "$SECOND_PID" "$RELAY_PID"; do
+	for pid in "$PID" "$REPLIES_PID" "$SECOND_PID" "$RELAY_PID" \
+		"$XOT_TRIP_UDP_PID" "$XOT_TRIP_UDP_PID2" "$XOT_TRIP_TCP_PID"; do
 		if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
 			kill "$pid" 2>/dev/null || true
 			wait "$pid" 2>/dev/null || true
@@ -257,6 +283,19 @@ stop() {
 }
 trap stop EXIT
 trap 'stop; exit 130' INT TERM
+
+# Zone transfers over TLS with BIND: a run of its own, in xot.sh, which takes the helpers of
+# bind-primary.sh.
+if [ -n "$XOT" ]; then
+	[ "$TLS_OURS" != "$TLS_THEIRS" ] && [ "$TLS_OURS" != $((TLS_THEIRS + 1)) ] ||
+		die "--tls-ours and --tls-theirs name one port"
+	# shellcheck source=tools/differential/bind-primary.sh
+	. "$here/bind-primary.sh"
+	# shellcheck source=tools/differential/xot.sh
+	. "$here/xot.sh"
+	xot_run
+	exit 0
+fi
 
 # The TSIG keys of this server and of BIND: a run of its own, in tsig.sh and tsig-checks.sh, which
 # take the helpers of bind-primary.sh.
