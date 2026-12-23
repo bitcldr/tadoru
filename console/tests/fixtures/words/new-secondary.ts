@@ -71,7 +71,7 @@ export const NEW_SECONDARY_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "zones.convert.secondarySettings",
-    'A change of kind cannot set a shared key, certificate pins or a client certificate. For primaries over TLS or QUIC, set pins and a client certificate after the change in the panel "Primaries over TLS or QUIC" of the zone. Set a shared key in the zone.toml of the zone on the server.',
+    'A change of kind cannot set a shared key, certificate pins or a client certificate. For primaries over TLS or QUIC, set pins and a client certificate after the change in the panel "Connection to the primaries" of the zone. Set a shared key in the zone.toml of the zone on the server.',
   ],
   [
     "zones.convert.records.toPrimaryFromCopy",

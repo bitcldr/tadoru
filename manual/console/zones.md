@@ -366,7 +366,8 @@ The page of a primary zone has two tabs under the header:
 The address keeps the open tab and the search, so you can send a link or keep a bookmark.
 
 A secondary zone has the header, such as "Secondary. Serves its copy. Serial 1. 3 records.", the
-panel of its copy ([A secondary zone](#a-secondary-zone)), the panel "Transfers and NOTIFY"
+panel of its copy ([A secondary zone](#a-secondary-zone)), the panel "Connection to the primaries"
+([Connection to the primaries](#connection-to-the-primaries)), the panel "Transfers and NOTIFY"
 ([Transfers and NOTIFY](#transfers-and-notify)), and its records below. Nobody can change its
 records here, because they come from its primaries. A secondary catalog has the same panels. A stub zone has the header, such as "Stub,
 learned from its primaries.", and the panel below. It has no records and no download. An operator and an admin see the menu button with one item,
@@ -561,31 +562,47 @@ own:
 - "A refresh runs already, so the whole transfer did not start": the server does not keep the ask
   for later. Click again when the refresh ends.
 
-### Primaries over TLS or QUIC
+### Connection to the primaries
 
-A secondary zone can take its copy over DNS over TLS or DNS over QUIC. Its page then has the panel
-"Primaries over TLS or QUIC" under the panel of the copy. A zone with plain primaries has no such
-panel. A secondary catalog shows the same panel. Its settings are for its own copy, and also for
-each member that has no `primaries` in its own `zone.toml`, in its profile or in `[member]` of the
-catalog.
+A secondary zone takes its copy from its primaries over plain DNS, DNS over TLS or DNS over QUIC. The
+panel "Connection to the primaries" under the panel of the copy shows how the server checks them. A
+secondary catalog shows the same panel. Its settings are for its own copy, and also for each member that
+has no `primaries` in its own `zone.toml`, in its profile or in `[member]` of the catalog.
 
 - "Certificate pins of the primaries": the pins that the key of a primary must match, one on each
   line. A pin is the SHA-256 of the public key of a certificate in base64. With no pin, the server
-  checks the certificate of each primary against the trusted authorities of the machine.
+  checks the certificate of each primary against the trusted authorities of the machine. Plain DNS has
+  no certificate, so there the server checks nothing.
 - "Show a client certificate to the primaries": "On" or "Off". If it is on, this server shows its
   transfer identity to a primary that asks for a certificate.
 
-An operator and an admin see "Edit", which opens both settings at the right. A viewer sees the
-rows alone. To save a change:
+An operator and an admin see "Edit", which opens "Primaries" and both settings at the right. A viewer
+sees the rows alone. To save a change:
 
-1. Change the pins, one on each line, or the switch.
+1. Change the primaries or the pins, one on each line, or the switch. "Primaries" takes the same lines as
+   in "Add zone", such as `10.0.0.53` or `tls://ns1.corp.example (10.0.0.53)`.
 2. Click "Review". The panel shows the old and the new value of each setting that changes.
 3. Click "Save changes".
 
-A zone takes 8 pins at most. If you take all pins out, the server checks the certificates against
-the trusted authorities. If the server refuses a value, its words show under the field, or above the
-fields if they are about the primaries. The console does not change the primaries: change
-`primaries` of the `zone.toml`, as [A secondary over TLS or QUIC](../server/configuration.md#a-secondary-over-tls-or-quic) shows.
+One save sends the primaries, the pins and the certificate setting together, so the server never uses new
+primaries with old pins. A zone takes 1 to 8 primaries and 8 pins at most. Every primary uses TLS or QUIC,
+or none does. If you take all pins out, the server checks the certificates against the trusted
+authorities.
+
+To move a zone from TLS or QUIC to plain DNS, also empty the pins and turn the switch off, because plain
+DNS takes neither. The review then says that anyone on the way
+can read the records, and change them, unless a shared key signs the transfers. To move a
+zone to TLS or QUIC, write the new primaries and their pins in the same save. The server forwards no
+update of a zone with primaries over TLS or QUIC, as
+[A secondary over TLS or QUIC](../server/configuration.md#a-secondary-over-tls-or-quic) says. If the zone has
+a rule that forwards updates, the review of such a move says that they stop.
+
+If the server refuses a value, its words show under the field. If the primaries use TLS
+or QUIC before or after the save, the server does not say which primary is wrong, and its words show above
+the fields. Then compare each line of "Primaries" with that section. If you move a secondary catalog
+between plain DNS and TLS or QUIC, the lines can be correct and the server can still refuse the save. It can
+do so while a member of the catalog, a profile or `[member]` of it, or another secondary catalog of the server
+has primaries of the other kind. The review of such a move says this.
 
 A member of a secondary catalog takes its primaries, its pins and its certificate setting from that
 catalog, and a line in the panel says so. A save writes all three into the member itself. After
@@ -593,10 +610,11 @@ that, a change in the catalog, such as a new pin, no longer reaches the member. 
 gets a new key, change the pins in the `zone.toml` of the catalog, beside the `primaries` that the
 member takes: in its profile, in `[member]`, or in the own keys of the catalog. The panel on the page
 of the catalog changes its own keys alone. Such a member cannot take out all the pins that it has
-from its catalog, and the form says so.
+from its catalog, and the form says so. Each member also keeps the transport of its catalog: if the catalog
+uses TLS or QUIC, so must the primaries of the member, and the form says so.
 
 A member with its own primaries has its own pins and certificate setting too, and a line in the panel
-says so. A member with plain primaries shows a line about its primaries with no panel. To make the member take
+says so. For a member with plain primaries, the line names the primaries alone. To make the member take
 the settings of its catalog again, as an operator or an admin:
 
 1. Click "Give back to catalog" under the line. A question names what changes.
@@ -614,8 +632,8 @@ names it. The other settings of the member stay too.
 
 A save on a secondary catalog also changes how the server asks the primaries for each member that has
 no `primaries` in its own `zone.toml`, in its profile or in `[member]`. If a pin is
-wrong, the transfers of all these members fail. After the save, the catalog needs a new full copy.
-Until that copy loads, the catalog adds, changes and removes no member, and its members stay as they
+wrong, the transfers of all these members fail. If its primaries use TLS or
+QUIC after the save, the catalog needs a new full copy. Until that copy loads, the catalog adds, changes and removes no member, and its members stay as they
 are. The form and the review say this before you save.
 
 ## A catalog zone
@@ -1605,9 +1623,8 @@ Each new kind has the fields of "Add zone":
 - "Secondary": "Primaries", as in "Add zone". For a stub that learned its servers, the field starts
   with the primaries of the stub. A change of kind cannot set a shared key, certificate pins or a
   client certificate, and the panel says so. For primaries over TLS or QUIC, set
-  pins and a client certificate after the change in the panel "Primaries over TLS or QUIC" of the zone. A
-  zone with plain primaries has no such panel, and takes neither. Set a shared key as `primary_key` in the
-  `zone.toml` of the zone on the server.
+  pins and a client certificate after the change in the panel "Connection to the primaries" of the zone.
+  Set a shared key as `primary_key` in the `zone.toml` of the zone on the server.
 
 A secondary zone that becomes a primary zone keeps the records of its copy, and you can then change
 them. So its form has no "Name server" and no "Addresses of the name server". The server takes out a

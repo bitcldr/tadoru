@@ -1,4 +1,4 @@
-// The panel "Primaries over TLS or QUIC" and its drawer, PrimaryCheckPanel of
+// The panel "Connection to the primaries" and its drawer, PrimaryCheckPanel of
 // features/zones/secondary-check/, as the route /zones/<id>/ draws them.
 import assert from "node:assert/strict"
 
@@ -21,6 +21,7 @@ const words = (key: string, values: Record<string, string> = {}) =>
 const PIN = "mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8="
 const PRIMARY = "tls://ns1.corp.example (10.0.0.53)"
 const TITLE = "zones.primaryCheck.title"
+const PRIMARIES = "zones.stub.primaries"
 const PINS = "zones.newSecondary.pins"
 const CERTIFICATE = "zones.newSecondary.clientCertificate"
 
@@ -32,6 +33,7 @@ const SECONDARY = {
   update_forward: null,
   state: "unloaded",
 }
+const PLAIN = { ...SECONDARY, primaries: ["10.0.0.53:53"], primary_pins: null }
 const ZONE = {
   id: "sec",
   name: "sec.test.",
@@ -86,7 +88,8 @@ async function openDrawer() {
   const press = (key: string) => user.click(within(drawer).getByRole("button", { name: words(key) }))
   const pins = () => within(drawer).getByRole("textbox", { name: words(PINS) })
   const certificate = () => within(drawer).getByRole("switch", { name: words(CERTIFICATE) })
-  return { user, drawer, press, pins, certificate }
+  const primaries = () => within(drawer).getByRole("textbox", { name: words(PRIMARIES) })
+  return { user, drawer, press, primaries, pins, certificate }
 }
 
 async function sentOf(calls: Awaited<ReturnType<typeof showPage>>) {
@@ -110,12 +113,14 @@ test("a zone with no pin says how the server checks its primaries", async () => 
   assert.equal(row(CERTIFICATE), words("settings.on"))
 })
 
-test("a zone with plain primaries has no panel", async () => {
-  await showPage({ ...ZONE, secondary: { ...SECONDARY, primaries: ["10.0.0.53:53"], primary_pins: null } })
-  assert.equal(screen.queryByText(words(TITLE)) === null, true)
+test("a zone with plain primaries says that the server checks no certificate", async () => {
+  await showPage({ ...ZONE, secondary: PLAIN })
+  assert.equal(screen.getByText(words(TITLE)).isConnected, true)
+  assert.equal(row(PINS), words("zones.primaryCheck.plainNoPins"))
+  assert.equal(row(CERTIFICATE), words("settings.off"))
 })
 
-test("a save sends the changed setting alone with the tag of the read, after the review", async () => {
+test("a save sends the three settings with the tag of the read, after the review", async () => {
   const calls = await showPage(ZONE)
   const { user, drawer, press, certificate } = await openDrawer()
   assert.equal(within(drawer).queryByText(words("zones.primaryCheck.leavesCatalog")) === null, true)
@@ -124,7 +129,10 @@ test("a save sends the changed setting alone with the tag of the read, after the
   assert.equal(within(drawer).queryByText(words(PINS)) === null, true)
   assert.equal(within(drawer).getByText(words(CERTIFICATE)).isConnected, true)
   await press("settings.save")
-  assert.deepEqual(await sentOf(calls), { body: { primary_client_certificate: true }, tag: '"7.zone"' })
+  assert.deepEqual(await sentOf(calls), {
+    body: { primaries: [PRIMARY], primary_pins: [PIN], primary_client_certificate: true },
+    tag: '"7.zone"',
+  })
   await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true))
 })
 
@@ -193,7 +201,19 @@ test("a change that came first keeps the inputs and says so", async () => {
   assert.equal(certificate().getAttribute("aria-checked"), "true")
 })
 
-const LINES = ["fromCatalog", "fromCatalogPlain", "ownSettings", "ownPlain", "leavesCatalog", "reachesMembers"]
+const LINES = [
+  "fromCatalog",
+  "fromCatalogPlain",
+  "ownSettings",
+  "ownPlain",
+  "leavesCatalog",
+  "leavesCatalogPlain",
+  "reachesMembers",
+  "membersWait",
+  "losesEncryption",
+  "stopsForwards",
+  "oneTransport",
+]
 const linesOf = () => LINES.filter((line) => screen.queryByText(words(`zones.primaryCheck.${line}`)) !== null)
 
 // The lines of the page, then those of the form over it, then those of the review over it.
@@ -210,7 +230,44 @@ async function linesOfSteps(zone: object) {
 
 test("a secondary catalog says in the form and in the review that a save reaches its members", async () => {
   const steps = await linesOfSteps({ ...ZONE, kind: "secondary_catalog" })
-  assert.deepEqual(steps, [[], ["reachesMembers"], ["reachesMembers"]])
+  assert.deepEqual(steps, [[], ["reachesMembers", "membersWait"], ["reachesMembers", "membersWait"]])
+})
+
+// The lines of the form, then those of the review, after these primaries take the place of the old ones.
+async function linesAfter(zone: object, typed: string) {
+  await showPage(zone)
+  const { user, press, primaries } = await openDrawer()
+  await user.clear(primaries())
+  await user.type(primaries(), typed)
+  const form = linesOf()
+  await press("zones.transfers.review")
+  return [form, linesOf()]
+}
+
+test("a plain catalog that stays plain makes no member wait", async () => {
+  const lines = await linesAfter({ ...ZONE, kind: "secondary_catalog", secondary: PLAIN }, "10.0.0.54")
+  assert.deepEqual(lines, [["reachesMembers"], ["reachesMembers"]])
+})
+
+test("a plain catalog that moves to TLS says that its members wait, and what can hold it back", async () => {
+  const lines = await linesAfter({ ...ZONE, kind: "secondary_catalog", secondary: PLAIN }, PRIMARY)
+  assert.deepEqual(lines, [
+    ["reachesMembers", "membersWait"],
+    ["reachesMembers", "membersWait", "oneTransport"],
+  ])
+})
+
+test("a plain member of a catalog reads of its primaries alone", async () => {
+  const lines = await linesAfter({ ...MEMBER, secondary: PLAIN }, "10.0.0.54")
+  assert.deepEqual(lines, [
+    ["fromCatalogPlain", "leavesCatalogPlain"],
+    ["fromCatalogPlain", "leavesCatalogPlain"],
+  ])
+})
+
+test("a move to TLS of a zone that forwards updates says that they stop", async () => {
+  const forward = { ...PLAIN, update_forward: [{ key: ["ddns.example"] }] }
+  assert.deepEqual(await linesAfter({ ...ZONE, secondary: forward }, PRIMARY), [[], ["stopsForwards"]])
 })
 
 test("a zone of no catalog has no line about a catalog", async () => {
@@ -271,7 +328,6 @@ test("a save again after an unknown outcome sends the same body under the same k
 })
 
 const APART = { ...MEMBER, member: { ...MEMBER.member, set_here: ["primaries"] } }
-const PLAIN = { ...SECONDARY, primaries: ["10.0.0.53:53"], primary_pins: null }
 const GIVE_BACK = words("zones.primaryCheck.return")
 const giveBack = () => screen.queryByRole("button", { name: GIVE_BACK })
 
@@ -296,9 +352,8 @@ for (const [who, zone, viewer, shown] of [
     assert.equal(giveBack() !== null, shown)
   })
 
-test("a member with plain primaries of its own has the line and the button with no panel", async () => {
+test("a member with plain primaries of its own has the line and the button", async () => {
   await showPage({ ...APART, secondary: PLAIN })
-  assert.equal(screen.queryByText(words(TITLE)) === null, true)
   assert.deepEqual(linesOf(), ["ownPlain"])
   assert.equal(giveBack() !== null, true)
 })
@@ -439,4 +494,63 @@ test("a return after an earlier one with an unknown outcome that landed has a ne
   const sent = callsTo(calls, "PATCH", "/api/zones/sec").map((call) => headersOf(call).get("Idempotency-Key"))
   assert.equal(sent.length, 3)
   assert.equal(new Set(sent).size, 3)
+})
+
+test("a move of the primaries to TLS sends them with the pins, after a review of both", async () => {
+  const calls = await showPage({ ...ZONE, secondary: PLAIN })
+  const { user, drawer, press, primaries, pins } = await openDrawer()
+  await user.clear(primaries())
+  await user.type(primaries(), PRIMARY)
+  await user.type(pins(), PIN)
+  await press("zones.transfers.review")
+  const changed = within(drawer).getAllByRole("heading", { level: 3 })
+  assert.deepEqual(
+    changed.map((heading) => heading.textContent),
+    [words(PRIMARIES), words(PINS)],
+  )
+  assert.equal(within(drawer).queryByText(words("zones.primaryCheck.losesEncryption")) === null, true)
+  await press("settings.save")
+  const { body } = await sentOf(calls)
+  assert.deepEqual(body, { primaries: [PRIMARY], primary_pins: [PIN], primary_client_certificate: false })
+})
+
+test("a move to plain DNS stops at the pins, then the review says what is lost", async () => {
+  const calls = await showPage(ZONE)
+  const { user, drawer, press, primaries, pins } = await openDrawer()
+  await user.clear(primaries())
+  await user.type(primaries(), "10.0.0.53")
+  await press("zones.transfers.review")
+  assert.equal(within(drawer).getByText(words("zones.newSecondary.plainPins")).isConnected, true)
+  await waitFor(() => assert.equal(document.activeElement?.id, pins().id))
+  await user.clear(pins())
+  await press("zones.transfers.review")
+  assert.equal(within(drawer).getByText(words("zones.primaryCheck.losesEncryption")).isConnected, true)
+  await press("settings.save")
+  const { body } = await sentOf(calls)
+  assert.deepEqual(body, { primaries: ["10.0.0.53"], primary_pins: null, primary_client_certificate: null })
+})
+
+test("no primary stops before the review, with the words and the focus at the primaries", async () => {
+  const calls = await showPage(ZONE)
+  const { user, drawer, press, primaries } = await openDrawer()
+  await user.clear(primaries())
+  await press("zones.transfers.review")
+  const error = within(drawer).getByText(words("zones.primaryCheck.noPrimaries"))
+  assert.equal(primaries().getAttribute("aria-describedby")?.split(" ").includes(error.id), true)
+  await waitFor(() => assert.equal(document.activeElement?.id, primaries().id))
+  assert.equal(callsTo(calls, "PATCH", "/api/zones/sec").length, 0)
+})
+
+test("a refusal of one plain primary shows under the primaries with its line", async () => {
+  const detail = '"nonsense" is not an address.'
+  const calls = await showPage({ ...ZONE, secondary: PLAIN }, { saved: refuse("primaries[1]", detail) })
+  const { user, drawer, press, primaries } = await openDrawer()
+  await user.type(primaries(), "{Enter}nonsense")
+  await press("zones.transfers.review")
+  await press("settings.save")
+  assert.deepEqual((await sentOf(calls)).body, { primaries: ["10.0.0.53:53", "nonsense"] })
+  const said = words("zones.refusedEntry", { title: "Invalid configuration", entry: "2", detail })
+  const error = await within(drawer).findByText(said)
+  assert.equal(primaries().getAttribute("aria-describedby")?.split(" ").includes(error.id), true)
+  await waitFor(() => assert.equal(document.activeElement?.id, primaries().id))
 })

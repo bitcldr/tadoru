@@ -12,6 +12,7 @@ import { revisionOf } from "@/lib/drafts/draft"
 import { textOf } from "@/lib/phrase"
 import { withoutFinalDot } from "@/lib/record-line"
 import type { LeaveStep } from "@/features/zones/catalog/catalog"
+import { ListField } from "@/features/zones/list-field"
 import { fieldRefusal } from "@/features/zones/outcome"
 import { PanelItem, PanelList } from "@/features/zones/panel-parts"
 import { PrimaryCheckFields } from "@/features/zones/primary-check-fields"
@@ -20,8 +21,10 @@ import {
   type CheckBody,
   checkBody,
   checkEdited,
-  checkError,
+  checkErrors,
+  type CheckField,
   checkInputs,
+  type CheckInputs,
   type CheckLine,
   checkLines,
   type CheckPlace,
@@ -31,17 +34,21 @@ import {
   checkReview,
   type CheckStep,
   checkStep,
+  firstError,
+  moveLines,
   RETURN_BODY,
   type ReturnBody,
   returnLines,
   returnStep,
-  SAVE_LINES,
+  saveLines,
   scopeOf,
   scopeWords,
 } from "@/features/zones/secondary-check/check"
+import { linesOf } from "@/features/zones/transfers/transfers"
 import { useForgetLanded, useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
 import { ZoneQuestion } from "@/features/zones/zone-question"
 
+const PRIMARIES_ID = "primary-check-primaries"
 const PINS_ID = "primary-check-pins"
 const CERTIFICATE_ID = "primary-check-certificate"
 const PROBLEM_ID = "primary-check-problem"
@@ -52,42 +59,42 @@ const REVIEW_BUTTON_ID = "primary-check-review-button"
 
 // The field, or the lines above the fields, that takes the focus after a refusal.
 const PLACE_IDS: Record<CheckPlace, string> = {
+  primaries: PRIMARIES_ID,
   pins: PINS_ID,
   clientCertificate: CERTIFICATE_ID,
   above: PROBLEM_ID,
 }
 
-// The labels are those of the two fields, so the panel, the review and the form use one name.
-const LABELS = { pins: "zones.newSecondary.pins", clientCertificate: "zones.newSecondary.clientCertificate" } as const
+// The labels are those of the fields, so the panel, the review and the form use one name.
+const LABELS = {
+  primaries: "zones.stub.primaries",
+  pins: "zones.newSecondary.pins",
+  clientCertificate: "zones.newSecondary.clientCertificate",
+} as const
 
-// The panel "Primaries over TLS or QUIC" of a secondary zone: the pins that check its primaries,
-// and whether this server shows them its client certificate. A zone with plain primaries has no
-// panel, and a member with plain primaries shows the line about its catalog alone. An
-// `operator` or an `admin` gets "Edit", as in the panel "Transfers and NOTIFY", and a viewer sees the
-// rows alone.
+// The panel "Connection to the primaries" of a secondary zone: the pins that check its primaries, and
+// whether this server shows them its client certificate. The primaries stand in the panel of the copy
+// above, and "Edit" opens all three. An `operator` or an `admin` gets "Edit", as in the panel "Transfers
+// and NOTIFY", and a viewer sees the rows alone.
 export function PrimaryCheckPanel({ zone, tag }: { zone: ZoneRow; tag: string | undefined }) {
   // A new object for each read of the zone alone, so the form sees a new read as such.
   const read = useMemo(() => checkRead(zone), [zone])
   const canEdit = canChangeCheck(useSession()?.identity.role ?? null)
-  const scope = scopeOf(zone.kind, zone.member)
   const [asking, setAsking] = useState(false)
   const line = useRef<HTMLParagraphElement>(null)
   const returnButton = useRef<HTMLButtonElement>(null)
+  if (read === null) return null
   const scopeLine = (
     <ScopeLine
       words={scopeWords(zone)}
       line={line}
       button={returnButton}
-      onReturn={canEdit && scope === "apart" ? () => setAsking(true) : null}
+      onReturn={canEdit && read.scope === "apart" ? () => setAsking(true) : null}
     />
   )
   return (
     <>
-      {read !== null ? (
-        <Panel zone={zone} read={read} tag={tag} canEdit={canEdit} scopeLine={scopeLine} />
-      ) : zone.member !== undefined ? (
-        <div className="rounded-lg border p-4 text-sm">{scopeLine}</div>
-      ) : null}
+      <Panel zone={zone} read={read} tag={tag} canEdit={canEdit} scopeLine={scopeLine} />
       {/* The question stays while a read shows that its change landed, so a second send after an
           unknown outcome gets its answer. */}
       {canEdit && zone.member !== undefined ? (
@@ -205,11 +212,13 @@ function Panel({ zone, read, tag, canEdit, scopeLine }: PanelProps) {
       className="gap-4 text-sm"
     >
       <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-[10rem_1fr]">
-        {checkLines(read).map((line) => (
-          <PanelItem key={line.row} label={t(LABELS[line.row])}>
-            <Value line={line} />
-          </PanelItem>
-        ))}
+        {checkLines(read).map((line) =>
+          line.row === "primaries" ? null : (
+            <PanelItem key={line.row} label={t(LABELS[line.row])}>
+              <Value line={line} />
+            </PanelItem>
+          ),
+        )}
       </dl>
       {scopeLine}
       {canEdit ? (
@@ -226,12 +235,27 @@ function Panel({ zone, read, tag, canEdit, scopeLine }: PanelProps) {
   )
 }
 
-// The pins, one on each line, or how the server checks a primary with no pin. The switch as "On"
+// The primaries. The pins, one on each line, or how the server checks a primary with no pin. The switch as "On"
 // or "Off".
 function Value({ line }: { line: CheckLine }) {
   const { t } = useTranslation()
   if (line.row === "clientCertificate") return t(line.on ? "settings.on" : "settings.off")
-  return line.pins.length > 0 ? <PanelList items={line.pins} /> : t("zones.primaryCheck.noPins")
+  if (line.row === "primaries") return <PanelList items={line.primaries} />
+  if (line.pins.length > 0) return <PanelList items={line.pins} />
+  return t(line.plain ? "zones.primaryCheck.plainNoPins" : "zones.primaryCheck.noPins")
+}
+
+// What a save does past the settings of this zone, one paragraph for each line.
+function OchreLines({ lines }: { lines: string[] }) {
+  const { t } = useTranslation()
+  if (lines.length === 0) return null
+  return (
+    <div className="text-ochre flex flex-col gap-2 text-sm">
+      {lines.map((line) => (
+        <p key={line}>{t(line)}</p>
+      ))}
+    </div>
+  )
 }
 
 // What the drawer shows after a save, as in the drawer of the transfers.
@@ -250,7 +274,7 @@ type FormProps = {
   onSave: (body: CheckBody) => Promise<CheckStep | null>
 }
 
-// The form of the two settings, then its review in the same drawer. The form lives inside the
+// The form of the three settings, then its review in the same drawer. The form lives inside the
 // drawer, so each open starts from the read.
 function CheckForm({ onClose, read, tag, saving, onSave }: FormProps) {
   const { t } = useTranslation()
@@ -263,7 +287,7 @@ function CheckForm({ onClose, read, tag, saving, onSave }: FormProps) {
     setInputs(checkRebase(opened, read, inputs))
   }
   const [view, setView] = useState<"form" | "review">("form")
-  // After the first "Review", the check follows each change of the pins.
+  // After the first "Review", the check follows each change.
   const [checked, setChecked] = useState(false)
   const [shown, setShown] = useState<Shown>({ kind: "none" })
   const [focus, setFocus] = useState<{ id: string; count: number } | null>(null)
@@ -272,7 +296,7 @@ function CheckForm({ onClose, read, tag, saving, onSave }: FormProps) {
     if (focus !== null) document.getElementById(focus.id)?.focus()
   }, [focus])
 
-  const error = checked ? checkError(read, inputs) : null
+  const errors = checked ? checkErrors(read, inputs) : {}
   const edited = checkEdited(read, inputs)
   // After an unknown outcome the same body goes again, so its key gets the first answer.
   const sent = shown.kind === "unknown" ? shown.body : null
@@ -282,7 +306,8 @@ function CheckForm({ onClose, read, tag, saving, onSave }: FormProps) {
   function onReview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setChecked(true)
-    if (checkError(read, inputs) !== null) return focusOn(PINS_ID)
+    const place = firstError(checkErrors(read, inputs))
+    if (place !== null) return focusOn(PLACE_IDS[place])
     setView("review")
     focusOn(REVIEW_ID)
   }
@@ -316,10 +341,6 @@ function CheckForm({ onClose, read, tag, saving, onSave }: FormProps) {
         {t("zones.transfers.moved", { revision: movedRevision })}
       </p>
     ) : null
-  // What a save does past the two settings: it cuts a member off from its catalog, or it reaches the
-  // members of a catalog. The line stands in the form and in the review.
-  const saveKey = SAVE_LINES[read.scope]
-  const saveLine = saveKey === undefined ? null : <p className="text-ochre text-sm">{t(saveKey)}</p>
 
   // Each view has its own key, so a change of view mounts a new footer.
   if (view === "review") {
@@ -332,7 +353,7 @@ function CheckForm({ onClose, read, tag, saving, onSave }: FormProps) {
               {t("zones.edit.unknown")}
             </p>
           ) : null}
-          {saveLine}
+          <OchreLines lines={[...saveLines(read, body), ...moveLines(read, body)]} />
           {changes.length > 0 ? (
             <ul id={REVIEW_ID} tabIndex={-1} className="divide-y rounded-lg border text-sm outline-none">
               {changes.map((change) => (
@@ -380,24 +401,37 @@ function CheckForm({ onClose, read, tag, saving, onSave }: FormProps) {
   }
 
   const refusal = shown.kind === "refused" ? shown : null
-  const refusedAt = (place: CheckPlace) =>
-    refusal?.place === place ? fieldRefusal(refusal.problem, read.primaries, t) : null
+  // Under a field: the check of the console first, else the words of the server.
+  const wordsAt = (place: CheckField) => {
+    const error = errors[place]
+    if (error !== undefined) return textOf(error, t)
+    return refusal?.place === place ? fieldRefusal(refusal.problem, linesOf(inputs.primaries), t) : null
+  }
+  function onInputs(change: Partial<CheckInputs>) {
+    setInputs({ ...inputs, ...change })
+    // The words of the server under a field go with the next edit, and so does the line of an
+    // unknown outcome, which holds for the body sent.
+    if ((refusal !== null && refusal.place !== "above") || shown.kind === "unknown") setShown({ kind: "none" })
+  }
   return (
     <form key={view} onSubmit={onReview} noValidate className="flex min-h-0 flex-1 flex-col">
       <FormDrawerBody className="gap-6">
         {refusal?.place === "above" ? <ProblemLines problem={refusal.problem} id={PROBLEM_ID} /> : null}
         {movedLine}
-        {saveLine}
+        <OchreLines lines={saveLines(read, body)} />
+        <ListField
+          id={PRIMARIES_ID}
+          label={LABELS.primaries}
+          help="zones.newSecondary.primariesHelp"
+          value={inputs.primaries}
+          onChange={(primaries) => onInputs({ primaries })}
+          error={wordsAt("primaries")}
+        />
         <PrimaryCheckFields
           value={inputs}
-          onChange={(change) => {
-            setInputs({ ...inputs, ...change })
-            // The words of the server under a field go with the next edit, and so does the line of
-            // an unknown outcome, which holds for the body sent.
-            if ((refusal !== null && refusal.place !== "above") || shown.kind === "unknown") setShown({ kind: "none" })
-          }}
-          pinsError={error === null ? refusedAt("pins") : textOf(error, t)}
-          certificateError={refusedAt("clientCertificate")}
+          onChange={onInputs}
+          pinsError={wordsAt("pins")}
+          certificateError={wordsAt("clientCertificate")}
           pinsId={PINS_ID}
           certificateId={CERTIFICATE_ID}
         />

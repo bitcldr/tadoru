@@ -1,4 +1,4 @@
-// The rules of the panel "Primaries over TLS or QUIC": features/zones/secondary-check/check.ts.
+// The rules of the panel "Connection to the primaries": features/zones/secondary-check/check.ts.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
@@ -6,17 +6,21 @@ import {
   canChangeCheck,
   checkBody,
   checkEdited,
-  checkError,
+  checkErrors,
   checkInputs,
+  type CheckInputs,
   type CheckPlace,
   type CheckRead,
   checkRead,
   checkRebase,
   checkReview,
   checkStep,
+  firstError,
+  moveLines,
   RETURN_BODY,
   returnLines,
   returnStep,
+  saveLines,
 } from "../../../../features/zones/secondary-check/check.ts"
 import type { SecondaryRow, ZoneRow } from "../../../../lib/api/zones.ts"
 
@@ -24,7 +28,17 @@ const PIN = "mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8="
 const NEXT_PIN = "Rk3v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8="
 const PRIMARY = "tls://ns1.corp.example (10.0.0.53)"
 
-const READ: CheckRead = { primaries: [PRIMARY], pins: [PIN], clientCertificate: false, scope: "zone" }
+const OTHER = "quic://ns2.corp.example (10.0.0.54)"
+const PLAIN = "10.0.0.53:53"
+
+const READ: CheckRead = { primaries: [PRIMARY], pins: [PIN], clientCertificate: false, scope: "zone", forwards: false }
+const PLAIN_READ: CheckRead = {
+  primaries: [PLAIN],
+  pins: null,
+  clientCertificate: false,
+  scope: "zone",
+  forwards: false,
+}
 const MEMBER: CheckRead = { ...READ, scope: "inherits" }
 
 function zone(primaries: string[], more: Partial<ZoneRow> = {}): Pick<ZoneRow, "kind" | "secondary" | "member"> {
@@ -38,13 +52,12 @@ function zone(primaries: string[], more: Partial<ZoneRow> = {}): Pick<ZoneRow, "
   return { kind: "secondary", secondary, ...more }
 }
 
-test("a zone with TLS or QUIC primaries has the two settings, and a zone with plain ones has none", () => {
-  const read = { primaries: [PRIMARY], pins: [PIN], clientCertificate: true, scope: "zone" }
+test("each secondary zone has the three settings, and a zone that copies nothing has none", () => {
+  const read = { primaries: [PRIMARY], pins: [PIN], clientCertificate: true, scope: "zone", forwards: false }
   assert.deepEqual(checkRead(zone([PRIMARY])), read)
   assert.deepEqual(checkRead(zone([PRIMARY], { kind: "secondary_catalog" })), { ...read, scope: "catalog" })
-  assert.deepEqual(checkRead(zone(["quic://10.0.0.53"]))?.primaries, ["quic://10.0.0.53"])
-  assert.equal(checkRead(zone(["10.0.0.53:53"])), null)
-  assert.equal(checkRead(zone([PRIMARY], { kind: "local_root" })), null)
+  assert.deepEqual(checkRead(zone([PLAIN])), { ...read, primaries: [PLAIN] })
+  assert.equal(checkRead({ ...zone([PRIMARY]), kind: "primary" }), null)
   assert.equal(checkRead({ kind: "secondary" }), null)
 })
 
@@ -61,74 +74,189 @@ test("a viewer cannot change the settings", () => {
   assert.equal(canChangeCheck("admin"), true)
 })
 
-test("the body has only the settings that changed", () => {
+test("a change of one setting sends the three together, and no change sends nothing", () => {
   const inputs = checkInputs(READ)
+  const all = { primaries: [PRIMARY], primary_pins: [PIN], primary_client_certificate: false }
   assert.deepEqual(checkBody(READ, inputs), {})
   // Space and empty lines change nothing.
-  assert.equal(checkEdited(READ, { ...inputs, pins: `\n  ${PIN} \n` }), false)
-  assert.deepEqual(checkBody(READ, { ...inputs, pins: `${PIN}\n${NEXT_PIN}` }), { primary_pins: [PIN, NEXT_PIN] })
-  assert.deepEqual(checkBody(READ, { ...inputs, pins: "" }), { primary_pins: null })
-  assert.deepEqual(checkBody(READ, { ...inputs, clientCertificate: true }), { primary_client_certificate: true })
-})
-
-test("a member that takes its primaries from its catalog sends the three settings", () => {
-  const inputs = checkInputs(MEMBER)
-  assert.deepEqual(checkBody(MEMBER, inputs), {})
-  assert.deepEqual(checkBody(MEMBER, { ...inputs, clientCertificate: true }), {
-    primaries: [PRIMARY],
-    primary_pins: [PIN],
+  assert.equal(checkEdited(READ, { ...inputs, primaries: ` ${PRIMARY}\n\n`, pins: `\n  ${PIN} \n` }), false)
+  assert.deepEqual(checkBody(READ, { ...inputs, primaries: OTHER }), { ...all, primaries: [OTHER] })
+  assert.deepEqual(checkBody(READ, { ...inputs, pins: `${PIN}\n${NEXT_PIN}` }), {
+    ...all,
+    primary_pins: [PIN, NEXT_PIN],
+  })
+  assert.deepEqual(checkBody(READ, { ...inputs, pins: "" }), { ...all, primary_pins: null })
+  assert.deepEqual(checkBody(READ, { ...inputs, clientCertificate: true }), {
+    ...all,
     primary_client_certificate: true,
   })
-  // Off goes as false: the server reads a null as the value of the catalog.
+})
+
+test("a move to plain DNS takes out both other settings, and a move to TLS sets them", () => {
+  assert.deepEqual(checkBody(READ, { primaries: PLAIN, pins: "", clientCertificate: false }), {
+    primaries: [PLAIN],
+    primary_pins: null,
+    primary_client_certificate: null,
+  })
+  assert.deepEqual(checkBody(PLAIN_READ, { primaries: PRIMARY, pins: PIN, clientCertificate: false }), {
+    primaries: [PRIMARY],
+    primary_pins: [PIN],
+    primary_client_certificate: false,
+  })
+})
+
+test("a zone that stays on plain DNS sends its primaries alone, so the server can name the wrong one", () => {
+  const body = checkBody(PLAIN_READ, { primaries: `${PLAIN}\n10.0.0.54`, pins: "", clientCertificate: false })
+  assert.deepEqual(body, { primaries: [PLAIN, "10.0.0.54"] })
+})
+
+test("the switch of a member that takes its primaries from its catalog goes off as false, never as null", () => {
   const shown = { ...MEMBER, clientCertificate: true }
-  assert.equal(checkBody(shown, { pins: PIN, clientCertificate: false }).primary_client_certificate, false)
+  assert.equal(checkBody(shown, { ...checkInputs(shown), clientCertificate: false }).primary_client_certificate, false)
   const chain = { ...MEMBER, pins: null }
-  assert.equal(checkBody(chain, { pins: "", clientCertificate: true }).primary_pins, null)
+  assert.equal(checkBody(chain, { ...checkInputs(chain), clientCertificate: true }).primary_pins, null)
 })
 
 test("a member that drops the pins of its catalog sends an empty list, which the server refuses", () => {
-  assert.deepEqual(checkBody(MEMBER, { pins: "", clientCertificate: false }), {
+  assert.deepEqual(checkBody(MEMBER, { ...checkInputs(MEMBER), pins: "" }), {
     primaries: [PRIMARY],
     primary_pins: [],
     primary_client_certificate: false,
   })
 })
 
+const errorKeys = (read: CheckRead, change: Partial<CheckInputs>) =>
+  Object.fromEntries(
+    Object.entries(checkErrors(read, { ...checkInputs(read), ...change })).map(([place, { key }]) => [place, key]),
+  )
+
 test("a member of a catalog with pins needs one pin, and every other zone can have none", () => {
-  const none = { pins: " \n", clientCertificate: false }
-  assert.deepEqual(checkError(MEMBER, none), { key: "zones.primaryCheck.memberNeedsPin", values: {} })
-  assert.equal(checkError({ ...MEMBER, pins: null }, none), null)
-  for (const scope of ["zone", "catalog", "apart"] as const) assert.equal(checkError({ ...READ, scope }, none), null)
+  const none = { pins: " \n" }
+  assert.deepEqual(errorKeys(MEMBER, none), { pins: "zones.primaryCheck.memberNeedsPin" })
+  assert.deepEqual(errorKeys({ ...MEMBER, pins: null }, none), {})
+  for (const scope of ["zone", "catalog", "apart"] as const) assert.deepEqual(errorKeys({ ...READ, scope }, none), {})
 })
 
-test("a zone has 8 pins at most", () => {
-  const pins = (count: number) => ({ pins: `${PIN}\n`.repeat(count), clientCertificate: false })
-  assert.equal(checkError(READ, pins(8)), null)
-  assert.deepEqual(checkError(READ, pins(9)), { key: "zones.primaryCheck.tooManyPins", values: { most: 8 } })
+test("a zone has 8 primaries and 8 pins at most, and one primary at least", () => {
+  assert.deepEqual(errorKeys(READ, { primaries: `${PRIMARY}\n`.repeat(8), pins: `${PIN}\n`.repeat(8) }), {})
+  const errors = checkErrors(READ, {
+    primaries: `${PRIMARY}\n`.repeat(9),
+    pins: `${PIN}\n`.repeat(9),
+    clientCertificate: false,
+  })
+  assert.deepEqual(errors, {
+    primaries: { key: "zones.primaryCheck.tooManyPrimaries", values: { most: 8 } },
+    pins: { key: "zones.primaryCheck.tooManyPins", values: { most: 8 } },
+  })
+  assert.deepEqual(errorKeys(READ, { primaries: " \n" }), { primaries: "zones.primaryCheck.noPrimaries" })
+})
+
+test("the primaries use one transport, and plain ones take neither a pin nor the certificate", () => {
+  const mixed = { primaries: "zones.primaryCheck.mixedPrimaries" }
+  assert.deepEqual(errorKeys(READ, { primaries: `${PRIMARY}\n${PLAIN}` }), mixed)
+  assert.deepEqual(errorKeys(READ, { primaries: PLAIN, clientCertificate: true }), {
+    pins: "zones.newSecondary.plainPins",
+    clientCertificate: "zones.newSecondary.plainCertificate",
+  })
+  assert.deepEqual(errorKeys(READ, { primaries: PLAIN, pins: "" }), {})
+  assert.deepEqual(errorKeys(PLAIN_READ, { primaries: "quic://10.0.0.53" }), {})
+})
+
+test("a member keeps the transport of its catalog, also with primaries of its own", () => {
+  for (const scope of ["inherits", "apart"] as const) {
+    const plain = { ...PLAIN_READ, scope }
+    assert.deepEqual(errorKeys(plain, { primaries: PRIMARY }), { primaries: "zones.primaryCheck.memberPlain" })
+    assert.deepEqual(errorKeys(plain, { primaries: "10.0.0.54" }), {})
+    const over = { ...READ, pins: null, scope }
+    assert.deepEqual(errorKeys(over, { primaries: PLAIN }), { primaries: "zones.primaryCheck.memberEncrypted" })
+    assert.deepEqual(errorKeys(over, { primaries: OTHER }), {})
+  }
+})
+
+test("the focus goes to the first field with an error", () => {
+  const error = { key: "k", values: {} }
+  assert.equal(firstError({ clientCertificate: error, pins: error, primaries: error }), "primaries")
+  assert.equal(firstError({ clientCertificate: error, pins: error }), "pins")
+  assert.equal(firstError({ clientCertificate: error }), "clientCertificate")
+  assert.equal(firstError({}), null)
+})
+
+const toPlain = { primaries: [PLAIN], primary_pins: null, primary_client_certificate: null }
+const toTls = { primaries: [PRIMARY], primary_pins: [PIN], primary_client_certificate: false }
+
+test("a catalog makes its members wait only where it ends on TLS or QUIC", () => {
+  const reaches = "zones.primaryCheck.reachesMembers"
+  const wait = "zones.primaryCheck.membersWait"
+  const over = { ...READ, scope: "catalog" } as const
+  const plain = { ...PLAIN_READ, scope: "catalog" } as const
+  assert.deepEqual(saveLines(over, {}), [reaches, wait])
+  assert.deepEqual(saveLines(over, { ...toTls, primaries: [OTHER] }), [reaches, wait])
+  assert.deepEqual(saveLines(over, toPlain), [reaches])
+  assert.deepEqual(saveLines(plain, {}), [reaches])
+  assert.deepEqual(saveLines(plain, { primaries: ["10.0.0.54"] }), [reaches])
+  assert.deepEqual(saveLines(plain, toTls), [reaches, wait])
+})
+
+test("a member that leaves its catalog reads of pins only where it has TLS or QUIC", () => {
+  assert.deepEqual(saveLines(MEMBER, {}), ["zones.primaryCheck.leavesCatalog"])
+  assert.deepEqual(saveLines({ ...PLAIN_READ, scope: "inherits" }, {}), ["zones.primaryCheck.leavesCatalogPlain"])
+  for (const scope of ["zone", "apart"] as const) assert.deepEqual(saveLines({ ...READ, scope }, {}), [])
+})
+
+test("only a move to plain DNS loses the encryption", () => {
+  assert.deepEqual(moveLines(READ, toPlain), ["zones.primaryCheck.losesEncryption"])
+  assert.deepEqual(moveLines(READ, { primaries: [OTHER] }), [])
+  assert.deepEqual(moveLines(PLAIN_READ, { primaries: ["10.0.0.54"] }), [])
+  assert.deepEqual(moveLines(PLAIN_READ, toTls), [])
+  assert.deepEqual(moveLines(READ, {}), [])
+})
+
+test("a move to TLS or QUIC stops the updates that a rule forwards", () => {
+  const stops = ["zones.primaryCheck.stopsForwards"]
+  assert.deepEqual(moveLines({ ...PLAIN_READ, forwards: true }, toTls), stops)
+  assert.deepEqual(moveLines({ ...PLAIN_READ, forwards: true }, { primaries: ["10.0.0.54"] }), [])
+  assert.deepEqual(moveLines({ ...READ, forwards: true }, { ...toTls, primaries: [OTHER] }), [])
+  assert.deepEqual(moveLines({ ...READ, forwards: true }, toPlain), ["zones.primaryCheck.losesEncryption"])
+  const withRules = (update_forward: SecondaryRow["update_forward"]) => {
+    const { secondary } = zone([PLAIN])
+    assert.ok(secondary)
+    return checkRead({ kind: "secondary", secondary: { ...secondary, update_forward } })?.forwards
+  }
+  assert.equal(withRules([{ key: ["ddns.example"] }]), true)
+  assert.equal(withRules([]), false)
+  assert.equal(withRules(null), false)
+})
+
+test("a catalog that changes its transport names what can hold it back, and one that keeps it does not", () => {
+  const one = "zones.primaryCheck.oneTransport"
+  assert.deepEqual(moveLines({ ...PLAIN_READ, scope: "catalog" }, toTls), [one])
+  assert.deepEqual(moveLines({ ...READ, scope: "catalog" }, toPlain), ["zones.primaryCheck.losesEncryption", one])
+  assert.deepEqual(moveLines({ ...READ, scope: "catalog" }, { ...toTls, primaries: [OTHER] }), [])
+  assert.deepEqual(moveLines({ ...PLAIN_READ, scope: "catalog" }, { primaries: ["10.0.0.54"] }), [])
 })
 
 test("the review has a line for each setting that changes, and none for a value that the read holds", () => {
-  assert.deepEqual(checkReview(READ, { primary_pins: null }), [
-    { old: { row: "pins", pins: [PIN] }, new: { row: "pins", pins: [] } },
-  ])
   const body = { primaries: [PRIMARY], primary_pins: [PIN], primary_client_certificate: true }
   assert.deepEqual(checkReview(MEMBER, body), [
     { old: { row: "clientCertificate", on: false }, new: { row: "clientCertificate", on: true } },
   ])
+  assert.deepEqual(checkReview(READ, { primaries: [PLAIN], primary_pins: null, primary_client_certificate: null }), [
+    { old: { row: "primaries", primaries: [PRIMARY] }, new: { row: "primaries", primaries: [PLAIN] } },
+    { old: { row: "pins", pins: [PIN], plain: false }, new: { row: "pins", pins: [], plain: true } },
+  ])
+  const on = { ...READ, pins: null, clientCertificate: true }
+  const off = checkReview(on, { primaries: [PLAIN], primary_pins: null, primary_client_certificate: null }).at(-1)
+  assert.deepEqual(off, { old: { row: "clientCertificate", on: true }, new: { row: "clientCertificate", on: false } })
 })
 
 test("a new read moves each setting that the user did not change", () => {
-  const next = { ...READ, pins: [NEXT_PIN], clientCertificate: true }
+  const next = { ...READ, primaries: [OTHER], pins: [NEXT_PIN], clientCertificate: true }
   assert.deepEqual(checkRebase(READ, next, checkInputs(READ)), checkInputs(next))
-  assert.deepEqual(checkRebase(READ, next, { pins: "typed", clientCertificate: false }), {
-    pins: "typed",
-    clientCertificate: true,
-  })
+  const typed = { primaries: "typed", pins: "typed", clientCertificate: false }
+  assert.deepEqual(checkRebase(READ, next, typed), { ...typed, clientCertificate: true })
   const shown = { ...READ, clientCertificate: true }
-  assert.deepEqual(checkRebase(shown, { ...shown, pins: [NEXT_PIN] }, { pins: PIN, clientCertificate: false }), {
-    pins: NEXT_PIN,
-    clientCertificate: false,
-  })
+  const off = { ...checkInputs(READ), clientCertificate: false }
+  assert.deepEqual(checkRebase(shown, { ...shown, pins: [NEXT_PIN] }, off), { ...off, pins: NEXT_PIN })
 })
 
 test("a refusal shows under the field that its setting names", () => {
@@ -136,7 +264,8 @@ test("a refusal shows under the field that its setting names", () => {
     ["primary_pins", "pins"],
     ["primary_pins[1]", "pins"],
     ["primary_client_certificate", "clientCertificate"],
-    ["primaries", "above"],
+    ["primaries", "primaries"],
+    ["primaries[2]", "primaries"],
     [undefined, "above"],
   ]
   for (const [setting, place] of places) {
