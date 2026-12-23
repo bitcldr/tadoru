@@ -1063,8 +1063,9 @@ pub struct Blocking {
     /// error page from a proxy reads as thousands of unreadable lines.
     pub max_invalid_percent: Option<u32>,
     /// The fewest rules of its action a published list may compile to: block rules for a block
-    /// source, and allow rules for an allow source. 100 by default. A source with a `path` keeps
-    /// its own floor of 1, because a file in the config root is what you typed.
+    /// source, and allow rules for an allow source. 100 by default. A source with a `path` starts
+    /// from a floor of 1, because a file in the config root is what you typed. A number written
+    /// here applies to that source too.
     pub min_rules: Option<u32>,
     /// How much of what a source held before a new body must still hold, as a percentage. 50 by
     /// default: a list that lost half its names is a broken publisher rather than an edit.

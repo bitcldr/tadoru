@@ -1069,8 +1069,9 @@ the clients of your network. Two limits hold it:
 - One budget of the server, `rate_stranger_answers_per_second`: 500 answers a second by default,
   for all such clients together. 500 answers of 1232 bytes are about 5 Mbit/s. It bounds what your
   server sends where a forger spreads its queries over many victims, each under its bar. A client
-  of `allow_recursion` never spends it, and an answer past the bar of its client spends nothing of
-  it.
+  that the server resolves for never spends it, and an answer past the bar of its client spends
+  nothing of it. A client of `allow_recursion` whose address is not global is no such client over
+  plain UDP at a global address of `listen`, unless `recursion_private_on_global` is on.
 
 Past either one, such a client gets an empty answer with the TC bit set and the code of the answer
 it would have got. So a real client asks again over TCP and gets its answer there. Zero turns each
