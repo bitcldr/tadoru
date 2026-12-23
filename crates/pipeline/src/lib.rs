@@ -69,7 +69,6 @@ mod row;
 pub mod scoped;
 mod search;
 mod settings;
-mod spend;
 mod steps;
 mod stop;
 mod stranger;
@@ -100,7 +99,6 @@ use route::{
     route_stub_servers, stubs_in_force_of,
 };
 use row::row_for;
-use spend::{Spend, offer_of};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use steps::{Composed, Taken, asker_of, message_refusal, response_of, stranger_decision};
 
@@ -110,7 +108,7 @@ use std::time::{Duration, Instant};
 use cache::{Cache, TtlLimits};
 use metrics::{counter, gauge};
 use query_log::Source;
-use resolver::{InFlight, Request};
+use resolver::{InFlight, Request, Spend, offer_of};
 use tadoru_core::{Generation, RecordSet, Revision};
 
 // `with_upstreams` takes this type, so a caller that cannot name it cannot call

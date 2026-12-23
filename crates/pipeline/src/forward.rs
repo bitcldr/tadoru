@@ -8,7 +8,6 @@ use crate::chase::{
 };
 use crate::policy::Policy;
 use crate::route::{RouteKind, RouteWalk};
-use crate::spend::{Spend, offer_of};
 use crate::stop::Clock;
 use crate::{
     DnsService, QueryContext, Settings, Unjudged, aged, bogus, on_budget, scoped, spent,
@@ -18,7 +17,7 @@ use cache::Cache;
 use dns_proto::{Message, Name, Question, Rcode, RecordType, Ttl};
 use metrics::counter;
 use query_log::Source;
-use resolver::{Request, Resolution, Upstream, UpstreamHealth, cacheable};
+use resolver::{Request, Resolution, Spend, Upstream, UpstreamHealth, cacheable, offer_of};
 use std::sync::Arc;
 use std::time::Instant;
 use tadoru_core::{Generation, RecordSet, Via};

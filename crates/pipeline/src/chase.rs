@@ -14,7 +14,6 @@ mod holds_tests;
 use crate::answer::{Answer, Cost};
 use crate::cached::{bypassed, from_cache};
 use crate::reply::Asked;
-use crate::spend::Spend;
 #[cfg(test)]
 use crate::tests;
 use crate::{
@@ -24,7 +23,7 @@ use crate::{
 use dns_proto::{Class, InfoCode, Message, Name, Question, RData, Rcode, Record, RecordType};
 use metrics::counter;
 use query_log::Source;
-use resolver::Request;
+use resolver::{Request, Spend};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tadoru_core::Generation;

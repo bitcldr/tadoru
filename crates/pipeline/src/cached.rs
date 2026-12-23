@@ -7,13 +7,12 @@ use std::time::Instant;
 use dns_proto::{ExtendedError, InfoCode, Rcode, Ttl};
 use metrics::counter;
 use query_log::Source;
-use resolver::{Admitted, Request, assemble};
+use resolver::{Admitted, Request, Spend, assemble};
 
 use crate::answer::{Answer, Cost};
 use crate::forward::Forwarder;
 use crate::policy::Policy;
 use crate::route::RouteWalk;
-use crate::spend::Spend;
 use crate::stop::Clock;
 use crate::{DnsService, Origin, background_places, meters, note_limited, rate, scoped, telemetry};
 

@@ -53,6 +53,7 @@ mod scripted;
 pub mod selection;
 pub mod serial_time;
 pub mod signature;
+mod spend;
 pub mod step;
 pub mod stub;
 pub mod subnet;
@@ -121,6 +122,7 @@ pub use resolution::{Candidate, Entrant, Race, Resolution, RetryPolicy, is_failu
 pub use selection::{Family, ServerHealth};
 pub use serial_time::{SerialTime, Window};
 pub use signature::{CryptoBudget, CryptoLimits, Expansion, Unverified, Verified};
+pub use spend::{Spend, offer_of};
 pub use step::{Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, Useless};
 pub use stub::{ProbeReply, StubStart, StubWalk};
 pub use synthesis::{Synthesis, Synthesized, Wildcard, learn, synthesize};
