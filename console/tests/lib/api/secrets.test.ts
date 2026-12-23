@@ -4,9 +4,9 @@ import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
 import { BAD_BODY_PROBLEM_TYPE, NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { clearSecret, readNodeSecrets, writeSecret } from "../../../lib/api/secrets.ts"
+import { changePkcs12, clearSecret, readNodeSecrets, writeSecret } from "../../../lib/api/secrets.ts"
 import * as session from "../../../lib/session/store.ts"
-import { followsSignal, headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
+import { followsSignal, headersOf, heldFetch, json, problem, serverTag, stubFetch } from "../../helpers.ts"
 
 const ADMIN = { identity: { id: "1", user: "dana", role: "admin" as const }, csrf: "token-1" }
 const SET = { name: "tls_pkcs12_password", set: true, readable: true, changed_at: 1_763_100_000 }
@@ -137,4 +137,62 @@ test("an entry that is not one secret, or a reason that is not a word, is a bad 
     stubFetch(() => json({ reload: "failed", reason: "moved" })).send,
   )
   assert.ok(good.ok)
+})
+
+const FILE = "/etc/tadoru/tls/next.p12"
+const CHANGED = { command: "api:4f1c0e2a9b7d3c51e8a6f402", reload: "served", revision: 12, warnings: [] }
+
+// The file and its password go in one body, with the tag of the read of node.toml, and no key: the
+// route refuses one.
+test("changePkcs12 sends PUT /api/node/pkcs12 with If-Match, the forgery token and both in the body alone", async () => {
+  session.set(ADMIN)
+  const { calls, send } = stubFetch(() => json(CHANGED))
+  const result = await changePkcs12(FILE, VALUE, serverTag(11), send)
+  assert.equal(calls[0]?.url, "/api/node/pkcs12")
+  assert.equal(calls[0]?.init.method, "PUT")
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("if-match"), serverTag(11))
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.equal(headers.get("content-type"), "application/json")
+  assert.equal(headers.has("idempotency-key"), false)
+  assert.equal(String(calls[0]?.init.body), JSON.stringify({ file: FILE, password: VALUE }))
+  assert.ok(!calls[0]?.url.includes(encodeURIComponent(VALUE)), "the password is in the address")
+  for (const [name, header] of headers) assert.ok(!header.includes(VALUE), `the password is in the header ${name}`)
+  assert.deepEqual(result, { ok: true, data: CHANGED, etag: undefined })
+})
+
+test("changePkcs12 sends no If-Match without a tag, and gives the problem of a refusal", async () => {
+  session.set(ADMIN)
+  const refused = { type: "/problems/invalid-configuration", title: "Refused", setting: "tls_pkcs12_file" }
+  const { calls, send } = stubFetch(() => problem(422, refused))
+  const result = await changePkcs12(FILE, VALUE, undefined, send)
+  assert.equal(headersOf(calls[0]).has("if-match"), false)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.setting, "tls_pkcs12_file")
+})
+
+// The command is absent where both were in force already. A null is no bad body. The settings that
+// wait for a restart are absent while none waits.
+test("an answer of changePkcs12 with no revision, no word of its reload or a bad list of waits is a bad body", async () => {
+  session.set(ADMIN)
+  for (const body of [
+    {},
+    { reload: "served" },
+    { revision: 12 },
+    { ...CHANGED, command: 1 },
+    { ...CHANGED, reason: 2 },
+    { ...CHANGED, waits_for_restart: "udp_workers" },
+    { ...CHANGED, waits_for_restart: [1] },
+  ]) {
+    const result = await changePkcs12(FILE, VALUE, serverTag(11), stubFetch(() => json(body)).send)
+    assert.ok(!result.ok, JSON.stringify(body))
+    assert.equal(result.problem.type, BAD_BODY_PROBLEM_TYPE)
+  }
+  for (const body of [
+    { reload: "served", revision: 12, warnings: [] },
+    { ...CHANGED, command: null, reason: null },
+    { ...CHANGED, waits_for_restart: ["udp_workers"] },
+  ]) {
+    assert.ok((await changePkcs12(FILE, VALUE, serverTag(11), stubFetch(() => json(body)).send)).ok)
+  }
 })

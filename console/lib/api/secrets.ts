@@ -1,15 +1,22 @@
 // The secrets of the node: which are set, and the write and the clear of one. A secret is a
 // password in a file of the node, not a setting of node.toml, and no route returns its value.
 // The read takes an operator or an admin, and the
-// write and the clear an admin. Tests give their own fetch as the last parameter.
+// write and the clear an admin. The change of a PKCS #12 file with its password takes an admin
+// too. Tests give their own fetch as the last parameter.
 import { call, type Result } from "./client.ts"
-import { clearNodeSecret, readNodeSecrets as readNodeSecretsRoute, writeNodeSecret } from "./gen/sdk.gen.ts"
+import {
+  changeNodePkcs12,
+  clearNodeSecret,
+  readNodeSecrets as readNodeSecretsRoute,
+  writeNodeSecret,
+} from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
 
 export type SecretName = Gen.SecretName
 export type NodeSecret = Gen.NodeSecretEntry
 export type SecretChanged = Gen.SecretChanged
+export type Pkcs12Changed = Gen.Pkcs12Changed
 
 // Every secret of the closed set, set or not, in the order of the server. The route has no ETag.
 // A 200 with no list of secrets, or with an entry that is not one secret, is a bad body.
@@ -36,6 +43,35 @@ export async function writeSecret(
 // A clear of a secret that is not set answers `reload: none`, so a clear can go again too.
 export async function clearSecret(name: SecretName, send?: typeof fetch): Promise<Result<SecretChanged>> {
   return changed(await call(clearNodeSecret({ path: { name }, fetch: send })))
+}
+
+// A new PKCS #12 file and its password in one request, so both come into force in one revision.
+// `etag` is the tag of the read of GET /api/node, sent in If-Match. The route refuses an
+// Idempotency-Key: the same file and password again answer with no change. The password goes in
+// the body alone, never in the address or a header.
+export async function changePkcs12(
+  file: string,
+  password: string,
+  etag: string | undefined,
+  send?: typeof fetch,
+): Promise<Result<Pkcs12Changed>> {
+  const headers = etag === undefined ? undefined : { "If-Match": etag }
+  const result = await call(changeNodePkcs12({ body: { file, password }, headers, fetch: send }))
+  if (!result.ok) return result
+  const { reload, revision, command, reason, waits_for_restart: waits } = (result.data ?? {}) as Record<string, unknown>
+  const waitsRead = waits === undefined || (Array.isArray(waits) && waits.every((name) => typeof name === "string"))
+  if (
+    typeof reload === "string" &&
+    typeof revision === "number" &&
+    absentOr(command, "string") &&
+    absentOr(reason, "string") &&
+    waitsRead
+  ) {
+    return result
+  }
+  return badBody(
+    "the answer of a change of a PKCS #12 file needs a string reload, a number revision, and waits_for_restart absent or a list of names",
+  )
 }
 
 // A 200 of a change with no word of its reload, or with a reason that is no word, is a bad body. The

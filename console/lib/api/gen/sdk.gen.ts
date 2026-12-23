@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client/index.ts';
-import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, AddTsigKeyData, AddTsigKeyErrors, AddTsigKeyResponses, AskServerData, AskServerErrors, AskServerResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeResponses, ChangesData, ChangesErrors, ChangesResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckData, CheckErrors, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckResponses, CheckServerData, CheckServerErrors, CheckServerResponses, CheckZoneData, CheckZoneErrors, CheckZoneResponses, ClearNodeSecretData, ClearNodeSecretErrors, ClearNodeSecretResponses, ClientsData, ClientsErrors, ClientsResponses, ConvertData, ConvertErrors, ConvertResponses, CreateAccountData, CreateAccountErrors, CreateAccountResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteListFileData, DeleteListFileErrors, DeleteListFileResponses, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, ExportData, ExportEntriesData, ExportEntriesErrors, ExportEntriesResponses, ExportErrors, ExportResponses, FindData, FindErrors, FindResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportEntriesData, ImportEntriesErrors, ImportEntriesResponses, ImportErrors, ImportResponses, LatencyData, LatencyErrors, LatencyResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, LogsData, LogsErrors, LogsResponses, MergeData, MergeErrors, MergeResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadCatalogData, ReadCatalogErrors, ReadCatalogResponses, ReadData, ReadErrors, ReadForwarderCatalogData, ReadForwarderCatalogErrors, ReadForwarderCatalogResponses, ReadListFileData, ReadListFileErrors, ReadListFileResponses, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadNodeSecretsData, ReadNodeSecretsErrors, ReadNodeSecretsResponses, ReadResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, ReadTsigKeysData, ReadTsigKeysErrors, ReadTsigKeysResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, RefreshData, RefreshErrors, RefreshResponses, ReleaseData, ReleaseErrors, ReleaseResponses, RemoveTsigKeyData, RemoveTsigKeyErrors, RemoveTsigKeyResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, ResumeData, ResumeErrors, ResumeResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ThawData, ThawErrors, ThawResponses, TopBlockedData, TopBlockedErrors, TopBlockedResponses, TopData, TopErrors, TopResponses, UploadData, UploadErrors, UploadResponses, WriteNodeSecretData, WriteNodeSecretErrors, WriteNodeSecretResponses } from './types.gen.ts';
+import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, AddTsigKeyData, AddTsigKeyErrors, AddTsigKeyResponses, AskServerData, AskServerErrors, AskServerResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeNodePkcs12Data, ChangeNodePkcs12Errors, ChangeNodePkcs12Responses, ChangeResponses, ChangesData, ChangesErrors, ChangesResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckData, CheckErrors, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckResponses, CheckServerData, CheckServerErrors, CheckServerResponses, CheckZoneData, CheckZoneErrors, CheckZoneResponses, ClearNodeSecretData, ClearNodeSecretErrors, ClearNodeSecretResponses, ClientsData, ClientsErrors, ClientsResponses, ConvertData, ConvertErrors, ConvertResponses, CreateAccountData, CreateAccountErrors, CreateAccountResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteListFileData, DeleteListFileErrors, DeleteListFileResponses, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, ExportData, ExportEntriesData, ExportEntriesErrors, ExportEntriesResponses, ExportErrors, ExportResponses, FindData, FindErrors, FindResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportEntriesData, ImportEntriesErrors, ImportEntriesResponses, ImportErrors, ImportResponses, LatencyData, LatencyErrors, LatencyResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, LogsData, LogsErrors, LogsResponses, MakeTransferIdentityData, MakeTransferIdentityErrors, MakeTransferIdentityResponses, MergeData, MergeErrors, MergeResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadCatalogData, ReadCatalogErrors, ReadCatalogResponses, ReadData, ReadErrors, ReadForwarderCatalogData, ReadForwarderCatalogErrors, ReadForwarderCatalogResponses, ReadListFileData, ReadListFileErrors, ReadListFileResponses, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadNodeSecretsData, ReadNodeSecretsErrors, ReadNodeSecretsResponses, ReadResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, ReadTransferIdentityData, ReadTransferIdentityErrors, ReadTransferIdentityResponses, ReadTsigKeysData, ReadTsigKeysErrors, ReadTsigKeysResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, RefreshData, RefreshErrors, RefreshResponses, ReleaseData, ReleaseErrors, ReleaseResponses, RemoveTsigKeyData, RemoveTsigKeyErrors, RemoveTsigKeyResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, ResumeData, ResumeErrors, ResumeResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ThawData, ThawErrors, ThawResponses, TopBlockedData, TopBlockedErrors, TopBlockedResponses, TopData, TopErrors, TopResponses, UploadData, UploadErrors, UploadResponses, WriteNodeSecretData, WriteNodeSecretErrors, WriteNodeSecretResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -820,6 +820,24 @@ export const checkNode = <ThrowOnError extends boolean = false>(options: Options
 });
 
 /**
+ * Change the PKCS #12 file of the node and its password together, so both change in one
+ * revision, also across a crash. No route returns the password.
+ */
+export const changeNodePkcs12 = <ThrowOnError extends boolean = false>(options: Options<ChangeNodePkcs12Data, ThrowOnError>): RequestResult<ChangeNodePkcs12Responses, ChangeNodePkcs12Errors, ThrowOnError> => (options.client ?? client).put<ChangeNodePkcs12Responses, ChangeNodePkcs12Errors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/node/pkcs12',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * Which secrets of the node are set and readable. No value: no route returns one.
  */
 export const readNodeSecrets = <ThrowOnError extends boolean = false>(options?: Options<ReadNodeSecretsData, ThrowOnError>): RequestResult<ReadNodeSecretsResponses, ReadNodeSecretsErrors, ThrowOnError> => (options?.client ?? client).get<ReadNodeSecretsResponses, ReadNodeSecretsErrors, ThrowOnError>({
@@ -862,6 +880,50 @@ export const writeNodeSecret = <ThrowOnError extends boolean = false>(options: O
             type: 'apiKey'
         }],
     url: '/api/node/secrets/{name}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * The client identity of transfers that this node shows to a primary that asks for a client
+ * certificate: its pin, its fingerprint, its certificate and its dates. No key: no route returns
+ * one. The first read after a start can open the store. A read while a change of the store is not
+ * settled settles the store first, and never names the identity of before the change: where the
+ * settle cannot take the store within the wait of the read, it answers busy.
+ *
+ * Role: `operator` or `admin`. On the socket, the server's own uid or root needs no credential.
+ */
+export const readTransferIdentity = <ThrowOnError extends boolean = false>(options?: Options<ReadTransferIdentityData, ThrowOnError>): RequestResult<ReadTransferIdentityResponses, ReadTransferIdentityErrors, ThrowOnError> => (options?.client ?? client).get<ReadTransferIdentityResponses, ReadTransferIdentityErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/node/transfer-identity',
+    ...options
+});
+
+/**
+ * Make the client identity of transfers of this node, or with `{"replace": true}` make a new one in
+ * the place of the one in force. A replace gives a new pin: each primary that pins the old one
+ * refuses this node until it gets the new one. No answer and no line of the log holds the key.
+ *
+ * One make runs at a time. A make that outlasts the wait of its request goes on, and the log says
+ * how it ended: read `GET` and compare the pin before you send a replace again.
+ *
+ * Role: `admin`. On the socket, the server's own uid or root needs no credential. A token or a
+ * session sent on the socket is judged by its role.
+ */
+export const makeTransferIdentity = <ThrowOnError extends boolean = false>(options: Options<MakeTransferIdentityData, ThrowOnError>): RequestResult<MakeTransferIdentityResponses, MakeTransferIdentityErrors, ThrowOnError> => (options.client ?? client).post<MakeTransferIdentityResponses, MakeTransferIdentityErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/node/transfer-identity',
     ...options,
     headers: {
         'Content-Type': 'application/json',

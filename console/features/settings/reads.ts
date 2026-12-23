@@ -10,7 +10,7 @@ import { unwrap } from "../../lib/api/client.ts"
 import { readForwarderCatalog } from "../../lib/api/forwarders.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
 import { secretChange } from "../../lib/api/secret-change.ts"
-import { clearSecret, readNodeSecrets, type SecretName, writeSecret } from "../../lib/api/secrets.ts"
+import { changePkcs12, clearSecret, readNodeSecrets, type SecretName, writeSecret } from "../../lib/api/secrets.ts"
 import {
   changeBlocking,
   changeNodeSettings,
@@ -30,6 +30,7 @@ import type { Notice } from "../../lib/feedback/toast.ts"
 import { type SaveOutcome, sendGuarded } from "../../lib/drafts/save.ts"
 import type { Answer } from "../../lib/drafts/values.ts"
 import { settleRead } from "./blocking.ts"
+import { pairOutcome } from "./pair-outcome.ts"
 import { type SecretChange, secretOutcome } from "./secret-outcome.ts"
 
 export type FormRead = {
@@ -145,4 +146,27 @@ export function secretWriteChange(send?: typeof fetch) {
 
 export function secretClearChange(send?: typeof fetch) {
   return secretRun("clear", ({ name }: { name: SecretName }) => clearSecret(name, send))
+}
+
+// A new PKCS #12 file with its password, and the tag of the read of node.toml for If-Match.
+export type Pkcs12Write = { file: string; password: string; etag: string | undefined }
+
+// The variables hold the password, so the change leaves the cache of changes as it settles
+// (secretChange), and the page sends it through runSecret. It keeps the session of its start, and
+// reads node.toml, the secrets and the health again where the state can have changed
+// (pairOutcome), or node.toml alone where the revision moved under it.
+export function pkcs12Change(send?: typeof fetch) {
+  return secretChange({
+    mutationFn: ({ file, password, etag }: Pkcs12Write) => changePkcs12(file, password, etag, send),
+    onMutate: (_variables: Pkcs12Write, { client }: MutationFunctionContext): Apply => startChange(client),
+    onSuccess: (
+      answer: Awaited<ReturnType<typeof changePkcs12>>,
+      _variables: Pkcs12Write,
+      apply: Apply | undefined,
+    ) => {
+      const { reread } = pairOutcome(answer)
+      if (!apply || reread === null) return
+      void apply(reread === "pkcs12" ? { kind: "pkcs12" } : { kind: "settings-conflict", file: "node" })
+    },
+  })
 }

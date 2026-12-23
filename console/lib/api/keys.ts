@@ -114,6 +114,8 @@ export type Change =
   | { kind: "blocking-switch-failed" }
   | { kind: "settings-conflict"; file: SettingsFile }
   | { kind: "secret" }
+  // A change of the PKCS #12 file with its password, or one whose answer did not come.
+  | { kind: "pkcs12" }
   | { kind: "blocklists" }
   | { kind: "cache-flush" }
   | { kind: "log-clear" }
@@ -174,6 +176,9 @@ export function afterChange(change: Change): Action[] {
     // secret that does not read, and the state of the certificate that its reload served.
     case "secret":
       return [invalidate(keys.nodeSecrets), invalidate(keys.health)]
+    // It writes a revision of node.toml and the password at once, so it does what both do.
+    case "pkcs12":
+      return [...afterChange({ kind: "settings", file: "node" }), invalidate(keys.nodeSecrets)]
     case "blocklists":
       // A new read of a list changes what a search answers.
       return [invalidate(keys.blockingSources), invalidate(keys.health), invalidate(keys.blockingSearches, false)]

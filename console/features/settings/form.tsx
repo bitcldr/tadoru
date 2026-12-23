@@ -265,7 +265,7 @@ function FormTabs(props: FormTabsProps) {
                           onPick={onPick}
                         />
                         {secrets.map((secret) => (
-                          <SecretRow key={secret.name} secret={secret} role={role} />
+                          <SecretRow key={secret.name} secret={secret} role={role} etag={draft.etag} />
                         ))}
                       </Fragment>
                     )

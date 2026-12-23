@@ -255,6 +255,26 @@ const LANDED_FRAME = [
   "settings.secret.reason.refused",
   "settings.secret.reason.moved",
   "settings.secret.reason.other",
+  "settings.pkcs12.button",
+  "settings.pkcs12.title",
+  "settings.pkcs12.description",
+  "settings.pkcs12.file",
+  "settings.pkcs12.fileHelp",
+  "settings.pkcs12.password",
+  "settings.pkcs12.passwordHelp",
+  "settings.pkcs12.missingFile",
+  "settings.pkcs12.fileRefused",
+  "settings.pkcs12.save",
+  "settings.pkcs12.saved.served",
+  "settings.pkcs12.saved.failed",
+  "settings.pkcs12.saved.other",
+  "settings.pkcs12.inForce",
+  "settings.pkcs12.sameFile",
+  "settings.pkcs12.stale",
+  "settings.pkcs12.unwritten",
+  "settings.pkcs12.pending",
+  "settings.pkcs12.superseded",
+  "settings.pkcs12.unknown",
 ]
 const LANDED_FIELDS = [
   "server.forwarder_timeout_ms",
@@ -823,9 +843,10 @@ test("the help of Forwarders and of Servers names tcp:// and h3://", () => {
 })
 
 // A secret has a label, a short text and a help, as a field does, and the
-// help of the PKCS #12 file and of its password give the two ways to
-// change both.
-test("each secret has the words of a field, and the PKCS #12 helps give the two ways to change both", () => {
+// help of the PKCS #12 file and of its password name the button that
+// changes both in one revision, and the change of the password alone for a
+// new file at the same path.
+test("each secret has the words of a field, and the PKCS #12 helps name the change of both", () => {
   for (const secret of SECRETS) {
     for (const part of ["label", "short", "help"]) {
       const text = english(`settingsFields.${secret.file}.${secret.name}.${part}`)
@@ -836,8 +857,10 @@ test("each secret has the words of a field, and the PKCS #12 helps give the two 
   const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
   for (const key of ["tls_pkcs12_file", "tls_pkcs12_password"]) {
     const help = String(english(`settingsFields.node.${key}.help`))
-    assert.ok(help.includes("put the new file at the same path, then set its password"), key)
-    assert.ok(help.includes("then the new password, then the new file"), key)
+    assert.ok(help.includes(`"${english("settings.pkcs12.button")}"`), key)
+    assert.ok(help.includes("changes both in one revision"), key)
+    const buttons = `"${english("settings.secret.setButton")}" or "${english("settings.secret.change")}"`
+    assert.ok(help.includes(`A new file at the same path needs ${buttons} alone.`), key)
   }
   assert.ok(String(english("settingsFields.node.tls_pkcs12_file.help")).includes(label("tls_pkcs12_password")))
 })

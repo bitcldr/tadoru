@@ -10,7 +10,9 @@ import type { Role } from "../../lib/session/store.ts"
 export type SecretRead =
   { kind: "loading" } | { kind: "failed"; problem: Problem } | { kind: "ready"; secrets: readonly NodeSecret[] }
 
-export type SecretAction = "set" | "change" | "clear"
+// "pair": a new PKCS #12 file with its password, in one request. Only the password of that file has
+// it.
+export type SecretAction = "set" | "change" | "pair" | "clear"
 
 export type SecretState = "set" | "notSet" | "unreadable"
 
@@ -53,9 +55,17 @@ export function secretRow(name: SecretName, role: Role, read: SecretRead): Secre
   // The time shows only beside "Set": a secret that does not read has its own line.
   const changedAt = state === "set" && typeof secret.changed_at === "number" ? secret.changed_at * 1000 : null
   const admin = role === "admin"
-  const actions: SecretAction[] = !admin ? [] : secret.set ? ["change", "clear"] : ["set"]
+  const actions = admin ? actionsOf(name, secret.set) : []
   const why = state === "unreadable" ? unreadableWhy(secret.reason) : null
   return { kind: "state", state, changedAt, why, actions, adminOnly: !admin }
+}
+
+// The action that removes comes last.
+function actionsOf(name: SecretName, set: boolean): SecretAction[] {
+  const actions: SecretAction[] = [set ? "change" : "set"]
+  if (name === "tls_pkcs12_password") actions.push("pair")
+  if (set) actions.push("clear")
+  return actions
 }
 
 function unreadableWhy(reason: string | null | undefined): UnreadableWhy {

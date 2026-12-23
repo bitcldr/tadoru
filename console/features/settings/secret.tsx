@@ -12,6 +12,7 @@ import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input"
 import { CONTROL, LABEL, ROW, TEXT } from "@/features/settings/field"
 import { settingId, settingRowId } from "@/features/settings/find"
+import { PairDrawer } from "@/features/settings/pair-drawer"
 import { nodeSecretsQuery, secretClearChange, secretWriteChange } from "@/features/settings/reads"
 import { type SecretError, secretOutcome } from "@/features/settings/secret-outcome"
 import {
@@ -38,13 +39,15 @@ import { cn } from "@/lib/utils"
 // The row of a secret, after the field that it follows. It takes the two columns of a field: the
 // label with its help and the short text on the left, and the state and the buttons on the right.
 // It is no field of the draft: its value never goes to the draft, the review, the save bar or the
-// leave guard. A viewer sends no read, and a server without the routes (404) shows no row.
-export function SecretRow({ secret, role }: { secret: Secret; role: Role }) {
+// leave guard. A viewer sends no read, and a server without the routes (404) shows no row. `etag`
+// is the tag of the read of the form, which the change of a PKCS #12 file with its password sends.
+export function SecretRow({ secret, role, etag }: { secret: Secret; role: Role; etag?: string }) {
   const { t } = useTranslation()
   const reads = readsSecrets(role)
   const query = useQuery({ ...nodeSecretsQuery(), enabled: reads })
   const row = secretRow(secret.name, role, secretRead(query.data, (query.error as Problem | null) ?? null))
   const [form, setForm] = useState<"set" | "change" | null>(null)
+  const [pair, setPair] = useState(false)
   const [asking, setAsking] = useState(false)
   const clear = useMutation(secretClearChange())
   if (row.kind === "hidden") return null
@@ -63,6 +66,7 @@ export function SecretRow({ secret, role }: { secret: Secret; role: Role }) {
 
   function onAction(action: SecretAction) {
     if (action === "clear") setAsking(true)
+    else if (action === "pair") setPair(true)
     else setForm(action)
   }
 
@@ -124,6 +128,9 @@ export function SecretRow({ secret, role }: { secret: Secret; role: Role }) {
         shown={row.kind === "state" ? row : null}
         onClose={() => setForm(null)}
       />
+      {row.kind === "state" && row.actions.includes("pair") ? (
+        <PairDrawer open={pair} etag={etag} onClose={() => setPair(false)} />
+      ) : null}
       <Ask
         open={asking}
         onOpenChange={setAsking}
@@ -142,6 +149,7 @@ export function SecretRow({ secret, role }: { secret: Secret; role: Role }) {
 const ACTION_WORDS: Record<SecretAction, string> = {
   set: "settings.secret.setButton",
   change: "settings.secret.change",
+  pair: "settings.pkcs12.button",
   clear: "settings.secret.clear",
 }
 

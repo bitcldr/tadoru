@@ -549,6 +549,30 @@
         "moved": "The settings changed while the server reloaded. The next reload takes the password.",
         "other": "The server gave the reason {{reason}}."
       }
+    },
+    "pkcs12": {
+      "button": "Change file and password",
+      "title": "Change the file and its password",
+      "description": "Both change in one revision.",
+      "file": "New PKCS #12 file",
+      "fileHelp": "The full path of the file on this node. It takes the place of \"Certificate file\", \"Private key file\" and \"Make a certificate\".",
+      "password": "Password of the file",
+      "passwordHelp": "The server opens the new file with it first. A wrong password changes nothing.",
+      "missingFile": "Type the full path of the file.",
+      "fileRefused": "The file did not open with this password, or the server cannot read it.",
+      "save": "Change file and password",
+      "saved": {
+        "served": "File and password changed. The certificate of the file serves now.",
+        "failed": "File and password changed, but the certificate did not reload.",
+        "other": "File and password changed."
+      },
+      "inForce": "The file and its password are in force already.",
+      "sameFile": "This is the file in force. To change its password alone, use \"Set password\" or \"Change password\".",
+      "stale": "The settings of this node changed on the server, and the page reads them again. Nothing changed. Try again.",
+      "unwritten": "The server did not change the file or its password. Try again.",
+      "pending": "An earlier change of the file waits for the server to settle it, so nothing changed. Try again in a moment.",
+      "superseded": "A later change of the settings came first, so the password of before stays. Look at \"PKCS #12 file\" on this tab.",
+      "unknown": "The server did not say whether it changed the file and its password. Change them again to ask."
     }
   },
   "settingsSections": {
@@ -1167,12 +1191,12 @@
       "tls_pkcs12_file": {
         "label": "PKCS #12 file",
         "short": "The full path of a PKCS #12 file with the certificate chain and its key.",
-        "help": "The full path of a PKCS #12 file (.p12 or .pfx), which holds the certificate chain and its key in one file, in place of the two PEM files. It is one source of the certificate at a time, so it cannot go with \"Certificate file\", \"Private key file\", the ACME names or \"Make a certificate\". The file belongs to root or to the server account, with no permission for other users and no group write, and it is at most 64 KiB. The server reads it where it is and never copies it. Its password is \"Password of the PKCS #12 file\", never this file. The server first tries the password that is set, else the empty one, and refuses a file that does not open with it. To change the file and its password, put the new file at the same path, then set its password. Or take two saves: first another source of the certificate, such as the two PEM files, then the new password, then the new file. Not set by default."
+        "help": "The full path of a PKCS #12 file (.p12 or .pfx), which holds the certificate chain and its key in one file, in place of the two PEM files. It is one source of the certificate at a time, so it cannot go with \"Certificate file\", \"Private key file\", the ACME names or \"Make a certificate\". The file belongs to root or to the server account, with no permission for other users and no group write, and it is at most 64 KiB. The server reads it where it is and never copies it. Its password is \"Password of the PKCS #12 file\", never this file. The server first tries the password that is set, else the empty one, and refuses a file that does not open with it. To change the file and its password together, use \"Change file and password\" under it: the server opens the new file with the new password first, and changes both in one revision. A new file at the same path needs \"Set password\" or \"Change password\" alone. Not set by default."
       },
       "tls_pkcs12_password": {
         "label": "Password of the PKCS #12 file",
         "short": "The password that opens the PKCS #12 file, which the console never shows.",
-        "help": "The password that opens the PKCS #12 file. It lives in a file of this node, not in the settings, so no revision holds it, a rollback does not change it, and other nodes keep their own. The console never shows it, and only an admin can change it. With no password set, the server tries the empty one. The server opens the file of the running settings with a new password first, and a wrong password changes nothing. To change the file and its password, put the new file at the same path, then set its password. Or take two saves: first another source of the certificate, such as the two PEM files, then the new password, then the new file."
+        "help": "The password that opens the PKCS #12 file. It lives in a file of this node, not in the settings, so no revision holds it, a rollback does not change it, and other nodes keep their own. The console never shows it, and only an admin can change it. With no password set, the server tries the empty one. The server opens the file of the running settings with a new password first, and a wrong password changes nothing. To change the file and its password together, use \"Change file and password\": the server opens the new file with the new password first, and changes both in one revision. A new file at the same path needs \"Set password\" or \"Change password\" alone."
       },
       "tls_self_signed": {
         "label": "Make a certificate",

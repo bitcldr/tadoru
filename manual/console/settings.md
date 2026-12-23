@@ -1050,7 +1050,7 @@ The row shows the state of the password:
 - "The last change did not end in a known state.", in red. Save the password again.
 
 An admin sees "Set password" where none is set, and "Change password" and "Clear password" where
-one is set. An operator sees the state and the line "An admin can change this password.". A
+one is set, and "Change file and password" in both cases. An operator sees the state and the line "An admin can change this password.". A
 viewer sees the line "An operator or an admin can see whether this password is set.", because
 the server does not give a viewer the state.
 
@@ -1071,15 +1071,31 @@ the same password again ends in the same state, so it is safe.
 the file with no password. If the file needs one, the server keeps the password, and an error
 message gives its words.
 
-A password and its file cannot change in one save, because the server tries a new password on
-the file that serves now, and a new file with the password that is set now. Two ways work:
+#### A new file with its password
 
-1. Put the new file at the same path, then set its password.
-2. Take two saves. First save another source of the certificate, such as the two PEM files. Then
-   set the new password. Then save the new file in "PKCS #12 file".
+A new PKCS #12 file at a new path comes with its own password. "Change file and password" sends
+both in one request, so they come into force in one revision. It opens a panel with two fields,
+"New PKCS #12 file", the full path of the file on this node, and "Password of the file". Fill in
+both and click "Change file and password". An empty field gives its own line and sends nothing.
+Right after a save of the page, the button stays off until the page has read the settings again.
 
-A node with no PKCS #12 file yet starts at the second step of the second way: set the password,
-then save the file.
+The server opens the new file with the new password first. A file that does not open with it, or
+that is no regular file, is refused, and nothing changes: the panel stays with both values. Under
+"New PKCS #12 file", the line "The file did not open with this password, or the server cannot read
+it." comes first, and the words of the server follow it. When both are in place, the panel closes,
+the page reads the settings and the password again, and "PKCS #12 file" shows the new path. A
+message says "File and password changed. The certificate of the file serves now.", with "Show in
+History". Where settings wait for a restart of the server, a second message counts them, as after a
+save. The change takes out "Certificate file", "Private key file" and "Make a certificate".
+
+- The path of the file that serves now, with a new password, is refused: "This is the file in
+  force. To change its password alone, use "Set password" or "Change password".". This is the way
+  for a new file put at the same path.
+- Where another admin saved the settings of this node in the meantime, nothing changes. The page
+  reads the settings again, and "Try again" sends the change with that read.
+- Where no answer comes, or the server could not confirm the change, the page reads the settings
+  and the password again. Send the same file and password again: a change that took answers "The
+  file and its password are in force already.".
 
 ### A certificate that the server makes
 

@@ -1222,6 +1222,9 @@ export type ChangedSetting = {
     /**
      * The value before the revision, as JSON of the type of the setting: a number, a string, a
      * list, a table as an object. Absent where the file did not hold it: the default applied.
+     * Inside a setting of transfers over TLS, a pin, a network and a flag show where each
+     * decodes, and fixed words show in place of every other value and of each TSIG key name of a
+     * rule.
      */
     before?: unknown;
     /**
@@ -2739,10 +2742,12 @@ export type FileChange = {
     more_settings?: number;
     /**
      * The settings that differ, by dotted name, for a file of settings whose texts both read as
-     * TOML. A table that one side alone holds gives its keys, or its own name where it is empty,
-     * because an empty table can mean something, as an empty `[update.aging]` turns aging on. An
-     * empty list means that only comments or the layout changed. Absent for a master file, for a
-     * file whose text did not read, and where the names did not fit in the row.
+     * TOML. A key inside a setting of transfers over TLS that no file holds there shows by the
+     * setting above it, such as `zones.transfer`. A table that one side alone holds gives its
+     * keys, or its own name where it is empty, because an empty table can mean something, as an
+     * empty `[update.aging]` turns aging on. An empty list means that only comments or the layout
+     * changed. Absent for a master file, for a file whose text did not read, and where the names
+     * did not fit in the row.
      */
     settings?: Array<string>;
 };
@@ -3198,6 +3203,23 @@ export type Health = {
      * Absent on the answer that needs no credential, and where this build has no query log.
      */
     telemetry?: TelemetryHealth;
+    /**
+     * The client identity of zone transfers, while the identity in force does not read: its key
+     * does not match its certificate, its chain holds more than one certificate, or `current` of
+     * `pki/transfer-client/` under the state root does not name a generation that reads. While
+     * it does not, each try of a zone that shows a client certificate fails with
+     * `tls-no-identity`. The node never makes a new identity by itself, because a new one has a
+     * new pin that no primary knows. A repair by hand that puts back `current` and its generation
+     * keeps the pin and takes effect at the next start, and `POST /api/node/transfer-identity`
+     * with `{"replace": true}` makes a new identity with a new pin. `unopened` where the store did
+     * not open, such as one that a backup held or one of a wrong mode, while a zone that is on
+     * shows the identity: the server opens it again by itself, every 60 seconds at most, and each
+     * try of such a zone fails with `tls-no-identity` until it opens. Absent where the node has no
+     * identity, where it reads, where no call opened the store yet, where a change of the store is
+     * not settled yet, where a failed open meets no zone that is on and shows the identity, and on
+     * the answer that needs no credential.
+     */
+    transfer_identity?: TransferIdentityHealth;
     /**
      * Why the key file of TSIG, `secrets/tsig/keys.toml` under the state root, does not read.
      * While it does not, the server holds no TSIG key at all, and a change of the keys is refused
@@ -4374,7 +4396,9 @@ export type MemberSettingsRow = {
      */
     notify_key?: string;
     /**
-     * The primaries of a member, each an address with its port.
+     * The primaries of a member, each an address with its port, or each entry in its written form
+     * where the table writes encrypted primaries, such as `tls://ns1.corp.example (10.0.0.53)`. So
+     * a table sent back unchanged keeps its transport.
      */
     primaries?: Array<string>;
     /**
@@ -4383,6 +4407,13 @@ export type MemberSettingsRow = {
      * a table that holds it is refused: send it as `null` to take it out.
      */
     primary_key?: string;
+    /**
+     * The pins of `primary_pins` of the table, each the SHA-256 of the SubjectPublicKeyInfo of a
+     * certificate in 44 characters of padded standard base64. Absent where the table writes none.
+     * A `PATCH` that leaves it out of a table that holds it is refused: send it as `null` to take
+     * it out.
+     */
+    primary_pins?: Array<string>;
     /**
      * The networks whose clients get answers from a member.
      */
@@ -4591,9 +4622,10 @@ export type NewZone = {
     /**
      * `primary`, the default, `stub`, `catalog`, `secondary`, `local_root` or
      * `secondary_catalog`. A catalog zone takes `id` and `name` alone, a secondary zone `id`,
-     * `name`, `primaries` and `zonemd` alone, a local root `id`, the name `.` and `primaries`
-     * alone, and a secondary catalog zone those of a secondary with `member_names` and
-     * `max_members`.
+     * `name`, `primaries`, `zonemd`, `primary_pins` and `primary_client_certificate` alone, a
+     * local root `id`, the name `.` and `primaries` alone, and a secondary catalog zone `id`,
+     * `name`, `primaries`, `zonemd`, `primary_pins`, `primary_client_certificate`,
+     * `member_names` and `max_members` alone: those of a secondary and its own two.
      */
     kind?: NewZoneKind;
     /**
@@ -4627,6 +4659,20 @@ export type NewZone = {
      * even an empty list.
      */
     primaries?: Array<string> | null;
+    /**
+     * Whether a secondary zone shows the client identity of this node to its primaries over TLS
+     * or QUIC, as `primary_client_certificate` of its `zone.toml`. `false` is written as `false`.
+     * Left out, or `null`, the file names none. A secondary zone alone takes it.
+     */
+    primary_client_certificate?: boolean | null;
+    /**
+     * The pins of the certificates of the primaries of a secondary zone over TLS or QUIC, as
+     * `primary_pins` of its `zone.toml`: 1 to 8, each the SHA-256 of a SubjectPublicKeyInfo in
+     * padded standard base64. Left out, or `null`, the certificate of a primary is checked by its
+     * chain. A secondary zone alone takes it. A value of a wrong shape is refused with fixed
+     * words that repeat no part of it.
+     */
+    primary_pins?: Array<string> | null;
     serial?: SerialScheme | null;
     /**
      * The servers of a static stub, which its `records.zone` keeps: the NS set of its apex, and
@@ -5758,6 +5804,53 @@ export type PendingKeyHealth = {
 };
 
 /**
+ * The body of a change of the PKCS #12 file and its password. The reader counts bytes, and the
+ * lengths of the schema count characters.
+ */
+export type Pkcs12Change = {
+    /**
+     * An absolute path, 1 to 4,096 bytes of UTF-8 with no NUL. The reader counts bytes.
+     */
+    file: string;
+};
+
+/**
+ * What a change of the PKCS #12 file and its password answers, once both are in force and
+ * durable.
+ */
+export type Pkcs12Changed = {
+    /**
+     * The command of the change, or absent where the file and its password were in force
+     * already, and nothing changed.
+     */
+    command?: string | null;
+    reason?: SecretReloadReason | null;
+    reload: Pkcs12Reload;
+    /**
+     * The revision in force at the end: the one of the change, or a later one of the same file.
+     */
+    revision: number;
+    /**
+     * The settings whose change waits for a restart, as they stand when the answer is made, as
+     * the answer of a save lists them. Absent while none waits. Another change can land between
+     * this one and the answer, so the list is of the revision that runs then.
+     */
+    waits_for_restart?: Array<string>;
+    /**
+     * What the revision that runs holds that an operator wants to know, though it passed, as the
+     * answer of a save lists it. It is read when the answer is made, as `waits_for_restart` is, so
+     * another change that lands first gives the list of its revision. Present also where it is
+     * empty, also where nothing changed.
+     */
+    warnings: Array<RevisionWarning>;
+};
+
+/**
+ * What the reload after the change did.
+ */
+export type Pkcs12Reload = 'served' | 'failed';
+
+/**
  * One entry of `exclude_ports`: a port, or a range written as `"low-high"`.
  */
 export type PortEntry = number | string;
@@ -5787,7 +5880,10 @@ export type Problem = {
      */
     current_revision?: number | null;
     /**
-     * What went wrong with this request, in the words a person needs.
+     * What went wrong with this request, in the words a person needs. Where the JSON body of a
+     * route that changes or checks settings, `POST /api/zones` too, names `primary_pins`,
+     * `client_certificate` or `transfer`, these are fixed words that repeat no part of the body,
+     * and the status and the type stay.
      */
     detail: string;
     /**
@@ -5800,7 +5896,9 @@ export type Problem = {
     line?: number | null;
     /**
      * The setting, as it is spelled in the file. This is the field a web
-     * interface puts the message next to.
+     * interface puts the message next to. Where `detail` is fixed words for a body that names
+     * a setting of transfers over TLS, the place keeps the keys of the files from its start,
+     * such as `transfer.allow[0]`, and the field is absent where no such key is left.
      */
     setting?: string | null;
     /**
@@ -5811,7 +5909,8 @@ export type Problem = {
     source?: string | null;
     /**
      * Each source of a `403 needs-admin`, with what its change gives that an admin alone gives.
-     * Absent on every other answer.
+     * Absent on every other answer, and where the body names a setting of transfers over TLS, as
+     * the id of a source can come from the body.
      */
     sources?: Array<GrantedSource> | null;
     /**
@@ -7043,9 +7142,27 @@ export type SecondaryRow = {
      * address. A zone that takes its copy over TLS or QUIC shows each entry in its written form,
      * such as `tls://ns1.corp.example (10.0.0.53)` or `quic://[2001:db8::53]:8853`, also where
      * its `zone.toml` did not read. A member of a secondary catalog zone shows the primaries in
-     * force: its own, else those of its profile, of `[member]` or of its catalog.
+     * force: its own, else those of its profile, of `[member]` or of its catalog. A `PATCH` that
+     * sends back the list that a member takes from its catalog writes nothing, so the member keeps
+     * taking it.
      */
     primaries: Array<string>;
+    /**
+     * Whether the zone shows the client identity of this node to its primaries over TLS or QUIC:
+     * `primary_client_certificate` of `zone.toml`. `false` where the file names none, and for
+     * plain primaries.
+     */
+    primary_client_certificate: boolean;
+    /**
+     * The pins of `primary_pins` of `zone.toml`, in the order of the file, each the SHA-256 of
+     * the SubjectPublicKeyInfo of a certificate in 44 characters of padded standard base64.
+     * `null` where the zone names none, so the certificate of a primary is checked by its chain,
+     * and for plain primaries. Read from the revision, also where its `zone.toml` did not read. A
+     * `PATCH` with no `Idempotency-Key` that sends the list back as it reads spends no revision.
+     * Under a fresh key it spends one, as each save under a key does, and only a replay of the
+     * same key answers its first outcome and spends none.
+     */
+    primary_pins: Array<string> | null;
     /**
      * Whether a try of the zone runs. Absent where the task does not follow the zone.
      */
@@ -8340,6 +8457,9 @@ export type SettingDifference = {
     /**
      * The value that runs, as JSON of the type of the setting: a number, a string, a list, a
      * table as an object. Absent where the running file does not hold it: the default applies.
+     * Inside a setting of transfers over TLS, a pin, a network and a flag show where each
+     * decodes, and fixed words show in place of every other value and of each TSIG key name of a
+     * rule.
      */
     running?: unknown;
     /**
@@ -9136,6 +9256,105 @@ export type TransferAllow = {
      * of a secondary catalog zone take it too, for each member that takes the rule.
      */
     key?: Array<string> | null;
+};
+
+/**
+ * The client identity of transfers of this node, all of it public. No field holds a key.
+ */
+export type TransferIdentity = {
+    /**
+     * The leaf alone, one block of PEM.
+     */
+    certificate: string;
+    /**
+     * SHA-256 over the DER of the leaf, as pairs of uppercase hexadecimal digits split by colons.
+     */
+    certificate_sha256: string;
+    /**
+     * `notAfter` of the leaf, in Unix seconds: ten years after `not_before`.
+     */
+    not_after: number;
+    /**
+     * `notBefore` of the leaf, in Unix seconds: the floor of the clock gate at the start of the
+     * process that made it, which can be days before the make.
+     */
+    not_before: number;
+    /**
+     * SHA-256 over the `SubjectPublicKeyInfo` of the leaf, in padded standard base64: the pin,
+     * in the form that `client_certificate` of a transfer rule of a primary takes.
+     */
+    public_key_sha256: string;
+};
+
+/**
+ * The body of `POST /api/node/transfer-identity`: `{}`, or `{"replace": true}`. The route reads it
+ * with a fixed reader of its own, so this type is for the document alone.
+ */
+export type TransferIdentityAsk = {
+    /**
+     * `true` makes a new identity in the place of the one in force, readable or not, with a new
+     * pin. Each primary that pins the old one then refuses this node until it gets the new pin.
+     * `false`, or no member, makes one only where none is in force.
+     */
+    replace?: boolean;
+};
+
+/**
+ * The client identity of zone transfers that does not read, or whose store did not open. Each
+ * caller that reads the whole report reads `state`. Only an admin, and on the socket the server's
+ * own user or root, also reads `reason`, which names paths under the state root, as
+ * `GET /api/node/transfer-identity` gives it to the same callers.
+ */
+export type TransferIdentityHealth = {
+    /**
+     * Why the identity does not read, or why the store did not open, with paths under the state root and fixed words, and no
+     * text of a file. Only an admin reads it, and on the socket a caller that sends no credential
+     * and whom the kernel names as the server's own user or root. A viewer and an operator read
+     * `state` alone.
+     */
+    reason?: string;
+    /**
+     * The state of the identity: `unreadable` or `unopened`.
+     */
+    state: TransferIdentityHealthState;
+};
+
+/**
+ * The state of a client identity of transfers that the health names. The set is closed.
+ */
+export type TransferIdentityHealthState = 'unreadable' | 'unopened';
+
+/**
+ * A client identity of transfers that a make wrote: the fields of the read, and what it replaced.
+ */
+export type TransferIdentityMade = {
+    /**
+     * The new leaf alone, one block of PEM.
+     */
+    certificate: string;
+    /**
+     * SHA-256 over the DER of the new leaf, as pairs of uppercase hexadecimal digits split by
+     * colons.
+     */
+    certificate_sha256: string;
+    /**
+     * `notAfter` of the new leaf, in Unix seconds.
+     */
+    not_after: number;
+    /**
+     * `notBefore` of the new leaf, in Unix seconds.
+     */
+    not_before: number;
+    /**
+     * SHA-256 over the `SubjectPublicKeyInfo` of the new leaf, in padded standard base64: the new
+     * pin.
+     */
+    public_key_sha256: string;
+    /**
+     * True where the make took the place of an identity, readable or not. Each primary that
+     * pinned the old one refuses this node until it gets the new pin.
+     */
+    replaced: boolean;
 };
 
 /**
@@ -10375,6 +10594,21 @@ export type BlockingPatchWritable = {
      * The lists to block from, in the order they are tried.
      */
     source?: Array<BlockingSource> | null;
+};
+
+/**
+ * The body of a change of the PKCS #12 file and its password. The reader counts bytes, and the
+ * lengths of the schema count characters.
+ */
+export type Pkcs12ChangeWritable = {
+    /**
+     * An absolute path, 1 to 4,096 bytes of UTF-8 with no NUL. The reader counts bytes.
+     */
+    file: string;
+    /**
+     * 1 to 1,024 bytes of UTF-8, with no NUL and no line break. The reader counts bytes.
+     */
+    password: string;
 };
 
 export type ReadAccountsData = {
@@ -12897,6 +13131,76 @@ export type CheckNodeResponses = {
 
 export type CheckNodeResponse = CheckNodeResponses[keyof CheckNodeResponses];
 
+export type ChangeNodePkcs12Data = {
+    /**
+     * Two members, `file` and `password`, each once, and no other
+     */
+    body: Pkcs12ChangeWritable;
+    headers?: {
+        /**
+         * The `ETag` of a read of `GET /api/node`. A stale one refuses the change
+         */
+        'If-Match'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/node/pkcs12';
+};
+
+export type ChangeNodePkcs12Errors = {
+    /**
+     * `unreadable-body`: the body is not the object of two strings. The problem holds nothing of the body. `bad-request`: a bad `If-Match`, or an `Idempotency-Key`. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * `stale-revision`: `If-Match` does not name the revision in force, and nothing was written. `pkcs12-in-place`: the file and the password are in force already, and `If-Match` names another revision or record. `pkcs12-same-file`: the path is the file in force, and the retry does not hold; a new password for it goes through `PUT /api/node/secrets/tls_pkcs12_password`. `pkcs12-superseded`: the revision landed and a later one took the file out, or the file changed, and the password of before stays. `pkcs12-pending`: an earlier change waits for its settle
+     */
+    409: Problem;
+    /**
+     * `secret-too-long`: the password is over 1,024 bytes. `body-too-large`: the body is past 16 KiB. Or: The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json`
+     */
+    415: Problem;
+    /**
+     * `invalid-secret`: the password is empty, or holds a NUL or a line break. `invalid-configuration`: the file is no regular file, or does not open with the password, or the change refuses another setting. Nothing changed
+     */
+    422: Problem;
+    /**
+     * `busy`: another change of a secret runs, or `prune.lock` stayed held, as by a backup. `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * `secret-unwritten`: nothing changed, as where `prune.lock` is missing. `secret-uncertain`: whether the change is in force is not known; read `GET /api/node` and `GET /api/node/secrets`, or send the same file and password again. `configuration-moving`: a revision landed after the check, and nothing changed. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ChangeNodePkcs12Error = ChangeNodePkcs12Errors[keyof ChangeNodePkcs12Errors];
+
+export type ChangeNodePkcs12Responses = {
+    /**
+     * The file and its password are in force and durable
+     */
+    200: Pkcs12Changed;
+};
+
+export type ChangeNodePkcs12Response = ChangeNodePkcs12Responses[keyof ChangeNodePkcs12Responses];
+
 export type ReadNodeSecretsData = {
     body?: never;
     path?: never;
@@ -13068,6 +13372,115 @@ export type WriteNodeSecretResponses = {
 };
 
 export type WriteNodeSecretResponse = WriteNodeSecretResponses[keyof WriteNodeSecretResponses];
+
+export type ReadTransferIdentityData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/node/transfer-identity';
+};
+
+export type ReadTransferIdentityErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A caller who is not an operator or an admin. A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * `transfer-identity-absent`: the node made no client identity yet
+     */
+    404: Problem;
+    /**
+     * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * `transfer-identity-unreadable`: the identity in force does not read. `transfer-identity-unopened`: the store did not open. For both, an admin or the socket of the server's own user reads the reason in `detail`, and an operator reads fixed words in its place. `transfer-identity-busy`: a backup or another change held the store, a change before did not settle and this read could not settle it, or the open did not end within 5 seconds, with `Retry-After: 5`. The read names no pin while a change is not settled. `unavailable`: nothing answers the route. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ReadTransferIdentityError = ReadTransferIdentityErrors[keyof ReadTransferIdentityErrors];
+
+export type ReadTransferIdentityResponses = {
+    /**
+     * The identity in force
+     */
+    200: TransferIdentity;
+};
+
+export type ReadTransferIdentityResponse = ReadTransferIdentityResponses[keyof ReadTransferIdentityResponses];
+
+export type MakeTransferIdentityData = {
+    /**
+     * `{}`, or `{"replace": true}`. `{"replace": false}` is the same as `{}`. No other member
+     */
+    body: TransferIdentityAsk;
+    path?: never;
+    query?: never;
+    url: '/api/node/transfer-identity';
+};
+
+export type MakeTransferIdentityErrors = {
+    /**
+     * `unreadable-body`: the body is not JSON, or is empty. The problem holds nothing of the body. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * `transfer-identity-exists`: a make without `replace` where an identity is in force. `transfer-identity-unreadable`: a make without `replace` where the identity in force does not read. A replace makes a new one, with a new pin
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json`
+     */
+    415: Problem;
+    /**
+     * `unreadable-body`: the body is not one object, names a member twice, names a member other than `replace`, or holds a `replace` that is not a boolean. The problem holds nothing of the body
+     */
+    422: Problem;
+    /**
+     * `busy`: another make runs. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * `transfer-identity-busy`: a backup or another change held the store until the deadline of this request, or the server could not start the make before then, so no change of the identity started, with `Retry-After: 5`. `transfer-identity-unopened`: the store did not open. `transfer-identity-unwritten`: the change did not take, and the identity of before stands. `transfer-identity-uncertain`: whether the change took is not known, or the make did not answer within 20 seconds, or within the 35 seconds of the request: read `GET` and compare the pin before a replace. `unavailable`: nothing answers the route. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type MakeTransferIdentityError = MakeTransferIdentityErrors[keyof MakeTransferIdentityErrors];
+
+export type MakeTransferIdentityResponses = {
+    /**
+     * The new identity in force, and whether it replaced one
+     */
+    201: TransferIdentityMade;
+};
+
+export type MakeTransferIdentityResponse = MakeTransferIdentityResponses[keyof MakeTransferIdentityResponses];
 
 export type OpenapiData = {
     body?: never;
@@ -13670,7 +14083,7 @@ export type PatchServerErrors = {
      */
     415: Problem;
     /**
-     * A setting the server cannot use
+     * A setting the server cannot use. A value of `zones.transfer.allow` of a wrong shape, such as a `client_certificate` that is not a list of strings, is refused at its place with fixed words that repeat no part of it, and nothing is recorded. Where the text of the body names `primary_pins`, `client_certificate` or `transfer`, every refusal of the body has fixed words that repeat no part of it, with its status and its type
      */
     422: Problem;
     /**
@@ -13778,7 +14191,7 @@ export type ReplaceServerResponse = ReplaceServerResponses[keyof ReplaceServerRe
 
 export type CheckServerData = {
     /**
-     * The change, as its save takes it: the settings to change as JSON, as `PATCH /api/server` takes them, or the whole file as text, as `PUT /api/server` takes it. The content type picks one
+     * The change, as its save takes it: the settings to change as JSON, as `PATCH /api/server` takes them, or the whole file as text, as `PUT /api/server` takes it. The content type picks one. A JSON body is refused as its `PATCH` refuses it, with the same fixed words where its text names a setting of transfers over TLS
      */
     body: ServerPatch;
     headers?: {
@@ -14854,7 +15267,7 @@ export type CreateErrors = {
      */
     415: Problem;
     /**
-     * The body names no zone this server can make (`invalid-zone`), with the key of the body in `setting`: an `id` that is not an id (`setting` `id`), a name that does not read or is not in ASCII (`name`, or `name_server`, or `servers[2].name` for the third server of a stub), a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries` and `zonemd`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. The local root takes `id`, the name `.`, `kind` and one to sixteen `primaries`, or none for the built-in list: a key of another kind, `zonemd` included, or an empty list is refused with the key in `setting`. A `name` that is not `.` with `kind` `local_root`, and the name `.` with another kind, are refused with `setting` `name`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. A secondary catalog zone takes those of a secondary with one to 64 `member_names` and `max_members`, so a key of another kind, no `member_names`, an empty list, or `max_members` as `null` is refused, with the key in `setting`. `member_names` and `max_members` on another kind, `null` too, are refused with the key in `setting`. `member_of`, `member_label` and `member_groups`, which only the sync of a secondary catalog zone writes, are refused on every kind, `null` too, with the key in `setting`. Or the defaults write no zone for it (`new-zone`, with `setting` `name_server` for a missing or unusable name server, `addresses` for an address that is missing, outside the zone, given twice or past 16, and `name` for an RNAME past 255 bytes), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, addresses given for a name server outside the zone, or a second local root (`setting` `kind`).
+     * The body names no zone this server can make (`invalid-zone`), with the key of the body in `setting`: an `id` that is not an id (`setting` `id`), a name that does not read or is not in ASCII (`name`, or `name_server`, or `servers[2].name` for the third server of a stub), a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries`, `zonemd`, `primary_pins` and `primary_client_certificate`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. The local root takes `id`, the name `.`, `kind` and one to sixteen `primaries`, or none for the built-in list: a key of another kind, `zonemd` included, or an empty list is refused with the key in `setting`. A `name` that is not `.` with `kind` `local_root`, and the name `.` with another kind, are refused with `setting` `name`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. A secondary catalog zone takes `id`, `name`, `kind`, one to eight `primaries`, `zonemd`, `primary_pins`, `primary_client_certificate`, one to 64 `member_names` and `max_members`: those of a secondary and its own two. Its `primaries` over TLS or QUIC take its copy over TLS or QUIC, with its `primary_pins` and `primary_client_certificate`. So a key of another kind, no `member_names`, an empty list, or `max_members` as `null` is refused, with the key in `setting`. `member_names` and `max_members` on another kind, `null` too, are refused with the key in `setting`. `member_of`, `member_label` and `member_groups`, which only the sync of a secondary catalog zone writes, are refused on every kind, `null` too, with the key in `setting`. `primary_pins` and `primary_client_certificate` on another kind than a secondary zone or a secondary catalog zone are refused with the key in `setting`. A value of either key of a wrong shape, such as a pin that is no string, is refused (`invalid-configuration`) at its place, such as `primary_pins[1]`, with fixed words that repeat no part of it, before any key of the request is recorded. Where the text of the body names `primary_pins`, `client_certificate` or `transfer`, every refusal of this route has fixed words that repeat no part of the body, with its status and its type. Or the defaults write no zone for it (`new-zone`, with `setting` `name_server` for a missing or unusable name server, `addresses` for an address that is missing, outside the zone, given twice or past 16, and `name` for an RNAME past 255 bytes), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, addresses given for a name server outside the zone, or a second local root (`setting` `kind`).
      */
     422: Problem;
     /**
@@ -15014,7 +15427,7 @@ export type OneResponse = OneResponses[keyof OneResponses];
 
 export type PatchData = {
     /**
-     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each with `from`, `key` or `client_certificate`, one of them at least, such as `{"from": [...]}`, `{"key": [...]}` or a rule of pins alone, `{"client_certificate": [...]}`, and `encrypted` beside them to ask for TLS or QUIC, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A primary zone takes the rules of updates the same way: `update.allow` as a list of objects in the shape of `allow` of `update` in `GET /api/zones/{id}`, each with `names` and `types`, `from`, `key` or both, and `udp` where it is set, each key named once, written as `[[update.allow]]` blocks. A list that checks to the rules of the file is no change, and without an `idempotency-key` it spends no revision. `[]` and `null` take the blocks out, and an `[update]` header with nothing else under it goes with them, so the zone takes no update. `update.aging.no_refresh_interval` and `update.aging.refresh_interval` each take a time, such as `"7d"`, and `null` takes the key out, so the interval of 7 days applies. `update.aging` sent as `null` takes the table out whole. A zone with `[update.aging]` takes no update with no rule, so `[]` or `null` of `update.allow` alone is refused there with 422 and `setting` `update.allow`: send `{"update.allow": [], "update.aging": null}` to close it in one revision. A rule that the check refuses names its place, such as `update.allow[0].from`. The table `update` is not sent by its own name. A body that names one member twice in one object, or two names of one setting such as `update.allow` and `'update'.allow`, is refused with 400. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify`, `notify_key` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `primary_key`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify`, `notify_key` and `transfer.allow`. `notify_key` names the TSIG key that signs the NOTIFY of the zone, and `null` takes it out, so the zone takes `zones.notify_key`, and a member of a secondary catalog zone first the key of its profile or of `member` of its catalog. A secondary zone also takes `primary_key`, the TSIG key of its primaries, and `null` takes it out, so its checks and its transfers go unsigned and it takes a NOTIFY signed or not. A member of a secondary catalog zone takes `primary_key` in its own file too, and `null` there takes it out of the file, so the member takes the key of its first profile or of `member` of its catalog again, or none. It never takes the catalog's own key. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. The local root takes `enabled` and `primaries`, one to sixteen, and `primaries` sent as `null` takes the built-in list. Any other key of a local root is refused with 422 and the key in `setting`, and `member_names`, `max_members`, `member` and `group` also as `null` or `[]`. A secondary catalog zone takes the keys of a secondary zone, `primary_key` included, which signs its own copy, and `member_names` and `max_members`, and `member` and `group` whole, in the shape that `catalog` of `GET /api/zones/{id}` gives them: `member` one object, `group` a list of objects, each with its rules as `transfer` with `allow`, a list of `{"from": [...]}` or `{"key": [...]}`, and `primary_key` and `notify_key`. A table sent whole that leaves out a `primary_key`, a `notify_key`, or a `transfer` with a rule of `key`, that the same table of the file holds, is refused with 422 and the place in `setting`, such as `member.primary_key` or `group[1].transfer`, where 1 is the place of the profile in the body: send the setting with its value to keep it, or as `null` to take it out. A profile is matched by its `name`, wherever it stands in the list. A profile that the list leaves out goes, a profile sent under another `name` is a new profile with the keys that it sends, and a sent `transfer` replaces the rules whole, a rule that keeps `from` and loses `key` included. `taken_out` is no key of a table, and a body that sends it is refused with 400. `transfer` with no rule closes the transfers of a member, and a table with no `transfer` takes the rules of a later place. `null` takes the table out, and `[]` every profile. A key inside either, such as `member.query_from`, is refused (`zone-key`). A table whose layout in the file was written by hand, such as another table between a profile and its rules, is refused with `invalid-configuration`: send the whole file. A member of one takes `enabled` and the member settings, and `null` takes a member setting out of its file, so the member takes the one of its catalog again. A key that the file does not hold, sent as `null`, changes nothing
+     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each with `from`, `key` or `client_certificate`, one of them at least, such as `{"from": [...]}`, `{"key": [...]}` or a rule of pins alone, `{"client_certificate": [...]}`, and `encrypted` beside them to ask for TLS or QUIC, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A primary zone takes the rules of updates the same way: `update.allow` as a list of objects in the shape of `allow` of `update` in `GET /api/zones/{id}`, each with `names` and `types`, `from`, `key` or both, and `udp` where it is set, each key named once, written as `[[update.allow]]` blocks. A list that checks to the rules of the file is no change, and without an `idempotency-key` it spends no revision. `[]` and `null` take the blocks out, and an `[update]` header with nothing else under it goes with them, so the zone takes no update. `update.aging.no_refresh_interval` and `update.aging.refresh_interval` each take a time, such as `"7d"`, and `null` takes the key out, so the interval of 7 days applies. `update.aging` sent as `null` takes the table out whole. A zone with `[update.aging]` takes no update with no rule, so `[]` or `null` of `update.allow` alone is refused there with 422 and `setting` `update.allow`: send `{"update.allow": [], "update.aging": null}` to close it in one revision. A rule that the check refuses names its place, such as `update.allow[0].from`. The table `update` is not sent by its own name. A body that names one member twice in one object, or two names of one setting such as `update.allow` and `'update'.allow`, is refused with 400. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A catalog zone takes `enabled`, `query_from`, `notify`, `notify_key` and `transfer.allow`. A secondary zone takes `enabled`, `primaries`, `notify_from`, `primary_key`, `min_refresh`, `max_refresh`, `min_retry`, `max_retry`, `zonemd`, `query_from`, `notify`, `notify_key` and `transfer.allow`. A secondary zone over TLS or QUIC also takes `primary_pins` and `primary_client_certificate`, and `null` takes each out of the file. The check refuses either key, `false` too, on plain primaries, so a move to plain primaries sends both as `null`, and a move to pins sends `primaries` and `primary_pins` in one `PATCH`. A value of a wrong shape of `primary_pins`, `primary_client_certificate`, `client_certificate` or `transfer.allow`, at any depth, `member` and `group` too, is refused with 422 at its place with fixed words that repeat no part of it, and nothing is recorded. Where the text of the body names `primary_pins`, `client_certificate` or `transfer`, every refusal of the body has fixed words that repeat no part of it, with its status and its type. `notify_key` names the TSIG key that signs the NOTIFY of the zone, and `null` takes it out, so the zone takes `zones.notify_key`, and a member of a secondary catalog zone first the key of its profile or of `member` of its catalog. A secondary zone also takes `primary_key`, the TSIG key of its primaries, and `null` takes it out, so its checks and its transfers go unsigned and it takes a NOTIFY signed or not. A member of a secondary catalog zone takes `primary_key` in its own file too, and `null` there takes it out of the file, so the member takes the key of its first profile or of `member` of its catalog again, or none. It never takes the catalog's own key. Its `zonemd` takes `off`, `verify` or `require`, and `null` takes it out of the file, so the zone takes `zonemd` of `[zones]`. A primary or a secondary zone names its catalog zone with `catalog`, `catalog_groups`, `catalog_leaving` and `catalog_epoch`, and the read of that catalog zone shows the change. The local root takes `enabled` and `primaries`, one to sixteen, and `primaries` sent as `null` takes the built-in list. Any other key of a local root is refused with 422 and the key in `setting`, and `member_names`, `max_members`, `member` and `group` also as `null` or `[]`. A secondary catalog zone takes the keys of a secondary zone, `primary_key` included, which signs its own copy, and `member_names` and `max_members`, and `member` and `group` whole, in the shape that `catalog` of `GET /api/zones/{id}` gives them: `member` one object, `group` a list of objects, each with its rules as `transfer` with `allow`, a list of `{"from": [...]}` or `{"key": [...]}`, and `primary_key` and `notify_key`. A table sent whole that leaves out a `primary_key`, a `notify_key`, or a `transfer` with a rule of `key`, that the same table of the file holds, is refused with 422 and the place in `setting`, such as `member.primary_key` or `group[1].transfer`, where 1 is the place of the profile in the body: send the setting with its value to keep it, or as `null` to take it out. A profile is matched by its `name`, wherever it stands in the list. A profile that the list leaves out goes, a profile sent under another `name` is a new profile with the keys that it sends, and a sent `transfer` replaces the rules whole, a rule that keeps `from` and loses `key` included. `taken_out` is no key of a table, and a body that sends it is refused with 400. `transfer` with no rule closes the transfers of a member, and a table with no `transfer` takes the rules of a later place. `null` takes the table out, and `[]` every profile. A key inside either, such as `member.query_from`, is refused (`zone-key`). A table whose layout in the file was written by hand, such as another table between a profile and its rules, is refused with `invalid-configuration`: send the whole file. A member of one takes `enabled` and the member settings, and `null` takes a member setting out of its file, so the member takes the one of its catalog again. A member whose own file writes no `primaries` takes the list of its catalog, so that list sent back as a read shows it writes nothing: the member keeps taking it, and with no `idempotency-key` the change spends no revision. A key that the file does not hold, sent as `null`, changes nothing
      */
     body: {
         [key: string]: unknown;
@@ -15081,7 +15494,7 @@ export type PatchErrors = {
      */
     422: Problem;
     /**
-     * The change weakens how a secondary asks its primaries, from TLS or QUIC to plain DNS, or from pins to the chain of a certificate, whatever key of the body causes it, and the request names no strong entity tag (`channel-downgrade`). `If-Match` absent, `*` or weak tags alone confirm nothing. Nothing is recorded, so the same change with the same key goes again with `If-Match` of a read of the configuration. A stale tag then gets the `409`, which the key keeps, so the change goes again with a new key
+     * The change weakens how a secondary asks its primaries, or how a later member of a secondary catalog zone would ask them by the tables of its catalog, a catalog with no member or one that is off included, from TLS or QUIC to plain DNS, or from pins to the chain of a certificate, whatever key of the body causes it, and the request names no strong entity tag (`channel-downgrade`). `If-Match` absent, `*` or weak tags alone confirm nothing. Nothing is recorded, so the same change with the same key goes again with `If-Match` of a read of the configuration. A stale tag then gets the `409`, which the key keeps, so the change goes again with a new key
      */
     428: Problem;
     /**
@@ -15190,7 +15603,7 @@ export type ReleaseResponse = ReleaseResponses[keyof ReleaseResponses];
 
 export type CheckZoneData = {
     /**
-     * The change, as `PATCH /api/zones/{id}` takes it: the settings of `zone.toml` to change, as a JSON object. The check takes JSON alone, as the `PATCH` does
+     * The change, as `PATCH /api/zones/{id}` takes it: the settings of `zone.toml` to change, as a JSON object. The check takes JSON alone, as the `PATCH` does, and refuses a body as the `PATCH` does, with the same fixed words where its text names a setting of transfers over TLS
      */
     body: {
         [key: string]: unknown;
@@ -15257,7 +15670,7 @@ export type CheckZoneErrors = {
      */
     422: Problem;
     /**
-     * The change weakens how a secondary asks its primaries, from TLS or QUIC to plain DNS, or from pins to the chain of a certificate, and the request names no strong entity tag (`channel-downgrade`), as its `PATCH` is. Send it again with `If-Match` of a read of the configuration
+     * The change weakens how a secondary asks its primaries, or how a later member of a secondary catalog zone would ask them by the tables of its catalog, a catalog with no member or one that is off included, from TLS or QUIC to plain DNS, or from pins to the chain of a certificate, and the request names no strong entity tag (`channel-downgrade`), as its `PATCH` is. Send it again with `If-Match` of a read of the configuration
      */
     428: Problem;
     /**

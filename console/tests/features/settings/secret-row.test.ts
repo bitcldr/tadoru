@@ -27,13 +27,14 @@ const UNREADABLE: NodeSecret = {
 }
 const ready = (secret: NodeSecret) => ({ kind: "ready" as const, secrets: [secret] })
 
+// The password of the PKCS #12 file also has the change of the file with it, before the clear.
 test("an admin sees Set password where it is not set, and Change and Clear where it is set", () => {
   assert.deepEqual(secretRow(NAME, "admin", ready(NOT_SET)), {
     kind: "state",
     state: "notSet",
     changedAt: null,
     why: null,
-    actions: ["set"],
+    actions: ["set", "pair"],
     adminOnly: false,
   })
   assert.deepEqual(secretRow(NAME, "admin", ready(SET)), {
@@ -41,7 +42,7 @@ test("an admin sees Set password where it is not set, and Change and Clear where
     state: "set",
     changedAt: 1_762_524_120_000,
     why: null,
-    actions: ["change", "clear"],
+    actions: ["change", "pair", "clear"],
     adminOnly: false,
   })
 })
@@ -70,7 +71,7 @@ test("a secret that is set but does not read is unreadable, and its time does no
     state: "unreadable",
     changedAt: null,
     why: "file",
-    actions: ["change", "clear"],
+    actions: ["change", "pair", "clear"],
     adminOnly: false,
   })
 })
@@ -124,7 +125,8 @@ test("an unreadable secret carries why: unsettled, the directory, or the file", 
 
 // The proxy password is a second row of the same kind. Each row reads its own entry of the one
 // list, so an admin sets it where it is not set, and changes or clears it where it is, whatever
-// the state of the other secret. Its drawer and its question take the words of its name.
+// the state of the other secret. Its drawer and its question take the words of its name. It has
+// no file to change with it.
 test("each secret row reads its own entry: set where not set, change and clear where set", () => {
   const PROXY = "outbound_proxy_password" as const
   const pkcs12: NodeSecret = { name: NAME, set: true, readable: true, changed_at: 1_762_524_120 }
@@ -134,7 +136,7 @@ test("each secret row reads its own entry: set where not set, change and clear w
     return shown.kind === "state" ? [shown.state, shown.actions] : shown.kind
   }
   assert.deepEqual(row(PROXY, both), ["notSet", ["set"]])
-  assert.deepEqual(row(NAME, both), ["set", ["change", "clear"]])
+  assert.deepEqual(row(NAME, both), ["set", ["change", "pair", "clear"]])
   const after = { kind: "ready" as const, secrets: [pkcs12, { name: PROXY, set: true, readable: true, changed_at: 1 }] }
   assert.deepEqual(row(PROXY, after), ["set", ["change", "clear"]])
   const operator = secretRow(PROXY, "operator", after)

@@ -15,6 +15,8 @@ const NOON = 1_797_595_200
 
 const SECONDARY: SecondaryRow = {
   primaries: ["170.247.170.2:53", "[2801:1b8:10::b]:53"],
+  primary_client_certificate: false,
+  primary_pins: null,
   notify_from: null,
   update_forward: null,
   zonemd: "require",

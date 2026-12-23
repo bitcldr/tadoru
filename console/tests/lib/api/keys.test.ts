@@ -63,6 +63,18 @@ const TABLE: [Change, Action[]][] = [
   [{ kind: "rollback-failed" }, [restart(["revisions", "list"])]],
   [{ kind: "settings-conflict", file: "node" }, [invalidate(["settings", "node"])]],
   [{ kind: "secret" }, [invalidate(["secrets", "node"]), invalidate(["health"])]],
+  // The file of node.toml and the password change in one revision.
+  [
+    { kind: "pkcs12" },
+    [
+      invalidate(["settings", "node"]),
+      restart(["revisions", "list"]),
+      invalidate(["health"]),
+      invalidate(["forwarders", "catalog"]),
+      invalidate(["info"]),
+      invalidate(["secrets", "node"]),
+    ],
+  ],
   [
     { kind: "blocklists" },
     [invalidate(["blocking", "sources"]), invalidate(["health"]), invalidate(["blocking", "search"], false)],
