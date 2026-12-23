@@ -712,3 +712,71 @@ fn a_rule_of_a_profile_takes_a_key() {
         );
     }
 }
+
+/// A table takes plain primaries alone in this build. An encrypted entry of `[member]` or of
+/// `group[1]` is refused at its place, with no advice to write TLS. `primary_pins` and
+/// `primary_client_certificate`, `false` too, are refused at their place in a table. A wrong shape of
+/// either key gets the fixed words of a setting of transfers over TLS, in the check of a file as a
+/// hand edit meets it. Break: the refusal of the two keys left out, or the encrypted entry read
+/// as a URL of the plain reader.
+#[test]
+fn a_table_takes_no_encrypted_primaries_in_this_build() {
+    let pin = dns_proto::KeyPin::new([1; 32]);
+    for (group, place) in [(false, "member"), (true, "group[1]")] {
+        let (setting, words) = refusal(checked(&with_setting(
+            "primaries = [\"192.0.2.54\", \"tls://ns1.partner.example (192.0.2.55)\"]",
+            group,
+        )));
+        assert_eq!(
+            setting.as_deref(),
+            Some(format!("{place}.primaries[1]").as_str())
+        );
+        assert!(
+            words.contains("tls://ns1.partner.example is encrypted, and a table of a secondary catalog zone takes plain primaries in this build"),
+            "{words}"
+        );
+        assert!(!words.contains("Write tls://"), "{words}");
+        for (line, key) in [
+            (format!("primary_pins = [\"{pin}\"]"), "primary_pins"),
+            (
+                String::from("primary_client_certificate = true"),
+                "primary_client_certificate",
+            ),
+            (
+                String::from("primary_client_certificate = false"),
+                "primary_client_certificate",
+            ),
+        ] {
+            let text = with_setting(&format!("primaries = [\"192.0.2.54\"]\n{line}"), group);
+            let (setting, words) = refusal(checked(&text));
+            assert_eq!(
+                setting.as_deref(),
+                Some(format!("{place}.{key}").as_str()),
+                "{line}"
+            );
+            assert!(
+                words.contains("is a key of encrypted primaries, and a table of a secondary catalog zone takes plain primaries in this build. Delete it"),
+                "{words}"
+            );
+            let plain = text.replace(&format!("{line}\n"), "");
+            kind_of_text(&plain);
+        }
+        for line in ["primary_pins = [1]", "primary_client_certificate = \"yes\""] {
+            let text = with_setting(&format!("primaries = [\"192.0.2.54\"]\n{line}"), group);
+            let refused = crate::check_file(Path::new("zones/catalog/zone.toml"), &text)
+                .expect_err("a wrong shape");
+            assert_eq!(
+                refused.problem,
+                crate::xot_input::WORDS,
+                "{line}: {refused}"
+            );
+            assert!(
+                refused
+                    .setting
+                    .as_deref()
+                    .is_some_and(|setting| setting.starts_with(&format!("{place}."))),
+                "{line}: {refused}"
+            );
+        }
+    }
+}

@@ -3926,7 +3926,8 @@ A refusal names the place of the setting, such as `member.min_refresh` or `group
 a `max_retry` below the `min_retry`. `[member]` and a `[[group]]` refuse every other key of
 `zone.toml`: a key of a primary or of a stub with the words of its kind, `enabled`, because a
 member turns off in its own `zone.toml`, and `zonemd`, because a member takes it from its own
-`zone.toml` or from `[zones]`.
+`zone.toml` or from `[zones]`. A table takes plain primaries alone in this build: it refuses a
+`tls://` or `quic://` entry, and `primary_pins` and `primary_client_certificate`, at their place.
 
 A member takes `primary_key`, `notify_key` and its transfer rules as it takes every other member
 setting: from its own `zone.toml` first, then from its first profile, then from `[member]`. A rule of
@@ -4025,6 +4026,13 @@ the catalog's `zone.toml`, at the table of the upper key, or else of the lower k
 
 `tadoru config validate` of the directory of a member checks its own file alone, so a member with
 no `primaries` passes there.
+
+`GET /api/zones/{id}` of a member shows the `primaries` in force. A `PATCH` that sends back that
+list, where the member's own `zone.toml` writes no `primaries`, writes nothing: the member keeps
+taking the list of its catalog, so a later change of `[member]` or of its profile still reaches it.
+With no `Idempotency-Key`, such a `PATCH` spends no revision. The server compares the list with the
+one in force when it saves, so a list that a revision changed since the read is a list of the
+member's own. A hand edit writes what it says.
 
 ### Updates: `[[update.allow]]`
 

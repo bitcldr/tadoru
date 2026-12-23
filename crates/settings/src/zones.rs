@@ -99,8 +99,8 @@ mod zonemd_tests;
 pub use catalog_member::{CatalogMember, SaltedMember};
 pub use catalog_standing::{CatalogStanding, catalog_standing_in, catalog_standing_in_set};
 pub use catalog_zone::{Catalogs, MAX_APEX, QUERY_FROM, Rows, no_row, serial_without_row};
-pub use consumer_member::secondary_catalogs_in;
 use consumer_member::{ConsumerMember, Consumers};
+pub use consumer_member::{Inherited, inherited_of, secondary_catalogs_in};
 pub use encrypted_primaries::encrypted_secondaries_in;
 pub use encrypted_primaries::{EncryptedPrimaries, EncryptedSecondaries, PrimaryChannel};
 pub use local_root::{
@@ -1942,8 +1942,17 @@ fn secondary_of(
             ));
         }
         Some(written) => {
-            let (primaries, entries) =
-                encrypted_primaries::primaries_of(written, meta, word, kind, member.is_some())?;
+            let holder = match member {
+                Some(_) => encrypted_primaries::Holder::Member,
+                None => encrypted_primaries::Holder::Zone,
+            };
+            let place = encrypted_primaries::Place {
+                holder,
+                prefix: "",
+                word,
+                kind,
+            };
+            let (primaries, entries) = encrypted_primaries::primaries_of(written, meta, &place)?;
             (Some(primaries), entries)
         }
     };

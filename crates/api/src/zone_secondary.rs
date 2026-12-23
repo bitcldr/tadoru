@@ -193,7 +193,9 @@ pub struct SecondaryRow {
     /// address. A zone that takes its copy over TLS or QUIC shows each entry in its written form,
     /// such as `tls://ns1.corp.example (10.0.0.53)` or `quic://[2001:db8::53]:8853`, also where
     /// its `zone.toml` did not read. A member of a secondary catalog zone shows the primaries in
-    /// force: its own, else those of its profile, of `[member]` or of its catalog.
+    /// force: its own, else those of its profile, of `[member]` or of its catalog. A `PATCH` that
+    /// sends back the list that a member takes from its catalog writes nothing, so the member keeps
+    /// taking it.
     pub primaries: Vec<String>,
     /// The pins of `primary_pins` of `zone.toml`, in the order of the file, each the SHA-256 of
     /// the SubjectPublicKeyInfo of a certificate in 44 characters of padded standard base64.

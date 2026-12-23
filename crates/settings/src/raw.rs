@@ -1490,6 +1490,12 @@ pub struct MemberSettings {
     /// must carry, as `primary_key` of `zone.toml`. A member never takes the catalog's own key, so
     /// `[member]` gives the key of every member that names none of its own or of its profile.
     pub primary_key: Option<String>,
+    /// The pins of the encrypted primaries of the table, as `primary_pins` of `zone.toml`.
+    /// Refused in this build: a table takes plain primaries alone.
+    pub primary_pins: Option<Vec<String>>,
+    /// Whether a member that takes the table shows the client identity of this node to its
+    /// encrypted primaries, as `primary_client_certificate` of `zone.toml`. Refused in this build.
+    pub primary_client_certificate: Option<bool>,
     /// As `min_refresh` of `zone.toml`, for a member.
     pub min_refresh: Option<u32>,
     /// As `max_refresh` of `zone.toml`, for a member.

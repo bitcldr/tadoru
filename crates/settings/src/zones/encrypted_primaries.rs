@@ -119,9 +119,56 @@ const MEMBER_PLAIN: &str = "a member of a secondary catalog zone takes plain pri
                             build, as its catalog does. Delete primaries to take those of the \
                             catalog, or write plain addresses";
 
+/// The words of an encrypted entry in a table of a secondary catalog zone, `[member]` or a
+/// `[[group]]`, in this build.
+const TABLE_PLAIN: &str = "a table of a secondary catalog zone takes plain primaries in this \
+                           build. Write plain addresses";
+
 /// The scheme of an entry with `://`, where it is one of the encrypted primaries.
 fn is_encrypted(text: &str) -> bool {
     matches!(text.split_once("://"), Some(("tls" | "quic", _)))
+}
+
+/// The file that holds a list of `primaries`, for the rules and the words of its refusals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Holder {
+    /// The `zone.toml` of a zone that is no member: a secondary, or a secondary catalog zone.
+    Zone,
+    /// The `zone.toml` of a member of a secondary catalog zone.
+    Member,
+    /// `[member]` or a `[[group]]` of a secondary catalog zone.
+    Table,
+}
+
+/// Where a list of `primaries` is written: the file that holds it, the prefix of its settings,
+/// such as `group[2].`, and the kind of the zone that takes it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Place<'a> {
+    /// The holder of the list.
+    pub(super) holder: Holder,
+    /// The prefix of each setting of the list, empty in a `zone.toml` of its own.
+    pub(super) prefix: &'a str,
+    /// The kind of the zone, a secondary or a secondary catalog zone.
+    pub(super) word: &'a str,
+    /// The same, in the words of a refusal, such as "a secondary".
+    pub(super) kind: &'a str,
+}
+
+impl<'a> Place<'a> {
+    /// The table at `prefix`, such as `member.`, whose list each member that takes it asks.
+    pub(super) fn table(prefix: &'a str) -> Self {
+        Self {
+            holder: Holder::Table,
+            prefix,
+            word: super::SECONDARY,
+            kind: "a member",
+        }
+    }
+
+    /// The setting `key` of the list at this place, such as `group[0].primaries`.
+    fn setting(&self, key: &str) -> String {
+        format!("{}{key}", self.prefix)
+    }
 }
 
 /// The primaries of a secondary or a secondary catalog zone of the kind `word`, written as
@@ -133,29 +180,31 @@ fn is_encrypted(text: &str) -> bool {
 /// secondary catalog zone, which takes the plain transport of its catalog in this build: a catalog
 /// that gave it a new label, or removed it and listed it again, would make it again with the plain
 /// primaries of the catalog, and its records would then travel in clear text. Each refusal shows an
-/// entry by its scheme and host alone.
+/// entry by its scheme and host alone. A table of a secondary catalog zone takes plain primaries
+/// alone in this build too, and each refusal there names the setting under its prefix.
 pub(super) fn primaries_of(
     written: &[String],
     meta: &Path,
-    word: &str,
-    kind: &str,
-    member: bool,
+    at_place: &Place<'_>,
 ) -> Result<(Primaries, Vec<EncryptedPrimary>), ConfigError> {
+    let (word, kind) = (at_place.word, at_place.kind);
     let most = crate::server::Server::MAX_DESTINATIONS;
-    let place = |at: usize| format!("primaries[{at}]");
+    let list = at_place.setting("primaries");
+    let place = |at: usize| format!("{list}[{at}]");
     let shown = crate::server::shown_forwarder;
-    // A secondary catalog zone and a member refuse each encrypted entry first, so neither gets the
-    // advice to write TLS or QUIC, which both refuse too.
-    let plain_only = word == SECONDARY_CATALOG || member;
+    // A secondary catalog zone, a member and a table refuse each encrypted entry first, so none
+    // gets the advice to write TLS or QUIC, which each refuses too.
+    let plain_only = word == SECONDARY_CATALOG || at_place.holder != Holder::Zone;
     if plain_only
         && let Some((at, text)) = written
             .iter()
             .enumerate()
             .find(|(_, text)| is_encrypted(text))
     {
-        let why = match member {
-            true => MEMBER_PLAIN,
-            false => {
+        let why = match at_place.holder {
+            Holder::Member => MEMBER_PLAIN,
+            Holder::Table => TABLE_PLAIN,
+            Holder::Zone => {
                 "a secondary catalog zone takes its copy over plain DNS in this build. Write the \
                  address of the primary"
             }
@@ -182,13 +231,13 @@ pub(super) fn primaries_of(
         ));
     }
     if !encrypted {
-        let primaries = super::primaries_of(written, meta, "primaries", kind, most)?;
+        let primaries = super::primaries_of(written, meta, &list, kind, most)?;
         return Ok((primaries, Vec::new()));
     }
     if !written.iter().all(|text| is_encrypted(text)) {
         return Err(ConfigError::invalid(
             meta,
-            "primaries",
+            &list,
             "mixes plain and encrypted primaries. A secondary zone takes its copy over TLS or QUIC \
              from every primary or from none, because a plain primary in the list turns every \
              failure of the others into a plain transfer. Make every entry encrypted, or every \
@@ -198,7 +247,7 @@ pub(super) fn primaries_of(
     if written.len() > most {
         return Err(ConfigError::invalid(
             meta,
-            "primaries",
+            &list,
             format!("holds {} addresses, and {kind} holds {most}", written.len()),
         ));
     }
@@ -213,7 +262,7 @@ pub(super) fn primaries_of(
     let Some(first) = addresses.next() else {
         return Err(ConfigError::invalid(
             meta,
-            "primaries",
+            &list,
             "holds no address, which the caller refuses first",
         ));
     };

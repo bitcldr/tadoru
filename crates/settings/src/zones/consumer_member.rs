@@ -177,6 +177,72 @@ pub fn secondary_catalogs_in(
     }
 }
 
+/// What a member of a set takes from its catalog where its own `zone.toml` writes no `primaries`:
+/// the primaries in force. A `PATCH` that sends the row of such a member back sends them again, and
+/// that changes nothing ([`inherited_of`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inherited {
+    primaries: Primaries,
+}
+
+impl Inherited {
+    /// Whether `value`, the TOML text of a `primaries` that a change sends, names the primaries in
+    /// force, read as the check of the file reads them. A text that does not read is no list of
+    /// them: the change goes on as it was sent, and the check refuses it.
+    pub fn sends_primaries(&self, value: &str) -> bool {
+        let Ok(table) = toml::from_str::<toml::Table>(&format!("primaries = {value}")) else {
+            return false;
+        };
+        let Some(written) = table
+            .get("primaries")
+            .and_then(toml::Value::as_array)
+            .and_then(|list| {
+                list.iter()
+                    .map(|entry| entry.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<String>>>()
+            })
+        else {
+            return false;
+        };
+        let at = super::encrypted_primaries::Place {
+            holder: super::encrypted_primaries::Holder::Member,
+            prefix: "",
+            word: SECONDARY,
+            kind: "a secondary",
+        };
+        !written.is_empty()
+            && super::encrypted_primaries::primaries_of(&written, Path::new(META), &at)
+                .is_ok_and(|(primaries, _)| primaries == self.primaries)
+    }
+}
+
+/// What the zone `id` of `files`, the files of a set as the applier holds them, takes from its
+/// secondary catalog zone, where it is a member whose own `zone.toml` writes no `primaries`. `None`
+/// where it is no such member, or where the set does not read: a change then goes on as it was
+/// sent, and the read of the set refuses what it refuses.
+pub fn inherited_of(
+    root: &Path,
+    files: &crate::file_set::FileSet,
+    id: &ZoneId,
+) -> Option<Inherited> {
+    let parts = super::metas_of_set(root, files).ok()?;
+    let meta = parts.get(id)?.meta.as_deref()?;
+    let meta_path = meta_of(root, id);
+    let raw: raw::Zone = toml::from_str(meta).ok()?;
+    if raw.primaries.is_some() {
+        return None;
+    }
+    let checked = super::validate_meta(&raw, &meta_path).ok()?;
+    let consumers = Consumers::of(root, &parts).ok()?;
+    let taken = consumers
+        .taken(root, &meta_path, checked.kind())
+        .ok()
+        .flatten()?;
+    Some(Inherited {
+        primaries: taken.primaries().clone(),
+    })
+}
+
 impl Consumers {
     /// The secondary catalog zones of `parts`, each read and checked, so a mistake in one is
     /// refused in its own words before a member of it is read.

@@ -46,6 +46,8 @@ const KEYS: &[&str] = &[
     "name",
     "take",
     "primaries",
+    "primary_pins",
+    "primary_client_certificate",
     "query_from",
     "notify",
     "notify_key",

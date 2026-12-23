@@ -432,6 +432,12 @@ fn settings_of(
         ),
         ("name", !profile && table.name.is_some(), group),
         ("take", !profile && table.take.is_some(), group),
+        ("primary_pins", table.primary_pins.is_some(), TABLE_CHANNEL),
+        (
+            "primary_client_certificate",
+            table.primary_client_certificate.is_some(),
+            TABLE_CHANNEL,
+        ),
     ];
     if let Some((key, _, why)) = refused.iter().find(|(_, set, _)| *set) {
         return Err(ConfigError::invalid(meta, &format!("{place}.{key}"), *why));
@@ -447,13 +453,11 @@ fn settings_of(
                  delete it to take the primaries of the catalog",
             ));
         }
-        Some(written) => Some(super::primaries_of(
-            written,
-            meta,
-            &setting("primaries"),
-            "a member",
-            crate::server::Server::MAX_DESTINATIONS,
-        )?),
+        Some(written) => {
+            let prefix = format!("{place}.");
+            let at = super::encrypted_primaries::Place::table(&prefix);
+            Some(super::encrypted_primaries::primaries_of(written, meta, &at)?.0)
+        }
     };
     let query_from = table
         .query_from
@@ -711,6 +715,11 @@ pub(super) fn every_name_warning() -> String {
          that is not meant"
     )
 }
+
+/// The refusal of `primary_pins` and `primary_client_certificate` in a table of a secondary catalog
+/// zone, in this build: a table takes plain primaries alone, as its catalog does.
+const TABLE_CHANNEL: &str = "is a key of encrypted primaries, and a table of a secondary catalog \
+                             zone takes plain primaries in this build. Delete it";
 
 /// The refusal of `encrypted` or `client_certificate` in a rule of a table of a secondary catalog
 /// zone, in words of its own.

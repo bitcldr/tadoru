@@ -401,6 +401,7 @@ mod check_hook_tests;
 pub mod convert;
 pub mod copies;
 mod downgrade;
+mod echo;
 mod escapes;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -2017,8 +2018,22 @@ impl ConfigManager {
             let scope = scope_of(&path);
             running.insert(path, (contents, scope));
         }
+        // A row of a member sent back is judged on the running files of the zone and of its
+        // catalog, as the save judges it on the whole set.
+        let payload = match echo::may_echo(command) {
+            true => {
+                let Some(whole) = echo_files(&generation, &source, &touched) else {
+                    return Ok(None);
+                };
+                echo::without_echo(command, &whole, &self.roots.config.path)
+                    .map(std::borrow::Cow::into_owned)
+            }
+            false => Some(command.payload.clone()),
+        };
         let mut next = running.clone();
-        if apply_payload(&command.payload, &mut next, &self.roots).is_err() {
+        if let Some(payload) = &payload
+            && apply_payload(payload, &mut next, &self.roots).is_err()
+        {
             return Ok(None);
         }
         if next != running {
@@ -3018,7 +3033,11 @@ impl ConfigManager {
             ),
             None => BaseNode::NoRevision,
         };
-        apply_payload(&command.payload, &mut files, &self.roots)?;
+        // A row of a member sent back with the primaries that it takes from its catalog changes
+        // nothing, judged on the running files under this lock.
+        if let Some(payload) = echo::without_echo(command, &files, &self.roots.config.path) {
+            apply_payload(&payload, &mut files, &self.roots)?;
+        }
         // No new name that a volume can take for another, over the whole set that the stage would
         // write. After the record of the
         // command and the read of its base, so a refusal is a failed row with its revision spent,
@@ -3607,6 +3626,61 @@ fn collect_into(
         visit(relative.clone(), contents, scope_of(&relative))?;
     }
     Ok(())
+}
+
+/// The running files that the echo of a change reads, from `generation` in its directory `source`,
+/// each held to its record: the `zone.toml` of each zone of `touched`, and the `zone.toml` of the
+/// catalog that a member names in `member_of`. No other file of the revision is read. `None`
+/// where one of them does not read.
+fn echo_files(
+    generation: &ConfigGeneration,
+    source: &std::path::Path,
+    touched: &BTreeSet<PathBuf>,
+) -> Option<FileSet> {
+    let read = |path: &Path| -> Option<Option<Vec<u8>>> {
+        let Some(entry) = generation
+            .manifest
+            .iter()
+            .find(|entry| entry.path.components().collect::<PathBuf>() == path)
+        else {
+            return Some(None);
+        };
+        read_recorded(source, entry).ok().map(Some)
+    };
+    let mut files = FileSet::new();
+    for path in touched {
+        if !matches!(
+            settings::zones::placement_of(path),
+            Ok(settings::zones::Placement::Part(
+                _,
+                settings::zones::Part::Meta
+            ))
+        ) {
+            continue;
+        }
+        let Some(meta) = read(path)? else {
+            continue;
+        };
+        let catalog = std::str::from_utf8(&meta)
+            .ok()
+            .and_then(|text| toml::from_str::<toml::Table>(text).ok())
+            .and_then(|table| {
+                table
+                    .get("member_of")
+                    .and_then(toml::Value::as_str)
+                    .and_then(|id| zone::ZoneId::new(id).ok())
+            });
+        files.insert(path.clone(), (meta, scope_of(path)));
+        if let Some(catalog) = catalog {
+            let at = Path::new(crate::ZONES_DIR)
+                .join(catalog.as_str())
+                .join(settings::zones::META);
+            if let Some(text) = read(&at)? {
+                files.insert(at.clone(), (text, scope_of(&at)));
+            }
+        }
+    }
+    Some(files)
 }
 
 /// One file of a generation, read once for a write into the config root, and only where it is the

@@ -977,6 +977,13 @@ keys. A member refuses `primary_pins` and `primary_client_certificate` on plain 
 took a member with encrypted primaries of its own, so a node that ran it fixes the file before it
 starts this build.
 
+`[member]` and each `[[group]]` of a secondary catalog zone take plain primaries in this build too. A
+`tls://` or `quic://` entry there is refused at its place, such as `member.primaries[0]`, with `is
+encrypted, and a table of a secondary catalog zone takes plain primaries in this build`. So are
+`primary_pins` and `primary_client_certificate`, with `is a key of encrypted primaries, and a table
+of a secondary catalog zone takes plain primaries in this build`. Write plain addresses in the table,
+and delete the two keys.
+
 A revision that changes how a secondary asks its primaries, such as from a plain address to
 `tls://` at the same address, stops a try that runs under the revision before. The try sends no
 more query, and `last_try` says `the revision in force no longer asks this primary over plain DNS,
