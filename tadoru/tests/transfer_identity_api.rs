@@ -3,9 +3,9 @@
 //! shows the identity makes it, and the route shows it. A fresh process over a store whose chain
 //! does not read answers 503 `transfer-identity-unreadable`, and one over a store of a wrong mode
 //! answers 503 `transfer-identity-unopened`. A `current` that names no generation, or a directory
-//! at `current`, is unreadable too. The health names an identity that does not read, with its
-//! reason for the socket's word and its state alone for the operator, and so does a store that did
-//! not open. No answer and no line of the log holds a byte of the chain or the absolute state
+//! at `current`, is unreadable too. The health names an identity that does not read, and a store
+//! that did not open while a zone in force shows the identity, with its reason for the socket's
+//! word and its state alone for the operator. No answer and no line of the log holds a byte of the chain or the absolute state
 //! root, and an operator reads the reason neither in the answer nor in the recent lines of the
 //! log. A make and a replace through the route keep one generation across
 //! a restart, and no answer and no line of the log holds a key.
@@ -318,10 +318,11 @@ impl Roots {
     /// view starts with `full`: the reason that the socket's word reads, what the operator reads
     /// in the answers and in the recent lines of the log once those hold each of `wanted`, and
     /// the answers of the socket. After the read, the health names an identity that does not
-    /// read, or a store that did not open, with the same reason on the socket and with no reason
-    /// for the operator. With `revise`, the zone that shows the identity is written by
-    /// hand once the server runs, and the operator reads the health once the store refused the
-    /// revision of that edit.
+    /// read, or a store that did not open where the zone in force shows the identity, with the
+    /// same reason on the socket and with no reason for the operator. With `revise`, the zone that
+    /// shows the identity is written by hand once the server runs, no zone in force needs the
+    /// identity, so the health names no store that did not open, and the operator reads the
+    /// health once the store refused the revision of that edit.
     fn refused(
         &self,
         run: usize,
@@ -369,10 +370,16 @@ impl Roots {
                 assert_eq!(socket_health, entry);
                 assert_eq!(operator_health, serde_json::json!({"state": "unreadable"}));
             }
-            _ => {
+            // A store that did not open is named only while a zone that is on in the revision in
+            // force shows the identity, which holds where no edit names it anew.
+            _ if !revise => {
                 let entry = serde_json::json!({"state": "unopened", "reason": reason});
                 assert_eq!(socket_health, entry);
                 assert_eq!(operator_health, serde_json::json!({"state": "unopened"}));
+            }
+            _ => {
+                assert_eq!(socket_health, serde_json::Value::Null);
+                assert_eq!(operator_health, serde_json::Value::Null);
             }
         }
         let mut answers = vec![answer, operator_health.to_string()];
@@ -525,7 +532,7 @@ fn a_chain_that_does_not_read_is_unreadable_and_repeats_nothing() {
         "the store of the client identity of transfers did not open: ",
         &[
             "the client identity of transfers is not made yet",
-            "the client identity of transfers was not made beside the revision",
+            "the client identity of transfers is not settled, and the server tries again",
         ],
         false,
     );
@@ -541,7 +548,7 @@ fn a_chain_that_does_not_read_is_unreadable_and_repeats_nothing() {
         3,
         "unopened",
         "the store of the client identity of transfers did not open: ",
-        &["the client identity of transfers was not made beside the revision"],
+        &["the client identity of transfers is not settled, and the server tries again"],
         false,
     );
     set_mode(&pointer, 0o600);

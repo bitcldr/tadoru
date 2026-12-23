@@ -339,6 +339,8 @@ fn a_kept_need_opens_again_a_store_whose_open_failed() {
         listeners::testing::free_address(),
         encrypted("primary_client_certificate = true\n"),
     );
+    // The publication of the revision in force says that a zone needs the identity.
+    reload.client_identity.published(&with);
     reload.bind_for(&with).unwrap();
     let until = Instant::now() + Duration::from_secs(30);
     while pin_of(&reload).is_none() {
@@ -367,6 +369,12 @@ fn a_kept_need_over_a_held_store_waits_for_nothing() {
     let (_runtime, reload) = reload_over(&dir, Some(identity));
     let held = std::fs::File::open(&lock).unwrap();
     held.lock().unwrap();
+    // The publication of the revision in force says that a zone needs the identity, and starts
+    // the make beside it.
+    reload.client_identity.published(&snapshot(
+        listeners::testing::free_address(),
+        encrypted("primary_client_certificate = true\n"),
+    ));
     let lines = aname::testing::Kept::default();
     let started = Instant::now();
     tracing::subscriber::with_default(lines.subscriber(tracing::Level::WARN), || {
@@ -393,6 +401,7 @@ fn a_kept_need_over_a_held_store_waits_for_nothing() {
     assert_eq!(
         reload
             .client_identity
+            .hooks()
             .started
             .load(std::sync::atomic::Ordering::SeqCst),
         1

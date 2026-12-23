@@ -1,13 +1,14 @@
-//! The client identity of zone transfers in the preflight of a revision: the one handle of the
-//! process, and its make in the bind half where a secondary names `primary_client_certificate`.
+//! The client identity of zone transfers: the one handle of the process, its make in the bind half
+//! where a secondary names `primary_client_certificate`, and the job that settles the store by
+//! itself.
 //!
 //! The rule of a failure follows the revision in force, which the pointer of the generations names
 //! under the lock of the applier:
 //!
 //! - Where the revision in force names the key too, the need is kept. Nothing is opened or written
-//!   under the lock: a store that no need opened yet, or whose open failed, opens, and a missing
-//!   identity is made, once beside the revision, on a blocking thread. So a revision such as a
-//!   checkpoint or the start never waits for the store or its disk.
+//!   under the lock: the settle job opens the store, and makes a missing identity, beside the
+//!   revision, on a blocking thread. So a revision such as a checkpoint or the start never waits
+//!   for the store or its disk.
 //! - Where it does not, the need is new, and the make runs in the bind half, as a new certificate
 //!   that the node makes for itself does. The open of the store, a wait for another open and the
 //!   make share one deadline, which bounds each wait for the lock of the store. A store that a
@@ -16,34 +17,217 @@
 //!
 //! An identity that does not read warns in both cases: only a replace makes a new one, with a new
 //! pin, and the revision goes on.
+//!
+//! While a zone that is on in the revision in force shows the identity, the settle job tries until
+//! the state stands for the disk, with a backoff of up to 60 seconds. Only a publication says
+//! whether a zone needs it, so no read of an older snapshot lowers the demand, and no revision
+//! that is refused after its preflight raises it. The stop
+//! closes the gate of the writes and waits for each one that it admitted, before the runtime and
+//! the owner lock go.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(all(test, debug_assertions))]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
-use front::transfer_identity::{IdentityState, MakeError, TransferIdentity};
+use api::transfer_identity::{
+    IdentityDoor, TransferIdentityLook, TransferIdentityMade, TransferIdentityRefusal,
+};
+use front::transfer_identity::{IdentityState, MakeError, TransferIdentity, TransferIdentityDoor};
 
-/// The client identity of the process, and what its make in a revision reads.
+/// The first pause of the settle job after a round that failed. It doubles up to [`LAST_PAUSE`].
+const FIRST_PAUSE: Duration = Duration::from_secs(1);
+
+/// The longest pause of the settle job.
+const LAST_PAUSE: Duration = Duration::from_secs(60);
+
+/// Why the door refuses once the stop closed the gate of the writes.
+const STOPPING: &str = "the server is stopping, so the client identity of transfers did not change";
+
+/// The client identity of the process, and what its make in a revision reads. Cheap to share: the
+/// door, the settle job and the binary hold one [`Inner`].
 pub(crate) struct ClientIdentity {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
     /// The one handle of the identity of the process. Its making opens no store: the first need
     /// opens it, within the one bound of that need, so the start opens no store before its first
     /// revision.
     identity: TransferIdentity,
     /// The generations of the state root, whose pointer names the revision in force.
     generations: config::Generations,
-    /// Whether a make beside a revision runs, so a second revision starts no second one.
-    making: Arc<AtomicBool>,
     runtime: tokio::runtime::Handle,
     /// Where the snapshot in force is published, which tells a kept need from a new one with no
-    /// read of the files once the start published its revision.
-    live: Option<Arc<settings::Live>>,
-    /// The makes beside a revision that started, for a test.
+    /// read of the files once the start published its revision, and names the node.
+    live: OnceLock<Arc<settings::Live>>,
+    writes: Arc<Writes>,
+    settle: Mutex<Settle>,
     #[cfg(all(test, debug_assertions))]
-    pub(crate) started: Arc<std::sync::atomic::AtomicUsize>,
+    tests: Hooks,
+}
+
+/// The writes of the identity beside a revision or for the API: admitted while the server runs,
+/// refused once the stop closes the gate, and drained before the runtime and the owner lock go.
+/// The mutex of the gate is never held across a call of the handle, and no writer waits for the
+/// gate while it holds a lock of the handle, so the drain and a writer form no cycle.
+#[derive(Default)]
+struct Writes {
+    state: Mutex<Gate>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Gate {
+    closed: bool,
+    admitted: usize,
+}
+
+/// The gate of the writes, closed and drained at the drop of this guard.
+pub(crate) struct Closing(Arc<Writes>);
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        self.0.close_and_drain_warned(super::WRITERS_STOPPING);
+    }
+}
+
+/// One write that the gate admitted. Its drop lowers the count and wakes the drain.
+struct Admitted {
+    writes: Arc<Writes>,
+}
+
+impl Writes {
+    fn gate(&self) -> MutexGuard<'_, Gate> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// One more write, or `None` once the stop closed the gate.
+    fn admit(self: &Arc<Self>) -> Option<Admitted> {
+        let mut gate = self.gate();
+        if gate.closed {
+            return None;
+        }
+        gate.admitted += 1;
+        drop(gate);
+        crate::marked_for_tests("TADORU_TEST_MARK_IDENTITY_ADMITTED");
+        Some(Admitted {
+            writes: Arc::clone(self),
+        })
+    }
+
+    /// Close the gate, and wait until no write that it admitted runs.
+    fn close_and_drain(&self) {
+        let mut gate = self.gate();
+        gate.closed = true;
+        self.changed.notify_all();
+        while gate.admitted > 0 {
+            gate = self
+                .changed
+                .wait(gate)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// [`Writes::close_and_drain`] with no runtime: it says once where the drain takes longer than
+    /// `warn_after`, and waits on, as the stop of a writer does.
+    fn close_and_drain_warned(&self, warn_after: Duration) {
+        let until = Instant::now() + warn_after;
+        let mut gate = self.gate();
+        gate.closed = true;
+        self.changed.notify_all();
+        let mut warned = false;
+        while gate.admitted > 0 {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() && !warned {
+                warned = true;
+                tracing::warn!(
+                    "the stop waits for a change of the client identity of transfers to finish"
+                );
+            }
+            gate = match warned {
+                true => self
+                    .changed
+                    .wait(gate)
+                    .unwrap_or_else(PoisonError::into_inner),
+                false => {
+                    self.changed
+                        .wait_timeout(gate, left)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+            };
+        }
+    }
+
+    /// Wait until `deadline`, which another wake of the condvar does not move. `false` once the
+    /// gate is closed, at once.
+    fn pause_until(&self, deadline: Instant) -> bool {
+        let mut gate = self.gate();
+        loop {
+            if gate.closed {
+                return false;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            gate = self
+                .changed
+                .wait_timeout(gate, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+impl Drop for Admitted {
+    fn drop(&mut self) {
+        self.writes.gate().admitted -= 1;
+        self.writes.changed.notify_all();
+    }
+}
+
+/// Whether the settle job runs, whether a zone of the revision in force needs the identity, and
+/// whether a request came while the job ran: one state under one mutex, so a start and an end of
+/// the job never miss each other.
+#[derive(Default)]
+struct Settle {
+    running: bool,
+    wanted: bool,
+    again: bool,
+    /// A zone that needs the identity, which the warning of an identity that does not read names,
+    /// and the revision of the publication that named it.
+    zone: Option<(zone::ZoneId, tadoru_core::Revision)>,
+    /// The newest revision that warned that the identity does not read. A warning is claimed
+    /// under this mutex for its revision, and only for a revision newer than this one: so each
+    /// revision warns once, and a job of an older revision does not warn after a newer one did.
+    unreadable_said: Option<tadoru_core::Revision>,
+}
+
+/// The hooks of the tests of this module.
+#[cfg(all(test, debug_assertions))]
+#[derive(Default)]
+pub(crate) struct Hooks {
+    /// The settle jobs that started.
+    pub(crate) started: AtomicUsize,
+    /// The ends of a settle job after a round that settled.
+    pub(crate) settled: AtomicUsize,
+    /// The rounds of the settle jobs, counted before their ensure.
+    pub(crate) rounds: AtomicUsize,
+    /// The first pause of the job in place of [`FIRST_PAUSE`].
+    pub(crate) first_pause: Mutex<Option<Duration>>,
+    /// What the next round runs before its ensure, such as a hold of the test.
+    pub(crate) hold: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// What the job runs once between a round that settled and its end.
+    pub(crate) at_end: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The warnings of an identity that does not read, by the revision or the job.
+    pub(crate) unreadable_warnings: AtomicUsize,
 }
 
 impl ClientIdentity {
-    /// The identity under `state_root`, which its first need opens, with `runtime` for a make
-    /// beside a revision. It opens no store here.
+    /// The identity under `state_root`, which its first need opens, with `runtime` for the settle
+    /// job. It opens no store here.
     pub(crate) fn open(
         state_root: &std::path::Path,
         gate: &tadoru_core::ClockGate,
@@ -59,10 +243,8 @@ impl ClientIdentity {
     /// The same identity, reading the snapshot in force from `live`.
     #[must_use]
     pub(crate) fn with_live(self, live: Arc<settings::Live>) -> Self {
-        Self {
-            live: Some(live),
-            ..self
-        }
+        let _ = self.inner.live.set(live);
+        self
     }
 
     /// The identity `identity` under `state_root`.
@@ -72,24 +254,60 @@ impl ClientIdentity {
         runtime: tokio::runtime::Handle,
     ) -> Self {
         Self {
-            identity,
-            generations: config::Generations::new(state_root),
-            making: Arc::new(AtomicBool::new(false)),
-            runtime,
-            live: None,
-            #[cfg(all(test, debug_assertions))]
-            started: Arc::default(),
+            inner: Arc::new(Inner {
+                identity,
+                generations: config::Generations::new(state_root),
+                runtime,
+                live: OnceLock::new(),
+                writes: Arc::default(),
+                settle: Mutex::default(),
+                #[cfg(all(test, debug_assertions))]
+                tests: Hooks::default(),
+            }),
         }
     }
 
     /// The door of the API over the one handle of this identity, which names the node by the
     /// snapshot in force. So a read of the API, a make of a revision and a make beside one share
-    /// the turn and the flock of one store.
-    pub(crate) fn door(&self) -> Arc<dyn api::transfer_identity::IdentityDoor> {
-        Arc::new(front::transfer_identity::TransferIdentityDoor::new(
-            self.identity.clone(),
-            self.live.clone(),
-        ))
+    /// the turn and the flock of one store, and each change through the door is a write that the
+    /// gate admits.
+    pub(crate) fn door(&self) -> Arc<dyn IdentityDoor> {
+        Arc::new(IdentityDoorOf {
+            front: TransferIdentityDoor::new(
+                self.inner.identity.clone(),
+                self.inner.live.get().cloned(),
+            ),
+            inner: Arc::clone(&self.inner),
+        })
+    }
+
+    /// The step of `Reload::commit` for `snapshot`, the revision that goes in force, under the
+    /// publishing mutex and before the snapshot is published: it says whether a zone needs the
+    /// identity, and starts the settle job where one does. It waits for nothing and does no I/O.
+    pub(crate) fn published(&self, snapshot: &settings::Snapshot) {
+        self.inner.demand(
+            needing_identity(snapshot)
+                .cloned()
+                .map(|zone| (zone, snapshot.revision)),
+        );
+    }
+
+    /// Close the gate of the writes and wait for each write that it admitted: an open, a make or a
+    /// round of the settle job. It warns once after the wait of the stop of a writer, and waits on.
+    pub(crate) fn stop_writes(&self, runtime: &tokio::runtime::Runtime) {
+        let writes = Arc::clone(&self.inner.writes);
+        let _ = runtime.block_on(super::wait_for(
+            async move { tokio::task::spawn_blocking(move || writes.close_and_drain()).await },
+            "the stop waits for a change of the client identity of transfers to finish",
+            super::WRITERS_STOPPING,
+        ));
+    }
+
+    /// A guard whose drop closes the gate of the writes and waits for each write that it admitted.
+    /// The start holds it from before its first revision, so each way out of the start, an error
+    /// or a panic included, ends the settle job before the runtime and the owner lock go.
+    pub(crate) fn closing(&self) -> Closing {
+        Closing(Arc::clone(&self.inner.writes))
     }
 
     /// `identity`, a handle that the caller made, under `state_root`, for a test.
@@ -105,12 +323,30 @@ impl ClientIdentity {
     /// The handle of the identity, for a test.
     #[cfg(all(test, debug_assertions))]
     pub(crate) fn handle(&self) -> &TransferIdentity {
-        &self.identity
+        &self.inner.identity
+    }
+
+    /// The hooks of the settle job, for a test.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn hooks(&self) -> &Hooks {
+        &self.inner.tests
+    }
+
+    /// Whether the settle job runs, for a test.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn running(&self) -> bool {
+        self.inner.settle().running
+    }
+
+    /// The writes that the gate admitted and that run now, for a test.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn admitted(&self) -> usize {
+        self.inner.writes.gate().admitted
     }
 
     /// The step of the bind half of `snapshot`, after every bind worked: the identity where a zone
-    /// of the snapshot shows it. `give_back` gives the sockets of this preflight back before a
-    /// refusal.
+    /// of the snapshot shows it, a zone that is off included. `give_back` gives the sockets of this
+    /// preflight back before a refusal.
     pub(crate) fn prepare(
         &self,
         snapshot: &settings::Snapshot,
@@ -120,18 +356,18 @@ impl ClientIdentity {
             return Ok(());
         };
         let name = snapshot.node.name().map(str::to_owned);
-        let published = self.live.as_ref().map(|live| live.snapshot());
+        let published = self.inner.live.get().map(|live| live.snapshot());
         if config::zone_root::in_force_shows_client_identity(
-            &self.generations,
+            &self.inner.generations,
             published.as_deref(),
         ) {
-            self.kept(zone, name);
+            self.kept(zone, snapshot);
             return Ok(());
         }
-        match self.identity.ensure(name.as_deref()) {
+        match self.inner.identity.ensure(name.as_deref()) {
             Ok(_) => Ok(()),
             Err(MakeError::Unreadable(_)) => {
-                unreadable(zone);
+                self.inner.unreadable(zone, snapshot.revision);
                 Ok(())
             }
             // A store that a backup holds, that did not open or that cannot be written: no
@@ -146,58 +382,271 @@ impl ClientIdentity {
         }
     }
 
-    /// A need that the revision in force has too: warn where the identity cannot serve, and make
-    /// a missing one beside the revision, once. A store that no need opened yet, or whose open
-    /// failed, opens beside the revision too, and the make there says what it found. Only an
-    /// identity that does not read in a store that opened stays as it is.
-    fn kept(&self, zone: &zone::ZoneId, name: Option<String>) {
-        let known = self.identity.store_opened();
-        if known {
-            match self.identity.state() {
-                IdentityState::Ready(_) => return,
-                IdentityState::Unreadable(_) => return unreadable(zone),
-                state @ (IdentityState::Absent
-                | IdentityState::Unopened(_)
-                | IdentityState::Unasked) => not_made(zone, &state),
+    /// A need that the revision in force has too: warn where the identity cannot serve, and start
+    /// the settle job where the state does not stand for the disk, or where no identity is made
+    /// yet, if the publication of the revision in force asked for it. Only an identity that does
+    /// not read in a store that opened stays as it is. A zone that is off alone starts no job.
+    fn kept(&self, zone: &zone::ZoneId, snapshot: &settings::Snapshot) {
+        let need = needing_identity(snapshot).is_some();
+        match self.inner.identity.standing() {
+            Some(IdentityState::Ready(_)) => {}
+            Some(IdentityState::Unreadable(_)) => self.inner.unreadable(zone, snapshot.revision),
+            Some(state) if need => {
+                not_made(zone, &state);
+                self.inner.poke();
             }
+            None if need => {
+                // A store that no need opened yet, or whose open failed: the job opens it.
+                match self.inner.identity.state() {
+                    IdentityState::Ready(_) => {}
+                    state => not_made(zone, &state),
+                }
+                self.inner.poke();
+            }
+            Some(_) | None => {}
         }
-        if self.making.swap(true, Ordering::SeqCst) {
-            return;
+    }
+}
+
+impl Inner {
+    fn settle(&self) -> MutexGuard<'_, Settle> {
+        self.settle.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Warn that the identity that `zone` shows does not read, for `revision`, where no warning of
+    /// it or of a newer revision came yet: the claim and its note are one hold of the mutex.
+    fn unreadable(&self, zone: &zone::ZoneId, revision: tadoru_core::Revision) {
+        {
+            let mut settle = self.settle();
+            if settle.unreadable_said.is_some_and(|said| said >= revision) {
+                return;
+            }
+            settle.unreadable_said = Some(revision);
         }
         #[cfg(all(test, debug_assertions))]
-        self.started.fetch_add(1, Ordering::SeqCst);
-        let (identity, making, zone) = (
-            self.identity.clone(),
-            Arc::clone(&self.making),
-            zone.clone(),
-        );
-        self.runtime.spawn_blocking(move || {
-            let state = identity.open_store();
-            let opened = identity.store_opened();
-            if !known {
-                match &state {
-                    IdentityState::Ready(_) => {}
-                    IdentityState::Unreadable(_) if opened => unreadable(&zone),
-                    state => not_made(&zone, state),
-                }
-            }
-            // An identity that does not read in a store that opened stays: only a replace makes
-            // a new one. Each other state makes one, and the make opens again a store that did
-            // not open, such as one that a backup held, within a bound of its own.
-            let make = match state {
-                IdentityState::Ready(_) => false,
-                IdentityState::Unreadable(_) => !opened,
-                IdentityState::Absent | IdentityState::Unopened(_) | IdentityState::Unasked => {
-                    true
-                }
-            };
-            if make && let Err(error) = identity.ensure(name.as_deref()) {
-                let error = words(&error);
-                tracing::warn!(%error, "the client identity of transfers was not made beside the revision, and the next revision that needs it tries again");
-            }
-            making.store(false, Ordering::SeqCst);
-        });
+        self.tests
+            .unreadable_warnings
+            .fetch_add(1, Ordering::SeqCst);
+        unreadable(zone);
     }
+
+    /// Say which zone of the revision that goes in force needs the identity, where one does, and
+    /// start the settle job then. Only a publication calls this, with the snapshot that it puts in
+    /// force: so no reader of an older snapshot lowers the demand, and no revision that is refused
+    /// after its preflight raises it.
+    fn demand(self: &Arc<Self>, zone: Option<(zone::ZoneId, tadoru_core::Revision)>) {
+        let mut settle = self.settle();
+        settle.wanted = zone.is_some();
+        if let Some(zone) = zone {
+            settle.zone = Some(zone);
+            self.start(&mut settle);
+        }
+    }
+
+    /// Start the settle job where a zone needs the identity, or ask the job that runs for one more
+    /// round. It never says whether a zone needs it.
+    fn poke(self: &Arc<Self>) {
+        let mut settle = self.settle();
+        if settle.wanted {
+            self.start(&mut settle);
+        }
+    }
+
+    fn start(self: &Arc<Self>, settle: &mut Settle) {
+        if settle.running {
+            settle.again = true;
+            return;
+        }
+        settle.running = true;
+        #[cfg(all(test, debug_assertions))]
+        self.tests.started.fetch_add(1, Ordering::SeqCst);
+        let inner = Arc::clone(self);
+        self.runtime.spawn_blocking(move || inner.settle_job());
+    }
+
+    /// The settle job: rounds of an ensure under an admission of the gate, until the state stands
+    /// for the disk. A round that fails warns once for each new
+    /// error and pauses until a deadline, which doubles up to [`LAST_PAUSE`]. The job ends where no
+    /// zone needs the identity any more, and at once where the stop closes the gate.
+    fn settle_job(self: Arc<Self>) {
+        let mut pause = self.first_pause();
+        let mut warned: Option<String> = None;
+        loop {
+            #[cfg(all(test, debug_assertions))]
+            self.held();
+            let Some(admitted) = self.writes.admit() else {
+                return self.end();
+            };
+            #[cfg(all(test, debug_assertions))]
+            self.tests.rounds.fetch_add(1, Ordering::SeqCst);
+            let name = self
+                .live
+                .get()
+                .and_then(|live| live.snapshot().node.name().map(str::to_owned));
+            let ensured = self.identity.ensure(name.as_deref());
+            drop(admitted);
+            let error = match ensured {
+                Ok(_) => None,
+                // Only a replace makes a new identity over one that does not read in a store that
+                // opened.
+                Err(MakeError::Unreadable(_)) if self.identity.store_opened() => {
+                    // Where the revision warned already, the round does not warn again.
+                    let zone = self.settle().zone.clone();
+                    if let Some((zone, revision)) = zone {
+                        self.unreadable(&zone, revision);
+                    }
+                    None
+                }
+                Err(error) => Some(error),
+            };
+            let Some(error) = error else {
+                #[cfg(all(test, debug_assertions))]
+                self.at_end();
+                let mut settle = self.settle();
+                if settle.again && settle.wanted {
+                    settle.again = false;
+                    continue;
+                }
+                settle.running = false;
+                settle.again = false;
+                drop(settle);
+                #[cfg(all(test, debug_assertions))]
+                self.tests.settled.fetch_add(1, Ordering::SeqCst);
+                return;
+            };
+            let error = words(&error).into_owned();
+            if warned.as_ref() != Some(&error) {
+                tracing::warn!(%error, "the client identity of transfers is not settled, and the server tries again");
+                warned = Some(error);
+            }
+            if !self.writes.pause_until(Instant::now() + pause) {
+                return self.end();
+            }
+            pause = (pause * 2).min(LAST_PAUSE);
+            let mut settle = self.settle();
+            if !settle.wanted {
+                settle.running = false;
+                settle.again = false;
+                return;
+            }
+            settle.again = false;
+        }
+    }
+
+    /// The end of a job that the stop or a demand that went ended.
+    fn end(&self) {
+        let mut settle = self.settle();
+        settle.running = false;
+        settle.again = false;
+    }
+
+    fn first_pause(&self) -> Duration {
+        #[cfg(all(test, debug_assertions))]
+        if let Some(pause) = *self
+            .tests
+            .first_pause
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            return pause;
+        }
+        FIRST_PAUSE
+    }
+
+    #[cfg(all(test, debug_assertions))]
+    fn held(&self) {
+        let hold = self
+            .tests
+            .hold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(hold) = hold {
+            hold();
+        }
+    }
+
+    #[cfg(all(test, debug_assertions))]
+    fn at_end(&self) {
+        let run = self
+            .tests
+            .at_end
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(run) = run {
+            run();
+        }
+    }
+
+    /// Where the state does not stand for the disk after a call of the door, start the settle
+    /// job, where a zone needs the identity.
+    fn settles(self: &Arc<Self>) {
+        if self.identity.standing().is_none() {
+            self.poke();
+        }
+    }
+}
+
+/// The door of the API over the door of the handle: each open and each make is a write that the
+/// gate admits, and starts the settle job where it left the store not settled.
+struct IdentityDoorOf {
+    front: TransferIdentityDoor,
+    inner: Arc<Inner>,
+}
+
+impl IdentityDoor for IdentityDoorOf {
+    /// The look of the door of the handle, where a store that did not open is named only while a
+    /// zone of the revision in force needs the identity: there the settle job opens it again.
+    fn known(&self) -> TransferIdentityLook {
+        match self.front.known() {
+            TransferIdentityLook::Unopened(_) if !self.inner.settle().wanted => {
+                TransferIdentityLook::Unasked
+            }
+            look => look,
+        }
+    }
+
+    fn opened(&self, deadline: Instant) -> Result<TransferIdentityLook, TransferIdentityRefusal> {
+        let Some(admitted) = self.inner.writes.admit() else {
+            return Err(TransferIdentityRefusal::Busy(String::from(STOPPING)));
+        };
+        let opened = self.front.opened(deadline);
+        drop(admitted);
+        self.inner.settles();
+        opened
+    }
+
+    fn make(
+        &self,
+        replace: bool,
+        deadline: Instant,
+    ) -> Result<TransferIdentityMade, TransferIdentityRefusal> {
+        let Some(admitted) = self.inner.writes.admit() else {
+            return Err(TransferIdentityRefusal::Busy(String::from(STOPPING)));
+        };
+        let made = self.front.make(replace, deadline);
+        drop(admitted);
+        self.inner.settles();
+        made
+    }
+}
+
+/// The first zone of `snapshot`, by id, that is on and shows the client identity, where one does.
+/// A zone that the set of the snapshot does not hold counts as on.
+fn needing_identity(snapshot: &settings::Snapshot) -> Option<&zone::ZoneId> {
+    snapshot
+        .encrypted_secondaries
+        .iter()
+        .filter(|(_, encrypted)| encrypted.shows_client_certificate())
+        .map(|(id, _)| id)
+        .find(|id| {
+            snapshot
+                .zones
+                .iter()
+                .find(|zone| zone.id() == *id)
+                .is_none_or(zone::Zone::enabled)
+        })
 }
 
 /// The warning of a zone that shows the client identity, which is not made yet: the word of the

@@ -40,6 +40,10 @@ mod transfer_identity;
 /// count of the opens of a handle is in a build with debug assertions alone.
 #[cfg(debug_assertions)]
 mod transfer_identity_door;
+/// The settle job and the gate of the writes of the client identity. Their hooks and the bounded
+/// handle of `front` are in a build with debug assertions alone.
+#[cfg(debug_assertions)]
+mod transfer_identity_settle;
 /// The update check through the commit of a revision and the start.
 pub(crate) mod update_check;
 /// `recursion_parallel` through the binary. The routes of the walk need debug

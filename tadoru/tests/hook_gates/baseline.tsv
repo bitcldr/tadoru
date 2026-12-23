@@ -952,9 +952,15 @@ finding	b	tadoru/src/cli/secret/terminal.rs	read_line	a statement under cfg(test
 finding	b	tadoru/src/cli/secret/terminal.rs	restore	a statement under cfg(test): if RESTORE_FAILS.load
 finding	b	tadoru/src/cli/secret/terminal.rs	stop_this_process	a statement under cfg(test): if NO_SELF_STOP.load
 finding	b	tadoru/src/cli/tsig.rs	files_of	a statement under cfg(test): super::secret::FILES_HOOK.with
-finding	b	tadoru/src/client_identity.rs	-	a field under cfg(all(test, debug_assertions)): pub
-finding	b	tadoru/src/client_identity.rs	kept	a statement under cfg(all(test, debug_assertions)): self.started.fetch_add
-finding	b	tadoru/src/client_identity.rs	of	a statement under cfg(all(test, debug_assertions)): started: Arc::default
+finding	b	tadoru/src/client_identity.rs	-	a field under cfg(all(test, debug_assertions)): tests: Hooks
+finding	b	tadoru/src/client_identity.rs	first_pause	a statement under cfg(all(test, debug_assertions)): if let Some
+finding	b	tadoru/src/client_identity.rs	of	a statement under cfg(all(test, debug_assertions)): tests: Hooks::default
+finding	b	tadoru/src/client_identity.rs	settle_job	a statement under cfg(all(test, debug_assertions)): self.at_end
+finding	b	tadoru/src/client_identity.rs	settle_job	a statement under cfg(all(test, debug_assertions)): self.held
+finding	b	tadoru/src/client_identity.rs	settle_job	a statement under cfg(all(test, debug_assertions)): self.tests.rounds.fetch_add
+finding	b	tadoru/src/client_identity.rs	settle_job	a statement under cfg(all(test, debug_assertions)): self.tests.settled.fetch_add
+finding	b	tadoru/src/client_identity.rs	start	a statement under cfg(all(test, debug_assertions)): self.tests.started.fetch_add
+finding	b	tadoru/src/client_identity.rs	unreadable	a statement under cfg(all(test, debug_assertions)): self.tests
 finding	b	tadoru/src/dns_client_route.rs	one	a statement under cfg(test): trip
 finding	b	tadoru/src/dns_client_route.rs	one	a statement under cfg(test): trip
 finding	b	tadoru/src/logging.rs	-	a field under cfg(test): fail_start: AtomicBool

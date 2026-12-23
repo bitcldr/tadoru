@@ -1004,21 +1004,21 @@ bound each wait for the lock of the store in it. A
 revision that keeps the key of the revision in force, such as a checkpoint or another change, and
 the start of the server never wait for the identity. Where none is made yet, the log warns `the
 client identity of transfers is not made yet, and the server makes it beside this revision`, and the
-server makes it once the store is free. That make waits 30 seconds for the store at most, after an
-open of the store that waits as long where no revision opened it yet. Where the store is still not
-free then, the log warns `the client identity of transfers was not made beside
-the revision, and the next revision that needs it tries again`, and the next revision that names
-the key tries again. The same holds for a store that did not open beside such a revision, such as a
-`pki/transfer-client/` of the wrong mode: once the mode is right, the next revision that names the
-key opens it and makes the identity.
+server makes it once the store is free. Each try waits 30 seconds for the store at most. Where the
+store is still not free, the log warns `the client identity of transfers is not settled, and the
+server tries again`, once for each new reason, and the server tries again by itself, after 1
+second, then 2, 4 and so on up to every 60 seconds, while a zone that is on in the revision in force
+shows the identity. The same holds for a store that did not open, such as a `pki/transfer-client/`
+of the wrong mode: once the mode is right, the next try opens it and makes the identity. Meanwhile
+`transfer_identity` of `GET /api/health` says `unopened`. A store whose open failed where no zone
+that is on shows the identity is not named.
 
 Where the identity in force does not read, the log warns `zone <id> shows the client identity of
 transfers, which does not read`, and the revision goes on. The server never makes a new identity in
 its place by itself, because a new one has a new pin that no primary knows. `GET /api/health` names
 such an identity as `transfer_identity`: every caller that reads the whole report, with a
 credential or on the socket, reads its `state`, `unreadable`, and only an admin, or the socket of
-the server's own user, also reads its `reason`. A store that did not open is named the same way,
-as `unopened`.
+the server's own user, also reads its `reason`.
 
 ### A client identity that the API will not show or make
 

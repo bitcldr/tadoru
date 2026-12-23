@@ -823,30 +823,34 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // Whether the step of the start made the part of the query log again from a loss: the log
     // says so in the row of its store.
     let query_log_remade = state_opened.query_log_found().remade();
-    let opened = open_node(&roots, state_opened.auth()?)?;
+    let mut opened = open_node(&roots, state_opened.auth()?)?;
     let mut path = build_query_path(&opened.secrets.tsig);
     let reloading = build_reload(&roots, &opened, &path, &logged.pipe, logged.log);
+    // In `opened`, before its runtime, so the gate closes and drains before the runtime goes on
+    // every path, a start that fails or unwinds after its first revision included, also inside
+    // `serve_and_stop`, which takes `opened`.
+    opened.identity_writes = Some(reloading.reload.client_identity.closing());
     let manager = open_manager(&roots, state_opened.control()?, &path, &reloading)?;
     if let Some(signal) = stops.pending() {
-        return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
+        return stopped_early(&signal, &stops, &reloading.reload, opened, path.telemetry);
     }
     open_serial_witness(&manager, &mut state_opened)?;
     if let Some(signal) = stops.pending() {
-        return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
+        return stopped_early(&signal, &stops, &reloading.reload, opened, path.telemetry);
     }
     recover_last_run(&manager, &roots)?;
     if let Some(signal) = stops.pending() {
-        return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
+        return stopped_early(&signal, &stops, &reloading.reload, opened, path.telemetry);
     }
     adopt_files(&manager)?;
     if let Some(signal) = stops.pending() {
-        return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
+        return stopped_early(&signal, &stops, &reloading.reload, opened, path.telemetry);
     }
 
     let manager = Arc::new(manager);
     reconcile_files(&manager);
     if let Some(signal) = stops.pending() {
-        return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
+        return stopped_early(&signal, &stops, &reloading.reload, opened, path.telemetry);
     }
 
     let held = read_running(
@@ -859,16 +863,22 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     let loaded = load_blocklists(&opened.runtime, &mut stops, &manager, &held, &path.compiled);
     let loaded = match loaded {
         Ok(loaded) => loaded,
-        Err(signal) => return stopped_early(&signal, &stops, opened.runtime, path.telemetry),
+        Err(signal) => {
+            return stopped_early(&signal, &stops, &reloading.reload, opened, path.telemetry);
+        }
     };
     held_for_tests("TADORU_TEST_HOLD_EARLY");
     replay_and_serve(&manager, held, &reloading)?;
+    if failed_for_tests("TADORU_TEST_FAIL_AFTER_SERVE") {
+        held_for_tests("TADORU_TEST_HOLD_BEFORE_FAIL");
+        return Err("the start failed after its first revision, as a test asked".into());
+    }
     if let Some(signal) = stops.pending() {
-        return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
+        return stopped_early(&signal, &stops, &reloading.reload, opened, path.telemetry);
     }
     settle_zones(&manager, state_opened.record_times());
     if let Some(signal) = stops.pending() {
-        return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
+        return stopped_early(&signal, &stops, &reloading.reload, opened, path.telemetry);
     }
     // One batch of each prune of the record changes, after the recovery settled the rows that the
     // last run left and the replay published the revision whose journals the audit pins, and before
@@ -876,7 +886,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     let prune_warnings = record_prune::at_start(&manager);
     start_step("pruned");
     if let Some(signal) = stops.pending() {
-        return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
+        return stopped_early(&signal, &stops, &reloading.reload, opened, path.telemetry);
     }
     let stub_refresh = watch_learned(&opened.runtime, &path, &reloading);
 
@@ -1086,6 +1096,7 @@ fn open_node(roots: &Roots, auth: state::AuthStore) -> Result<Opened, Box<dyn st
     // The cut of the write-ahead log of the state file at the start, and its retry every minute.
     runtime.spawn(auth_log::watch(Arc::downgrade(&auth), auth_log::EVERY));
     Ok(Opened {
+        identity_writes: None,
         runtime,
         auth,
         secrets: secret_tasks::SecretParts {
@@ -1105,6 +1116,10 @@ fn open_node(roots: &Roots, auth: state::AuthStore) -> Result<Opened, Box<dyn st
 /// in the reverse order of their making.
 /// The drops of `runtime` and `auth` act: the runtime stops, and the store closes.
 struct Opened {
+    /// The guard of the writes of the client identity of transfers, set once the reload holds the
+    /// identity. Declared before the runtime, so it drops first: its drop closes the gate of the
+    /// writes and waits for each one, which the runtime runs.
+    identity_writes: Option<client_identity::Closing>,
     /// The runtime of the run.
     runtime: tokio::runtime::Runtime,
     /// The store of the accounts.
@@ -1784,6 +1799,12 @@ fn serve_and_stop(
     let watcher = config::watcher::Watcher::start(Arc::clone(&manager), || {
         tadoru_core::UnixSeconds::new(unix_time())
     });
+    // An unwind of the start here, in a debug build alone, for the test of the drain of the writes
+    // of the client identity on that path.
+    if failed_for_tests("TADORU_TEST_UNWIND_IN_SERVE") {
+        held_for_tests("TADORU_TEST_HOLD_BEFORE_FAIL");
+        std::panic::panic_any("the start unwound in its serve, as a test asked");
+    }
 
     // The snapshots and the watcher run from here, so a failure from here on goes to the stop below
     // rather than returning past it.
@@ -2194,6 +2215,10 @@ fn stop_serving(
     held_for_tests("TADORU_TEST_HOLD_AFTER_NOTIFY");
     // The refresh of the secondary zones, before the applier closes.
     secondary_refresh::stop(refreshing, runtime);
+    held_for_tests("TADORU_TEST_HOLD_AFTER_REFRESH");
+    // The writes of the client identity of transfers, before the runtime and the owner lock: the
+    // door and the settle job start none from here on, and the stop waits for each that runs.
+    reload.client_identity.stop_writes(runtime);
     // The state of the API holds the applier, and the listener set that keeps it for the doors is
     // a hook of the applier. Forgetting it breaks that loop, so the applier and its database close
     // when the stop drops them. Found by the test of `zone export` after a stop.
@@ -3524,6 +3549,11 @@ impl Reload {
 
         gauge!(telemetry::RUNNING_REVISION).set(revision_as_f64(snapshot.revision.value()));
         report_setting(&snapshot.blocking);
+        // Whether a zone of this revision needs the client identity of transfers, from this
+        // snapshot and not from the one in force, which `Live` swaps after this commit. Where one
+        // does, the settle job opens the store and shows the key beside the revision. It waits for
+        // nothing and does no I/O here.
+        self.client_identity.published(snapshot);
 
         tracing::info!(
             revision = snapshot.revision.value(),
@@ -4305,18 +4335,26 @@ fn failed_for_tests(_variable: &str) -> bool {
 
 /// The stop of a start that a signal asked to stop at a step of its own: the step that ran
 /// finished, nothing after it starts, and what the start began ends here, in the bounds of the stop
-/// of a running server. Nothing writes the configuration yet, so no writer is waited for. The
+/// of a running server. Nothing writes the configuration yet, so no writer is waited for, but for
+/// the writes of the client identity of transfers that the first revision started beside it. The
 /// thread of [`Stops`] outlives the runtime, so a second signal still ends the drain of the query
 /// log.
 fn stopped_early(
     signal: &str,
     stops: &Stops,
-    runtime: tokio::runtime::Runtime,
+    reload: &Reload,
+    opened: Opened,
     telemetry: query_log::Running,
 ) -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(%signal, "stopping before the start ends");
     stops.begin_stop();
-    stop_runtime(runtime);
+    // `opened` stays whole until the drain below, so an unwind before it drops the guard of the
+    // writes before the runtime.
+    if failed_for_tests("TADORU_TEST_UNWIND_IN_EARLY_STOP") {
+        std::panic::panic_any("the early stop unwound, as a test asked");
+    }
+    reload.client_identity.stop_writes(&opened.runtime);
+    stop_runtime(opened.runtime);
     held_for_tests("TADORU_TEST_HOLD_AFTER_RUNTIME");
     drop(telemetry);
     Ok(())
