@@ -341,7 +341,7 @@ fn an_entry_with_a_resolution_running_is_pinned() {
         accepted: None,
         window: Window::ONE_MINUTE,
     };
-    let mut spend = Spend::fresh(now, 0);
+    let mut spend = RateSpend::fresh(now, 0);
     spend.charge(Cost::Resolution, budget, now).unwrap();
     assert!(
         !spend.evictable(budget, now + MINUTE),
@@ -776,7 +776,7 @@ fn threads_that_open_at_once_hold_a_network_to_250() {
 fn half_of_an_odd_limit_rounds_up() {
     let now = Instant::now();
     let three = queries(3);
-    let mut spend = Spend::fresh(now, 0);
+    let mut spend = RateSpend::fresh(now, 0);
     spend.charge(Cost::Query(Bar::Other), three, now).unwrap();
     assert!(spend.evictable(three, now), "one of three is under half");
     spend.charge(Cost::Query(Bar::Other), three, now).unwrap();
@@ -787,7 +787,7 @@ fn half_of_an_odd_limit_rounds_up() {
 #[test]
 fn the_shared_window_starts_at_its_first_use() {
     let made = Instant::now();
-    let mut shared = Spend::fresh(made, usize::MAX);
+    let mut shared = RateSpend::fresh(made, usize::MAX);
     let first = made + Duration::from_secs(59);
     shared
         .charge(Cost::Query(Bar::Other), queries(1), first)
@@ -854,7 +854,7 @@ fn five() -> Window {
 }
 
 /// The entry of `key`, copied out.
-fn entry(table: &RateTable, key: Key) -> Spend {
+fn entry(table: &RateTable, key: Key) -> RateSpend {
     *table.lock(key).spends.get(&key).unwrap()
 }
 
@@ -2692,7 +2692,7 @@ fn within_for<T: Send + 'static>(
 type Mark = (u32, u32, u32, u32, u32, Instant, Instant, u8, u32);
 
 /// The [`Mark`] of `spend`.
-fn mark(spend: &Spend) -> Mark {
+fn mark(spend: &RateSpend) -> Mark {
     (
         spend.queries,
         spend.resolutions,
@@ -3046,11 +3046,11 @@ fn a_prefetch_in_the_shared_bucket_reads_no_prefix() {
         .unwrap();
     {
         let mut keys = lock(&table.shards[shard_of_prefix]);
-        keys.put(prefix, Spend::fresh(t0, 0)).resolutions = 40;
+        keys.put(prefix, RateSpend::fresh(t0, 0)).resolutions = 40;
     }
     {
         let mut keys = lock(&table.shards[shard]);
-        keys.put(other, Spend::fresh(t0, 0)).in_flight = 1;
+        keys.put(other, RateSpend::fresh(t0, 0)).in_flight = 1;
         assert_eq!(keys.spends.len(), keys.most);
     }
     let permit = table.start_prefetch(client, &limits, t0).unwrap();
@@ -3505,9 +3505,9 @@ fn the_udp_bar_pins_an_entry_from_half_of_it() {
         };
         for (key, below, at) in cases {
             let own = budget.scaled(key);
-            let counted = |queries| Spend {
+            let counted = |queries| RateSpend {
                 queries,
-                ..Spend::fresh(now, 0)
+                ..RateSpend::fresh(now, 0)
             };
             assert!(
                 counted(below).evictable(own, now),
@@ -3570,7 +3570,7 @@ fn a_flood_over_the_other_transport_evicts_no_entry_that_a_bar_pins() {
 /// resolutions, is admitted, and its count of queries stays. In a full shard whose entries the
 /// bar of UDP alone pins, a prefetch of a new client lands in the shared bucket, and the
 /// pinned entries keep their counts. Breaks: a half check of the queries in
-/// `Spend::under_half` (the first part); `evictable` without the bar of UDP (the second).
+/// `RateSpend::under_half` (the first part); `evictable` without the bar of UDP (the second).
 #[test]
 fn a_prefetch_reads_no_bar_of_queries() {
     let now = Instant::now();

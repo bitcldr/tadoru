@@ -250,7 +250,7 @@ impl Limit {
         }
     }
 
-    /// The bit of [`Spend::warned`] this limit sets.
+    /// The bit of [`RateSpend::warned`] this limit sets.
     fn bit(self) -> u8 {
         match self {
             Self::Queries => 1,
@@ -371,7 +371,7 @@ impl Budget {
 
 /// What one key has spent in its window, and what it is spending now.
 #[derive(Debug, Clone, Copy)]
-struct Spend {
+struct RateSpend {
     /// Queries of any kind, cached or not.
     queries: u32,
     /// Resolutions started, which is what a miss costs.
@@ -396,7 +396,7 @@ struct Spend {
     slot: usize,
 }
 
-impl Spend {
+impl RateSpend {
     fn fresh(now: Instant, slot: usize) -> Self {
         Self {
             queries: 0,
@@ -473,7 +473,7 @@ impl Spend {
         }
     }
 
-    /// Whether [`Spend::charge`] takes `cost` now, without charging it. It reads a copy, so the
+    /// Whether [`RateSpend::charge`] takes `cost` now, without charging it. It reads a copy, so the
     /// window, the counts and the warnings of this key stay as they are.
     fn admits(&self, cost: Cost, budget: Budget, now: Instant) -> bool {
         let mut probe = *self;
@@ -483,7 +483,7 @@ impl Spend {
 
     /// Whether this key has spent less than half of its resolutions of the window and of its
     /// resolutions in flight, which a prefetch needs. It reads a rolled copy, as
-    /// [`Spend::admits`] does, so a refusal changes nothing: no count, no warning bit, no `used`.
+    /// [`RateSpend::admits`] does, so a refusal changes nothing: no count, no warning bit, no `used`.
     /// A limit of 1 has a half of 0, so it admits no prefetch.
     fn under_half(&self, budget: Budget, now: Instant) -> bool {
         let mut probe = *self;
@@ -577,13 +577,13 @@ struct Charged {
 /// The table.
 #[derive(Debug)]
 struct Keys {
-    spends: HashMap<Key, Spend>,
+    spends: HashMap<Key, RateSpend>,
     /// Every key, so eviction can draw a sample by position.
     slots: Vec<Key>,
     /// Where a key goes when the table is full and nothing can be evicted. It carries the limits
     /// of one address, so a table an attacker filled costs the untracked clients one shared budget
     /// between them. It neither denies them nor lets them through unmeasured.
-    shared: Spend,
+    shared: RateSpend,
     /// Turns the draws of a sample, so two evictions look at different entries.
     draws: u64,
     /// The most keys held, which is [`MOST_KEYS`] outside a test.
@@ -784,7 +784,7 @@ impl RateTable {
                     Mutex::new(Keys {
                         spends: HashMap::new(),
                         slots: Vec::new(),
-                        shared: Spend::fresh(now, usize::MAX),
+                        shared: RateSpend::fresh(now, usize::MAX),
                         draws: 0,
                         most: (most / shards).max(1),
                     })
@@ -926,7 +926,7 @@ impl RateTable {
             return None;
         }
         let length = shape.window.length();
-        let mut sums: HashMap<Prefix, Spend> = HashMap::new();
+        let mut sums: HashMap<Prefix, RateSpend> = HashMap::new();
         for shard in &self.shards {
             let mut keys = lock(shard);
             let keys = &mut *keys;
@@ -940,9 +940,9 @@ impl RateTable {
                 };
                 spend.roll(now, length);
                 sums.entry(prefix_within(address, grouping))
-                    .or_insert_with(|| Spend {
+                    .or_insert_with(|| RateSpend {
                         used: spend.used,
-                        ..Spend::fresh(now, 0)
+                        ..RateSpend::fresh(now, 0)
                     })
                     .add(spend);
             }
@@ -1622,14 +1622,14 @@ impl Keys {
                 Full::Skip => Ok((Landed::Skipped, 0)),
             };
         }
-        let spend = self.put(key, Spend::fresh(now, 0));
+        let spend = self.put(key, RateSpend::fresh(now, 0));
         spend
             .charge(cost, own, now)
             .map(|period| (Landed::Tracked, period))
     }
 
     /// Make `spend` the entry of `key`, at the end of the slots, and answer it.
-    fn put(&mut self, key: Key, spend: Spend) -> &mut Spend {
+    fn put(&mut self, key: Key, spend: RateSpend) -> &mut RateSpend {
         let slot = self.slots.len();
         self.slots.push(key);
         let entry = self.spends.entry(key).or_insert(spend);
@@ -1653,9 +1653,10 @@ impl Keys {
         let own = budget.scaled(key);
         let (admitted, landed) = match self.spends.get(&key) {
             Some(spend) => (spend.admits(cost, own, now), Landed::Tracked),
-            None if self.spends.len() < self.most => {
-                (Spend::fresh(now, 0).admits(cost, own, now), Landed::Tracked)
-            }
+            None if self.spends.len() < self.most => (
+                RateSpend::fresh(now, 0).admits(cost, own, now),
+                Landed::Tracked,
+            ),
             None => match full {
                 Full::Share => (self.shared.admits(cost, budget, now), Landed::Shared),
                 Full::Skip => (true, Landed::Skipped),
@@ -1689,7 +1690,7 @@ impl Keys {
         let room = self.spends.len() < self.most
             || (self.spends.len() == self.most && self.victim(budget, now).0.is_some());
         match (room, full) {
-            (true, _) => Spend::fresh(now, 0)
+            (true, _) => RateSpend::fresh(now, 0)
                 .under_half(own, now)
                 .then_some(Landed::Tracked),
             (false, Full::Share) => self
