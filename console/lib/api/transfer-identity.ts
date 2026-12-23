@@ -25,15 +25,21 @@ export async function readTransferIdentity(
   return badBody("the transfer identity needs a string pin, fingerprint and certificate, and two dates")
 }
 
+// A make, or a replace of the identity that the caller saw: its pin, the `public_key_sha256` of the
+// read, or null where the read showed no identity that reads.
+export type IdentityAsk = { replace: false } | { replace: true; pin: string | null }
+
 // Makes the identity where none is in force, or with `replace` a new one in the place of the one in
-// force, with a new pin. The body is `{}` or `{"replace": true}`, the two that the route takes. A
-// 201 without the fields of the read and `replaced` is a bad body, so the page takes it as a change
-// whose outcome is not known.
+// force, with a new pin. The body is `{}`, or `{"replace": true, "pin": ...}`: a replace always names
+// the pin that the caller saw, also as null, so the server replaces nothing that the caller did not
+// see, and answers 409 `transfer-identity-moved` where another identity is in force. A 201 without
+// the fields of the read and `replaced` is a bad body, so the page takes it as a change whose outcome
+// is not known.
 export async function makeTransferIdentity(
-  replace: boolean,
+  ask: IdentityAsk,
   send?: typeof fetch,
 ): Promise<Result<TransferIdentityMade>> {
-  const body = replace ? { replace: true } : {}
+  const body = ask.replace ? { replace: true, pin: ask.pin } : {}
   const result = await call(makeTransferIdentityRoute({ body, fetch: send }))
   if (!result.ok) return result
   if (isIdentity(result.data) && typeof (result.data as { replaced?: unknown }).replaced === "boolean") return result

@@ -10,6 +10,7 @@ import { QueryClient } from "@tanstack/query-core"
 import { settingStep } from "../../../features/settings/find.ts"
 import {
   actionsHeld,
+  askQuestion,
   DOUBT_BOUND_MS,
   doubtBound,
   doubtState,
@@ -21,6 +22,8 @@ import {
   identityRead,
   identityReads,
   identityRow,
+  nextQuestion,
+  questionAsk,
   readsIdentity,
   replaceQuestion,
 } from "../../../features/settings/transfer-identity.ts"
@@ -146,11 +149,13 @@ test("a make and a replace that took say which one took, clear the doubt and giv
     notices: [{ kind: "done", phrase: phrase("made") }],
     doubt: "clear",
     made: IDENTITY,
+    next: "close",
   })
   assert.deepEqual(identityOutcome(made(true)), {
     notices: [{ kind: "done", phrase: phrase("replaced") }],
     doubt: "clear",
     made: IDENTITY,
+    next: "close",
   })
 })
 
@@ -179,7 +184,13 @@ test("each answer that leaves the server open gives its words and a doubt", () =
     ],
   ]
   for (const [answer, notice] of cases) {
-    assert.deepEqual(identityOutcome(refused(answer)), { notices: [notice], doubt: "set", made: null }, answer.type)
+    // An outcome that is not known keeps the question, which sends the same pin again.
+    const next = (notice as { phrase: { key: string } }).phrase.key.endsWith(".uncertain") ? "sendAgain" : "close"
+    assert.deepEqual(
+      identityOutcome(refused(answer)),
+      { notices: [notice], doubt: "set", made: null, next },
+      answer.type,
+    )
   }
 })
 
@@ -202,8 +213,21 @@ test("a refusal that settles the request gives its words and keeps a doubt of be
     ],
   ]
   for (const [answer, notice] of cases) {
-    assert.deepEqual(identityOutcome(refused(answer)), { notices: [notice], doubt: "keep", made: null }, answer.type)
+    assert.deepEqual(
+      identityOutcome(refused(answer)),
+      { notices: [notice], doubt: "keep", made: null, next: "close" },
+      answer.type,
+    )
   }
+})
+
+test("another identity in force changes nothing, needs no toast, and the question reads again", () => {
+  assert.deepEqual(identityOutcome(refused(failed(409, "transfer-identity-moved", "the pin in force is X"))), {
+    notices: [],
+    doubt: "keep",
+    made: null,
+    next: "readAgain",
+  })
 })
 
 test("a change that did not take clears a doubt of before, because the identity of before stands", () => {
@@ -211,6 +235,7 @@ test("a change that did not take clears a doubt of before, because the identity 
     notices: [{ kind: "failedPhrase", phrase: phrase("unwritten") }],
     doubt: "clear",
     made: null,
+    next: "close",
   })
 })
 
@@ -266,16 +291,72 @@ test("the bound of a doubt passes a read in flight, and a change to no identity 
 
 test("the question of a replace waits for its read, names the pin that goes and says when it changed", () => {
   const asked = IDENTITY.public_key_sha256
-  assert.deepEqual(replaceQuestion(asked, null), { kind: "reading" })
-  assert.deepEqual(replaceQuestion(asked, OLD_READ), { kind: "ready", pin: asked, changed: false })
-  assert.deepEqual(replaceQuestion(asked, NEW_READ), { kind: "ready", pin: NEW_PIN, changed: true })
+  const q = (read: Parameters<typeof identityMark>[0] | null, from = asked) =>
+    replaceQuestion({ ...askQuestion(from), read })
+  assert.deepEqual(q(null), { kind: "reading", moved: false })
+  assert.deepEqual(q(OLD_READ), { kind: "ready", pin: asked, changed: false, moved: false, own: false })
+  assert.deepEqual(q(NEW_READ), { kind: "ready", pin: NEW_PIN, changed: true, moved: false, own: false })
   const unreadable = { kind: "failed", problem: failed(503, "transfer-identity-unreadable") } as const
-  assert.deepEqual(replaceQuestion("", unreadable), { kind: "ready", pin: null, changed: false })
-  assert.deepEqual(replaceQuestion(asked, unreadable), { kind: "ready", pin: null, changed: true })
-  assert.deepEqual(replaceQuestion(asked, { kind: "failed", problem: failed(503, "transfer-identity-busy") }), {
+  assert.deepEqual(q(unreadable, ""), { kind: "ready", pin: null, changed: false, moved: false, own: false })
+  assert.deepEqual(q(unreadable), { kind: "ready", pin: null, changed: true, moved: false, own: false })
+  assert.deepEqual(q({ kind: "failed", problem: failed(503, "transfer-identity-busy") }), {
     kind: "blocked",
+    moved: false,
+    absent: false,
   })
-  assert.deepEqual(replaceQuestion(asked, { kind: "ready", answer: { kind: "absent" } }), { kind: "blocked" })
+  assert.deepEqual(q({ kind: "ready", answer: { kind: "absent" } }), { kind: "blocked", moved: false, absent: true })
+})
+
+test("the replace sends the pin of the read of the question, and null where the identity does not read", () => {
+  const unreadable = { kind: "failed", problem: failed(503, "transfer-identity-unreadable") } as const
+  assert.deepEqual(questionAsk(replaceQuestion({ ...askQuestion(""), read: OLD_READ })), {
+    replace: true,
+    pin: IDENTITY.public_key_sha256,
+  })
+  // Null is a pin too, never a member left out.
+  assert.deepEqual(questionAsk(replaceQuestion({ ...askQuestion(""), read: unreadable })), { replace: true, pin: null })
+  assert.equal(questionAsk(replaceQuestion(askQuestion(""))), null)
+  assert.equal(questionAsk({ kind: "blocked", moved: true, absent: false }), null)
+})
+
+test("another identity in force reads again, and a failed read sends no pin of before", () => {
+  const open = { ...askQuestion(IDENTITY.public_key_sha256), read: OLD_READ }
+  const ask = { pin: IDENTITY.public_key_sha256 }
+  const moved = nextQuestion(open, ask, "readAgain")
+  assert.deepEqual(moved, {
+    asked: IDENTITY.public_key_sha256,
+    read: null,
+    moved: true,
+    afterResend: false,
+    resend: null,
+  })
+  assert.ok(moved)
+  assert.deepEqual(replaceQuestion(moved), { kind: "reading", moved: true })
+  // The read shows the identity in force now, and the next click sends its pin.
+  const shown = replaceQuestion({ ...moved, read: NEW_READ })
+  assert.deepEqual(shown, { kind: "ready", pin: NEW_PIN, changed: true, moved: true, own: false })
+  assert.deepEqual(questionAsk(shown), { replace: true, pin: NEW_PIN })
+  // A read that fails blocks the action.
+  const failedRead = replaceQuestion({
+    ...moved,
+    read: { kind: "failed", problem: failed(503, "transfer-identity-busy") },
+  })
+  assert.deepEqual(failedRead, { kind: "blocked", moved: true, absent: false })
+  assert.equal(questionAsk(failedRead), null)
+  assert.equal(nextQuestion(open, ask, "close"), null)
+})
+
+test("after an outcome that is not known, the question sends the same pin again with no read", () => {
+  const open = { ...askQuestion(IDENTITY.public_key_sha256), read: OLD_READ }
+  const again = nextQuestion(open, { pin: IDENTITY.public_key_sha256 }, "sendAgain")
+  assert.ok(again)
+  // A read of the page behind the question does not change what it sends.
+  const behind = replaceQuestion({ ...again, read: NEW_READ })
+  assert.deepEqual(behind, { kind: "resend", pin: IDENTITY.public_key_sha256 })
+  assert.deepEqual(questionAsk(behind), { replace: true, pin: IDENTITY.public_key_sha256 })
+  const none = nextQuestion(open, { pin: null }, "sendAgain")
+  assert.ok(none)
+  assert.deepEqual(questionAsk(replaceQuestion(none)), { replace: true, pin: null })
 })
 
 test("the change gives the doubt with the reads that ended at the answer, before the read again", async () => {
@@ -292,18 +373,28 @@ test("the change gives the doubt with the reads that ended at the answer, before
   const before = IDENTITY.public_key_sha256
   // A read that started before the answer stops first, so it never counts as a read after it.
   void client.fetchQuery({ queryKey: keys.transferIdentity, queryFn: () => new Promise(() => {}), staleTime: 0 })
-  await onSuccess(refused(failed(503, "transfer-identity-uncertain")), { replace: true, before }, apply, context)
+  await onSuccess(
+    refused(failed(503, "transfer-identity-uncertain")),
+    { ask: { replace: true, pin: before }, before },
+    apply,
+    context,
+  )
   assert.equal(client.isFetching({ queryKey: keys.transferIdentity }), 0)
   assert.deepEqual(doubts, [{ before, reads: 1 }])
   assert.deepEqual(applied, [{ kind: "transfer-identity" }])
   // A make that took clears the doubt, and the read takes its identity at once.
-  await onSuccess(made(true), { replace: true, before }, apply, context)
+  await onSuccess(made(true), { ask: { replace: true, pin: before }, before }, apply, context)
   assert.deepEqual(doubts.at(-1), null)
   assert.deepEqual(applied.at(-1), { kind: "transfer-identity", data: { kind: "made", identity: IDENTITY } })
   // A refusal that settles the request leaves the doubt as it is.
-  await onSuccess(refused(failed(403, "forbidden")), { replace: true, before }, apply, context)
+  await onSuccess(refused(failed(403, "forbidden")), { ask: { replace: true, pin: before }, before }, apply, context)
   assert.equal(doubts.length, 2)
-  await onSuccess(refused(failed(503, "transfer-identity-unwritten")), { replace: true, before }, apply, context)
+  await onSuccess(
+    refused(failed(503, "transfer-identity-unwritten")),
+    { ask: { replace: true, pin: before }, before },
+    apply,
+    context,
+  )
   assert.deepEqual(doubts.at(-1), null)
 })
 
@@ -315,4 +406,49 @@ test("the link of the health opens the row on the tab Encryption of This node", 
     mark: ["setting-node-transfer_identity-row", "section-encrypted"],
   })
   assert.deepEqual(settingStep("server", "transfer_identity", "general"), { kind: "drop" })
+})
+
+test("a refusal of the same pin sent again says that the identity in force is most likely yours", () => {
+  const open = { ...askQuestion(IDENTITY.public_key_sha256), read: OLD_READ }
+  const again = nextQuestion(open, { pin: IDENTITY.public_key_sha256 }, "sendAgain")
+  assert.ok(again)
+  const moved = nextQuestion(again, { pin: IDENTITY.public_key_sha256 }, "readAgain")
+  assert.ok(moved)
+  assert.equal(moved.afterResend, true)
+  assert.deepEqual(replaceQuestion({ ...moved, read: NEW_READ }), {
+    kind: "ready",
+    pin: NEW_PIN,
+    changed: true,
+    moved: true,
+    own: true,
+  })
+  // A first refusal names no replace of yours.
+  const first = nextQuestion(open, { pin: IDENTITY.public_key_sha256 }, "readAgain")
+  assert.ok(first)
+  assert.equal(replaceQuestion({ ...first, read: NEW_READ }).kind === "ready", true)
+  assert.deepEqual(replaceQuestion({ ...first, read: NEW_READ }), {
+    kind: "ready",
+    pin: NEW_PIN,
+    changed: true,
+    moved: true,
+    own: false,
+  })
+})
+
+test("after a refusal, no identity at all blocks with its own words, and one that does not read sends null", () => {
+  const moved = nextQuestion(
+    { ...askQuestion(IDENTITY.public_key_sha256), read: OLD_READ },
+    { pin: IDENTITY.public_key_sha256 },
+    "readAgain",
+  )
+  assert.ok(moved)
+  const absent = replaceQuestion({ ...moved, read: { kind: "ready", answer: { kind: "absent" } } })
+  assert.deepEqual(absent, { kind: "blocked", moved: true, absent: true })
+  assert.equal(questionAsk(absent), null)
+  const unreadable = replaceQuestion({
+    ...moved,
+    read: { kind: "failed", problem: failed(503, "transfer-identity-unreadable") },
+  })
+  assert.deepEqual(unreadable, { kind: "ready", pin: null, changed: true, moved: true, own: false })
+  assert.deepEqual(questionAsk(unreadable), { replace: true, pin: null })
 })

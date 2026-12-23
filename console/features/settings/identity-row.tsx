@@ -24,17 +24,21 @@ import {
   identityMark,
   identityOutcome,
   identityQuery,
-  type IdentityRead,
   identityRead,
   identityReads,
+  type IdentityOutcome,
   identityRow,
   readsIdentity,
+  askQuestion,
+  nextQuestion,
+  type Question,
+  questionAsk,
   type ReplaceQuestion,
   replaceQuestion,
 } from "@/features/settings/transfer-identity"
 import { useKept } from "@/hooks/use-kept"
 import { healthQuery } from "@/lib/api/health"
-import type { TransferIdentity } from "@/lib/api/transfer-identity"
+import type { IdentityAsk, TransferIdentity } from "@/lib/api/transfer-identity"
 import { problemText } from "@/lib/feedback/problem-message"
 import { notify } from "@/lib/feedback/toast"
 import { formatHourOfDate } from "@/lib/format"
@@ -43,10 +47,6 @@ import { cn } from "@/lib/utils"
 
 const WORDS = "settings.transferIdentity"
 
-// The question before a replace: the mark of the identity that the row showed when the admin
-// clicked, and the read that the question sends first, null while it runs.
-type Question = { asked: string; read: IdentityRead | null }
-
 // The row "Transfer identity" of This node, after the PKCS #12 file and its password. It takes the
 // two columns of a field, as the row of a secret does: the label with its help and the short text
 // on the left, and the state and the buttons on the right. It is no field of the draft, and no part
@@ -54,7 +54,8 @@ type Question = { asked: string; read: IdentityRead | null }
 // without the route shows no row. The key never comes from the server, so the row shows its pin.
 // The pin that the row holds is the pin in force only after a read: an answer that leaves the
 // server open gives the row a doubt, which holds the buttons until a new read, and the question of
-// a replace reads first and names the pin that goes.
+// a replace reads first, names the pin that goes and sends that pin, so the server replaces only
+// the identity that the admin saw.
 export function IdentityRow({ role }: { role: Role }) {
   const { t } = useTranslation()
   const client = useQueryClient()
@@ -88,32 +89,53 @@ export function IdentityRow({ role }: { role: Role }) {
   // A settled doubt is no doubt any more.
   const doubtNow = doubt !== null && found !== null && found !== "settled" ? { doubt, state: found } : null
   const held = actionsHeld(change.isPending, doubtNow?.doubt ?? null, doubtNow?.state ?? null)
-  const asking = shown ? replaceQuestion(shown.asked, shown.read) : null
+  const asking = shown ? replaceQuestion(shown) : null
 
-  async function onRun(replace: boolean, before: string) {
-    if (running.current) return
+  async function onRun(ask: IdentityAsk, before: string): Promise<IdentityOutcome | null> {
+    if (running.current) return null
     running.current = true
     try {
-      notify(identityOutcome(await change.mutateAsync({ replace, before })).notices, t)
+      return identityOutcome(await change.mutateAsync({ ask, before }))
     } finally {
       running.current = false
     }
   }
 
-  // The question reads the identity first, so the key that goes is the one in force.
-  function onAsk() {
-    const asked = identityMark(read) ?? ""
-    setQuestion({ asked, read: null })
+  // The question reads the identity itself, so the key that goes is the one in force, and a read of
+  // the page behind it never changes the pin that it shows and sends.
+  function readInto(open: Question) {
+    setQuestion(open)
     void query.refetch().then((result) => {
       const answer = identityRead(result.data, result.error)
-      setQuestion((open) => (open !== null && open.read === null ? { asked, read: answer } : open))
+      setQuestion((now) => (now === open ? { ...open, read: answer } : now))
     })
+  }
+
+  async function onMake() {
+    const outcome = await onRun({ replace: false }, identityMark(read) ?? "")
+    if (outcome) notify(outcome.notices, t)
+  }
+
+  // The replace of the open question, with the pin that it shows. The question stays open while it
+  // runs, and after a refusal of another identity in force or an outcome that is not known.
+  async function onReplace() {
+    const open = question
+    const ask = asking ? questionAsk(asking) : null
+    if (open === null || ask === null) return
+    const outcome = await onRun(ask, ask.pin ?? "")
+    if (outcome === null) return
+    const next = nextQuestion(open, ask, outcome.next)
+    if (next === null) {
+      setQuestion(null)
+      notify(outcome.notices, t)
+    } else if (next.moved) readInto(next)
+    else setQuestion(next)
   }
 
   function onAction(action: IdentityAction) {
     if (held || running.current) return
-    if (action === "replace") onAsk()
-    else void onRun(false, identityMark(read) ?? "")
+    if (action === "replace") readInto(askQuestion(identityMark(read) ?? ""))
+    else void onMake()
   }
 
   const readAgain = (
@@ -212,11 +234,13 @@ export function IdentityRow({ role }: { role: Role }) {
         question={t(`${WORDS}.replaceAsk`)}
         description={asking ? questionWords(asking, t) : undefined}
         action={t(`${WORDS}.replace`)}
-        ready={asking?.kind === "ready"}
-        onConfirm={() => {
-          if (asking?.kind === "ready") void onRun(true, asking.pin ?? "")
-        }}
-        finalFocus={() => document.getElementById(id)}
+        ready={asking !== null && questionAsk(asking) !== null}
+        // The page closes the question after the answer, or keeps it for the next step.
+        stays
+        busy={change.isPending}
+        live
+        onConfirm={() => void onReplace()}
+        finalFocus={() => backFocus(id)}
       />
     </Field>
   )
@@ -224,15 +248,38 @@ export function IdentityRow({ role }: { role: Role }) {
 
 type Translate = ReturnType<typeof useTranslation>["t"]
 
-// The words of the question: the read runs, the key that goes with its pin, or why it cannot go. A
-// pin that differs from the one that the row showed is said first.
+// Where the focus goes when the question closes: the first button of the row, or the row itself
+// where a busy or failed read shows no button.
+function backFocus(id: string): HTMLElement | null {
+  const button = document.getElementById(id)
+  if (button) return button
+  const row = document.getElementById(settingRowId(IDENTITY_ROW))
+  if (row && !row.hasAttribute("tabindex")) row.tabIndex = -1
+  return row
+}
+
+// The words of the question: the read runs, the key that goes with its pin, why it cannot go, or the
+// same pin again after an outcome that is not known. A refusal of an identity that is not the one
+// that the replace named, or a pin that differs from the one that the row showed, is said first.
 function questionWords(asking: ReplaceQuestion, t: Translate): string {
-  if (asking.kind === "reading") return t(`${WORDS}.replaceReading`)
-  if (asking.kind === "blocked") return t(`${WORDS}.replaceBlocked`)
+  if (asking.kind === "resend") {
+    return asking.pin === null
+      ? t(`${WORDS}.replaceResendUnreadable`)
+      : t(`${WORDS}.replaceResend`, { pin: asking.pin })
+  }
+  if (asking.kind === "reading") return t(asking.moved ? `${WORDS}.replaceMovedReading` : `${WORDS}.replaceReading`)
+  if (asking.kind === "blocked") {
+    if (!asking.moved) return t(`${WORDS}.replaceBlocked`)
+    return t(asking.absent ? `${WORDS}.replaceMovedAbsent` : `${WORDS}.replaceMovedBlocked`)
+  }
   const goes =
     asking.pin === null
       ? t(`${WORDS}.replaceDescriptionUnreadable`)
       : t(`${WORDS}.replaceDescription`, { pin: asking.pin })
+  if (asking.moved) {
+    const first = asking.own ? "replaceMovedOwn" : asking.pin === null ? "replaceMovedNone" : "replaceMoved"
+    return `${t(`${WORDS}.${first}`)} ${goes}`
+  }
   return asking.changed ? `${t(`${WORDS}.replaceChanged`)} ${goes}` : goes
 }
 

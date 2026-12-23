@@ -20,6 +20,7 @@ function Asked({ ready, onConfirm }: { ready?: boolean; onConfirm: () => void })
       open={open}
       onOpenChange={setOpen}
       question="Remove this record?"
+      description="The record goes from the zone."
       action="Remove record"
       onConfirm={onConfirm}
       ready={ready}
@@ -53,4 +54,10 @@ test("an action that is not ready runs nothing, and Cancel still closes", async 
   await user.click(screen.getByRole("button", { name: String(english("feedback.cancel")) }))
   await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true))
   assert.equal(runs, 0)
+})
+
+test("a question without live keeps its description out of a status part", async () => {
+  render(<Asked onConfirm={() => {}} />)
+  await screen.findByText("The record goes from the zone.")
+  assert.equal(screen.queryByRole("status") === null, true)
 })

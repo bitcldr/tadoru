@@ -60,28 +60,43 @@ test("readTransferIdentity takes a 200 without the pin or a date for a bad body"
   }
 })
 
-test("makeTransferIdentity sends POST with {} for a make and {replace: true} for a replace", async () => {
+test("makeTransferIdentity sends {} for a make, and the pin that the caller saw with a replace", async () => {
   session.set(ADMIN)
-  for (const [replace, body] of [
-    [false, "{}"],
-    [true, '{"replace":true}'],
-  ] as const) {
-    const { calls, send } = stubFetch(() => json({ ...IDENTITY, replaced: replace }, 201))
-    const result = await makeTransferIdentity(replace, send)
+  const cases = [
+    [{ replace: false }, "{}", false],
+    [
+      { replace: true, pin: IDENTITY.public_key_sha256 },
+      `{"replace":true,"pin":"${IDENTITY.public_key_sha256}"}`,
+      true,
+    ],
+    // Null names an identity that does not read, and goes as null, never as a member left out.
+    [{ replace: true, pin: null }, '{"replace":true,"pin":null}', true],
+  ] as const
+  for (const [ask, body, replaced] of cases) {
+    const { calls, send } = stubFetch(() => json({ ...IDENTITY, replaced }, 201))
+    const result = await makeTransferIdentity(ask, send)
     assert.equal(calls[0]?.url, "/api/node/transfer-identity")
     assert.equal(calls[0]?.init.method, "POST")
     assert.equal(calls[0]?.init.body, body)
     const headers = headersOf(calls[0])
     assert.equal(headers.get("x-csrf-token"), "token-1")
     assert.equal(headers.get("content-type"), "application/json")
-    assert.deepEqual(result, { ok: true, data: { ...IDENTITY, replaced: replace }, etag: undefined })
+    assert.deepEqual(result, { ok: true, data: { ...IDENTITY, replaced }, etag: undefined })
   }
+})
+
+test("makeTransferIdentity gives the problem of another identity in force", async () => {
+  session.set(ADMIN)
+  const { send } = stubFetch(() => problem(409, { type: "/problems/transfer-identity-moved", title: "Moved" }))
+  const result = await makeTransferIdentity({ replace: true, pin: null }, send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, "/problems/transfer-identity-moved")
 })
 
 test("makeTransferIdentity takes a 201 without replaced for a bad body", async () => {
   session.set(ADMIN)
   const { send } = stubFetch(() => json(IDENTITY, 201))
-  const result = await makeTransferIdentity(false, send)
+  const result = await makeTransferIdentity({ replace: false }, send)
   assert.ok(!result.ok)
   assert.equal(result.problem.type, BAD_BODY_PROBLEM_TYPE)
 })

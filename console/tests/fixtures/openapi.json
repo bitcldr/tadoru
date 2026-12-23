@@ -6305,16 +6305,17 @@
       "post": {
         "tags": ["configuration"],
         "summary": "Make the client identity of transfers of this node, or with `{\"replace\": true}` make a new one in\nthe place of the one in force. A replace gives a new pin: each primary that pins the old one\nrefuses this node until it gets the new one. No answer and no line of the log holds the key.",
-        "description": "One make runs at a time. A make that outlasts the wait of its request goes on, and the log says\nhow it ended: read `GET` and compare the pin before you send a replace again.\n\nRole: `admin`. On the socket, the server's own uid or root needs no credential. A token or a\nsession sent on the socket is judged by its role.",
+        "description": "Send the `pin` that you saw with a replace. Another admin can replace the identity between your\nread and your request, and a replace with no `pin` then destroys the key of that admin.\n\nOne make runs at a time. A make that outlasts the wait of its request goes on, and the log says\nhow it ended: read `GET` and compare the pin before you send a replace again.\n\nRole: `admin`. On the socket, the server's own uid or root needs no credential. A token or a\nsession sent on the socket is judged by its role.",
         "operationId": "make_transfer_identity",
         "requestBody": {
-          "description": "`{}`, or `{\"replace\": true}`. `{\"replace\": false}` is the same as `{}`. No other member",
+          "description": "`{}`, or `{\"replace\": true}`, which can also hold `pin`. `{\"replace\": false}` is the same as `{}`. No other member",
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/TransferIdentityAsk"
               },
               "example": {
+                "pin": "mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8=",
                 "replace": true
               }
             }
@@ -6381,7 +6382,7 @@
             }
           },
           "409": {
-            "description": "`transfer-identity-exists`: a make without `replace` where an identity is in force. `transfer-identity-unreadable`: a make without `replace` where the identity in force does not read. A replace makes a new one, with a new pin",
+            "description": "`transfer-identity-exists`: a make without `replace` where an identity is in force. `transfer-identity-unreadable`: a make without `replace` where the identity in force does not read. A replace makes a new one, with a new pin: send it with the `pin` that `GET` shows, or with `\"pin\": null` where the identity does not read. `transfer-identity-moved`: a replace whose `pin` is not the one in force. Nothing changed, and `detail` names the pin in force where one reads. Read `GET`, and ask again",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6411,7 +6412,7 @@
             }
           },
           "422": {
-            "description": "`unreadable-body`: the body is not one object, names a member twice, names a member other than `replace`, or holds a `replace` that is not a boolean. The problem holds nothing of the body",
+            "description": "`unreadable-body`: the body is not one object, names a member twice, names a member other than `replace` and `pin`, holds a `replace` that is not a boolean, holds a `pin` that is not a pin or `null`, or holds a `pin` without `\"replace\": true`. The problem holds nothing of the body",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17111,7 +17112,7 @@
           },
           "transfer_identity": {
             "$ref": "#/components/schemas/TransferIdentityHealth",
-            "description": "The client identity of zone transfers, while the identity in force does not read: its key\ndoes not match its certificate, its chain holds more than one certificate, or `current` of\n`pki/transfer-client/` under the state root does not name a generation that reads. While\nit does not, each try of a zone that shows a client certificate fails with\n`tls-no-identity`. The node never makes a new identity by itself, because a new one has a\nnew pin that no primary knows. A repair by hand that puts back `current` and its generation\nkeeps the pin and takes effect at the next start, and `POST /api/node/transfer-identity`\nwith `{\"replace\": true}` makes a new identity with a new pin. `unopened` where the store did\nnot open, such as one that a backup held or one of a wrong mode, while a zone that is on\nshows the identity: the server opens it again by itself, every 60 seconds at most, and each\ntry of such a zone fails with `tls-no-identity` until it opens. Absent where the node has no\nidentity, where it reads, where no call opened the store yet, where a change of the store is\nnot settled yet, where a failed open meets no zone that is on and shows the identity, and on\nthe answer that needs no credential."
+            "description": "The client identity of zone transfers, while the identity in force does not read: its key\ndoes not match its certificate, its chain holds more than one certificate, or `current` of\n`pki/transfer-client/` under the state root does not name a generation that reads. While\nit does not, each try of a zone that shows a client certificate fails with\n`tls-no-identity`. The node never makes a new identity by itself, because a new one has a\nnew pin that no primary knows. A repair by hand that puts back `current` and its generation\nkeeps the pin and takes effect at the next start, and `POST /api/node/transfer-identity`\nwith `{\"replace\": true, \"pin\": null}` makes a new identity with a new pin, and only while none\nthat reads is in force. `unopened` where the store did not open, such as one that a backup\nheld or one of a wrong mode, while a zone that is on shows the identity: the server opens it\nagain by itself, every 60 seconds at most, and each try of such a zone fails with\n`tls-no-identity` until it opens. Absent where the node has no identity, where it reads, where no call opened the store yet, where a change of the store is\nnot settled yet, where a failed open meets no zone that is on and shows the identity, and on\nthe answer that needs no credential."
           },
           "tsig_keys": {
             "$ref": "#/components/schemas/TsigKeysHealth",
@@ -23572,8 +23573,12 @@
       },
       "TransferIdentityAsk": {
         "type": "object",
-        "description": "The body of `POST /api/node/transfer-identity`: `{}`, or `{\"replace\": true}`. The route reads it\nwith a fixed reader of its own, so this type is for the document alone.",
+        "description": "The body of `POST /api/node/transfer-identity`: `{}`, or `{\"replace\": true}` with or without a\n`pin`. The route reads it with a fixed reader of its own, so this type is for the document alone.",
         "properties": {
+          "pin": {
+            "type": ["string", "null"],
+            "description": "The pin that you saw, `public_key_sha256` of `GET`, or `null` where you saw no identity that\nreads. It goes only with `\"replace\": true`. The server then replaces the identity only where\nthat is still so, and refuses with `409 transfer-identity-moved` where it is not. With no\n`pin`, a replace takes the place of whatever is in force."
+          },
           "replace": {
             "type": "boolean",
             "description": "`true` makes a new identity in the place of the one in force, readable or not, with a new\npin. Each primary that pins the old one then refuses this node until it gets the new pin.\n`false`, or no member, makes one only where none is in force."

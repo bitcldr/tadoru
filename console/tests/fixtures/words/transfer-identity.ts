@@ -50,6 +50,38 @@ export const TRANSFER_IDENTITY_WORDS: readonly (readonly [string, string])[] = [
   ],
   ["settings.transferIdentity.replaceChanged", "The identity changed since the page showed it."],
   [
+    "settings.transferIdentity.replaceMoved",
+    'The identity is not the one that this question named, so the replace changed nothing. If it is yours, click "Cancel" and use its pin.',
+  ],
+  [
+    "settings.transferIdentity.replaceMovedOwn",
+    'The identity is not the one that this question named, so the replace changed nothing. Your replace before probably took. Click "Cancel" to keep this identity.',
+  ],
+  [
+    "settings.transferIdentity.replaceMovedNone",
+    "The identity is not the one that this question named, so the replace changed nothing.",
+  ],
+  [
+    "settings.transferIdentity.replaceMovedReading",
+    "The identity is not the one that this question named, so the replace changed nothing. The page reads the identity in force.",
+  ],
+  [
+    "settings.transferIdentity.replaceMovedBlocked",
+    "The identity is not the one that this question named, so the replace changed nothing, and the page could not read the identity in force. It can come from your replace before, or from another admin. Close this question, and read the identity again.",
+  ],
+  [
+    "settings.transferIdentity.replaceMovedAbsent",
+    'The identity is not the one that this question named, so the replace changed nothing. The node has no identity now. Close this question, and click "Make identity".',
+  ],
+  [
+    "settings.transferIdentity.replaceResend",
+    '"Replace identity" sends the replace again with the same pin, {{pin}}. The server did not say whether it took. Where it took, that pin is no longer in force, and the server changes nothing.',
+  ],
+  [
+    "settings.transferIdentity.replaceResendUnreadable",
+    '"Replace identity" sends the replace again for the identity that does not read. The server did not say whether it took. Where it took, the server changes nothing.',
+  ],
+  [
     "settings.transferIdentity.made",
     "Transfer identity made. Add its pin to each primary that asks for a client certificate.",
   ],

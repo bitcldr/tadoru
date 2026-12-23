@@ -1203,10 +1203,33 @@ identity.", because the server does not give a viewer the identity.
 "Make identity" makes it at once, and a message says "Transfer identity made. Add its pin to each
 primary that asks for a client certificate.". "Replace identity" asks first: "Replace the transfer
 identity?". Before you can confirm, the question reads the identity again, and it names the pin of
-the key that goes, so it never replaces a key that you did not see. Where another admin replaced
-the identity since the page read it, the question says "The identity changed since the page showed
-it." first. The new key has a new pin, and each primary that pins the old key refuses this node
-until it gets the new pin. So plan a replace as a maintenance window:
+the key that goes. Where another admin replaced the identity since the page read it, the question
+says "The identity changed since the page showed it." first. The replace sends that pin to the
+server, and the server replaces the identity only where that pin is still in force, so it never
+removes a key that you did not see. A later read of the page behind the open question does not
+change the pin that goes.
+
+The question stays open while the replace runs, and in two cases after it:
+
+- The identity in force is not the one that the question named, from another admin or from a
+  replace of yours that took before. Nothing changed. The question reads the identity again and says
+  "The identity is not the one that this question named, so the replace changed nothing.", with the
+  pin of the identity in force now. If that identity is yours, click "Cancel" and use its pin. Only
+  your next click on "Replace identity" replaces it. Where the question sent the same pin again after
+  an answer that did not come, it says "Your replace before probably took. Click "Cancel" to keep this
+  identity.". Where the identity in force does not read, the question names none, and a replace then
+  takes the place of the identity that does not read. Where the node has no identity now, the
+  question says so, and the button stays off: close the question, and click "Make identity". Where
+  the read fails, the question says so, and the button stays off.
+- The server did not say whether the replace took. "Replace identity" sends the replace again with
+  the same pin, and no new read. Where the first one took, that pin is no longer in force, and the
+  server changes nothing and says so. Click "Cancel" to keep the row as it is.
+
+When the question stays open, it says the new words in place, and the focus goes to "Cancel", so a
+key press does not replace another key by mistake.
+
+The new key has a new pin, and each primary that pins the old key refuses this node until it gets
+the new pin. So plan a replace as a maintenance window:
 
 1. Click "Replace identity", then "Replace identity" in the question.
 2. Copy the new pin from the row.

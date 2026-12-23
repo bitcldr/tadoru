@@ -9,6 +9,7 @@ import type { Result } from "../../lib/api/client.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
 import { BAD_BODY_PROBLEM_TYPE, NETWORK_PROBLEM_TYPE, type Problem } from "../../lib/api/problem.ts"
 import {
+  type IdentityAsk,
   makeTransferIdentity,
   readTransferIdentity,
   type TransferIdentity,
@@ -33,6 +34,8 @@ const UNOPENED = "/problems/transfer-identity-unopened"
 const BUSY = "/problems/transfer-identity-busy"
 const UNWRITTEN = "/problems/transfer-identity-unwritten"
 const UNCERTAIN = "/problems/transfer-identity-uncertain"
+// A replace whose pin is not the one in force: another identity is in force, and nothing changed.
+const MOVED = "/problems/transfer-identity-moved"
 // Another make runs (429), with no change of the identity.
 const MAKE_BUSY = "/problems/busy"
 
@@ -175,19 +178,70 @@ export function actionsHeld(running: boolean, doubt: Doubt | null, state: DoubtS
   return running || (doubt !== null && state === "unknown")
 }
 
-// The question before a replace reads the identity again first, so the key that goes is the key in
-// force, not the one that the page read earlier. "reading": the read runs, and the action waits.
-// "ready": the pin that goes, null for an identity that does not read, and whether it differs from
-// the one that the row showed (`asked`). "blocked": the read did not name an identity to replace.
-export type ReplaceQuestion =
-  { kind: "reading" } | { kind: "ready"; pin: string | null; changed: boolean } | { kind: "blocked" }
-
-export function replaceQuestion(asked: string, read: IdentityRead | null): ReplaceQuestion {
-  if (read === null) return { kind: "reading" }
-  const mark = identityMark(read)
-  if (mark === null || (read.kind === "ready" && read.answer.kind === "absent")) return { kind: "blocked" }
-  return { kind: "ready", pin: mark === "" ? null : mark, changed: mark !== asked }
+// The question before a replace, as the page holds it: the mark of the identity that the row showed
+// when the admin clicked (`asked`), the read that the question sends first, null while it runs,
+// whether that read follows a refusal of an identity that is not the one that the replace named
+// (`moved`), whether that refusal answered the same pin sent again (`afterResend`), and the pin of a
+// replace whose outcome is not known, which the question sends again as it is (`resend`). The
+// question keeps its own read, so a read of the page behind it never changes the pin that goes.
+export type Question = {
+  asked: string
+  read: IdentityRead | null
+  moved: boolean
+  afterResend: boolean
+  resend: { pin: string | null } | null
 }
+
+// A question that the admin opens: it reads first, and names what the row showed.
+export function askQuestion(asked: string): Question {
+  return { asked, read: null, moved: false, afterResend: false, resend: null }
+}
+
+// What the question shows and sends. "reading": the read runs, and the action waits. "ready": the pin
+// that goes, null for an identity that does not read, whether it differs from the one that the row
+// showed (`changed`), whether the identity is not the one that a replace named (`moved`), and whether
+// that refusal answered the same pin sent again (`own`), where the identity in force is most likely
+// the one of that replace. "blocked": the read did not name an identity to replace, also after a
+// refusal, so no pin of before goes out as if it were new. `absent` says that the read worked and
+// found no identity. "resend": the outcome of the replace is not known, and the action sends the same
+// pin again: where the replace took, that pin is no longer in force, and the server changes nothing.
+export type ReplaceQuestion =
+  | { kind: "reading"; moved: boolean }
+  | { kind: "ready"; pin: string | null; changed: boolean; moved: boolean; own: boolean }
+  | { kind: "blocked"; moved: boolean; absent: boolean }
+  | { kind: "resend"; pin: string | null }
+
+export function replaceQuestion({ asked, read, moved, afterResend, resend }: Question): ReplaceQuestion {
+  if (resend !== null) return { kind: "resend", pin: resend.pin }
+  if (read === null) return { kind: "reading", moved }
+  if (read.kind === "ready" && read.answer.kind === "absent") return { kind: "blocked", moved, absent: true }
+  const mark = identityMark(read)
+  if (mark === null) return { kind: "blocked", moved, absent: false }
+  const pin = mark === "" ? null : mark
+  return { kind: "ready", pin, changed: mark !== asked, moved, own: moved && afterResend && pin !== null }
+}
+
+// The body of the replace that the question sends: the pin that its read showed, or the same pin
+// again. Null for an identity that does not read is a pin too, never a member left out.
+export function questionAsk(question: ReplaceQuestion): Extract<IdentityAsk, { replace: true }> | null {
+  if (question.kind === "ready" || question.kind === "resend") return { replace: true, pin: question.pin }
+  return null
+}
+
+// The question after the answer of its replace: it stays to read again where the identity is not the
+// one that the replace named, and to send the same pin again where the outcome is not known. Else it
+// closes (null). A refusal of the same pin sent again keeps that fact, because the identity in force
+// is then most likely the one that the first replace made.
+export function nextQuestion(question: Question, ask: { pin: string | null }, next: Next): Question | null {
+  if (next === "readAgain") {
+    return { asked: ask.pin ?? "", read: null, moved: true, afterResend: question.resend !== null, resend: null }
+  }
+  if (next === "sendAgain") return { ...question, resend: { pin: ask.pin } }
+  return null
+}
+
+// What the question does after the answer of a replace.
+export type Next = "close" | "readAgain" | "sendAgain"
 
 export type IdentityOutcome = {
   notices: Notice[]
@@ -197,6 +251,8 @@ export type IdentityOutcome = {
   doubt: "set" | "clear" | "keep"
   // The identity that a make or a replace put in force, which the cache takes before the read again.
   made: TransferIdentity | null
+  // What the question of a replace does next (nextQuestion). A make has no question.
+  next: Next
 }
 
 const phrase = (key: string) => ({ key: `settings.transferIdentity.${key}`, values: {} })
@@ -210,8 +266,11 @@ function unknownOutcome(problem: Problem): boolean {
   return problem.type === "about:blank" && problem.status >= 500
 }
 
-// What the page does with the answer of a make or a replace. Each answer shows as a toast, because
-// the row has no form, and each one reads the identity and the health again. A 201 puts its identity
+// What the page does with the answer of a make or a replace. Each answer of a make shows as a toast,
+// and so does each answer that closes the question of a replace. An answer that keeps the question
+// open, an identity that is not the one that the replace named or an outcome that is not known, shows
+// in the status part of the question and needs no toast. Each answer reads the identity and the
+// health again. A 201 puts its identity
 // in the cache first, so the new pin shows at once. An answer that leaves the server open sets the
 // doubt of the row: another admin made one (409 exists), another make runs (429), the store was
 // busy, where a change before can still take (503), or the outcome is not known.
@@ -222,20 +281,31 @@ export function identityOutcome(result: Result<TransferIdentityMade>): IdentityO
       notices: [{ kind: "done", phrase: phrase(replaced ? "replaced" : "made") }],
       doubt: "clear",
       made: identity,
+      next: "close",
     }
   }
   const { problem } = result
-  const doubt = (notice: Notice): IdentityOutcome => ({ notices: [notice], doubt: "set", made: null })
-  const settled = (notice: Notice): IdentityOutcome => ({ notices: [notice], doubt: "keep", made: null })
+  const doubt = (notice: Notice): IdentityOutcome => ({ notices: [notice], doubt: "set", made: null, next: "close" })
+  const settled = (notice: Notice): IdentityOutcome => ({ notices: [notice], doubt: "keep", made: null, next: "close" })
+  // Another identity is in force, and nothing changed. The question reads again and shows it, so
+  // the page needs no toast.
+  if (problem.type === MOVED) return { notices: [], doubt: "keep", made: null, next: "readAgain" }
   if (problem.type === EXISTS) return doubt({ kind: "info", phrase: phrase("exists") })
   if (problem.type === MAKE_BUSY && problem.status === 429) {
     return doubt({ kind: "failedPhrase", phrase: phrase("makeBusy") })
   }
   if (problem.type === BUSY) return doubt({ kind: "failedPhrase", phrase: phrase("storeBusy") })
-  if (unknownOutcome(problem)) return doubt({ kind: "warning", phrase: phrase("uncertain") })
+  if (unknownOutcome(problem)) {
+    return { notices: [{ kind: "warning", phrase: phrase("uncertain") }], doubt: "set", made: null, next: "sendAgain" }
+  }
   // The store put the identity of before back, so no change of before can still take.
   if (problem.type === UNWRITTEN) {
-    return { notices: [{ kind: "failedPhrase", phrase: phrase("unwritten") }], doubt: "clear", made: null }
+    return {
+      notices: [{ kind: "failedPhrase", phrase: phrase("unwritten") }],
+      doubt: "clear",
+      made: null,
+      next: "close",
+    }
   }
   // A make where the identity in force does not read. The words of the server give the API call,
   // so the console gives its own.
@@ -246,8 +316,9 @@ export function identityOutcome(result: Result<TransferIdentityMade>): IdentityO
 
 type Apply = ReturnType<typeof startChange>
 
-// The variables of a change: a replace or a make, and the mark of the identity that the page showed.
-export type IdentityChange = { replace: boolean; before: string }
+// The variables of a change: a make or a replace with its pin, and the mark of the identity that the
+// page showed.
+export type IdentityChange = { ask: IdentityAsk; before: string }
 
 // The make, or with `replace` the replace. It keeps the session of its start (startChange). At the
 // answer, it first stops a read of the identity that runs, because that read started before the
@@ -256,7 +327,7 @@ export type IdentityChange = { replace: boolean; before: string }
 // puts its identity in the cache, under the same check of the session.
 export function identityChange(onDoubt: (doubt: Doubt | null) => void, send?: typeof fetch) {
   return {
-    mutationFn: ({ replace }: IdentityChange) => makeTransferIdentity(replace, send),
+    mutationFn: ({ ask }: IdentityChange) => makeTransferIdentity(ask, send),
     onMutate: (_variables: IdentityChange, { client }: MutationFunctionContext): Apply => startChange(client),
     onSuccess: async (
       answer: Result<TransferIdentityMade>,

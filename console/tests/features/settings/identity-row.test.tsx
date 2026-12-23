@@ -38,7 +38,7 @@ const NEW = {
 // The words of the server for an identity that does not read, as a full view gets them: the reason,
 // then the advice of the API, which the page does not show.
 const REASON = "pki/transfer-client/0000000000000000000000000000dead is missing, and current names it"
-const UNREADABLE_DETAIL = `the client identity of transfers does not read: ${REASON}. \`POST /api/node/transfer-identity\` with \`{"replace": true}\` makes a new one, with a new pin, and each primary that pins the old one then refuses this node until it gets the new pin`
+const UNREADABLE_DETAIL = `the client identity of transfers does not read: ${REASON}. \`POST /api/node/transfer-identity\` with \`{"replace": true, "pin": null}\` makes a new one, with a new pin, and each primary that pins the old one then refuses this node until it gets the new pin`
 
 type Answer = (request: Request) => Response | Promise<Response>
 
@@ -61,6 +61,12 @@ const uncertain: Answer = () => problem(503, { type: "/problems/transfer-identit
 const makeBusy: Answer = () => problem(429, { type: "/problems/busy", title: "Busy" })
 const lost: Answer = () => Promise.reject(new TypeError("Failed to fetch"))
 const unwritten: Answer = () => problem(503, { type: "/problems/transfer-identity-unwritten", title: "Not written" })
+const moved: Answer = () =>
+  problem(409, {
+    type: "/problems/transfer-identity-moved",
+    title: "Another identity is in force",
+    detail: `the identity in force has the pin ${NEW.public_key_sha256}. Read GET, and ask again`,
+  })
 
 // An answer that waits until the test opens it, or until the page gives it up.
 function gate(answer: Answer): { answer: Answer; open: () => void } {
@@ -106,7 +112,18 @@ function shown(role: Role, reads: Answer[], makes: Answer[] = [took(true)]) {
   return { calls, client }
 }
 
-const rowText = () => screen.getByRole("group", { name: words("label") }).textContent ?? ""
+// The row by its id, because an open question hides the page from the queries by role.
+const rowText = () => document.getElementById("setting-node-transfer_identity-row")?.textContent ?? ""
+
+// After an outcome that is not known, the question stays to send the same pin again. Cancel closes it,
+// and the row keeps its doubt.
+async function leaveResend(user: ReturnType<typeof userEvent.setup>, pin: string | null = OLD.public_key_sha256) {
+  const question = await screen.findByRole("alertdialog")
+  const resend = pin === null ? words("replaceResendUnreadable") : words("replaceResend").replace("{{pin}}", pin)
+  await within(question).findByText(resend)
+  await user.click(within(question).getByRole("button", { name: String(english("feedback.cancel")) }))
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true))
+}
 
 async function confirmReplace(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole("button", { name: words("replace") }))
@@ -142,7 +159,7 @@ test("a replace reads first, names the pin that goes, and sends nothing until it
   await user.click(action)
   await screen.findByText(NEW.public_key_sha256)
   const [sent] = callsTo(calls, "POST", PATH)
-  assert.equal(sent?.init.body, JSON.stringify({ replace: true }))
+  assert.equal(sent?.init.body, JSON.stringify({ replace: true, pin: OLD.public_key_sha256 }))
   assert.equal(screen.queryByText(OLD.public_key_sha256) === null, true)
 })
 
@@ -219,6 +236,7 @@ test("a replace with no answer keeps the pin of before, and a later read says th
   shown("admin", [made(OLD), made(OLD), made(OLD), made(NEW)], [lost])
   const { action } = await confirmReplace(user)
   await user.click(action)
+  await leaveResend(user)
   // The read again after the answer still gives the old pin: the change can still take.
   await screen.findByText(words("doubt.unchanged"))
   assert.equal(rowText().includes(words("doubt.before")), true)
@@ -234,6 +252,7 @@ test("an uncertain replace whose read is busy knows nothing, and the next read s
   shown("admin", [made(OLD), made(OLD), busy, made(NEW)], [uncertain])
   const { action } = await confirmReplace(user)
   await user.click(action)
+  await leaveResend(user)
   await screen.findByText(words("busy"))
   assert.equal(rowText().includes(words("doubt.unknown")), true)
   assert.equal(rowText().includes(OLD.public_key_sha256), true)
@@ -249,6 +268,7 @@ test("after an uncertain replace, the buttons wait until a read ends", async () 
   shown("admin", [made(OLD), made(OLD), held], [uncertain])
   const { action } = await confirmReplace(user)
   await user.click(action)
+  await leaveResend(user)
   await screen.findByText(words("doubt.unknown"))
   const replace = screen.getByRole("button", { name: words("replace") })
   assert.equal(replace.getAttribute("aria-disabled"), "true")
@@ -322,6 +342,7 @@ test("a read that started before the answer does not end the doubt", async () =>
   await waitFor(() => assert.equal(callsTo(calls, "GET", PATH).length, 3))
   answer.open()
   before.open()
+  await leaveResend(user, null)
   await screen.findByText(words("doubt.changed"))
   assert.equal(rowText().includes(NEW.public_key_sha256), true)
   assert.equal(callsTo(calls, "GET", PATH).length, 4)
@@ -332,18 +353,31 @@ test("a change to no identity that reads says so, with no pin above", async () =
   shown("admin", [made(OLD), made(OLD), unreadable], [uncertain])
   const { action } = await confirmReplace(user)
   await user.click(action)
+  await leaveResend(user)
   await screen.findByText(words("doubt.changedNone"))
   assert.equal(rowText().includes(words("doubt.changed")), false)
 })
 
-test("a change that did not take clears the doubt", async () => {
+test("after no answer, the question sends the same body again, and a change that did not take clears the doubt", async () => {
   const user = userEvent.setup()
-  shown("admin", [made(OLD)], [lost, unwritten])
-  const first = await confirmReplace(user)
-  await user.click(first.action)
+  const { calls } = shown("admin", [made(OLD), made(OLD), made(OLD), made(NEW)], [lost, unwritten])
+  const { question, action } = await confirmReplace(user)
+  await user.click(action)
+  await within(question).findByText(words("replaceResend").replace("{{pin}}", OLD.public_key_sha256))
   await screen.findByText(words("doubt.unchanged"))
-  const second = await confirmReplace(user)
-  await user.click(second.action)
+  // A read of the page behind the open question changes nothing that the question sends.
+  await waitFor(() => assert.equal((action as HTMLButtonElement).disabled, false))
+  const mark = calls.length
+  await user.click(action)
+  await waitFor(() => assert.equal(callsTo(calls, "POST", PATH).length, 2))
+  const [first, second] = callsTo(calls, "POST", PATH)
+  assert.equal(second?.init.body, first?.init.body)
+  assert.equal(second?.init.body, JSON.stringify({ replace: true, pin: OLD.public_key_sha256 }))
+  // The question sent it again with no read of its own first: the first call of the route after the
+  // click is the POST.
+  const after = calls.slice(mark).filter((call) => call.url.split("?")[0] === PATH)
+  assert.equal(after[0]?.init.method, "POST")
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true))
   await waitFor(() => assert.equal(rowText().includes(words("doubt.before")), false))
   assert.equal(rowText().includes(words("doubt.unchanged")), false)
 })
@@ -354,6 +388,7 @@ test("a read that starts 35 seconds after the answer and gives the pin of before
   shown("admin", [made(OLD)], [lost])
   const { action } = await confirmReplace(user)
   await user.click(action)
+  await leaveResend(user)
   await screen.findByText(words("doubt.unchanged"))
   // Before the bound, a read of the same pin keeps the doubt.
   await user.click(screen.getByRole("button", { name: String(english("settings.readAgain")) }))
@@ -368,4 +403,129 @@ test("a read that starts 35 seconds after the answer and gives the pin of before
   await user.click(screen.getByRole("button", { name: String(english("settings.readAgain")) }))
   await waitFor(() => assert.equal(rowText().includes(words("doubt.before")), false))
   assert.equal(screen.getByRole("button", { name: words("replace") }).getAttribute("aria-disabled") === null, true)
+})
+
+test("a replace of an identity that does not read sends the pin null", async () => {
+  const user = userEvent.setup()
+  const { calls } = shown("admin", [unreadable, unreadable], [took(true)])
+  const { action } = await confirmReplace(user)
+  await user.click(action)
+  await waitFor(() => assert.equal(callsTo(calls, "POST", PATH).length, 1))
+  assert.equal(callsTo(calls, "POST", PATH)[0]?.init.body, '{"replace":true,"pin":null}')
+})
+
+test("a read behind the open question does not change the pin that goes", async () => {
+  const user = userEvent.setup()
+  const { calls, client } = shown("admin", [made(OLD), made(OLD), made(NEW)], [took(true)])
+  const { question, action } = await confirmReplace(user)
+  await client.refetchQueries({ queryKey: ["transfer-identity"] })
+  await waitFor(() => assert.equal(rowText().includes(NEW.public_key_sha256), true))
+  assert.equal((question.textContent ?? "").includes(OLD.public_key_sha256), true)
+  await user.click(action)
+  await waitFor(() => assert.equal(callsTo(calls, "POST", PATH).length, 1))
+  assert.equal(
+    callsTo(calls, "POST", PATH)[0]?.init.body,
+    JSON.stringify({ replace: true, pin: OLD.public_key_sha256 }),
+  )
+})
+
+test("another identity in force keeps the question, reads again, and only the next click sends its pin", async () => {
+  const user = userEvent.setup()
+  const { calls } = shown("admin", [made(OLD), made(OLD), made(NEW), made(NEW)], [moved, took(true)])
+  const { question, action } = await confirmReplace(user)
+  await user.click(action)
+  await within(question).findByText(
+    `${words("replaceMoved")} ${words("replaceDescription").replace("{{pin}}", NEW.public_key_sha256)}`,
+  )
+  assert.equal(screen.queryByRole("alertdialog") === null, false)
+  assert.equal(callsTo(calls, "POST", PATH).length, 1)
+  await waitFor(() => assert.equal((action as HTMLButtonElement).disabled, false))
+  await user.click(action)
+  await waitFor(() => assert.equal(callsTo(calls, "POST", PATH).length, 2))
+  const [first, second] = callsTo(calls, "POST", PATH)
+  assert.equal(first?.init.body, JSON.stringify({ replace: true, pin: OLD.public_key_sha256 }))
+  assert.equal(second?.init.body, JSON.stringify({ replace: true, pin: NEW.public_key_sha256 }))
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true))
+})
+
+test("another identity in force whose read fails says so, and sends no pin of before", async () => {
+  const user = userEvent.setup()
+  const { calls } = shown("admin", [made(OLD), made(OLD), busy], [moved])
+  const { question, action } = await confirmReplace(user)
+  await user.click(action)
+  await within(question).findByText(words("replaceMovedBlocked"))
+  assert.equal((action as HTMLButtonElement).disabled, true)
+  await user.click(action)
+  assert.equal(callsTo(calls, "POST", PATH).length, 1)
+})
+
+// The words in the status part of the open question, and whether Cancel holds the focus.
+function questionState(question: HTMLElement) {
+  return {
+    status: within(question).getByRole("status").textContent ?? "",
+    cancel: document.activeElement?.textContent === String(english("feedback.cancel")),
+  }
+}
+
+test("a replace that took with its answer lost, then the same pin again: the question says to keep it", async () => {
+  const user = userEvent.setup()
+  const { calls } = shown("admin", [made(OLD), made(OLD), made(OLD), made(NEW)], [lost, moved])
+  const { question, action } = await confirmReplace(user)
+  await user.click(action)
+  await within(question).findByText(words("replaceResend").replace("{{pin}}", OLD.public_key_sha256))
+  await waitFor(() => assert.equal(questionState(question).cancel, true))
+  await user.click(action)
+  const own = `${words("replaceMovedOwn")} ${words("replaceDescription").replace("{{pin}}", NEW.public_key_sha256)}`
+  await within(question).findByText(own)
+  assert.equal(questionState(question).status, own)
+  await waitFor(() => assert.equal(questionState(question).cancel, true))
+  const [first, second] = callsTo(calls, "POST", PATH)
+  assert.equal(second?.init.body, first?.init.body)
+  await user.click(within(question).getByRole("button", { name: String(english("feedback.cancel")) }))
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true))
+  assert.equal(callsTo(calls, "POST", PATH).length, 2)
+  assert.equal(rowText().includes(NEW.public_key_sha256), true)
+})
+
+test("a refusal, then an identity that does not read: the question names none and sends null", async () => {
+  const user = userEvent.setup()
+  const { calls } = shown("admin", [made(OLD), made(OLD), unreadable], [moved, took(true)])
+  const { question, action } = await confirmReplace(user)
+  await user.click(action)
+  await within(question).findByText(`${words("replaceMovedNone")} ${words("replaceDescriptionUnreadable")}`)
+  await waitFor(() => assert.equal((action as HTMLButtonElement).disabled, false))
+  await user.click(action)
+  await waitFor(() => assert.equal(callsTo(calls, "POST", PATH).length, 2))
+  assert.equal(callsTo(calls, "POST", PATH)[1]?.init.body, '{"replace":true,"pin":null}')
+})
+
+test("a refusal, then no identity at all: the question says so, and sends nothing", async () => {
+  const user = userEvent.setup()
+  const { calls } = shown("admin", [made(OLD), made(OLD), absent], [moved])
+  const { question, action } = await confirmReplace(user)
+  await user.click(action)
+  await within(question).findByText(words("replaceMovedAbsent"))
+  assert.equal(questionState(question).status, words("replaceMovedAbsent"))
+  assert.equal((action as HTMLButtonElement).disabled, true)
+  await user.click(action)
+  assert.equal(callsTo(calls, "POST", PATH).length, 1)
+})
+
+test("after a refusal the focus is on Cancel, and where the row then shows no button it goes to the row", async () => {
+  const user = userEvent.setup()
+  shown("admin", [made(OLD), made(OLD), busy], [moved])
+  const { question, action } = await confirmReplace(user)
+  await user.click(action)
+  await within(question).findByText(words("replaceMovedBlocked"))
+  await waitFor(() => assert.equal(questionState(question).cancel, true))
+  await user.click(within(question).getByRole("button", { name: String(english("feedback.cancel")) }))
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true))
+  await screen.findByText(words("busy"))
+  // The focus is in the row: on the row, or on the first control in it.
+  await waitFor(() =>
+    assert.equal(
+      document.getElementById("setting-node-transfer_identity-row")?.contains(document.activeElement) ?? false,
+      true,
+    ),
+  )
 })

@@ -911,6 +911,9 @@ export const readTransferIdentity = <ThrowOnError extends boolean = false>(optio
  * the place of the one in force. A replace gives a new pin: each primary that pins the old one
  * refuses this node until it gets the new one. No answer and no line of the log holds the key.
  *
+ * Send the `pin` that you saw with a replace. Another admin can replace the identity between your
+ * read and your request, and a replace with no `pin` then destroys the key of that admin.
+ *
  * One make runs at a time. A make that outlasts the wait of its request goes on, and the log says
  * how it ended: read `GET` and compare the pin before you send a replace again.
  *

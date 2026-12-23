@@ -3219,11 +3219,11 @@ export type Health = {
      * `tls-no-identity`. The node never makes a new identity by itself, because a new one has a
      * new pin that no primary knows. A repair by hand that puts back `current` and its generation
      * keeps the pin and takes effect at the next start, and `POST /api/node/transfer-identity`
-     * with `{"replace": true}` makes a new identity with a new pin. `unopened` where the store did
-     * not open, such as one that a backup held or one of a wrong mode, while a zone that is on
-     * shows the identity: the server opens it again by itself, every 60 seconds at most, and each
-     * try of such a zone fails with `tls-no-identity` until it opens. Absent where the node has no
-     * identity, where it reads, where no call opened the store yet, where a change of the store is
+     * with `{"replace": true, "pin": null}` makes a new identity with a new pin, and only while none
+     * that reads is in force. `unopened` where the store did not open, such as one that a backup
+     * held or one of a wrong mode, while a zone that is on shows the identity: the server opens it
+     * again by itself, every 60 seconds at most, and each try of such a zone fails with
+     * `tls-no-identity` until it opens. Absent where the node has no identity, where it reads, where no call opened the store yet, where a change of the store is
      * not settled yet, where a failed open meets no zone that is on and shows the identity, and on
      * the answer that needs no credential.
      */
@@ -9310,10 +9310,17 @@ export type TransferIdentity = {
 };
 
 /**
- * The body of `POST /api/node/transfer-identity`: `{}`, or `{"replace": true}`. The route reads it
- * with a fixed reader of its own, so this type is for the document alone.
+ * The body of `POST /api/node/transfer-identity`: `{}`, or `{"replace": true}` with or without a
+ * `pin`. The route reads it with a fixed reader of its own, so this type is for the document alone.
  */
 export type TransferIdentityAsk = {
+    /**
+     * The pin that you saw, `public_key_sha256` of `GET`, or `null` where you saw no identity that
+     * reads. It goes only with `"replace": true`. The server then replaces the identity only where
+     * that is still so, and refuses with `409 transfer-identity-moved` where it is not. With no
+     * `pin`, a replace takes the place of whatever is in force.
+     */
+    pin?: string | null;
     /**
      * `true` makes a new identity in the place of the one in force, readable or not, with a new
      * pin. Each primary that pins the old one then refuses this node until it gets the new pin.
@@ -13445,7 +13452,7 @@ export type ReadTransferIdentityResponse = ReadTransferIdentityResponses[keyof R
 
 export type MakeTransferIdentityData = {
     /**
-     * `{}`, or `{"replace": true}`. `{"replace": false}` is the same as `{}`. No other member
+     * `{}`, or `{"replace": true}`, which can also hold `pin`. `{"replace": false}` is the same as `{}`. No other member
      */
     body: TransferIdentityAsk;
     path?: never;
@@ -13471,7 +13478,7 @@ export type MakeTransferIdentityErrors = {
      */
     408: Problem;
     /**
-     * `transfer-identity-exists`: a make without `replace` where an identity is in force. `transfer-identity-unreadable`: a make without `replace` where the identity in force does not read. A replace makes a new one, with a new pin
+     * `transfer-identity-exists`: a make without `replace` where an identity is in force. `transfer-identity-unreadable`: a make without `replace` where the identity in force does not read. A replace makes a new one, with a new pin: send it with the `pin` that `GET` shows, or with `"pin": null` where the identity does not read. `transfer-identity-moved`: a replace whose `pin` is not the one in force. Nothing changed, and `detail` names the pin in force where one reads. Read `GET`, and ask again
      */
     409: Problem;
     /**
@@ -13483,7 +13490,7 @@ export type MakeTransferIdentityErrors = {
      */
     415: Problem;
     /**
-     * `unreadable-body`: the body is not one object, names a member twice, names a member other than `replace`, or holds a `replace` that is not a boolean. The problem holds nothing of the body
+     * `unreadable-body`: the body is not one object, names a member twice, names a member other than `replace` and `pin`, holds a `replace` that is not a boolean, holds a `pin` that is not a pin or `null`, or holds a `pin` without `"replace": true`. The problem holds nothing of the body
      */
     422: Problem;
     /**
