@@ -4,7 +4,7 @@
 //! does not read answers 503 `transfer-identity-unreadable`, and one over a store of a wrong mode
 //! answers 503 `transfer-identity-unopened`. A `current` that names no generation, or a directory
 //! at `current`, is unreadable too. The health names an identity that does not read, with its
-//! reason for the socket's word and its state alone for the operator, and names no store that did
+//! reason for the socket's word and its state alone for the operator, and so does a store that did
 //! not open. No answer and no line of the log holds a byte of the chain or the absolute state
 //! root, and an operator reads the reason neither in the answer nor in the recent lines of the
 //! log. A make and a replace through the route keep one generation across
@@ -318,8 +318,8 @@ impl Roots {
     /// view starts with `full`: the reason that the socket's word reads, what the operator reads
     /// in the answers and in the recent lines of the log once those hold each of `wanted`, and
     /// the answers of the socket. After the read, the health names an identity that does not
-    /// read, with the same reason on the socket and with no reason for the operator, and names no
-    /// store that did not open. With `revise`, the zone that shows the identity is written by
+    /// read, or a store that did not open, with the same reason on the socket and with no reason
+    /// for the operator. With `revise`, the zone that shows the identity is written by
     /// hand once the server runs, and the operator reads the health once the store refused the
     /// revision of that edit.
     fn refused(
@@ -370,8 +370,9 @@ impl Roots {
                 assert_eq!(operator_health, serde_json::json!({"state": "unreadable"}));
             }
             _ => {
-                assert_eq!(socket_health, serde_json::Value::Null);
-                assert_eq!(operator_health, serde_json::Value::Null);
+                let entry = serde_json::json!({"state": "unopened", "reason": reason});
+                assert_eq!(socket_health, entry);
+                assert_eq!(operator_health, serde_json::json!({"state": "unopened"}));
             }
         }
         let mut answers = vec![answer, operator_health.to_string()];
@@ -569,9 +570,8 @@ fn made(roots: &Roots) -> serde_json::Value {
 /// fresh process: the read is 503 `transfer-identity-unreadable`, the health on the socket names
 /// the identity with the reason of the read, and the operator reads the state alone. The
 /// directory at `current` stays, and so does the generation. No answer and no line of the log
-/// holds the reason for the operator or the absolute state root. Breaks: name a store that did
-/// not open in the health, or give the reason to the operator; map a directory at `current` to a
-/// store that did not open.
+/// holds the reason for the operator or the absolute state root. Breaks: give the reason to the
+/// operator; map a directory at `current` to a store that did not open.
 #[test]
 fn a_pointer_to_no_generation_is_unreadable_in_the_health() {
     let roots = Roots::new(true);

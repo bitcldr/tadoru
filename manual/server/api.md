@@ -1451,7 +1451,9 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 
 The client identity of transfers that this node shows to a primary that asks for a client
 certificate: its pin, its fingerprint, its certificate and its dates. No key: no route returns
-one. The first read after a start can open the store.
+one. The first read after a start can open the store. A read while a change of the store is not
+settled settles the store first, and never names the identity of before the change: where the
+settle cannot take the store within the wait of the read, it answers busy.
 
 Role: `operator` or `admin`. On the socket, the server's own uid or root needs no credential.
 
@@ -1465,7 +1467,7 @@ This takes no parameters and no body.
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an operator or an admin. A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | `transfer-identity-absent`: the node made no client identity yet |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `transfer-identity-unreadable`: the identity in force does not read. `transfer-identity-unopened`: the store did not open. For both, an admin or the socket of the server's own user reads the reason in `detail`, and an operator reads fixed words in its place. `transfer-identity-busy`: a backup or another change held the store, a change before did not settle, or the open did not end within 5 seconds, with `Retry-After: 5`. `unavailable`: nothing answers the route. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `transfer-identity-unreadable`: the identity in force does not read. `transfer-identity-unopened`: the store did not open. For both, an admin or the socket of the server's own user reads the reason in `detail`, and an operator reads fixed words in its place. `transfer-identity-busy`: a backup or another change held the store, a change before did not settle and this read could not settle it, or the open did not end within 5 seconds, with `Retry-After: 5`. The read names no pin while a change is not settled. `unavailable`: nothing answers the route. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -6792,7 +6794,7 @@ Whether the server is answering, and what it is answering with.
 | `revision` | integer | yes | The generation the query path is using. |
 | `secrets` | array of [`SecretHealth`](#schema-secrethealth) | no | Each secret of the node that is unreadable, not absent, with the word of why. No setting reads a secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where every secret is set or not set, and on the answer that needs no credential. |
 | `telemetry` | [`TelemetryHealth`](#schema-telemetryhealth) | no | Where the query log is asked to run and where it runs, why it is off, full or beside an old copy, and the health of its flow: retention, damage, set asides, uncounted hours, how far its writes are behind, and each wait or stop of its writes, its counts and its redactions. Absent on the answer that needs no credential, and where this build has no query log. |
-| `transfer_identity` | [`TransferIdentityHealth`](#schema-transferidentityhealth) | no | The client identity of zone transfers, while the identity in force does not read: its key does not match its certificate, its chain holds more than one certificate, or `current` of `pki/transfer-client/` under the state root does not name a generation that reads. While it does not, each try of a zone that shows a client certificate fails with `tls-no-identity`. The node never makes a new identity by itself, because a new one has a new pin that no primary knows. A repair by hand that puts back `current` and its generation keeps the pin and takes effect at the next start, and `POST /api/node/transfer-identity` with `{"replace": true}` makes a new identity with a new pin. Absent where the node has no identity, where it reads, where the store is not open, which `GET /api/node/transfer-identity` then opens or names, and on the answer that needs no credential. |
+| `transfer_identity` | [`TransferIdentityHealth`](#schema-transferidentityhealth) | no | The client identity of zone transfers, while the identity in force does not read: its key does not match its certificate, its chain holds more than one certificate, or `current` of `pki/transfer-client/` under the state root does not name a generation that reads. While it does not, each try of a zone that shows a client certificate fails with `tls-no-identity`. The node never makes a new identity by itself, because a new one has a new pin that no primary knows. A repair by hand that puts back `current` and its generation keeps the pin and takes effect at the next start, and `POST /api/node/transfer-identity` with `{"replace": true}` makes a new identity with a new pin. `unopened` where the store did not open, such as one that a backup held or one of a wrong mode, while a zone that is on shows the identity: the server opens it again by itself, every 60 seconds at most, and each try of such a zone fails with `tls-no-identity` until it opens. Absent where the node has no identity, where it reads, where no call opened the store yet, where a change of the store is not settled yet, where a failed open meets no zone that is on and shows the identity, and on the answer that needs no credential. |
 | `tsig_keys` | [`TsigKeysHealth`](#schema-tsigkeyshealth) | no | Why the key file of TSIG, `secrets/tsig/keys.toml` under the state root, does not read. While it does not, the server holds no TSIG key at all, and a change of the keys is refused until a read of the file passes again. Fix the owner, the mode or the text of the file, or remove it. A fix by hand takes effect at the next start, or at the next change of the keys, which reads the file again first. `unsettled` clears the same way: the next start or the next change of the keys reads the disk again. Absent where the file reads or is absent, and on the answer that needs no credential. |
 | `upstreams` | integer | yes | How many upstreams are configured. |
 | `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A secondary zone with no copy yet, or whose copy expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. Absent where every zone takes updates. |
@@ -9366,15 +9368,15 @@ with a fixed reader of its own, so this type is for the document alone.
 
 ### TransferIdentityHealth
 
-The client identity of zone transfers that does not read. Each caller that reads the whole
-report reads `state`. Only an admin, and on the socket the server's own user or root, also
-reads `reason`, which names paths under the state root, as `GET /api/node/transfer-identity`
-gives it to the same callers.
+The client identity of zone transfers that does not read, or whose store did not open. Each
+caller that reads the whole report reads `state`. Only an admin, and on the socket the server's
+own user or root, also reads `reason`, which names paths under the state root, as
+`GET /api/node/transfer-identity` gives it to the same callers.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `reason` | string | no | Why the identity does not read, with paths under the state root and fixed words, and no text of a file. Only an admin reads it, and on the socket a caller that sends no credential and whom the kernel names as the server's own user or root. A viewer and an operator read `state` alone. |
-| `state` | [`TransferIdentityHealthState`](#schema-transferidentityhealthstate) | yes | The state of the identity: `unreadable`, the one state that the health names. |
+| `reason` | string | no | Why the identity does not read, or why the store did not open, with paths under the state root and fixed words, and no text of a file. Only an admin reads it, and on the socket a caller that sends no credential and whom the kernel names as the server's own user or root. A viewer and an operator read `state` alone. |
+| `state` | [`TransferIdentityHealthState`](#schema-transferidentityhealthstate) | yes | The state of the identity: `unreadable` or `unopened`. |
 
 <a id="schema-transferidentityhealthstate"></a>
 
@@ -9382,7 +9384,7 @@ gives it to the same callers.
 
 The state of a client identity of transfers that the health names. The set is closed.
 
-One of `unreadable`.
+One of `unreadable`, `unopened`.
 
 <a id="schema-transferidentitymade"></a>
 

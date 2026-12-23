@@ -62,8 +62,11 @@ pub enum TransferIdentityLook {
     /// The store is open, and the identity in force does not read: the words say why, with paths
     /// and fixed words alone. Only a replace makes a new one.
     Unreadable(String),
-    /// The store did not open, or no call opened it yet.
+    /// The store did not open: the words say why.
     Unopened(String),
+    /// No call opened the store yet, or it is open and a change of it is not settled yet. Its
+    /// word is `unopened` too, with no reason. A read opens the store, and settles it.
+    Unasked,
 }
 
 impl TransferIdentityLook {
@@ -73,14 +76,14 @@ impl TransferIdentityLook {
             Self::Absent => "absent",
             Self::Ready(_) => "ready",
             Self::Unreadable(_) => "unreadable",
-            Self::Unopened(_) => "unopened",
+            Self::Unopened(_) | Self::Unasked => "unopened",
         }
     }
 
     /// Why the identity cannot serve, where it cannot.
     pub fn reason(&self) -> Option<&str> {
         match self {
-            Self::Absent | Self::Ready(_) => None,
+            Self::Absent | Self::Ready(_) | Self::Unasked => None,
             Self::Unreadable(reason) | Self::Unopened(reason) => Some(reason),
         }
     }
@@ -286,7 +289,7 @@ impl IdentityControl {
     /// starts no clean-up after the read gave up.
     async fn look(&self) -> Looked {
         let known = self.door.known();
-        if !matches!(known, TransferIdentityLook::Unopened(_)) {
+        if !needs_open(&known) {
             return Looked::Look(known);
         }
         let start = tokio::time::Instant::now();
@@ -306,7 +309,7 @@ impl IdentityControl {
         };
         // The open that held the permit may have opened the store meanwhile.
         let known = self.door.known();
-        if !matches!(known, TransferIdentityLook::Unopened(_)) {
+        if !needs_open(&known) {
             return Looked::Look(known);
         }
         let door = Arc::clone(&self.door);
@@ -337,6 +340,15 @@ impl IdentityControl {
             }
         }
     }
+}
+
+/// Whether a read opens the door for `known`: a store that did not open, one that no call opened
+/// yet, and one whose change is not settled.
+fn needs_open(known: &TransferIdentityLook) -> bool {
+    matches!(
+        known,
+        TransferIdentityLook::Unopened(_) | TransferIdentityLook::Unasked
+    )
 }
 
 /// The deadline of admission that the store gets for a call that waits `wait` from `start`: three
@@ -506,7 +518,9 @@ pub struct TransferIdentityAsk {
 
 /// The client identity of transfers that this node shows to a primary that asks for a client
 /// certificate: its pin, its fingerprint, its certificate and its dates. No key: no route returns
-/// one. The first read after a start can open the store.
+/// one. The first read after a start can open the store. A read while a change of the store is not
+/// settled settles the store first, and never names the identity of before the change: where the
+/// settle cannot take the store within the wait of the read, it answers busy.
 ///
 /// Role: `operator` or `admin`. On the socket, the server's own uid or root needs no credential.
 #[utoipa::path(
@@ -518,7 +532,7 @@ pub struct TransferIdentityAsk {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an operator or an admin"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "`transfer-identity-absent`: the node made no client identity yet"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "`transfer-identity-unreadable`: the identity in force does not read. `transfer-identity-unopened`: the store did not open. For both, an admin or the socket of the server's own user reads the reason in `detail`, and an operator reads fixed words in its place. `transfer-identity-busy`: a backup or another change held the store, a change before did not settle, or the open did not end within 5 seconds, with `Retry-After: 5`. `unavailable`: nothing answers the route"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "`transfer-identity-unreadable`: the identity in force does not read. `transfer-identity-unopened`: the store did not open. For both, an admin or the socket of the server's own user reads the reason in `detail`, and an operator reads fixed words in its place. `transfer-identity-busy`: a backup or another change held the store, a change before did not settle and this read could not settle it, or the open did not end within 5 seconds, with `Retry-After: 5`. The read names no pin while a change is not settled. `unavailable`: nothing answers the route"),
     ),
 )]
 pub(crate) async fn read_transfer_identity(
@@ -588,7 +602,9 @@ fn answer(looked: Looked, sees: Sees) -> axum::response::Response {
             )
             .into_response()
         }
-        Looked::Busy => {
+        // A door that opened and still names no state that stands for the disk is a change that
+        // is not settled yet.
+        Looked::Look(TransferIdentityLook::Unasked) | Looked::Busy => {
             let mut response = Problem::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "transfer-identity-busy",
@@ -816,9 +832,9 @@ fn made_answer(making: Making, wait: Duration) -> axum::response::Response {
         TransferIdentityRefusal::Uncertain(reason) => uncertain(format!(
             "whether the change took is not known: {reason}. The store can still owe a put-back of \
              the old `current`, from this change or from one before, and each next change of the \
-             store tries it first, which can fail again. `GET` shows the identity that this \
-             process sees now, and a restart can load another one. Read `GET` after the next \
-             change or a restart, and compare the pin, before you send a replace again"
+             store tries it first, which can fail again. `GET` settles the store first and \
+             names the identity that the disk holds, or answers busy while it cannot settle it. \
+             Read `GET`, and compare the pin, before you send a replace again"
         )),
     }
 }

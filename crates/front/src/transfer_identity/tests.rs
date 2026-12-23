@@ -16,6 +16,7 @@ mod backup;
 mod door;
 mod opens;
 mod seam;
+mod standing;
 mod stopped;
 mod swaps;
 mod umask;

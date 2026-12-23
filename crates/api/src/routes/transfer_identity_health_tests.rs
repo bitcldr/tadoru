@@ -133,17 +133,29 @@ fn facts() -> TransferIdentityFacts {
     }
 }
 
-/// An identity that does not read. A TCP door with no credential gives `{"live":true}` alone. A
-/// viewer token and an operator token read the state alone, and so does the socket with no
-/// kernel's word, and the socket with the kernel's word and an operator token, which is judged by
-/// its role. An admin token and the socket with the kernel's word and no credential read the
-/// reason too. No call opens the store or makes. Breaks: show the reason to a coarse view; read
-/// the health through an open of the store.
+/// An identity that does not read, and a store that did not open. A TCP door with no
+/// credential gives `{"live":true}` alone. A viewer token and an operator token read the state
+/// alone, and so does the socket with no kernel's word, and the socket with the kernel's word and
+/// an operator token, which is judged by its role. An admin token and the socket with the kernel's
+/// word and no credential read the reason too. No call opens the store or makes. Breaks: show the
+/// reason to a coarse view; read the health through an open of the store; name `unreadable` alone
+/// (the store that did not open names nothing).
 #[tokio::test]
 async fn the_health_names_an_identity_that_does_not_read() {
-    let door = Fake::new(TransferIdentityLook::Unreadable(String::from(SENTINEL)));
-    let coarse = serde_json::json!({"state": "unreadable"});
-    let full = serde_json::json!({"state": "unreadable", "reason": SENTINEL});
+    for look in [
+        TransferIdentityLook::Unreadable(String::from(SENTINEL)),
+        TransferIdentityLook::Unopened(String::from(SENTINEL)),
+    ] {
+        names_with_its_reason_for_a_full_view(look).await;
+    }
+}
+
+/// The checks of [`the_health_names_an_identity_that_does_not_read`] for one look.
+async fn names_with_its_reason_for_a_full_view(look: TransferIdentityLook) {
+    let word = look.word();
+    let door = Fake::new(look);
+    let coarse = serde_json::json!({"state": word});
+    let full = serde_json::json!({"state": word, "reason": SENTINEL});
 
     let (_dir, state, viewer) = served(Role::Viewer, &door);
     let tcp = crate::testing::router(state.clone(), crate::Door::Api);
@@ -180,25 +192,28 @@ async fn the_health_names_an_identity_that_does_not_read() {
     ];
     for (who, router, token, local, wanted) in cases {
         let (status, body) = health_of(router, token, local).await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{who}: {body}");
+        assert_eq!(status, axum::http::StatusCode::OK, "{word} {who}: {body}");
         let health: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(&health["transfer_identity"], wanted, "{who}: {health}");
+        assert_eq!(
+            &health["transfer_identity"], wanted,
+            "{word} {who}: {health}"
+        );
         if wanted == &coarse {
-            assert!(!body.contains("sentinel"), "{who}: {body}");
+            assert!(!body.contains("sentinel"), "{word} {who}: {body}");
         }
     }
-    assert_eq!(door.touched(), (0, 0));
+    assert_eq!(door.touched(), (0, 0), "{word}");
 }
 
-/// An identity that is absent or that reads, and a store that is not open, give no entry, also to
-/// a full view, and no byte of the reason of the store. Nor does a state with no door. Break: name
-/// `unopened` in the health.
+/// An identity that is absent or that reads, and a store that no call opened or whose change is
+/// not settled (`Unasked`), give no entry, also to a full view. Nor does a state with no door.
+/// Break: name `Unasked` in the health.
 #[tokio::test]
 async fn no_other_state_is_named() {
     for look in [
         TransferIdentityLook::Absent,
         TransferIdentityLook::Ready(facts()),
-        TransferIdentityLook::Unopened(String::from(SENTINEL)),
+        TransferIdentityLook::Unasked,
     ] {
         let word = look.word();
         let door = Fake::new(look);
@@ -233,7 +248,7 @@ async fn no_other_state_is_named() {
 /// route, which opens a store that is not open and waits for it.
 #[tokio::test]
 async fn the_health_never_waits_on_the_store() {
-    let door = Fake::new(TransferIdentityLook::Unopened(String::from(SENTINEL)));
+    let door = Fake::new(TransferIdentityLook::Unasked);
     *door.held.lock().unwrap() = true;
     let (_dir, state, _manager, _admin) = crate::testing::served_as(Role::Admin);
     let held: Arc<dyn IdentityDoor> = Arc::clone(&door) as Arc<dyn IdentityDoor>;
@@ -252,15 +267,25 @@ async fn the_health_never_waits_on_the_store() {
 
 /// The word of the state of the entry is the word of the look, written here by hand, and the
 /// schema of the entry holds `state` and `reason` alone, with `state` required and a closed set of
-/// one word. Break: rename the state, or give the entry a field more.
+/// two words. Break: rename a state, or give the entry a field more.
 #[test]
 fn the_entry_takes_the_word_of_the_look_and_holds_two_fields() {
-    let look = TransferIdentityLook::Unreadable(String::from(SENTINEL));
-    let entry = super::TransferIdentityHealth::of(&look, super::Sees::Coarse).unwrap();
-    let word = serde_json::to_value(entry.state).unwrap();
-    assert_eq!(word, "unreadable");
-    assert_eq!(word, look.word());
-    assert_eq!(entry.reason, None);
+    for (look, said) in [
+        (
+            TransferIdentityLook::Unreadable(String::from(SENTINEL)),
+            "unreadable",
+        ),
+        (
+            TransferIdentityLook::Unopened(String::from(SENTINEL)),
+            "unopened",
+        ),
+    ] {
+        let entry = super::TransferIdentityHealth::of(&look, super::Sees::Coarse).unwrap();
+        let word = serde_json::to_value(entry.state).unwrap();
+        assert_eq!(word, said);
+        assert_eq!(word, look.word());
+        assert_eq!(entry.reason, None);
+    }
     let document: serde_json::Value =
         serde_json::to_value(<crate::routes::ApiDoc as utoipa::OpenApi>::openapi()).unwrap();
     assert_eq!(
@@ -283,6 +308,6 @@ fn the_entry_takes_the_word_of_the_look_and_holds_two_fields() {
     );
     assert_eq!(
         document["components"]["schemas"]["TransferIdentityHealthState"]["enum"],
-        serde_json::json!(["unreadable"])
+        serde_json::json!(["unreadable", "unopened"])
     );
 }

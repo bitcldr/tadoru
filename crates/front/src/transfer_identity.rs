@@ -126,6 +126,8 @@ pub enum IdentityState {
     /// The store could not be opened for now, such as while a backup held it: the next need tries
     /// again.
     Unopened(String),
+    /// No call opened the store yet. Its word is `unopened` too, with no reason.
+    Unasked,
 }
 
 impl IdentityState {
@@ -135,14 +137,14 @@ impl IdentityState {
             Self::Absent => "absent",
             Self::Ready(_) => "ready",
             Self::Unreadable(_) => "unreadable",
-            Self::Unopened(_) => "unopened",
+            Self::Unopened(_) | Self::Unasked => "unopened",
         }
     }
 
     /// Why the identity cannot serve, where it cannot.
     pub fn reason(&self) -> Option<&str> {
         match self {
-            Self::Absent | Self::Ready(_) => None,
+            Self::Absent | Self::Ready(_) | Self::Unasked => None,
             Self::Unreadable(reason) | Self::Unopened(reason) => Some(reason),
         }
     }
@@ -196,12 +198,16 @@ pub struct Made {
     pub replaced: Replaced,
 }
 
-/// The state of the handle and whether a call opened its store, read together: no read pairs an
-/// old failure with a store that opened since.
+/// The state of the handle, whether a call opened its store, and whether the state stands for the
+/// disk, read together: no read pairs an old failure with a store that opened since, or a state
+/// with the word of a later read that a change settled.
 #[derive(Debug, Clone)]
 pub struct Seen {
     pub state: IdentityState,
     pub store_opened: bool,
+    /// The store is open, no change holds its flock, the store owes no put-back of `current`, and
+    /// no commit waits to be read back.
+    pub settled: bool,
 }
 
 /// What a call asks of the store.
@@ -214,6 +220,14 @@ enum Ask {
     /// A new identity in every state.
     Replace,
 }
+
+/// A step that a test runs once inside a call.
+#[cfg(test)]
+type Hook = Box<dyn FnOnce() + Send>;
+
+/// What a call found under the flock of the store, after it swept a put-back that was owed: the
+/// identity in force, the reason why it does not read, or none.
+type InForceRead = Option<Result<Arc<Identity>, String>>;
 
 /// The client identity of the node, and its store. Cheap to clone.
 #[derive(Clone)]
@@ -267,13 +281,17 @@ struct Shared {
     #[cfg(test)]
     after_the_install: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// What the next change runs right after its commit worked, before it writes the state, for a
-    /// test.
-    #[cfg(test)]
+    /// test of this crate or of a caller.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     after_the_commit: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Whether the next change whose commit works fails its read of the new generation, for a
-    /// test.
-    #[cfg(test)]
+    /// test of this crate or of a caller.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     unread_after_the_commit: std::sync::atomic::AtomicBool,
+    /// What a read of [`TransferIdentity::seen`] runs after its sample, once the count of reads to
+    /// pass by is 0, for a test.
+    #[cfg(test)]
+    after_the_sample: Mutex<Option<(usize, Hook)>>,
     /// Where the next read of [`TransferIdentity::seen`] says how far it came, once, for a test.
     #[cfg(test)]
     probes: Mutex<Option<std::sync::mpsc::Sender<tests::Probe>>>,
@@ -397,7 +415,7 @@ impl TransferIdentity {
                 changing: std::sync::atomic::AtomicBool::new(false),
                 opening: Mutex::new(false),
                 opened: Condvar::new(),
-                state: Mutex::new(IdentityState::Unopened(String::from("not opened yet"))),
+                state: Mutex::new(IdentityState::Unasked),
                 #[cfg(test)]
                 faults: Mutex::new(faults),
                 #[cfg(test)]
@@ -414,10 +432,12 @@ impl TransferIdentity {
                 between_the_writes: Mutex::new(None),
                 #[cfg(test)]
                 after_the_install: Mutex::new(None),
-                #[cfg(test)]
+                #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
                 after_the_commit: Mutex::new(None),
-                #[cfg(test)]
+                #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
                 unread_after_the_commit: std::sync::atomic::AtomicBool::new(false),
+                #[cfg(test)]
+                after_the_sample: Mutex::new(None),
                 #[cfg(test)]
                 probes: Mutex::new(None),
                 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -431,14 +451,26 @@ impl TransferIdentity {
         self.shared.state().clone()
     }
 
-    /// The state and whether a call opened the store, in one read: the slot first and the state
-    /// second, the order of the open that writes both. Reads no file and waits for no store.
+    /// The state, whether a call opened the store, and whether the state stands for the disk, in
+    /// one read: the slot first and the state second, the order of the open that writes both.
+    /// Reads no file and waits for no store.
     pub fn seen(&self) -> Seen {
-        let (state, store, _) = self.sample();
+        let (state, store, settled) = self.sample();
+        #[cfg(test)]
+        self.shared.after_the_sample();
         Seen {
             state,
             store_opened: store.is_some(),
+            settled,
         }
+    }
+
+    /// The state where it stands for the disk, in one read: the store is open, no change holds its
+    /// flock, the store owes no put-back of `current`, and no commit waits to be read back. `None`
+    /// otherwise. A caller that shows the key reads this, never [`TransferIdentity::state`].
+    pub fn standing(&self) -> Option<IdentityState> {
+        let seen = self.seen();
+        seen.settled.then_some(seen.state)
     }
 
     /// The state and the store in the slot, in one read: the slot first and the state second, with
@@ -502,6 +534,29 @@ impl TransferIdentity {
             Err(error @ StoreError::Busy { .. }) => Err(MakeError::Busy(error.to_string())),
             Err(error) => Err(MakeError::Unopened(error.to_string())),
         }
+    }
+
+    /// Settle the store where a change left it unsettled, waiting for it until `deadline` at most,
+    /// within the bound of one call: open it where no call opened it, take its flock, put back a
+    /// `current` that it owes, and write the state from the generation in force that it holds.
+    /// It never makes an identity, so a node where no zone needs one settles a change that a
+    /// request left, and a read then names the identity that the disk holds. The refusals are
+    /// those of [`TransferIdentity::ensure`].
+    pub fn settle(&self, deadline: Instant) -> Result<(), MakeError> {
+        let deadline = deadline.min(Instant::now() + self.shared.bound);
+        let store = self
+            .opened(deadline)
+            .map_err(|error| open_refusal(error, Ask::Ensure))?;
+        let locked = flock(&store, deadline)?;
+        let _running = Running::start(&self.shared);
+        let in_force = self.swept(&store, &locked)?;
+        match in_force {
+            // The read of the generation wrote the state.
+            Some(Ok(_)) => {}
+            Some(Err(reason)) => *self.shared.state() = IdentityState::Unreadable(reason),
+            None => *self.shared.state() = IdentityState::Absent,
+        }
+        Ok(())
     }
 
     /// The step of a request to make the identity: a new one where none is, or with `replace`, a
@@ -680,14 +735,9 @@ impl TransferIdentity {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some(deadline);
         }
-        let store = self.opened(deadline).map_err(|error| match error {
-            StoreError::Busy { owed: true, .. } => MakeError::Uncertain(error.to_string()),
-            StoreError::Busy { .. } => MakeError::Busy(error.to_string()),
-            // A failure of the open is `Unopened`, a failed call of the system too, as in
-            // `open_checked`: its reason stays out of the refusal of a revision and the log.
-            error if ask != Ask::Replace => MakeError::Unopened(error.to_string()),
-            error => MakeError::Unwritten(error.to_string()),
-        })?;
+        let store = self
+            .opened(deadline)
+            .map_err(|error| open_refusal(error, ask))?;
         #[cfg(test)]
         {
             // Taken out first, so that the mutex of the hook is not held while the hook runs.
@@ -721,52 +771,11 @@ impl TransferIdentity {
         ask: Ask,
         deadline: Instant,
     ) -> Result<Made, MakeError> {
-        // A failure before the flock, while the store owes a put-back of `current`, leaves the
-        // disk free to name the new generation of an earlier change, so its outcome is not known.
-        // Each failure carries the debt as it stood when the store gave up, read with no wait for
-        // a writer that holds the mutex of the store.
-        let locked =
-            store
-                .lock_until_with_debt(true, deadline)
-                .map_err(|failure| match failure {
-                    LockFailure { error, owed: true } => MakeError::Uncertain(error.to_string()),
-                    LockFailure {
-                        error: error @ StoreError::Busy { .. },
-                        ..
-                    } => MakeError::Busy(error.to_string()),
-                    LockFailure { error, .. } => MakeError::Unwritten(error.to_string()),
-                })?;
-        let Some(locked) = locked else {
-            let words = String::from("the store went right after the store made it");
-            return Err(match store.owes() {
-                true => MakeError::Uncertain(words),
-                false => MakeError::Unwritten(words),
-            });
-        };
+        let locked = flock(store, deadline)?;
         // From here to its end the change says that it runs, so no read of the slot takes the
         // state for the disk while `current` may move.
         let _running = Running::start(&self.shared);
-        // Each ask first puts the old `current` back where the store owes that, and removes the
-        // generation that the failed change left, under the flock. Else `exists`, `unreadable` or
-        // the identity of an ensure would speak of a store whose disk may name another identity.
-        // Past this point the store owes nothing, and only the commit of this change can leave a
-        // debt, which it gives as `Unresolved`: so each failure below has its kind already, decided
-        // while the flock is held.
-        if store.owes() {
-            locked
-                .sweep()
-                .map_err(|error| MakeError::Uncertain(error.to_string()))?;
-        }
-        // Under the flock no other change runs, here or in another process, so what the store holds
-        // decides, and never the state of the handle, which a call may have written before.
-        let in_force = match store.in_force() {
-            InForce::Ready(generation) => match self.identity_of(&generation) {
-                Ok(identity) => Some(Ok(identity)),
-                Err(reason) => Some(Err(reason)),
-            },
-            InForce::Unreadable => Some(Err(self.unread_reason())),
-            InForce::Absent => None,
-        };
+        let in_force = self.swept(store, &locked)?;
         let replaced = match (in_force, ask) {
             (Some(Ok(identity)), Ask::Ensure) => {
                 return Ok(Made {
@@ -797,7 +806,7 @@ impl TransferIdentity {
             })?;
         let generation = match locked.commit(&pending) {
             Ok(generation) => {
-                #[cfg(test)]
+                #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
                 self.shared.run(&self.shared.after_the_commit);
                 generation
             }
@@ -819,7 +828,7 @@ impl TransferIdentity {
         };
         drop(pending);
         let read = Identity::of(&generation);
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         let read = match self
             .shared
             .unread_after_the_commit
@@ -842,6 +851,33 @@ impl TransferIdentity {
         *self.shared.state() = IdentityState::Ready(Arc::clone(&identity));
         log_made(&identity, replaced);
         Ok(Made { identity, replaced })
+    }
+
+    /// What the store holds in force under its flock `locked`, after a put-back that it owes.
+    ///
+    /// Each ask first puts the old `current` back where the store owes that, and removes the
+    /// generation that the failed change left, under the flock. Else `exists`, `unreadable` or
+    /// the identity of an ensure would speak of a store whose disk may name another identity.
+    /// Past this point the store owes nothing, and only the commit of a change can leave a debt,
+    /// which it gives as `Unresolved`: so each failure after it has its kind already, decided
+    /// while the flock is held.
+    fn swept(
+        &self,
+        store: &Store,
+        locked: &crate::self_signed::Locked,
+    ) -> Result<InForceRead, MakeError> {
+        if store.owes() {
+            locked
+                .sweep()
+                .map_err(|error| MakeError::Uncertain(error.to_string()))?;
+        }
+        // Under the flock no other change runs, here or in another process, so what the store holds
+        // decides, and never the state of the handle, which a call may have written before.
+        Ok(match store.in_force() {
+            InForce::Ready(generation) => Some(self.identity_of(&generation)),
+            InForce::Unreadable => Some(Err(self.unread_reason())),
+            InForce::Absent => None,
+        })
     }
 
     /// The identity of `generation`, the one of the state where it names the same serial.
@@ -941,9 +977,11 @@ impl TransferIdentity {
             .unwrap_or_else(PoisonError::into_inner) = Some(run);
     }
 
-    /// Run `run` in the next change whose commit works, before it writes the state.
-    #[cfg(test)]
-    pub(crate) fn run_after_the_commit(&self, run: Box<dyn FnOnce() + Send>) {
+    /// Run `run` in the next change whose commit works, before it writes the state, for a test of
+    /// this crate or of a caller. The flock of the store is held while it runs, and `current`
+    /// names the new generation.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn run_after_the_commit(&self, run: Box<dyn FnOnce() + Send>) {
         *self
             .shared
             .after_the_commit
@@ -952,12 +990,23 @@ impl TransferIdentity {
     }
 
     /// Make the next change whose commit works fail its read of the new generation, as a leaf that
-    /// did not read back would.
-    #[cfg(test)]
-    pub(crate) fn fault_the_read_after_the_commit(&self) {
+    /// did not read back would, for a test of this crate or of a caller.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn fault_the_read_after_the_commit(&self) {
         self.shared
             .unread_after_the_commit
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Run `run` in a read of [`TransferIdentity::seen`] right after its sample, with no lock of
+    /// the handle held, once `pass` more reads passed by.
+    #[cfg(test)]
+    pub(crate) fn run_after_the_sample(&self, pass: usize, run: Hook) {
+        *self
+            .shared
+            .after_the_sample
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((pass, run));
     }
 
     /// Where the next read of [`TransferIdentity::seen`] sends its first probe.
@@ -1046,9 +1095,32 @@ impl Shared {
     }
 
     /// Run the hook in `hook` once, taken out first, so that its mutex is not held while it runs.
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     fn run(&self, hook: &Mutex<Option<Box<dyn FnOnce() + Send>>>) {
         let run = hook.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(run) = run {
+            run();
+        }
+    }
+
+    /// Run the hook of the reads of [`TransferIdentity::seen`] where no more reads are to pass by,
+    /// else count this one.
+    #[cfg(test)]
+    fn after_the_sample(&self) {
+        let run = {
+            let mut hook = self
+                .after_the_sample
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match hook.as_mut() {
+                Some((pass, _)) if *pass > 0 => {
+                    *pass -= 1;
+                    None
+                }
+                Some(_) => hook.take().map(|(_, run)| run),
+                None => None,
+            }
+        };
         if let Some(run) = run {
             run();
         }
@@ -1112,6 +1184,44 @@ pub fn read_stopped(state_root: &Path) -> IdentityState {
         Ok(found) => state_of_found(&found),
         Err(error) => state_of_error(&error),
     }
+}
+
+/// The refusal of a call of `ask` whose open of the store failed with `error`.
+fn open_refusal(error: StoreError, ask: Ask) -> MakeError {
+    match error {
+        StoreError::Busy { owed: true, .. } => MakeError::Uncertain(error.to_string()),
+        StoreError::Busy { .. } => MakeError::Busy(error.to_string()),
+        // A failure of the open is `Unopened`, a failed call of the system too, as in
+        // `open_checked`: its reason stays out of the refusal of a revision and the log.
+        error if ask != Ask::Replace => MakeError::Unopened(error.to_string()),
+        error => MakeError::Unwritten(error.to_string()),
+    }
+}
+
+/// The flock of `store`, waited for until `deadline`.
+///
+/// A failure before the flock, while the store owes a put-back of `current`, leaves the disk free
+/// to name the new generation of an earlier change, so its outcome is not known. Each failure
+/// carries the debt as it stood when the store gave up, read with no wait for a writer that holds
+/// the mutex of the store.
+fn flock(store: &Store, deadline: Instant) -> Result<crate::self_signed::Locked, MakeError> {
+    let locked = store
+        .lock_until_with_debt(true, deadline)
+        .map_err(|failure| match failure {
+            LockFailure { error, owed: true } => MakeError::Uncertain(error.to_string()),
+            LockFailure {
+                error: error @ StoreError::Busy { .. },
+                ..
+            } => MakeError::Busy(error.to_string()),
+            LockFailure { error, .. } => MakeError::Unwritten(error.to_string()),
+        })?;
+    locked.ok_or_else(|| {
+        let words = String::from("the store went right after the store made it");
+        match store.owes() {
+            true => MakeError::Uncertain(words),
+            false => MakeError::Unwritten(words),
+        }
+    })
 }
 
 /// Why the identity does not read, with what to do. A replace writes a new `current` over a file or

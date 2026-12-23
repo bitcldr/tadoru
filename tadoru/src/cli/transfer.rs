@@ -222,6 +222,9 @@ fn stopped(roots: &Roots, ask: Ask, held: Result<OwnedFd, String>) -> Result<Vec
             "{UNOPENED} The files say: {}",
             said(&reason)
         ))),
+        // The state of a handle that no call opened: a read of the files opens the store, so it
+        // never gives it.
+        IdentityState::Unasked => Err(Stop::failed(String::from(UNOPENED))),
     }
 }
 

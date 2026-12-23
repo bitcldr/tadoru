@@ -156,9 +156,9 @@ impl ClientIdentity {
             match self.identity.state() {
                 IdentityState::Ready(_) => return,
                 IdentityState::Unreadable(_) => return unreadable(zone),
-                state @ (IdentityState::Absent | IdentityState::Unopened(_)) => {
-                    not_made(zone, &state)
-                }
+                state @ (IdentityState::Absent
+                | IdentityState::Unopened(_)
+                | IdentityState::Unasked) => not_made(zone, &state),
             }
         }
         if self.making.swap(true, Ordering::SeqCst) {
@@ -187,7 +187,9 @@ impl ClientIdentity {
             let make = match state {
                 IdentityState::Ready(_) => false,
                 IdentityState::Unreadable(_) => !opened,
-                IdentityState::Absent | IdentityState::Unopened(_) => true,
+                IdentityState::Absent | IdentityState::Unopened(_) | IdentityState::Unasked => {
+                    true
+                }
             };
             if make && let Err(error) = identity.ensure(name.as_deref()) {
                 let error = words(&error);

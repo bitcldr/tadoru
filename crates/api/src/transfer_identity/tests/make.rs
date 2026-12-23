@@ -110,9 +110,9 @@ impl IdentityDoor for Maker {
             }
             TransferIdentityLook::Ready(_) => TransferIdentityReplaced::Readable,
             TransferIdentityLook::Unreadable(_) => TransferIdentityReplaced::Unreadable,
-            TransferIdentityLook::Absent | TransferIdentityLook::Unopened(_) => {
-                TransferIdentityReplaced::Nothing
-            }
+            TransferIdentityLook::Absent
+            | TransferIdentityLook::Unopened(_)
+            | TransferIdentityLook::Unasked => TransferIdentityReplaced::Nothing,
         };
         let facts = pinned(0x40 + self.entered() as u8);
         *known = TransferIdentityLook::Ready(facts.clone());
@@ -1008,8 +1008,8 @@ fn post_answers_each_refusal() {
                         "whether the change took is not known: {SENTINEL}. The store can still \
                          owe a put-back of the old `current`, from this change or from one before, \
                          and each next change of the store tries it first, which can fail again. \
-                         `GET` shows the identity that this process sees now, and a restart can \
-                         load another one. Read `GET` after the next change or a restart, and \
+                         `GET` settles the store first and names the identity that the disk \
+                         holds, or answers busy while it cannot settle it. Read `GET`, and \
                          compare the pin, before you send a replace again"
                     )
                 ),

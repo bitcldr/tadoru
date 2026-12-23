@@ -54,10 +54,7 @@ impl Fake {
 
     /// A store that no call opened yet, which opens to `answer`.
     fn cold(answer: Result<TransferIdentityLook, TransferIdentityRefusal>) -> Arc<Self> {
-        Self::new(
-            TransferIdentityLook::Unopened(String::from("not opened yet")),
-            answer,
-        )
+        Self::new(TransferIdentityLook::Unasked, answer)
     }
 
     fn hold(&self) {
@@ -362,6 +359,44 @@ async fn a_held_store_is_busy_and_no_door_is_unavailable() {
     let answer = call(&router, get(Some(&admin), false)).await;
     assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE, "{answer:?}");
     assert_eq!(answer.kind(), "/problems/unavailable");
+}
+
+/// A store whose change is not settled reads as `Unasked`, so a read opens the door, as for a
+/// store that did not open. Where the door still finds the change not settled, the read is
+/// 503 `busy` and names no pin: for a refusal `Busy`, and for a look that is still `Unasked`. Where
+/// the door settles it, the read names the identity. Breaks: answer `Unasked` with no open (the
+/// door is not called); map `Unasked` to `unopened`.
+#[tokio::test]
+async fn a_change_that_is_not_settled_is_busy_and_names_no_pin() {
+    for answer in [
+        Err(TransferIdentityRefusal::Busy(String::from(
+            "a change of the client identity of transfers is not settled yet",
+        ))),
+        Ok(TransferIdentityLook::Unasked),
+    ] {
+        let door = Fake::new(TransferIdentityLook::Unasked, answer.clone());
+        let (_dir, state, admin, _control) = served(Role::Admin, &door, STEP);
+        let router = crate::testing::router(state, crate::Door::Api);
+        let got = call(&router, get(Some(&admin), false)).await;
+        assert_eq!(
+            door.opens(),
+            1,
+            "{answer:?}: the read did not open the door"
+        );
+        assert_eq!(got.status, StatusCode::SERVICE_UNAVAILABLE, "{got:?}");
+        assert_eq!(got.kind(), "/problems/transfer-identity-busy", "{got:?}");
+        assert_eq!(got.retry.as_deref(), Some("5"));
+        assert!(!got.body.contains("public_key_sha256"), "{got:?}");
+    }
+    let door = Fake::new(
+        TransferIdentityLook::Unasked,
+        Ok(TransferIdentityLook::Ready(facts())),
+    );
+    let (_dir, state, admin, _control) = served(Role::Admin, &door, STEP);
+    let router = crate::testing::router(state, crate::Door::Api);
+    let got = call(&router, get(Some(&admin), false)).await;
+    assert_eq!(got.status, StatusCode::OK, "{got:?}");
+    assert_eq!(door.opens(), 1);
 }
 
 /// The route needs an operator, and takes the socket's word. Through the guard: a viewer token is

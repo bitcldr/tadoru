@@ -32,14 +32,39 @@ impl TransferIdentityDoor {
     }
 }
 
+/// Why a read names no identity while a change of the store is not settled.
+const NOT_SETTLED: &str = "a change of the client identity of transfers is not settled yet";
+
 impl IdentityDoor for TransferIdentityDoor {
+    /// The look of one read. Where the store is open and its state does not stand for the disk,
+    /// it is `Unasked`, so a read of the API opens the door and settles the store, and the health
+    /// names nothing.
     fn known(&self) -> TransferIdentityLook {
-        look_of(self.identity.seen())
+        let seen = self.identity.seen();
+        match seen.store_opened && !seen.settled {
+            true => TransferIdentityLook::Unasked,
+            false => look_of(seen),
+        }
     }
 
+    /// The look after an open of the store, and after a settle where the open store is not
+    /// settled, from one read alone: so it never pairs the identity of before a change with the
+    /// word of a later read that says the store settled. Where the store is still not settled, it
+    /// refuses `Busy`, whatever stopped the settle, such as a failed call at the flock: a read of
+    /// an open store whose change is not settled asks again, and names no pin.
     fn opened(&self, deadline: Instant) -> Result<TransferIdentityLook, TransferIdentityRefusal> {
         self.identity.open_checked(deadline).map_err(refusal_of)?;
-        Ok(look_of(self.identity.seen()))
+        let seen = self.identity.seen();
+        if seen.settled || !seen.store_opened {
+            return Ok(look_of(seen));
+        }
+        let settled = self.identity.settle(deadline);
+        let seen = self.identity.seen();
+        match (seen.settled, settled) {
+            (true, _) => Ok(look_of(seen)),
+            (false, Err(MakeError::Busy(words))) => Err(TransferIdentityRefusal::Busy(words)),
+            (false, _) => Err(TransferIdentityRefusal::Busy(String::from(NOT_SETTLED))),
+        }
     }
 
     fn make(
@@ -77,6 +102,7 @@ fn look_of(seen: Seen) -> TransferIdentityLook {
         IdentityState::Unreadable(reason) | IdentityState::Unopened(reason) => {
             TransferIdentityLook::Unopened(reason)
         }
+        IdentityState::Unasked => TransferIdentityLook::Unasked,
     }
 }
 

@@ -189,7 +189,7 @@ fn an_identity_that_does_not_read_warns_and_refuses_nothing() {
         let state = reload.client_identity.handle().state();
         match open {
             true => assert!(matches!(state, IdentityState::Unreadable(_)), "{kept}"),
-            false => assert!(matches!(state, IdentityState::Unopened(_)), "{kept}"),
+            false => assert!(matches!(state, IdentityState::Unasked), "{kept}"),
         }
         let with = snapshot(
             listeners::testing::free_address(),

@@ -122,10 +122,13 @@ pub struct Health {
     /// `tls-no-identity`. The node never makes a new identity by itself, because a new one has a
     /// new pin that no primary knows. A repair by hand that puts back `current` and its generation
     /// keeps the pin and takes effect at the next start, and `POST /api/node/transfer-identity`
-    /// with `{"replace": true}` makes a new identity with a new pin. Absent where the node has no
-    /// identity, where it reads, where the store is not open, which
-    /// `GET /api/node/transfer-identity` then opens or names, and on the answer that needs no
-    /// credential.
+    /// with `{"replace": true}` makes a new identity with a new pin. `unopened` where the store did
+    /// not open, such as one that a backup held or one of a wrong mode, while a zone that is on
+    /// shows the identity: the server opens it again by itself, every 60 seconds at most, and each
+    /// try of such a zone fails with `tls-no-identity` until it opens. Absent where the node has no
+    /// identity, where it reads, where no call opened the store yet, where a change of the store is
+    /// not settled yet, where a failed open meets no zone that is on and shows the identity, and on
+    /// the answer that needs no credential.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub transfer_identity: Option<TransferIdentityHealth>,
@@ -426,15 +429,15 @@ impl From<tadoru_core::TsigFileFault> for TsigKeysReason {
     }
 }
 
-/// The client identity of zone transfers that does not read. Each caller that reads the whole
-/// report reads `state`. Only an admin, and on the socket the server's own user or root, also
-/// reads `reason`, which names paths under the state root, as `GET /api/node/transfer-identity`
-/// gives it to the same callers.
+/// The client identity of zone transfers that does not read, or whose store did not open. Each
+/// caller that reads the whole report reads `state`. Only an admin, and on the socket the server's
+/// own user or root, also reads `reason`, which names paths under the state root, as
+/// `GET /api/node/transfer-identity` gives it to the same callers.
 #[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct TransferIdentityHealth {
-    /// The state of the identity: `unreadable`, the one state that the health names.
+    /// The state of the identity: `unreadable` or `unopened`.
     pub state: TransferIdentityHealthState,
-    /// Why the identity does not read, with paths under the state root and fixed words, and no
+    /// Why the identity does not read, or why the store did not open, with paths under the state root and fixed words, and no
     /// text of a file. Only an admin reads it, and on the socket a caller that sends no credential
     /// and whom the kernel names as the server's own user or root. A viewer and an operator read
     /// `state` alone.
@@ -449,22 +452,35 @@ pub struct TransferIdentityHealth {
 pub enum TransferIdentityHealthState {
     /// The store opened, and the identity in force does not read.
     Unreadable,
+    /// The store did not open, such as one that a backup held or one of a wrong mode, and a zone
+    /// that is on shows the identity. The server opens it again by itself.
+    Unopened,
 }
 
 impl TransferIdentityHealth {
-    /// The entry of `look`, as `sees` reads it: one where the identity in force does not read, and
-    /// none for any other state.
+    /// The entry of `look`, as `sees` reads it: one where the identity in force does not read or
+    /// the store did not open, and none for any other state. A store that no call opened yet, or
+    /// whose change is not settled, names nothing.
     fn of(look: &crate::transfer_identity::TransferIdentityLook, sees: Sees) -> Option<Self> {
-        match look {
-            crate::transfer_identity::TransferIdentityLook::Unreadable(reason) => Some(Self {
-                state: TransferIdentityHealthState::Unreadable,
-                reason: match sees {
-                    Sees::Full => Some(reason.clone()),
-                    Sees::Coarse => None,
-                },
-            }),
-            _ => None,
-        }
+        use crate::transfer_identity::TransferIdentityLook;
+        let (state, reason) = match look {
+            TransferIdentityLook::Unreadable(reason) => {
+                (TransferIdentityHealthState::Unreadable, reason)
+            }
+            TransferIdentityLook::Unopened(reason) => {
+                (TransferIdentityHealthState::Unopened, reason)
+            }
+            TransferIdentityLook::Absent
+            | TransferIdentityLook::Ready(_)
+            | TransferIdentityLook::Unasked => return None,
+        };
+        Some(Self {
+            state,
+            reason: match sees {
+                Sees::Full => Some(reason.clone()),
+                Sees::Coarse => None,
+            },
+        })
     }
 }
 
