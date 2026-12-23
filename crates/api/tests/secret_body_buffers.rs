@@ -6,12 +6,21 @@
 //! The heap profiler of `dhat`, in its testing mode, replaces the global allocator of this test
 //! binary, so the binary holds this one test. It counts the blocks that the read makes: the buffer
 //! of the name of the member and the buffer of the value, and no other.
+//!
+//! The profiler counts the blocks of each thread, and the main thread of the test harness makes a
+//! few of its own just after it starts the test. Such a block can only add to a count, and the main
+//! thread then waits. So the test reads the body `READS` times, each under a profiler of its own,
+//! and holds the read with the fewest blocks to the exact numbers. A block that the read itself
+//! makes is in every count, the lowest too.
 
 // A test panics where a program would answer.
 #![allow(clippy::unwrap_used)]
 
 #[global_allocator]
 static ALLOCATOR: dhat::Alloc = dhat::Alloc;
+
+/// How many times the test reads the body: far more than the blocks that the harness makes.
+const READS: usize = 100;
 
 fn wiped_at_drop<T: zeroize::ZeroizeOnDrop>() {}
 
@@ -25,12 +34,18 @@ fn the_read_makes_the_buffer_of_the_name_and_the_buffer_of_the_secret_alone() {
     wiped_at_drop::<zeroize::Zeroizing<Vec<u8>>>();
     let body = br#"{"value": "pa\"ss\u00e9\ud83d\ude00 word!"}"#;
 
-    let profiler = dhat::Profiler::builder().testing().build();
-    let value = api::node_secrets::body::read(body).unwrap();
-    let stats = dhat::HeapStats::get();
-    drop(profiler);
+    let stats = (0..READS)
+        .map(|_| {
+            let profiler = dhat::Profiler::builder().testing().build();
+            let value = api::node_secrets::body::read(body).unwrap();
+            let stats = dhat::HeapStats::get();
+            drop(profiler);
+            assert_eq!(value.expose(), "pa\"ss\u{e9}\u{1f600} word!");
+            stats
+        })
+        .min_by_key(|stats| stats.total_blocks)
+        .unwrap();
 
-    assert_eq!(value.expose(), "pa\"ss\u{e9}\u{1f600} word!");
     // The value is alive: one block of 1,025 bytes is all that the read keeps, so a copy into a
     // string of the exact size of the text, which frees the buffer, is seen here.
     assert_eq!(stats.curr_blocks, 1, "{stats:?}");
