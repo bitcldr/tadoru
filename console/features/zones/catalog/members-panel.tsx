@@ -21,13 +21,14 @@ import {
   type LeaveStep,
   type MemberRow,
   memberRows,
+  membersOf,
   type MemberStep,
   leaveStep,
   memberStep,
 } from "@/features/zones/catalog/catalog"
 import { RemoveMember } from "@/features/zones/catalog/remove-member"
 import { useOtherCatalogs } from "@/features/zones/catalog/use-other-catalogs"
-import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
+import { useForgetLanded, useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
 import { zoneHref } from "@/features/zones/view"
 
 type ColumnId = "zone" | "groups" | "label" | "actions"
@@ -127,6 +128,9 @@ export function MembersPanel({ zone, tag }: { zone: ZoneRow; tag: string | undef
     target: leaveTarget,
     change: { kind: "catalog-member", catalog: zone.id, member: leaveTarget },
   })
+  // The zone can become a member again, and its next removal then needs a new key.
+  const isMember = membersOf(zone).some((member) => member.zone === leaveTarget)
+  useForgetLanded(leave.forget, leaving !== null, !isMember)
   // A removal that landed, or a member that is gone, takes the row away, so
   // the focus goes to the heading. Else it goes back to the menu of the row.
   const rowGoes = useRef(false)

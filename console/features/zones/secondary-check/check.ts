@@ -11,6 +11,7 @@ import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { sameValue } from "../../../lib/drafts/values.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
 import { canWrite, type Role } from "../../../lib/session/store.ts"
+import { type LeaveStep, leaveStep } from "../catalog/catalog.ts"
 import { copiesZone } from "../refresh.ts"
 import { linesOf, type TransfersStep, transfersStep } from "../transfers/transfers.ts"
 
@@ -37,13 +38,15 @@ export type CheckScope = "zone" | "catalog" | "inherits" | "apart"
 
 const ENCRYPTED = /^(tls|quic):\/\//
 
+const encrypted = (primaries: readonly string[]) => primaries.some((primary) => ENCRYPTED.test(primary))
+
 // A secondary zone and a secondary catalog zone read by their id carry `secondary`. A zone with
 // plain primaries gets no panel: it has no certificate to check, and the server refuses both
 // settings there. The primaries of a zone are all encrypted or all plain.
 export function checkRead(zone: Pick<ZoneRow, "kind" | "secondary" | "member">): CheckRead | null {
   const { kind, secondary, member } = zone
   if (secondary === undefined || !copiesZone(kind)) return null
-  if (!secondary.primaries.some((primary) => ENCRYPTED.test(primary))) return null
+  if (!encrypted(secondary.primaries)) return null
   return {
     primaries: secondary.primaries,
     pins: secondary.primary_pins,
@@ -52,16 +55,24 @@ export function checkRead(zone: Pick<ZoneRow, "kind" | "secondary" | "member">):
   }
 }
 
-function scopeOf(kind: ZoneRow["kind"], member: ZoneRow["member"]): CheckScope {
+export function scopeOf(kind: ZoneRow["kind"], member: ZoneRow["member"]): CheckScope {
   if (kind === "secondary_catalog") return "catalog"
   if (member === undefined) return "zone"
   return member.set_here.includes("primaries") ? "apart" : "inherits"
 }
 
-// The gray line of the panel: where the settings of a member come from.
-export const SCOPE_LINES: Partial<Record<CheckScope, string>> = {
-  inherits: "zones.primaryCheck.fromCatalog",
-  apart: "zones.primaryCheck.ownSettings",
+// The gray line of a member: where its settings come from. With plain primaries, the line stands alone,
+// so it names the primaries and not the two settings. A zone of no catalog has no line.
+export function scopeWords(zone: Pick<ZoneRow, "kind" | "secondary" | "member">): string | undefined {
+  const plain = checkRead(zone) === null
+  switch (scopeOf(zone.kind, zone.member)) {
+    case "inherits":
+      return plain ? "zones.primaryCheck.fromCatalogPlain" : "zones.primaryCheck.fromCatalog"
+    case "apart":
+      return plain ? "zones.primaryCheck.ownPlain" : "zones.primaryCheck.ownSettings"
+    default:
+      return undefined
+  }
 }
 
 // The ochre line of the form and of the review: what a save does past the two settings.
@@ -196,4 +207,36 @@ export function checkStep(outcome: SentOutcome<Applied>, name: string): CheckSte
 function placeOf({ setting }: Problem): CheckPlace {
   if (/^primary_pins(\[\d+\])?$/.test(setting ?? "")) return "pins"
   return setting === "primary_client_certificate" ? "clientCertificate" : "above"
+}
+
+// The body of "Give back to catalog": each null takes a key out of the zone.toml of the member, so
+// the member takes the three from its catalog again. They go together, because the server refuses
+// pins with no primaries beside them.
+export type ReturnBody = { primaries: null; primary_pins: null; primary_client_certificate: null }
+
+export const RETURN_BODY: ReturnBody = { primaries: null, primary_pins: null, primary_client_certificate: null }
+
+// The text of the question of "Give back to catalog", one part for each thing that the member loses or
+// keeps. Plain primaries have no pins and no certificate setting. With pins of its own, the member can
+// go to a weaker check, because its catalog can have no pins. A shared key in the zone.toml of the member
+// stays there, and the primaries of the catalog can need another one.
+export function returnLines(zone: Pick<ZoneRow, "made_by" | "member" | "replication" | "secondary">): Phrase[] {
+  const { secondary } = zone
+  const plain = secondary !== undefined && !encrypted(secondary.primaries)
+  const first = plain ? "zones.primaryCheck.returnPlain" : "zones.primaryCheck.returnDescription"
+  const lines: Phrase[] = [{ key: first, values: { catalog: zone.made_by ?? "" } }]
+  if (secondary?.primary_pins != null) lines.push({ key: "zones.primaryCheck.returnWeaker", values: {} })
+  const key = zone.replication?.primary_key
+  if (key != null && zone.member?.set_here.includes("primary_key") === true)
+    lines.push({ key: "zones.primaryCheck.returnKey", values: { key } })
+  return lines
+}
+
+// What the question of "Give back to catalog" does with the outcome of its send: the steps of
+// "Remove from catalog", with its own toast. `catalog` is the id of the secondary catalog zone.
+export function returnStep(outcome: SentOutcome<Applied>, name: string, catalog: string): LeaveStep {
+  if (outcome.kind !== "saved") return leaveStep(outcome, name, catalog)
+  const { revision } = outcome.answer
+  const phrase = { key: "zones.primaryCheck.returned", values: { name, catalog, revision } }
+  return { kind: "close", notice: { kind: "saved", phrase, revision }, leave: false }
 }

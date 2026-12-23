@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
@@ -54,7 +54,10 @@ export type SaveAt = { target: string; name: string; change: Change }
 // the step says so. `pinned` is the zone and the body of a save whose key
 // stays, so the drawer of a member opens again on that zone and those groups.
 // A save can name its zone (SaveAt), so the zone that a review shows is the
-// zone that the save changes.
+// zone that the save changes. `forget` drops the kept key. A question whose body
+// is always the same calls it once it is closed and a read shows that its change
+// landed (useForgetLanded). Else the same change of a later day would send the old
+// key, and the server would answer with the first outcome and change nothing.
 export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({
   id,
   name,
@@ -104,5 +107,20 @@ export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({
     }
   }
 
-  return { saving, save, pinned }
+  const forget = useCallback(() => {
+    pending.current = null
+    setPinned(null)
+  }, [])
+
+  return { saving, save, pinned, forget }
+}
+
+// Drops the kept key of a question that is closed, once a read shows that its
+// change landed. While the question is open, the key stays, because the next send
+// needs it to get the first answer.
+export function useForgetLanded(forget: () => void, open: boolean, landed: boolean) {
+  const over = !open && landed
+  useEffect(() => {
+    if (over) forget()
+  }, [over, forget])
 }

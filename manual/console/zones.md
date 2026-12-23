@@ -596,9 +596,21 @@ of the catalog changes its own keys alone. Such a member cannot take out all the
 from its catalog, and the form says so.
 
 A member with its own primaries has its own pins and certificate setting too, and a line in the panel
-says so. The console has no button that gives the member back to its catalog. To take the settings of
-the catalog again, delete `primaries`, `primary_pins` and `primary_client_certificate` from the
-`zone.toml` of the member.
+says so. A member with plain primaries shows a line about its primaries with no panel. To make the member take
+the settings of its catalog again, as an operator or an admin:
+
+1. Click "Give back to catalog" under the line. A question names what changes.
+2. Click "Give back to catalog" in the question.
+
+The console takes `primaries`, `primary_pins` and `primary_client_certificate` out of the `zone.toml`
+of the member. The member then takes all three from one place of its catalog: from its profile if the
+profile has `primaries`, else from `[member]`, else from the own keys of the catalog. A later change
+there reaches the member. If the catalog has pins that do not fit its primaries, the transfers of the
+member fail until you correct them in the catalog. A return can also weaken the check of the
+certificates: if the member has pins and the catalog has none, the server checks the certificates
+against the trusted authorities of the machine. The question says so. The member answers from the copy that it has until that copy
+expires. A shared key (`primary_key`) in the `zone.toml` of the member stays there, and the question
+names it. The other settings of the member stay too.
 
 A save on a secondary catalog also changes how the server asks the primaries for each member that has
 no `primaries` in its own `zone.toml`, in its profile or in `[member]`. If a pin is

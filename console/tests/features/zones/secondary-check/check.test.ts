@@ -14,6 +14,9 @@ import {
   checkRebase,
   checkReview,
   checkStep,
+  RETURN_BODY,
+  returnLines,
+  returnStep,
 } from "../../../../features/zones/secondary-check/check.ts"
 import type { SecondaryRow, ZoneRow } from "../../../../lib/api/zones.ts"
 
@@ -155,4 +158,46 @@ test("a save closes the drawer with the toast of the panel", () => {
     phrase: { key: "zones.primaryCheck.saved", values: { name: "corp.example", revision: 9 } },
     revision: 9,
   })
+})
+
+test("the return sends null for the primaries, the pins and the certificate", () => {
+  assert.deepEqual(RETURN_BODY, { primaries: null, primary_pins: null, primary_client_certificate: null })
+})
+
+test("the question of the return says what goes, what the check can lose, and which key stays", () => {
+  const member = { groups: [], label: "abcd", profile: null }
+  const replication = { transfer: null, notify: null, notify_key: null, primary_key: "own.key" }
+  const partsOf = (primaries: string[], pins: string[] | null, set_here: string[]) => {
+    const { secondary } = zone(primaries)
+    assert.ok(secondary)
+    const row = { made_by: "partner", replication, member: { ...member, set_here } }
+    return returnLines({ ...row, secondary: { ...secondary, primary_pins: pins } })
+  }
+  const values = { catalog: "partner" }
+  const first = { key: "zones.primaryCheck.returnDescription", values }
+  const weaker = { key: "zones.primaryCheck.returnWeaker", values: {} }
+  const key = { key: "zones.primaryCheck.returnKey", values: { key: "own.key" } }
+  assert.deepEqual(partsOf([PRIMARY], [PIN], ["primaries"]), [first, weaker])
+  assert.deepEqual(partsOf([PRIMARY], null, ["primaries"]), [first])
+  assert.deepEqual(partsOf(["10.0.0.53:53"], null, ["primaries"]), [{ key: "zones.primaryCheck.returnPlain", values }])
+  assert.deepEqual(partsOf([PRIMARY], [PIN], ["primaries", "primary_key"]), [first, weaker, key])
+})
+
+test("a return that landed closes the question with its own toast, and a stale read keeps it open", () => {
+  const answer = { command: "api:9", revision: 9, warnings: [] }
+  assert.deepEqual(returnStep({ kind: "saved", answer }, "corp.example", "partner"), {
+    kind: "close",
+    notice: {
+      kind: "saved",
+      phrase: { key: "zones.primaryCheck.returned", values: { name: "corp.example", catalog: "partner", revision: 9 } },
+      revision: 9,
+    },
+    leave: false,
+  })
+  const stay = returnStep(
+    { kind: "conflict", problem: { type: "/problems/stale-revision", status: 409, title: "Stale revision" } },
+    "corp.example",
+    "partner",
+  )
+  assert.deepEqual(stay, { kind: "stay", problem: null, line: "moved" })
 })

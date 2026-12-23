@@ -613,6 +613,37 @@ test("the question stays on a moved revision and on an unknown outcome, and clos
   await waitFor(() => assert.ok(document.activeElement === menu, "the focus is on menu"))
 })
 
+test("a removal after an earlier one with an unknown outcome that landed has a new key", async () => {
+  const user = userEvent.setup()
+  let unfinished = true
+  const { calls } = playWrites({
+    patch: (id, state) => {
+      if (id !== "example-com" || !unfinished) return undefined
+      unfinished = false
+      state.revision += 1
+      state.members = []
+      return problem(409, { type: "/problems/unfinished", title: "Conflict", detail: "the change did not finish" })
+    },
+  })
+  await openPanel()
+  const question = await askRemoval(user)
+  await user.click(within(question).getByRole("button", { name: words("zones.catalog.leave") }))
+  await within(question).findByText(words("zones.catalog.leaveUnknown"))
+  await screen.findByText(words("zones.catalog.empty"))
+  await user.click(within(question).getByRole("button", { name: words("feedback.cancel") }))
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true))
+
+  const drawer = await addMember(user, "example.com")
+  await user.click(within(drawer).getByRole("button", { name: words("zones.catalog.add") }))
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true))
+  const again = await askRemoval(user)
+  await user.click(within(again).getByRole("button", { name: words("zones.catalog.leave") }))
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true))
+  const sent = patches(calls, "example-com").map((call) => headersOf(call).get("idempotency-key"))
+  assert.equal(sent.length, 3)
+  assert.equal(new Set(sent).size, 3)
+})
+
 test("a viewer sees the members with no Add member and no menu, and makes no read of the other catalog zones", async () => {
   const { calls } = playWrites()
   const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/catalog/" })

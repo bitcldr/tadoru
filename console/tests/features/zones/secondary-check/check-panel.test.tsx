@@ -193,7 +193,7 @@ test("a change that came first keeps the inputs and says so", async () => {
   assert.equal(certificate().getAttribute("aria-checked"), "true")
 })
 
-const LINES = ["fromCatalog", "ownSettings", "leavesCatalog", "reachesMembers"]
+const LINES = ["fromCatalog", "fromCatalogPlain", "ownSettings", "ownPlain", "leavesCatalog", "reachesMembers"]
 const linesOf = () => LINES.filter((line) => screen.queryByText(words(`zones.primaryCheck.${line}`)) !== null)
 
 // The lines of the page, then those of the form over it, then those of the review over it.
@@ -268,4 +268,175 @@ test("a save again after an unknown outcome sends the same body under the same k
   assert.equal(typeof first?.key, "string")
   assert.deepEqual(first?.body, { primaries: [PRIMARY], primary_pins: [PIN], primary_client_certificate: true })
   assert.deepEqual(second, first)
+})
+
+const APART = { ...MEMBER, member: { ...MEMBER.member, set_here: ["primaries"] } }
+const PLAIN = { ...SECONDARY, primaries: ["10.0.0.53:53"], primary_pins: null }
+const GIVE_BACK = words("zones.primaryCheck.return")
+const giveBack = () => screen.queryByRole("button", { name: GIVE_BACK })
+
+async function openQuestion() {
+  const user = userEvent.setup()
+  const button = giveBack()
+  if (button === null) throw new Error("the page has no Give back to catalog")
+  await user.click(button)
+  const question = await screen.findByRole("alertdialog")
+  const send = () => user.click(within(question).getByRole("button", { name: GIVE_BACK }))
+  return { user, question, send }
+}
+
+for (const [who, zone, viewer, shown] of [
+  ["a member with its own primaries has", APART, false, true],
+  ["a viewer of such a member does not have", APART, true, false],
+  ["a member that takes its primaries from its catalog does not have", MEMBER, false, false],
+  ["a zone of no catalog does not have", ZONE, false, false],
+] as const)
+  test(`${who} Give back to catalog`, async () => {
+    await showPage(zone, { viewer })
+    assert.equal(giveBack() !== null, shown)
+  })
+
+test("a member with plain primaries of its own has the line and the button with no panel", async () => {
+  await showPage({ ...APART, secondary: PLAIN })
+  assert.equal(screen.queryByText(words(TITLE)) === null, true)
+  assert.deepEqual(linesOf(), ["ownPlain"])
+  assert.equal(giveBack() !== null, true)
+})
+
+test("a member with plain primaries of its catalog has the line and no button", async () => {
+  await showPage({ ...MEMBER, secondary: PLAIN })
+  assert.deepEqual(linesOf(), ["fromCatalogPlain"])
+  assert.equal(giveBack() === null, true)
+})
+
+test("the return asks first, then sends the three nulls, and the focus goes to the new line", async () => {
+  let landed = false
+  const calls = await showPage(() => (landed ? MEMBER : APART), {
+    saved: () => {
+      landed = true
+      return json({ command: "api:8", revision: 8, warnings: [] })
+    },
+  })
+  const { question, send } = await openQuestion()
+  assert.equal(callsTo(calls, "PATCH", "/api/zones/sec").length, 0)
+  const title = words("zones.primaryCheck.returnTitle", { name: "sec.test", catalog: "partner" })
+  assert.equal(within(question).getByRole("heading").textContent, title)
+  const text = `${words("zones.primaryCheck.returnDescription", { catalog: "partner" })} ${words("zones.primaryCheck.returnWeaker")}`
+  assert.equal(within(question).getByText(text).isConnected, true)
+  await send()
+  assert.deepEqual(await sentOf(calls), {
+    body: { primaries: null, primary_pins: null, primary_client_certificate: null },
+    tag: '"7.zone"',
+  })
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true))
+  await screen.findByText(words("zones.primaryCheck.returned", { name: "sec.test", catalog: "partner", revision: "8" }))
+  await waitFor(() => assert.deepEqual(linesOf(), ["fromCatalog"]))
+  assert.equal(giveBack() === null, true)
+  await waitFor(() => assert.equal(document.activeElement?.textContent, words("zones.primaryCheck.fromCatalog")))
+  // A browser gives the focus to a line with a tabindex alone.
+  assert.equal(document.activeElement?.getAttribute("tabindex"), "-1")
+})
+
+test("Cancel sends nothing and gives the focus back to the button", async () => {
+  const calls = await showPage(APART)
+  const { user, question } = await openQuestion()
+  await user.click(within(question).getByRole("button", { name: words("feedback.cancel") }))
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true))
+  await waitFor(() => assert.equal(document.activeElement?.textContent, GIVE_BACK))
+  assert.equal(callsTo(calls, "PATCH", "/api/zones/sec").length, 0)
+})
+
+test("a return that the server refuses keeps the question open with its words", async () => {
+  await showPage(APART, { saved: refuse(undefined, FIXED) })
+  const { question, send } = await openQuestion()
+  await send()
+  await within(question).findByText(FIXED)
+  assert.equal(question.isConnected, true)
+})
+
+test("a return with an unknown outcome stays open over the new read, and the next send has the same key", async () => {
+  let landed = false
+  const calls = await showPage(() => (landed ? MEMBER : APART), {
+    saved: () => {
+      if (landed) return json({ command: "api:8", revision: 8, warnings: [] })
+      landed = true
+      return problem(409, { type: "/problems/unfinished", title: "Not settled" })
+    },
+  })
+  const { question, send } = await openQuestion()
+  await send()
+  await within(question).findByText(words("zones.primaryCheck.returnUnknown"))
+  // The page read the zone again, and the change landed already.
+  await waitFor(() => assert.equal(linesOf().includes("fromCatalog"), true))
+  await send()
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true))
+  const sent = callsTo(calls, "PATCH", "/api/zones/sec").map((call) => headersOf(call).get("Idempotency-Key"))
+  assert.equal(sent.length, 2)
+  assert.equal(typeof sent[0], "string")
+  assert.equal(sent[1], sent[0])
+})
+
+test("the question names a shared key of the member, which stays", async () => {
+  const replication = { transfer: null, notify: null, notify_key: null, primary_key: "own.key" }
+  await showPage({ ...APART, replication, member: { ...MEMBER.member, set_here: ["primaries", "primary_key"] } })
+  const { question } = await openQuestion()
+  const text = [
+    words("zones.primaryCheck.returnDescription", { catalog: "partner" }),
+    words("zones.primaryCheck.returnWeaker"),
+    words("zones.primaryCheck.returnKey", { key: "own.key" }),
+  ].join(" ")
+  assert.equal(within(question).getByText(text).isConnected, true)
+})
+
+test("after the return of a member with plain primaries, the focus is on the new line", async () => {
+  let landed = false
+  await showPage(() => ({ ...(landed ? MEMBER : APART), secondary: PLAIN }), {
+    saved: () => {
+      landed = true
+      return json({ command: "api:8", revision: 8, warnings: [] })
+    },
+  })
+  const { send } = await openQuestion()
+  await send()
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true))
+  await waitFor(() => assert.deepEqual(linesOf(), ["fromCatalogPlain"]))
+  await waitFor(() => assert.equal(document.activeElement?.textContent, words("zones.primaryCheck.fromCatalogPlain")))
+})
+
+test("a return after an earlier one with an unknown outcome that landed has a new key", async () => {
+  let own = true
+  let unfinished = true
+  const calls = await showPage(() => (own ? APART : MEMBER), {
+    saved: () => {
+      const sent = callsTo(calls, "PATCH", "/api/zones/sec").at(-1)
+      const body = JSON.parse(String(sent?.init.body)) as { primaries: unknown }
+      own = body.primaries !== null
+      if (own || !unfinished) return json({ command: "api:8", revision: 8, warnings: [] })
+      unfinished = false
+      return problem(409, { type: "/problems/unfinished", title: "Not settled" })
+    },
+  })
+  const { user, question, send } = await openQuestion()
+  await send()
+  await within(question).findByText(words("zones.primaryCheck.returnUnknown"))
+  await waitFor(() => assert.equal(linesOf().includes("fromCatalog"), true))
+  await user.click(within(question).getByRole("button", { name: words("feedback.cancel") }))
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true))
+  // The button went with the change, so the focus goes to the line.
+  await waitFor(() => assert.equal(document.activeElement?.textContent, words("zones.primaryCheck.fromCatalog")))
+
+  // "Edit" gives the member primaries of its own again.
+  const drawer = await openDrawer()
+  await user.click(drawer.certificate())
+  await drawer.press("zones.transfers.review")
+  await drawer.press("settings.save")
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true))
+  await waitFor(() => assert.equal(giveBack() !== null, true))
+
+  const again = await openQuestion()
+  await again.send()
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true))
+  const sent = callsTo(calls, "PATCH", "/api/zones/sec").map((call) => headersOf(call).get("Idempotency-Key"))
+  assert.equal(sent.length, 3)
+  assert.equal(new Set(sent).size, 3)
 })

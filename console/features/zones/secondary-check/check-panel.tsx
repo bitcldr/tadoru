@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react"
+import { type FormEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
@@ -11,6 +11,7 @@ import type { ZoneRow } from "@/lib/api/zones"
 import { revisionOf } from "@/lib/drafts/draft"
 import { textOf } from "@/lib/phrase"
 import { withoutFinalDot } from "@/lib/record-line"
+import type { LeaveStep } from "@/features/zones/catalog/catalog"
 import { fieldRefusal } from "@/features/zones/outcome"
 import { PanelItem, PanelList } from "@/features/zones/panel-parts"
 import { PrimaryCheckFields } from "@/features/zones/primary-check-fields"
@@ -30,10 +31,16 @@ import {
   checkReview,
   type CheckStep,
   checkStep,
+  RETURN_BODY,
+  type ReturnBody,
+  returnLines,
+  returnStep,
   SAVE_LINES,
-  SCOPE_LINES,
+  scopeOf,
+  scopeWords,
 } from "@/features/zones/secondary-check/check"
-import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
+import { useForgetLanded, useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
+import { ZoneQuestion } from "@/features/zones/zone-question"
 
 const PINS_ID = "primary-check-pins"
 const CERTIFICATE_ID = "primary-check-certificate"
@@ -55,21 +62,135 @@ const LABELS = { pins: "zones.newSecondary.pins", clientCertificate: "zones.newS
 
 // The panel "Primaries over TLS or QUIC" of a secondary zone: the pins that check its primaries,
 // and whether this server shows them its client certificate. A zone with plain primaries has no
-// panel. An `operator` or an `admin` gets "Edit", as in the panel "Transfers and NOTIFY", and a
-// viewer sees the rows alone.
+// panel, and a member with plain primaries shows the line about its catalog alone. An
+// `operator` or an `admin` gets "Edit", as in the panel "Transfers and NOTIFY", and a viewer sees the
+// rows alone.
 export function PrimaryCheckPanel({ zone, tag }: { zone: ZoneRow; tag: string | undefined }) {
   // A new object for each read of the zone alone, so the form sees a new read as such.
   const read = useMemo(() => checkRead(zone), [zone])
-  return read === null ? null : <Panel zone={zone} read={read} tag={tag} />
+  const canEdit = canChangeCheck(useSession()?.identity.role ?? null)
+  const scope = scopeOf(zone.kind, zone.member)
+  const [asking, setAsking] = useState(false)
+  const line = useRef<HTMLParagraphElement>(null)
+  const returnButton = useRef<HTMLButtonElement>(null)
+  const scopeLine = (
+    <ScopeLine
+      words={scopeWords(zone)}
+      line={line}
+      button={returnButton}
+      onReturn={canEdit && scope === "apart" ? () => setAsking(true) : null}
+    />
+  )
+  return (
+    <>
+      {read !== null ? (
+        <Panel zone={zone} read={read} tag={tag} canEdit={canEdit} scopeLine={scopeLine} />
+      ) : zone.member !== undefined ? (
+        <div className="rounded-lg border p-4 text-sm">{scopeLine}</div>
+      ) : null}
+      {/* The question stays while a read shows that its change landed, so a second send after an
+          unknown outcome gets its answer. */}
+      {canEdit && zone.member !== undefined ? (
+        <ReturnQuestion
+          zone={zone}
+          tag={tag}
+          open={asking}
+          onClose={() => setAsking(false)}
+          finalFocus={(returned) => (returned ? null : returnButton.current) ?? line.current ?? true}
+        />
+      ) : null}
+    </>
+  )
 }
 
-function Panel({ zone, read, tag }: { zone: ZoneRow; read: CheckRead; tag: string | undefined }) {
+// Where the settings of a member come from, and for a member with its own, "Give back to catalog".
+function ScopeLine({
+  words,
+  line,
+  button,
+  onReturn,
+}: {
+  words: string | undefined
+  line: RefObject<HTMLParagraphElement | null>
+  button: RefObject<HTMLButtonElement | null>
+  onReturn: (() => void) | null
+}) {
   const { t } = useTranslation()
-  const canEdit = canChangeCheck(useSession()?.identity.role ?? null)
+  if (words === undefined) return null
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <p ref={line} tabIndex={-1} className="text-muted-foreground outline-none">
+        {t(words)}
+      </p>
+      {onReturn !== null ? (
+        <Button ref={button} size="sm" variant="outline" onClick={onReturn}>
+          {t("zones.primaryCheck.return")}
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+type ReturnQuestionProps = {
+  zone: ZoneRow
+  tag: string | undefined
+  open: boolean
+  onClose: () => void
+  // Where the focus goes as the question closes. After a change that landed, the button goes, so the
+  // focus moves to the line that says where the settings come from now. The line stays for each member.
+  finalFocus: (returned: boolean) => HTMLElement | boolean
+}
+
+// "Give shop.example back to partner?": the question, then one save that takes the primaries, the
+// pins and the certificate setting out of the zone.toml of the member.
+function ReturnQuestion({ zone, tag, open, onClose, finalFocus }: ReturnQuestionProps) {
+  const { t } = useTranslation()
+  const name = withoutFinalDot(zone.name)
+  const catalog = zone.made_by ?? ""
+  const returned = useRef(false)
+  const save = useZoneSettingsSave<ReturnBody, LeaveStep>({
+    id: zone.id,
+    name,
+    tag,
+    step: (outcome, of) => returnStep(outcome, of, catalog),
+  })
+  // The member can get primaries of its own again, and its next return then needs a new key.
+  useForgetLanded(save.forget, open, scopeOf(zone.kind, zone.member) !== "apart")
+  return (
+    <ZoneQuestion
+      open={open}
+      title={t("zones.primaryCheck.returnTitle", { name, catalog })}
+      description={returnLines(zone)
+        .map((line) => textOf(line, t))
+        .join(" ")}
+      action={t("zones.primaryCheck.return")}
+      moved={t("zones.primaryCheck.returnMoved")}
+      unknown={t("zones.primaryCheck.returnUnknown")}
+      sending={save.saving}
+      onClose={onClose}
+      onSend={async () => {
+        const step = await save.save(RETURN_BODY)
+        returned.current = step?.kind === "close" && step.notice.kind === "saved"
+        return step
+      }}
+      finalFocus={() => finalFocus(returned.current)}
+    />
+  )
+}
+
+type PanelProps = {
+  zone: ZoneRow
+  read: CheckRead
+  tag: string | undefined
+  canEdit: boolean
+  scopeLine: ReactNode
+}
+
+function Panel({ zone, read, tag, canEdit, scopeLine }: PanelProps) {
+  const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const editButton = useRef<HTMLButtonElement>(null)
   const name = withoutFinalDot(zone.name)
-  const scopeLine = SCOPE_LINES[read.scope]
   const save = useZoneSettingsSave<CheckBody, CheckStep>({ id: zone.id, name, tag, step: checkStep })
   return (
     <PanelSection
@@ -90,7 +211,7 @@ function Panel({ zone, read, tag }: { zone: ZoneRow; read: CheckRead; tag: strin
           </PanelItem>
         ))}
       </dl>
-      {scopeLine === undefined ? null : <p className="text-muted-foreground">{t(scopeLine)}</p>}
+      {scopeLine}
       {canEdit ? (
         <FormDrawer
           open={open}
