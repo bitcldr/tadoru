@@ -51,10 +51,11 @@ pub struct NewZone {
     pub name: String,
     /// `primary`, the default, `stub`, `catalog`, `secondary`, `local_root` or
     /// `secondary_catalog`. A catalog zone takes `id` and `name` alone, a secondary zone `id`,
-    /// `name`, `primaries`, `zonemd`, `primary_pins` and `primary_client_certificate` alone, a
-    /// local root `id`, the name `.` and `primaries` alone, and a secondary catalog zone `id`,
-    /// `name`, `primaries`, `zonemd`, `primary_pins`, `primary_client_certificate`,
-    /// `member_names` and `max_members` alone: those of a secondary and its own two.
+    /// `name`, `primaries`, `zonemd`, `primary_key`, `primary_pins` and
+    /// `primary_client_certificate` alone, a local root `id`, the name `.` and `primaries` alone,
+    /// and a secondary catalog zone `id`, `name`, `primaries`, `zonemd`, `primary_key`,
+    /// `primary_pins`, `primary_client_certificate`, `member_names` and `max_members` alone: those
+    /// of a secondary and its own two.
     #[serde(default)]
     pub kind: NewZoneKind,
     /// The name server of the NS set of a primary, an absolute name in ASCII. Left out,
@@ -93,6 +94,15 @@ pub struct NewZone {
     #[serde(default)]
     #[schema(value_type = Option<crate::zone_secondary::ZonemdPolicy>)]
     pub zonemd: Option<String>,
+    /// The name of the TSIG key that a secondary zone shares with its primaries, as `primary_key`
+    /// of its `zone.toml`: the name alone, never the secret, which `POST /api/tsig-keys` takes. The
+    /// key signs each request to the primaries, from the first one on. A key that this server does
+    /// not hold is taken with a warning, and the zone sends nothing until the server holds it. Left
+    /// out, or `null`, the requests to the primaries go unsigned. A secondary zone alone takes it, a
+    /// secondary catalog zone included.
+    #[serde(default)]
+    #[schema(value_type = Option<String>, example = "xfr.corp.example")]
+    pub primary_key: Option<serde_json::Value>,
     /// The pins of the certificates of the primaries of a secondary zone over TLS or QUIC, as
     /// `primary_pins` of its `zone.toml`: 1 to 8, each the SHA-256 of a SubjectPublicKeyInfo in
     /// padded standard base64. Left out, or `null`, the certificate of a primary is checked by its
@@ -247,13 +257,14 @@ pub struct NewStubServer {
 /// the step of the scheme from 0. A stub with `servers` gets its `zone.toml` and a `records.zone`
 /// of those servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers
 /// from them. A catalog zone gets its `zone.toml` alone, and the server builds its records from
-/// the zones that name it. A secondary zone gets its `zone.toml` alone, with its primaries and
-/// its `zonemd` where the request names one, and holds no copy until the first transfer from them.
+/// the zones that name it. A secondary zone gets its `zone.toml` alone, with its primaries, and
+/// its `zonemd` and its `primary_key` where the request names them. It holds no copy until the first
+/// transfer from them, which `primary_key` signs.
 /// The local root gets its `zone.toml` alone, with the name `.` and its `primaries` where the request
 /// names them, and the walk reads its copy once a transfer of the root loads.
 /// A secondary catalog zone gets its `zone.toml` alone, with its primaries, its `member_names`, and
-/// its `max_members` and `zonemd` where the request names them. Its sync makes its members once its
-/// first copy loads.
+/// its `max_members`, `zonemd` and `primary_key` where the request names them. `primary_key` signs
+/// the transfer of its own copy. Its sync makes its members once its first copy loads.
 ///
 /// Role: `operator` or `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
@@ -277,7 +288,7 @@ pub struct NewStubServer {
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A zone of this id exists, the local root included (`zone-exists`, with `setting` `id`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`), with the key of the body in `setting`: an `id` that is not an id (`setting` `id`), a name that does not read or is not in ASCII (`name`, or `name_server`, or `servers[2].name` for the third server of a stub), a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries`, `zonemd`, `primary_pins` and `primary_client_certificate`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. The local root takes `id`, the name `.`, `kind` and one to sixteen `primaries`, or none for the built-in list: a key of another kind, `zonemd` included, or an empty list is refused with the key in `setting`. A `name` that is not `.` with `kind` `local_root`, and the name `.` with another kind, are refused with `setting` `name`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. A secondary catalog zone takes `id`, `name`, `kind`, one to eight `primaries`, `zonemd`, `primary_pins`, `primary_client_certificate`, one to 64 `member_names` and `max_members`: those of a secondary and its own two. Its `primaries` over TLS or QUIC take its copy over TLS or QUIC, with its `primary_pins` and `primary_client_certificate`. So a key of another kind, no `member_names`, an empty list, or `max_members` as `null` is refused, with the key in `setting`. `member_names` and `max_members` on another kind, `null` too, are refused with the key in `setting`. `member_of`, `member_label` and `member_groups`, which only the sync of a secondary catalog zone writes, are refused on every kind, `null` too, with the key in `setting`. `primary_pins` and `primary_client_certificate` on another kind than a secondary zone or a secondary catalog zone are refused with the key in `setting`. A value of either key of a wrong shape, such as a pin that is no string, is refused (`invalid-configuration`) at its place, such as `primary_pins[1]`, with fixed words that repeat no part of it, before any key of the request is recorded. Where the text of the body names `primary_pins`, `client_certificate` or `transfer`, every refusal of this route has fixed words that repeat no part of the body, with its status and its type. Or the defaults write no zone for it (`new-zone`, with `setting` `name_server` for a missing or unusable name server, `addresses` for an address that is missing, outside the zone, given twice or past 16, and `name` for an RNAME past 255 bytes), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, addresses given for a name server outside the zone, or a second local root (`setting` `kind`)."),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`), with the key of the body in `setting`: an `id` that is not an id (`setting` `id`), a name that does not read or is not in ASCII (`name`, or `name_server`, or `servers[2].name` for the third server of a stub), a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries`, `zonemd`, `primary_key`, `primary_pins` and `primary_client_certificate`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. The local root takes `id`, the name `.`, `kind` and one to sixteen `primaries`, or none for the built-in list: a key of another kind, `zonemd` included, or an empty list is refused with the key in `setting`. A `name` that is not `.` with `kind` `local_root`, and the name `.` with another kind, are refused with `setting` `name`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. A secondary catalog zone takes `id`, `name`, `kind`, one to eight `primaries`, `zonemd`, `primary_key`, `primary_pins`, `primary_client_certificate`, one to 64 `member_names` and `max_members`: those of a secondary and its own two. Its `primaries` over TLS or QUIC take its copy over TLS or QUIC, with its `primary_pins` and `primary_client_certificate`. So a key of another kind, no `member_names`, an empty list, or `max_members` as `null` is refused, with the key in `setting`. `member_names` and `max_members` on another kind, `null` too, are refused with the key in `setting`. `member_of`, `member_label` and `member_groups`, which only the sync of a secondary catalog zone writes, are refused on every kind, `null` too, with the key in `setting`. `primary_key`, `primary_pins` and `primary_client_certificate` on another kind than a secondary zone or a secondary catalog zone are refused with the key in `setting`. A `primary_key` that is no name of a TSIG key is refused (`invalid-configuration`, `setting` `primary_key`), as `PATCH /api/zones/{id}` refuses it. A value of one of these three keys of a wrong shape, such as a pin that is no string, is refused (`invalid-configuration`) at its place, such as `primary_pins[1]`, with fixed words that repeat no part of it, before any key of the request is recorded. Where the text of the body names `primary_pins`, `client_certificate` or `transfer`, every refusal of this route has fixed words that repeat no part of the body, with its status and its type. Or the defaults write no zone for it (`new-zone`, with `setting` `name_server` for a missing or unusable name server, `addresses` for an address that is missing, outside the zone, given twice or past 16, and `name` for an RNAME past 255 bytes), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, addresses given for a name server outside the zone, or a second local root (`setting` `kind`)."),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
@@ -305,16 +316,20 @@ pub async fn create(
         Err(problem) => return problem.into_response(),
     };
     for (key, value) in [
+        ("primary_key", &asked.primary_key),
         ("primary_pins", &asked.primary_pins),
         (
             "primary_client_certificate",
             &asked.primary_client_certificate,
         ),
     ] {
-        if let Some((place, sentence)) = value
-            .as_ref()
-            .and_then(|value| crate::pin_shape::wrong_shape(key, value))
-        {
+        let wrong = value.as_ref().and_then(|value| match key {
+            "primary_key" => {
+                (!value.is_string()).then(|| (String::from(key), crate::pin_shape::KEY_NAME))
+            }
+            key => crate::pin_shape::wrong_shape(key, value),
+        });
+        if let Some((place, sentence)) = wrong {
             let problem = Problem {
                 file: None,
                 ..Problem::invalid(&settings::ConfigError::invalid(
@@ -441,8 +456,9 @@ fn new_zone(
         setting: Some(String::from("zonemd")),
         ..unusable(words)
     })?;
-    // The two keys of a secondary over TLS or QUIC, named in `setting` on every other kind.
-    if let Some(key) = pins_refused(made, asked) {
+    // The three keys that say how a secondary asks its primaries, named in `setting` on every other
+    // kind.
+    if let Some(key) = channel_refused(made, asked) {
         return Err(Problem {
             setting: Some(key.to_owned()),
             ..unusable(format!(
@@ -581,16 +597,10 @@ fn new_zone(
         Made::Secondary(primaries) => vec![file(
             settings::zones::META,
             format!(
-                "{}primaries = {}\n{}{}{}",
+                "{}primaries = {}\n{}{}",
                 meta_text(&asked.name, "secondary", None),
                 toml_edit::Value::from(toml_edit::Array::from_iter(primaries.iter())),
-                sent_pins(asked).map_or_else(String::new, |pins| format!(
-                    "primary_pins = {}\n",
-                    toml_edit::Value::from(toml_edit::Array::from_iter(pins))
-                )),
-                sent_flag(asked).map_or_else(String::new, |flag| format!(
-                    "primary_client_certificate = {flag}\n"
-                )),
+                channel_lines(asked),
                 zonemd.map_or_else(String::new, |policy| format!(
                     "zonemd = \"{}\"\n",
                     policy.as_str()
@@ -605,16 +615,10 @@ fn new_zone(
         } => vec![file(
             settings::zones::META,
             format!(
-                "{}primaries = {}\n{}{}member_names = {}\n{}{}",
+                "{}primaries = {}\n{}member_names = {}\n{}{}",
                 meta_text(&asked.name, settings::zones::SECONDARY_CATALOG, None),
                 toml_edit::Value::from(toml_edit::Array::from_iter(primaries.iter())),
-                sent_pins(asked).map_or_else(String::new, |pins| format!(
-                    "primary_pins = {}\n",
-                    toml_edit::Value::from(toml_edit::Array::from_iter(pins))
-                )),
-                sent_flag(asked).map_or_else(String::new, |flag| format!(
-                    "primary_client_certificate = {flag}\n"
-                )),
+                channel_lines(asked),
                 toml_edit::Value::from(toml_edit::Array::from_iter(member_names.iter())),
                 max_members.map_or_else(String::new, |max| format!("max_members = {max}\n")),
                 zonemd.map_or_else(String::new, |policy| format!(
@@ -661,15 +665,41 @@ fn sent_flag(asked: &NewZone) -> Option<bool> {
     asked.primary_client_certificate.as_ref()?.as_bool()
 }
 
-/// The key of a secondary over TLS or QUIC that `asked` sends for a zone that `made` makes, where
-/// that zone is neither a secondary nor a secondary catalog zone, so it takes neither key. `None`
-/// where it takes them or the body sends neither. Its body names the key, so the words of its
-/// refusal are fixed.
-fn pins_refused(made: Made<'_>, asked: &NewZone) -> Option<&'static str> {
-    let key = match (sent_pins(asked), sent_flag(asked)) {
-        (Some(_), _) => "primary_pins",
-        (None, Some(_)) => "primary_client_certificate",
-        (None, None) => return None,
+/// The `primary_key` of `asked`, a string once its shape passed, or `None` where the body leaves it
+/// out or sends `null`.
+fn sent_key(asked: &NewZone) -> Option<&str> {
+    asked.primary_key.as_ref()?.as_str()
+}
+
+/// The lines of the `zone.toml` of a secondary for the keys that say how it asks its primaries:
+/// `primary_key`, `primary_pins` and `primary_client_certificate`, each where `asked` sends it.
+/// The applier checks the values as `zone.toml` takes them.
+fn channel_lines(asked: &NewZone) -> String {
+    let mut lines = String::new();
+    if let Some(key) = sent_key(asked) {
+        lines.push_str(&format!("primary_key = {}\n", toml_edit::Value::from(key)));
+    }
+    if let Some(pins) = sent_pins(asked) {
+        lines.push_str(&format!(
+            "primary_pins = {}\n",
+            toml_edit::Value::from(toml_edit::Array::from_iter(pins))
+        ));
+    }
+    if let Some(flag) = sent_flag(asked) {
+        lines.push_str(&format!("primary_client_certificate = {flag}\n"));
+    }
+    lines
+}
+
+/// The key of [`channel_lines`] that `asked` sends for a zone that `made` makes, where that zone is
+/// neither a secondary nor a secondary catalog zone, so it takes none of them. `None` where it
+/// takes them or the body sends none.
+fn channel_refused(made: Made<'_>, asked: &NewZone) -> Option<&'static str> {
+    let key = match (sent_key(asked), sent_pins(asked), sent_flag(asked)) {
+        (Some(_), ..) => "primary_key",
+        (None, Some(_), _) => "primary_pins",
+        (None, None, Some(_)) => "primary_client_certificate",
+        (None, None, None) => return None,
     };
     (!matches!(made, Made::Secondary(_) | Made::SecondaryCatalog { .. })).then_some(key)
 }
@@ -1155,6 +1185,9 @@ fn meta_text(name: &str, kind: &str, serial: Option<SerialScheme>) -> String {
 /// takes form 7: each line of form 6 in both of its states, then a line for the count of the pins
 /// and one for each pin in the order of the body, then a line for the flag. Its shape is checked
 /// before, so a request with `null` for both keys keeps its form of before.
+///
+/// A request that sends `primary_key` as a value, on any kind, takes form 8: each line of form 7 in
+/// both of its states, then a line for the key.
 pub(crate) fn new_zone_identity(asked: &NewZone) -> config::Payload {
     fn field(text: &mut String, key: &str, value: &str) {
         text.push_str(&format!("{key} {} {value}\n", value.len()));
@@ -1172,7 +1205,9 @@ pub(crate) fn new_zone_identity(asked: &NewZone) -> config::Payload {
         || asked.member_of.is_sent()
         || asked.member_label.is_sent()
         || asked.member_groups.is_sent();
-    let pinned = sent_pins(asked).is_some() || sent_flag(asked).is_some();
+    let key = sent_key(asked);
+    // Form 8 holds each line of form 7.
+    let pinned = key.is_some() || sent_pins(asked).is_some() || sent_flag(asked).is_some();
     let legacy = asked.kind == NewZoneKind::Primary
         && asked.primaries.is_none()
         && asked.servers.is_none()
@@ -1181,6 +1216,7 @@ pub(crate) fn new_zone_identity(asked: &NewZone) -> config::Payload {
         && !consumer
         && !pinned;
     let mut text = String::from(match (legacy, consumer, asked.serial, &asked.zonemd) {
+        _ if key.is_some() => "tadoru new zone, form 8\n",
         _ if pinned => "tadoru new zone, form 7\n",
         (true, ..) => "tadoru new zone, form 2\n",
         (false, true, ..) => "tadoru new zone, form 6\n",
@@ -1284,6 +1320,9 @@ pub(crate) fn new_zone_identity(asked: &NewZone) -> config::Payload {
             Some(flag) => text.push_str(&format!("primary_client_certificate {flag}\n")),
             None => text.push_str("no primary_client_certificate\n"),
         }
+    }
+    if let Some(key) = key {
+        field(&mut text, "primary_key", key);
     }
     config::Payload::CreateFile {
         path: PathBuf::from(zone_store::zones::DIR),

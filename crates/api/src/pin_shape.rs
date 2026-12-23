@@ -30,8 +30,13 @@ const TABLE: &str = "is a table of the rules of transfers, which holds allow, or
 const RULES: &str = "is a list of tables of rules, or null. This answer repeats no part of the \
                      value";
 
-/// The details of the refusals of the walk, which [`fixed`] keeps.
-pub(crate) const SENTENCES: [&str; 4] = [PINS, FLAG, TABLE, RULES];
+/// The sentence of a `primary_key` of a new zone that is no string, which `POST /api/zones` judges
+/// itself: the walk passes over the key, since a change of a file judges it with the file.
+pub(crate) const KEY_NAME: &str = "is the name of a TSIG key, a string, or null. This answer \
+                                   repeats no part of the value";
+
+/// The details of the refusals of the walk and of [`KEY_NAME`], which [`fixed`] keeps.
+pub(crate) const SENTENCES: [&str; 5] = [PINS, FLAG, TABLE, RULES, KEY_NAME];
 
 /// The words whose text in a body makes each refusal of it fixed. `client_certificate` is part of
 /// `primary_client_certificate`.

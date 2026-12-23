@@ -1286,6 +1286,23 @@ try that started before the change loads nothing. Where the key in force did not
 try is a whole transfer under the key. A copy that came before serves until that transfer replaces
 it, or until it expires.
 
+To sign the first transfer too, name the key when you make the zone. Add the key itself first
+([TSIG keys](tsig.md)), because the zone holds only its name:
+
+```bash
+curl -s --unix-socket $S -X POST http://localhost/api/zones \
+  -H 'content-type: application/json' \
+  -d '{"id": "corp-example", "name": "corp.example", "kind": "secondary",
+       "primaries": ["10.0.0.53"], "primary_key": "xfr.corp.example"}'
+```
+
+`POST /api/zones` takes `primary_key` for a secondary and for a secondary catalog zone. It refuses
+the key on every other kind with `422 invalid-zone`, and a name that does not read with
+`422 invalid-configuration`, both with `primary_key` in `setting`. A key that this server does not
+hold is no refusal. The answer then carries the warning `transfer_unheld_primary_key`, and the zone
+sends nothing to its primaries until you add the key. `PATCH /api/zones/{id}` changes the key
+later, and `null` takes it out.
+
 The source address of a NOTIFY that this server sends follows `outbound_addresses` of
 `node.toml`:
 
@@ -1999,7 +2016,8 @@ tadoru zone create partner-catalog --name catalog.partner.example --kind seconda
 ```
 
 `POST /api/zones` with `"kind": "secondary_catalog"` takes `id`, `name`, `primaries`,
-`member_names`, `max_members` and `zonemd`. It refuses `member_of`, `member_label` and
+`member_names`, `max_members`, `zonemd`, `primary_key`, `primary_pins` and
+`primary_client_certificate`. It refuses `member_of`, `member_label` and
 `member_groups` on every kind, with `422 invalid-zone`: only the sync writes them.
 
 **The settings of a member.** A member takes each setting from the first place that writes it: its
