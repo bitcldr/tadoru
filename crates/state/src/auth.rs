@@ -464,6 +464,55 @@ pub enum Replaced {
     Moved,
 }
 
+/// What was done to an account: the words of the column `action` that this build knows.
+///
+/// The column stays free text. A newer build can write a word that is not here, and the history
+/// still lists its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountAction {
+    Create,
+    Rename,
+    Role,
+    Display,
+    Password,
+    Delete,
+    Token,
+    RevokeToken,
+}
+
+impl AccountAction {
+    /// Every action.
+    pub const ALL: [Self; 8] = [
+        Self::Create,
+        Self::Rename,
+        Self::Role,
+        Self::Display,
+        Self::Password,
+        Self::Delete,
+        Self::Token,
+        Self::RevokeToken,
+    ];
+
+    /// The word that the store holds for this action.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Rename => "rename",
+            Self::Role => "role",
+            Self::Display => "display",
+            Self::Password => "password",
+            Self::Delete => "delete",
+            Self::Token => "token",
+            Self::RevokeToken => "revoke-token",
+        }
+    }
+
+    /// The action that a word names, or `None` for one this build does not know.
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|action| action.label() == label)
+    }
+}
+
 /// Something that was done to an account.
 ///
 /// The audit of the accounts, which used to come free from the generation history
@@ -475,8 +524,9 @@ pub struct AccountChange {
     pub actor: String,
     /// The name that actor had at the time, for a reader.
     pub actor_name: String,
-    /// `create`, `rename`, `role`, `display`, `password` or `delete`.
-    pub action: String,
+    /// `None` for a word this build does not know. The column takes no `NULL`, so no row is
+    /// written without an action.
+    pub action: Option<AccountAction>,
     /// Which account it was done to.
     pub account: String,
     /// The name at the time, so a reader does not have to join a row that may be
@@ -752,7 +802,7 @@ impl AuthStore {
                             at: now,
                             actor: by.id.clone(),
                             actor_name: by.name.clone(),
-                            action: String::from("create"),
+                            action: Some(AccountAction::Create),
                             account: account.id.clone(),
                             name: account.name.clone(),
                             detail: Some(role.label().to_string()),
@@ -869,7 +919,7 @@ impl AuthStore {
                         at: UnixSeconds::new(row.get(1)?),
                         actor: row.get(2)?,
                         actor_name: row.get(3)?,
-                        action: row.get(4)?,
+                        action: AccountAction::from_label(&row.get::<_, String>(4)?),
                         account: row.get(5)?,
                         name: row.get(6)?,
                         detail: row.get(7)?,
@@ -971,7 +1021,7 @@ impl AuthStore {
                         at: now,
                         actor: by.id.clone(),
                         actor_name: by.name.clone(),
-                        action: String::from("password"),
+                        action: Some(AccountAction::Password),
                         account: account.id.clone(),
                         name: account.name.clone(),
                         detail: None,
@@ -1271,7 +1321,7 @@ impl AuthStore {
                         };
                         // No detail, which is what every other password change writes. The
                         // role did not change, and naming it here read as if it had.
-                        (SetUp::Mended(mended), "password", None)
+                        (SetUp::Mended(mended), AccountAction::Password, None)
                     }
                     // Otherwise a plain insert, and never an upsert. A name that belongs to
                     // anybody else is refused: a viewer who can still log in is not this
@@ -1300,7 +1350,7 @@ impl AuthStore {
                                 }
                             })?;
                         let detail = Some(account.role.label().to_string());
-                        (SetUp::Created(account), "create", detail)
+                        (SetUp::Created(account), AccountAction::Create, detail)
                     }
                 };
                 let account = set_up.account();
@@ -1313,7 +1363,7 @@ impl AuthStore {
                         at: now,
                         actor: String::from(AccountChange::SETUP),
                         actor_name: String::from(AccountChange::SETUP),
-                        action: String::from(action),
+                        action: Some(action),
                         account: account.id.clone(),
                         name: account.name.clone(),
                         detail,
@@ -1427,7 +1477,7 @@ impl AuthStore {
                             at: now,
                             actor: by.id.clone(),
                             actor_name: by.name.clone(),
-                            action: String::from("revoke-token"),
+                            action: Some(AccountAction::RevokeToken),
                             account: held.id,
                             name: held.name,
                             detail: Some(id.to_string()),
@@ -1675,7 +1725,7 @@ fn changed(
                 params![id, role.label(), now.value()],
             )
             .map_err(|error| StoreError::failed("changing a role", &error))?;
-        audit.push(("role", Some(role.label().to_string())));
+        audit.push((AccountAction::Role, Some(role.label().to_string())));
     }
     if let Some(display) = &asked.display {
         transaction
@@ -1684,10 +1734,10 @@ fn changed(
                 params![id, display, now.value()],
             )
             .map_err(|error| StoreError::failed("changing a display name", &error))?;
-        audit.push(("display", display.clone()));
+        audit.push((AccountAction::Display, display.clone()));
     }
     if let Some(name) = renamed {
-        audit.push(("rename", Some(name)));
+        audit.push((AccountAction::Rename, Some(name)));
     }
 
     for (action, detail) in &audit {
@@ -1697,7 +1747,7 @@ fn changed(
                 at: now,
                 actor: by.id.clone(),
                 actor_name: by.name.clone(),
-                action: (*action).to_string(),
+                action: Some(*action),
                 account: account.id.clone(),
                 name: account.name.clone(),
                 detail: detail.clone(),
@@ -1741,7 +1791,7 @@ fn removed(
             at: now,
             actor: by.id.clone(),
             actor_name: by.name.clone(),
-            action: String::from("delete"),
+            action: Some(AccountAction::Delete),
             account: account.id.clone(),
             name: account.name.clone(),
             detail: None,
@@ -1823,7 +1873,7 @@ fn write_change(
                 change.at.value(),
                 change.actor,
                 change.actor_name,
-                change.action,
+                change.action.map(AccountAction::label),
                 change.account,
                 change.name,
                 change.detail,
@@ -1853,7 +1903,7 @@ fn record_token(
             at: now,
             actor: by.id.clone(),
             actor_name: by.name.clone(),
-            action: String::from("token"),
+            action: Some(AccountAction::Token),
             account: held.id,
             name: held.name,
             detail: Some(token.label.clone().unwrap_or_else(|| token.id.clone())),
@@ -1896,7 +1946,7 @@ fn end_every_way_in(
                 at: now,
                 actor: by.id.clone(),
                 actor_name: by.name.clone(),
-                action: String::from("revoke-token"),
+                action: Some(AccountAction::RevokeToken),
                 account: account.to_string(),
                 name: name.to_string(),
                 detail: Some(id.clone()),

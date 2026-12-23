@@ -82,7 +82,9 @@ fn the_password_command_ends_the_api_tokens_of_the_account() {
         .account_changes(10)
         .unwrap()
         .into_iter()
-        .filter(|row| row.action == "revoke-token" && row.actor == AccountChange::CLI)
+        .filter(|row| {
+            row.action == Some(state::AccountAction::RevokeToken) && row.actor == AccountChange::CLI
+        })
         .count();
     assert_eq!(ended, 2, "the history does not name each token that ended");
 }

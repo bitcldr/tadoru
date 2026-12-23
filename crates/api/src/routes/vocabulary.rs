@@ -3,8 +3,9 @@
 //!
 //! A caller that generates a client from `/api/openapi.json` gets each set as an enum rather than a
 //! `string`. Each enum is built from the type that decides the word, and writes the word that the
-//! label of that type gives, so the JSON of every route stays as it was, byte for byte. The tests
-//! below hold each word to a literal, and to the label.
+//! label of that type gives, so the JSON of every route stays as it was, byte for byte. The one
+//! exception is `AccountChangeAction::Unknown`, which stands for a stored word that this build does
+//! not know. The tests below hold each word to a literal, and to the label.
 
 use serde::Serialize;
 
@@ -250,6 +251,39 @@ impl From<tadoru_core::Role> for AccountRole {
             tadoru_core::Role::Admin => Self::Admin,
             tadoru_core::Role::Operator => Self::Operator,
             tadoru_core::Role::Viewer => Self::Viewer,
+        }
+    }
+}
+
+/// What one change of the account history did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccountChangeAction {
+    Create,
+    Rename,
+    Role,
+    Display,
+    Password,
+    Delete,
+    Token,
+    RevokeToken,
+    /// A word of a newer build, which this one does not know.
+    Unknown,
+}
+
+impl From<Option<state::AccountAction>> for AccountChangeAction {
+    fn from(action: Option<state::AccountAction>) -> Self {
+        use state::AccountAction as Action;
+        match action {
+            Some(Action::Create) => Self::Create,
+            Some(Action::Rename) => Self::Rename,
+            Some(Action::Role) => Self::Role,
+            Some(Action::Display) => Self::Display,
+            Some(Action::Password) => Self::Password,
+            Some(Action::Delete) => Self::Delete,
+            Some(Action::Token) => Self::Token,
+            Some(Action::RevokeToken) => Self::RevokeToken,
+            None => Self::Unknown,
         }
     }
 }
@@ -813,5 +847,34 @@ mod tests {
             assert_eq!(column.label(), literal);
         }
         assert_eq!(listed("QueryColumn"), columns.map(|(_, w)| w));
+    }
+
+    /// Each action of the account history writes the word that the store holds, and a word this
+    /// build does not know writes `unknown`, the last word of the schema.
+    #[test]
+    fn every_word_of_an_account_change_is_the_word_of_the_store() {
+        use state::AccountAction;
+
+        let actions = [
+            (AccountAction::Create, "create"),
+            (AccountAction::Rename, "rename"),
+            (AccountAction::Role, "role"),
+            (AccountAction::Display, "display"),
+            (AccountAction::Password, "password"),
+            (AccountAction::Delete, "delete"),
+            (AccountAction::Token, "token"),
+            (AccountAction::RevokeToken, "revoke-token"),
+        ];
+        assert_eq!(actions.map(|(action, _)| action), AccountAction::ALL);
+        for (action, literal) in actions {
+            assert_eq!(word(AccountChangeAction::from(Some(action))), literal);
+            assert_eq!(action.label(), literal);
+            assert_eq!(AccountAction::from_label(literal), Some(action));
+        }
+        assert_eq!(word(AccountChangeAction::from(None)), "unknown");
+        assert_eq!(AccountAction::from_label("unknown"), None);
+        let mut words = actions.map(|(_, word)| word).to_vec();
+        words.push("unknown");
+        assert_eq!(listed("AccountChangeAction"), words);
     }
 }

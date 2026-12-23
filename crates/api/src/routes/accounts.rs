@@ -12,7 +12,7 @@ use tadoru_core::{Role, UnixSeconds};
 
 use super::first_admin::Refusal;
 use super::login::{Changed, busy_hashing, waiting_to_hash};
-use super::{AccountRole, Held, PASSWORD_LENGTH, RevisionPage, now_seconds};
+use super::{AccountChangeAction, AccountRole, Held, PASSWORD_LENGTH, RevisionPage, now_seconds};
 use crate::guard::Charge;
 use crate::problem::Problem;
 use crate::setup as setup_token;
@@ -621,8 +621,9 @@ pub struct AccountChangeRow {
     // version of this answer dropped this one. Found by review.
     pub actor_name: String,
     /// What was done: `create`, `rename`, `role`, `display`, `password`, `delete`,
-    /// `token` or `revoke-token`.
-    pub action: String,
+    /// `token` or `revoke-token`. `unknown` for a change that this build cannot name, which a
+    /// newer build wrote.
+    pub action: AccountChangeAction,
     /// Which account it was done to, by identifier.
     pub account: String,
     /// The name that account had at the time.
@@ -640,7 +641,7 @@ impl AccountChangeRow {
             at: change.at,
             actor: change.actor.clone(),
             actor_name: change.actor_name.clone(),
-            action: change.action.clone(),
+            action: AccountChangeAction::from(change.action),
             account: change.account.clone(),
             name: change.name.clone(),
             detail: change.detail.clone(),

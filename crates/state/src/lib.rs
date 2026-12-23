@@ -47,8 +47,8 @@ pub use state_file::testing;
 pub mod witness;
 
 pub use auth::{
-    Account, AccountChange, Actor, AuthStore, Change, Changed, LogCut, Removed, Replaced, Session,
-    SetUp, Token, TokenKind,
+    Account, AccountAction, AccountChange, Actor, AuthStore, Change, Changed, LogCut, Removed,
+    Replaced, Session, SetUp, Token, TokenKind,
 };
 /// The guards of the hooks of a test build that damage the ledger.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]

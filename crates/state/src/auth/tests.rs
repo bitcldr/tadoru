@@ -433,7 +433,7 @@ fn a_new_password_ends_the_api_tokens_of_its_account_alone() {
         .filter(|row| row.at == UnixSeconds::new(200))
         .map(|row| {
             (
-                row.action.as_str(),
+                row.action.unwrap().label(),
                 row.account.as_str(),
                 row.detail.as_deref(),
             )
@@ -509,7 +509,7 @@ fn an_api_token_goes_in_only_while_the_password_is_the_one_checked() {
     assert!(store.token("first").unwrap().is_some());
     let made = &store.account_changes(1).unwrap()[0];
     assert_eq!(
-        (made.action.as_str(), made.detail.as_deref()),
+        (made.action.unwrap().label(), made.detail.as_deref()),
         ("token", Some("first"))
     );
 
@@ -533,7 +533,7 @@ fn an_api_token_goes_in_only_while_the_password_is_the_one_checked() {
     assert_eq!(store.token("late").unwrap(), None);
     assert_eq!(
         store.account_changes(1).unwrap()[0].action,
-        "revoke-token",
+        Some(AccountAction::RevokeToken),
         "a refused token wrote a history row"
     );
 
@@ -1022,7 +1022,7 @@ fn a_setup_token_mends_an_administrator_nobody_can_log_in_as() {
     );
     let ended = store.account_changes(10).unwrap();
     assert_eq!(
-        (ended[1].action.as_str(), ended[1].actor.as_str()),
+        (ended[1].action.unwrap().label(), ended[1].actor.as_str()),
         ("revoke-token", AccountChange::SETUP),
         "{ended:?}"
     );
@@ -1392,7 +1392,10 @@ fn a_token_and_its_revocation_are_in_the_history() {
     );
 
     let history = store.account_changes(10).unwrap();
-    let actions: Vec<&str> = history.iter().map(|row| row.action.as_str()).collect();
+    let actions: Vec<&str> = history
+        .iter()
+        .map(|row| row.action.unwrap().label())
+        .collect();
     assert_eq!(actions, vec!["revoke-token", "token", "create"]);
 
     // A limit past what `i64` holds is clamped rather than cast. The cast wrapped into a
@@ -1405,7 +1408,7 @@ fn a_token_and_its_revocation_are_in_the_history() {
     assert!(
         history
             .iter()
-            .all(|row| row.action == "create" || row.actor_name == "keeper"),
+            .all(|row| row.action == Some(AccountAction::Create) || row.actor_name == "keeper"),
         "{history:?}"
     );
     assert_eq!(
@@ -1536,7 +1539,7 @@ fn a_change_that_is_refused_changes_nothing() {
         .account_changes(10)
         .unwrap()
         .into_iter()
-        .any(|row| row.action != "create");
+        .any(|row| row.action != Some(AccountAction::Create));
     assert!(!changed, "a refused change is in the history");
 }
 
@@ -1621,6 +1624,59 @@ fn the_account_history_follows_the_writes_and_not_the_clock() {
     );
 }
 
+/// A newer build can write an action that this one does not know, as the column is free text. The
+/// history lists that row too, with its `seq` and every other field, and leaves its word in the
+/// store. Break: skip the row, fail the page, or read the word as a known action.
+#[test]
+fn a_change_with_an_unknown_action_is_still_listed() {
+    let (_dir, store) = store();
+    token_changes(&store, 1, |_| 200);
+    rusqlite::Connection::open(store.path())
+        .unwrap()
+        .execute(
+            "INSERT INTO account_changes (at, actor, actor_name, action, account, name, detail)
+             VALUES (300, 'cli', 'cli', 'lock', 'account-7', 'carol', 'a reason')",
+            [],
+        )
+        .unwrap();
+    made(&store, "bob", Role::Viewer, None);
+
+    let page = store.account_changes_page(None, 10).unwrap();
+    let actions: Vec<Option<AccountAction>> =
+        page.iter().map(|(_, change)| change.action).collect();
+    assert_eq!(
+        actions,
+        [
+            Some(AccountAction::Create),
+            None,
+            Some(AccountAction::Token),
+            Some(AccountAction::Create),
+        ],
+        "{page:?}"
+    );
+    assert_eq!(
+        page[1].1,
+        AccountChange {
+            at: UnixSeconds::new(300),
+            actor: String::from("cli"),
+            actor_name: String::from("cli"),
+            action: None,
+            account: String::from("account-7"),
+            name: String::from("carol"),
+            detail: Some(String::from("a reason")),
+        }
+    );
+    let held: String = rusqlite::Connection::open(store.path())
+        .unwrap()
+        .query_row(
+            "SELECT action FROM account_changes WHERE rowid = ?1",
+            [i64::try_from(page[1].0).unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(held, "lock");
+}
+
 /// A backup, restored, answers the same `seq` for each row, so a page that a reader had open
 /// goes on after the restore.
 #[test]
@@ -1684,7 +1740,7 @@ fn a_change_records_itself_with_who_made_it() {
         .account_changes(10)
         .unwrap()
         .into_iter()
-        .filter(|row| row.action != "create")
+        .filter(|row| row.action != Some(AccountAction::Create))
         .collect();
     assert_eq!(history.len(), 3, "{history:?}");
     for row in &history {
@@ -1694,8 +1750,10 @@ fn a_change_records_itself_with_who_made_it() {
         // The name at the time, not the name it became.
         assert_eq!(row.name, "alice");
     }
-    let actions: std::collections::BTreeSet<&str> =
-        history.iter().map(|row| row.action.as_str()).collect();
+    let actions: std::collections::BTreeSet<&str> = history
+        .iter()
+        .map(|row| row.action.unwrap().label())
+        .collect();
     assert_eq!(actions, ["display", "rename", "role"].into_iter().collect());
 }
 

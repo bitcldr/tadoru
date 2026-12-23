@@ -5031,6 +5031,14 @@ The body an operator accepted, named by its checksum.
 | --- | --- | --- | --- |
 | `checksum` | string | yes | The checksum the record shows for the refused body, as 64 hexadecimal characters. Required rather than convenient. It names one body rather than "whatever arrives next", so an accept cannot become a habit that turns the gate off, and a sweep that refused a different body in the meantime is a refusal rather than a body nobody looked at. |
 
+<a id="schema-accountchangeaction"></a>
+
+### AccountChangeAction
+
+What one change of the account history did.
+
+One of `create`, `rename`, `role`, `display`, `password`, `delete`, `token`, `revoke-token`, `unknown`.
+
 <a id="schema-accountchangerow"></a>
 
 ### AccountChangeRow
@@ -5040,7 +5048,7 @@ One account change, as a read answers it.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `account` | string | yes | Which account it was done to, by identifier. |
-| `action` | string | yes | What was done: `create`, `rename`, `role`, `display`, `password`, `delete`, `token` or `revoke-token`. |
+| `action` | [`AccountChangeAction`](#schema-accountchangeaction) | yes | What was done: `create`, `rename`, `role`, `display`, `password`, `delete`, `token` or `revoke-token`. `unknown` for a change that this build cannot name, which a newer build wrote. |
 | `actor` | string | yes | Who did it, by identifier, or `setup` or `cli` for the ones nobody was logged in for. |
 | `actor_name` | string | yes | The name that actor had at the time, so a reader recognises who it was without looking up a row that can be gone. |
 | `at` | integer | yes | When it happened, in seconds since the Unix epoch. |
