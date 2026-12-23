@@ -677,6 +677,29 @@ fn a_first_line_of_the_operator_stays_at_a_coo_move() {
     }
 }
 
+/// The first line of a `zone.toml` of CRLF line ends moves with its `coo` too, and keeps its line
+/// end. Break: the line compared with its CR on it.
+#[test]
+fn a_first_line_of_crlf_moves_with_its_coo() {
+    let moved = super::moved_line(
+        "# Written by the catalog zone catalog-x.\r\nmember_of = \"catalog-x\"\r\n",
+        &catalog_id(),
+    );
+    assert_eq!(
+        moved,
+        "# Written by the catalog zone catalog-test.\r\nmember_of = \"catalog-x\"\r\n"
+    );
+    // A byte order mark stands before that line, and stays. Break: the line compared with it.
+    let moved = super::moved_line(
+        "\u{feff}# Written by the catalog zone catalog-x.\r\nmember_of = \"catalog-x\"\r\n",
+        &catalog_id(),
+    );
+    assert_eq!(
+        moved,
+        "\u{feff}# Written by the catalog zone catalog-test.\r\nmember_of = \"catalog-x\"\r\n"
+    );
+}
+
 /// The same stop on another catalog X: its `coo` is unchecked, so the member of X that it hands to
 /// this catalog is a clash. The control: X serves, and the `coo` moves the member. Break: only the
 /// stop `expired` read.

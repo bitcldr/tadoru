@@ -978,14 +978,24 @@ fn written_line(catalog: &str) -> String {
 /// `member_of` names now. A line that the operator wrote stays, and so does the first line of a
 /// text that does not read.
 fn moved_line(text: &str, catalog: &ZoneId) -> String {
+    // A byte order mark belongs to the file, not to its first line, and it stays.
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mark = &text[..text.len() - body.len()];
     let document = settings::toml_text::editable(text).ok();
     let old = document
         .as_ref()
         .and_then(|document| document.get("member_of"))
         .and_then(|item| item.as_str());
-    match (old, text.split_once('\n')) {
-        (Some(old), Some((first, rest))) if first == written_line(old) => {
-            format!("{}\n{rest}", written_line(catalog.as_str()))
+    // The CR of a line end of CRLF is not part of the line that the sync wrote, and it stays.
+    let first = body
+        .split_once('\n')
+        .map(|(first, rest)| match first.strip_suffix('\r') {
+            Some(first) => (first, "\r\n", rest),
+            None => (first, "\n", rest),
+        });
+    match (old, first) {
+        (Some(old), Some((first, end, rest))) if first == written_line(old) => {
+            format!("{mark}{}{end}{rest}", written_line(catalog.as_str()))
         }
         _ => text.to_owned(),
     }
