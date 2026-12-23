@@ -1,0 +1,20 @@
+//! The whole server, as an operator runs it: each test starts the built binary on a config root of
+//! its own and asks it over real sockets. The fakes that it asks live in the test process, on
+//! loopback, and answer from tables, so no question reaches the internet.
+//!
+//! One test target holds every test, so the helpers link once. One test holds one server and
+//! several cases, because a test runner can give each test a process of its own.
+
+// A test panics where a program would answer, and that is the point of `expect` here: the message
+// says which step failed.
+#![allow(clippy::expect_used)]
+
+mod common;
+mod lists;
+
+#[path = "whole_server/forward.rs"]
+mod forward;
+#[path = "whole_server/server.rs"]
+mod server;
+#[path = "whole_server/upstream.rs"]
+mod upstream;
