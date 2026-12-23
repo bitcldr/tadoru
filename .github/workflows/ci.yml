@@ -721,6 +721,7 @@ jobs:
           - crate: api
             targets: >-
               settings_body dns_client_reply secret_body client_header
+              pkcs12_body
           - crate: http3-quic
             targets: >-
               frame_read head_read

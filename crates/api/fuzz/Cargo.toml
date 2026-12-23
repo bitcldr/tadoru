@@ -65,3 +65,10 @@ path = "fuzz_targets/client_header.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "pkcs12_body"
+path = "fuzz_targets/pkcs12_body.rs"
+test = false
+doc = false
+bench = false

@@ -8,7 +8,7 @@
 //! first outcome, and a client could not tell which password holds. The same file and password
 //! again need no key, because the task answers a pair that landed with no change.
 
-mod body;
+pub mod body;
 
 use std::path::PathBuf;
 use std::sync::Arc;

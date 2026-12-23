@@ -424,6 +424,7 @@ jobs:
           - crate: api
             targets: >-
               settings_body dns_client_reply secret_body client_header
+              pkcs12_body
           - crate: http3-quic
             targets: >-
               frame_read head_read
@@ -632,7 +633,7 @@ jobs:
         crates/api:client_header
         crates/http3-quic:frame_read crates/http3-quic:head_read
         crates/core:presented_parse crates/blocklist-sources:redirect_beside
-        crates/front:feed_page crates/core:tsig_stream
+        crates/front:feed_page crates/core:tsig_stream crates/api:pkcs12_body
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

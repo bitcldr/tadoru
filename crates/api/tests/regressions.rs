@@ -697,6 +697,10 @@ mod dns_client_reply;
 #[path = "regressions/secret_body.rs"]
 mod secret_body;
 
+/// The seeds, the replay and the oracle of the fuzz target `pkcs12_body`, in a file of their own.
+#[path = "regressions/pkcs12_body.rs"]
+mod pkcs12_body;
+
 /// The seeds, the replay and the oracle of the fuzz target `client_header`, in a file of their own.
 #[path = "regressions/client_header.rs"]
 mod client_header;

@@ -14,14 +14,14 @@ const NAME_LONGEST: usize = 16;
 
 /// What the body holds.
 #[derive(Debug)]
-pub(crate) struct Body {
-    pub(crate) file: String,
-    pub(crate) password: Secret,
+pub struct Body {
+    pub file: String,
+    pub password: Secret,
 }
 
 /// Why a body did not read. None holds a byte of the body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Unread {
+pub enum Unread {
     /// The body is not the object of two strings.
     Unreadable,
     /// The password is longer than a secret of the node can be.
@@ -31,7 +31,7 @@ pub(crate) enum Unread {
 }
 
 /// Read the body.
-pub(crate) fn read(input: &[u8]) -> Result<Body, Unread> {
+pub fn read(input: &[u8]) -> Result<Body, Unread> {
     let mut place = blank(input, 0);
     expect(input, place, b'{')?;
     place = blank(input, place + 1);
