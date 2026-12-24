@@ -509,10 +509,14 @@ pub(crate) fn frames(telemetry: &Path) -> Vec<(String, Vec<Seen>)> {
     files.sort();
     files
         .into_iter()
-        .map(|path| {
-            let bytes = std::fs::read(&path).unwrap();
+        .filter_map(|path| {
+            // A prune can remove the file after the walk.
+            let bytes = match std::fs::read(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+                read => read.unwrap(),
+            };
             let name = path.strip_prefix(telemetry).unwrap().display().to_string();
-            (name, read_frames(&bytes))
+            Some((name, read_frames(&bytes)))
         })
         .collect()
 }
