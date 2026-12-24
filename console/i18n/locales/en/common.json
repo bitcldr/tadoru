@@ -3966,7 +3966,69 @@
       "noRefresh": "No-refresh interval",
       "refresh": "Refresh interval",
       "agingWritten": "{{time}}",
-      "agingDefault": "7 days, the default of the server"
+      "agingDefault": "7 days, the default of the server",
+      "editTitle": "Dynamic updates of {{name}}",
+      "saved": "Dynamic updates of {{name}} saved as revision {{revision}}",
+      "noEdit": "The console cannot change these rules: the server did not read them, or they have parts that the console does not know. Change zone.toml of the zone on the server.",
+      "moved": "Another change of these rules or of the aging came first. Your change cannot go, because it can bring back a rule that the other change took out. Your text stays here until you start from the current rules.",
+      "startAgain": "Start from the current rules",
+      "addRule": "Add a rule",
+      "removeRule": "Remove rule",
+      "wholeRule": "The console does not edit this rule, because it cannot show each part of it in a field. Keep it as it is, or remove it.",
+      "sender": {
+        "networks": "These networks",
+        "keys": "These keys",
+        "both": "These networks, signed with these keys"
+      },
+      "networks": "Networks",
+      "networksHelp": "One address or network on each line, such as 192.168.1.0/24. An update has to come from one of them.",
+      "keys": "Keys",
+      "keysHelp": "The name of one shared key on each line. An update has to be signed with one of them. A key that this server does not hold lets nobody in.",
+      "namesFieldHelp": "One name on each line, such as laptop.home.arpa. Write *. before a name to cover every name under it, and not that name itself.",
+      "typesChoice": {
+        "these": "Only these types",
+        "every": "Every type"
+      },
+      "typeList": "Record types",
+      "typeListHelp": "One type on each line, such as A, AAAA, TXT or DHCID.",
+      "udpField": "Take updates over UDP",
+      "udpHelp": "A signature proves the sender also over UDP. Without a key, a sender can forge its address over UDP.",
+      "udpLost": "This rule asks for no key any more, so it takes no updates over UDP. Turn the switch on to take them again.",
+      "agingField": "Remove old records that updates added",
+      "agingFieldHelp": "This version of the server checks these times and does not use them yet: it gives no record a time and removes none.",
+      "noRefreshHelp": "How long after a refresh a further refresh of a record changes nothing, such as 7d or 36h. Leave it empty for 7 days.",
+      "refreshHelp": "How long after that a record that nobody refreshed stays, such as 7d or 36h. Leave it empty for 7 days.",
+      "error": {
+        "sender": "Pick who can send the updates of this rule.",
+        "networks": "Write one network at least, or pick another sender.",
+        "keys": "Write one key at least, or pick another sender.",
+        "names": "Write one name at least.",
+        "types": "Pick the types that the sender can change.",
+        "typeList": "Write one type at least, or pick \"Every type\".",
+        "everyInList": "A * means every type. Pick \"Every type\", or take the * out.",
+        "agingNoRule": "Aging needs a rule. Add a rule, or turn the aging off.",
+        "agingEmpty": "Write one of the two times at least. With both empty, the server leaves the aging off."
+      },
+      "wasRule": "Rule {{number}}, was rule {{was}}",
+      "word": {
+        "new": "New",
+        "changed": "Changed",
+        "same": "Not changed",
+        "removed": "Removed"
+      },
+      "note": {
+        "comments": "The save writes all rules of this zone again. Comments inside a rule in zone.toml are lost.",
+        "firstRule": "This is the first rule of the zone. From then on, the server refuses an edit of records.zone by hand until you freeze the zone.",
+        "closed": "The save removes the last rule, so the zone takes no updates.",
+        "closedWithAging": "The save removes the last rule and the aging with it, so the zone takes no updates."
+      },
+      "warn": {
+        "anyAddress": "The key alone is enough: an update signed with it can come from any address that query_from lets in.",
+        "unsigned": "The address alone is enough: an update from these networks needs no signature.",
+        "forged": "A sender can forge its address over UDP, so a machine outside these networks can also change these names.",
+        "everyType": "The sender can change every type of record at these names.",
+        "apex": "The sender can change the SOA record or the name servers of the zone itself."
+      }
     },
     "aname": {
       "title": "ANAME records",
