@@ -42,7 +42,7 @@ const ZONE_EXISTS = "/problems/zone-exists"
 const ZONE_FROZEN = "/problems/zone-frozen"
 const ZONE_NOT_FROZEN = "/problems/zone-not-frozen"
 const CATALOG_IN_USE = "/problems/catalog-in-use"
-const UNREADABLE_BODY = "/problems/unreadable-body"
+export const UNREADABLE_BODY = "/problems/unreadable-body"
 
 // The zones that the toast of a catalog zone in use names by their names.
 // The rest it counts.

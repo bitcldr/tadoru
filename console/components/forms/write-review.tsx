@@ -24,7 +24,8 @@ export type WriteFact = { label: Phrase; value: Phrase | string; mono?: boolean 
 // counts of a list that the server cannot use. `places` gives a label and a
 // value each, such as "Line" and the number of the line of a file that an
 // import cannot take. The file and the setting that the problem names follow
-// them, as RefusalLines shows them. `action` comes last,
+// them, as RefusalLines shows them. `text` stands in place of the words of the
+// server, where those do not help a person. `action` comes last,
 // such as the link to the Devices page for a refusal of clients.toml. The
 // page keeps the problem in its state, so the focus moves only when a new
 // refusal comes.
@@ -32,6 +33,7 @@ export type WriteRefusal = {
   problem: Problem
   field: boolean
   phrase: Phrase | null
+  text?: string
   lines?: readonly Phrase[]
   places?: readonly ProblemPlace[]
   action?: ReactNode
@@ -275,12 +277,13 @@ function ReviewView({ review, onBack }: ViewProps) {
 function RefusalWords({ refusal, small = false }: { refusal: WriteRefusal; small?: boolean }): ReactNode {
   const { t } = useTranslation()
   const { problem, phrase, lines = [], action } = refusal
+  const text = refusal.text ?? problemText(problem, t)
   const places = [...(refusal.places ?? []), ...placeOfProblem(problem)]
   return (
     <div className={`flex flex-col gap-1 break-words ${small ? "text-xs" : "text-sm"}`}>
       <div role="alert" className="flex flex-col gap-0.5">
-        <p className="text-crimson">{phrase ? t(phrase.key, phrase.values) : problemText(problem, t)}</p>
-        {phrase ? <p className="text-muted-foreground">{problemText(problem, t)}</p> : null}
+        <p className="text-crimson">{phrase ? t(phrase.key, phrase.values) : text}</p>
+        {phrase ? <p className="text-muted-foreground">{text}</p> : null}
         {lines.map((item, index) => (
           <p key={`${item.key}-${index}`} className="text-muted-foreground">
             {t(item.key, item.values)}

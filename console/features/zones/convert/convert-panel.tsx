@@ -19,7 +19,7 @@ import { withoutFinalDot } from "@/lib/record-line"
 import { ListField } from "@/features/zones/list-field"
 import { SchemeChoice } from "@/features/zones/scheme-choice"
 import { addressesIdOf, refusedIdOf, StubServers } from "@/features/zones/stub/stub-servers"
-import { fieldRefusal, refusedRow } from "@/features/zones/outcome"
+import { fieldRefusal, refusedRow, UNREADABLE_BODY } from "@/features/zones/outcome"
 import { noTagProblem } from "@/features/zones/remove"
 import { needsAddresses } from "@/features/zones/view"
 import {
@@ -335,11 +335,16 @@ function ConvertForm({ convert, zone, name, tag, ids, blocked, download, onRevie
   if (view.kind === "review" && reviewed !== null) {
     const target = targetOfBody(reviewed)
     const review = convertReview(zone, reviewed, check)
+    // The words that "Back" puts under the field, where those of the server speak of the body.
+    const unreadable =
+      check?.kind === "refused" && check.place.kind === "field" && check.problem.type === UNREADABLE_BODY
+        ? fieldRefusal(check.problem, [], t)
+        : undefined
     const refusal: WriteRefusal | null =
       sent?.kind === "problem"
         ? { problem: sent.problem, field: false, phrase: null }
         : check?.kind === "refused"
-          ? { problem: check.problem, field: check.place.kind === "field", phrase: null }
+          ? { problem: check.problem, field: check.place.kind === "field", phrase: null, text: unreadable }
           : check?.kind === "failed"
             ? { problem: check.problem, field: false, phrase: null }
             : null
