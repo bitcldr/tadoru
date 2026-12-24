@@ -157,15 +157,15 @@ export const SECONDARY_CATALOG_WORDS: readonly (readonly [string, string])[] = [
   ["zones.made.scope.titleOf", "Member names and limit of {{name}}"],
   [
     "zones.made.scope.deletes_one",
-    "The next sync of the catalog deletes {{count, number}} member, because it is not at or below one of the new names. The server stops answering for it and deletes its files.",
+    "If the catalog then stays within its limit, its next sync deletes {{count, number}} member, because it is not at or below one of the new names. The server stops answering for it and deletes its files.",
   ],
   [
     "zones.made.scope.deletes",
-    "The next sync of the catalog deletes {{count, number}} members, because they are not at or below one of the new names. The server stops answering for them and deletes their files.",
+    "If the catalog then stays within its limit, its next sync deletes {{count, number}} members, because they are not at or below one of the new names. The server stops answering for them and deletes their files.",
   ],
   [
     "zones.made.scope.waits",
-    'That is more than half of the members, so the sync waits until somebody clicks "Release change" in this panel.',
+    'That is more than half of the members, so that sync waits until somebody clicks "Release change" in this panel.',
   ],
   [
     "zones.made.scope.overLimit_one",

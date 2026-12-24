@@ -253,6 +253,13 @@ function ZoneBody({ id }: { id: string }) {
     () => (zone ? zoneHeader(zone.data, zone.at, i18n.language, t) : null),
     [zone, i18n.language, t],
   )
+  // A read of one zone gives a secondary catalog with its members and its last plan. A new object
+  // only for a new read, so the drawer of its names sees a new read as such.
+  const zoneData = zone?.data
+  const made = useMemo(() => {
+    const row = zoneData === undefined ? null : consumerOf(zoneData)
+    return zoneData === undefined || row === null ? null : madeMembers(row, zoneData.enabled)
+  }, [zoneData])
 
   // A convert to a new id whose outcome is not known can have landed. Then
   // the old id holds no zone. The page keeps what it read, and the panel
@@ -290,9 +297,7 @@ function ZoneBody({ id }: { id: string }) {
   const rootPanel = zone.data.kind === "local_root" ? localRootPanel(zone.data) : null
   // A read of one zone gives a secondary zone with `secondary`. The list gives none.
   const copyRow = copiesZone(zone.data.kind) ? zone.data.secondary : undefined
-  // A read of one zone gives a secondary catalog with its members and its last plan.
-  const consumer = consumerOf(zone.data)
-  const memberCount = consumer?.members.length ?? 0
+  const memberCount = made?.rows.length ?? 0
   const keys = questionKeys(change.asked ?? "turnOff", zone.data.kind, memberCount, zone.data.member_of !== undefined)
   const refreshControl = canRefresh(zone.data, role)
     ? {
@@ -427,11 +432,11 @@ function ZoneBody({ id }: { id: string }) {
     members: (
       <>
         {zone.data.kind === "catalog" ? <MembersPanel zone={zone.data} tag={zone.etag} /> : null}
-        {consumer === null ? null : (
+        {made === null ? null : (
           <MadeMembersPanel
             id={id}
             name={header.name}
-            made={madeMembers(consumer, zone.data.enabled)}
+            made={made}
             tag={zone.etag}
             primaries={copyRow?.primaries ?? []}
           />

@@ -58,14 +58,29 @@ const accepted = (warnings: object[] = []) =>
   json({ results_owed: false, revision: 7, unchanged: false, waits_for_restart: [], warnings })
 const PASSES = (count: number) => words("settings.check.accepted", { count })
 
-type Answers = { zone?: () => object; check?: (count: number) => Response; save?: () => Response; tag?: () => number }
+type Answers = {
+  // The records answer after this, where a test holds them back.
+  records?: Promise<unknown>
+  zone?: () => object
+  check?: (count: number) => Response
+  save?: () => Response
+  tag?: () => number
+}
 
-async function openDrawer({ zone = catalogZone, check = () => accepted(), save, tag = () => 7 }: Answers = {}) {
+async function openDrawer({
+  records = Promise.resolve(),
+  zone = catalogZone,
+  check = () => accepted(),
+  save,
+  tag = () => 7,
+}: Answers = {}) {
   let checks = 0
   const { calls } = serve((request, path) => {
     if (path === "/api/openapi.json") return documentAnswer("loaded")
     if (path === "/api/zones/cat/check") return check((checks += 1))
-    if (path === "/api/zones/cat/records") return json({ records: [], version: "v1", zone: "cat" })
+    if (path === "/api/zones/cat/records") {
+      return records.then(() => json({ records: [], version: "v1", zone: "cat" }))
+    }
     if (path !== "/api/zones/cat") return undefined
     if (request.method === "GET") return json(zone(), 200, { etag: `"${tag()}.zone"` })
     return save?.() ?? json({ command: "api:8", revision: 8, warnings: [] })
@@ -86,6 +101,8 @@ async function openDrawer({ zone = catalogZone, check = () => accepted(), save, 
   }
   const sent = (method: string, path: string) => callsTo(calls, method, path).map(sentOf)
   return {
+    user,
+    client: queryClient,
     drawer,
     press,
     type,
@@ -121,6 +138,17 @@ test("the drawer starts from the names and the limit of the catalog, and one sav
   assert.deepEqual(save?.body, { member_names: ["partner.example"], max_members: 20 })
   assert.equal(save?.tag, '"7.zone"')
   assert.deepEqual(checks(), [save])
+})
+
+test("an empty line that the user just typed stays while the rest of the page loads", async () => {
+  const held = Promise.withResolvers<void>()
+  const { user, drawer, client } = await openDrawer({ records: held.promise })
+  await user.type(within(drawer).getByRole("textbox", { name: words(NAMES) }), "{Enter}")
+  assert.equal(client.isFetching(), 1)
+  held.resolve()
+  await waitFor(() => assert.equal(client.isFetching(), 0))
+  await user.keyboard("new.example")
+  assert.equal(boxOf(drawer, NAMES), "partner.example\ncorp.example\nnew.example")
 })
 
 test("a limit below the count of the members says that none of them goes", async () => {

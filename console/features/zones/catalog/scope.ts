@@ -79,7 +79,8 @@ const EVERY_NAME = "."
 
 // The ochre lines of the review: what the save does to the members of now.
 // - The next sync deletes each member that is at or below none of the names, also where the list of
-//   the primary still has it.
+//   the primary still has it. The words name the limit, because a sync that would end past it with
+//   more members than before deletes none either.
 // - A sync that deletes at least 3 members, and more than half of them, waits for a release.
 // - A lower limit deletes no member. A sync that would end past the limit with more members than
 //   before changes nothing.
@@ -100,13 +101,17 @@ export function scopeLines(read: ScopeRead, body: ScopeBody): Phrase[] {
 }
 
 // The inputs over a new read, such as the read after a 409. A setting that the user did not change
-// takes the new value, so a save never sends an old value over the change of another user.
+// takes the new value, so a save never sends an old value over the change of another user. Where the
+// setting did not move, the text stays as typed, with its empty lines.
 export function scopeRebase(opened: ScopeRead, read: ScopeRead, inputs: ScopeInputs): ScopeInputs {
-  const before = scopeInputs(opened)
   const fresh = scopeInputs(read)
+  const untouched = {
+    names: sameValue(linesOf(inputs.names), opened.names),
+    limit: inputs.limit.trim() === scopeInputs(opened).limit,
+  }
   return {
-    names: sameValue(linesOf(inputs.names), opened.names) ? fresh.names : inputs.names,
-    limit: inputs.limit.trim() === before.limit ? fresh.limit : inputs.limit,
+    names: !sameValue(read.names, opened.names) && untouched.names ? fresh.names : inputs.names,
+    limit: read.limit !== opened.limit && untouched.limit ? fresh.limit : inputs.limit,
   }
 }
 

@@ -925,8 +925,10 @@ says what each one does to the members.
 
 The review also says in yellow-brown what the change does to the members of now:
 
-- The new names leave out some members. The next sync deletes them: the server stops answering for
-  each one and deletes its files. The line gives their count.
+- The new names leave out some members. If the catalog then stays within its limit, its next sync
+  deletes them: the server stops answering for each one and deletes its files. The line gives their
+  count. A sync that would end over the limit with more members than now changes nothing, so it
+  deletes none of them either.
 - The new names leave out at least 3 members, and more than half of them. The sync then waits until
   somebody releases it ([Release a change that waits](#release-a-change-that-waits)).
 - The limit is lower than the count of the members that stay. The limit deletes no member. While the

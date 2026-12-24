@@ -107,6 +107,14 @@ test("a new read moves the setting that the user did not change", () => {
   })
 })
 
+test("a new read with the same settings leaves the text as typed", () => {
+  const typed = { names: "partner.example\ncorp.example\n", limit: " 50" }
+  assert.deepEqual(scopeRebase(READ, { ...READ }, typed), typed)
+  // The read that moves one setting leaves the text of the other one.
+  assert.deepEqual(scopeRebase(READ, { ...READ, limit: 9 }, typed), { ...typed, limit: "9" })
+  assert.deepEqual(scopeRebase(READ, { ...READ, names: ["new.example"] }, typed), { ...typed, names: "new.example" })
+})
+
 test("a refusal goes under the field of its setting, and any other one above the fields", () => {
   const at = (setting: string | undefined, status = 422) =>
     scopePlace({ type: "/problems/x", title: "x", status, ...(setting === undefined ? {} : { setting }) })
