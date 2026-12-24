@@ -11,7 +11,8 @@ validates, the zones read as one set, and every question reads.
 
 ## Run it
 
-You need `docker`, `dig` and `python3`. The forms with BIND as the primary also need `nsupdate` and `curl`, and the
+You need `docker`, `dig` and `python3`. The forms with BIND as the primary also need `nsupdate` and `curl`,
+`--bind-zonemd` needs `curl` alone of those two, and the
 forms of catalog zones need `curl`, and `--catalog-producer` also needs `nsupdate`. `--xot` needs `curl`, `nsupdate`, `openssl` and a `dig` with `+tls` (BIND 9.18 or later). `--tsig` needs `curl`, and runs
 nsupdate and faketime in the container of BIND.
 
@@ -75,6 +76,30 @@ rest is the same. This server must serve the new serial, and BIND must keep the 
 BIND must then load every other zone that it can serve, and not that one, within the 30 seconds,
 and log the refusal. The exit status is 0 where it does, and no question is asked.
 
+### IXFR over plain TCP
+
+An incremental zone transfer (IXFR, [RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995)) carries the changes of a
+zone alone.
+
+```bash
+./tools/differential/run.sh --secondary-ixfr
+./tools/differential/run.sh --secondary-ixfr-control
+```
+
+`--secondary-ixfr` is `--secondary` with `request-ixfr yes` in the options of BIND. BIND runs with `-d 3`, because it
+says at the debug level 3 alone whether a response is incremental. It holds no zone at its start, so each first copy
+still comes by AXFR. The other checks and the questions are those of `--secondary`. After the change of `example.test`:
+
+- BIND must log that it asked for IXFR from the old serial, got an incremental response, and transferred the new serial.
+- BIND logs the request and the response before it applies the response. Where it rejects the response, it takes the
+  change by AXFR at once. So after its request, BIND must log one transfer status, which is `success`, and no AXFR.
+- This server must log that it sent an `ixfr-incremental` answer from the old serial over `tcp`. It must log one AXFR
+  of the zone alone, which is the first copy.
+
+`--secondary-ixfr-control` checks that those lines can be absent. BIND asks for AXFR only, as in `--secondary`, and takes
+the same change. Neither log may show an IXFR, and this server must log a second AXFR of the zone. The exit status is 0
+where it does, and no question is asked.
+
 ## BIND as the primary
 
 ```bash
@@ -127,6 +152,28 @@ server. This server must still follow BIND, and the second BIND must keep its ol
 seconds and log no NOTIFY. `--bind-control` is the control of the run. BIND does not let this server
 transfer `sub.example.test`. The copy must stay unloaded with its last try naming the refusal, the
 other zone must load, and BIND must log the denial. Neither control asks a question.
+
+## ZONEMD of a zone of BIND
+
+```bash
+./tools/differential/run.sh --bind-zonemd
+./tools/differential/run.sh --bind-zonemd-control
+```
+
+A ZONEMD record holds a digest of a whole zone ([RFC 8976](https://datatracker.ietf.org/doc/html/rfc8976)).
+`--bind-zonemd` holds the check of that record by a secondary zone to a digest that this server did not make.
+`zonemd/make.py` writes two small zones, `right.zonemd.test` and `wrong.zonemd.test`. Each has one ZONEMD record of
+SIMPLE and SHA-384, with a digest that dnspython computes. In the second zone, the script changes one digit of the
+digest. dnspython must then accept the first file and refuse the second. It runs with no network in the image of
+`tsig-record/`, which `--tsig` builds too. BIND serves both zones on 127.0.0.1:5301. This server is a secondary of both,
+with no `zonemd` key, so `zones.zonemd` holds.
+
+- `right.zonemd.test` loads at the serial of BIND, and `secondary.verification.outcome` in its row is `verified`.
+- `wrong.zonemd.test` stays unloaded. Its verification is `refused` with the reason `digest`, its last try says
+  `zonemd: digest`, and this server answers SERVFAIL. BIND logs the AXFR that it sent, so the content was refused.
+
+`--bind-zonemd-control` sets `zonemd = "off"` in both zones. `wrong.zonemd.test` must then load, with no verification,
+so nothing but the ZONEMD check kept it out. The exit status is 0 where it does.
 
 ## The local root
 
@@ -453,6 +500,8 @@ records file, and holds it to what the zone reader finds.
 | `bind/`         | The image BIND runs in                                                    |
 | `run.sh`        | Starts both servers, writes `named.conf`, and runs the comparison         |
 | `compare.py`    | Asks both servers with `dig` and compares the answers                     |
+| `bind-zonemd.sh` | The steps of `--bind-zonemd`, which `run.sh` reads with the helpers of `bind-primary.sh` |
+| `zonemd/make.py` | The two zones of `--bind-zonemd` and their ZONEMD digests, on dnspython in the container |
 | `bind-primary.sh` | The steps of the forms with BIND as the primary, which `run.sh` reads    |
 | `sockets.py`    | Reads where a server listens, for `--secondary`, `--bind-primary`, the catalog forms, `--tsig` and `--xot`, and refuses beyond loopback |
 | `local-root.sh` | The steps of `--local-root`, which `run.sh` reads with the helpers of `bind-primary.sh` |

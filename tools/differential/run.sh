@@ -37,6 +37,16 @@
 #                   the change, BIND must keep the old serial for the 10 seconds and log no NOTIFY,
 #                   since its refresh is a day away. The exit status is 0 where it does, before any
 #                   question is asked.
+#   --secondary-ixfr
+#                   --secondary, with a BIND that asks for IXFR. BIND holds no zone at its start, so
+#                   the first copies still come by AXFR. The change of example.test must reach BIND by
+#                   IXFR over plain TCP: BIND logs an IXFR from the old serial and an incremental
+#                   response that ends at the new one, and this server logs an incremental IXFR over
+#                   TCP from the old serial.
+#   --secondary-ixfr-control
+#                   The control of --secondary-ixfr: the same run with a BIND that asks for AXFR only.
+#                   BIND must take the change by AXFR, and neither log may show an IXFR. The exit
+#                   status is 0 where it does, before any question is asked.
 #   --bind-primary  BIND is the primary of every zone it can serve, and this server is its secondary,
 #                   on loopback. BIND answers on 127.0.0.1:THEIRS, notifies this server, and
 #                   transfers the zones to it. The run asks for: the first copy by AXFR; a change
@@ -114,6 +124,14 @@
 #                   127.0.0.1:THEIRS and a second scratch server on 127.0.0.1:SECOND both consume
 #                   it. Both must make each member, and a zone that joins within 10 seconds. It
 #                   takes about a minute, and needs curl.
+#   --bind-zonemd   BIND, on 127.0.0.1:THEIRS, is the primary of two small zones whose ZONEMD digest
+#                   dnspython makes: right in one, and wrong in the other. This server is a secondary
+#                   of both. It must load the first and say that its ZONEMD is verified, and it must
+#                   refuse the second for its digest. dnspython runs in the image of tsig-record/.
+#                   It needs curl. tools/differential/README.md has each step.
+#   --bind-zonemd-control
+#                   The control of --bind-zonemd: both zones of this server set zonemd to "off". The
+#                   zone with the wrong digest must then load. The exit status is 0 where it does.
 #
 # One run takes one form: a second, other form stops the parse.
 #
@@ -138,6 +156,10 @@ CONTROL=""
 QUIET=""
 BINDPRIMARY=""
 BIND_RUN=""
+# `yes` in --secondary-ixfr and `control` in its control.
+IXFR=""
+ZONEMD=""
+ZONEMD_RUN=""
 LOCALROOT=""
 CATALOG=""
 CATALOG_RUN=""
@@ -196,6 +218,8 @@ while [ $# -gt 0 ]; do
 	--secondary) form "$1"; SECONDARY=1; shift ;;
 	--control) form "$1"; SECONDARY=1; CONTROL=1; shift ;;
 	--notify-control) form "$1"; SECONDARY=1; QUIET=1; shift ;;
+	--secondary-ixfr) form "$1"; SECONDARY=1; IXFR=yes; shift ;;
+	--secondary-ixfr-control) form "$1"; SECONDARY=1; IXFR=control; shift ;;
 	--bind-primary) form "$1"; BINDPRIMARY=1; shift ;;
 	--bind-notify-control) form "$1"; BINDPRIMARY=1; BIND_RUN=notify; shift ;;
 	--bind-control) form "$1"; BINDPRIMARY=1; BIND_RUN=refused; shift ;;
@@ -207,6 +231,8 @@ while [ $# -gt 0 ]; do
 	--catalog-cross) form "$1"; PRODUCER=1; PRODUCER_RUN=cross; shift ;;
 	--tsig) form "$1"; TSIG=1; shift ;;
 	--xot) form "$1"; XOT=1; shift ;;
+	--bind-zonemd) form "$1"; ZONEMD=1; shift ;;
+	--bind-zonemd-control) form "$1"; ZONEMD=1; ZONEMD_RUN=off; shift ;;
 	--replies) REPLIES="$2"; shift 2 ;;
 	*) die "unknown option $1" ;;
 	esac
@@ -344,6 +370,17 @@ if [ -n "$LOCALROOT" ]; then
 	exit 0
 fi
 
+# The ZONEMD of a zone of BIND: a run of its own, in bind-zonemd.sh, which takes the helpers of
+# bind-primary.sh.
+if [ -n "$ZONEMD" ]; then
+	# shellcheck source=tools/differential/bind-primary.sh
+	. "$here/bind-primary.sh"
+	# shellcheck source=tools/differential/bind-zonemd.sh
+	. "$here/bind-zonemd.sh"
+	bind_zonemd
+	exit 0
+fi
+
 # BIND as the primary, and this server as its secondary: a run of its own, in bind-primary.sh.
 if [ -n "$BINDPRIMARY" ]; then
 	# shellcheck source=tools/differential/bind-primary.sh
@@ -405,7 +442,8 @@ fi
 
 # BIND: one zone statement per zone it can serve, with the name its zone.toml declares. As a
 # secondary BIND runs in the network of the host, so it listens on loopback alone, on the port of
-# the run. It sends no NOTIFY, has no control channel, sends from 127.0.0.1, and asks for AXFR. It
+# the run. It sends no NOTIFY, has no control channel, sends from 127.0.0.1, and asks for AXFR,
+# apart from --secondary-ixfr, where it asks for IXFR. It
 # takes a NOTIFY from its primary, 127.0.0.1, which is the default of a secondary.
 {
 	echo 'options {'
@@ -416,7 +454,11 @@ fi
 		echo '    transfer-source 127.0.0.1;'
 		echo '    notify-source 127.0.0.1;'
 		echo '    notify no;'
-		echo '    request-ixfr no;'
+		if [ "$IXFR" = yes ]; then
+			echo '    request-ixfr yes;'
+		else
+			echo '    request-ixfr no;'
+		fi
 	else
 		echo '    listen-on port 53 { any; };'
 	fi
@@ -477,9 +519,12 @@ if [ -n "$SECONDARY" ]; then
 	# 127.0.0.1, `-4` keeps it to IPv4, and the check below holds it there. That check reads the
 	# open files of named, which runs as another user and which root in the container can read only
 	# with SYS_PTRACE. The capability reaches no process outside the container.
+	# BIND says at debug level 3 whether the response to an IXFR is incremental.
+	named_args=(-4)
+	[ -z "$IXFR" ] || named_args+=(-d 3)
 	docker run -d --name "$CONTAINER" --network host --cap-add SYS_PTRACE \
 		-v "$SCRATCH/named.conf:/etc/bind/named.conf:ro" \
-		"$IMAGE" -4 >/dev/null || die "BIND did not start"
+		"$IMAGE" "${named_args[@]}" >/dev/null || die "BIND did not start"
 else
 	docker run -d --name "$CONTAINER" \
 		-p "127.0.0.1:$THEIRS:53/udp" -p "127.0.0.1:$THEIRS:53/tcp" \
@@ -522,6 +567,84 @@ notifies() {
 # shellcheck disable=SC2016
 snapshot='for f in /proc/"$1"/fd/*; do printf "fd %s\n" "$(readlink "$f")"; done
 for t in tcp tcp6 udp udp6 raw raw6; do echo "== $t"; cat /proc/net/$t 2>/dev/null; done'
+
+# The lines of BIND about a zone and its incoming transfers, and the lines of this server about the
+# transfers that it sent of it. The text of each log is read whole, so a failed read stops the run.
+bind_xfrin() {
+	local text
+	text=$(docker logs "$CONTAINER" 2>&1) || die "the log of BIND did not read"
+	grep -F -e "transfer of '$1/IN' from 127.0.0.1#$OURS: " -e "zone $1/IN: " <<<"$text" || true
+}
+ours_sent() {
+	sed 's/\x1b\[[0-9;]*m//g' "$SCRATCH/tadoru.log" >"$SCRATCH/sent.log" || die "the log of this server did not read"
+	grep -F 'sent a zone transfer' "$SCRATCH/sent.log" | grep -F "apex=$1." || true
+}
+
+# The lines of LINES after the first one that asks for IXFR from serial BEFORE.
+after_ixfr_request() {
+	awk -v asked="requesting IXFR for serial $2" \
+		'found; substr($0, length($0) - length(asked) + 1) == asked { found = 1 }' <<<"$1"
+}
+
+# Whether LINES, those of BIND about one zone, show that it took the change from serial BEFORE by
+# IXFR and by nothing else. BIND says that it asks and that the response is incremental before it
+# applies the response. Where it rejects the response, its status is a failure, and it takes the
+# change by AXFR at once. So after the request there is one status, a success, and no AXFR.
+ixfr_taken() {
+	local rest
+	rest=$(after_ixfr_request "$1" "$2")
+	grep -q 'got incremental response$' <<<"$rest" &&
+		[ "$(grep -c 'Transfer status: ' <<<"$rest")" = 1 ] &&
+		grep -q 'Transfer status: success$' <<<"$rest" &&
+		! grep -Eq '(requesting [a-z ]*|retrying with |sending )AXFR' <<<"$rest"
+}
+
+# How the change of ZONE from serial BEFORE to AFTER reached BIND. BIND names the serial that it
+# holds when it asks for IXFR, says whether the response is incremental, names the serial that the
+# zone has, and gives the status of the transfer. In the control, BIND asked for AXFR, so no line of
+# either log may show an IXFR.
+ixfr_check() {
+	local zone=$1 before=$2 after=$3 got sent asked incremental
+	# The line of the sender and the end of the transfer can come after the SOA of BIND moved.
+	for _ in $(seq 1 20); do
+		got=$(bind_xfrin "$zone")
+		sent=$(ours_sent "$zone")
+		grep -qF "transferred serial $after" <<<"$(docker logs "$CONTAINER" 2>&1)" &&
+			[ "$(grep -c . <<<"$sent")" -ge 2 ] &&
+			{ [ "$IXFR" = control ] || grep -q 'Transfer status: ' <<<"$(after_ixfr_request "$got" "$before")"; } &&
+			break
+		sleep 0.25
+	done
+	asked="requesting IXFR for serial $before\$"
+	incremental="got incremental response\$"
+	if [ "$IXFR" = control ]; then
+		! grep -Eq "requesting IXFR|$incremental" <<<"$got" && ! grep -qi 'kind="ixfr' <<<"$sent" ||
+			{ echo "$got" >&2; echo "$sent" >&2; die "the control failed: with request-ixfr no, a log shows an IXFR of $zone"; }
+		[ "$(grep -c 'kind="axfr"' <<<"$sent")" -ge 2 ] ||
+			{ echo "$sent" >&2; die "the control failed: this server logged no second AXFR of $zone, for the change"; }
+		echo "the control holds: with request-ixfr no, BIND moved $zone from serial $before to $after, and"
+		echo "neither BIND nor this server logged an IXFR. This server sent the change by AXFR."
+		return
+	fi
+	ixfr_taken "$got" "$before" ||
+		{ echo "$got" >&2; die "BIND did not take the change of $zone from serial $before by IXFR alone"; }
+	# The one AXFR is the first copy.
+	[ "$(grep -c 'kind="axfr"' <<<"$sent")" = 1 ] ||
+		{ echo "$sent" >&2; die "this server did not log exactly one AXFR of $zone"; }
+	log_of_bind_has "zone $zone/IN: transferred serial $after" ||
+		{ echo "$got" >&2; die "BIND logged no transfer of $zone that ends at serial $after"; }
+	grep -E "kind=\"ixfr-incremental\" from=$before .*transport=\"tcp\"|transport=\"tcp\".* kind=\"ixfr-incremental\" from=$before( |\$)" <<<"$sent" >/dev/null ||
+		{ echo "$sent" >&2; die "this server logged no incremental IXFR of $zone over TCP from serial $before"; }
+	grep -E "$asked|$incremental" <<<"$got" | sed "s/^.*transfer of/BIND: transfer of/"
+	docker logs "$CONTAINER" 2>&1 | grep -F "zone $zone/IN: transferred serial $after" | sed "s/^.*zone /BIND: zone /"
+	grep -F 'kind="ixfr-incremental"' <<<"$sent" | sed 's/^.*sent a zone transfer/this server: sent a zone transfer/'
+	echo "BIND: the change of $zone came by IXFR over plain TCP, from serial $before to $after"
+}
+log_of_bind_has() {
+	local text
+	text=$(docker logs "$CONTAINER" 2>&1) || return 1
+	grep -qF "$1" <<<"$text"
+}
 
 if [ -n "$SECONDARY" ]; then
 	# Each zone BIND can serve loads, apart from the one whose rule the control dropped, within
@@ -614,6 +737,8 @@ if [ -n "$SECONDARY" ]; then
 	[ "$(dig +short +norec +time=1 +tries=1 @127.0.0.1 -p "$THEIRS" "notified.$notified" A || true)" = \
 		"${ADDED##* }" ] || die "BIND does not answer the record that the change added"
 	echo "BIND: $notified moved from serial $before to $after, $took whole seconds after the change"
+	[ -z "$IXFR" ] || ixfr_check "$notified" "$before" "$after"
+	[ "$IXFR" != control ] || exit 0
 	echo
 fi
 

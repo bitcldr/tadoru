@@ -1075,9 +1075,10 @@ jobs:
     # cores of the machine it was measured on and more on a runner. The forms of catalog zones add
     # about 3 minutes with BIND as the consumer, where each change waits 33 seconds for the pacing of
     # NOTIFY, and about 5 with BIND as the producer, where each change of a catalog waits 61 seconds
-    # for the gap between two syncs. The form of TSIG adds about 2 minutes and the build of the image
-    # of its tools, and the form of XoT about 20 seconds. No log of a run gave the margin with all of
-    # them, so the limit is 85.
+    # for the gap between two syncs. The forms of IXFR over TCP and of ZONEMD add less than a minute.
+    # The first form of ZONEMD builds the image of the tools, which the form of TSIG uses again. The
+    # form of TSIG adds about 2 minutes, and the form of XoT about 20 seconds. No log of a run gave
+    # the margin with all of them, so the limit is 85.
     timeout-minutes: 85
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1126,6 +1127,12 @@ jobs:
       - name: Check that BIND keeps the old serial when no NOTIFY tells it of a change
         run: ./tools/differential/run.sh --notify-control
 
+      - name: Ask both servers, with BIND a secondary that takes a change by IXFR over TCP
+        run: ./tools/differential/run.sh --secondary-ixfr
+
+      - name: Check that a BIND that asks for AXFR takes no change by IXFR
+        run: ./tools/differential/run.sh --secondary-ixfr-control
+
       - name: Ask both servers, with BIND the primary and this server its secondary
         run: ./tools/differential/run.sh --bind-primary
 
@@ -1134,6 +1141,12 @@ jobs:
 
       - name: Check that a copy stays unloaded when BIND refuses this server
         run: ./tools/differential/run.sh --bind-control
+
+      - name: Load a zone of BIND with a right ZONEMD digest and refuse one with a wrong digest
+        run: ./tools/differential/run.sh --bind-zonemd
+
+      - name: Check that the zone with the wrong digest loads with zonemd off
+        run: ./tools/differential/run.sh --bind-zonemd-control
 
       - name: Ask a local copy of the root and BIND as its authority
         run: ./tools/differential/run.sh --local-root
