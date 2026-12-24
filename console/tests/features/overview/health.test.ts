@@ -730,6 +730,57 @@ test("a secret comes after the zones and before a refusal", () => {
   )
 })
 
+// A list of This node that lets in the whole internet gives one degraded problem for its setting,
+// with every range and every address of its entries, and its link opens the field.
+type Exposure = NonNullable<Health["exposure"]>[number]
+
+test("each list that lets in every public address gives one problem that opens its setting", () => {
+  const exposure: Exposure[] = [
+    { setting: "allow_recursion", address: "192.0.2.1:53", range: "0.0.0.0/0", reason: "every_public_address" },
+    { setting: "allow_recursion", address: "192.0.2.2:53", range: "0.0.0.0/0", reason: "every_public_address" },
+    { setting: "allow_recursion", address: "[2001:db8::1]:53", range: "::/0", reason: "every_public_address" },
+    { setting: "rate_bypass", range: "::/0", reason: "every_public_address" },
+  ]
+  assert.deepEqual(healthProblems({ ...BASE, exposure }, NOW, null), [
+    {
+      key: "overview.health.exposure.allow_recursion",
+      level: "degraded",
+      values: { ranges: "0.0.0.0/0, ::/0", addresses: "192.0.2.1:53, 192.0.2.2:53, [2001:db8::1]:53" },
+      href: "/settings/node/",
+      setting: "allow_recursion",
+    },
+    {
+      key: "overview.health.exposure.rate_bypass",
+      level: "degraded",
+      values: { ranges: "::/0" },
+      href: "/settings/node/",
+      setting: "rate_bypass",
+    },
+  ])
+})
+
+// The default list holds the private ranges, so a server with a public address always gives them.
+test("a private range at a public address gives no problem, and no list gives none", () => {
+  const exposure: Exposure[] = [
+    { setting: "allow_recursion", address: "192.0.2.1:53", range: "10.0.0.0/8", reason: "private_range" },
+  ]
+  assert.deepEqual(healthProblems({ ...BASE, exposure }, NOW, null), [])
+  assert.deepEqual(healthProblems({ ...BASE, exposure: [] }, NOW, null), [])
+})
+
+test("an open list of a setting the console does not know names the setting and opens no field", () => {
+  const setting = laterWord<Exposure["setting"]>("allow_everything")
+  const exposure: Exposure[] = [{ setting, range: "0.0.0.0/0", reason: "every_public_address" }]
+  assert.deepEqual(healthProblems({ ...BASE, exposure }, NOW, null), [
+    {
+      key: "overview.health.exposure.other",
+      level: "degraded",
+      values: { ranges: "0.0.0.0/0", setting: "allow_everything" },
+      href: "/settings/node/",
+    },
+  ])
+})
+
 // The query log. Each state of the server gives one degraded problem, with the words of the server
 // as they come in `detail`, a line of help of its own, and a link to the section "Query log store"
 // of This node. A word of a newer server gets the key and the help of other, with the word.

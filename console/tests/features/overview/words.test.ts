@@ -17,6 +17,7 @@ import { english, laterWord } from "../../helpers.ts"
 type CertificateState = NonNullable<Health["certificates"]>[number]["state"]
 type BlockingState = NonNullable<Health["blocking_disabled"]>["state"]
 type SecretReason = NonNullable<Health["secrets"]>[number]["reason"]
+type ExposureSetting = NonNullable<Health["exposure"]>[number]["setting"]
 type IdentityState = NonNullable<Health["transfer_identity"]>["state"]
 
 // The 15 reasons of an unreadable secret of the node.
@@ -171,6 +172,13 @@ test("each problem that the helpers give has its line of help", () => {
     discovery: { ok: false, local_answer: [], name: "dns.example", sets: [] },
     dnssec: { ok: false },
     last_failure: { revision: 2 } as Health["last_failure"],
+    exposure: (["allow_recursion", "rate_bypass", laterWord<ExposureSetting>("allow_everything")] as const).map(
+      (setting) => ({
+        setting,
+        range: "0.0.0.0/0",
+        reason: "every_public_address" as const,
+      }),
+    ),
     zones: (["off", "stopped", "at_files", "unsettled", "frozen", laterWord("paused")] as const).map((state) => ({
       zone: "example.com.",
       state,
@@ -223,6 +231,9 @@ test("each problem that the helpers give has its line of help", () => {
     "certificate.selfSigned.renewal_failing",
     "zone.stopped",
     "zone.other",
+    "exposure.allow_recursion",
+    "exposure.rate_bypass",
+    "exposure.other",
     "secret.mode",
     "secret.owner",
     "secret.kind",
@@ -236,6 +247,9 @@ test("each problem that the helpers give has its line of help", () => {
   }
   for (const key of helps) assert.equal(typeof english(key), "string", key)
   const table = new Set(OVERVIEW_WORDS.map(([key]) => key))
+  for (const { key } of problems) {
+    if (key.startsWith("overview.health.exposure.")) assert.ok(table.has(key), `the words table has no ${key}`)
+  }
   for (const key of helps) assert.ok(table.has(key), `the words table has no ${key}`)
 })
 

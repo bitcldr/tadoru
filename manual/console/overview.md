@@ -74,6 +74,8 @@ failing, and "Blocking is off until 21:40" needs your attention.
 | "The resolver does not use its local copy of the root ..."  | The copy of the root zone is out of use for more than 15 minutes for a fault, so the resolver asks the root servers            |
 | "The zone partner has no copy yet, so it cannot answer"     | A secondary zone waits for its first copy from its primaries                                                                   |
 | "The copy of the zone partner expired, so it cannot answer" | No primary answered for too long, so the old copy no longer serves                                                             |
+| "The resolver answers every address on the internet"        | "Who can use the resolver" lets in the whole internet, and the server listens at a public address                              |
+| "No rate limit holds any address on the internet"           | "No rate limit for" holds the whole internet, so no limit holds any client                                                     |
 | "A change was refused"                                      | The server refused the last change of its settings                                                                             |
 | "The query log is off: the runtime root is not on a tmpfs"  | The server answers DNS, but it records no query and no statistic                                                               |
 | "The query log in memory records nothing now: ..."          | An earlier server: the query log in memory has no room for now, and drops each new row                                         |
@@ -169,6 +171,15 @@ certificate fails its transfers until then, and every other answer still works. 
 reason in gray under the problem, with the paths under the state root. The gray line after it says
 how to fix it. Its link opens the row "Transfer identity" on the This node page, where an admin can
 replace the identity.
+
+Two lists of the This node page can let in the whole internet by mistake: "Who can use the
+resolver" and "No rate limit for". When one of them does, the panel says so, and the problem needs
+your attention. The gray line names the ranges that let everybody in, and for the resolver the
+public addresses where the server listens. The server still answers as the list says. The link opens
+the list, where an admin can make it shorter. If you run a public resolver on purpose, the problem
+stays, and you do not have to do anything. A private range, such as `10.0.0.0/8`, is not a problem
+here. The server manual says more about
+these lists in [A listener at a global address](../server/configuration.md#a-listener-at-a-global-address).
 
 The query log and the statistics of the overview live on the disk of the state root, or in memory,
 as "Where the query log lives" on the This node page chooses. When the query log cannot record,

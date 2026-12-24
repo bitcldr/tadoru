@@ -739,6 +739,21 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
     "overview.health.help.transferIdentity.other",
     "Look at the log of the server. Each secondary zone that shows the client certificate fails its transfers until then.",
   ],
+  ["overview.health.exposure.allow_recursion", "The resolver answers every address on the internet"],
+  ["overview.health.exposure.rate_bypass", "No rate limit holds any address on the internet"],
+  ["overview.health.exposure.other", "The setting {{setting}} lets in every address on the internet"],
+  [
+    "overview.health.help.exposure.allow_recursion",
+    'The list "Who can use the resolver" in This node allows {{ranges}}, and the server listens at {{addresses}}. So strangers can make this server resolve names, for example to flood somebody else with its answers. Allow only the networks of your own devices, such as 192.168.0.0/16. If you run a public resolver on purpose, you do not have to do anything.',
+  ],
+  [
+    "overview.health.help.exposure.rate_bypass",
+    'The list "No rate limit for" in This node holds {{ranges}}, so one client can send as many queries as it likes and make the server slow for your devices. Keep only the addresses that need it, such as a monitoring machine.',
+  ],
+  [
+    "overview.health.help.exposure.other",
+    "A newer server names a setting that this console does not know. It holds {{ranges}}. The log of the server says more.",
+  ],
   ["overview.health.telemetry.off.not_linux", "The query log is off: a query log in memory needs Linux"],
   ["overview.health.telemetry.off.no_store_id", "The query log is off: its store in memory has no id"],
   ["overview.health.telemetry.off.place_unread", "The query log is off: the file telemetry.place does not read"],

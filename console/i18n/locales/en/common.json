@@ -1983,6 +1983,11 @@
         "renamed": "The device of the listener {{listener}} in \"$t(settingsFields.node.{{setting}}.label, {\"defaultValue\": \"{{setting}}\"})\" is named {{name}} now. Sockets on it: {{sockets}} of {{total}}",
         "other": "The listener {{listener}} in \"$t(settingsFields.node.{{setting}}.label, {\"defaultValue\": \"{{setting}}\"})\" is in the state {{state}}. Sockets in that state: {{sockets}} of {{total}}"
       },
+      "exposure": {
+        "allow_recursion": "The resolver answers every address on the internet",
+        "rate_bypass": "No rate limit holds any address on the internet",
+        "other": "The setting {{setting}} lets in every address on the internet"
+      },
       "help": {
         "blocklists": "A list that serves no rules blocks nothing. For example, the address of the list is wrong, or the server has not read the list yet. Blocklists shows the state of each list.",
         "blockingOff": "Devices get the real answer for every name, also for ads and trackers. The switch at the top of the page turns blocking on again.",
@@ -2081,6 +2086,11 @@
             "other": "A newer server gives a state that this console does not know. The log of the server names the old place."
           },
           "restart": "A change of \"Where the query log lives\" or of \"Memory for the query log\" waits for a restart. Until then, the query log and the statistics stay where they started, and DNS answers as before. After a change of place, the copy at the old place stays until you delete it, and this icon names it."
+        },
+        "exposure": {
+          "allow_recursion": "The list \"Who can use the resolver\" in This node allows {{ranges}}, and the server listens at {{addresses}}. So strangers can make this server resolve names, for example to flood somebody else with its answers. Allow only the networks of your own devices, such as 192.168.0.0/16. If you run a public resolver on purpose, you do not have to do anything.",
+          "rate_bypass": "The list \"No rate limit for\" in This node holds {{ranges}}, so one client can send as many queries as it likes and make the server slow for your devices. Keep only the addresses that need it, such as a monitoring machine.",
+          "other": "A newer server names a setting that this console does not know. It holds {{ranges}}. The log of the server says more."
         },
         "device": {
           "gone": "A listener with a device, such as 192.0.2.1:53@wg0, answers only the queries that arrive on that device. The device that these sockets, the doors of the listener, were bound to is gone, and no device has its name. So they take no query. For example, wg-quick down removed it, or it moved to another network namespace. Restart the server once the device is back. A save of the settings does not bind the listener again.",

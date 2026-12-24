@@ -184,6 +184,12 @@ const LISTEN_SETTINGS = new Set<string>([
   "http3_listen",
 ] satisfies ListenerDevice["setting"][])
 
+type Exposure = NonNullable<Health["exposure"]>[number]
+
+// The lists of node.toml that can let in the whole internet, each with its line and its line of help.
+// Each is a setting of This node. A setting of a newer server gets `other`, with no field to open.
+const EXPOSURE_SETTINGS = new Set<string>(["allow_recursion", "rate_bypass"] satisfies Exposure["setting"][])
+
 // The states of a zone that takes no update, each with its line of help: a
 // zone turned off answers no name, a stopped zone answers SERVFAIL, and the
 // others answer from their files or as before. A newer state gets `other`.
@@ -263,6 +269,7 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
   if (health.tsig_keys) problems.push(tsigKeysProblem(health.tsig_keys.reason))
   if (health.transfer_identity) problems.push(transferIdentityProblem(health.transfer_identity))
   for (const device of health.listener_devices ?? []) problems.push(deviceProblem(device))
+  problems.push(...exposureProblems(health.exposure ?? []))
   if (health.telemetry) problems.push(...telemetryProblems(health.telemetry))
   // A later change that works clears a refusal, so only a refusal above the
   // running revision is a problem.
@@ -646,6 +653,30 @@ function deviceProblem(device: ListenerDevice): HealthProblem {
     href: "/settings/node/",
     ...(LISTEN_SETTINGS.has(device.setting) ? { setting: device.setting } : {}),
   }
+}
+
+// The lists that let in every public address, one problem for each setting. The server gives an entry
+// for each family and each address, and one row names them all. A private range is no problem here:
+// the default list holds them, so the icon would warn for ever on each server with a public address.
+function exposureProblems(exposure: readonly Exposure[]): HealthProblem[] {
+  const open = exposure.filter((entry) => entry.reason === "every_public_address")
+  return [...new Set(open.map((entry) => entry.setting))].map((setting) => {
+    const entries = open.filter((entry) => entry.setting === setting)
+    const listed = (values: (string | undefined)[]) =>
+      [...new Set(values.filter((value) => value !== undefined))].join(", ")
+    const known = EXPOSURE_SETTINGS.has(setting)
+    const values: Record<string, string> = { ranges: listed(entries.map((entry) => entry.range)) }
+    const addresses = listed(entries.map((entry) => entry.address))
+    if (setting === "allow_recursion") values.addresses = addresses
+    if (!known) values.setting = setting
+    return {
+      key: `overview.health.exposure.${known ? setting : "other"}`,
+      level: "degraded",
+      values,
+      href: "/settings/node/",
+      ...(known ? { setting } : {}),
+    }
+  })
 }
 
 // The words that sum up the problems: the title of the popup of the status
