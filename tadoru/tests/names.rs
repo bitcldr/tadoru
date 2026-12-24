@@ -20,12 +20,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+#[path = "hook_gates/lexer.rs"]
+mod lexer;
 #[allow(dead_code)]
 #[path = "hook_gates/structure.rs"]
 mod structure;
 
+use lexer::{Kind, collect, lex};
 use structure::{File, Frame, Item};
 
 const BASELINE: &str = "tests/names/baseline.tsv";
@@ -391,124 +394,4 @@ fn a_glob_a_new_row_and_a_stale_row_fail_with_what_to_do() {
     }
     let plain = found_in(&[sources[1], ("crates/c/src/lib.rs", "pub struct Shared;\n")]);
     assert_eq!(problem(&plain, "root\tShared\tb c\n"), None);
-}
-
-/// The Rust files under `directory`, but not the build output or the fuzz workspaces. The
-/// structure asks its parent for this and for [`lex`].
-fn collect(directory: &Path, files: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
-        let (path, name) = (entry.path(), entry.file_name());
-        if path.is_dir() {
-            if name != "target" && name != "fuzz" {
-                collect(&path, files);
-            }
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            files.push(path);
-        }
-    }
-}
-
-/// How the lexer sees a byte of the source.
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Code,
-    /// A string or a char literal, with its quotes.
-    Literal,
-}
-
-/// `source` without its comments, and the kind of each byte of the result. The newlines of a
-/// comment stay, so a line number is still the line of the source.
-fn lex(source: &str) -> (String, Vec<Kind>) {
-    let (mut flat, mut kinds) = (String::with_capacity(source.len()), Vec::new());
-    let mut rest = source;
-    // Plain code runs up to the next byte that can open a comment or a literal.
-    while let Some(run) = rest.bytes().position(|b| matches!(b, b'/' | b'"' | b'\'')) {
-        flat.push_str(&rest[..run]);
-        kinds.resize(flat.len(), Kind::Code);
-        rest = &rest[run..];
-        let line = rest.starts_with("//");
-        if line || rest.starts_with("/*") {
-            let end = match line {
-                true => rest.find('\n').unwrap_or(rest.len()),
-                false => comment(rest),
-            };
-            let (gone, after) = rest.split_at(end);
-            flat.push_str(&"\n".repeat(gone.matches('\n').count()));
-            kinds.resize(flat.len(), Kind::Code);
-            rest = after;
-            continue;
-        }
-        let (end, kind) = literal(rest, &flat).map_or((1, Kind::Code), |end| (end, Kind::Literal));
-        flat.push_str(&rest[..end]);
-        kinds.resize(flat.len(), kind);
-        rest = &rest[end..];
-    }
-    flat.push_str(rest);
-    kinds.resize(flat.len(), Kind::Code);
-    (flat, kinds)
-}
-
-/// The length of the block comment at the start of `text`, with the comments inside it.
-fn comment(text: &str) -> usize {
-    let (mut depth, mut at) = (0_usize, 0);
-    while let Some(found) = text[at..].find(['/', '*']) {
-        at += found;
-        match text.as_bytes().get(at..at + 2) {
-            Some(b"/*") => (depth, at) = (depth + 1, at + 2),
-            Some(b"*/") => (depth, at) = (depth - 1, at + 2),
-            _ => at += 1,
-        }
-        if depth == 0 {
-            return at;
-        }
-    }
-    text.len()
-}
-
-/// The length of the literal that the quote at the start of `text` opens after the code `before`,
-/// or `None` where the quote opens a lifetime.
-fn literal(text: &str, before: &str) -> Option<usize> {
-    if let Some(body) = text.strip_prefix('"') {
-        // The word before the hashes of a raw string is `r`, `br` or `cr`.
-        let word = before.trim_end_matches('#');
-        let last = word.rsplit(|c: char| !(c.is_alphanumeric() || c == '_'));
-        if matches!(last.take(1).collect::<String>().as_str(), "r" | "br" | "cr") {
-            let close = format!("\"{}", "#".repeat(before.len() - word.len()));
-            let end = body.find(&close);
-            return Some(end.map_or(text.len(), |at| 1 + at + close.len()));
-        }
-        let mut bytes = text.bytes().enumerate().skip(1);
-        while let Some((at, byte)) = bytes.next() {
-            match byte {
-                b'\\' => {
-                    bytes.next();
-                }
-                b'"' => return Some(at + 1),
-                _ => {}
-            }
-        }
-        return Some(text.len());
-    }
-    // The first char after the quote, or the one after a `\`, can be a quote and closes nothing.
-    let escaped = text.starts_with("'\\");
-    let held = text.chars().nth(1 + usize::from(escaped))?.len_utf8() + usize::from(escaped);
-    let close = 1 + held + text.get(1 + held..)?.find('\'')?;
-    (escaped || close == 1 + held).then_some(close + 1)
-}
-
-/// The lexer leaves the code beside a comment and a literal in its place. Breaks: a lifetime read
-/// as a char, a raw string read as a plain one, and a comment that ends at its first `*/`.
-#[test]
-fn the_lexer_tells_code_from_comments_and_literals() {
-    let source = "a::<'x>('\"', '\\'', 'é', '\\u{e9}') /* 1 /* 2 */\n3 */ \
-                  b(r#\"c\" // \"#, \"\\\"d\") // e\nf";
-    let (flat, kinds) = lex(source);
-    let code: String = flat
-        .char_indices()
-        .map(|(at, c)| if kinds[at] == Kind::Code { c } else { '.' })
-        .collect();
-    assert_eq!(
-        code,
-        "a::<'x>(..., ...., ..., ........) \n b(r#........., .....) \nf"
-    );
 }
