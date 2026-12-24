@@ -314,6 +314,7 @@ fn uses() -> Vec<(&'static str, usize, &'static str)> {
         ("crates/state/src/state_file/tests.rs", 1, TEST),
         ("crates/state/src/witness/start/tests.rs", 3, TEST),
         ("tadoru/src/cli/tests/restore_mac.rs", 3, TEST),
+        ("tadoru/src/cli/tests/restore_takeover.rs", 1, TEST),
         ("tadoru/tests/downgrade.rs", 4, TEST),
         ("tadoru/tests/rewrite.rs", 3, TEST),
         ("tadoru/tests/start_order.rs", 1, TEST),

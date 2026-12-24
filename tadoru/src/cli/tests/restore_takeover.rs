@@ -749,3 +749,308 @@ fn a_preview_with_no_tree_over_a_marker_promises_no_list() {
     assert!(said.contains(&marker.display().to_string()), "{said}");
     assert!(!said.contains("the list of the redactions"), "{said}");
 }
+
+/// The environment of the child of [`a_death_at_each_stop_of_a_takeover_loses_nothing`]: the
+/// folder of its roots, and its archive.
+const CHILD_ROOT: &str = "TADORU_TEST_TAKEOVER_CHILD_ROOT";
+const CHILD_ARCHIVE: &str = "TADORU_TEST_TAKEOVER_CHILD_ARCHIVE";
+
+/// A run of `archive` that replaces a restore, in a child process of this test, which ends itself
+/// at `step` with no unwind and no clean-up, as a crash there would.
+fn taken_over_and_died_at(dir: &Path, archive: &Path, step: &str) {
+    use std::os::unix::process::ExitStatusExt as _;
+    let ended = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "cli::tests::restore_takeover::a_death_at_each_stop_of_a_takeover_loses_nothing",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD_ROOT, dir)
+        .env(CHILD_ARCHIVE, archive)
+        .env("TADORU_TEST_RESTORE_ABORT", step)
+        .output()
+        .unwrap();
+    assert_eq!(ended.status.signal(), Some(6), "{step}: {ended:?}");
+    assert!(
+        String::from_utf8_lossy(&ended.stderr).contains(&format!("reached {step}")),
+        "{step}: {ended:?}"
+    );
+}
+
+/// A run that replaces the restore of another archive and dies at each stop: before its mark,
+/// after the sync of its temporary; after its mark is durable; after its publication; and after the
+/// removal of its mark at the end. Before its mark,
+/// the mark of A keeps its bytes, its list inside, and a run that replaces it again finishes.
+/// After its mark, a run again of B finishes, and says the list of A stripped. After the end, no
+/// mark stands, and a run of B runs as a first run. Break: write the mark in place, which the death
+/// before the rename shows.
+#[test]
+fn a_death_at_each_stop_of_a_takeover_loses_nothing() {
+    if let (Ok(dir), Ok(archive)) = (std::env::var(CHILD_ROOT), std::env::var(CHILD_ARCHIVE)) {
+        let dir = PathBuf::from(dir);
+        let decided = |name: &str| Decided {
+            path: dir.join(name),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        let _ = taken_over(&roots, Path::new(&archive), true);
+        panic!("the child did not end at its step");
+    }
+    let of_b = |b: &Path| state::backup::fingerprint(&state::backup::manifest_of(b).unwrap());
+    for step in [
+        "mark:partial",
+        "mark:written",
+        "after the publication",
+        "finished:unlinked",
+    ] {
+        let (dir, roots, a, b) = a_node_with_two_archives();
+        cut_at(&roots, &a, &Cut::Files);
+        let of_a = mark_bytes(&roots);
+        taken_over_and_died_at(dir.path(), &b, step);
+        match step {
+            "mark:partial" => {
+                assert_eq!(mark_bytes(&roots), of_a, "{step}");
+                let (ran, said) = taken_over(&roots, &b, true);
+                ran.unwrap_or_else(|error| panic!("{step}: {error}\n{said}"));
+                assert!(said.contains(STRIPPED), "{step}: {said}");
+            }
+            "finished:unlinked" => {
+                assert!(!state::backup::unfinished(&roots.state.path), "{step}");
+                assert!(!list_of(&roots).exists(), "{step}");
+                let (ran, said) = restored(&roots, &b, true);
+                ran.unwrap_or_else(|error| panic!("{step}: {error}\n{said}"));
+            }
+            _ => {
+                assert_eq!(marked(&roots), of_b(&b), "{step}");
+                let (ran, said) = restored(&roots, &b, true);
+                ran.unwrap_or_else(|error| panic!("{step}: {error}\n{said}"));
+                assert!(said.contains(STRIPPED), "{step}: {said}");
+            }
+        }
+        assert!(!state::backup::unfinished(&roots.state.path), "{step}");
+        assert!(!list_of(&roots).exists(), "{step}");
+    }
+}
+
+/// The chains A, B, A, each placing a tree: B replaces A after A's files and stops before its own
+/// files, or after its publication, then A replaces B. In each chain A says the first read word for
+/// word, every line of it, and B says it stripped. At the stop before B's files, the words say
+/// that a restore may have started to replace the query log, and nothing of a tree placed. No run
+/// says a list that it read itself. Breaks: a fresh read at each run that replaces a restore; the
+/// words that a restore placed the query log.
+#[test]
+fn a_chain_of_takeovers_keeps_the_first_read() {
+    use crate::cli::restore::RESTORE_STOPS_AT;
+    for stop in ["before the files", "after the publication"] {
+        let (_dir, roots, a, b) = a_node_with_two_archives();
+        let first = cut_at(&roots, &a, &Cut::Files);
+        super::restore_tree::every_line_in(&first);
+        RESTORE_STOPS_AT.with(|at| at.set(Some(stop)));
+        let (ran, said_b) = taken_over(&roots, &b, true);
+        RESTORE_STOPS_AT.with(|at| at.set(None));
+        assert!(
+            ran.unwrap_err().contains("a test stopped the restore"),
+            "{stop}"
+        );
+        assert!(said_b.contains(STRIPPED), "{stop}: {said_b}");
+        assert!(!said_b.contains(KEPT), "{stop}: {said_b}");
+        assert!(!said_b.contains("placed the query log"), "{stop}: {said_b}");
+        let (ran, said_a) = taken_over(&roots, &a, true);
+        ran.unwrap_or_else(|error| panic!("{stop}: {error}\n{said_a}"));
+        assert!(said_a.contains(KEPT), "{stop}: {said_a}");
+        assert!(!said_a.contains(STRIPPED), "{stop}: {said_a}");
+        super::restore_tree::every_line_in(&said_a);
+        assert!(!state::backup::unfinished(&roots.state.path), "{stop}");
+    }
+}
+
+/// The state root of `roots` under a mark of the restore of `a`, which a first run of `a` left after
+/// its files.
+fn under_the_mark_of(roots: &Roots, a: &Path) -> Vec<u8> {
+    cut_at(roots, a, &Cut::Files);
+    mark_bytes(roots)
+}
+
+/// The refusals after the claim of a run that replaces a restore, each at the level of the binary
+/// with its words, "Nothing was replaced", and the mark and the state file as they were: a file
+/// that the run leaves sealed, an archive with no accounts and one with no ledger, each run whole,
+/// and the marker of a publication of a third archive. Before the claim, a state root of the layout of an
+/// older build refuses with nothing changed. Breaks: the arm of each taken out.
+#[test]
+fn each_refusal_of_a_takeover_after_its_claim_says_what_to_do() {
+    let state_file = |roots: &Roots| std::fs::read(roots.state.path.join(state::STATE_FILE)).ok();
+
+    // A file left sealed: an archive with a passphrase, run with none.
+    let (dir, roots, a, _b) = a_node_with_two_archives();
+    let passphrase = dir.path().join("passphrase");
+    std::fs::write(&passphrase, "a long enough passphrase").unwrap();
+    let sealed = dir.path().join("sealed.tar.gz");
+    backup(
+        &roots,
+        Some(sealed.clone()),
+        true,
+        Some(&passphrase),
+        "0.1.0",
+    )
+    .unwrap();
+    let of_a = under_the_mark_of(&roots, &a);
+    let before = state_file(&roots);
+    let (ran, _) = taken_over(&roots, &sealed, true);
+    let refused = ran.unwrap_err();
+    assert!(
+        refused.contains("can only be replaced by an archive that this run opens whole")
+            && refused.contains("Give the passphrase file of this archive")
+            && refused.contains("Nothing was replaced"),
+        "{refused}"
+    );
+    assert_eq!(mark_bytes(&roots), of_a);
+    assert_eq!(state_file(&roots), before);
+
+    // No accounts, and no ledger: B rewritten with no such entry, each through the whole run.
+    for (entry, words) in [
+        (state::backup::accounts_entry(), "no part with the accounts"),
+        (state::backup::ledger_entry(), "no part with the ledger"),
+    ] {
+        let (dir, roots, a, b) = a_node_with_two_archives();
+        let of_a = under_the_mark_of(&roots, &a);
+        let before = state_file(&roots);
+        let crafted = dir.path().join("crafted.tar.gz");
+        state::backup::older_archive::rewritten(&b, &crafted, None, |state, manifest| {
+            manifest.entries.retain(|found| found.path != entry);
+            let _ = std::fs::remove_file(state.join(&entry));
+        });
+        let (ran, _) = taken_over(&roots, &crafted, true);
+        let refused = ran.unwrap_err();
+        assert!(
+            refused.contains(words)
+                && refused.contains("Use an archive of tadoru backup of this build")
+                && refused.contains("Nothing was replaced"),
+            "{refused}"
+        );
+        assert_eq!(mark_bytes(&roots), of_a);
+        assert!(!roots.state.path.join(state::publish::MARKER).exists());
+        assert_eq!(state_file(&roots), before);
+    }
+
+    // The marker of a publication of a third archive, under the mark of A.
+    let (dir, roots, a, b) = a_node_with_two_archives();
+    let c = dir.path().join("c.tar.gz");
+    // A second later, so its manifest, and its fingerprint, differ from those of B.
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    backup(&roots, Some(c.clone()), true, None, "0.1.0").unwrap();
+    let print =
+        |path: &Path| state::backup::fingerprint(&state::backup::manifest_of(path).unwrap());
+    assert_ne!(print(&c), print(&b));
+    cut_at(&roots, &c, &Cut::Publication);
+    let pinned = state::backup::PinnedRoot::open(&roots.state.path).unwrap();
+    let node = state::backup::marked_node_witness(&pinned)
+        .unwrap()
+        .unwrap();
+    let manifest = state::backup::manifest_of(&a).unwrap();
+    state::backup::mark_unfinished(&pinned, &a, &manifest, &[], node).unwrap();
+    let of_a = mark_bytes(&roots);
+    let marker = roots.state.path.join(state::publish::MARKER);
+    let held = std::fs::read(&marker).unwrap();
+    let before = state_file(&roots);
+    let (ran, _) = taken_over(&roots, &b, true);
+    let refused = ran.unwrap_err();
+    assert!(
+        refused.contains("is between its steps")
+            && refused.contains("move the state root aside and keep it")
+            && refused.contains("Nothing was replaced"),
+        "{refused}"
+    );
+    assert_eq!(mark_bytes(&roots), of_a);
+    assert_eq!(std::fs::read(&marker).unwrap(), held);
+    assert_eq!(state_file(&roots), before);
+
+    // The layout of an older build: a store of its own and no state file.
+    let (_dir, roots, a, b) = a_node_with_two_archives();
+    let of_a = under_the_mark_of(&roots, &a);
+    let aside = roots.state.path.join("state.sqlite.kept");
+    std::fs::rename(roots.state.path.join(state::STATE_FILE), &aside).unwrap();
+    let older = roots.state.path.join(state::older_build::CONTROL);
+    std::fs::write(&older, b"an older store").unwrap();
+    let (ran, _) = taken_over(&roots, &b, true);
+    let refused = ran.unwrap_err();
+    assert!(
+        refused.contains("a store of a build before the state file")
+            && refused.contains("make an empty one, and restore this archive into it")
+            && refused.contains("Nothing was changed"),
+        "{refused}"
+    );
+    assert_eq!(mark_bytes(&roots), of_a);
+    assert!(older.exists() && aside.exists());
+}
+
+/// The lines of the list of the redactions in `said`, as a run says them.
+fn list_lines(said: &str) -> Vec<&str> {
+    said.lines().filter(|line| line.starts_with("- ")).collect()
+}
+
+/// A plain A stopped in its publication after the move of the state file, then a takeover by B
+/// that dies after it finished that publication and before it read the list: the marker of A is
+/// gone and the mark of A keeps its bytes. A takeover again says the list whole, line for line the
+/// list that a preview of B says on a node of the same records with no mark. Break: the list read
+/// before the finish.
+#[test]
+fn a_death_between_the_finish_and_the_list_loses_no_redaction() {
+    let plain_cut = |roots: &Roots, dir: &Path| {
+        let plain = dir.join("plain.tar.gz");
+        backup(roots, Some(plain.clone()), false, None, "0.1.0").unwrap();
+        state::publish::stop_after_the_move_of_the_file();
+        let (ran, _) = restored(roots, &plain, true);
+        assert!(ran.is_err());
+    };
+    let (twin_dir, twin, _a, twin_b) = a_node_with_two_archives();
+    let (_, said) = restored(&twin, &twin_b, false);
+    let expected: Vec<String> = list_lines(&said).into_iter().map(str::to_owned).collect();
+    assert!(!expected.is_empty(), "{said}");
+    drop(twin_dir);
+
+    let (dir, roots, _a, b) = a_node_with_two_archives();
+    plain_cut(&roots, dir.path());
+    let marker = roots.state.path.join(state::publish::MARKER);
+    assert!(marker.exists());
+    let of_a = mark_bytes(&roots);
+    taken_over_and_died_at(dir.path(), &b, "after the finish");
+    assert!(!marker.exists());
+    assert_eq!(mark_bytes(&roots), of_a);
+    let (ran, said) = taken_over(&roots, &b, true);
+    ran.unwrap_or_else(|error| panic!("{error}\n{said}"));
+    assert_eq!(list_lines(&said), expected, "{said}");
+}
+
+/// The archive of the run, written over in place with the bytes of A while the run waits for its
+/// claim, keeps its inode, so the held file reads A: the stage reads another manifest than the
+/// first look, and the run refuses with nothing replaced. Break: no compare of the two manifests.
+#[test]
+fn an_archive_written_over_while_the_run_waits_refuses() {
+    use std::os::unix::fs::MetadataExt as _;
+    let (_dir, roots, a, b) = a_node_with_two_archives();
+    cut_at(&roots, &a, &Cut::Files);
+    let of_a = mark_bytes(&roots);
+    let inode = std::fs::metadata(&b).unwrap().ino();
+    let (from, to) = (a.clone(), b.clone());
+    let run: Box<dyn FnMut()> = Box::new(move || {
+        std::fs::write(&to, std::fs::read(&from).unwrap()).unwrap();
+    });
+    crate::cli::restore::RESTORE_RUNS_AT
+        .with(|runs| *runs.borrow_mut() = Some(("after the claim", run)));
+    let (ran, _) = taken_over(&roots, &b, true);
+    crate::cli::restore::RESTORE_RUNS_AT.with(|runs| *runs.borrow_mut() = None);
+    assert_eq!(std::fs::metadata(&b).unwrap().ino(), inode);
+    let refused = ran.unwrap_err();
+    assert!(
+        refused.contains("the archive changed while this run waited for the claim")
+            && refused.contains("Nothing was replaced"),
+        "{refused}"
+    );
+    assert_eq!(mark_bytes(&roots), of_a);
+    assert!(!roots.state.path.join(state::publish::MARKER).exists());
+}
