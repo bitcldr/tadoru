@@ -26,6 +26,7 @@ import {
   switchWord,
 } from "@/features/zones/record-expiry"
 import { transfersEdit } from "@/features/zones/transfers/transfers"
+import { UnknownLines } from "@/features/zones/unknown-lines"
 import { useThawFocus } from "@/features/zones/use-thaw-focus"
 import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
 
@@ -117,7 +118,7 @@ type Shown =
   | { kind: "none" }
   | { kind: "moved"; revision: number | null }
   | { kind: "refused"; problem: Problem; onField: boolean }
-  | { kind: "unknown"; body: RecordExpiryBody }
+  | { kind: "unknown"; body: RecordExpiryBody; problem: Problem }
 
 type FormProps = {
   onClose: () => void
@@ -176,7 +177,7 @@ function RecordExpiryForm({ onClose, read, tag, saving, onSave }: FormProps) {
         setView("form")
         return focusOn(step.onField ? SWITCH_ID : PROBLEM_ID)
       case "unknown":
-        setShown({ kind: "unknown", body })
+        setShown({ kind: "unknown", body, problem: step.problem })
         return focusOn(UNKNOWN_ID)
       case "aborted":
         return
@@ -198,9 +199,7 @@ function RecordExpiryForm({ onClose, read, tag, saving, onSave }: FormProps) {
         <FormDrawerBody className="gap-3">
           {movedLine}
           {shown.kind === "unknown" ? (
-            <p id={UNKNOWN_ID} tabIndex={-1} role="alert" className="text-crimson text-sm outline-none">
-              {t("zones.edit.unknown")}
-            </p>
+            <UnknownLines id={UNKNOWN_ID} words={t("zones.edit.unknown")} problem={shown.problem} />
           ) : null}
           {change !== null ? (
             <div

@@ -46,6 +46,7 @@ import {
 } from "@/features/zones/ns-ttl"
 import { SchemeChoice } from "@/features/zones/scheme-choice"
 import { transfersEdit } from "@/features/zones/transfers/transfers"
+import { UnknownLines } from "@/features/zones/unknown-lines"
 import { useDraftTag } from "@/features/zones/use-draft-tag"
 import { useThawFocus } from "@/features/zones/use-thaw-focus"
 import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
@@ -166,7 +167,7 @@ type Shown =
   | { kind: "none" }
   | { kind: "moved"; revision: number | null }
   | { kind: "refused"; problem: Problem; field: DefaultsKey | null }
-  | { kind: "unknown"; body: DefaultsBody }
+  | { kind: "unknown"; body: DefaultsBody; problem: Problem }
 
 type FormProps = {
   onClose: () => void
@@ -247,7 +248,7 @@ function DefaultsForm({ onClose, read, keys, tag, limits, saving, onSave }: Form
         setView("form")
         return focusOn(fieldFocus(step.field ?? null))
       case "unknown":
-        setShown({ kind: "unknown", body })
+        setShown({ kind: "unknown", body, problem: step.problem })
         return focusOn(UNKNOWN_ID)
       case "aborted":
         return
@@ -269,9 +270,7 @@ function DefaultsForm({ onClose, read, keys, tag, limits, saving, onSave }: Form
         <FormDrawerBody className="gap-3">
           {movedLine}
           {shown.kind === "unknown" ? (
-            <p id={UNKNOWN_ID} tabIndex={-1} role="alert" className="text-crimson text-sm outline-none">
-              {t("zones.edit.unknown")}
-            </p>
+            <UnknownLines id={UNKNOWN_ID} words={t("zones.edit.unknown")} problem={shown.problem} />
           ) : null}
           {changes.length > 0 ? (
             <ul id={REVIEW_ID} tabIndex={-1} className="divide-y rounded-lg border text-sm outline-none">

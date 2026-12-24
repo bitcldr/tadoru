@@ -22,6 +22,7 @@ import {
   type MemberStep,
   type OtherCatalogs,
 } from "@/features/zones/catalog/catalog"
+import { hasWords } from "@/features/zones/unknown-outcome"
 import { useDraftTag } from "@/features/zones/use-draft-tag"
 
 const PROBLEM_ID = "add-member-problem"
@@ -79,7 +80,7 @@ type Shown =
   | { kind: "form"; text: Problem | Phrase; place: MemberPlace }
   | { kind: "review"; problem: Problem }
   | { kind: "moved" }
-  | { kind: "unknown" }
+  | { kind: "unknown"; problem: Problem }
 
 function AddMemberForm(props: FormProps) {
   const { open, onClose, catalog, catalogName, list, others, onRetry, retrying, tag, saving } = props
@@ -156,7 +157,7 @@ function AddMemberForm(props: FormProps) {
       case "review":
         return setShown({ kind: "review", problem: step.problem })
       case "unknown":
-        return setShown({ kind: "unknown" })
+        return setShown({ kind: "unknown", problem: step.problem })
       case "aborted":
         return
     }
@@ -171,7 +172,9 @@ function AddMemberForm(props: FormProps) {
         ? { key: "zones.catalog.reviewFailed", values: { name: reviewName } }
         : { key: "zones.catalog.reviewLoading", values: {} }
     const refusal: WriteRefusal | null =
-      shown.kind === "review" ? { problem: shown.problem, field: false, phrase: null } : null
+      shown.kind === "review" || (shown.kind === "unknown" && hasWords(shown.problem))
+        ? { problem: shown.problem, field: false, phrase: null }
+        : null
     const notice: WriteNotice | null =
       shown.kind === "moved"
         ? { phrase: { key: "zones.catalog.moved", values: {} } }

@@ -1165,9 +1165,9 @@ No answer of the check stops "Save changes". Click "Save changes":
   compares your values with revision 46." A setting that you did not change takes the value of
   the other change. A setting that you changed keeps your value, and the review shows the value
   of the other change as its old value. For a list, read "Added" and "Removed" again. For example, a
-  rule that the other change took out shows under "Added" if your list still has it. A second click
-  on "Save changes" then writes your value over the other change. The first save never does that,
-  also where the page read the other change before your click.
+  rule that the other change took out shows under "Added" if your list still has it. The next
+  "Save changes" then writes your value over the other change. Nothing writes over it before the check
+  or the save says that it came first, also where the page read the other change before your click.
 - The zone is frozen. The panel closes with the toast "Thaw the zone first." The line "Thaw the
   zone first." takes the place of "Edit", and the focus goes to it.
 - The zone is gone. The toast says "home.arpa is gone. Another change removed it.", and the page
@@ -1177,7 +1177,8 @@ No answer of the check stops "Save changes". Click "Save changes":
   the fields.
 - The server does not say whether it saved. The review stays and says so. Click "Save changes"
   again to ask: it sends the same change again, and the server gives its first answer. The same
-  change cannot apply twice. If it did not land and another change came since, the server refuses it,
+  change cannot apply twice. If something stops the next try, such as a right that you lost, the words
+  of the server show under that line. If it did not land and another change came since, the server refuses it,
   and the form says that another change came first.
 
 "Cancel" and the other ways to close work as in "Add zone": with a change, the first one turns
@@ -1278,9 +1279,9 @@ words of the server at the field. Click "Save changes". The toast of a save that
 with these differences. If another change of these rules or of the aging came first, your change cannot
 go, because it can bring back a rule that somebody took out. Your text stays on the page, so you can
 copy it. Click "Start from the current rules" to go on. If the server did not say whether it saved an
-earlier try, the other change can be your own, and the form says so. If another change freezes the zone
-while the panel is open, the panel says "Thaw the zone first.", and nothing can go. Your text stays until
-you close the panel.
+earlier try, the other change can be your own, and the form says so. If somebody freezes the zone while the
+panel is open, the panel stays and says "Thaw the zone first.", at the latest after the next check or
+save. Nothing can go until the thaw. Your text stays until you close the panel.
 
 ## Zone defaults
 

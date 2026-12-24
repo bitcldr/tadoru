@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import type { Problem } from "../../../../lib/api/problem.ts"
+import { NETWORK_PROBLEM_TYPE, type Problem } from "../../../../lib/api/problem.ts"
 import type { RecordsChanged } from "../../../../lib/api/zones.ts"
-import type { SentOutcome } from "../../../../lib/drafts/save.ts"
+import { sendKeyed, type SentOutcome } from "../../../../lib/drafts/save.ts"
 import { withEdit, withReplace } from "../../../../features/zones/records/records-draft.ts"
 import {
   afterSave,
@@ -107,6 +107,22 @@ test("a 503 shows the toast and keeps the key, and a 503 recovery-owed takes a n
   assert.equal(busy.effect.reload, false)
   const owed = after({ kind: "failed", problem: problem(503, "recovery-owed") })
   assert.equal(owed.state.draft.pending, null)
+})
+
+test("a lost reply, then the stored 500 of a change that did not land, drops the key and reads the records again", async () => {
+  const from = started()
+  const answers = [problem(0, "network", { type: NETWORK_PROBLEM_TYPE }), problem(500, "not-in-journal")]
+  const outcome = await sendKeyed<RecordsChanged>(
+    () => Promise.resolve({ ok: false, problem: answers.shift()! }),
+    TAG,
+    from.save.key,
+    { wait: () => Promise.resolve() },
+  )
+  const { state, effect } = after(outcome, from)
+  assert.equal(answers.length, 0)
+  assert.equal(state.draft.pending, null)
+  assert.equal(state.unknown, false)
+  assert.equal(effect.reload, true)
 })
 
 test("an abort changes nothing but keeps the key", () => {

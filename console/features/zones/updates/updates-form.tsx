@@ -37,6 +37,7 @@ import {
 } from "@/features/zones/updates/updates-fields"
 import { updatesReview } from "@/features/zones/updates/updates-review"
 import { UpdatesReviewList } from "@/features/zones/updates/updates-review-list"
+import { UnknownLines } from "@/features/zones/unknown-lines"
 import { useZoneCheck } from "@/features/zones/use-zone-check"
 import type { ZoneRequests } from "@/features/zones/use-zone-settings-save"
 import { ZoneCheckLines } from "@/features/zones/zone-check-lines"
@@ -54,7 +55,7 @@ type Shown =
   | { kind: "none" }
   | { kind: "moved"; revision: number | null }
   | { kind: "refused"; problem: Problem; place: UpdatesPlace }
-  | { kind: "unknown"; body: UpdatesBody }
+  | { kind: "unknown"; body: UpdatesBody; problem: Problem }
 
 // A read of the rules with its tag. The save of a form goes with the tag of the read that it stands on.
 export type UpdatesBase = { update: UpdateRow; tag: string | undefined }
@@ -224,7 +225,7 @@ export function UpdatesForm(props: UpdatesFormProps) {
         return refuse(step.problem, updatesPlace(step.setting, inputs))
       case "unknown":
         setUnsure(true)
-        setShown({ kind: "unknown", body })
+        setShown({ kind: "unknown", body, problem: step.problem })
         // A read of the time of the save can have brought the form back.
         setView("review")
         return focusOn(UNKNOWN_ID)
@@ -251,9 +252,7 @@ export function UpdatesForm(props: UpdatesFormProps) {
         <FormDrawerBody className="gap-3">
           {frozenLine}
           {shown.kind === "unknown" ? (
-            <p id={UNKNOWN_ID} tabIndex={-1} role="alert" className="text-crimson text-sm outline-none">
-              {t("zones.edit.unknown")}
-            </p>
+            <UnknownLines id={UNKNOWN_ID} words={t("zones.edit.unknown")} problem={shown.problem} />
           ) : null}
           <ZoneCheckLines check={check} count={count} above={checkProblem} />
           <UpdatesReviewList id={REVIEW_ID} review={review} />
@@ -295,9 +294,7 @@ export function UpdatesForm(props: UpdatesFormProps) {
       <FormDrawerBody className="gap-6">
         {frozenLine}
         {shown.kind === "unknown" ? (
-          <p role="status" className="text-crimson text-sm">
-            {t("zones.edit.unknownShort")}
-          </p>
+          <UnknownLines words={t("zones.edit.unknownShort")} problem={shown.problem} />
         ) : null}
         {refusal !== null && place?.kind === "above" ? (
           <ProblemLines problem={refusal.problem} id={PROBLEM_ID} />

@@ -31,6 +31,7 @@ import { ListField } from "@/features/zones/list-field"
 import { fieldRefusal } from "@/features/zones/outcome"
 import { PanelList } from "@/features/zones/panel-parts"
 import { ListDiffRows } from "@/features/zones/list-diff-rows"
+import { UnknownLines } from "@/features/zones/unknown-lines"
 import { useDraftTag } from "@/features/zones/use-draft-tag"
 import { useZoneCheck } from "@/features/zones/use-zone-check"
 import { type ZoneRequests, useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
@@ -111,7 +112,7 @@ type Shown =
   | { kind: "none" }
   | { kind: "moved"; revision: number | null }
   | { kind: "refused"; problem: Problem; place: ScopePlace }
-  | { kind: "unknown"; body: ScopeBody }
+  | { kind: "unknown"; body: ScopeBody; problem: Problem }
 
 type FormProps = {
   id: string
@@ -203,7 +204,7 @@ function ScopeForm({ id, open, onClose, read, tag, primaries, saving, requests, 
         setView("form")
         return focusOn(PLACE_IDS[step.place])
       case "unknown":
-        setShown({ kind: "unknown", body })
+        setShown({ kind: "unknown", body, problem: step.problem })
         return focusOn(UNKNOWN_ID)
       case "aborted":
         return
@@ -226,9 +227,7 @@ function ScopeForm({ id, open, onClose, read, tag, primaries, saving, requests, 
         <FormDrawerBody className="gap-3">
           {movedLine}
           {shown.kind === "unknown" ? (
-            <p id={UNKNOWN_ID} tabIndex={-1} role="alert" className="text-crimson text-sm outline-none">
-              {t("zones.edit.unknown")}
-            </p>
+            <UnknownLines id={UNKNOWN_ID} words={t("zones.edit.unknown")} problem={shown.problem} />
           ) : null}
           <ZoneCheckLines check={check} count={changes.length} above={underRow ? null : refused} />
           {effects.length > 0 ? (

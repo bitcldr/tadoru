@@ -47,6 +47,7 @@ import {
   scopeWords,
 } from "@/features/zones/secondary-check/check"
 import { linesOf } from "@/features/zones/transfers/transfers"
+import { UnknownLines } from "@/features/zones/unknown-lines"
 import { type ZoneRequests, useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
 import { ListDiffRows } from "@/features/zones/list-diff-rows"
 import { useDraftTag } from "@/features/zones/use-draft-tag"
@@ -284,7 +285,7 @@ type Shown =
   | { kind: "none" }
   | { kind: "moved"; revision: number | null }
   | { kind: "refused"; problem: Problem; place: CheckPlace }
-  | { kind: "unknown"; body: CheckBody }
+  | { kind: "unknown"; body: CheckBody; problem: Problem }
 
 type FormProps = {
   id: string
@@ -377,7 +378,7 @@ function CheckForm({ id, open, onClose, read, tag, saving, requests, onSave }: F
         setView("form")
         return focusOn(PLACE_IDS[step.place])
       case "unknown":
-        setShown({ kind: "unknown", body })
+        setShown({ kind: "unknown", body, problem: step.problem })
         return focusOn(UNKNOWN_ID)
       case "aborted":
         return
@@ -399,9 +400,7 @@ function CheckForm({ id, open, onClose, read, tag, saving, requests, onSave }: F
         <FormDrawerBody className="gap-3">
           {movedLine}
           {shown.kind === "unknown" ? (
-            <p id={UNKNOWN_ID} tabIndex={-1} role="alert" className="text-crimson text-sm outline-none">
-              {t("zones.edit.unknown")}
-            </p>
+            <UnknownLines id={UNKNOWN_ID} words={t("zones.edit.unknown")} problem={shown.problem} />
           ) : null}
           <ZoneCheckLines check={check} count={changes.length} above={underRow ? null : refused} />
           <OchreLines lines={[...saveLines(read, body), ...moveLines(read, body)]} />

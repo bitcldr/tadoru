@@ -312,26 +312,18 @@ test("sendKeyed sends If-Match when it gets an etag, and resends after a 503 sti
   assert.deepEqual(waits, [2_000])
 })
 
-test("after a try with no answer, an answer that says nothing of the change leaves it unknown", async () => {
-  const answers = [problem(401, "no-session"), problem(403, "forbidden"), problem(408, "slow-body")]
-  for (const answer of [...answers, problem(429, "quota"), problem(500, "internal"), problem(503, "not-ready")]) {
-    const { change, tries } = changes(NETWORK, answer)
-    const outcome = await sendKeyed((guard) => change(BODY, guard), ETAG, KEY, options().options)
-    assert.equal(outcome.kind, "unknown", JSON.stringify(answer))
-    assert.equal(tries.length, 2)
-  }
-})
-
-test("the same answer to the first try settles it, and a refusal settles an unknown one", async () => {
-  const first = changes(problem(429, "quota"))
-  assert.equal((await sendKeyed((guard) => first.change(BODY, guard), ETAG, KEY, options().options)).kind, "failed")
-  for (const [answer, kind] of [
-    [problem(404, "not-found"), "failed"],
-    [problem(409, "key-reused"), "failed"],
-    [problem(409, "stale-revision"), "conflict"],
-    [problem(422, "invalid"), "refused"],
-  ] as const) {
+test("an answer after a try with no answer keeps its outcome, and a failed one says that a try had none", async () => {
+  const late = (answer: Result<Applied>) => {
     const { change } = changes(NETWORK, answer)
-    assert.equal((await sendKeyed((guard) => change(BODY, guard), ETAG, KEY, options().options)).kind, kind)
+    return sendKeyed((guard) => change(BODY, guard), ETAG, KEY, options().options)
   }
+  for (const answer of [problem(500, "not-in-journal"), problem(429, "quota"), problem(404, "not-found")]) {
+    assert.ok(!answer.ok)
+    assert.deepEqual(await late(answer), { kind: "failed", problem: answer.problem, afterNoAnswer: true })
+  }
+  assert.equal((await late(problem(409, "stale-revision"))).kind, "conflict")
+  assert.equal((await late(problem(422, "invalid"))).kind, "refused")
+  const first = changes(problem(429, "quota"))
+  const outcome = await sendKeyed((guard) => first.change(BODY, guard), ETAG, KEY, options().options)
+  assert.deepEqual(Object.keys(outcome), ["kind", "problem"])
 })

@@ -47,6 +47,7 @@ function open(first: UpdateRow, step: UpdatesStep | Promise<UpdatesStep> = { kin
           open
           requests={{
             requestOf: (body, tag) => ({ target: "home", body, tag, key: "key-1", unknown: false }),
+            isPresent: () => true,
             drop: () => undefined,
           }}
           onClose={() => undefined}

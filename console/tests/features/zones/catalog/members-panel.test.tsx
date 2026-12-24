@@ -642,6 +642,29 @@ test("a removal over a newer read goes with the tag of the question, and again w
   assert.deepEqual(tags("example-com"), ['"3.zone"', '"4.zone"'])
 })
 
+test("an add with an unknown outcome shows the refusal of the right beside its line", async () => {
+  const user = userEvent.setup()
+  let lost = false
+  const detail = "your role cannot change a zone"
+  const { calls } = playWrites({
+    patch: () => {
+      if (lost) return problem(403, { type: "/problems/forbidden", title: "Forbidden", detail })
+      lost = true
+      return problem(409, { type: "/problems/unfinished", title: "Conflict" })
+    },
+  })
+  await openPanel()
+  const drawer = await addMember(user, "example.org")
+  const add = () => user.click(within(drawer).getByRole("button", { name: words("zones.catalog.add") }))
+  await add()
+  await within(drawer).findByText(words("zones.catalog.unknown"))
+  await add()
+  await waitFor(() => assert.equal(drawer.textContent?.includes(detail), true))
+  assert.equal(within(drawer).getAllByText(words("zones.catalog.unknown")).length, 1)
+  const [one, two] = patches(calls, "example-org").map((call) => headersOf(call).get("idempotency-key"))
+  assert.equal(one, two)
+})
+
 test("an add over a newer read goes with the tag of the pick", async () => {
   const user = userEvent.setup()
   const { move, tags } = await pageThatMoves()

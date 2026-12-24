@@ -18,6 +18,7 @@ import { problemText } from "@/lib/feedback/problem-message"
 import { textOf } from "@/lib/phrase"
 import { ListField } from "@/features/zones/list-field"
 import { ListDiffRows } from "@/features/zones/list-diff-rows"
+import { UnknownLines } from "@/features/zones/unknown-lines"
 import { useDraftTag } from "@/features/zones/use-draft-tag"
 import { useZoneCheck } from "@/features/zones/use-zone-check"
 import type { ZoneRequests } from "@/features/zones/use-zone-settings-save"
@@ -108,7 +109,7 @@ type Shown =
   | { kind: "none" }
   | { kind: "moved"; revision: number | null }
   | { kind: "refused"; problem: Problem; place: TransfersPlace }
-  | { kind: "unknown"; body: TransfersBody }
+  | { kind: "unknown"; body: TransfersBody; problem: Problem }
 
 type FormProps = Omit<TransfersDrawerProps, "onClosed" | "finalFocus" | "name">
 
@@ -205,7 +206,7 @@ function TransfersForm(props: FormProps) {
         return focusOn(placeFocus(place))
       }
       case "unknown":
-        setShown({ kind: "unknown", body })
+        setShown({ kind: "unknown", body, problem: step.problem })
         return focusOn(UNKNOWN_ID)
       case "aborted":
         return
@@ -235,9 +236,7 @@ function TransfersForm(props: FormProps) {
         <FormDrawerBody className="gap-3">
           {movedLine}
           {shown.kind === "unknown" ? (
-            <p id={UNKNOWN_ID} tabIndex={-1} role="alert" className="text-crimson text-sm outline-none">
-              {t("zones.edit.unknown")}
-            </p>
+            <UnknownLines id={UNKNOWN_ID} words={t("zones.edit.unknown")} problem={shown.problem} />
           ) : null}
           <ZoneCheckLines check={check} count={changes.length} above={underRow ? null : refused} />
           {changes.length > 0 ? (

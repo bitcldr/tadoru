@@ -23,11 +23,20 @@ const NOTIFY = "203.0.113.9"
 
 const tagOf = (revision: number) => `"${revision}.${"0".repeat(32)}"`
 
-// The server of the zone home.arpa. `lose` drops the next reply, `limit` refuses each save, `noCheck`
+const NO_RIGHT = "your role cannot change a zone"
+
+// The server of the zone home.arpa. `lose` drops the next reply, `limit` and `forbid` refuse each save, `noCheck`
 // fails each check, and `held` keeps each read waiting.
 async function page() {
   const zone = { revision: 7, allow: [OFFICE, REVOKED], notify: [NOTIFY] as string[] | null }
-  const net = { lose: false, limit: false, noCheck: false, lost: "", held: null as PromiseWithResolvers<void> | null }
+  const net = {
+    lose: false,
+    limit: false,
+    forbid: false,
+    noCheck: false,
+    lost: "",
+    held: null as PromiseWithResolvers<void> | null,
+  }
   const read = () =>
     json(
       {
@@ -69,6 +78,7 @@ async function page() {
       net.lost = request.headers.get("idempotency-key") ?? ""
       return unfinished()
     }
+    if (net.forbid) return problem(403, { type: "/problems/forbidden", title: "Forbidden", detail: NO_RIGHT })
     if (net.limit) return problem(429, { type: "/problems/rate-limited", title: "Too many requests" })
     if (!current) return stale()
     const body = (await request.clone().json()) as { "transfer.allow"?: Rule[] }
@@ -229,4 +239,23 @@ test("after an unknown outcome, the check over a newer read sends the request of
   await waitFor(() => assert.equal(shown.checks().length, 3))
   const requests = [...shown.saves(), ...shown.checks()].map(({ key, tag }) => `${key} ${tag}`)
   assert.equal(new Set(requests).size, 1, requests.join("\n"))
+})
+
+test("after a lost reply, a refusal of the right shows beside the unknown outcome, and the key stays", async () => {
+  const shown = await page()
+  const drawer = await shown.open()
+  await shown.edit(drawer)
+  await shown.press("zones.transfers.review")
+  await within(drawer).findByText(PASSES)
+  shown.net.lose = true
+  await shown.press("settings.save")
+  await within(drawer).findByText(words("zones.edit.unknown"))
+  shown.net.forbid = true
+  for (const count of [2, 3]) {
+    await shown.press("settings.save")
+    await waitFor(() => assert.equal(shown.saves().length, count))
+    await within(drawer).findByText(NO_RIGHT)
+    assert.equal(within(drawer).getAllByText(words("zones.edit.unknown")).length, 1)
+  }
+  assert.equal(new Set(shown.saves().map(({ key }) => key)).size, 1)
 })
