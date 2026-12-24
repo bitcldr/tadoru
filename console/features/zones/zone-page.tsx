@@ -293,7 +293,7 @@ function ZoneBody({ id }: { id: string }) {
   // A read of one zone gives a secondary catalog with its members and its last plan.
   const consumer = consumerOf(zone.data)
   const memberCount = consumer?.members.length ?? 0
-  const keys = questionKeys(change.asked ?? "turnOff", zone.data.kind, memberCount)
+  const keys = questionKeys(change.asked ?? "turnOff", zone.data.kind, memberCount, zone.data.member_of !== undefined)
   const refreshControl = canRefresh(zone.data, role)
     ? {
         asking: refresh.asking,

@@ -9,8 +9,9 @@ import { consumerOf } from "./catalog/made-members.ts"
 
 export type AfterZoneRead =
   // The question opens for this zone, and the removal sends this tag. `members` is how many members
-  // a secondary catalog made at that tag, and 0 for every other kind.
-  | { kind: "ask"; tag: string; members: number }
+  // a secondary catalog made at that tag, and 0 for every other kind. `listed` is true where a catalog
+  // zone of this server lists the zone at that tag.
+  | { kind: "ask"; tag: string; members: number; listed: boolean }
   // A toast, and a read of the list again where `reload` is true.
   | { kind: "toast"; notice: Notice; reload: boolean }
 
@@ -19,7 +20,8 @@ export type AfterZoneRead =
 export function afterZoneRead(result: Result<ZoneRow>, name: string): AfterZoneRead {
   if (result.ok) {
     if (result.etag !== undefined) {
-      return { kind: "ask", tag: result.etag, members: consumerOf(result.data)?.members.length ?? 0 }
+      const members = consumerOf(result.data)?.members.length ?? 0
+      return { kind: "ask", tag: result.etag, members, listed: result.data.member_of !== undefined }
     }
     return toastOf(noTagProblem())
   }

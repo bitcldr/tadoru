@@ -11,13 +11,19 @@ test("a read with a tag opens the question", () => {
     kind: "ask",
     tag: '"3.ab"',
     members: 0,
+    listed: false,
   })
+})
+
+test("the question knows from the same read whether a catalog zone lists the zone", () => {
+  const read = afterZoneRead({ ok: true, data: { ...ZONE, member_of: "catalog" }, etag: '"3.ab"' }, "home.arpa")
+  assert.deepEqual(read, { kind: "ask", tag: '"3.ab"', members: 0, listed: true })
 })
 
 test("the question of a secondary catalog takes the count of its members from the same read", () => {
   const row = (catalog: object) =>
     ({ ok: true, data: { ...ZONE, catalog } as unknown as ZoneRow, etag: '"3.ab"' }) as const
-  const ask = { kind: "ask", tag: '"3.ab"' }
+  const ask = { kind: "ask", tag: '"3.ab"', listed: false }
   assert.deepEqual(afterZoneRead(row({ state: "valid", members: [{}, {}] }), "home.arpa"), { ...ask, members: 2 })
   // A catalog zone of this server deletes no member.
   assert.deepEqual(afterZoneRead(row({ members: [{}, {}] }), "home.arpa"), { ...ask, members: 0 })

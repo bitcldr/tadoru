@@ -456,7 +456,7 @@ test("a replace keeps no text of its file in the cache once the page takes its o
 
 // "Remove zone" on the list reads the zone for its tag through the query of one zone, before the
 // question.
-const ASK = { kind: "ask", tag: '"7.a"', members: 0 }
+const ASK = { kind: "ask", tag: '"7.a"', members: 0, listed: false }
 
 test("the removal reads the zone under its key for its tag at each ask, and asks", async () => {
   const { calls, send } = stubFetch(() => json(ROW, 200, { etag: '"7.a"' }))

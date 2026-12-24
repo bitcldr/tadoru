@@ -65,7 +65,7 @@ export const CATALOG_ZONES_WORDS: readonly (readonly [string, string])[] = [
   ["zones.catalog.recordsLine", "The server builds these records from the members of the catalog."],
   [
     "zones.catalog.removeDescription",
-    "The server stops answering for {{name}}. The server deletes the files of the zone, and keeps its journal: the file where it writes the changes of the zone. Each secondary that reads the catalog stops following its list.",
+    "The server stops answering for {{name}}. The server deletes the files of the zone, and keeps its journal: the file where it writes the changes of the zone. Each secondary that reads the catalog stops following its list, and keeps each copy that it still has.",
   ],
   ["zones.catalog.add", "Add member"],
   ["zones.catalog.addTitle", "Add a member to {{name}}"],

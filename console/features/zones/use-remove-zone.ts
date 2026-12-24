@@ -16,8 +16,15 @@ import { zoneOutcome } from "@/features/zones/outcome"
 import { askRemoval, changeOf, runZoneChange, zoneChange } from "@/features/zones/reads"
 
 // The zone that the question asks about, with the tag of its read, and its
-// kind and the count of its members, for the words of the question.
-export type AskedZone = { id: string; name: string; tag: string; kind: ZoneRow["kind"]; members: number }
+// kind, the count of its members and whether a catalog zone lists it, for the words of the question.
+export type AskedZone = {
+  id: string
+  name: string
+  tag: string
+  kind: ZoneRow["kind"]
+  members: number
+  listed: boolean
+}
 
 // The time that a toast with warnings stays: its sentences need longer than the 4 seconds of Sonner.
 const WARNINGS_MS = 10_000
@@ -65,7 +72,7 @@ export function useRemoveZone(pendingRef: React.RefObject<ZonePending>, readAgai
     // A page that closed shows nothing, also not a network failure.
     if (after === null) return
     if (after.kind === "ask") {
-      setAsked({ id, name, tag: after.tag, kind, members: after.members })
+      setAsked({ id, name, tag: after.tag, kind, members: after.members, listed: after.listed })
       setOpen(true)
       return
     }

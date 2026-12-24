@@ -175,6 +175,10 @@ export const ZONE_KINDS_WORDS: readonly (readonly [string, string])[] = [
     "zones.secondary.removeDescription",
     "The server stops answering for {{name}}, and deletes the files of the zone with its copy. The primaries keep their zone. The names go to the next zone or to the upstream.",
   ],
+  [
+    "zones.secondary.removeDescriptionListed",
+    "The server stops answering for {{name}}, and deletes the files of the zone with its copy. The primaries keep their zone. The names go to the next zone or to the upstream. A catalog zone lists {{name}}, so each secondary that reads that catalog zone deletes its copy of {{name}}.",
+  ],
   ["zones.secondary.primaries", "Primaries"],
   ["zones.secondary.serial", "Serial of the copy"],
   ["zones.secondary.noCopy", "No copy yet"],

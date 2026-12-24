@@ -38,6 +38,14 @@ test("questionKeys of a secondary says what happens to its copy", () => {
   })
 })
 
+test("questionKeys says that the secondaries of a catalog zone delete their copy of a zone that it lists", () => {
+  const removal = (kind: "primary" | "secondary") => questionKeys("remove", kind, 0, true).description
+  assert.equal(removal("primary"), "zones.removeDescriptionListed")
+  assert.equal(removal("secondary"), "zones.secondary.removeDescriptionListed")
+  // A turn off keeps the zone in the list, so its words stay.
+  assert.equal(questionKeys("turnOff", "primary", 0, true).description, "zones.turnOffDescription")
+})
+
 test("questionKeys of a secondary catalog says what happens to its members", () => {
   assert.deepEqual(questionKeys("turnOff", "secondary_catalog", 3), {
     title: "zones.turnOffTitle",

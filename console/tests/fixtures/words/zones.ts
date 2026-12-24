@@ -312,6 +312,10 @@ export const ZONES_WORDS: readonly (readonly [string, string])[] = [
     "The server stops answering for {{name}}. The server deletes the files of the zone, and keeps its journal: the file where it writes the changes of the zone.",
   ],
   [
+    "zones.removeDescriptionListed",
+    "The server stops answering for {{name}}. The server deletes the files of the zone, and keeps its journal: the file where it writes the changes of the zone. A catalog zone lists {{name}}, so each secondary that reads that catalog zone deletes its copy of {{name}}.",
+  ],
+  [
     "zones.freezeDescription",
     "The server writes the updates of the zone into its files, and refuses updates and changes from this console until you thaw it. An update is a change that a program sends over DNS, such as a DHCP server that adds the name of a new laptop. The zone still answers questions. Use this to edit the files of the zone on the server.",
   ],

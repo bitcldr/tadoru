@@ -340,6 +340,10 @@ its journal, the file where it writes the changes of the zone. Click "Remove zon
 A secondary zone goes with its copy. The primaries keep their zone, and the question says so. To get
 the zone back, add it again: the server then takes a new copy.
 
+If a catalog zone of this server lists the zone, the question also says that each secondary that reads
+the catalog zone deletes its copy ([A catalog zone](#a-catalog-zone)). The console does not know which
+secondaries read it.
+
 A secondary catalog goes with each member that it made, in one change. The question gives their
 count, such as "The server stops answering for catalog.partner.example and for the 12 zones that it
 made." To keep the members, turn the catalog off instead ([Change a zone](#change-a-zone)).
@@ -746,8 +750,9 @@ records from the members of the catalog." They have no menu, and the DNS client 
 to a catalog.
 
 "Remove zone" asks as for a primary zone, and the question adds "Each secondary that reads the
-catalog stops following its list." The server keeps a catalog that still lists zones
-([Remove a zone](#remove-a-zone)).
+catalog stops following its list, and keeps each copy that it still has." The server keeps a catalog
+that still lists zones ([Remove a zone](#remove-a-zone)). So first take each member out, and wait until
+the secondaries delete their copies. Then remove the catalog.
 
 ### Add a member
 

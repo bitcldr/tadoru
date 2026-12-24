@@ -161,6 +161,19 @@ for (const [who, parts] of [
 }
 
 for (const place of ["page", "list"] as const) {
+  for (const [kind, key] of [
+    ["primary", "zones.removeDescriptionListed"],
+    ["secondary", "zones.secondary.removeDescriptionListed"],
+  ] as const) {
+    test(`Remove zone of a ${kind} in a catalog zone, from the ${place}, says that its secondaries delete it`, async () => {
+      answers(zone({ kind, member_of: "catalog" }))
+      const { choose } = await openMenu(place)
+      await choose("zones.remove")
+      const asked = await screen.findByRole("alertdialog")
+      assert.equal(says(asked, words(key, { name: NAME })), true)
+    })
+  }
+
   test(`Remove zone of a secondary from the ${place} says that the copy goes, and sends the removal with the tag`, async () => {
     const calls = answers(zone())
     const { user, choose } = await openMenu(place)

@@ -92,10 +92,10 @@ export function Zones() {
             open={remove.open}
             onOpenChange={remove.setOpen}
             question={t("zones.removeTitle", { name: remove.asked?.name ?? "" })}
-            description={t(questionKeys("remove", remove.asked?.kind, remove.asked?.members).description, {
-              name: remove.asked?.name ?? "",
-              count: remove.asked?.members ?? 0,
-            })}
+            description={t(
+              questionKeys("remove", remove.asked?.kind, remove.asked?.members, remove.asked?.listed).description,
+              { name: remove.asked?.name ?? "", count: remove.asked?.members ?? 0 },
+            )}
             action={t("zones.remove")}
             onConfirm={remove.confirm}
           />

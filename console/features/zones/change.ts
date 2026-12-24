@@ -17,11 +17,13 @@ export type ReadZone = { data: ZoneRow; at: number; etag: string | undefined }
 export type Question = "turnOff" | "freeze" | "remove"
 
 // `members` is how many members a secondary catalog made, which its removal
-// deletes too. The caller gives the count to the words.
+// deletes too. The caller gives the count to the words. `listed` is true where a catalog zone of this
+// server lists the zone, the `member_of` of its read.
 export function questionKeys(
   question: Question,
   kind?: ZoneRow["kind"],
   members = 0,
+  listed = false,
 ): { title: string; description: string; action: string } {
   switch (question) {
     case "turnOff": {
@@ -30,7 +32,7 @@ export function questionKeys(
     case "freeze":
       return { title: "zones.freezeTitle", description: "zones.freezeDescription", action: "zones.freeze" }
     case "remove": {
-      return { title: "zones.removeTitle", description: removeWords(kind, members), action: "zones.remove" }
+      return { title: "zones.removeTitle", description: removeWords(kind, members, listed), action: "zones.remove" }
     }
   }
 }
@@ -42,11 +44,15 @@ function turnOffWords(kind: ZoneRow["kind"] | undefined): string {
 }
 
 // A catalog zone adds what its secondaries do, a secondary says what its primaries keep, and a
-// secondary catalog takes its members along.
-function removeWords(kind: ZoneRow["kind"] | undefined, members: number): string {
+// secondary catalog takes its members along. A zone that leaves the list of a catalog zone goes at each
+// secondary that reads the catalog. The server refuses to remove a catalog zone that lists a zone, so
+// the removal of the catalog zone itself deletes no copy.
+function removeWords(kind: ZoneRow["kind"] | undefined, members: number, listed: boolean): string {
   if (kind === "catalog") return "zones.catalog.removeDescription"
-  if (kind === "secondary") return "zones.secondary.removeDescription"
-  if (kind !== "secondary_catalog") return "zones.removeDescription"
+  if (kind === "secondary") {
+    return listed ? "zones.secondary.removeDescriptionListed" : "zones.secondary.removeDescription"
+  }
+  if (kind !== "secondary_catalog") return listed ? "zones.removeDescriptionListed" : "zones.removeDescription"
   return members === 0 ? "zones.made.removeDescriptionNone" : "zones.made.removeDescription"
 }
 
