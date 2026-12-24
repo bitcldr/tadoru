@@ -78,6 +78,7 @@ fn operator_state(dir: &Path, control: DnsClientControl) -> api::ApiState {
         blocking: None,
         switch: Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On)),
         cache: None,
+        upstreams: None,
         search: None,
         dns_client: Some(control),
         signatures: None,

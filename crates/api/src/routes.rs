@@ -257,6 +257,7 @@ pub fn router() -> Router<ApiState> {
         .route("/stats/top", get(top))
         .route("/stats/top-blocked", get(top_blocked))
         .route("/stats/latency", get(latency))
+        .route("/stats/upstreams", get(crate::upstreams::upstreams))
         .route("/logs", get(crate::logs::route::logs))
         .route("/blocking/search", get(crate::search::search))
         // The import and the export of the operator's own entries.
@@ -314,6 +315,7 @@ const OTHER_PATHS: &[&str] = &[
     "/api/stats/top",
     "/api/stats/top-blocked",
     "/api/stats/latency",
+    "/api/stats/upstreams",
     "/api/logs",
     crate::debug_report::PATH,
     "/api/blocking/catalog",
@@ -1262,6 +1264,7 @@ pub(crate) fn now_seconds() -> i64 {
         stats::top,
         stats::top_blocked,
         stats::latency,
+        crate::upstreams::upstreams,
         crate::logs::route::logs,
         crate::debug_report::read,
         crate::info::read,

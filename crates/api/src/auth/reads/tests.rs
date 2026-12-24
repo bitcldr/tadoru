@@ -917,6 +917,7 @@ async fn every_handler_proof_reads_through_the_bound() {
         with("GET", "/api/cache", ""),
         with("GET", "/api/blocking/search?name=example.test", ""),
         with("GET", "/api/info", ""),
+        with("GET", "/api/stats/upstreams", ""),
         with("POST", "/api/blocking/refresh", ""),
         with("POST", "/api/zones/nosuchzone/thaw", ""),
         with("POST", "/api/zones/nosuchzone/records", "{}"),

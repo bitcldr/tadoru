@@ -3829,6 +3829,8 @@ async fn run(
         }),
         switch: Arc::clone(switch),
         cache: Some(cache),
+        // No task answers the figures of the upstreams yet, so the route answers 503.
+        upstreams: None,
         search: Some(search),
         dns_client: Some(dns_client),
         signatures: Some(Arc::clone(signatures)),

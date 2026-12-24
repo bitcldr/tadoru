@@ -4232,6 +4232,65 @@ curl -s --unix-socket $S -H "$A" \
 }
 ```
 
+### GET /api/stats/upstreams
+
+How each upstream did in the last hour: the attempts, the failures, and how long it took.
+
+Each percentile is the band of time that holds it, in the bands of `GET /api/stats/latency`.
+The counts are in memory, so the route answers with the query log off, and a start of the
+server empties them. With few answers the percentiles jump, and `answered` says how few.
+
+Role: any role.
+
+This takes no parameters and no body.
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Upstreams`](#schema-upstreams) as `application/json` | The upstreams in the order of the settings, and the walk from the root |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another read of the upstreams is running (`busy`). The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers this route, or the read outlasted the wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/stats/upstreams
+```
+
+```json
+{
+  "upstreams": [
+    {
+      "answered": 805,
+      "asked": 812,
+      "dropped": 0,
+      "failed": 7,
+      "p50": {
+        "from_us": 13300,
+        "to_us": 17800
+      },
+      "p95": {
+        "from_us": 42200,
+        "to_us": 56200
+      },
+      "protocol": "tls",
+      "route": "ordinary",
+      "since": 1789134000000,
+      "state": "in-use",
+      "upstream": "192.0.2.1:853"
+    }
+  ],
+  "walk": {
+    "answered": 0,
+    "asked": 0,
+    "dropped": 0,
+    "failed": 0,
+    "since": 1789134000000
+  },
+  "window_seconds": 3600
+}
+```
+
 ## Cache
 
 ### GET /api/cache
@@ -5211,6 +5270,22 @@ One of `unlisted`, `trimmed`.
 What the last pass over one blocklist source ended as.
 
 One of `read`, `unchanged`, `recompiled`, `refused`, `unreachable`, `failed`.
+
+<a id="schema-attempts"></a>
+
+### Attempts
+
+How the attempts of the last hour ended, and how long the usable replies took.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `answered` | integer | yes | The attempts with a usable reply. The percentiles count these alone. |
+| `asked` | integer | yes | Every attempt: the sum of `answered`, `failed` and `dropped`. |
+| `dropped` | integer | yes | The attempts that the server dropped because another upstream answered first. Where this is high, the percentiles look better than the upstream is. |
+| `failed` | integer | yes | The attempts with no usable reply, such as a timeout, a failure code or a broken connection. |
+| `p50` | [`LatencyBand`](#schema-latencyband) | no | The band of time that holds the median of the usable replies. Absent where `answered` is 0. |
+| `p95` | [`LatencyBand`](#schema-latencyband) | no | The band that holds the 95th percentile, the same way. |
+| `since` | integer | yes | The start of what the counts cover, in milliseconds since the Unix epoch. It is less than an hour ago after a start of the server, because a start empties the counts. |
 
 <a id="schema-belowentry"></a>
 
@@ -9909,6 +9984,49 @@ One of `waiting`, `ok`, `failed`.
 What the rules of the list do, as the query names it.
 
 One of `block`, `allow`.
+
+<a id="schema-upstreamrow"></a>
+
+### UpstreamRow
+
+One upstream of one route.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `answered` | integer | yes | The attempts with a usable reply. The percentiles count these alone. |
+| `asked` | integer | yes | Every attempt: the sum of `answered`, `failed` and `dropped`. |
+| `dropped` | integer | yes | The attempts that the server dropped because another upstream answered first. Where this is high, the percentiles look better than the upstream is. |
+| `failed` | integer | yes | The attempts with no usable reply, such as a timeout, a failure code or a broken connection. |
+| `p50` | [`LatencyBand`](#schema-latencyband) | no | The band of time that holds the median of the usable replies. Absent where `answered` is 0. |
+| `p95` | [`LatencyBand`](#schema-latencyband) | no | The band that holds the 95th percentile, the same way. |
+| `since` | integer | yes | The start of what the counts cover, in milliseconds since the Unix epoch. It is less than an hour ago after a start of the server, because a start empties the counts. |
+| `protocol` | [`QueryStepProtocol`](#schema-querystepprotocol) | yes | How the server asks it. |
+| `route` | string | yes | The route of the upstream: `ordinary`, or the suffix of a `[[forward]]`. It is the label `route` of the metrics. |
+| `state` | [`UpstreamUse`](#schema-upstreamuse) | yes | Whether the server asks it in its turn. |
+| `upstream` | string | yes | The address and the port of the upstream. It is the label `upstream` of the metrics. |
+
+<a id="schema-upstreamuse"></a>
+
+### UpstreamUse
+
+Whether the server asks an upstream in its turn: `in-use` for one that takes its turn,
+`suspect` for one that was silent several times in a row, and `resting` for one that the server
+asks after the others. The probes of a resting upstream are not counted, so `failed` can stay
+at 0 while it is down.
+
+One of `in-use`, `suspect`, `resting`.
+
+<a id="schema-upstreams"></a>
+
+### Upstreams
+
+How each upstream did in the last hour.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `upstreams` | array of [`UpstreamRow`](#schema-upstreamrow) | yes | One row for each upstream of each route, in the order of the settings. Empty where nothing forwards. |
+| `walk` | [`Attempts`](#schema-attempts) | no | Every server that the walk from the root asked, together. Absent where the server does not recurse. The walks of stub zones are not counted. |
+| `window_seconds` | integer | yes | How far back the counts reach at most, in seconds. |
 
 <a id="schema-validationstate"></a>
 

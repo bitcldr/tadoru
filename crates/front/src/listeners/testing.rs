@@ -198,6 +198,7 @@ pub fn api_state() -> (tempfile::TempDir, api::ApiState) {
         blocking: None,
         switch: Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::On)),
         cache: None,
+        upstreams: None,
         search: None,
         dns_client: None,
         signatures: None,

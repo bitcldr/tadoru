@@ -28,6 +28,7 @@ impl Rig {
             blocking: None,
             switch: Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On)),
             cache: None,
+            upstreams: None,
             search: None,
             dns_client: None,
             signatures: None,

@@ -1212,6 +1212,7 @@ mod tests {
         ("TopList", "names_since", SIGNED),
         ("TopBlocked", "names_since", SIGNED),
         ("Latency", "since", MAYBE_SIGNED),
+        ("Attempts", "since", SIGNED),
         ("Query", "at", SIGNED),
     ];
 

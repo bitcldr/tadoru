@@ -385,6 +385,7 @@ pub const ROUTES: &[Route] = &[
     read("/api/stats/top", Needs::Viewer, false),
     read("/api/stats/top-blocked", Needs::Viewer, false),
     read("/api/stats/latency", Needs::Viewer, false),
+    read("/api/stats/upstreams", Needs::Viewer, false),
     // The recent lines of the log hold the names of accounts, the addresses of clients and the
     // paths of files, so they need an operator, and the socket's word proves nobody.
     read("/api/logs", Needs::Operator, false),

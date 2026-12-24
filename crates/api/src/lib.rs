@@ -58,6 +58,7 @@ pub mod tls;
 pub mod transfer_identity;
 pub mod tsig_keys;
 mod unsigned;
+pub mod upstreams;
 pub mod zone_catalog;
 pub mod zone_changes;
 pub mod zone_checkpoint;
@@ -172,6 +173,9 @@ pub struct ApiState {
     /// it: the tests here, and any caller that mounts the router on its own. Both routes then
     /// answer 503, the same as a report about blocking with no refresh task behind it.
     pub cache: Option<cache::CacheControl>,
+    /// The channel to the task that reads how each upstream did. `None` where nothing answers it,
+    /// and the route then answers 503.
+    pub upstreams: Option<upstreams::UpstreamsControl>,
     /// The channel to the task that answers the blocking search.
     /// `None` where nothing answers it, and the
     /// route then answers 503 `search-unavailable`.
@@ -1484,6 +1488,7 @@ pub(crate) mod testing {
             blocking: None,
             switch: Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On)),
             cache: None,
+            upstreams: None,
             search: None,
             dns_client: None,
             signatures: None,
@@ -1837,6 +1842,7 @@ pub(crate) mod testing {
             queries: Some(telemetry.store),
             switch: Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On)),
             cache: None,
+            upstreams: None,
             search: None,
             dns_client: None,
             signatures: None,
