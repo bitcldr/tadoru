@@ -3,7 +3,9 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::sync::Barrier;
+use std::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::atomic::AtomicUsize;
 
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -116,7 +118,8 @@ fn a_late_writer_puts_no_old_number_back() {
     assert_eq!(counts(&recent, now), (0, 3, 0));
 }
 
-/// A full count stays full, and stays in its 5 minutes. Break: add 1 to the whole word.
+/// A full count stays full, and stays in its 5 minutes. 65 minutes later its word starts again at 1.
+/// Breaks: add 1 to the whole word; leave a full word as it is for later minutes too.
 #[test]
 fn a_full_count_stops_and_keeps_its_minutes() {
     let start = Instant::now();
@@ -130,6 +133,9 @@ fn a_full_count_stops_and_keeps_its_minutes() {
         assert_eq!(word.load(Ordering::Relaxed), 0x0000_0002_ffff_ffff);
         assert_eq!(counts(&recent, now), (0, 0, 4_294_967_295));
     }
+    recent.record(Attempt::Dropped, now + 65 * MINUTE);
+    assert_eq!(word.load(Ordering::Relaxed), 0x0000_000f_0000_0001);
+    assert_eq!(counts(&recent, now + 65 * MINUTE), (0, 0, 1));
     // Slots that are all full add up past 32 bits.
     for (minutes, slot) in recent.slots.iter().enumerate() {
         slot[43].store(((minutes as u64) << 32) | 0xffff_ffff, Ordering::Relaxed);
@@ -227,10 +233,37 @@ fn the_counts_are_those_of_a_plain_list() {
     assert!(left > 1000 && replaced > 100, "{left} {replaced}");
 }
 
+/// Where threads meet: each goes on once all of them came. They spin, so they go on at the same
+/// moment, and a thread that waits longer than a minute panics.
+struct Meeting {
+    threads: usize,
+    came: AtomicUsize,
+}
+
+impl Meeting {
+    /// Wait for every thread to come to the meeting `number`, from 1 on.
+    fn wait(&self, number: usize) {
+        let deadline = std::time::Instant::now() + MINUTE;
+        self.came.fetch_add(1, Ordering::AcqRel);
+        let mut spins = 0_u64;
+        while self.came.load(Ordering::Acquire) < self.threads * number {
+            spins += 1;
+            if spins.is_multiple_of(1_000) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "a thread did not come"
+                );
+                std::thread::yield_now();
+            }
+            std::hint::spin_loop();
+        }
+    }
+}
+
 /// Threads that meet at the turn of a slot lose no sample, and a late one among them takes none
 /// away. Each round is the next 5 minutes, so from the 14th on each word turns under all of them at
-/// once. Breaks: a load and a store in place of the compare-and-swap; a late writer that puts back
-/// its number.
+/// once. Breaks: a load and a store in place of the compare-and-swap, for each write or for the first
+/// one of a slot alone; a late writer that puts back its number.
 #[test]
 fn many_threads_lose_no_sample_at_the_turn_of_a_slot() {
     const THREADS: u64 = 8;
@@ -238,41 +271,60 @@ fn many_threads_lose_no_sample_at_the_turn_of_a_slot() {
     const EACH: u64 = 20;
     let start = Instant::now();
     let recent = Recent::new(start);
-    let barrier = Barrier::new(THREADS as usize);
-    let work = |thread: u64| {
-        let mut read = Vec::new();
-        for round in 0..ROUNDS {
-            let now = start + 5 * round * MINUTE;
-            barrier.wait();
-            for _ in 0..EACH {
-                for attempt in [ms(15), Attempt::Failed, Attempt::Dropped] {
-                    recent.record(attempt, now);
-                    if thread.is_multiple_of(2) && round >= 13 {
-                        recent.record(attempt, now - 65 * MINUTE);
-                    }
+    let meeting = Meeting {
+        threads: THREADS as usize,
+        came: AtomicUsize::new(0),
+    };
+    let record = |thread: u64, round: u32, now: Instant| {
+        for _ in 0..EACH {
+            for attempt in [ms(15), Attempt::Failed, Attempt::Dropped] {
+                recent.record(attempt, now);
+                if thread.is_multiple_of(2) && round >= 13 {
+                    recent.record(attempt, now - 65 * MINUTE);
                 }
             }
-            // Every thread is done with this round, and none starts the next one.
-            if barrier.wait().is_leader() {
-                read.push((round, recent.read(now)));
-            }
-            barrier.wait();
         }
-        read
     };
-    // The checks come after the threads, because a panic of one leaves the others at the barrier.
-    let read: Vec<_> = std::thread::scope(|scope| {
+    // A thread that panics still comes to each meeting, so the others end. The panic goes on after
+    // the join, and so do the checks.
+    let work = |thread: u64| {
+        let mut read = Vec::new();
+        let mut panicked: Option<Box<dyn Any + Send>> = None;
+        for round in 0..ROUNDS {
+            let now = start + 5 * round * MINUTE;
+            let meetings = 2 * round as usize;
+            meeting.wait(meetings + 1);
+            let done = catch_unwind(AssertUnwindSafe(|| record(thread, round, now)));
+            // Every thread is done with this round, and none starts the next one.
+            meeting.wait(meetings + 2);
+            let seen = catch_unwind(AssertUnwindSafe(|| {
+                if thread == 0 {
+                    read.push((round, recent.read(now)));
+                }
+            }));
+            panicked = panicked.or(done.err()).or(seen.err());
+        }
+        match panicked {
+            Some(panic) => Err(panic),
+            None => Ok(read),
+        }
+    };
+    let ends: Vec<_> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..THREADS)
             .map(|thread| {
                 let work = &work;
                 scope.spawn(move || work(thread))
             })
             .collect();
-        threads
-            .into_iter()
-            .flat_map(|thread| thread.join().unwrap())
-            .collect()
+        threads.into_iter().map(|thread| thread.join()).collect()
     });
+    let mut read = Vec::new();
+    for end in ends {
+        match end {
+            Ok(Ok(of_thread)) => read.extend(of_thread),
+            Ok(Err(panic)) | Err(panic) => resume_unwind(panic),
+        }
+    }
     assert_eq!(read.len(), ROUNDS as usize);
     for (round, read) in read {
         let all = THREADS * EACH * u64::from(round + 1).min(13);

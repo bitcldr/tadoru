@@ -1,9 +1,10 @@
 //! What one upstream did in the last hour: how fast it answered, how often it failed, and how often
 //! a race dropped it before it answered.
 //!
-//! The counts are in 13 slots of 5 minutes: the open slot and the 12 before it. A read adds them, so
-//! it covers the last 60 to 65 minutes. The slots count from a monotonic clock, so a step of the
-//! clock on the wall moves no sample.
+//! The counts are in 13 slots of 5 minutes: the open slot and the 12 before it. A read adds whole
+//! slots, so it covers the time since the start of the oldest one: 60 to 65 minutes, or less where
+//! the count began later. The slots count from a monotonic clock, so a step of the clock on the wall
+//! moves no sample.
 //!
 //! Each count is one word: the number of its 5 minutes in the high half, and the count in the low
 //! half. So nothing clears a slot when its time comes again. A writer that finds the number of
@@ -15,25 +16,30 @@
 //!
 //! Every access is `Relaxed`. There is no lock, and each of these holds without a stronger order:
 //!
-//! - No sample is lost. A write is a compare-and-swap that tries again until it wins. All the writes
-//!   of one word have one order, whatever their `Ordering` is, and a compare-and-swap that wins read
-//!   the write just before its own in that order. So two writers that meet add 2, at the turn of a
-//!   slot too. The load before it can be old. Then the compare-and-swap fails and gives a newer word.
+//! - No sample is lost to another writer of the same 5 minutes, until the count is full. A write is a
+//!   compare-and-swap that tries again until it wins. All the writes of one word have one order,
+//!   whatever their `Ordering` is, and a compare-and-swap that wins read the write just before its
+//!   own in that order. So two writers that meet add 2, at the turn of a slot too. The load before it
+//!   can be old, and the exchange can also fail with no other writer there. Each failure gives the
+//!   word to try again with, which can be the same word.
 //! - The minutes and the count of a word always belong together, because they are one word. In two
-//!   words, a writer needs `Release` and a reader `Acquire` to see them as a pair.
+//!   words, no `Ordering` keeps them a pair: a slot can turn between the two loads. That needs a lock
+//!   or a sequence number.
 //! - The number of the minutes in a word never goes back. Each write reads the word that it
 //!   replaces, and writes no smaller number.
 //! - A word guards no other memory. No reader takes a pointer, a length or a flag from it, so there
 //!   is nothing that `Release` must publish.
 //! - A read is no picture of one moment. It loads one word after another while writers go on, so it
-//!   can hold a sample and miss an earlier one of another count. No `Ordering` changes this, and only
-//!   a lock does. The sums stay right among themselves, because [`Figures::asked`] adds what the same
-//!   read found.
-//! - A read that starts after a write, on the same thread or after a join, a channel or a lock
-//!   between the two threads, sees that write. The order comes from that join, channel or lock.
+//!   can hold a sample and miss an earlier one of another count. No `Ordering` changes this. The sums
+//!   stay right among themselves, because [`Figures::asked`] adds what the same read found.
+//! - A read finds each write that comes before it on the same thread, or by a join, a channel or a
+//!   lock between the two threads, or it finds a later write of the same word. The order comes from
+//!   that join, channel or lock. With none of them, a read can miss a write that is done.
 //!
-//! A read that takes its time just before the turn of a slot, and loads a word just after it, finds
-//! later minutes there. It counts neither them nor the oldest 5 minutes, which the word held before.
+//! A read that takes its time just before the turn of a slot, and loads a word just after it, can
+//! find later minutes there, where a sample of that count came first. It counts neither them nor the
+//! oldest 5 minutes, which that word held before. So one read can have the oldest 5 minutes in some
+//! bands and not in others, and [`Figures::since`] still gives their start.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -121,21 +127,20 @@ impl Count {
         ((self.minutes as u64) << 32) | self.count as u64
     }
 
-    /// This count after one more sample of `minutes`, or `None` where the word is of later minutes.
-    /// The count stops at its highest value, so it never runs into the half of the minutes.
+    /// This count after one more sample of `minutes`, or `None` where the word stays as it is: it is
+    /// of later minutes, or its count is full. So a count never runs into the half of the minutes.
     const fn after(self, minutes: u32) -> Option<Self> {
-        if self.minutes > minutes {
-            return None;
-        }
-        let before = if self.minutes == minutes {
-            self.count
+        let count = if self.minutes > minutes {
+            None
+        } else if self.minutes == minutes {
+            self.count.checked_add(1)
         } else {
-            0
+            Some(1)
         };
-        Some(Self {
-            minutes,
-            count: before.saturating_add(1),
-        })
+        match count {
+            Some(count) => Some(Self { minutes, count }),
+            None => None,
+        }
     }
 }
 
@@ -148,7 +153,8 @@ impl Recent {
         }
     }
 
-    /// Count `attempt`, which ended at `now`.
+    /// Count `attempt`, which ended at `now`. `now` is never before the instant that
+    /// [`Recent::new`] took.
     pub(crate) fn record(&self, attempt: Attempt, now: Instant) {
         let place = match attempt {
             Attempt::Answered(took) => band_of(i64::try_from(took.as_micros()).unwrap_or(i64::MAX)),
@@ -156,7 +162,7 @@ impl Recent {
             Attempt::Dropped => DROPPED,
         };
         let minutes = self.minutes(now);
-        // An error says that the word is of later minutes, and the sample is too old to count.
+        // An error says that the word stays as it is: the sample is too old, or the count is full.
         let _ = self.slots[minutes as usize % SLOTS][place].try_update(
             Ordering::Relaxed,
             Ordering::Relaxed,
@@ -164,7 +170,8 @@ impl Recent {
         );
     }
 
-    /// The counts of the open 5 minutes at `now` and of the hour before them.
+    /// The counts of the open 5 minutes at `now` and of the hour before them, each slot as a whole.
+    /// `now` is never before the instant that [`Recent::new`] took.
     pub(crate) fn read(&self, now: Instant) -> Figures {
         let newest = self.minutes(now);
         let oldest = newest.saturating_sub(SLOTS as u32 - 1);
