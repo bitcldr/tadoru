@@ -35,6 +35,9 @@
 //! ordinary route to the warm cache. The names of the other cases sit under the zone `test` of
 //! this build, which answers them NXDOMAIN under these routes.
 //!
+//! `handle/zone-a-udp` answers `host<n>.example.test` from a zone that this server holds, and one
+//! that is not signed: the path through `answer_in_zone_from`.
+//!
 //! The numbers go in the benchmark record with the commit hash:
 //!
 //! ```bash
@@ -156,6 +159,23 @@ fn home_routes(settings: &mut pipeline::Settings) {
     );
 }
 
+/// The zone `example.test` with an A record at each of the `NAMES` hosts.
+fn zone_of_hosts(settings: &mut pipeline::Settings) {
+    let mut text = String::from("$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 60\n@ IN NS ns\n");
+    text.push_str("ns IN A 192.0.2.1\n");
+    for n in 0..NAMES {
+        text.push_str(&format!("host{n}.example.test. IN A 192.0.2.1\n"));
+    }
+    let zone = zone::Zone::read(
+        zone::ZoneId::new("example-test").expect("an id"),
+        Name::from_text("example.test").expect("a name"),
+        &text,
+    )
+    .expect("a zone");
+    let zones = zone::Zones::new(vec![zone], zone::Served::Locally).expect("zones");
+    settings.zones = Arc::new(zones);
+}
+
 /// The answer to `query` must be the one A record of that name, as the bytes say: the question
 /// echoed, then one record whose owner points at the question name (0xC00C), type A, class IN, a
 /// four byte address, and nothing after it. Slices compared in place, so the check costs no
@@ -203,10 +223,15 @@ fn handle(c: &mut Criterion) {
     let queries: Vec<Vec<u8>> = (0..NAMES).map(|n| query_of(n, "test")).collect();
     let routed = warm("com", home_routes);
     let routed_queries: Vec<Vec<u8>> = (0..NAMES).map(|n| query_of(n, "com")).collect();
+    let zoned = warm("com", zone_of_hosts);
     let mut out = Vec::with_capacity(1232);
 
     // Every name is checked once before the timing, so a fixture that went wrong stops the run.
-    for (service, queries) in [(&service, &queries), (&routed, &routed_queries)] {
+    for (service, queries) in [
+        (&service, &queries),
+        (&routed, &routed_queries),
+        (&zoned, &queries),
+    ] {
         for query in queries {
             out.clear();
             let response = runtime.block_on(service.handle(query, context(0), &mut out));
@@ -235,6 +260,19 @@ fn handle(c: &mut Criterion) {
             out.clear();
             let query = &routed_queries[(next % NAMES) as usize];
             let future = Box::pin(routed.handle(query, context(next % CLIENTS), &mut out));
+            let response = runtime.block_on(future);
+            assert!(matches!(response, Response::Answered));
+            check_answer(query, &out);
+            black_box(out.len())
+        })
+    });
+
+    c.bench_function("handle/zone-a-udp", |b| {
+        b.iter(|| {
+            next = next.wrapping_add(1);
+            out.clear();
+            let query = &queries[(next % NAMES) as usize];
+            let future = Box::pin(zoned.handle(query, context(next % CLIENTS), &mut out));
             let response = runtime.block_on(future);
             assert!(matches!(response, Response::Answered));
             check_answer(query, &out);

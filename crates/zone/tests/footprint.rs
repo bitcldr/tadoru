@@ -48,6 +48,9 @@ const VERSIONS: usize = 6;
 /// The size of the buffer of the first control.
 const CONTROL: u64 = 64 * 1024 * 1024;
 
+/// The zones of the case `load`, each of 10 records.
+const LOADED: usize = 1_000;
+
 /// The small blocks of a batch of the second control, and the octets that a batch keeps: a request
 /// of 40 octets is a chunk of 48 in glibc on 64-bit Linux, and its slot in the vector holds 24 more.
 const SMALL: usize = 200_000;
@@ -172,6 +175,24 @@ fn child(case: &str) {
         }
         std::hint::black_box(&kept);
         report(&steps[1..], SMALL_HELD, 0, 0);
+        return;
+    }
+    if case == "load" {
+        let text = text_of("flat:7");
+        let before = rss();
+        let zones: Vec<Zone> = (0..LOADED)
+            .map(|n| {
+                let id = ZoneId::new(&format!("z{n}")).unwrap();
+                let apex = Name::from_text(&format!("z{n}.test")).unwrap();
+                Zone::read(id, apex, &text).unwrap()
+            })
+            .collect();
+        let footprint = zones.iter().map(Zone::footprint).sum::<usize>();
+        let records = zones.iter().map(Zone::records).sum();
+        let names = zones.iter().map(Zone::names).sum();
+        let after = rss();
+        std::hint::black_box(&zones);
+        report(&[after - before], footprint as u64, records, names);
         return;
     }
     let text = text_of(case);
@@ -378,4 +399,22 @@ fn measure_the_footprint() {
             largest / measured.names.max(1) as u64
         );
     }
+}
+
+/// The memory of a load of 1,000 zones: the rise of `VmRSS` for reading and keeping them, and the
+/// sum of their charges. One set takes at most [`zone::MAX_ZONES`] zones, so none is built.
+#[test]
+#[ignore = "a measure for the benchmark page, run by hand"]
+fn measure_a_load_of_zones() {
+    const TEST: &str = "measure_a_load_of_zones";
+    if ran_as_child() || !can_measure() {
+        return;
+    }
+    let measured = in_a_child(TEST, "load");
+    println!(
+        "MEASURE load of {LOADED} zones records {} rss {} footprint {}",
+        measured.records,
+        measured.largest(),
+        measured.footprint
+    );
 }
