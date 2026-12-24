@@ -10003,7 +10003,7 @@ One upstream of one route.
 | `protocol` | [`QueryStepProtocol`](#schema-querystepprotocol) | yes | How the server asks it. |
 | `route` | string | yes | The route of the upstream: `ordinary`, or the suffix of a `[[forward]]`. It is the label `route` of the metrics. |
 | `state` | [`UpstreamUse`](#schema-upstreamuse) | yes | Whether the server asks it in its turn. |
-| `upstream` | string | yes | The address and the port of the upstream. It is the label `upstream` of the metrics. |
+| `upstream` | string | yes | The address and port of the upstream, such as `192.0.2.1:53` or `[2001:db8::1]:853`, or its name and port, such as `dns.example:853`, for a forwarder with no addresses that a SOCKS5 proxy reaches by its name. It is the label `upstream` of the metrics. |
 
 <a id="schema-upstreamuse"></a>
 
@@ -10026,7 +10026,7 @@ How each upstream did in the last hour.
 | --- | --- | --- | --- |
 | `upstreams` | array of [`UpstreamRow`](#schema-upstreamrow) | yes | One row for each upstream of each route, in the order of the settings. Empty where nothing forwards. |
 | `walk` | [`Attempts`](#schema-attempts) | no | Every server that the walk from the root asked, together. Absent where the server does not recurse. The walks of stub zones are not counted. |
-| `window_seconds` | integer | yes | How far back the counts reach at most, in seconds. |
+| `window_seconds` | integer | yes | The span that the counts are for, in seconds. They are kept in steps of 5 minutes, so they can reach up to 5 minutes further back. `since` says how far. |
 
 <a id="schema-validationstate"></a>
 

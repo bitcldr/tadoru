@@ -21,7 +21,7 @@ fn times(held: &[(usize, u64)]) -> Sums {
     Sums::from(counts)
 }
 
-/// Two upstreams and a walk. No two counts of a row are the same number.
+/// Two upstreams, one of them known by its name alone, and a walk. No two counts of a row are the same number.
 fn canned() -> UpstreamReport {
     UpstreamReport {
         window: Duration::from_secs(3600),
@@ -42,8 +42,8 @@ fn canned() -> UpstreamReport {
             },
             UpstreamFigures {
                 route: String::from("corp.example."),
-                upstream: String::from("[2001:db8::53]:53"),
-                protocol: Transport::Udp,
+                upstream: String::from("dns.example:853"),
+                protocol: Transport::Quic,
                 state: UpstreamState::Resting,
                 counts: AttemptCounts {
                     since: UnixMillis::new(1_789_137_000_000),
@@ -112,6 +112,12 @@ async fn call(router: &Router, request: Request<Body>) -> (StatusCode, HeaderMap
     (status, headers, body)
 }
 
+/// The `detail` of a problem.
+fn detail(body: &str) -> String {
+    let problem: serde_json::Value = serde_json::from_str(body).unwrap();
+    problem["detail"].as_str().unwrap().to_string()
+}
+
 /// The whole answer, word for word: each count under its own name, the bands of the two
 /// percentiles apart, and no percentile where nothing was answered.
 #[tokio::test]
@@ -140,8 +146,8 @@ async fn a_read_answers_what_each_upstream_did() {
                 },
                 {
                     "route": "corp.example.",
-                    "upstream": "[2001:db8::53]:53",
-                    "protocol": "udp",
+                    "upstream": "dns.example:853",
+                    "protocol": "quic",
                     "state": "resting",
                     "since": 1_789_137_000_000_i64,
                     "asked": 5,
@@ -253,6 +259,10 @@ async fn a_second_read_is_refused_while_the_first_runs() {
     let (_dir, router, token) = served(Role::Viewer, Answering::Never, Duration::from_millis(100));
     let (status, _, body) = call(&router, read_as(&token)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(
+        detail(&body),
+        "the read of the upstreams did not end in time. Try again"
+    );
     let (status, headers, body) = call(&router, read_as(&token)).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
     assert_eq!(headers[header::RETRY_AFTER], "1");
@@ -279,5 +289,9 @@ async fn a_server_with_no_task_says_so() {
         let router = crate::testing::router(state, crate::Door::Socket);
         let (status, _, body) = call(&router, read_as(&token)).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(
+            detail(&body),
+            "nothing answers for the upstreams, so there is nothing to read"
+        );
     }
 }

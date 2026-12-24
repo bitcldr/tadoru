@@ -64,7 +64,8 @@ pub struct UpstreamsAsk {
 /// How each upstream did in the last hour.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Upstreams {
-    /// How far back the counts reach at most, in seconds.
+    /// The span that the counts are for, in seconds. They are kept in steps of 5 minutes, so they can
+    /// reach up to 5 minutes further back. `since` says how far.
     #[schema(example = 3600)]
     pub window_seconds: u64,
     /// One row for each upstream of each route, in the order of the settings. Empty where nothing
@@ -83,7 +84,9 @@ pub struct UpstreamRow {
     /// `route` of the metrics.
     #[schema(example = "ordinary")]
     pub route: String,
-    /// The address and the port of the upstream. It is the label `upstream` of the metrics.
+    /// The address and port of the upstream, such as `192.0.2.1:53` or `[2001:db8::1]:853`, or its
+    /// name and port, such as `dns.example:853`, for a forwarder with no addresses that a SOCKS5
+    /// proxy reaches by its name. It is the label `upstream` of the metrics.
     #[schema(example = "192.0.2.1:853")]
     pub upstream: String,
     /// How the server asks it.
@@ -224,14 +227,19 @@ pub(crate) async fn upstreams(
         answer.await.ok()
     })
     .await;
-    match read.ok().flatten() {
-        Some(report) => Json(Upstreams::from(report)).into_response(),
-        None => nobody_answers().into_response(),
+    match read {
+        Ok(Some(report)) => Json(Upstreams::from(report)).into_response(),
+        Ok(None) => nobody_answers().into_response(),
+        Err(_) => too_slow().into_response(),
     }
 }
 
 fn nobody_answers() -> Problem {
     Problem::unavailable("nothing answers for the upstreams, so there is nothing to read")
+}
+
+fn too_slow() -> Problem {
+    Problem::unavailable("the read of the upstreams did not end in time. Try again")
 }
 
 /// A refusal because another read is running.

@@ -11,7 +11,8 @@ use crate::{Transport, UnixMillis};
 /// What the server knows of its upstreams at one moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpstreamReport {
-    /// How far back the counts reach at most.
+    /// The span that the counts are for. They are kept in steps of 5 minutes, so they can reach up to
+    /// 5 minutes further back. [`AttemptCounts::since`] says how far.
     pub window: Duration,
     /// One for each upstream of each route, in the order of the settings. Empty where nothing
     /// forwards.
@@ -26,7 +27,8 @@ pub struct UpstreamReport {
 pub struct UpstreamFigures {
     /// The label `route` of the metrics: `ordinary`, or the suffix of a `[[forward]]`.
     pub route: String,
-    /// The label `upstream` of the metrics: the address and the port.
+    /// The label `upstream` of the metrics: the address and the port, or the name and the port for a
+    /// forwarder with no addresses that a SOCKS5 proxy reaches by its name.
     pub upstream: String,
     pub protocol: Transport,
     pub state: UpstreamState,
@@ -47,8 +49,8 @@ pub enum UpstreamState {
 /// How the attempts of the last hour ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttemptCounts {
-    /// The start of what the counts cover: the start of the window, or the start of the count
-    /// where that is later.
+    /// The start of what the counts cover: the start of the oldest step of 5 minutes in them,
+    /// or the start of the count where that is later.
     pub since: UnixMillis,
     /// The attempts with a usable reply.
     pub answered: u64,
