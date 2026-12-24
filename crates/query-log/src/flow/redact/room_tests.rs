@@ -734,6 +734,12 @@ fn a_purge_with_the_rollups_off_keeps_the_file_of_the_newest_seal() {
         Duration::from_secs(60),
         |_| super::months_tests::daily_days(&telemetry).contains(&day),
     );
+    // The seal of the last hour comes after the daily lists. A stop before it leaves the hour to
+    // the rollups that start again after step 5, and December then ends with a later seal.
+    run.step_until("the seal of the last hour", Duration::from_secs(60), |_| {
+        let now = run.clock.wall_ms();
+        sealed_to(&run, (2026, 12)) >= now - now.rem_euclid(HOUR)
+    });
     let newest = sealed_to(&run, (2026, 12));
     assert!(newest > NOW);
     assert!(run.stop());
