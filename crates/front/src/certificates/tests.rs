@@ -1226,8 +1226,9 @@ fn a_pkcs12_file_with_no_pinned_reopen_is_refused() {
     assert!(by_path.is_ok());
 }
 
-/// A body of base64 that is no key, for the files of [`damaged`].
-pub(crate) const BODY: &str = "MIIEvQSyntheticBodyOfNoKeyAtAll0123456789abcdefghijklmnopqrstuvw";
+/// A body of base64 that is no key, for the files of [`damaged`]. It holds no digit: [`body_in`] looks
+/// for any four bytes in a row, and the time of a log line can hold any four digits.
+pub(crate) const BODY: &str = "MIIEvQSyntheticBodyOfNoKeyAtAllZYXWVUTSRQabcdefghijklmnopqrstuvw";
 
 /// Three files of a key that do not read as PEM, each with [`BODY`] or a label of the test in the part
 /// that the parser names, and the fixed words of the fault.
@@ -1311,6 +1312,10 @@ fn each_form_of_the_body_is_seen() {
     let line =
         "2026-12-24T13:16:21.081465Z  WARN tadoru::listeners::watch: the TLS certificate did not";
     assert_eq!(body_in(line), None);
+    // The time of a line can hold any digits, and the port of a listener too.
+    let timed =
+        "2026-12-24T22:25:23.967895Z  INFO tadoru::listeners: listening address=127.0.0.1:12345";
+    assert_eq!(body_in(timed), None);
 }
 
 /// A leaf that `x509-parser` does not read gives fixed words, and the refusal of the files holds these
