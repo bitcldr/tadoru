@@ -2251,7 +2251,37 @@ fn journal_frames(dir: &tempfile::TempDir) -> (u64, Vec<u64>) {
     )
 }
 
+/// Wait until nothing holds the lock of the prune, as a second prune of a test needs.
+///
+/// The kernel keeps a `flock` until the last copy of its open file closes. A child process that
+/// another test starts has a copy of each open file until it runs its program. So the lock of a prune
+/// that ended can stay held for that moment, and the next prune then skips its tick. This takes the
+/// lock and lets it go with an unlock, which a copy cannot hold back.
+///
+/// # Panics
+///
+/// Where the lock stays held. A test that holds the lock itself calls `run_one_due_prune`.
+pub(in crate::command) fn await_prune_lock(manager: &ConfigManager) {
+    use rustix::fs::{FlockOperation, flock};
+    let path = manager.roots.state.path.join(state::prune_lock::FILE);
+    let Ok(file) = std::fs::File::open(&path) else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    while let Err(error) = flock(&file, FlockOperation::NonBlockingLockExclusive) {
+        assert_eq!(error, rustix::io::Errno::WOULDBLOCK, "{}", path.display());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(30),
+            "{} stays held",
+            path.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    flock(&file, FlockOperation::Unlock).unwrap();
+}
+
 fn prune_with(manager: &ConfigManager, busy: bool) -> Option<crate::command::Pruned> {
+    await_prune_lock(manager);
     crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
     let ran = manager
         .zones()

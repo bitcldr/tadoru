@@ -316,6 +316,7 @@ fn a_damaged_journal_waits_behind_and_is_read_once_an_hour() {
     std::fs::write(&path, &bytes).unwrap();
     let at = std::time::Instant::now();
     let prune_at = |at: std::time::Instant| {
+        await_prune_lock(&manager);
         crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
         let ran = manager.zones().run_one_due_prune(at, false);
         crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
@@ -443,6 +444,7 @@ fn two_zones_due_one_damaged() -> (tempfile::TempDir, ConfigManager) {
 fn a_tick_takes_a_zone_that_gave_up_before_a_damaged_one() {
     let (_dir, manager) = two_zones_due_one_damaged();
     let tick = |at: std::time::Instant, outrun: bool| {
+        await_prune_lock(&manager);
         crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
         crate::command::prune::journal_prune::OUTRUN.with(|outruns| outruns.set(outrun));
         let ran = manager.zones().run_one_due_prune(at, false);
@@ -862,7 +864,12 @@ fn a_held_lock_an_unread_ledger_or_a_broken_base_prunes_nothing() {
     let backup = state::prune_lock::PruneLock::share(&dir.path().join("state"))
         .unwrap()
         .expect("made");
-    assert_eq!(prune_now(&manager), None);
+    crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
+    let ran = manager
+        .zones()
+        .run_one_due_prune(std::time::Instant::now(), false);
+    crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
+    assert!(ran.is_none(), "{ran:?}");
     drop(backup);
     unchanged(&manager);
     crate::command::prune::journal_prune::LEDGER_FAILS.with(|fails| fails.set(true));
