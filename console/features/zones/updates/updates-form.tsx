@@ -10,6 +10,7 @@ import type { UpdateRow } from "@/lib/api/zones"
 import { revisionOf } from "@/lib/drafts/draft"
 import { problemText } from "@/lib/feedback/problem-message"
 import { textOf } from "@/lib/phrase"
+import { isZoneFrozen } from "@/features/zones/transfers/transfers"
 import { updatesView } from "@/features/zones/updates/updates"
 import {
   type AgingFields,
@@ -112,6 +113,11 @@ export function UpdatesForm(props: UpdatesFormProps) {
     setWasFrozen(frozen)
     if (frozen) focusOn(FROZEN_ID)
   }
+  // The line of a frozen zone says what the refusal of the save says, and it goes with the thaw.
+  if (frozen && shown.kind === "refused" && isZoneFrozen(shown.problem)) {
+    setShown({ kind: "none" })
+    focusOn(FROZEN_ID)
+  }
 
   // The body of an outcome that is not known goes again as it was, also over a new read.
   const sent = shown.kind === "unknown" ? shown.body : null
@@ -157,7 +163,7 @@ export function UpdatesForm(props: UpdatesFormProps) {
   }
   // The dry run of the review, with the body that the save sends.
   const active = open && view === "review" && blocked === null && !saving && !frozen
-  const check = useZoneCheck({ id, active, body, tag: base.tag, requests, primaries: [], onMoved })
+  const check = useZoneCheck({ id, active, body, tag: base.tag, requests, primaries: [], onMoved, readsFrozen: true })
   const checkProblem = check?.kind === "refused" ? check.problem : null
   const checkPlace = checkProblem === null ? null : updatesPlace(checkProblem.setting, inputs)
   // A refusal of the check goes to its field, as a refusal of the save does. One with no field stays

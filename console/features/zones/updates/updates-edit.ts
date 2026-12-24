@@ -9,7 +9,7 @@ import type { UpdateAgingRow, UpdateAllowRow, UpdateRow } from "../../../lib/api
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { sameValue } from "../../../lib/drafts/values.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
-import { linesOf, transfersStep, type TransfersStep } from "../transfers/transfers.ts"
+import { isZoneFrozen, linesOf, transfersStep, type TransfersStep } from "../transfers/transfers.ts"
 import { isAging, isObject, isRuleList } from "./updates.ts"
 
 // Who sends the updates of a rule. A rule asks for exactly what its choice names, so a cleared field
@@ -308,7 +308,8 @@ export function updatesPlace(setting: string | undefined, { rules, aging }: Upda
 
 // What the drawer does with the outcome of a save: the steps of the transfers, with its own toast. A
 // refusal carries the setting that the server names, and the form finds its place (updatesPlace). A
-// replay holds the first refusal in its detail, so it names no setting and shows above the form.
+// replay holds the first refusal in its detail, so it names no setting and shows above the form. A
+// frozen zone keeps the drawer open with the text of the user, and the form says to thaw it first.
 export type UpdatesStep =
   Exclude<TransfersStep, { kind: "form" }> | { kind: "form"; problem: Problem; setting: string | undefined }
 
@@ -321,6 +322,9 @@ export function updatesStep(outcome: SentOutcome<Applied>, name: string): Update
   if (outcome.kind === "refused") {
     const { problem, replay } = outcome
     return { kind: "form", problem, setting: replay ? undefined : problem.setting }
+  }
+  if (outcome.kind === "failed" && isZoneFrozen(outcome.problem)) {
+    return { kind: "form", problem: outcome.problem, setting: undefined }
   }
   const step = transfersStep(outcome, name)
   return step.kind === "form" ? { kind: "form", problem: step.problem, setting: undefined } : step

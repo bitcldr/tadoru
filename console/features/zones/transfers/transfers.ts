@@ -496,6 +496,12 @@ export type TransfersStep =
 
 const ZONE_FROZEN = "/problems/zone-frozen"
 
+// The answer to a save, or to its check, of a zone that is frozen. A freeze makes no revision, so the
+// tag of an open form still matches, and only this answer or a new read tells of it.
+export function isZoneFrozen(problem: Problem): boolean {
+  return problem.status === 409 && problem.type === ZONE_FROZEN
+}
+
 // What the drawer does with the outcome of a save. `name` is the name of the
 // zone, for the toasts. The page reads the zone and the list after each
 // outcome but `aborted` (readsAfter of reads.ts).
@@ -524,7 +530,7 @@ export function transfersStep(outcome: SentOutcome<Applied>, name: string): Tran
 const ABOVE: TransfersPlace = { kind: "above" }
 
 function failedStep(problem: Problem, name: string): TransfersStep {
-  if (problem.status === 409 && problem.type === ZONE_FROZEN) {
+  if (isZoneFrozen(problem)) {
     return {
       kind: "close",
       notice: { kind: "failedPhrase", phrase: { key: "zones.thawFirst", values: {} } },

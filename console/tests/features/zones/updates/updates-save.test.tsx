@@ -161,20 +161,51 @@ test("Save changes waits for the answer of the check", async () => {
   assert.equal(saveIsOff(), false)
 })
 
-test("a zone that freezes while the drawer is open keeps the text and takes no save", async () => {
+// A page whose zone freezes at the call of `freeze`. A freeze makes no revision, so the tag stays.
+async function pageThatFreezes() {
   const more = { state: "dynamic" }
   const shown = await page({}, more)
-  shown.server.check = () => {
+  const freeze = () => {
     more.state = "frozen"
-    shown.server.revision = 9
-    return stale()
+    return problem(409, { type: "/problems/zone-frozen", title: "Zone frozen", detail: "thaw it first" })
   }
-  const { drawer, review } = await drawerOf(shown)
+  return { shown, freeze }
+}
+
+const namesOf = (drawer: HTMLElement) =>
+  within(drawer)
+    .getAllByRole<HTMLTextAreaElement>("textbox", { name: update("names") })
+    .map((box) => box.value)
+
+test("a check that meets a frozen zone reads it again, and the drawer keeps the text and takes no save", async () => {
+  const { shown, freeze } = await pageThatFreezes()
+  shown.server.check = freeze
+  const { drawer, review, press, saveIsOff } = await drawerOf(shown)
   await review()
   await within(drawer).findByText(words("zones.thawFirst"))
+  assert.equal(saveIsOff(), true)
+  await press("settings.save")
+  assert.equal(shown.saves().length, 0)
+  await press("feedback.back")
+  assert.equal(namesOf(drawer)[0], `*.dhcp.home.arpa\n${ADDED}`)
+})
+
+test("a save that meets a frozen zone keeps the drawer with the text, and the line says to thaw it", async () => {
+  const { shown, freeze } = await pageThatFreezes()
+  shown.server.save = freeze
+  const { drawer, review, press, shows } = await drawerOf(shown)
+  await review()
+  await within(drawer).findByText(PASSES)
+  await press("settings.save")
+  await within(drawer).findByText(words("zones.thawFirst"))
+  await waitFor(() => assert.equal(namesOf(drawer)[0], `*.dhcp.home.arpa\n${ADDED}`))
+  assert.equal(screen.queryAllByRole("dialog").length, 1)
+  assert.equal(document.activeElement?.textContent, words("zones.thawFirst"))
+  // The line alone says it, so nothing is left to say so after a thaw.
+  assert.equal(shows("thaw it first"), false)
   const button = within(drawer).getByRole("button", { name: words("zones.transfers.review") })
   assert.equal(button.hasAttribute("disabled"), true)
-  assert.equal(shown.saves().length, 0)
+  assert.equal(shown.saves().length, 1)
 })
 
 test("a check that failed shows its words and never that the change passes, and the save stays on", async () => {

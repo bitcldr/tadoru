@@ -9,6 +9,7 @@ import { checkZoneChange } from "@/lib/api/zone-check"
 import type { ZoneChange } from "@/lib/api/zones"
 import { type Check, checkAnswer, type CheckedState, checkSignal } from "@/lib/drafts/check"
 import { zoneCheckWarnings } from "@/features/zones/add"
+import { isZoneFrozen } from "@/features/zones/transfers/transfers"
 import type { ZoneRequests } from "@/features/zones/use-zone-settings-save"
 
 type Options<Body extends ZoneChange> = {
@@ -25,13 +26,16 @@ type Options<Body extends ZoneChange> = {
   // Another change came first. The hook reads the zone again, and the drawer does what it does for
   // the same answer to a save. `revision` is the one that the server names.
   onMoved: (revision: number | null) => void
+  // The drawer stays open over a frozen zone, so the hook reads the zone again where the check says
+  // that it is frozen.
+  readsFrozen?: boolean
 }
 
 // The dry run of the review of a drawer of zone.toml: it asks as the review opens, and again where
 // the body or the tag changes under it. The end of a review, a save and a new body each stop the
 // request, so a late answer never shows for another body. The answer never locks the save.
 export function useZoneCheck<Body extends ZoneChange>(options: Options<Body>): Check | null {
-  const { id, active, body, tag, requests, primaries, onMoved } = options
+  const { id, active, body, tag, requests, primaries, onMoved, readsFrozen = false } = options
   const { t } = useTranslation()
   const client = useQueryClient()
   const [answer, setAnswer] = useState<{ check: CheckedState | null } | null>(null)
@@ -46,6 +50,9 @@ export function useZoneCheck<Body extends ZoneChange>(options: Options<Body>): C
       field: ({ setting }) => setting ?? null,
       warnings: (warnings) => zoneCheckWarnings(id, warnings, primaries, t),
     })
+    if (readsFrozen && check?.kind === "refused" && isZoneFrozen(check.problem)) {
+      void startChange(client)({ kind: "zone", id })
+    }
     if (check?.kind !== "stale") return { check }
     requests.drop()
     void startChange(client)({ kind: "zone", id })
