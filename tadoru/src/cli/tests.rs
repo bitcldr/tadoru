@@ -266,6 +266,9 @@ mod restore_side_files;
 #[cfg(debug_assertions)]
 #[cfg(target_os = "linux")]
 mod restore_stub;
+#[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
+mod restore_takeover;
 /// The times of records that a restore deletes and a backup leaves out.
 #[cfg(target_os = "linux")]
 mod restore_times;

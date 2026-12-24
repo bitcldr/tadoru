@@ -275,13 +275,16 @@ fn held_stub(zone: &zone::ZoneId, serial: Serial, restored: Holds) -> String {
 /// The lines of a restore about the stub zones of the running revision that `stubs` judges
 /// ([`config::StoppedHandle::stubs_at_restore`]): a refusal for each stub that holds the journal of a
 /// primary zone and that the restore changes, or why the manager could not judge them, as one
-/// warning, after which the restore goes on. Where `retry` says that the mark of this archive is
-/// here, each refusal is a warning: the first run passed the check before its mark, or a build
-/// without it started that restore, and the server does not start under the mark.
+/// warning, after which the restore goes on. In a run again of this archive each refusal is a
+/// warning: the first run passed the check before its mark, or a build without it started that
+/// restore, and the server does not start under the mark. A run that replaces the restore of
+/// another archive judges the stubs as a first run, with a way out that needs no start, and takes
+/// stubs that it cannot judge as a warning.
 pub(super) fn stub_lines(
     stubs: Result<Vec<(zone::ZoneId, config::StubAtRestore)>, String>,
-    retry: bool,
+    run: super::restore::Run,
 ) -> Vec<FrozenLine> {
+    use super::restore::Run;
     let stubs = match stubs {
         Ok(stubs) => stubs,
         // A first run refuses what it cannot judge, as it refuses a stub that it judges; a run
@@ -293,16 +296,22 @@ pub(super) fn stub_lines(
             );
             return vec![FrozenLine {
                 zone: None,
-                refuses: !retry,
-                line: match retry {
-                    false => format!(
+                refuses: run == Run::First,
+                line: match run {
+                    Run::First => format!(
                         "{cannot}, so it is refused. Make the record and the files of the running \
                          revision read, or roll back with tadoru config rollback to a revision whose \
                          record reads, then restore"
                     ),
-                    true => format!(
+                    Run::Again => format!(
                         "warning: {cannot}. A restore of this archive started here and did not \
                          finish, so this run goes on"
+                    ),
+                    // The restore of the other archive may have replaced the running revision, so
+                    // what does not read here is no ground to keep the node stuck.
+                    Run::Takeover => format!(
+                        "warning: {cannot}. A restore of another archive started here and did not \
+                         finish, and may have replaced the running revision, so this run goes on"
                     ),
                 },
             }];
@@ -325,17 +334,28 @@ pub(super) fn stub_lines(
                  roll back with tadoru config rollback to a revision that does not hold it. Then \
                  restore"
             );
-            let line = match retry {
-                false => refusal,
-                true => format!(
+            let line = match run {
+                Run::First => refusal,
+                Run::Again => format!(
                     "warning: {refusal}. A restore of this archive started here and did not \
                      finish, and its first run judged the stub zones before its mark, so this run \
                      goes on"
                 ),
+                // No start runs under the mark of the other restore, so the way out is the
+                // rollback with the server stopped.
+                Run::Takeover => format!(
+                    "zone {zone} is a stub zone that holds the journal of a primary zone (found: \
+                     {trace}), and this restore {how}. A restore of another archive started here \
+                     and did not finish, so no start runs until a restore here finishes. Delete \
+                     the stub first: with the server stopped, roll back with tadoru config \
+                     rollback to a revision that does not hold it. Then run this again. Where no \
+                     revision here lacks it, keep the server stopped, move the state root aside \
+                     and keep it, make an empty one, and restore this archive into it"
+                ),
             };
             Some(FrozenLine {
                 zone: Some(zone),
-                refuses: !retry,
+                refuses: run != Run::Again,
                 line,
             })
         })
@@ -349,13 +369,13 @@ pub(super) fn stub_lines(
 pub(super) fn stubs_at_restore(
     roots: &Roots,
     (staged, ledger): (&state::backup::Staged, &Path),
-    retry: bool,
+    run: super::restore::Run,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     let stubs = ConfigManager::open_beside_ledger_at(roots, ledger)
         .and_then(|mgr| mgr.stopped().stubs_at_restore(&restored_directory(staged)))
         .map_err(|error| shown_here(roots, ledger, &error.to_string()));
-    let lines = stub_lines(stubs, retry);
+    let lines = stub_lines(stubs, run);
     if let Some(refusal) = lines.iter().find(|line| line.refuses) {
         return Err(refusal.line.clone());
     }
@@ -382,7 +402,7 @@ pub(super) fn stubs_preview(
     roots: &Roots,
     staged: &state::backup::Staged,
     ledger: &Path,
-    retry: bool,
+    run: super::restore::Run,
     report: &mut dyn std::io::Write,
 ) -> Result<bool, String> {
     let here = |why: String| {
@@ -395,7 +415,7 @@ pub(super) fn stubs_preview(
         .and_then(|mgr| mgr.stopped().stubs_at_restore(&restored_directory(staged)))
         .map_err(|error| here(error.to_string()));
     let mut refuses = false;
-    for line in stub_lines(stubs, retry) {
+    for line in stub_lines(stubs, run) {
         refuses |= line.refuses;
         let line = match line.refuses {
             true => format!("with --yes, this restore is refused: {}", line.line),

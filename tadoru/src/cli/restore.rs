@@ -89,15 +89,78 @@ pub(super) fn restore_checking(
     ),
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
+    restore_run(
+        (roots, archive, passphrase_file),
+        (yes, false),
+        version,
+        choices,
+        report,
+    )
+}
+
+/// [`restore_reporting`] of a run that replaces the unfinished restore of another archive with
+/// `archive`. Only the tests reach it so far.
+#[cfg(test)]
+pub(super) fn restore_taking_over(
+    roots: &Roots,
+    archive: &Path,
+    passphrase_file: Option<&Path>,
+    yes: bool,
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    let choices = (
+        state::backup::WithoutMac::Refuse,
+        state::backup::names::Leave::Refuse,
+        Pkcs12Password::Keep,
+    );
+    restore_run(
+        (roots, archive, passphrase_file),
+        (yes, true),
+        "0.1.0",
+        choices,
+        report,
+    )
+}
+
+/// [`restore_checking`], where `takeover` says that the run replaces the unfinished restore of
+/// another archive: it reads that mark before its claim, and again under it.
+fn restore_run(
+    (roots, archive, passphrase_file): (&Roots, &Path, Option<&Path>),
+    (yes, takeover): (bool, bool),
+    version: &str,
+    choices: (
+        state::backup::WithoutMac,
+        state::backup::names::Leave,
+        Pkcs12Password,
+    ),
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
     let (without_mac, leave, pkcs12) = choices;
     let choices = (without_mac, leave);
     // The archive and the passphrase file, opened once, before anything is read of the roots, and
     // held open to the return. Every read of them goes through these files.
-    let inputs = Inputs::opened(archive, passphrase_file)
+    let mut inputs = Inputs::opened(archive, passphrase_file)
         .map_err(|error| format!("this restore is refused: {error} Nothing was changed."))?;
+    // A run that replaces the restore of another archive reads its mark before any write, and adds
+    // the archive of that mark to the inputs that no root may hold.
+    let over = match takeover {
+        true => Some(super::restore_takeover::before_the_claim(
+            roots,
+            &mut inputs,
+        )?),
+        false => None,
+    };
     // Bound whole: the state root, the lock of the accounts and the claim are held to the return.
     let claimed = claimed(roots, &inputs, report)?;
-    let setup = setup_checked(&claimed.pinned, roots, "changed")?;
+    let setup = setup_checked(&claimed.pinned, roots, "changed", None)?;
+    // The mark of the second read, which the rest of a run that replaces a restore goes by.
+    let read_again = match &over {
+        Some(over) => Some(super::restore_takeover::under_the_claim(
+            &claimed.pinned,
+            over,
+        )?),
+        None => None,
+    };
     // A temporary of the mark that a run left where it stopped before its rename holds a list of
     // the redactions and takes room that this run checks for, so it goes first, under the claim.
     if yes {
@@ -110,12 +173,15 @@ pub(super) fn restore_checking(
     // the lock of the prune. The claim keeps every writer of a stage out to the return.
     stage_checked(&claimed.pinned)?;
     let mut staged = staged_archive(
-        (archive, &claimed.pinned, yes),
+        (archive, &claimed.pinned, yes, over.is_some()),
         &inputs,
         version,
         choices,
         report,
     )?;
+    if let Some(over) = &over {
+        super::restore_takeover::staged_as_read(&staged, over)?;
+    }
     // An archive made by hand can carry one too. Its stage would land beside a ledger that can
     // lack its command, so it is refused before the mark.
     if let Some(entry) = staged
@@ -130,7 +196,16 @@ pub(super) fn restore_checking(
             entry.path.display()
         ));
     }
-    let (retry, line, mark) = mark_checked(&claimed.pinned, &staged, roots)?;
+    let (run, line, mark) = mark_checked(&claimed.pinned, &staged, read_again)?;
+    // The refusals of a run that replaces the restore of another archive, before anything of it
+    // is replaced, with the marker of a publication that it read.
+    let taken = match &over {
+        Some(over) => Some((
+            over.fingerprint().to_owned(),
+            super::restore_takeover::checked(&claimed.pinned, &staged, over)?,
+        )),
+        None => None,
+    };
 
     // Intact is not the same as usable. The checksums say the archive is what it was
     // written as; these say the server can run on it. A configuration file that will
@@ -155,22 +230,73 @@ pub(super) fn restore_checking(
     };
     super::restore_pkcs12::checked_early(&pkcs12_checked, (yes, pkcs12), report)?;
     // The list of the redactions whose values the tree of the archive brings back, said and
-    // flushed before any change of the run, and what the mark of this run holds of it.
-    let keep = redactions_reported(
-        &staged,
-        (&claimed.pinned, mark),
-        &roots.runtime.path,
-        (yes, retry),
-        report,
-    )?;
+    // flushed before any change of the run, and what the mark of this run holds of it. A run with
+    // --yes that replaces the restore of another archive gives the refusals that the mark alone
+    // makes now, and reads the list once it has finished the publication of that restore, since a
+    // read in the middle of its moves would miss the records of the state file moved aside. A
+    // preview of it over a marker says no list.
+    if run == Run::Takeover {
+        // Why the run places no tree, by the plan of the query log, for the rule of the query log.
+        let why = match query_log.as_ref() {
+            Some(state::backup::QueryLogPlan::LeftOut(why)) => why.clone(),
+            Some(state::backup::QueryLogPlan::NotCarried) => {
+                String::from("the archive carries no tree of the query log")
+            }
+            Some(state::backup::QueryLogPlan::StateRoot { .. }) => String::new(),
+            None => String::from("the plan of the query log refuses, as the line above says"),
+        };
+        // With --yes the refusals that the mark alone makes come before the finish. A preview says
+        // what --yes refuses and goes on. A preview that says the list says an older list that does
+        // not read itself, and one over a marker says no list.
+        let marker_stands = matches!(&taken, Some((_, Some(_))));
+        if yes || !staged.places_tree() || marker_stands {
+            let checked = super::restore_query_log::takeover_checked(
+                &staged,
+                &claimed.pinned,
+                (mark.as_ref(), &why),
+            );
+            match (checked, yes) {
+                (Ok(()), _) => {}
+                (Err(refusal), true) => return Err(refusal),
+                (Err(refusal), false) => reported(report, &format!("with --yes, {refusal}"))?,
+            }
+        }
+    }
+    let keep = match (run, yes, &taken) {
+        (Run::Takeover, true, _) => Listed::After(mark),
+        (Run::Takeover, false, Some((_, Some(_)))) => {
+            if staged.places_tree() {
+                reported(
+                    report,
+                    "the list of the redactions of this node comes once the publication below is \
+                     finished, so this preview says none",
+                )?;
+            }
+            Listed::Now(super::restore_query_log::Keep::Legacy)
+        }
+        _ => Listed::Now(redactions_reported(
+            &staged,
+            (&claimed.pinned, mark),
+            &roots.runtime.path,
+            (yes, run),
+            report,
+        )?),
+    };
     let marked = std::cell::Cell::new(false);
     rest_of_run(
         (roots, archive, &claimed, &marked),
         &staged,
-        (query_log.as_ref(), &query_log_lines, &keep),
-        (yes, retry, line, pkcs12),
-        report,
+        (query_log.as_ref(), &query_log_lines, keep),
+        (yes, run, line, pkcs12),
+        (taken, report),
     )
+}
+
+/// The list of the redactions of a run: said already, with what the mark holds of it, or to read
+/// after the finish of a publication, from the mark that the run read.
+enum Listed {
+    Now(super::restore_query_log::Keep),
+    After(Option<state::backup::Mark>),
 }
 
 /// The run past the list of the redactions: the marker of a publication, then the build with the
@@ -178,13 +304,12 @@ pub(super) fn restore_checking(
 fn rest_of_run(
     (roots, archive, claimed, made): (&Roots, &Path, &Claimed, &std::cell::Cell<bool>),
     staged: &state::backup::Staged,
-    (query_log, query_log_lines, keep): (
-        Option<&state::backup::QueryLogPlan>,
-        &[String],
-        &super::restore_query_log::Keep,
+    (query_log, query_log_lines, listed): (Option<&state::backup::QueryLogPlan>, &[String], Listed),
+    (yes, run, line, pkcs12): (bool, Run, Option<state::NodeMark>, Pkcs12Password),
+    (taken, report): (
+        Option<(String, Option<state::publish::Marker>)>,
+        &mut dyn std::io::Write,
     ),
-    (yes, retry, line, pkcs12): (bool, bool, Option<state::NodeMark>, Pkcs12Password),
-    report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     // The marker of a publication that stands: a preview reports it and stops, and a run finishes
     // it. A marker of this restore with the same selection proves every other file in place.
@@ -208,12 +333,12 @@ fn rest_of_run(
             // The setup again, after the wait, before the publication on every path that writes:
             // a mount made during the wait is seen, also on the way that finishes a publication of
             // the same selection and builds nothing.
-            setup_checked(&claimed.pinned, roots, "replaced")?;
+            setup_checked(&claimed.pinned, roots, "replaced", Some(staged))?;
             prune
         }
         false => None,
     };
-    let finished_first = match publication(claimed, &restored, yes, report)? {
+    let finished_first = match publication(claimed, &restored, (yes, taken.as_ref()), report)? {
         Publication::Reported => return Ok(()),
         Publication::Published => {
             // The run that left the marker was past its mark, and this one says the line of the
@@ -227,11 +352,35 @@ fn rest_of_run(
                 Ok(state::WitnessLook::Store { .. } | state::WitnessLook::Older { .. })
             );
             let at = state::backup::now().value();
-            let lost = matches!(keep, super::restore_query_log::Keep::LegacyLost);
+            let lost = matches!(
+                listed,
+                Listed::Now(super::restore_query_log::Keep::LegacyLost)
+            );
             return after_files(roots, claimed, staged, (holds, at, lost), report);
         }
         Publication::Build { finished } => finished,
     };
+    // The list of a run that replaces a restore, now that the publication of that restore is
+    // finished, before the build and the mark. A refusal says that the finish came first.
+    let keep = match listed {
+        Listed::Now(keep) => keep,
+        Listed::After(mark) => {
+            // A point where a test ends the process between the finish and the list.
+            restore_step("after the finish")?;
+            redactions_reported(
+                staged,
+                (&claimed.pinned, mark),
+                &roots.runtime.path,
+                (yes, run),
+                report,
+            )
+            .map_err(|error| match finished_first {
+                true => finished_first_said(&error),
+                false => error,
+            })?
+        }
+    };
+    let keep = &keep;
     // A refusal after a run finished a publication that a stop cut short says that the finish
     // changed the state file first.
     let built = || -> Result<(), String> {
@@ -274,7 +423,7 @@ fn rest_of_run(
                 blockers: &blockers,
                 query_log,
                 named: &named,
-                retry,
+                run,
                 plan: &plan,
             };
             let witness = (dry, here);
@@ -283,14 +432,21 @@ fn rest_of_run(
         // The plan of the times read the witness for its preview alone. The preflight reads it
         // again, after the finish of a publication that waits, and decides.
         drop(here);
-        let preflown = preflighted(roots, claimed, staged, copy.as_ref(), (at, line), report)?;
+        let preflown = preflighted(
+            roots,
+            claimed,
+            staged,
+            copy.as_ref(),
+            (at, line, run),
+            report,
+        )?;
         // The room of the state root for the files that the restore puts in place, checked after
         // the build of the new state file there, which stays until the publication, and after any
         // publication that the preflight finished.
         state::backup::room_before_mark(staged, &claimed.pinned)
             .map_err(|refusal| format!("this restore is refused: {refusal}"))?;
         // The setup and the PKCS #12 file once more, under the prune, right before the mark.
-        let setup = setup_checked(&claimed.pinned, roots, "replaced")?;
+        let setup = setup_checked(&claimed.pinned, roots, "replaced", Some(staged))?;
         let pkcs12_checked = Pkcs12Checked {
             staged,
             pinned: &claimed.pinned,
@@ -408,10 +564,32 @@ enum Publication {
 fn publication(
     claimed: &Claimed,
     restored: &state::publish::Restored,
-    yes: bool,
+    (yes, taken): (bool, Option<&(String, Option<state::publish::Marker>)>),
     report: &mut dyn std::io::Write,
 ) -> Result<Publication, String> {
     let root = claimed.pinned.path();
+    // A preview of a run that replaces a restore names the marker that it read under its claim,
+    // and that this run with --yes finishes it first: no start runs under the mark, and the restore
+    // that the run replaces is the one that cannot finish.
+    if let (false, Some((over, Some(marker)))) = (yes, taken) {
+        let whose = match marker.kind() {
+            state::publish::Kind::Restore(_) => {
+                format!("the restore of the archive {over}, which this run replaces")
+            }
+            state::publish::Kind::Made => String::from("a start"),
+            state::publish::Kind::Salvage => String::from("a salvage"),
+        };
+        reported(
+            report,
+            &format!(
+                "{}: the publication of a new state file of {whose} is between its steps. Run this \
+                 again with --yes: it finishes that publication first, then replaces that restore",
+                root.join(state::publish::MARKER).display()
+            ),
+        )?;
+        reported(report, "nothing was replaced")?;
+        return Ok(Publication::Reported);
+    }
     if !yes {
         let pending = state::publish::pending_report(root).map_err(|error| error.to_string())?;
         return match pending {
@@ -422,6 +600,36 @@ fn publication(
             }
             None => Ok(Publication::Build { finished: false }),
         };
+    }
+    if let Some((over, expected)) = taken {
+        let finished =
+            state::publish::finish_restore_over(root, &claimed.accounts, expected.as_ref(), over)
+                .map_err(|error| super::restore_takeover::unfinished_refusal(&error))?;
+        hooks::after_the_finish();
+        // Each finish counts as done, also one that only deleted the marker of a publication whose
+        // file was in place: a refusal after it says that the finish came first.
+        let (finished_any, moved) = match finished {
+            state::publish::OverFinished::Nothing => (false, false),
+            state::publish::OverFinished::Other(finished)
+            | state::publish::OverFinished::Replaced(finished) => {
+                let moved = matches!(finished, state::publish::Finished::Published(_));
+                finished_reported(Some(finished), report)?;
+                (true, moved)
+            }
+        };
+        if let Err(error) = claimed.pinned.still_at_its_path() {
+            return Err(match moved {
+                true => format!(
+                    "{error}. This run finished, in the directory that stands at the path now, \
+                     the publication of a new state file that a stop cut short there. Nothing of \
+                     this archive was placed"
+                ),
+                false => format!("{error}. Nothing was replaced"),
+            });
+        }
+        return Ok(Publication::Build {
+            finished: finished_any,
+        });
     }
     let finished = state::publish::finish_restore(root, &claimed.accounts, restored)
         .map_err(|error| error.to_string())?;
@@ -513,6 +721,44 @@ struct Claimed {
 pub(super) const ROOTS_STAY: &str = "This run replaced nothing. A root or a lock file that it made \
                                      stays, and so does a mode that it gave one.";
 
+/// Which run of a restore this is, decided once by the mark that stands, and passed to each step
+/// that judges by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Run {
+    /// No mark stands.
+    First,
+    /// The mark of this archive stands: a run again of a restore that did not finish.
+    Again,
+    /// The mark of another archive stands, and this run replaces that restore.
+    Takeover,
+}
+
+impl Run {
+    /// Whether the mark of a restore stands for this run.
+    pub(super) fn marked(self) -> bool {
+        self != Self::First
+    }
+}
+
+/// The words of a refusal under a mark: [`MARK_STAYS`] where it is the mark of the archive of
+/// `staged`, or where no archive is staged yet, and [`super::restore_takeover::TAKEOVER_STAYS`]
+/// where it is the mark of another archive, which only a run that replaces that restore reaches.
+pub(super) fn mark_stays(
+    pinned: &state::backup::PinnedRoot,
+    staged: Option<&state::backup::Staged>,
+) -> &'static str {
+    let other = staged.is_some_and(|staged| {
+        matches!(
+            state::backup::Mark::read(pinned),
+            Ok(Some(mark)) if mark.fingerprint() != state::backup::fingerprint(&staged.manifest)
+        )
+    });
+    match other {
+        true => super::restore_takeover::TAKEOVER_STAYS,
+        false => MARK_STAYS,
+    }
+}
+
 /// What a refusal under the mark of an earlier run of a restore says of the node, in place of
 /// "Nothing was replaced.": that run replaced files already.
 pub(super) const MARK_STAYS: &str = "The mark of this restore stays. The server does not start, and \
@@ -521,15 +767,19 @@ pub(super) const MARK_STAYS: &str = "The mark of this restore stays. The server 
 
 /// The setup that a restore supports, checked on the pinned state root and the config root. Its
 /// refusal says that nothing was `done`, or, where `done` is "replaced" and the mark of a run
-/// stands, that the mark stays.
+/// stands, that the mark stays, with the words for the archive of `staged` ([`mark_stays`]).
 fn setup_checked(
     pinned: &state::backup::PinnedRoot,
     roots: &Roots,
     done: &str,
+    staged: Option<&state::backup::Staged>,
 ) -> Result<state::backup::Setup, String> {
     state::backup::supported_setup(pinned, &roots.config.path).map_err(|unsupported| {
         match done == "replaced" && state::backup::unfinished(pinned.path()) {
-            true => format!("this restore is refused: {unsupported} {MARK_STAYS}"),
+            true => format!(
+                "this restore is refused: {unsupported} {}",
+                mark_stays(pinned, staged)
+            ),
             false if done == "changed" => {
                 format!("this restore is refused: {unsupported} {ROOTS_STAY}")
             }
@@ -543,6 +793,15 @@ fn setup_checked(
 fn stage_checked(pinned: &state::backup::PinnedRoot) -> Result<(), String> {
     match front::secrets::stage_seen(pinned.descriptor()) {
         Ok(None) => Ok(()),
+        // Under the mark of a restore, no start runs and `tadoru secret set` refuses, so neither
+        // settles the stage.
+        Ok(Some(file)) if state::backup::unfinished(pinned.path()) => Err(format!(
+            "this restore is refused: {file} is a staged password of a change of the PKCS #12 \
+             file that waits for its settle, and a restore here did not finish, so no start runs \
+             and tadoru secret set refuses until it does. Keep the server stopped, move the state \
+             root aside and keep it, make an empty one, and restore this archive into it. \
+             {ROOTS_STAY}"
+        )),
         Ok(Some(file)) => Err(format!(
             "this restore is refused: {file} is a staged password of a change of the PKCS #12 \
              file that waits for its settle. Start the server once, or run tadoru secret set \
@@ -639,7 +898,7 @@ fn claimed(
 /// nothing checked. The archive and the passphrase are read through `inputs`, and `archive` is for the
 /// words alone. The passphrase is read here, and drops once the stage is made.
 fn staged_archive(
-    (archive, pinned, yes): (&Path, &state::backup::PinnedRoot, bool),
+    (archive, pinned, yes, takeover): (&Path, &state::backup::PinnedRoot, bool, bool),
     inputs: &Inputs,
     version: &str,
     choices: (state::backup::WithoutMac, state::backup::names::Leave),
@@ -684,7 +943,11 @@ fn staged_archive(
                         let restored_clash =
                             state::backup::names::in_restored_revision(&refused.error);
                         let read = refused.fingerprint.as_deref();
-                        under_a_mark(refused.error.to_string(), (read, restored_clash), pinned)
+                        under_a_mark(
+                            refused.error.to_string(),
+                            (read, restored_clash, takeover),
+                            pinned,
+                        )
                     }
                     false => refused.error.to_string(),
                 },
@@ -709,7 +972,7 @@ fn staged_archive(
     archive_ledger_staged(&staged)?;
     super::restore_usable::pointer_checked(&staged).map_err(|refusal| {
         let read = state::backup::fingerprint(&staged.manifest);
-        under_a_mark(refusal, (Some(read.as_str()), false), pinned)
+        under_a_mark(refusal, (Some(read.as_str()), false, takeover), pinned)
     })?;
 
     println!(
@@ -747,11 +1010,21 @@ fn staged_archive(
 /// it.
 fn under_a_mark(
     refusal: String,
-    (read, restored_clash): (Option<&str>, bool),
+    (read, restored_clash, takeover): (Option<&str>, bool, bool),
     pinned: &state::backup::PinnedRoot,
 ) -> String {
     if !state::backup::unfinished(pinned.path()) {
         return refusal;
+    }
+    // A run that replaces the restore of another archive is refused for what this archive holds,
+    // not for that mark, and that restore is the one that cannot finish.
+    if takeover {
+        return format!(
+            "{refusal}. This run replaces the unfinished restore of another archive, and this \
+             build refuses this archive for what it holds. Mend the archive or take another one, \
+             and run this again. {}",
+            super::restore_takeover::TAKEOVER_STAYS
+        );
     }
     let mark = state::backup::unfinished_path(pinned.path());
     let named = match state::backup::unfinished_archive(pinned) {
@@ -791,34 +1064,47 @@ fn under_a_mark(
     }
 }
 
-/// The mark of an unfinished restore here, held to the archive, and whether the mark that stands
-/// is the mark of this archive: a run again of a restore that did not finish. With it, the node
-/// mark that the mark holds.
+/// The mark of an unfinished restore here, held to the archive, and the run that it makes of this
+/// one: a first run, a run again of the same archive, or a run that replaces the restore of another
+/// archive, whose mark `taken_over` is, as its read under the claim found it. With it, the node mark
+/// that the run goes by.
 fn mark_checked(
     pinned: &state::backup::PinnedRoot,
     staged: &state::backup::Staged,
-    roots: &Roots,
-) -> Result<(bool, Option<state::NodeMark>, Option<state::backup::Mark>), String> {
+    taken_over: Option<state::backup::Mark>,
+) -> Result<(Run, Option<state::NodeMark>, Option<state::backup::Mark>), String> {
     // A mark from another archive means a restore of something else started here and
     // did not finish. Finishing it with this archive would leave the files of this
     // one beside whatever of the other one this does not carry, and would clear the
     // mark that said so. Checked before the listing, so a dry run says it too. Found
-    // by review.
+    // by review. A run that replaces that restore checks its own way.
     // The mark is read once for the run, and the one read goes on to the list of the redactions.
-    let mark = state::backup::Mark::read(pinned).map_err(|error| error.to_string())?;
-    if let Some(mark) = &mark {
-        mark.allows(pinned, &staged.manifest, &staged.sealed)
-            .map_err(|error| error.to_string())?;
-    }
-    // A mark that stands here now is the mark of this archive: a run of a restore that did not
-    // finish, which skips the refusals of the stub zones.
-    let retry = state::backup::unfinished(&roots.state.path);
-    // The node mark that the first run decided by, which a run again takes.
+    let takeover = taken_over.is_some();
+    let mark = match taken_over {
+        Some(mark) => Some(mark),
+        None => state::backup::Mark::read(pinned).map_err(|error| error.to_string())?,
+    };
+    let run = match (&mark, takeover) {
+        (None, _) => Run::First,
+        (Some(_), true) => Run::Takeover,
+        (Some(mark), false) => {
+            mark.allows(pinned, &staged.manifest, &staged.sealed)
+                .map_err(|error| error.to_string())?;
+            Run::Again
+        }
+    };
+    // The node mark that the first run decided by, which a run again takes. A run that replaces
+    // the restore of another archive takes the mark of that run where it holds one, else
+    // `unknown`, since that run may have replaced the ledger here.
     let line = match &mark {
         Some(mark) => mark.node_mark(pinned).map_err(|error| error.to_string())?,
         None => None,
     };
-    Ok((retry, line, mark))
+    let line = match run {
+        Run::Takeover => Some(line.unwrap_or(state::NodeMark::Unknown)),
+        Run::First | Run::Again => line,
+    };
+    Ok((run, line, mark))
 }
 
 /// The plan of the query log of the archive, or none where a dry run holds it back, and the lines
@@ -1162,8 +1448,8 @@ struct DryRun<'a> {
     query_log: Option<&'a state::backup::QueryLogPlan>,
     /// What the checks past the sweep found.
     named: &'a Named,
-    /// Whether the mark that stands is the mark of this archive.
-    retry: bool,
+    /// The run that the mark that stands makes of this one.
+    run: Run,
     /// The lines of the plan of the state file, said once the build of the dry run ends.
     plan: &'a [String],
 }
@@ -1183,7 +1469,7 @@ fn dry_run(
         blockers,
         query_log,
         named,
-        retry,
+        run,
         plan,
     } = checked;
     // The dry run of the serial witness, on scratch copies of its stores, while the claim of
@@ -1215,8 +1501,8 @@ fn dry_run(
     // The stub zones first, as the run with `--yes` judges them before the serial witness and
     // the frozen journals: over the copy of the ledger that the dry run settled, or not at all.
     let stub_refuses = match &preview.settled {
-        Some(ledger) => stubs_preview(roots, staged, ledger, *retry, report)?,
-        None => preview.stubs_unjudged(roots, staged, *retry, report)?,
+        Some(ledger) => stubs_preview(roots, staged, ledger, *run, report)?,
+        None => preview.stubs_unjudged(roots, staged, *run, report)?,
     };
     for line in &preview.lines {
         reported(report, line)?;
@@ -1311,7 +1597,7 @@ fn preflighted(
     claimed: &Claimed,
     staged: &state::backup::Staged,
     copy: Option<&state::SerialWitness>,
-    (at, line): (i64, Option<state::NodeMark>),
+    (at, line, run): (i64, Option<state::NodeMark>, Run),
     report: &mut dyn std::io::Write,
 ) -> Result<restore_witness::Preflown, String> {
     // Each place of a journal must read first: each check below reads it, and a way out below
@@ -1324,8 +1610,13 @@ fn preflighted(
     let finished = state::state_file::restore_finish(&claimed.pinned, &claimed.accounts)
         .map_err(|error| format!("{}. Nothing was replaced", unread_refusal(&error)))?;
     finished_reported(finished, report)?;
-    let preflown =
-        restore_witness::preflight(roots, (&claimed.pinned, staged), copy, (at, line), report)?;
+    let preflown = restore_witness::preflight(
+        roots,
+        (&claimed.pinned, staged),
+        copy,
+        (at, line, run),
+        report,
+    )?;
     // The lines of the merge into the build, which the report holds, as a dry run gives them.
     for line in preflown.restored.lines() {
         reported(report, &line)?;
@@ -1698,6 +1989,7 @@ thread_local! {
 /// A step of a restore, where a test can stop it to hold what a rerun of the same archive does
 /// there, or run something on its thread. Outside tests it does nothing.
 pub(super) fn restore_step(step: &'static str) -> Result<(), String> {
+    hooks::step_reached(step);
     #[cfg(test)]
     RESTORE_RUNS_AT.with(|runs| {
         if let Some((at, run)) = runs.borrow_mut().as_mut()
@@ -2212,6 +2504,9 @@ mod hooks {
 
     #[inline(always)]
     pub(super) fn mark_written() {}
+
+    #[inline(always)]
+    pub(super) fn step_reached(_: &str) {}
 }
 
 /// The points where a test steps into the hold of the lock of the prune and the finish of a
@@ -2265,6 +2560,12 @@ pub(super) mod hooks {
     /// step `mark:written`.
     pub(super) fn mark_written() {
         state::backup::stops::abort_at("mark:written");
+    }
+
+    /// At each step of a restore: the process ends there, as a crash would, where
+    /// `TADORU_TEST_RESTORE_ABORT` names that step.
+    pub(super) fn step_reached(step: &str) {
+        state::backup::stops::abort_at(step);
     }
 }
 

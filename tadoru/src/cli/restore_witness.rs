@@ -212,8 +212,8 @@ impl Preview {
     /// made them. Then a line for each stub zone of the running revision, or zone that can be one,
     /// with a journal file of its id here, which the restored revision of `staged` holds
     /// ([`config::StubAtRestore::unjudged`]): the run with `--yes` refuses for it where the
-    /// restore changes it, and a stub that the restore drops refuses nothing. No line where
-    /// `retry`, since a run of the same archive takes every stub as a warning, and none where the
+    /// restore changes it, and a stub that the restore drops refuses nothing. No line in a run
+    /// again, since a run of the same archive takes every stub as a warning, and none where the
     /// running revision can hold no stub zone. Gives back `false`, the answer to whether a stub
     /// refuses the run, since it judges none. The revision is read from its directory alone, as no
     /// database of the node opens here: a zone that the record of the revision holds and its
@@ -223,10 +223,10 @@ impl Preview {
         &self,
         roots: &Roots,
         staged: &state::backup::Staged,
-        retry: bool,
+        run: super::restore::Run,
         report: &mut dyn std::io::Write,
     ) -> Result<bool, String> {
-        if retry {
+        if run == super::restore::Run::Again {
             return Ok(false);
         }
         let Some(unjudged) = config::StubAtRestore::unjudged(&roots.state.path) else {
@@ -483,7 +483,7 @@ pub(super) fn preflight(
     roots: &Roots,
     (pinned, staged): (&state::backup::PinnedRoot, &state::backup::Staged),
     copy: Option<&state::SerialWitness>,
-    (now, line): (i64, Option<state::NodeMark>),
+    (now, line, run): (i64, Option<state::NodeMark>, super::restore::Run),
     report: &mut dyn std::io::Write,
 ) -> Result<Preflown, String> {
     let state_root = &roots.state.path;
@@ -502,7 +502,7 @@ pub(super) fn preflight(
     }
     // The stub zones that hold the journal of a primary first, over N: the refusals of the witness
     // below name journal commands, which take no stub.
-    super::restore_zones::stubs_at_restore(roots, (staged, &node_at), rerun, report)?;
+    super::restore_zones::stubs_at_restore(roots, (staged, &node_at), run, report)?;
     let mark = mark_by(roots, line, node.mark);
     let unknown = mark == state::NodeMark::Unknown;
     let put_back = match carries {

@@ -104,6 +104,16 @@ impl Archive {
         Input::opened(InputKind::Archive, path).map(Self)
     }
 
+    /// The fingerprint of the manifest of the archive, read through the open file, so a check
+    /// before the stage judges the file that the stage reads.
+    ///
+    /// # Errors
+    ///
+    /// Where the head of the archive does not read.
+    pub fn fingerprint(&self) -> Result<String, StoreError> {
+        super::head_of(self).map(|head| super::fingerprint(&head.manifest))
+    }
+
     /// A read of the archive from its first byte, with a position of its own.
     pub(in crate::backup) fn read_from_start(&self) -> FromStart<'_> {
         FromStart {

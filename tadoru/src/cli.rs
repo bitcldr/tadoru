@@ -51,6 +51,7 @@ mod regex_test;
 mod restore;
 mod restore_pkcs12;
 mod restore_query_log;
+mod restore_takeover;
 mod restore_usable;
 mod restore_witness;
 mod restore_zones;

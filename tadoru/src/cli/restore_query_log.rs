@@ -292,12 +292,18 @@ pub(super) fn redactions_reported(
     staged: &state::backup::Staged,
     (pinned, mark): (&state::backup::PinnedRoot, Option<state::backup::Mark>),
     runtime_root: &Path,
-    (yes, retry): (bool, bool),
+    (yes, run): (bool, super::restore::Run),
     report: &mut dyn std::io::Write,
 ) -> Result<Keep, String> {
     use state::backup::MarkList;
     let this = state::backup::fingerprint(&staged.manifest);
     let tree = staged.places_tree();
+    // A run that replaces the restore of another archive judges the list of that restore as it
+    // was judged against that archive.
+    let over = match run {
+        super::restore::Run::Takeover => mark.as_ref().map(|mark| mark.fingerprint().to_owned()),
+        super::restore::Run::First | super::restore::Run::Again => None,
+    };
     let fresh = |report: &mut dyn std::io::Write| -> Result<Keep, String> {
         let lines = redaction_lines(staged, pinned.path(), runtime_root)?;
         let list = state::backup::kept_list::encoded(&lines);
@@ -314,7 +320,7 @@ pub(super) fn redactions_reported(
             list,
         }))
     };
-    if !retry {
+    if !run.marked() {
         // A list that a cut left with no mark goes before the first change of a run, after a sync
         // of the root that found no mark.
         if yes {
@@ -349,8 +355,86 @@ pub(super) fn redactions_reported(
             true => fresh(report),
             false => Ok(Keep::Mark(MarkList::None)),
         },
-        None => legacy(staged, pinned, &this, (yes, tree), report),
+        // An older mark with no list beside it, which no build leaves where it placed a tree: no
+        // run of the chain placed one, so a run that replaces it reads the node as a first run.
+        None if over.is_some()
+            && tree
+            && matches!(state::backup::kept_list::seen_bytes(pinned), Ok(None)) =>
+        {
+            fresh(report)
+        }
+        None => legacy(
+            staged,
+            pinned,
+            (&this, over.as_deref()),
+            (yes, tree),
+            report,
+        ),
     }
+}
+
+/// The refusals of a run that replaces the restore of another archive that its mark alone makes,
+/// before the run finishes a publication of that restore or reads a list. The rule of the query
+/// log: where the run places no tree, `why` says why, and that restore may have started to place
+/// one, since its list says so or an older list stands beside its mark, the query log could end part
+/// one archive and part another, so the run is refused. A mark whose list says that no tree was
+/// placed sets no rule. Where the run places a tree over an older mark whose list stands and does
+/// not read, it is refused with the way out of an empty file.
+pub(super) fn takeover_checked(
+    staged: &state::backup::Staged,
+    pinned: &state::backup::PinnedRoot,
+    (mark, why): (Option<&state::backup::Mark>, &str),
+) -> Result<(), String> {
+    use state::backup::MarkList;
+    let list = mark.and_then(state::backup::Mark::list);
+    let beside = || state::backup::kept_list::seen_bytes(pinned);
+    if staged.places_tree() {
+        // An older list beside the mark is read only where the mark holds none.
+        if list.is_none()
+            && let Err(error) = beside()
+        {
+            return Err(format!(
+                "this restore is refused: {}",
+                unread_list(pinned, &error.to_string(), true)
+            ));
+        }
+        return Ok(());
+    }
+    let may_have_placed = match list {
+        Some(MarkList::By { .. } | MarkList::GivenUp) => true,
+        Some(MarkList::None) => false,
+        None => !matches!(beside(), Ok(None)),
+    };
+    if !may_have_placed {
+        return Ok(());
+    }
+    Err(format!(
+        "this restore is refused: a restore of another archive started here, and it may have \
+         started to replace the query log, and this run leaves the query log out: {why}. Then \
+         the query log could be part one archive and part another. Only a run that places the \
+         query log can replace that restore: where the words above name a cause that you can \
+         mend, mend it and run this again, or use an archive of tadoru backup \
+         --include-telemetry whose configuration keeps the query log on disk. Where neither \
+         works, move the state root aside with the server stopped, keep it, make an empty one, \
+         and restore this archive into it. {}",
+        super::restore_takeover::TAKEOVER_STAYS
+    ))
+}
+
+/// The refusal of an older list beside the mark that does not read, `error`, with its way out of
+/// an empty file there. `over` says that the run replaces the restore of another archive.
+fn unread_list(pinned: &state::backup::PinnedRoot, error: &str, over: bool) -> String {
+    let (whose, again) = match over {
+        true => ("another archive", "this again"),
+        false => ("this archive", "the same archive again"),
+    };
+    format!(
+        "a restore of {whose} started here, and its list of the redactions of this node does \
+         not read: {error}. So this run cannot say which values of redactions come back, and \
+         changes nothing. Where that list is lost, write an empty file at {} and run {again}: \
+         the run then says that values of unknown redactions can come back, and goes on",
+        state::backup::kept_list::path(pinned.path()).display()
+    )
 }
 
 /// Say `lines` in `report`, after `head` where one is given, and flush it.
@@ -421,15 +505,17 @@ const STRIPPED_AFTER: &str = "Take each record above as one whose value comes ba
 fn legacy(
     staged: &state::backup::Staged,
     pinned: &state::backup::PinnedRoot,
-    this: &str,
+    (this, over): (&str, Option<&str>),
     (yes, tree): (bool, bool),
     report: &mut dyn std::io::Write,
 ) -> Result<Keep, String> {
     use state::backup::MarkList;
     let path = state::backup::kept_list::path(pinned.path());
     let seen = state::backup::kept_list::seen_bytes(pinned);
+    // The list beside the mark of a restore that this run replaces was judged against the archive
+    // of that restore.
     let by = |list: Vec<u8>| MarkList::By {
-        compared: this.to_owned(),
+        compared: over.unwrap_or(this).to_owned(),
         list,
     };
     if !tree {
@@ -461,6 +547,10 @@ fn legacy(
             said(report, None, std::iter::once(words.as_str()))?;
             return Ok(Keep::Mark(MarkList::GivenUp));
         }
+        Ok(Some(list)) if over.is_some() => {
+            said_from_bytes(report, &list, (false, pinned.path()))?;
+            return Ok(Keep::Mark(by(list)));
+        }
         Ok(Some(list)) => {
             let head = format!(
                 "a restore of this archive started here, and its list of the redactions of this \
@@ -475,14 +565,7 @@ fn legacy(
         Ok(None) => format!("{}: it is missing", path.display()),
         Err(error) => error.to_string(),
     };
-    let refusal = format!(
-        "a restore of this archive started here, and its list of the redactions of this node does \
-         not read: {error}. So this run cannot say which values of redactions come back, and \
-         changes nothing. Where that list is lost, write an empty file at {} and run the same \
-         archive again: the run then says that values of unknown redactions can come back, and \
-         goes on",
-        path.display()
-    );
+    let refusal = unread_list(pinned, &error, over.is_some());
     match yes {
         true => Err(refusal),
         false => said(

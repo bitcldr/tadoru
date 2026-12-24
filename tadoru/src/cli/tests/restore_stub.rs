@@ -435,14 +435,16 @@ fn a_restore_that_cannot_judge_its_stubs_is_refused() {
     assert!(!state::backup::unfinished(&roots.state.path));
     assert!(kept(&roots) == before);
 
-    // Nothing judged the stubs: a first run refuses, and a run again of the same archive warns.
-    for retry in [false, true] {
+    // Nothing judged the stubs: a first run refuses, and a run again of the same archive, or a run
+    // that replaces the restore of another, warns.
+    use crate::cli::restore::Run;
+    for run in [Run::First, Run::Again, Run::Takeover] {
         let lines = super::super::restore_zones::stub_lines(
             Err(String::from("a directory that does not list")),
-            retry,
+            run,
         );
         assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].refuses, !retry, "{}", lines[0].line);
+        assert_eq!(lines[0].refuses, run == Run::First, "{}", lines[0].line);
         assert!(
             lines[0].line.contains(
                 "this restore cannot tell which zones of the running revision are stub zones"

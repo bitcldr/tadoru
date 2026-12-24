@@ -88,6 +88,17 @@ impl Mark {
     /// Where the mark is no regular file, does not read, is longer than [`MOST_BYTES`], is no text,
     /// or is of the fourth form with a line that does not read.
     pub fn read(root: &PinnedRoot) -> Result<Option<Self>, StoreError> {
+        Self::read_with_bytes(root).map(|read| read.map(|(mark, _)| mark))
+    }
+
+    /// [`Mark::read`], with the bytes of the mark that it parsed, so a caller that compares two
+    /// reads compares every byte, the words of the advice too, and goes on with the mark of the
+    /// bytes that it compared.
+    ///
+    /// # Errors
+    ///
+    /// As [`Mark::read`].
+    pub fn read_with_bytes(root: &PinnedRoot) -> Result<Option<(Self, Vec<u8>)>, StoreError> {
         use rustix::fs::{FileType, Mode, OFlags};
         let shown = unfinished_path(root.path());
         let unread = |why: String| {
@@ -131,7 +142,8 @@ impl Mark {
             false => unread(String::from("it is no text")),
         })?;
         super::kept_list::reached("the mark read");
-        Self::parsed(&text, &shown).map(Some)
+        let mark = Self::parsed(&text, &shown)?;
+        Ok(Some((mark, text.into_bytes())))
     }
 
     /// The mark of `text`, which `shown` names in a refusal.

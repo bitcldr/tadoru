@@ -1202,7 +1202,10 @@ fn ways_on(checked: &Checked<'_>, password: &str, file: &str) -> String {
     ));
     if marked {
         ways.push(' ');
-        ways.push_str(super::restore::MARK_STAYS);
+        ways.push_str(super::restore::mark_stays(
+            checked.pinned,
+            Some(checked.staged),
+        ));
     }
     ways
 }
@@ -1294,7 +1297,10 @@ fn repair_stop_said(checked: &Checked<'_>, found: &Found) -> String {
         false => " To go on,",
     };
     let marked = match state::backup::unfinished(checked.pinned.path()) {
-        true => format!(" {}", super::restore::MARK_STAYS),
+        true => format!(
+            " {}",
+            super::restore::mark_stays(checked.pinned, Some(checked.staged))
+        ),
         false => String::new(),
     };
     format!(
