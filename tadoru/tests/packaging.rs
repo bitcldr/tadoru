@@ -761,7 +761,7 @@ fn steps(job: &str) -> Vec<String> {
 }
 
 /// The jobs that test the payload of a release, by name.
-const TEST_JOBS: [&str; 3] = ["image", "unit", "oldest-libc"];
+const TEST_JOBS: [&str; 4] = ["image", "unit", "installer", "oldest-libc"];
 
 /// The jobs of release.yml that test the payload, each with its text.
 fn test_jobs() -> Vec<(String, String)> {
@@ -889,7 +889,11 @@ fn each_test_job_checks_its_commit_and_its_machine() {
             "the title of {name} does not name its machine"
         );
     }
-    assert_eq!(downloads, 3, "each test job downloads the payload");
+    assert_eq!(
+        downloads,
+        TEST_JOBS.len(),
+        "each test job downloads the payload"
+    );
     let script = packaged("release/unpack-payload.sh");
     for line in [
         "amd64) machine=x86_64 elf=3e00 ;;",
@@ -924,6 +928,10 @@ fn a_release_tests_amd64_and_arm64_in_full() {
         (
             "unit",
             "the unit of the payload starts, serves and restarts",
+        ),
+        (
+            "installer",
+            "the install script of the payload checks each system",
         ),
         ("oldest-libc", "the archive binary runs on glibc 2.31"),
     ] {
@@ -1930,26 +1938,532 @@ fn a_pull_request_runs_each_job_of_ci_on_a_hosted_runner() {
     );
 }
 
-/// glibc 2.31 is the Debian 11 of one index digest, so only a commit moves it.
+/// True where `digest` is the digest of an image as Docker names it: 64 lower-case hexadecimal
+/// digits.
+fn is_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+/// glibc 2.31 is the Debian 11 of one index digest, so only a commit moves it. `oldest-libc` and the
+/// table of `installer` name the same one.
 #[test]
 fn the_oldest_libc_is_pinned_by_digest() {
     let workflow = release_workflow();
-    let named: Vec<&str> = workflow
+    let mut digests: Vec<&str> = workflow
         .match_indices("debian:bullseye")
-        .map(|(at, _)| &workflow[at + "debian:bullseye".len()..])
+        .map(|(at, name)| {
+            workflow[at + name.len()..]
+                .split_whitespace()
+                .next()
+                .and_then(|rest| rest.strip_prefix("@sha256:"))
+                .expect("Debian 11 is named by its digest")
+        })
         .collect();
-    assert_eq!(named.len(), 1, "release.yml names Debian 11 once");
-    let digest = named[0]
-        .strip_prefix("@sha256:")
-        .expect("Debian 11 is named by its digest");
+    assert_eq!(digests.len(), 2, "release.yml names Debian 11 twice");
+    digests.dedup();
+    assert_eq!(digests.len(), 1, "the two jobs run another Debian 11");
     assert!(
-        digest.len() > 64
-            && digest[..64]
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-            && digest[64..].starts_with('\n'),
+        is_digest(digests[0]),
         "the digest of Debian 11 is not 64 lower-case hexadecimal digits"
     );
+}
+
+/// The job `installer` of release.yml, as its text.
+fn installer_job() -> String {
+    test_jobs()
+        .into_iter()
+        .find(|(name, _)| name == "installer")
+        .map(|(_, job)| job)
+        .expect("release.yml has a job installer")
+}
+
+/// The table of `installer` names each system that the script meets, by the digest of its image, and
+/// its rows run on the runner that can run them. Debian 12 is the same index on both machines.
+#[test]
+fn the_installer_job_names_each_system_by_digest() {
+    let job = installer_job();
+    let table = &job[job.find("      IMAGES: |\n").expect("a table of images")..];
+    let mut rows = Vec::new();
+    let mut digests = std::collections::BTreeMap::new();
+    for line in table
+        .lines()
+        .skip(1)
+        .take_while(|line| line.starts_with("        "))
+    {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let [arch, image, expect, lacks] = fields[..] else {
+            panic!("a row has not four fields: {line}");
+        };
+        let (tag, digest) = image.split_once("@sha256:").expect("an image by digest");
+        assert!(is_digest(digest), "{tag} has no digest");
+        assert_eq!(
+            *digests.entry(tag).or_insert(digest),
+            digest,
+            "{tag} is two images"
+        );
+        rows.push(format!("{arch} {tag} {expect} {lacks}"));
+    }
+    assert_eq!(
+        rows,
+        [
+            "amd64 debian:bullseye glibc-2.31 systemctl",
+            "amd64 debian:bookworm glibc-2.36 systemctl",
+            "amd64 debian:trixie glibc-2.41 systemctl",
+            "amd64 ubuntu:20.04 glibc-2.31 systemctl",
+            "amd64 ubuntu:24.04 glibc-2.39 systemctl",
+            "amd64 fedora:45 glibc-2.44 systemctl,dpkg-query",
+            "amd64 alpine:3.25 musl useradd,systemctl,dpkg-query",
+            "amd64 arm32v7/debian:bookworm 32-bit systemctl",
+            "arm64 debian:bookworm glibc-2.36 systemctl",
+        ]
+    );
+}
+
+/// `installer` gets the emulator of 32-bit arm from the archive of Ubuntu, on the amd64 runner alone,
+/// and makes sure that the kernel holds it. It runs no privileged container and no other action, and
+/// it names no token. Every row runs, a failed row fails the job, and a table without a row for the
+/// runner does too.
+#[test]
+fn the_installer_job_runs_every_row_with_no_more_rights() {
+    let job = installer_job();
+    let steps = steps(&job);
+    let uses: Vec<&str> = steps
+        .iter()
+        .flat_map(|step| step.lines())
+        .filter_map(|line| line.trim().strip_prefix("uses: "))
+        .map(|action| action.split('@').next().unwrap_or_default())
+        .collect();
+    assert_eq!(uses, ["actions/checkout", "actions/download-artifact"]);
+    for word in [
+        "secrets.",
+        "github.token",
+        "GH_TOKEN",
+        "--privileged",
+        "docker run",
+        "docker login",
+        "gh release",
+        "continue-on-error",
+    ] {
+        assert!(
+            !steps.iter().any(|step| step.contains(word)),
+            "installer has `{word}`"
+        );
+    }
+    let step = |name: &str| {
+        steps
+            .iter()
+            .position(|step| step.starts_with(&format!("name: {name}\n")))
+            .unwrap_or_else(|| panic!("installer has no step '{name}'"))
+    };
+    let emulator = step("Install the emulator of 32-bit arm");
+    let check = step("Check each image");
+    assert!(
+        emulator < check,
+        "the rows run before the emulator is there"
+    );
+    let lines = |at: usize| -> Vec<&str> { steps[at].lines().map(str::trim).collect() };
+    for line in [
+        "if: matrix.arch == 'amd64'",
+        "sudo apt-get install -y --no-install-recommends qemu-user-static",
+        "sudo systemctl restart systemd-binfmt",
+        "grep -qE '^flags: [A-Z]*F' /proc/sys/fs/binfmt_misc/qemu-arm || {",
+        "exit 1",
+    ] {
+        assert!(
+            lines(emulator).contains(&line),
+            "the emulator lacks `{line}`"
+        );
+    }
+    for line in [
+        "[ \"$runner\" = \"$ARCH\" ] || continue",
+        "packaging/release/check-installer.sh \"$RUNNER_TEMP/release-payload\" \"$VERSION\" \"$ARCH\" \\",
+        "\"$image\" \"$expect\" \"$lacks\" < /dev/null || {",
+        "failed=1",
+        "[ \"$rows\" -gt 0 ] || { echo \"::error::the table has no row for $ARCH\"; exit 1; }",
+        "exit \"$failed\"",
+    ] {
+        assert!(lines(check).contains(&line), "the check lacks `{line}`");
+    }
+}
+
+/// `packaging/release/check-installer.sh` against a `docker` that answers from files, so each rule of
+/// the check meets an image that breaks it.
+#[cfg(unix)]
+mod check_installer {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// What the two runs of the script in an image answer, and the tools that the image lacks.
+    #[derive(Clone)]
+    struct Image {
+        expect: &'static str,
+        lacks: &'static str,
+        missing: String,
+        /// Standard output, standard error and the exit code, with `--check-only` and without.
+        runs: [(String, String, u8); 2],
+    }
+
+    const NAME: &str =
+        "system:1@sha256:0000000000000000000000000000000000000000000000000000000000000000";
+    const SYSTEMD: &str = "tadoru-install: systemd does not run as the init system here: /run/systemd/system is not a directory.\ntadoru-install: next.\n";
+    const SYSTEMCTL: &str = "tadoru-install: a tool of the install is missing: systemctl (systemd).\ntadoru-install: next.\n";
+    const WARNING: &str =
+        "tadoru-install: warning: the directory /payload of --from belongs to uid 1001.\n";
+    /// The lines of a run that passed every check of the fetch, after the three that a run without
+    /// `--check-only` prints too.
+    const PASSED: [&str; 9] = [
+        "user: root, so no sudo",
+        "disk: enough room",
+        "paths: owned by root",
+        "existing install: none",
+        "version: 1.2.3",
+        "SHA256SUMS: one line names tadoru-1.2.3-linux-amd64.tar.gz",
+        "checksum: tadoru-1.2.3-linux-amd64.tar.gz matches SHA256SUMS",
+        "archive: the four files of a release",
+        "binary: tadoru 1.2.3 (abc) runs on this machine",
+    ];
+
+    fn out(lines: &[&str]) -> String {
+        lines
+            .iter()
+            .map(|line| format!("tadoru-install: {line}\n"))
+            .collect()
+    }
+
+    fn glibc() -> Image {
+        let start = [
+            "system: Linux",
+            "architecture: x86_64 (linux-amd64)",
+            "C library: glibc 2.36",
+        ];
+        let mut all = start.to_vec();
+        all.extend(PASSED);
+        all.push("check only: tadoru 1.2.3, from tadoru-1.2.3-linux-amd64.tar.gz");
+        Image {
+            expect: "glibc-2.36",
+            lacks: "systemctl",
+            missing: "systemctl,".to_owned(),
+            runs: [
+                (out(&all), format!("{SYSTEMD}{SYSTEMCTL}{WARNING}"), 1),
+                (out(&start), SYSTEMD.to_owned(), 1),
+            ],
+        }
+    }
+
+    fn stopped(expect: &'static str, lines: &[&str], stop: &str) -> Image {
+        let run = (
+            out(lines),
+            format!("tadoru-install: {stop}\ntadoru-install: next.\n"),
+            1,
+        );
+        Image {
+            expect,
+            lacks: "-",
+            missing: String::new(),
+            runs: [run.clone(), run],
+        }
+    }
+
+    fn musl() -> Image {
+        stopped(
+            "musl",
+            &["system: Linux", "architecture: x86_64 (linux-amd64)"],
+            "getconf has no GNU_LIBC_VERSION, so this system does not run glibc. musl.",
+        )
+    }
+
+    fn arm() -> Image {
+        stopped(
+            "32-bit",
+            &["system: Linux"],
+            "this machine is armv7l, and the release is for x86_64 and aarch64 only.",
+        )
+    }
+
+    /// The exit code of the check, its standard error, and the calls of `docker`.
+    fn check(image: &Image, name: &str) -> (Option<i32>, String, Vec<String>) {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).expect("a directory of programs");
+        for (program, body) in [
+            ("timeout", "shift\nexec \"$@\"\n"),
+            (
+                "docker",
+                r#"printf '%s ' "$@" | tr '\n' ' ' >>"$ANSWERS/calls"
+echo >>"$ANSWERS/calls"
+[ "$1" = run ] || exit 0
+case "$*" in
+*'command -v'*) cat "$ANSWERS/missing"; exit 0 ;;
+*--check-only*) run=0 ;;
+*) run=1 ;;
+esac
+cat "$ANSWERS/$run.out"
+cat "$ANSWERS/$run.err" >&2
+exit "$(cat "$ANSWERS/$run.code")"
+"#,
+            ),
+        ] {
+            let path = bin.join(program);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}")).expect("a program");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("an executable program");
+        }
+        let put = |name: String, text: &str| {
+            std::fs::write(dir.path().join(name), text).expect("an answer");
+        };
+        put("missing".to_owned(), &image.missing);
+        for (run, (out, err, code)) in image.runs.iter().enumerate() {
+            put(format!("{run}.out"), out);
+            put(format!("{run}.err"), err);
+            put(format!("{run}.code"), &code.to_string());
+        }
+        let path = std::env::var("PATH").expect("a PATH");
+        let done = std::process::Command::new("sh")
+            .arg(root().join("packaging/release/check-installer.sh"))
+            .args([
+                "/a payload",
+                "1.2.3",
+                "amd64",
+                name,
+                image.expect,
+                image.lacks,
+            ])
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .env("ANSWERS", dir.path())
+            .output()
+            .expect("sh runs");
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap_or_default();
+        (
+            done.status.code(),
+            String::from_utf8_lossy(&done.stderr).into_owned(),
+            calls.lines().map(str::to_owned).collect(),
+        )
+    }
+
+    /// The check passes for each kind of row. Each container has no network, reads the payload
+    /// read-only and goes at its end, and the image of 32-bit arm runs as that platform.
+    #[test]
+    fn it_passes_each_row_that_answers_as_expected() {
+        for (image, platform) in [
+            (glibc(), "linux/amd64"),
+            (musl(), "linux/amd64"),
+            (arm(), "linux/arm/v7"),
+        ] {
+            let (code, err, calls) = check(&image, NAME);
+            assert_eq!(code, Some(0), "{}: {err}", image.expect);
+            assert_eq!(calls.len(), 4, "a pull, the tools and two runs: {calls:?}");
+            assert_eq!(
+                calls[0].trim_end(),
+                format!("pull --quiet --platform {platform} {NAME}")
+            );
+            let start = format!(
+                "run --rm --network none --platform {platform} -v /a payload:/payload:ro {NAME} sh -c "
+            );
+            for call in &calls[1..] {
+                assert!(call.starts_with(&start), "{call}");
+            }
+            assert!(calls[2].contains("sh --from /payload --version 1.2.3 --check-only"));
+            assert!(calls[3].contains("sh --from /payload --version 1.2.3 "));
+            assert!(!calls[3].contains("--check-only"));
+        }
+    }
+
+    /// The check fails for each answer that is not the one of the row.
+    #[test]
+    fn it_fails_a_row_that_answers_otherwise() {
+        type Break = (&'static str, Image, &'static str, fn(&mut Image));
+        let mut breaks: Vec<Break> = vec![
+            (
+                "one more tool is gone",
+                glibc(),
+                "the image lacks",
+                |image| {
+                    image.missing = "tar,systemctl,".to_owned();
+                },
+            ),
+            (
+                "a tool is there again",
+                glibc(),
+                "the image lacks '-'",
+                |image| {
+                    image.missing = String::new();
+                },
+            ),
+            ("the check passes", glibc(), "exited 0", |image| {
+                image.runs[0].2 = 0
+            }),
+            ("the install passes", glibc(), "exited 0", |image| {
+                image.runs[1].2 = 0
+            }),
+            ("the time limit ends it", glibc(), "exited 124", |image| {
+                image.runs[1].2 = 124
+            }),
+            (
+                "another glibc",
+                glibc(),
+                "no line 'C library: glibc 2.31'",
+                |image| {
+                    image.expect = "glibc-2.31";
+                },
+            ),
+            ("a third refusal", glibc(), "not 2 refusals", |image| {
+                image.runs[0]
+                    .1
+                    .push_str("tadoru-install: a.\ntadoru-install: b.\n");
+            }),
+            ("one refusal", glibc(), "not 2 refusals", |image| {
+                image.runs[0].1 = SYSTEMD.to_owned();
+            }),
+            (
+                "another tool in the refusal",
+                glibc(),
+                "the refusal is",
+                |image| {
+                    image.runs[0].1 = format!(
+                        "{SYSTEMD}{}",
+                        SYSTEMCTL.replace(": systemctl", ": tar (tar), systemctl")
+                    );
+                },
+            ),
+            (
+                "the install stops elsewhere",
+                glibc(),
+                "the refusal is",
+                |image| {
+                    image.runs[1].1 = SYSTEMCTL.to_owned();
+                },
+            ),
+            ("a file stays", glibc(), "left a file", |image| {
+                image.runs[0].0.push_str("left: /tmp/tadoru.x\n");
+            }),
+            (
+                "a file of the install stays",
+                glibc(),
+                "left a file",
+                |image| {
+                    image.runs[1].0.push_str("left: /usr/bin/tadoru\n");
+                },
+            ),
+            (
+                "the install fetches",
+                glibc(),
+                "went on to the fetch",
+                |image| {
+                    image.runs[1].0.push_str("tadoru-install: version: 1.2.3\n");
+                },
+            ),
+            ("musl passes for glibc", musl(), "the refusal is", |image| {
+                image.expect = "32-bit";
+            }),
+            (
+                "musl goes past the C library",
+                musl(),
+                "past the C library",
+                |image| {
+                    image.runs[0]
+                        .0
+                        .push_str("tadoru-install: C library: glibc 2.36\n");
+                },
+            ),
+            (
+                "32-bit arm passes the machine",
+                arm(),
+                "the refusal is",
+                |image| {
+                    image.expect = "musl";
+                },
+            ),
+            (
+                "no such expectation",
+                arm(),
+                "no expectation 'other'",
+                |image| {
+                    image.expect = "other";
+                },
+            ),
+        ];
+        for (name, image, why, change) in &mut breaks {
+            change(image);
+            let (code, err, _) = check(image, NAME);
+            assert_eq!(code, Some(1), "{name}: {err}");
+            assert!(err.contains(*why), "{name}: {err}");
+        }
+        for line in PASSED {
+            let mut image = glibc();
+            image.runs[0].0 = image.runs[0].0.replace(&out(&[line]), "");
+            let (code, err, _) = check(&image, NAME);
+            assert_eq!(code, Some(1), "without `{line}`");
+            assert!(err.contains("no line '"), "without `{line}`: {err}");
+        }
+    }
+
+    /// An image by its tag alone is refused before anything pulls it.
+    #[test]
+    fn it_refuses_an_image_without_a_digest() {
+        let (code, err, calls) = check(&glibc(), "debian:bookworm");
+        assert_eq!(code, Some(1));
+        assert!(err.contains("not named by its digest"), "{err}");
+        assert!(calls.is_empty(), "{calls:?}");
+    }
+
+    /// The check reads the words of the real script. A change of a word there fails here, not at the
+    /// next release.
+    #[test]
+    fn it_reads_the_words_of_the_install_script() {
+        let script = packaged("tadoru-install.sh");
+        let check = packaged("release/check-installer.sh");
+        // Some lines are put together, so the script holds them in another form.
+        for (read, written) in [
+            (
+                "systemd does not run as the init system here: ",
+                "systemd does not run as the init system here: ",
+            ),
+            (
+                "a tool of the install is missing: systemctl (systemd).",
+                "\"a tool $need_what is missing:$missing.\"",
+            ),
+            (
+                "getconf has no GNU_LIBC_VERSION, so this system does not run glibc.",
+                "getconf has no GNU_LIBC_VERSION, so this system does not run glibc.",
+            ),
+            (
+                "this machine is armv7l, and the release is for x86_64 and aarch64 only.",
+                "this machine is $machine, and the release is for x86_64 and aarch64 only.",
+            ),
+            ("system: Linux", "say \"system: $os\""),
+            ("architecture: $machine (", "say \"architecture: $machine ("),
+            ("C library: glibc ", "say \"C library: "),
+            ("user: root, so no sudo", "user: root, so no sudo"),
+            ("disk: enough room", "disk: enough room"),
+            ("paths: owned by root", "paths: owned by root"),
+            ("existing install: none", "existing install: none"),
+            ("version: $version", "say \"version: "),
+            (
+                "SHA256SUMS: one line names $archive",
+                "SHA256SUMS: one line names $archive",
+            ),
+            ("$archive matches SHA256SUMS", "$archive matches SHA256SUMS"),
+            (
+                "archive: the four files of a release",
+                "archive: the four files of a release",
+            ),
+            ("binary: tadoru $version (", "say \"binary: "),
+            (
+                "check only: tadoru $version, from $archive",
+                "say \"check only: ",
+            ),
+            (": warning: ", "%s: warning: "),
+        ] {
+            assert!(check.contains(read), "check-installer.sh lacks `{read}`");
+            assert!(
+                script.contains(written),
+                "tadoru-install.sh lacks `{written}`"
+            );
+        }
+    }
 }
 
 /// The instructions of the final stage of a Dockerfile that set how the container runs.
@@ -3589,7 +4103,7 @@ mod publish_job {
     fn publish_runs_after_the_tests_as_the_one_writer() {
         let job = job();
         for line in [
-            "needs: [plan, build, image, unit, oldest-libc, macos]",
+            "needs: [plan, build, image, unit, installer, oldest-libc, macos]",
             "if: github.event_name == 'push'",
             "runs-on: ubuntu-24.04",
             "LC_ALL: C",
