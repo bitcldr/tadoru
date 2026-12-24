@@ -1,0 +1,65 @@
+alias	crates/config/src/lib.rs	command::convert::Source as ConvertSource
+alias	crates/query-log/src/flow/redact.rs	crate::frame::State as FrameState
+alias	crates/query-log/src/frame/rows.rs	super::Kind as FrameKind
+alias	crates/query-log/src/reads.rs	threads::Point as ThreadPoint
+alias	crates/query-log/src/segment.rs	files::Entry as FileEntry
+alias	crates/resolver/src/chase.rs	crate::crypto::testing::Signer as Key
+alias	crates/resolver/src/check_soa.rs	tadoru_core::tsig::Asked as TsigAsked
+alias	crates/resolver/src/transfer.rs	tadoru_core::tsig::Asked as TsigAsked
+alias	crates/resolver/src/xot/exchange.rs	tadoru_core::tsig::Asked as TsigAsked
+alias	tadoru/src/cli/restore.rs	super::restore_pkcs12::Checked as Pkcs12Checked
+query	Above
+query	Asked
+query	BuiltIn
+query	Chain
+query	Due
+query	Judged
+query	Listening
+query	Signer
+query	Step
+query	Verdict
+query	Waiting
+query	Window
+root	Applied	config zone
+root	Ask	query_log resolver
+root	Asked	query_log resolver
+root	Blocking	api pipeline settings
+root	Bypass	pipeline tadoru_core
+root	Change	resolver state zone
+root	Cut	config zone
+root	Decision	blocklist pipeline
+root	Denial	resolver tadoru_core
+root	Effect	blocklist resolver
+root	Emptied	query_log zone
+root	Fault	query_log tadoru_core
+root	Files	console_files zone
+root	IdProblem	blocklist zone
+root	Kept	dns_proto query_log tadoru_core zone
+root	Labels	blocklist dns_proto
+root	Left	query_log sqlite_base
+root	Limits	http3_quic resolver
+root	Line	blocklist zone
+root	Listening	api resolver
+root	Lookup	console_files pipeline
+root	Name	blocklist dns_proto
+root	NameProblem	blocklist tadoru_core
+root	Observed	resolver tadoru_core
+root	Origin	blocklist zone
+root	Outcome	state zone
+root	Password	blocklist_sources cert_files
+root	Problem	api outbound zone
+root	Published	api zone
+root	Reading	blocklist resolver
+root	Recursion	resolver tadoru_core
+root	Refreshed	blocklist_sources zone
+root	Refusal	dns_proto outbound tadoru_core
+root	Removed	cache state
+root	Rewrite	dns_proto zone
+root	Search	blocklist pipeline
+root	Session	pipeline state
+root	Source	config query_log resolver
+root	Stop	http3_quic pipeline
+root	Switch	state tadoru_core
+root	Target	config tadoru_core
+root	Transport	tadoru_core zone
+root	WitnessStop	config zone
