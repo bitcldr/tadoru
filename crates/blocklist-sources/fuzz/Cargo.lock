@@ -1605,6 +1605,7 @@ dependencies = [
  "dns-proto",
  "exacl",
  "flate2",
+ "kqueue",
  "metrics",
  "query-log",
  "rand",

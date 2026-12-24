@@ -14,8 +14,8 @@
 //! first three need the rights of root.
 //!
 //! Where this user or this system cannot have the watch of a directory, the run goes on with the
-//! looks at the path of that directory alone, and [`RootWatch::unwatched`] says why. On every
-//! system but Linux that is so for each of them.
+//! looks at the path of that directory alone, and [`RootWatch::unwatched`] says why. On a system
+//! that is neither Linux nor macOS that is so for each of them.
 
 use std::cell::OnceCell;
 use std::os::fd::OwnedFd;
@@ -526,8 +526,132 @@ mod events {
     }
 }
 
+/// The events of the kernel on macOS, by kqueue.
+#[cfg(target_os = "macos")]
+mod events {
+    use std::os::fd::{AsRawFd as _, OwnedFd};
+    use std::path::Path;
+
+    use kqueue::{EventData, EventFilter, FilterFlag, Vnode, Watcher};
+    use rustix::io::Errno;
+
+    use super::{BeginError, Stop, Unwatched, cannot_have, hooks, opened};
+
+    /// What the kernel told of the watched directories.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Told {
+        /// The step at this place was moved.
+        Moved(usize),
+        /// Events are gone or do not read.
+        Lost(String),
+    }
+
+    /// The watch of one directory. The kernel holds the watch by the descriptor and ends it with no
+    /// word where that closes, so the two live together.
+    #[derive(Debug)]
+    struct Watch {
+        queue: Watcher,
+        _folder: OwnedFd,
+        /// The place of its step.
+        place: usize,
+    }
+
+    /// One queue for each directory. A `Watcher` registers every watch of its queue again with each
+    /// new one, so with one queue a new directory would touch the watches that stand and the events
+    /// that wait in them. The library sets no close-on-exec, and macOS gives no queue to a child
+    /// that `fork` makes.
+    #[derive(Debug)]
+    pub(super) struct Events {
+        watches: Vec<Watch>,
+        unwatched: Vec<String>,
+    }
+
+    impl Events {
+        pub(super) fn begin(_: &Path) -> Result<Self, Stop> {
+            Ok(Self {
+                watches: Vec::new(),
+                unwatched: Vec::new(),
+            })
+        }
+
+        /// Watch the directory at `at`, the step at `place`, and give its identity.
+        pub(super) fn add(&mut self, at: &Path, place: usize) -> Result<(u64, u64), Stop> {
+            let (identity, folder) = opened(at)?;
+            let made = match folder {
+                Ok(folder) => watched(folder, place),
+                Err(error) => Err(error.into()),
+            };
+            match made {
+                Ok(watch) => self.watches.push(watch),
+                Err(error) if missing(&error) => {
+                    self.unwatched.push(format!("{}: {error}", at.display()));
+                }
+                Err(source) => {
+                    return Err(Stop::Failed(BeginError::Failed {
+                        doing: "watching",
+                        path: at.to_path_buf(),
+                        source,
+                    }));
+                }
+            }
+            Ok(identity)
+        }
+
+        pub(super) fn unwatched(&self) -> Option<Unwatched> {
+            let why = self.unwatched.join(", ");
+            match (self.unwatched.is_empty(), self.watches.is_empty()) {
+                (true, _) => None,
+                (false, false) => Some(Unwatched::Part(why)),
+                (false, true) => Some(Unwatched::All(why)),
+            }
+        }
+
+        /// The next event, or none where every queue is empty.
+        pub(super) fn next(&self) -> Option<Told> {
+            self.watches.iter().find_map(|watch| {
+                loop {
+                    // With no time to wait, an empty queue answers at once.
+                    match watch.queue.poll(None)?.data {
+                        EventData::Vnode(Vnode::Rename | Vnode::Delete | Vnode::Revoke) => {
+                            return Some(Told::Moved(watch.place));
+                        }
+                        EventData::Error(error)
+                            if error.kind() == std::io::ErrorKind::Interrupted => {}
+                        EventData::Error(error) => return Some(Told::Lost(error.to_string())),
+                        // The watch asks for no other event.
+                        other => return Some(Told::Lost(format!("it told of {other:?}"))),
+                    }
+                }
+            })
+        }
+    }
+
+    /// The watch of `folder`: a rename, a deletion, and the end of its volume.
+    fn watched(folder: OwnedFd, place: usize) -> std::io::Result<Watch> {
+        if let Some(error) = hooks::no_queue() {
+            return Err(error.into());
+        }
+        let mut queue = Watcher::new()?;
+        let moves = FilterFlag::NOTE_RENAME | FilterFlag::NOTE_DELETE | FilterFlag::NOTE_REVOKE;
+        queue.add_fd(folder.as_raw_fd(), EventFilter::EVFILT_VNODE, moves)?;
+        queue.watch()?;
+        Ok(Watch {
+            queue,
+            _folder: folder,
+            place,
+        })
+    }
+
+    /// Whether the run goes on without a watch after `error`. A file system can also have no such
+    /// watch at all.
+    fn missing(error: &std::io::Error) -> bool {
+        Errno::from_io_error(error)
+            .is_some_and(|error| cannot_have(error) || error == Errno::NOTSUP)
+    }
+}
+
 /// No events on another system: the looks at the path alone remain.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod events {
     use std::path::Path;
 
@@ -575,7 +699,7 @@ mod hooks {
     pub(super) fn added() {}
 
     #[inline(always)]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn no_queue() -> Option<rustix::io::Errno> {
         None
     }
@@ -596,7 +720,7 @@ mod hooks {
         pub(super) static ADDED: RefCell<Run> = const { RefCell::new(None) };
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     thread_local! {
         /// The error of the make of the queue.
         pub(super) static NO_QUEUE: std::cell::Cell<Option<rustix::io::Errno>> =
@@ -611,7 +735,7 @@ mod hooks {
         ADDED.with(|run| run.borrow_mut().as_mut().map(|run| run()));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn no_queue() -> Option<rustix::io::Errno> {
         NO_QUEUE.with(std::cell::Cell::get)
     }

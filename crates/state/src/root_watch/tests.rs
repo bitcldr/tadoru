@@ -17,7 +17,7 @@ fn two() -> (tempfile::TempDir, PathBuf, PathBuf) {
 }
 
 /// Move `path` away, put `other` at it, and put both back.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn swapped(path: &Path, other: &Path) {
     let aside = path.with_extension("aside");
     std::fs::rename(path, &aside).unwrap();
@@ -27,10 +27,10 @@ fn swapped(path: &Path, other: &Path) {
 }
 
 /// A set hook, cleared at the end of the test, also where it fails.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct Set(&'static std::thread::LocalKey<std::cell::RefCell<hooks::Run>>);
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Set {
     fn new(
         hook: &'static std::thread::LocalKey<std::cell::RefCell<hooks::Run>>,
@@ -41,7 +41,7 @@ impl Set {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Drop for Set {
     fn drop(&mut self) {
         self.0.with(|slot| *slot.borrow_mut() = None);
@@ -50,7 +50,7 @@ impl Drop for Set {
 
 /// A move of the state root away and back is found with everything at its place again, and stays
 /// found. So is a move of a directory above it, which the words name.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_move_away_and_back_is_found() {
     for above in [0, 1, 2] {
@@ -84,7 +84,7 @@ fn a_move_away_and_back_is_found() {
 }
 
 /// An exchange of two directories in one call and an exchange back are found too.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn an_exchange_and_its_return_are_found() {
     let (_dir, root, other) = two();
@@ -96,7 +96,7 @@ fn an_exchange_and_its_return_are_found() {
 }
 
 /// Exchange the two directories in one call.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn exchanged(one: &Path, two: &Path) {
     rustix::fs::renameat_with(CWD, one, CWD, two, rustix::fs::RenameFlags::EXCHANGE).unwrap();
 }
@@ -123,7 +123,7 @@ fn work_inside_the_state_root_is_no_move() {
 /// With no queue of events, the watch says why and the looks at the path still find a state root
 /// that is not at its path. A move away and back is then not seen, which the test holds so that
 /// the first half shows what the path alone finds.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn with_no_queue_the_look_at_the_path_remains() {
     let (_dir, root, other) = two();
@@ -157,7 +157,7 @@ fn with_no_queue_the_look_at_the_path_remains() {
 /// A queue that is not made for another reason than a limit, a right or a missing call begins no
 /// watch, so no run goes on unwatched after a failure that nobody expects. Break: go on after every
 /// error.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_queue_that_fails_for_another_reason_begins_no_watch() {
     let (_dir, root, _) = two();
@@ -208,7 +208,7 @@ fn a_directory_that_closes_is_no_move() {
 /// A directory above the state root that this user can pass and not read has no watch: the watch
 /// names it, and the others still tell of a move. As root every directory reads, so the test
 /// proves nothing there and says so.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_directory_that_does_not_read_is_named_and_the_others_are_watched() {
     if rustix::process::geteuid().is_root() {
@@ -289,7 +289,7 @@ fn a_path_that_is_no_directory_is_refused() {
 /// never leaves a run with a watch on another directory than the one at the path. The change comes
 /// after the path is resolved, and after the watches are made, where the state root is back before
 /// the first look.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_change_of_the_path_while_the_watch_begins_starts_it_again_once() {
     for (hook, exchanges) in [(&hooks::RESOLVED, 1), (&hooks::ADDED, 2)] {

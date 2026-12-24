@@ -978,6 +978,13 @@ impl Within<'_> {
 /// server.
 #[derive(Debug)]
 pub struct HeldRoot<'a> {
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(
+            dead_code,
+            reason = "held open, and only the mount table of Linux reads it"
+        )
+    )]
     folder: OwnedFd,
     path: &'a Path,
     identity: (u64, u64),

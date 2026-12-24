@@ -2924,6 +2924,7 @@ dependencies = [
  "dns-proto",
  "exacl",
  "flate2",
+ "kqueue",
  "metrics",
  "metrics-exporter-prometheus",
  "query-log",

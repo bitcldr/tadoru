@@ -220,6 +220,10 @@ regex = { version = "1", default-features = false, features = [
 # Filesystem events, so an edit made with an editor is noticed. Events are hints: what decides is
 # the hash of what is on disk when we look.
 notify = "9"
+# The events of a directory on macOS, which no call of `std` or `rustix` gives: a run of a command
+# learns of each move of the state root. A safe wrapper, so `unsafe_code = deny` stands. Only the
+# macOS target of `state` uses it.
+kqueue = "1.2"
 
 # Internal crates
 acme = { path = "crates/acme" }

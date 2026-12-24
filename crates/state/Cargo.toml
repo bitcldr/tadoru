@@ -54,6 +54,8 @@ rustix = { workspace = true, features = ["system"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 exacl.workspace = true
+# The watch of the state root of a command (`root_watch`).
+kqueue.workspace = true
 
 [features]
 # The stops of the files of a restore and an old ledger, for the tests of `tadoru` that crash a

@@ -180,12 +180,12 @@ revisions of the configuration deletes none while a backup holds the lock, and t
 deletes them.
 
 Do not move or replace the state root, or a directory above it, while a backup or a restore runs.
-Root, and any user who can write the directory that holds the state root, can move it. On Linux, a
-backup watches the state root and each directory above it. The watch begins before the backup takes
-its first lock, and it ends right before the archive takes its name. Where one of them moves in that
-time, also where it comes back at once, the backup refuses with `was moved while this ran`. It
-writes no archive, and an archive that stands at the output path stays as it was. Make sure that
-the right directory is at the path, and run the backup again.
+Root, and any user who can write the directory that holds the state root, can move it. On Linux and
+macOS, a backup watches the state root and each directory above it. The watch begins before the
+backup takes its first lock, and it ends right before the archive takes its name. Where one of them
+moves in that time, also where it comes back at once, the backup refuses with `was moved while this
+ran`. It writes no archive, and an archive that stands at the output path stays as it was. Make sure
+that the right directory is at the path, and run the backup again.
 
 The backup can already have worked in the other directory then. It can leave a lock file or a side
 file of a database there. With the server stopped, a journal or a write-ahead log of the other
@@ -210,11 +210,12 @@ the two stays unseen. The other directories keep their watch:
 tadoru backup: warning: this backup cannot watch a part of the path of the state root for a move: /srv/private: Permission denied (os error 13). It looks only at its start and at its end that these directories are at their paths, and it watches the others. Do not move one of them while the backup runs
 ```
 
-Where the backup has no watch at all, the warning says so. That is each run on macOS, and a run on
-Linux where the system gives no queue of events or `/proc` is not mounted:
+Where the backup has no watch at all, the warning says so. On Linux, that is a run where the system
+gives no queue of events or `/proc` is not mounted. On macOS, it is a run where the system gives no
+descriptor for a queue, or where no file system of the path has such a watch:
 
 ```
-tadoru backup: warning: this backup cannot watch the state root or any directory above it for a move: this build watches no directory on this system. It looks only at its start and at its end that they are at their paths. Do not move one of them while the backup runs
+tadoru backup: warning: this backup cannot watch the state root or any directory above it for a move: the system gives no queue of events: Too many open files (os error 24). It looks only at its start and at its end that they are at their paths. Do not move one of them while the backup runs
 ```
 
 A restore has the same watch, with the same limits and the same warning. Its watch begins before it
