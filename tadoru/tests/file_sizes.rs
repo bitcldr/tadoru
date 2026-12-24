@@ -59,14 +59,7 @@ const PRODUCTION: &[(&str, usize)] = &[
 
 /// The files of library crates with an inline test module over the test bar, each with the lines
 /// of its largest inline test module of today as its ceiling.
-const TESTS: &[(&str, usize)] = &[
-    ("crates/settings/src/blocking.rs", 1467),
-    ("crates/settings/src/clients.rs", 1034),
-    ("crates/settings/src/cross_file.rs", 2809),
-    ("crates/settings/src/node.rs", 3400),
-    ("crates/settings/src/server.rs", 2287),
-    ("crates/settings/src/zones.rs", 3049),
-];
+const TESTS: &[(&str, usize)] = &[];
 
 /// The repository root, one folder above the crate `tadoru`.
 fn root() -> PathBuf {
