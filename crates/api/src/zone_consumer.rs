@@ -133,6 +133,17 @@ pub struct ConsumerRow {
     pub member_names: Vec<String>,
     /// `max_members`: the most members that the catalog makes.
     pub max_members: u32,
+    /// The name of each zone that this server can answer itself, such as `10.in-addr.arpa.`, each
+    /// absolute. The list is the same whatever `local_zones` says. With it, a client can count the
+    /// members that a change of `member_names` removes. A member stays only where three things are
+    /// true. First, a name of `member_names` is the name of the member or a name above it, and `.`
+    /// is above every name. Second, the member is not above a zone of this list. Third, where the
+    /// member is at or below a zone of this list, one of the names of the first condition is also
+    /// at or below that zone. So `10.in-addr.arpa` keeps the member `5.10.in-addr.arpa`, and
+    /// `in-addr.arpa` and `.` do not. Such a count is a help alone: the server decides at the next
+    /// sync, which has more rules.
+    #[schema(example = json!(["localhost.", "10.in-addr.arpa."]))]
+    pub built_in_zones: Vec<String>,
     /// `[member]`: the settings that each member takes where its own `zone.toml` and its profile
     /// write none, in the shape that `member` of `PATCH /api/zones/{id}` takes. An empty object
     /// where the catalog writes none. Sent back unchanged, it changes nothing.
@@ -532,6 +543,10 @@ pub(crate) fn consumer_row(
             .map(ToString::to_string)
             .collect(),
         max_members: catalog.max_members(),
+        built_in_zones: zone::served::apexes()
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
         member: MemberSettingsRow::of(catalog.member()),
         group: catalog
             .groups()

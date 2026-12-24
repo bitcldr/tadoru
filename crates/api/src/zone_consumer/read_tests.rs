@@ -258,6 +258,71 @@ async fn the_catalog_object_reads_the_report_of_the_task() {
     assert!(catalog.get("refused_more").is_none(), "{catalog}");
 }
 
+/// The object `catalog` of a secondary catalog zone lists the name of each zone that the server can
+/// answer itself, absolute: those that the running revision holds with `local_zones` on.
+/// `local_zones = false` turns the reverse zones off and changes nothing in the list, because the
+/// plan reads the same names then. No other zone carries it, a produced catalog zone included, and
+/// neither does the list of the zones. Breaks: the zones of the snapshot in place of the names
+/// (the list then shrinks with `local_zones`); a name left out; the field in every form of
+/// `catalog`.
+#[tokio::test]
+async fn the_catalog_object_lists_the_zones_that_the_server_answers_itself() {
+    let (served, _) = with_catalogs(Role::Viewer);
+    let list = |zone: &Value| -> Vec<String> {
+        serde_json::from_value(zone["catalog"]["built_in_zones"].clone()).unwrap()
+    };
+    let held = |served: &Served| -> Vec<String> {
+        let view = served.manager.zones().zone_view().unwrap();
+        let mut names: Vec<String> = view
+            .snapshot
+            .zones
+            .iter()
+            .filter(|zone| zone.origin() == zone::Origin::BuiltIn)
+            .map(|zone| zone.apex().to_string())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = list(&read(&served, "/api/zones/catalog").await);
+    let mut sorted = before.clone();
+    sorted.sort();
+    assert_eq!(sorted, held(&served));
+    // 33 of RFC 6303, 64 of RFC 7793 and 7 special names.
+    assert_eq!(before.len(), 104, "{before:?}");
+    for name in [
+        "localhost.",
+        "home.arpa.",
+        "10.in-addr.arpa.",
+        "d.f.ip6.arpa.",
+    ] {
+        assert!(before.iter().any(|held| held == name), "{name}: {before:?}");
+    }
+    let zones = read(&served, "/api/zones").await.to_string();
+    assert!(!zones.contains("built_in_zones"), "{zones}");
+    for id in ["cat", "shop-a", "plain-test"] {
+        let zone = read(&served, &format!("/api/zones/{id}")).await.to_string();
+        assert!(!zone.contains("built_in_zones"), "{id}: {zone}");
+    }
+    served
+        .manager
+        .submit(
+            config::Command {
+                id: config::CommandId::new("local-zones-off").unwrap(),
+                origin: tadoru_core::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: config::Payload::ReplaceFile {
+                    path: std::path::PathBuf::from("server.toml"),
+                    content: String::from("local_zones = false\n"),
+                },
+            },
+            tadoru_core::UnixSeconds::new(1_796_000_000),
+        )
+        .unwrap();
+    assert_eq!(held(&served).len(), 7, "the reverse zones are off");
+    let after = list(&read(&served, "/api/zones/catalog").await);
+    assert_eq!(after, before);
+}
+
 /// A catalog that no report names reads `pending`, with no reason, no serial and no plan, and so
 /// does one whose task no longer reads its asks. Break: the report of a closed queue read as it is.
 #[tokio::test]

@@ -2088,6 +2088,7 @@ object `catalog`:
 | Field          | What it holds                                                                                   |
 | -------------- | ----------------------------------------------------------------------------------------------- |
 | `member_names`, `max_members` | The scope of the catalog, from its `zone.toml`                                    |
+| `built_in_zones` | The names of the zones that the server can answer itself, such as `10.in-addr.arpa.`. A member at or below one of them needs a name in `member_names` that is at or below it too |
 | `member`, `group` | `[member]` and the profiles, in the shape that `PATCH` takes                                 |
 | `state`        | `valid`, `broken`, `expired`, `unloaded`, `stopped`, `off`, `over-limit`, `held`, `paced`, `failed`, or `pending` until the refresh task plans it |
 | `reason`       | Why, for every state but `valid`, `off` and `pending`. `unloaded` says where the copy waits for a whole transfer signed by its `primary_key` |

@@ -518,6 +518,45 @@ fn a_member_that_the_scope_now_refuses_is_removed() {
     assert!(planned(&world.plan(&catalog)).is_empty());
 }
 
+/// A member inside a zone that this build serves stays only where a name of the scope is at or
+/// below that zone: a wider name covers it and removes it. Break: skip the half of row 3 for a
+/// name at or below a zone that this build serves.
+#[test]
+fn a_wider_scope_removes_a_member_in_a_zone_that_this_build_serves() {
+    let catalog = read(&[("p", "5.10.in-addr.arpa")], "");
+    for (scope, stays) in [
+        ("5.10.in-addr.arpa", true),
+        ("10.in-addr.arpa", true),
+        ("in-addr.arpa", false),
+        (".", false),
+    ] {
+        let world = World::new(&[scope]).member("5.10.in-addr.arpa", "p");
+        let plan = world.plan(&catalog);
+        let gone = [id_of("5.10.in-addr.arpa", "p")];
+        assert_eq!(removed(&plan), &gone[usize::from(stays)..], "{scope}");
+    }
+}
+
+/// The plan refuses a name inside each zone of [`served::apexes`], the list that the API gives, and
+/// knows no other such zone. So a client that counts with the list counts as the plan does. Break:
+/// leave a name out of the list of the plan, or out of the public one.
+#[test]
+fn the_plan_reads_the_public_list_of_the_zones_that_this_build_serves() {
+    let listed: HashSet<Name<'static>> = served::apexes().into_iter().collect();
+    let known: HashSet<Name<'static>> = Index::of(&Standing::default())
+        .built_in
+        .into_values()
+        .collect();
+    assert_eq!(known, listed);
+    for apex in &listed {
+        let inside = format!("x.{apex}");
+        let inside = inside.trim_end_matches('.');
+        let plan = World::new(&["."]).plan(&read(&[("a", inside)], ""));
+        assert!(added(&plan).is_empty(), "{inside}: {plan:?}");
+        assert_eq!(refused(&plan).len(), 1, "{inside}");
+    }
+}
+
 /// Break: run rows 9 to 15 for an add that replaces nothing alone.
 #[test]
 fn a_relabel_that_is_now_refused_still_removes_the_old_member() {

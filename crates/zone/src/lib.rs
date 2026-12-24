@@ -60,7 +60,7 @@ mod refreshed;
 mod replay;
 mod reserve;
 mod serial;
-mod served;
+pub mod served;
 mod stopped;
 mod stub;
 mod stub_learn;

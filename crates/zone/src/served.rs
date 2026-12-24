@@ -231,9 +231,10 @@ pub(crate) fn special() -> Result<Vec<Zone>, ZoneError> {
 
 /// The apex of every zone that this build can serve itself: the special names and the reverse
 /// zones, whatever `local_zones` says. The plan of a secondary catalog zone reads them, so a change
-/// of that setting never adds or removes a member. A name of the lists that does not read is left
-/// out, which the tests of the lists refuse.
-pub(crate) fn apexes() -> Vec<Name<'static>> {
+/// of that setting never adds or removes a member. The read of such a zone lists them, so a client
+/// can count the members that a change of `member_names` removes. A name of the lists that does not
+/// read is left out, which the tests of the lists refuse.
+pub fn apexes() -> Vec<Name<'static>> {
     SPECIAL
         .iter()
         .copied()
