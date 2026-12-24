@@ -2768,9 +2768,6 @@ fn flush(path: &Path) -> Result<(), StoreError> {
         .map_err(|error| StoreError::failed("flushing a restored file", &error))
 }
 
-/// The start of the line of the mark that names the files a run left sealed, as a JSON list.
-const SEALED: &str = "sealed: ";
-
 /// Where the unfinished-restore mark lives.
 pub fn unfinished_path(state_root: &Path) -> PathBuf {
     state_root.join(UNFINISHED)
@@ -2787,175 +2784,6 @@ pub fn fingerprint(manifest: &Manifest) -> String {
     // one could finish the other's restore. Found by review.
     let serialized = serde_json::to_vec(manifest).unwrap_or_default();
     blake3::hash(&serialized).to_hex().to_string()
-}
-
-/// Say that a restore is under way, before anything is replaced.
-///
-/// The text is for the person who finds it. The file's existence is what a start
-/// reads, and the fingerprint is what a second restore reads: an archive that is not
-/// the one that left the mark must not be able to clear it, because the two carry
-/// different files and a mixture of both is not either of them. Found by review.
-///
-/// Written through the pinned state root, as the files are, so the mark is always in the directory
-/// whose files it guards. Review found it written by the path while the files went through the
-/// handle.
-///
-/// The second line names the files that this run leaves in the archive, because no passphrase
-/// opened them ([`Staged::sealed`]), so a run after it cannot restore fewer ([`mark_allows`]). The
-/// third holds `node`, the node mark of the first preflight, which a run again takes.
-pub fn mark_unfinished(
-    root: &PinnedRoot,
-    archive: &Path,
-    manifest: &Manifest,
-    sealed: &[PathBuf],
-    node: crate::control::NodeMark,
-) -> Result<(), StoreError> {
-    use rustix::fs::{AtFlags, OFlags};
-    use std::io::Write as _;
-    let sealed: Vec<String> = sealed
-        .iter()
-        .map(|path| path.to_string_lossy().into_owned())
-        .collect();
-    let text = format!(
-        "{}\n{SEALED}{}\n{}\nA restore of {} started and did not finish.\nRun the same \
-         archive again to finish it, with the passphrase file of the first run where it had one. \
-         This server will not serve until it is gone.\n",
-        fingerprint(manifest),
-        serde_json::to_string(&sealed).unwrap_or_default(),
-        node_witness::line(node),
-        archive.display()
-    );
-    let shown = unfinished_path(root.path());
-    // Written beside the mark and renamed on, so the mark is whole or absent and never
-    // half of one. Writing in place truncates a mark that is already there, and a crash
-    // in the middle leaves a fingerprint that matches no archive: the retry then reports
-    // a different archive and refuses the restore that would have finished. Found by
-    // review.
-    // Created fresh, for the reason the archive's own temporary is: the name is
-    // predictable and a link at it would send the mark somewhere else.
-    let partial = Path::new(UNFINISHED).with_extension("partial");
-    match rustix::fs::unlinkat(root.handle(), partial.as_os_str(), AtFlags::empty()) {
-        Ok(()) | Err(rustix::io::Errno::NOENT) => {}
-        Err(error) => return Err(failed_at("clearing a leftover mark", &shown, error)),
-    }
-    let fresh = rustix::fs::openat(
-        root.handle(),
-        partial.as_os_str(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        crate::open::rustix_mode(crate::open::DATABASE_MODE),
-    )
-    .map_err(|error| failed_at("marking a restore as started", &shown, error))?;
-    // The mode on the open file, before its sync: `open` takes the umask off the mode it asked for,
-    // and a mark that nobody can read stops the run that finishes the restore. Review found it
-    // under a umask of 0777.
-    rustix::fs::fchmod(&fresh, crate::open::rustix_mode(crate::open::DATABASE_MODE))
-        .map_err(|error| failed_at("marking a restore as started", &shown, error))?;
-    let mut fresh = std::fs::File::from(fresh);
-    fresh
-        .write_all(text.as_bytes())
-        .and_then(|()| fresh.sync_all())
-        .map_err(|error| StoreError::failed("marking a restore as started", &error))?;
-    drop(fresh);
-    rustix::fs::renameat(
-        root.handle(),
-        partial.as_os_str(),
-        root.handle(),
-        UNFINISHED,
-    )
-    .map_err(|error| failed_at("marking a restore as started", &shown, error))?;
-    rustix::fs::fsync(root.handle())
-        .map_err(|error| failed_at("marking a restore as started", &shown, error))
-}
-
-/// Refuse when a mark from a different archive is there, or from a run of this archive that
-/// restored files that this run leaves sealed.
-///
-/// Called before a restore replaces anything. Finishing restore A with archive B
-/// leaves the files of B and whatever of A that B does not carry, and clears the
-/// mark that said so. Found by review. Read through the pinned state root, with no link
-/// followed, as the mark is written.
-///
-/// A run with a passphrase that stopped among its files, and a run of the same archive without it,
-/// left the secrets and the credentials that the first run had not reached as they were, and
-/// cleared the mark over that mixture. So every file that this run leaves sealed must have been
-/// sealed in the run that left the mark: a run can restore more than that run, never less. A mark
-/// from a build before this rule names no sealed files, so a run after it must seal none. The plan
-/// pass found it, a defect older than this rule.
-pub fn mark_allows(
-    root: &PinnedRoot,
-    manifest: &Manifest,
-    sealed: &[PathBuf],
-) -> Result<(), StoreError> {
-    use rustix::fs::{Mode, OFlags};
-    use std::io::Read as _;
-    let shown = unfinished_path(root.path());
-    let opened = match rustix::fs::openat(
-        root.handle(),
-        UNFINISHED,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(opened) => opened,
-        Err(rustix::io::Errno::NOENT) => return Ok(()),
-        Err(error) => return Err(failed_at("reading the mark a restore left", &shown, error)),
-    };
-    let mut text = String::new();
-    std::fs::File::from(opened)
-        .read_to_string(&mut text)
-        .map_err(|error| StoreError::failed("reading the mark a restore left", &error))?;
-    let mut lines = text.lines();
-    let held = lines.next().unwrap_or_default().trim();
-    if held == fingerprint(manifest) {
-        // `None` for a mark of a build before the rule, which has no such line, or one that does
-        // not read: it names no file, so only a run that seals none finishes it.
-        let sealed_then: Option<Vec<String>> = lines
-            .next()
-            .and_then(|line| line.strip_prefix(SEALED))
-            .and_then(|list| serde_json::from_str(list).ok());
-        let fewer: Vec<&PathBuf> = sealed
-            .iter()
-            .filter(|path| {
-                !sealed_then
-                    .iter()
-                    .flatten()
-                    .any(|then| Path::new(then) == path.as_path())
-            })
-            .collect();
-        let Some(first) = fewer.first() else {
-            return Ok(());
-        };
-        // A mark of an older build cannot say whether its run had the passphrase, so the way out is
-        // a run that opens every file. Review found the text of a new mark here.
-        let way_out = match sealed_then {
-            Some(_) => "Run it again with the passphrase file of the first run",
-            None => {
-                "The mark comes from an older build, which did not note which files its run \
-                 restored, so only a run that opens them all finishes it. Run it again with the \
-                 passphrase file of the archive"
-            }
-        };
-        return Err(StoreError::failed(
-            "checking the mark a restore left",
-            &Message(format!(
-                "a restore of this archive started here and can have restored files that this run \
-                 cannot open, such as {} ({} in all), so this run would leave them as they were \
-                 and clear the mark over part of one installation and part of another. {way_out}. \
-                 The mark is {}",
-                first.display(),
-                fewer.len(),
-                shown.display()
-            )),
-        ));
-    }
-    Err(StoreError::failed(
-        "checking the mark a restore left",
-        &Message(format!(
-            "a restore of another archive started here and did not finish, so this \
-             state root is part one installation and part another. Finish that one \
-             first, with the archive it names in {}",
-            shown.display()
-        )),
-    ))
 }
 
 /// Say that the restore finished, through the pinned state root.
@@ -3037,9 +2865,13 @@ pub use clock::{now, stamp};
 pub use mac::{
     Checked, HEAD_LIMIT, Head, Keys, MANIFEST_MAC, MOST_MEMORY_KIB, MOST_PASSES, WithoutMac,
 };
+mod mark;
 pub mod names;
 #[cfg(test)]
 mod names_tests;
+pub use mark::{Mark, mark_allows, mark_unfinished};
+#[cfg(test)]
+mod mark_tests;
 mod node_witness;
 mod stream;
 #[cfg(test)]
