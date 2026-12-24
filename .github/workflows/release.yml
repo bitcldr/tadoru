@@ -1888,7 +1888,8 @@ jobs:
             exit 1
           fi
 
-      # The draft and its missing assets, which no person sees yet. The limit is the sum of the
+      # The draft and its missing assets, which the public list does not show, and who can write to the
+      # repository sees. The limit is the sum of the
       # phases of the helper (xtask/src/publish.rs BUDGET, xtask/src/publish/write.rs): the first
       # read 300 s, the draft (a read by tag 120, the notes 300, a wait 120, the write 60, a read
       # 120), five deletions (120 + 120 + 60 + 120 each), and five uploads (120 + 120 + 600 + 120

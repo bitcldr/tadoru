@@ -13,11 +13,12 @@ use crate::publication::{Expected, ImageTag, On, Step, UPLOADED, decide, verify}
 use crate::publish::write::{self, Sent};
 use crate::statement::{self, Bundles};
 
-/// The two stages of `release publish`. Between them, the attestation steps of the workflow run, so
-/// nothing is public before its statements exist.
+/// The two stages of `release publish`. Between them, the attestation steps of the workflow make the
+/// statements and upload them. The final stage reads the fields of the two bundles alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Stage {
-    /// The draft and its assets, which no person sees yet. Never the image, never a publication.
+    /// The draft and its assets, which who can write to the repository sees, and the public list
+    /// does not show. Never the image, never a publication.
     Draft,
     /// The image to the registry and the publication, then the check.
     Final,
@@ -49,7 +50,8 @@ pub enum Done {
 /// Runs the stage of `job`.
 pub fn publish(reader: &mut Reader<'_, '_>, job: &Job<'_>) -> Result<Done, Error> {
     let plan = job.plan;
-    // Before any request: what this stage makes public has its two statements, of these bytes.
+    // Before any request: the fields of the two bundles name what this stage makes public. The
+    // steps before it made the statements and uploaded them.
     if job.stage == Stage::Final {
         let bundles = job.bundles.as_ref().ok_or(Error::StatementsMissing)?;
         statement::check_bundles(plan, job.expected, job.repository, bundles)?;

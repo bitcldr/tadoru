@@ -4999,6 +4999,54 @@ esac
         (top, jobs)
     }
 
+    /// The rights of the mapping `permissions` of a whole workflow, each as `scope: value`, from the
+    /// text outside its jobs. It reads a block and an inline map, with a value on the line of its
+    /// scope or on the next one. A form that it does not read is refused, so none passes unread.
+    fn rights(top: &str) -> Result<Vec<String>, String> {
+        let plain = |line: &str| {
+            let line = if line.trim_start().starts_with('#') {
+                ""
+            } else {
+                line.split(" #").next().unwrap_or(line)
+            };
+            line.replace(['"', '\''], "")
+        };
+        let mut lines = top.lines();
+        let first = lines
+            .by_ref()
+            .map(plain)
+            .find_map(|line| {
+                let (key, rest) = line.split_once(':')?;
+                (key.trim_end() == "permissions").then(|| rest.to_owned())
+            })
+            .ok_or("it names no default of its rights")?;
+        let rest = lines
+            .map(plain)
+            .take_while(|line| line.trim().is_empty() || line.starts_with(' '));
+        let text = std::iter::once(first)
+            .chain(rest)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let text = text.trim();
+        let inline = text
+            .strip_prefix('{')
+            .and_then(|text| text.strip_suffix('}'));
+        let spaced = inline.unwrap_or(text).replace(':', " : ").replace(',', " ");
+        let words: Vec<&str> = spaced.split_whitespace().collect();
+        if words.is_empty() && inline.is_none() {
+            return Err("it names no default of its rights".to_owned());
+        }
+        words
+            .chunks(3)
+            .map(|part| match part {
+                [scope, ":", value @ ("read" | "write" | "none")] => {
+                    Ok(format!("{scope}: {value}"))
+                }
+                _ => Err(format!("its rights are not read: {text}")),
+            })
+            .collect()
+    }
+
     /// The faults of the permissions of the OIDC token and of the attestations in the workflows of
     /// `dir`: each file `.yml` or `.yaml`, a permission `write-all` anywhere, and either key outside
     /// the job `publish` of `release.yml`.
@@ -5021,9 +5069,6 @@ esac
                 .to_string_lossy()
                 .into_owned();
             let text = std::fs::read_to_string(&path).expect("a workflow");
-            if text.contains("write-all") {
-                faults.push(format!("{name} gives write-all"));
-            }
             // A key counts wherever it stands on a line that is not a comment: in a block of
             // permissions, or in an inline map such as `permissions: { id-token: write }`.
             // The key is read with its quotes taken away and no space before its colon, so
@@ -5046,18 +5091,21 @@ esac
             let (top, jobs) = workflow_jobs(&text);
             // A right of the whole workflow reaches each job that names none of its own. With no
             // word at all, the default of the repository does.
-            if names(&top, ": write") {
-                faults.push(format!("{name} gives a write right to every job"));
+            match rights(&top) {
+                Ok(rights) => {
+                    if rights.iter().any(|right| right.ends_with(": write")) {
+                        faults.push(format!("{name} gives a write right to every job"));
+                    }
+                    if name == "release.yml" && !rights.is_empty() {
+                        faults.push(format!("{name} names no safe default of its rights"));
+                    }
+                }
+                Err(detail) => faults.push(format!("{name}: {detail}")),
             }
-            let default = top.lines().any(|line| line.trim_end() == "permissions: {}");
-            let named = top.lines().any(|line| line.starts_with("permissions:"));
-            if !named || (name == "release.yml" && !default) {
-                faults.push(format!("{name} names no safe default of its rights"));
+            if jobs.iter().any(|(_, body)| body.contains("write-all")) {
+                faults.push(format!("{name}: a job gives write-all"));
             }
             for permission in ["id-token:", "attestations:"] {
-                if names(&top, permission) {
-                    faults.push(format!("{name} gives {permission} to every job"));
-                }
                 for (job, body) in &jobs {
                     let holds = names(body, permission);
                     if holds != (name == "release.yml" && job == "publish") {
@@ -5095,7 +5143,7 @@ esac
         .expect("a workflow");
         let faults = token_faults(copy.path());
         assert!(
-            faults.contains(&"extra.yaml gives write-all".to_owned()),
+            faults.contains(&"extra.yaml: its rights are not read: write-all".to_owned()),
             "{faults:?}"
         );
         assert!(
@@ -5128,43 +5176,63 @@ esac
     #[test]
     fn a_write_right_of_the_whole_workflow_is_caught() {
         let good = release_workflow();
+        let write = "gives a write right to every job";
         for (rights, says) in [
+            ("permissions:\n  contents: write\n", write),
+            ("permissions:\n  packages: write\n", write),
+            ("permissions: { contents: write }\n", write),
+            ("permissions:\n  contents:\n    write\n", write),
             (
-                "permissions:\n  contents: write\n",
-                "gives a write right to every job",
-            ),
-            (
-                "permissions:\n  packages: write\n",
-                "gives a write right to every job",
-            ),
-            (
-                "permissions: { contents: write }\n",
-                "gives a write right to every job",
+                "\"permissions\" :\n  # a word\n  'contents' : \"write\" # why\n",
+                write,
             ),
             (
                 "permissions:\n  contents: read\n",
                 "names no safe default of its rights",
             ),
-            ("", "names no safe default of its rights"),
         ] {
-            let dir = tempfile::tempdir().expect("a directory");
             let changed = good.replacen("\npermissions: {}\n", &format!("\n{rights}"), 1);
             assert_ne!(changed, good);
-            std::fs::write(dir.path().join("release.yml"), changed).expect("a workflow");
-            let faults = token_faults(dir.path());
+            let faults = faults_of("release.yml", &changed);
             assert!(
                 faults.contains(&format!("release.yml {says}")),
                 "{rights:?}: {faults:?}"
             );
         }
-        // Another workflow with no word on its rights gets the default of the repository.
+        // Another workflow: no word on its rights, and forms that the reader does not take.
+        for (rights, says) in [
+            ("", "it names no default of its rights"),
+            ("permissions:\n", "it names no default of its rights"),
+            (
+                "permissions: write-all\n",
+                "its rights are not read: write-all",
+            ),
+            ("permissions: *all\n", "its rights are not read: *all"),
+            (
+                "permissions:\n  contents: >-\n    write\n",
+                "its rights are not read: contents: >-     write",
+            ),
+        ] {
+            let text = format!("name: Other\non: push\n{rights}jobs:\n  one:\n    steps: []\n");
+            assert_eq!(
+                faults_of("other.yml", &text),
+                [format!("other.yml: {says}")]
+            );
+        }
+    }
+
+    /// The same words outside the mapping give no right.
+    #[test]
+    fn a_description_that_names_a_write_right_passes() {
+        let text = "name: \"Docs: contents: write\"\non:\n  workflow_dispatch:\n    inputs:\n      what:\n        description: \"permissions: write, id-token: write\"\npermissions:\n  contents: read\njobs:\n  one:\n    steps: []\n";
+        assert_eq!(faults_of("docs.yml", text), Vec::<String>::new());
+    }
+
+    /// The faults of one workflow `name` of the text `text`.
+    fn faults_of(name: &str, text: &str) -> Vec<String> {
         let dir = tempfile::tempdir().expect("a directory");
-        let quiet = "name: Quiet\non: push\njobs:\n  one:\n    runs-on: ubuntu-24.04\n";
-        std::fs::write(dir.path().join("quiet.yml"), quiet).expect("a workflow");
-        assert_eq!(
-            token_faults(dir.path()),
-            ["quiet.yml names no safe default of its rights"]
-        );
+        std::fs::write(dir.path().join(name), text).expect("a workflow");
+        token_faults(dir.path())
     }
 
     /// The order of the steps around the statements: the check of the commit before the login and

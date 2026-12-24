@@ -186,8 +186,10 @@ enum Release {
     /// any read of GitHub. Then it reads GitHub and the registry, decides, and writes one step at
     /// a time: the draft stage makes the draft and its assets, and the final stage pushes the
     /// image, publishes and checks the release. The attestation steps of the workflow run between
-    /// the two stages, so nothing is public before its statements exist: the final stage takes
-    /// their two bundles, and holds each to the bytes that it publishes before any request. It reads
+    /// the two stages: they make the statements and upload them to GitHub. The final stage takes
+    /// their two bundles, and holds the fields of each to the bytes that it publishes before any
+    /// request. It checks no signature of a bundle, and does not ask whether GitHub keeps it. A
+    /// draft is not on the public list of releases, but who can write to the repository sees it. It reads
     /// GITHUB_REPOSITORY, GITHUB_EVENT_NAME, GITHUB_RUN_ID, GITHUB_RUN_NUMBER and GITHUB_REF. gh
     /// reads GH_TOKEN, and skopeo the login in its auth file. The final stage prints `verified=<tag>` after the check.
     Publish {
