@@ -111,7 +111,8 @@ delegate newalg.com newalg.ds
 
 # Zones that are Bogus: signatures past their time and before it, a DS record of another key, and one
 # address that changed after the signer ran. The other names of changed.com are still Secure.
-secure expired.com ED25519 "$(at '30 days ago')" "$(at '1 day ago')"
+# Unbound allows a clock skew of up to one day past the end of a signature, so the end is well before that.
+secure expired.com ED25519 "$(at '30 days ago')" "$(at '10 days ago')"
 secure early.com ED25519 "$(at '1 day')" "$LATER"
 plain wrongds.com
 sign wrongds.com "$(key_of wrongds.com ED25519)" "$PAST" "$LATER"
