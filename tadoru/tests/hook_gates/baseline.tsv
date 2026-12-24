@@ -1109,6 +1109,7 @@ finding	c	crates/config/src/command/row_changes.rs	-	thread_local!
 finding	c	crates/config/src/command/view.rs	-	thread_local!
 finding	c	crates/config/src/command/withheld.rs	-	thread_local!
 finding	c	crates/config/src/gate.rs	-	thread_local!
+finding	c	crates/config/src/generation.rs	pointer_sync	thread_local!
 finding	c	crates/pipeline/src/rate.rs	tripwire	thread_local!
 finding	c	crates/pipeline/src/transfer.rs	-	thread_local!
 finding	c	crates/pipeline/src/tsig.rs	-	thread_local!
@@ -1185,11 +1186,15 @@ finding	g	crates/config/src/command/view.rs	-	fn with_times_for_tests under any(
 finding	g	crates/config/src/command/view.rs	-	use crate under test outside a module hooks
 finding	g	crates/config/src/gate.rs	-	fn held_on_this_thread under debug_assertions outside a module hooks
 finding	g	crates/config/src/gate.rs	-	fn held_on_this_thread under not(debug_assertions) outside a module hooks
+finding	g	crates/config/src/generation.rs	-	mod pointer_sync under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/config/src/generation.rs	-	mod pointer_sync under not(any(test, all(debug_assertions, feature = "test-support"))) outside a module hooks
+finding	g	crates/config/src/generation.rs	pointer_sync	fn fail_pointer_sync_for_tests under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, any(test, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, feature = "test-support") outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, feature = "test-support") outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, feature = "test-support") outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/config/src/lib.rs	-	use generation under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 call	crates/config/src/command.rs	admit_files	command::hooks::as_an_older_build	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command.rs	admit_files	command::hooks::max_files	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command.rs	admit_restored	command::hooks::max_files	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
@@ -1372,7 +1377,6 @@ call	crates/config/src/generation.rs	discard	generation::hooks::discard_fails	no
 call	crates/config/src/generation.rs	discard	generation::hooks::removal_fails	not(test)
 call	crates/config/src/generation.rs	revisions_in	generation::hooks::listing_fails	not(test)
 call	crates/config/src/generation.rs	revisions_in	generation::hooks::vanish	not(test)
-call	crates/config/src/generation.rs	sync_pointer	generation::hooks::pointer_sync_fails	not(test)
 call	crates/config/src/walk.rs	fallback::create_file	walk::hooks::reached	not(test)
 call	crates/config/src/walk.rs	fallback::directory	walk::hooks::reached	not(test)
 call	crates/config/src/walk.rs	fallback::link_to	walk::hooks::reached	not(test)
@@ -1688,11 +1692,15 @@ gated	crates/config/src/command/zone_files/hooks.rs	command::zone_files::hooks::
 gated	crates/config/src/command/zone_files/hooks.rs	command::zone_files::hooks::trigger_read	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/config/src/gate.rs	gate::held_on_this_thread	fn	debug_assertions
 gated	crates/config/src/gate.rs	gate::held_on_this_thread	fn	not(debug_assertions)
+gated	crates/config/src/generation.rs	generation::pointer_sync	mod	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/config/src/generation.rs	generation::pointer_sync	mod	not(any(test, all(debug_assertions, feature = "test-support")))
+gated	crates/config/src/generation.rs	generation::pointer_sync::fail_pointer_sync_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, any(test, feature = "test-support"))
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, feature = "test-support")
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, feature = "test-support")
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, feature = "test-support")
 gated	crates/config/src/lib.rs	command	use	any(test, all(debug_assertions, feature = "test-support"))
+gated	crates/config/src/lib.rs	generation	use	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/config/src/roots.rs	roots::Identity	impl	any(target_os = "macos", all(test, unix))
 gated	crates/config/src/roots.rs	roots::Identity	struct	any(target_os = "macos", all(test, unix))
 gated	crates/config/src/roots.rs	roots::file_with_an_acl	fn	any(target_os = "macos", all(test, unix))
@@ -2067,7 +2075,6 @@ item	crates/config/src/command/zone_files/hooks.rs	command::zone_files::hooks::t
 item	crates/config/src/generation.rs	generation::hooks::before_pointer	fn	not(test)
 item	crates/config/src/generation.rs	generation::hooks::discard_fails	fn	not(test)
 item	crates/config/src/generation.rs	generation::hooks::listing_fails	fn	not(test)
-item	crates/config/src/generation.rs	generation::hooks::pointer_sync_fails	fn	not(test)
 item	crates/config/src/generation.rs	generation::hooks::removal_fails	fn	not(test)
 item	crates/config/src/generation.rs	generation::hooks::settings	use	not(test)
 item	crates/config/src/generation.rs	generation::hooks::std	use	not(test)

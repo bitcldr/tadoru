@@ -120,6 +120,8 @@ pub use command::{
 };
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::{WitnessCommandStop, stop_next_witness_command_for_tests};
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use generation::pointer_sync::fail_pointer_sync_for_tests;
 pub use generation::{ConfigGeneration, FileEntry, Generations, Ownership, Scope, Staged};
 pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
 // Re-exported so a caller that builds a command does not need `tadoru-core`

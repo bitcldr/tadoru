@@ -11,7 +11,8 @@ use super::{Facts, Pointer, Row, Transactions};
 use crate::command::hooks::{CRASH_BEFORE, CrashBefore};
 use crate::command::tests::{against, command, id, manager, replace, roots_of, running};
 use crate::command::{CommandError, ConfigManager, MachineRefusal, Preflight};
-use crate::generation::{FAIL_POINTER_SYNC, KEEP};
+use crate::generation::KEEP;
+use crate::generation::pointer_sync::fail_pointer_sync_for_tests;
 
 /// A preflight that notes the command of each call, and refuses `max_retries = 7`.
 #[derive(Clone, Default)]
@@ -146,9 +147,9 @@ fn a_pointer_whose_flush_failed_is_not_synced() {
         plain_facts(&manager).pointer,
         Pointer::Synced(Revision::new(1))
     );
-    FAIL_POINTER_SYNC.with(|fail| fail.set(true));
+    fail_pointer_sync_for_tests(true);
     let pointer = plain_facts(&manager).pointer;
-    FAIL_POINTER_SYNC.with(|fail| fail.set(false));
+    fail_pointer_sync_for_tests(false);
     let Pointer::Unsynced { revision, problem } = pointer else {
         panic!("not unsynced: {pointer:?}");
     };
@@ -338,11 +339,11 @@ fn the_settle_deletes_the_old_generations_with_the_hold_of_the_caller() {
         .settle(None, None, None, |_| ())
         .unwrap();
     assert_eq!(stored(&manager), before, "no hold, no delete");
-    FAIL_POINTER_SYNC.with(|fail| fail.set(true));
+    fail_pointer_sync_for_tests(true);
     Transactions::of(&manager)
         .settle(None, None, Some(&held), |_| ())
         .unwrap();
-    FAIL_POINTER_SYNC.with(|fail| fail.set(false));
+    fail_pointer_sync_for_tests(false);
     assert_eq!(
         stored(&manager),
         before,

@@ -245,6 +245,10 @@ mod restore_pending;
 #[cfg(debug_assertions)]
 #[cfg(target_os = "linux")]
 mod restore_pkcs12_paths;
+/// The pointer of the restored configuration, durable before the mark goes.
+#[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
+mod restore_pointer;
 /// Its hooks exist only with debug assertions, so a release build of the tests leaves it out.
 #[cfg(debug_assertions)]
 #[cfg(target_os = "linux")]

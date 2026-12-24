@@ -33,16 +33,6 @@ thread_local! {
     /// Set, the next [`super::Generations::discard`] of this thread fails at the deletion, after
     /// the rename and the flush.
     pub(crate) static FAIL_DISCARD_REMOVAL: Cell<bool> = const { Cell::new(false) };
-    /// Set, each [`super::Generations::sync_pointer`] of this thread fails, as a flush of the
-    /// directory that the disk refuses.
-    pub(crate) static FAIL_POINTER_SYNC: Cell<bool> = const { Cell::new(false) };
-}
-
-/// The fault of [`FAIL_POINTER_SYNC`], where a test set it.
-pub(super) fn pointer_sync_fails() -> Option<std::io::Error> {
-    FAIL_POINTER_SYNC
-        .with(Cell::get)
-        .then(|| std::io::Error::from_raw_os_error(5))
 }
 
 /// A listing hook of this thread, set while this lives and cleared when it drops, a panic included,

@@ -16,9 +16,7 @@ pub mod catalogs;
 mod hooks;
 pub mod marks;
 #[cfg(test)]
-pub(crate) use hooks::{
-    BEFORE_POINTER, FAIL_LISTING, FAIL_POINTER_SYNC, ListingHook, VANISH_LISTING, VANISH_STORE,
-};
+pub(crate) use hooks::{BEFORE_POINTER, FAIL_LISTING, ListingHook, VANISH_LISTING, VANISH_STORE};
 #[cfg(all(test, debug_assertions))]
 pub(crate) use hooks::{FAIL_DISCARD, FAIL_DISCARD_REMOVAL};
 
@@ -747,7 +745,7 @@ impl Generations {
     /// happened. A caller that must not act on a pointer that is not durable, such as the settle
     /// of a secret staged with a command, calls this and gets the error.
     pub fn sync_pointer(&self) -> Result<(), ConfigError> {
-        if let Some(error) = hooks::pointer_sync_fails() {
+        if let Some(error) = pointer_sync::fails() {
             return Err(ConfigError::unwritable(&self.root, &error));
         }
         flush_directory(&self.root)
@@ -1631,9 +1629,38 @@ mod hooks {
     pub(super) fn listing_fails(_: u64) -> Option<std::io::Error> {
         None
     }
+}
 
+/// The fault of [`Generations::sync_pointer`] that a test sets, also a test of another crate, which
+/// must not act on a pointer that is not durable.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub(crate) mod pointer_sync {
+    use std::cell::Cell;
+
+    thread_local! {
+        static FAILS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Make each sync of the pointer of this thread fail while `on`, as a flush of its directory
+    /// that the disk refuses.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn fail_pointer_sync_for_tests(on: bool) {
+        FAILS.with(|fails| fails.set(on));
+    }
+
+    /// The fault, where a test set it.
+    pub(super) fn fails() -> Option<std::io::Error> {
+        FAILS
+            .with(Cell::get)
+            .then(|| std::io::Error::from_raw_os_error(5))
+    }
+}
+
+/// The fallback of [`pointer_sync`] in a build with no test: no fault.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod pointer_sync {
     #[inline(always)]
-    pub(super) fn pointer_sync_fails() -> Option<std::io::Error> {
+    pub(super) fn fails() -> Option<std::io::Error> {
         None
     }
 }

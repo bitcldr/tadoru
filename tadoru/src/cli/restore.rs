@@ -541,6 +541,16 @@ fn after_files(
     // The ledger that the reconcile read stays open until the mark goes.
     let _ledger = reconciled(&manager, roots, revision, report)?;
 
+    // The write of the pointer only warns where its directory does not sync, and the clear of the
+    // mark is durable: a power cut could then leave the pointer of before and no mark. A run again
+    // syncs it too, where its adoption wrote no pointer.
+    manager.generations().sync_pointer().map_err(|error| {
+        format!(
+            "the files are restored and the pointer of the restored configuration is not durable \
+             yet: {error}. {MARK_STAYS} Fix the disk, and run the same archive again"
+        )
+    })?;
+
     // Last, so everything before it is done. A failure here leaves a server that
     // refuses to start and an archive that finishes the job when it is run again,
     // which is the safe way round.

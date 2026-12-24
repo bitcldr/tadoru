@@ -5115,6 +5115,7 @@ A restore can stop after it put the files in place, with one of these messages:
 ```
 the files are restored and the state file is not yet
 the files are restored and the ledger cannot be opened
+the files are restored and the pointer of the restored configuration is not durable yet
 ```
 
 The restore left its mark, and the message names the error. Fix the cause, and run the same
