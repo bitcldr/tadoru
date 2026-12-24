@@ -707,7 +707,14 @@ test("the steps of each cause of a witness stop hold what keeps the user from a 
     ],
     fenced: ahead,
     history_lost: ahead,
-    waits: ["finish the edit", '"Thaw"', "zone thaw with the id", "--serial-bump", "do what the words", "wait"],
+    waits: [
+      "say that the zone is frozen",
+      "finish the edit",
+      "zone thaw with the id",
+      "--serial-bump",
+      "do what the words",
+      "wait",
+    ],
     freeze_uncertain: [
       "journal cut with the id",
       "drops the updates",
@@ -731,6 +738,8 @@ test("the steps of each cause of a witness stop hold what keeps the user from a 
       assert.ok(at >= 0, `${stop}: "${word}" is not after the words before it`)
       from = at + word.length
     }
+    // The page of a stopped zone offers no "Thaw", so no step sends the user there.
+    assert.equal(text.includes('"Thaw"'), false, stop)
   }
 })
 

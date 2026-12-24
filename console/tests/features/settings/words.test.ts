@@ -850,11 +850,21 @@ test("the help of Forwarders and of Servers names tcp:// and h3://", () => {
   )
   assert.equal(
     forwarders[encrypted + 2],
-    "If the forwarders go through a SOCKS5 proxy, such an entry can leave out its addresses, because the proxy looks up the name.",
+    "If the forwarders go through a SOCKS5 proxy, a tls:// or https:// entry can leave out its addresses, because the proxy looks up the name.",
   )
+  assert.equal(forwarders[encrypted + 3], "A quic:// or h3:// entry always needs its addresses.")
   const servers = sentences("settingsTableMembers.forward.to.help")
   assert.ok(servers.includes("A tcp:// server, such as tcp://192.168.1.1, gets its questions over TCP alone."))
   assert.ok(servers.includes("A tls://, https://, quic:// or h3:// server works too."))
+})
+
+// The way of a forwarder comes from three settings of This node, so the reason of a transport that the
+// server refuses names each one by its label.
+test("the reason of a refused transport names each setting that gives the forwarders their way", () => {
+  const reason = String(english("settings.catalog.refused.other"))
+  for (const key of ["outbound_proxy", "outbound_proxy_for", "outbound_proxy_bypass"]) {
+    assert.ok(reason.includes(`"${String(english(`settingsFields.node.${key}.label`))}"`), key)
+  }
 })
 
 // A secret has a label, a short text and a help, as a field does, and the

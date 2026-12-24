@@ -392,11 +392,12 @@ entry has one of these forms:
   server, then its addresses in parentheses, such as tls://dns.example.net (192.0.2.1). These are
   DNS over TLS, DNS over HTTPS, DNS over QUIC, and DNS over HTTPS on HTTP/3.
 
-An encrypted entry can leave out its addresses, such as tls://dns.example.net, only where the
-forwarders go through a SOCKS5 proxy. The proxy then looks up the name. A name under onion, a
-service of the Tor network, takes this form alone. Without such a proxy, the server refuses an entry
-with no addresses. On the This node page, "Proxy address" sets the proxy, and "Requests through the
-proxy" sends the forwarders through it.
+A tls:// or an https:// entry can leave out its addresses, such as tls://dns.example.net, only where
+the forwarders go through a SOCKS5 proxy. The proxy then looks up the name. A quic:// or an h3://
+entry always needs its addresses. A name under onion, a service of the Tor network, takes the form
+without addresses alone. Without such a proxy, the server refuses an entry with no addresses. On the
+This node page, "Proxy address" sets the proxy, and "Requests through the proxy" sends the
+forwarders through it.
 
 An https:// or an h3:// entry also needs a path, such as h3://dns.example.net/dns-query
 (192.0.2.1). An h3:// entry asks over HTTP/3 alone, on UDP, and an https:// entry asks over HTTP/2

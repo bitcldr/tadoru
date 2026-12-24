@@ -794,7 +794,7 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ["overview.health.help.witnessSteps.start", "Start the server."],
   [
     "overview.health.help.witnessSteps.thaw",
-    'If the zone is frozen, finish the edit of its files first, because a thaw serves them as they are. Then thaw it: choose "Thaw" in the menu on the page of the zone, with "Move the serial forward". Or run tadoru zone thaw with the id of the zone, such as home-arpa, and --serial-bump.',
+    "If the words after the colon say that the zone is frozen, finish the edit of its files first, because a thaw serves them as they are. Then run tadoru zone thaw with the id of the zone, such as home-arpa, and --serial-bump.",
   ],
   [
     "overview.health.help.witnessSteps.words",

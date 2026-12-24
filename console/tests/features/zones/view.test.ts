@@ -307,6 +307,17 @@ test("zoneMenu of a frozen zone offers thaw and the line to thaw first", () => {
   assert.deepEqual(zoneMenu(frozen, "operator"), ["thaw", "thawFirst"])
 })
 
+// A stop clears the freeze of the zone that the server shows, so the menu cannot offer the thaw.
+test("zoneMenu of a stopped primary zone offers no thaw, even where its files are frozen", () => {
+  const stopped = { kind: "primary", state: "static", serving: "stopped", enabled: true } as const
+  const items: string[] = zoneMenu(stopped, "admin")
+  assert.deepEqual(
+    items.filter((item) => item.startsWith("thaw")),
+    [],
+  )
+  assert.equal(items.includes("freeze"), true)
+})
+
 test("zoneMenu is empty for a viewer, no role, a stub with no source and a kind it does not know", () => {
   const live = { kind: "primary", state: "static", enabled: true } as const
   assert.deepEqual(zoneMenu(live, "viewer"), [])

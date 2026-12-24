@@ -68,9 +68,11 @@ export type TransportChoice = {
 // The transports over QUIC. No proxy carries them, so the reason names the proxy.
 const OVER_QUIC: ReadonlySet<string> = new Set(["quic", "h3"])
 
+// A profile with no `usable` says nothing of the transports, so each one can be picked. An empty list
+// says that a save takes none.
 export function transportsOf(profile: ForwarderProfile): TransportChoice[] {
   const inUse: ReadonlySet<string> = new Set(profile.in_use)
-  const usable: ReadonlySet<string> = new Set(profile.usable)
+  const usable: ReadonlySet<string> | undefined = profile.usable && new Set(profile.usable)
   const rank = (transport: string) => {
     const index = TRANSPORTS.indexOf(transport)
     return index === -1 ? TRANSPORTS.length : index
@@ -84,9 +86,10 @@ export function transportsOf(profile: ForwarderProfile): TransportChoice[] {
       about: { key: known ? `${words}.about` : "settings.catalog.transports.other", values: {} },
       entries,
       inUse: inUse.has(transport),
-      refused: usable.has(transport)
-        ? null
-        : { key: `settings.catalog.refused.${OVER_QUIC.has(transport) ? "quic" : "other"}`, values: {} },
+      refused:
+        (usable?.has(transport) ?? true)
+          ? null
+          : { key: `settings.catalog.refused.${OVER_QUIC.has(transport) ? "quic" : "other"}`, values: {} },
     }
   })
   return choices.sort((a, b) => rank(a.transport) - rank(b.transport))

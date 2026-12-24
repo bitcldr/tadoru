@@ -221,6 +221,14 @@ test("a transport that the server does not take gives its reason, and the others
   )
 })
 
+test("a profile with no usable refuses no transport, and an empty list refuses each one", () => {
+  const refusals = (profile: ForwarderProfile) => transportsOf(profile).map((choice) => choice.refused !== null)
+  const silent: Partial<ForwarderProfile> = { ...QUAD9 }
+  delete silent.usable
+  assert.deepEqual(refusals(silent as ForwarderProfile), [false, false, false])
+  assert.deepEqual(refusals(newer(QUAD9, { usable: [] })), [true, true, true])
+})
+
 test("each transport of the schema has a place in the order of the console and its words", () => {
   const schema = readFixture().components?.schemas?.ForwarderTransport as { enum?: string[] } | undefined
   assert.ok(schema?.enum && schema.enum.length >= 5, "the fixture has no ForwarderTransport")

@@ -63,7 +63,7 @@ export const FORWARDERS_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "settings.catalog.refused.other",
-    'Not available now. The server refuses it on the way that "Proxy address" and "Requests through the proxy" in This node set for the forwarders.',
+    'Not available now. The server refuses it on the way that "Proxy address", "Requests through the proxy" and "Hosts that go direct" in This node set for the forwarders.',
   ],
   ["settings.catalog.inUse", "In use"],
   ["settings.catalog.inUseHelp", "The running revision holds these entries, in Forwarders or in a forward by name."],
@@ -87,7 +87,7 @@ export const FORWARDERS_WORDS: readonly (readonly [string, string])[] = [
   ["settings.catalog.use", "Use this forwarder"],
   [
     "settingsFields.server.forwarders.help",
-    'The resolvers, DNS servers that find answers for others, that get each question in the forward mode, one on each line, such as your router or a public DNS service. A plain entry is an address, such as 192.0.2.1 or 192.0.2.1:5353, and takes no name. Without a port, the server uses port 53. An address after tcp://, such as tcp://192.0.2.1, gets its questions over TCP alone, with no encryption. An entry that starts with tls://, https://, quic:// or h3:// names the server and its addresses, such as tls://dns.example.net (192.0.2.1). An h3:// entry asks DNS over HTTPS on HTTP/3, which runs on UDP, and needs a path, as https:// does, such as h3://dns.example.net/dns-query (192.0.2.1). If the forwarders go through a SOCKS5 proxy, such an entry can leave out its addresses, because the proxy looks up the name. With more than one, the server asks the fastest most often. "Add a public forwarder" fills the list from the services that Tadoru knows. Empty by default, and then every name that no zone and no entry of "Forwarding by name" holds gets NXDOMAIN, the answer that the name does not exist.',
+    'The resolvers, DNS servers that find answers for others, that get each question in the forward mode, one on each line, such as your router or a public DNS service. A plain entry is an address, such as 192.0.2.1 or 192.0.2.1:5353, and takes no name. Without a port, the server uses port 53. An address after tcp://, such as tcp://192.0.2.1, gets its questions over TCP alone, with no encryption. An entry that starts with tls://, https://, quic:// or h3:// names the server and its addresses, such as tls://dns.example.net (192.0.2.1). An h3:// entry asks DNS over HTTPS on HTTP/3, which runs on UDP, and needs a path, as https:// does, such as h3://dns.example.net/dns-query (192.0.2.1). If the forwarders go through a SOCKS5 proxy, a tls:// or https:// entry can leave out its addresses, because the proxy looks up the name. A quic:// or h3:// entry always needs its addresses. With more than one, the server asks the fastest most often. "Add a public forwarder" fills the list from the services that Tadoru knows. Empty by default, and then every name that no zone and no entry of "Forwarding by name" holds gets NXDOMAIN, the answer that the name does not exist.',
   ],
   [
     "settingsTableMembers.forward.to.help",

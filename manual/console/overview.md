@@ -116,9 +116,9 @@ that tells other servers that a zone changed. When the witness stops a zone, num
 the gray line give the way out of that cause, in the order in which you do them. Read all the steps
 before you start, because some commands drop updates or delete the copy of a secondary zone. The
 console cannot run the commands of `tadoru zone witness` and `tadoru zone journal`, so run them on
-the host of the server. A frozen zone can need a thaw, which the page of the zone offers under
-"Thaw". The server manual lists each cause in [A zone that the serial witness
-stops](../server/troubleshooting.md#a-zone-that-the-serial-witness-stops).
+the host of the server. If the zone is frozen too, run `tadoru zone thaw` there, because the page of
+the zone offers no "Thaw" while the zone is stopped. The server manual lists each cause in [A zone
+that the serial witness stops](../server/troubleshooting.md#a-zone-that-the-serial-witness-stops).
 
 When the server says why a certificate failed, its words show in gray right under the problem,
 with a line at their left, and the line that says what to do comes after them. For
