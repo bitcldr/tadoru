@@ -3,7 +3,7 @@
 
 use super::archive::passphrase_in;
 use super::config_command::setting_off_line;
-use super::restore_pkcs12::{Checked as Pkcs12Checked, Pkcs12Password};
+use super::restore_pkcs12::{Pkcs12Checked, Pkcs12Password};
 use super::restore_query_log::{query_log_source, redactions_reported, tree_lines};
 use super::restore_usable::usable;
 use super::restore_zones::{

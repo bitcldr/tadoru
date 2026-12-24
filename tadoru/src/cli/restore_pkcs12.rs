@@ -62,7 +62,7 @@ const MOST_LINKS: usize = 32;
 const CASEFOLD: u32 = 0x4000_0000;
 
 /// What a run reads for the check.
-pub(super) struct Checked<'a> {
+pub(super) struct Pkcs12Checked<'a> {
     pub(super) staged: &'a Staged,
     pub(super) pinned: &'a PinnedRoot,
     pub(super) config_root: &'a Path,
@@ -509,7 +509,7 @@ fn root_handle(pinned: &PinnedRoot) -> Result<OwnedFd, String> {
 
 /// Run the check over what `checked` reads: the PKCS #12 file of the restored revision, what the
 /// restore leaves of the password, and the password here.
-pub(super) fn found(checked: &Checked<'_>) -> Result<Found, String> {
+pub(super) fn found(checked: &Pkcs12Checked<'_>) -> Result<Found, String> {
     let file = restored_file(checked.staged)?;
     let here =
         front::secrets::Files::at(root_handle(checked.pinned)?).read(NodeSecret::TlsPkcs12Password);
@@ -581,7 +581,7 @@ fn same(one: &Held, other: &Held) -> bool {
 }
 
 /// What the restore leaves at the path of the password.
-fn left_password(checked: &Checked<'_>) -> Result<Password, String> {
+fn left_password(checked: &Pkcs12Checked<'_>) -> Result<Password, String> {
     let relative = password_path();
     let manifest = &checked.staged.manifest;
     if checked.setup.folds_normal_forms(Root::State)
@@ -661,7 +661,7 @@ fn folds_case_on_the_way(root: &Path, relative: &Path) -> Option<Cannot> {
 }
 
 /// The files that the next start can read at `file`.
-fn candidates(checked: &Checked<'_>, file: &Path) -> Vec<Candidate> {
+fn candidates(checked: &Pkcs12Checked<'_>, file: &Path) -> Vec<Candidate> {
     let (Ok(state), Ok(config)) = (
         RootId::of(checked.pinned.descriptor()),
         RootId::at(checked.config_root),
@@ -682,7 +682,7 @@ fn candidates(checked: &Checked<'_>, file: &Path) -> Vec<Candidate> {
 }
 
 /// The file that the restore leaves at `relative` in the state root.
-fn in_state(checked: &Checked<'_>, relative: &Path) -> Candidate {
+fn in_state(checked: &Pkcs12Checked<'_>, relative: &Path) -> Candidate {
     let staged = checked.staged;
     let mut parts = relative.components();
     // A restore deletes the copies of the secondary zones in the directory of each zone.
@@ -800,7 +800,7 @@ fn small_file(path: &Path) -> Option<zeroize::Zeroizing<Vec<u8>>> {
 
 /// The files that the restore can leave at `relative` in the config root: the file there now, as a
 /// projection that stops before it leaves it, and the file that the projection leaves.
-fn in_config(checked: &Checked<'_>, relative: &Path) -> Vec<Candidate> {
+fn in_config(checked: &Pkcs12Checked<'_>, relative: &Path) -> Vec<Candidate> {
     let root = checked.config_root;
     if config::check_file_name(relative, root).is_err() {
         return vec![Candidate::Unknown(Cannot::Skipped)];
@@ -1178,7 +1178,7 @@ fn row_said(
 }
 
 /// The ways on of a refusal or a consent, chosen by the mark that stands.
-fn ways_on(checked: &Checked<'_>, password: &str, file: &str) -> String {
+fn ways_on(checked: &Pkcs12Checked<'_>, password: &str, file: &str) -> String {
     let marked = state::backup::unfinished(checked.pinned.path());
     let manifest = &checked.staged.manifest;
     let mut ways = String::new();
@@ -1243,7 +1243,7 @@ fn tried_rank(rank: Rank, restored: Try) -> Rank {
 
 /// The words of what the check found, where it refuses or asks for `--replace-pkcs12-password`,
 /// from every reason but those of a proven mismatch.
-fn stop_said(checked: &Checked<'_>, found: &Found) -> String {
+fn stop_said(checked: &Pkcs12Checked<'_>, found: &Found) -> String {
     let file = found.file.as_deref().map(shown).unwrap_or_default();
     let password = shown(&checked.pinned.path().join(password_path()));
     let reasons = joined(found, |rank| rank != Rank::Repair);
@@ -1285,7 +1285,7 @@ fn stop_said(checked: &Checked<'_>, found: &Found) -> String {
 
 /// The words of a refusal of a proven mismatch: the password that the restore leaves does not open
 /// a file that the next start reads.
-fn repair_stop_said(checked: &Checked<'_>, found: &Found) -> String {
+fn repair_stop_said(checked: &Pkcs12Checked<'_>, found: &Found) -> String {
     let file = found.file.as_deref().map(shown).unwrap_or_default();
     let password = shown(&checked.pinned.path().join(password_path()));
     let reasons = joined(found, asks_repair);
@@ -1314,7 +1314,7 @@ fn repair_stop_said(checked: &Checked<'_>, found: &Found) -> String {
 }
 
 /// The line of a run with `--replace-pkcs12-password`, where the check refused or asked.
-fn replaced_said(checked: &Checked<'_>, found: &Found) -> String {
+fn replaced_said(checked: &Pkcs12Checked<'_>, found: &Found) -> String {
     let file = found.file.as_deref().map(shown).unwrap_or_default();
     let password = shown(&checked.pinned.path().join(password_path()));
     format!(
@@ -1341,7 +1341,11 @@ fn repaired_said(found: &Found) -> String {
 
 /// What the check says to a run with `flag`: the refusal that stops it, or the lines that it
 /// writes and goes on.
-fn said(checked: &Checked<'_>, found: &Found, flag: Pkcs12Password) -> Result<Vec<String>, String> {
+fn said(
+    checked: &Pkcs12Checked<'_>,
+    found: &Found,
+    flag: Pkcs12Password,
+) -> Result<Vec<String>, String> {
     let replace = found.reasons.iter().any(|(rank, _)| asks_replace(*rank));
     let repair = found.reasons.iter().any(|(rank, _)| asks_repair(*rank));
     if replace && !flag.replaces() {
@@ -1375,7 +1379,7 @@ fn lines(found: &Found) -> impl Iterator<Item = &str> {
 /// and says nothing else: the check before the mark says it. Where a marker stands, the run first
 /// finishes the publication, so only the check before the mark decides.
 pub(super) fn checked_early(
-    checked: &Checked<'_>,
+    checked: &Pkcs12Checked<'_>,
     (yes, flag): (bool, Pkcs12Password),
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
@@ -1420,7 +1424,7 @@ pub(super) fn checked_early(
 /// The check right before the mark of a run with `--yes`, under the lock of the prune. It reads
 /// everything again, and decides. Its lines are written and flushed before the mark.
 pub(super) fn checked_before_mark(
-    checked: &Checked<'_>,
+    checked: &Pkcs12Checked<'_>,
     flag: Pkcs12Password,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
