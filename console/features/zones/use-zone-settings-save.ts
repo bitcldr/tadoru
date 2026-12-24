@@ -11,6 +11,7 @@ import type { Pending } from "@/lib/drafts/draft"
 import { historyHref } from "@/lib/drafts/form"
 import { keyFor } from "@/lib/drafts/key"
 import { type SentOutcome, sendKeyed } from "@/lib/drafts/save"
+import { sameValue } from "@/lib/drafts/values"
 import { notify } from "@/lib/feedback/toast"
 import type { LeaveStep, MemberStep } from "@/features/zones/catalog/catalog"
 import type { NsTtlStep } from "@/features/zones/ns-ttl"
@@ -58,6 +59,9 @@ export type SaveAt = { target: string; name: string; change: Change }
 // is always the same calls it once it is closed and a read shows that its change
 // landed (useForgetLanded). Else the same change of a later day would send the old
 // key, and the server would answer with the first outcome and change nothing.
+// `checkKey` gives the dry run of a body the key that the save of that body then
+// sends, because the server answers a check as it answers the save of its key. The
+// outcome of a save drops it.
 export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({
   id,
   name,
@@ -71,9 +75,22 @@ export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({
   const alive = useUnmountSignal()
   const { mutateAsync, reset } = useMutation(zoneChange())
   const pending = useRef<Pending<{ target: string; body: Body }> | null>(null)
+  const checked = useRef<Pending<{ target: string; body: ZoneChange }> | null>(null)
   const inFlight = useRef(false)
   const [saving, setSaving] = useState(false)
   const [pinned, setPinned] = useState<{ target: string; body: Body } | null>(null)
+
+  function keyOf(pair: { target: string; body: ZoneChange }): string {
+    const { current } = pending
+    return current !== null && sameValue(current.body, pair) ? current.key : keyFor(checked.current, pair)
+  }
+
+  function checkKey(body: ZoneChange): string {
+    const pair = { target, body }
+    const key = keyOf(pair)
+    checked.current = { key, body: pair }
+    return key
+  }
 
   // Gives what the drawer does next, or null for a click while a save is in
   // flight. A read with no tag cannot save, and says so above the fields.
@@ -85,8 +102,9 @@ export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({
     setSaving(true)
     try {
       const pair = { target: to.target, body }
-      const sent = { key: keyFor(pending.current, pair), body: pair }
+      const sent = { key: keyOf(pair), body: pair }
       pending.current = sent
+      checked.current = null
       const send = () => sendKeyed((guard) => changeZone(to.target, body, guard), tag, sent.key, { signal: alive() })
       const outcome = await runZoneChange(mutateAsync, to.change, send, reset)
       pending.current = transfersPendingAfter(outcome, sent)
@@ -109,10 +127,11 @@ export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({
 
   const forget = useCallback(() => {
     pending.current = null
+    checked.current = null
     setPinned(null)
   }, [])
 
-  return { saving, save, pinned, forget }
+  return { saving, save, pinned, forget, checkKey }
 }
 
 // Drops the kept key of a question that is closed, once a read shows that its

@@ -1,0 +1,70 @@
+import { useQueryClient } from "@tanstack/react-query"
+import { useEffect, useEffectEvent, useState } from "react"
+import { useTranslation } from "react-i18next"
+
+import type { Result } from "@/lib/api/client"
+import { startChange } from "@/lib/api/keys"
+import type { CheckedChange } from "@/lib/api/settings"
+import { checkZoneChange } from "@/lib/api/zone-check"
+import type { ZoneChange } from "@/lib/api/zones"
+import { type Check, checkAnswer, type CheckedState, checkSignal } from "@/lib/drafts/check"
+import { zoneCheckWarnings } from "@/features/zones/add"
+
+type Options<Body extends ZoneChange> = {
+  id: string
+  // The review shows, and no save runs. Else no check runs, and the answer goes.
+  active: boolean
+  // The body that "Save changes" sends, and the tag that it sends in If-Match.
+  body: Body
+  tag: string | undefined
+  // The key that the save of this body sends (useZoneSettingsSave).
+  checkKey: (body: Body) => string
+  // The primaries of the zone after the save, for the words of its warnings.
+  primaries: readonly string[]
+  // Another change came first. The hook reads the zone again, and the drawer does what it does for
+  // the same answer to a save. `revision` is the one that the server names.
+  onMoved: (revision: number | null) => void
+}
+
+// The dry run of the review of a drawer of zone.toml: it asks as the review opens, and again where
+// the body or the tag changes under it. The end of a review, a save and a new body each stop the
+// request, so a late answer never shows for another body. The answer never locks the save.
+export function useZoneCheck<Body extends ZoneChange>(options: Options<Body>): Check | null {
+  const { id, active, body, tag, checkKey, primaries, onMoved } = options
+  const { t } = useTranslation()
+  const client = useQueryClient()
+  const [answer, setAnswer] = useState<{ check: CheckedState | null } | null>(null)
+
+  const ask = useEffectEvent((ifMatch: string, signal: AbortSignal) =>
+    checkZoneChange(id, body, { ifMatch, idempotencyKey: checkKey(body), signal: checkSignal([signal]) }),
+  )
+  // The state after an answer, or null for the 409 of another change, which the save meets too.
+  const read = useEffectEvent((result: Result<CheckedChange>): { check: CheckedState | null } | null => {
+    const check = checkAnswer(result, {
+      field: ({ setting }) => setting ?? null,
+      warnings: (warnings) => zoneCheckWarnings(id, warnings, primaries, t),
+    })
+    if (check?.kind !== "stale") return { check }
+    void startChange(client)({ kind: "zone", id })
+    onMoved(check.problem.current_revision ?? null)
+    return null
+  })
+
+  // The body as text, so a render with an equal body asks nothing.
+  const sent = JSON.stringify(body)
+  const asks = active && tag !== undefined && sent !== "{}"
+  useEffect(() => {
+    if (!asks || tag === undefined) return
+    const controller = new AbortController()
+    void ask(tag, controller.signal).then((result) => {
+      if (!controller.signal.aborted) setAnswer(read(result))
+    })
+    return () => {
+      controller.abort()
+      setAnswer(null)
+    }
+  }, [asks, id, tag, sent])
+
+  if (!asks) return null
+  return answer === null ? { kind: "checking" } : answer.check
+}

@@ -499,7 +499,7 @@ export function transfersStep(outcome: SentOutcome<Applied>, name: string): Tran
     case "refused":
       // A replay holds the first refusal in its detail, so it shows above the
       // fields, never at the place of the first one.
-      return { kind: "form", problem: outcome.problem, place: outcome.replay ? ABOVE : placeOf(outcome.problem) }
+      return { kind: "form", problem: outcome.problem, place: outcome.replay ? ABOVE : transfersPlace(outcome.problem) }
     case "failed":
       return failedStep(outcome.problem, name)
     case "unknown":
@@ -527,13 +527,20 @@ function failedStep(problem: Problem, name: string): TransfersStep {
   return { kind: "form", problem, place: ABOVE }
 }
 
-// The place of a 422 that names its setting: `transfer.allow[1].from`,
+// The row of the review that a place belongs to, or null above the fields.
+export function rowOfPlace(place: TransfersPlace): TransfersRow | null {
+  if (place.kind === "above") return null
+  return place.kind === "servers" ? "notify" : "transfer"
+}
+
+// The place of a 422 that names its setting, of a save or of a check: `transfer.allow[1].from`,
 // `transfer.allow[1].encrypted` and `transfer.allow[1]` are the rule of
 // index 1, `transfer.allow[1].key` its keys, `transfer.allow[1].client_certificate`
 // or one pin of it its pins, and `notify` or `notify[2]` the servers. Places
 // count from 0. Any other setting, `transfer.allow` alone included, shows
 // above the fields.
-function placeOf(problem: Problem): TransfersPlace {
+export function transfersPlace(problem: Problem): TransfersPlace {
+  if (problem.status !== 422) return ABOVE
   const setting = problem.setting ?? ""
   const keys = /^transfer\.allow\[(\d+)\]\.key/.exec(setting)
   if (keys !== null) return { kind: "keys", index: Number(keys[1]) }

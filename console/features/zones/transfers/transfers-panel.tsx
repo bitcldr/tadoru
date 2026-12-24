@@ -138,6 +138,9 @@ function Panel({ zone, tag, rows, lines, serials, limits }: PanelProps) {
           tag={tag}
           limits={limits}
           saving={save.saving}
+          id={zone.id}
+          primaries={zone.secondary?.primaries ?? []}
+          checkKey={save.checkKey}
           onSave={save.save}
         />
       ) : null}

@@ -54,6 +54,21 @@ const STALE_REVISION = "/problems/stale-revision"
 // The check after the answer of the server, or null where the server has no
 // dry run.
 export function checkOutcome(file: SettingsFile, result: Result<CheckedChange>): CheckedState | null {
+  return checkAnswer(result, {
+    field: (problem) => fieldOfProblem(file, problem)?.key ?? null,
+    warnings: (warnings) => fileWarnings(`${file}.toml`, warnings),
+  })
+}
+
+// What a form reads out of the answer of a check: the field that a 422 names, or null, and the
+// warnings that its review shows, as sentences.
+export type CheckReader = {
+  field: (problem: Problem) => string | null
+  warnings: (warnings: CheckedChange["warnings"] | undefined) => FileWarnings
+}
+
+// checkOutcome for any form with a dry run, such as a drawer of zone.toml.
+export function checkAnswer(result: Result<CheckedChange>, reader: CheckReader): CheckedState | null {
   if (result.ok) {
     const { unchanged, command, revision, waits_for_restart: waits, results_owed: owed, warnings } = result.data
     // With a key, unchanged and a command mean that the key names a change
@@ -64,7 +79,7 @@ export function checkOutcome(file: SettingsFile, result: Result<CheckedChange>):
       provisional: owed === true,
       already,
       waits: waits ?? [],
-      warnings: fileWarnings(`${file}.toml`, warnings),
+      warnings: reader.warnings(warnings),
     }
   }
   const { problem } = result
@@ -72,7 +87,7 @@ export function checkOutcome(file: SettingsFile, result: Result<CheckedChange>):
   if (problem.status === 503 || problem.type === NETWORK_PROBLEM_TYPE) return { kind: "unsettled", problem }
   if (problem.status === 409 && problem.type === STALE_REVISION) return { kind: "stale", problem }
   if (!refuses(problem)) return { kind: "failed", problem }
-  const field = problem.status === 422 ? (fieldOfProblem(file, problem)?.key ?? null) : null
+  const field = problem.status === 422 ? reader.field(problem) : null
   return { kind: "refused", field, problem, provisional: problem.results_owed === true }
 }
 

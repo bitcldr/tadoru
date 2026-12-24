@@ -22,6 +22,7 @@ import {
   withId,
   withKind,
   withName,
+  zoneCheckWarnings,
   zoneWarnings,
   type ZonePending,
 } from "../../../features/zones/add.ts"
@@ -580,4 +581,18 @@ test("a catalog with no shared key has no warning where each primary is encrypte
   assert.deepEqual(keys("tls://ns1.example", "quic://192.0.2.53"), [members])
   assert.deepEqual(keys("tls://ns1.example", "192.0.2.53"), ["zones.addWarnings.catalogUnsigned", members])
   assert.deepEqual(keys(), ["zones.addWarnings.catalogUnsigned", members])
+})
+
+test("the review of a change of a zone has the warnings of the zone in words, and says that the list is cut", () => {
+  const file = "zones/cat/zone.toml"
+  const t = (key: string, values?: Record<string, unknown>) => `${key} ${JSON.stringify(values)}`
+  const more = { file: "server.toml", code: "more", detail: "Fix the ones above first" } as const
+  const own = { file, code: "catalog_unsigned", detail: "x" } as const
+  const other = { file: "zones/cat-2/zone.toml", code: "notify_wide", detail: "of another zone" } as const
+  assert.deepEqual(zoneCheckWarnings("cat", [own, more, other], ["192.0.2.53"], t), {
+    words: ["zones.addWarnings.catalogUnsigned {}"],
+    cut: true,
+  })
+  assert.deepEqual(zoneCheckWarnings("cat", [own, other], ["tls://ns1.example"], t), { words: [], cut: false })
+  assert.deepEqual(zoneCheckWarnings("cat", undefined, [], t), { words: [], cut: false })
 })

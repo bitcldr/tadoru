@@ -622,7 +622,8 @@ sees the rows alone. To save a change:
 
 1. Change the primaries or the pins, one on each line, or the switch. "Primaries" takes the same lines as
    in "Add zone", such as `10.0.0.53` or `tls://ns1.corp.example (10.0.0.53)`.
-2. Click "Review". The panel shows the old and the new value of each setting that changes.
+2. Click "Review". The panel shows the old and the new value of each setting that changes, and the
+   answer of the server to a check of the change, as in [Transfers and NOTIFY](#transfers-and-notify).
 3. Click "Save changes".
 
 One save sends the primaries, the pins and the certificate setting together, so the server never uses new
@@ -1103,9 +1104,20 @@ address, network, key name and pin.
 
 The review takes the place of the form. It lists each setting that you changed, with its "Old
 value" and its "New value". "Back" returns to the form with what you typed. "Cancel" stays in the
-review. The server cannot
-check a change of `zone.toml` before the save, so the review says nothing about a check. Click
-"Save changes":
+review.
+
+The server checks the change at once, and saves nothing. The answer shows above the list, with the
+words of [The check before the save](settings.md#the-check-before-the-save) of the settings:
+
+- The server accepts the change. If it warns of something in this zone, such as a rule that holds
+  every address of IPv4, a line gives the count, and "Warnings of the server" lists the warnings
+  under the changes.
+- The server refuses the change. Its words show under the setting, or above the list if they name no
+  setting of the form. "Back" moves them to the field, and the focus goes there.
+- Another change came first. The form comes back and says so, as after a save.
+- The server did not finish the check, or the check failed. The cause shows above the list.
+
+No answer of the check stops "Save changes". Click "Save changes":
 
 - The save works. The panel closes with the toast "Transfers of home.arpa saved as [revision](../server/glossary.md#revision)
   45", with "Show in History".

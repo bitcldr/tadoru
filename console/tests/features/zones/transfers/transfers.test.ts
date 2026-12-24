@@ -16,6 +16,7 @@ import {
   EMPTY_RULE,
   notifyChoice,
   readsDnsSettings,
+  rowOfPlace,
   ROW_LABELS,
   SERIAL_LABELS,
   serialLines,
@@ -32,6 +33,7 @@ import {
   transfersLines,
   transfersNote,
   transfersPendingAfter,
+  transfersPlace,
   transfersRebase,
   transfersReview,
   transfersSaveBody,
@@ -1163,4 +1165,21 @@ test("each key of the words of a rule and of its checks is a row of ZONE_TRANSFE
     assert.equal(table.get(plural), english(plural), plural)
     assert.equal(typeof table.get(plural), "string", plural)
   }
+})
+
+test("a refusal of a check has the place of the same refusal of a save, and each place has its row", () => {
+  const refusal = (setting: string | undefined, status = 422): Problem => ({ type: "x", title: "x", status, setting })
+  const place = (setting: string | undefined, status?: number) => transfersPlace(refusal(setting, status))
+  assert.deepEqual(place("transfer.allow[1].from"), { kind: "rule", index: 1 })
+  assert.deepEqual(place("transfer.allow[0].key[0]"), { kind: "keys", index: 0 })
+  assert.deepEqual(place("notify[2]"), { kind: "servers" })
+  assert.deepEqual(place(undefined), { kind: "above" })
+  // A 409 of the zone names no value of the form.
+  assert.deepEqual(place("notify[2]", 409), { kind: "above" })
+  assert.deepEqual(
+    [place("transfer.allow[1]"), place("transfer.allow[1].client_certificate[0]"), place("notify"), place("other")].map(
+      rowOfPlace,
+    ),
+    ["transfer", "transfer", "notify", null],
+  )
 })

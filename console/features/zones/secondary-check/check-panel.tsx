@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
 import { PanelSection, ProblemLines } from "@/components/feedback/states"
+import { CheckWarnings } from "@/components/forms/check-warnings"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
@@ -28,6 +29,7 @@ import {
   type CheckLine,
   checkLines,
   type CheckPlace,
+  checkPlace,
   type CheckRead,
   checkRead,
   checkRebase,
@@ -46,6 +48,8 @@ import {
 } from "@/features/zones/secondary-check/check"
 import { linesOf } from "@/features/zones/transfers/transfers"
 import { useForgetLanded, useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
+import { useZoneCheck } from "@/features/zones/use-zone-check"
+import { ZoneCheckLines } from "@/features/zones/zone-check-lines"
 import { ZoneQuestion } from "@/features/zones/zone-question"
 
 const PRIMARIES_ID = "primary-check-primaries"
@@ -228,7 +232,16 @@ function Panel({ zone, read, tag, canEdit, scopeLine }: PanelProps) {
           onClose={() => setOpen(false)}
           finalFocus={() => editButton.current ?? true}
         >
-          <CheckForm onClose={() => setOpen(false)} read={read} tag={tag} saving={save.saving} onSave={save.save} />
+          <CheckForm
+            id={zone.id}
+            open={open}
+            onClose={() => setOpen(false)}
+            read={read}
+            tag={tag}
+            saving={save.saving}
+            checkKey={save.checkKey}
+            onSave={save.save}
+          />
         </FormDrawer>
       ) : null}
     </PanelSection>
@@ -266,17 +279,21 @@ type Shown =
   | { kind: "unknown"; body: CheckBody }
 
 type FormProps = {
+  id: string
+  open: boolean
   onClose: () => void
   // The latest read of the zone. After a 409 the inputs stay over it.
   read: CheckRead
   tag: string | undefined
   saving: boolean
+  // The key of the dry run of the review (useZoneCheck).
+  checkKey: (body: CheckBody) => string
   onSave: (body: CheckBody) => Promise<CheckStep | null>
 }
 
 // The form of the three settings, then its review in the same drawer. The form lives inside the
 // drawer, so each open starts from the read.
-function CheckForm({ onClose, read, tag, saving, onSave }: FormProps) {
+function CheckForm({ id, open, onClose, read, tag, saving, checkKey, onSave }: FormProps) {
   const { t } = useTranslation()
   const [inputs, setInputs] = useState(() => checkInputs(read))
   // The read that the inputs stand on. A new read moves each setting that the user did not change
@@ -302,14 +319,37 @@ function CheckForm({ onClose, read, tag, saving, onSave }: FormProps) {
   const sent = shown.kind === "unknown" ? shown.body : null
   const body = sent ?? checkBody(read, inputs)
   const changes = checkReview(read, body)
+  function onMoved(revision: number | null) {
+    setShown({ kind: "moved", revision })
+    setView("form")
+    focusOn(MOVED_ID)
+  }
+  // The form stays while the drawer slides out, so a closed drawer asks nothing.
+  const active = open && view === "review" && !saving
+  const primaries = body.primaries ?? read.primaries
+  const check = useZoneCheck({ id, active, body, tag, checkKey, primaries, onMoved })
+  const refused = check?.kind === "refused" ? check.problem : null
+  const refusedPlace = refused === null ? null : checkPlace(refused)
+  const underRow = changes.some((change) => change.new.row === refusedPlace)
+  const refusalWords = (problem: Problem) => fieldRefusal(problem, linesOf(inputs.primaries), t)
 
   function onReview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setChecked(true)
     const place = firstError(checkErrors(read, inputs))
     if (place !== null) return focusOn(PLACE_IDS[place])
+    // The check of the review gives the words of the server for this body.
+    if (shown.kind === "refused") setShown({ kind: "none" })
     setView("review")
     focusOn(REVIEW_ID)
+  }
+
+  // A refusal of the check goes with the user to its field, as a refusal of the save does.
+  function back() {
+    setView("form")
+    if (refused === null || refusedPlace === null) return focusOn(REVIEW_BUTTON_ID)
+    setShown({ kind: "refused", problem: refused, place: refusedPlace })
+    focusOn(PLACE_IDS[refusedPlace])
   }
 
   async function save() {
@@ -319,9 +359,7 @@ function CheckForm({ onClose, read, tag, saving, onSave }: FormProps) {
       case "close":
         return onClose()
       case "moved":
-        setShown({ kind: "moved", revision: step.revision })
-        setView("form")
-        return focusOn(MOVED_ID)
+        return onMoved(step.revision)
       case "form":
         setShown({ kind: "refused", problem: step.problem, place: step.place })
         setView("form")
@@ -353,6 +391,7 @@ function CheckForm({ onClose, read, tag, saving, onSave }: FormProps) {
               {t("zones.edit.unknown")}
             </p>
           ) : null}
+          <ZoneCheckLines check={check} count={changes.length} above={underRow ? null : refused} />
           <OchreLines lines={[...saveLines(read, body), ...moveLines(read, body)]} />
           {changes.length > 0 ? (
             <ul id={REVIEW_ID} tabIndex={-1} className="divide-y rounded-lg border text-sm outline-none">
@@ -369,22 +408,18 @@ function CheckForm({ onClose, read, tag, saving, onSave }: FormProps) {
                       <Value line={change.new} />
                     </dd>
                   </dl>
+                  {refused !== null && change.new.row === refusedPlace ? (
+                    <p className="text-crimson text-xs break-words">{refusalWords(refused)}</p>
+                  ) : null}
                 </li>
               ))}
             </ul>
           ) : null}
+          {check?.kind === "accepted" ? <CheckWarnings warnings={check.warnings} /> : null}
         </FormDrawerBody>
         <FormDrawerFooter edited={edited} sending={saving}>
           <FormDrawerCancel />
-          <Button
-            type="button"
-            variant="outline"
-            disabled={saving}
-            onClick={() => {
-              setView("form")
-              focusOn(REVIEW_BUTTON_ID)
-            }}
-          >
+          <Button type="button" variant="outline" disabled={saving} onClick={back}>
             {t("feedback.back")}
           </Button>
           <Button
@@ -405,7 +440,7 @@ function CheckForm({ onClose, read, tag, saving, onSave }: FormProps) {
   const wordsAt = (place: CheckField) => {
     const error = errors[place]
     if (error !== undefined) return textOf(error, t)
-    return refusal?.place === place ? fieldRefusal(refusal.problem, linesOf(inputs.primaries), t) : null
+    return refusal?.place === place ? refusalWords(refusal.problem) : null
   }
   function onInputs(change: Partial<CheckInputs>) {
     setInputs({ ...inputs, ...change })

@@ -274,7 +274,7 @@ export function checkStep(outcome: SentOutcome<Applied>, name: string): CheckSte
     return { kind: "close", notice: { kind: "saved", phrase, revision }, leave: false }
   }
   if (outcome.kind === "refused") {
-    return { kind: "form", problem: outcome.problem, place: outcome.replay ? "above" : placeOf(outcome.problem) }
+    return { kind: "form", problem: outcome.problem, place: outcome.replay ? "above" : checkPlace(outcome.problem) }
   }
   const step = transfersStep(outcome, name)
   return step.kind === "form" ? { kind: "form", problem: step.problem, place: "above" } : step
@@ -283,7 +283,8 @@ export function checkStep(outcome: SentOutcome<Applied>, name: string): CheckSte
 // `primaries` and `primary_pins`, and one entry of them, such as `primary_pins[1]`, have a field. In the
 // answer to a body that names pins, the server leaves out the setting `primaries`, so that refusal shows
 // above the fields.
-function placeOf({ setting }: Problem): CheckPlace {
+export function checkPlace({ status, setting }: Problem): CheckPlace {
+  if (status !== 422) return "above"
   if (/^primaries(\[\d+\])?$/.test(setting ?? "")) return "primaries"
   if (/^primary_pins(\[\d+\])?$/.test(setting ?? "")) return "pins"
   return setting === "primary_client_certificate" ? "clientCertificate" : "above"

@@ -9,10 +9,12 @@ import type {
   RevisionWarning,
   SerialScheme,
 } from "../../lib/api/zones.ts"
+import type { FileWarnings } from "../../lib/drafts/check.ts"
 import type { Pending } from "../../lib/drafts/draft.ts"
 import { keyFor, pendingAfter } from "../../lib/drafts/key.ts"
 import type { SentOutcome } from "../../lib/drafts/save.ts"
-import type { Phrase } from "../../lib/phrase.ts"
+import type { Translate } from "../../lib/feedback/problem-message.ts"
+import { type Phrase, textOf } from "../../lib/phrase.ts"
 import { nameFromFile } from "./import/import.ts"
 import type { ZoneAction } from "./outcome.ts"
 import { idFromName, insideZone, needsAddresses } from "./view.ts"
@@ -399,4 +401,19 @@ export function zoneWarnings(id: string, warnings: readonly RevisionWarning[], p
       if (key !== undefined) return { key, values: {} }
       return { key: "zones.addWarnings.other", values: { detail: /[.!?]$/.test(detail) ? detail : `${detail}.` } }
     })
+}
+
+// What the review of a change of zone.toml shows of the warnings of its check: those of the zone, in
+// the words of the toast after an add. The answer of the server can be cut (fileWarnings).
+export function zoneCheckWarnings(
+  id: string,
+  warnings: readonly RevisionWarning[] | undefined,
+  primaries: readonly string[],
+  t: Translate,
+): FileWarnings {
+  const list = warnings ?? []
+  return {
+    words: zoneWarnings(id, list, primaries).map((phrase) => textOf(phrase, t)),
+    cut: list.some(({ code }) => code === "more"),
+  }
 }

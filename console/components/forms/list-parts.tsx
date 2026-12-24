@@ -6,7 +6,7 @@ import {
   RiTimeFill,
   type RemixiconComponentType,
 } from "@remixicon/react"
-import { useState } from "react"
+import { type ReactNode, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
@@ -100,8 +100,9 @@ const TONES: Record<CheckTone, { icon: RemixiconComponentType; color: string }> 
 }
 
 // The lines of a check of the server above a review, each with the icon and
-// the color of its tone, in one live region. No line draws nothing.
-export function CheckLines({ lines }: { lines: readonly CheckLine[] }) {
+// the color of its tone, in one live region. No line draws nothing. The
+// children follow the lines in the region, such as the count of the warnings.
+export function CheckLines({ lines, children }: { lines: readonly CheckLine[]; children?: ReactNode }) {
   const { t } = useTranslation()
   if (lines.length === 0) return null
   return (
@@ -115,6 +116,7 @@ export function CheckLines({ lines }: { lines: readonly CheckLine[] }) {
           </p>
         )
       })}
+      {children}
     </div>
   )
 }

@@ -3,6 +3,7 @@ import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } fr
 import { useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
+import { CheckWarnings } from "@/components/forms/check-warnings"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { RuleWords } from "@/components/forms/rule-words"
 import { SwitchField } from "@/components/forms/switch-field"
@@ -16,11 +17,14 @@ import { revisionOf } from "@/lib/drafts/draft"
 import { problemText } from "@/lib/feedback/problem-message"
 import { textOf } from "@/lib/phrase"
 import { ListField } from "@/features/zones/list-field"
+import { useZoneCheck } from "@/features/zones/use-zone-check"
+import { ZoneCheckLines } from "@/features/zones/zone-check-lines"
 import {
   CHOICE_WORDS,
   type Choice,
   EMPTY_RULE,
   ROW_LABELS,
+  rowOfPlace,
   type RuleInput,
   type TransfersBody,
   type TransfersEntry,
@@ -31,6 +35,7 @@ import {
   type TransfersLimits,
   type TransfersLine,
   type TransfersPlace,
+  transfersPlace,
   transfersRebase,
   transfersReview,
   transfersSaveBody,
@@ -66,6 +71,11 @@ type TransfersDrawerProps = {
   tag: string | undefined
   limits: TransfersLimits
   saving: boolean
+  // The id of the zone, its primaries where it has some, and the key of the
+  // dry run of the review (useZoneCheck).
+  id: string
+  primaries: readonly string[]
+  checkKey: (body: TransfersBody) => string
   onSave: (body: TransfersBody) => Promise<TransfersStep | null>
 }
 
@@ -82,7 +92,7 @@ export function TransfersDrawer({ open, onClose, onClosed, finalFocus, name, ...
       onClosed={onClosed}
       finalFocus={finalFocus}
     >
-      <TransfersForm onClose={onClose} {...rest} />
+      <TransfersForm open={open} onClose={onClose} {...rest} />
     </FormDrawer>
   )
 }
@@ -96,9 +106,10 @@ type Shown =
   | { kind: "refused"; problem: Problem; place: TransfersPlace }
   | { kind: "unknown"; body: TransfersBody }
 
-type FormProps = Omit<TransfersDrawerProps, "open" | "onClosed" | "finalFocus" | "name">
+type FormProps = Omit<TransfersDrawerProps, "onClosed" | "finalFocus" | "name">
 
-function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave }: FormProps) {
+function TransfersForm(props: FormProps) {
+  const { open, onClose, rows, replication, tag, limits, saving, id, primaries, checkKey, onSave } = props
   const { t } = useTranslation()
   const [inputs, setInputs] = useState(() => transfersInputs(replication))
   // The read that the inputs stand on. A new read, such as the read after a
@@ -125,6 +136,19 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
   const edited = transfersEdited(replication, inputs)
   const changes = transfersReview(rows, replication, inputs)
   const sent = shown.kind === "unknown" ? shown.body : null
+  const body = transfersSaveBody(rows, replication, inputs, sent)
+  function onMoved(revision: number | null) {
+    setShown({ kind: "moved", revision })
+    setView("form")
+    focusOn(MOVED_ID)
+  }
+  // The form stays while the drawer slides out, so a closed drawer asks nothing.
+  const active = open && view === "review" && !saving
+  const check = useZoneCheck({ id, active, body, tag, checkKey, primaries, onMoved })
+  const refused = check?.kind === "refused" ? check.problem : null
+  const refusedPlace = refused === null ? null : shownPlace(transfersPlace(refused), inputs)
+  const refusedRow = refusedPlace === null ? null : rowOfPlace(refusedPlace)
+  const underRow = changes.some((change) => change.new.row === refusedRow)
   // The words of the server under a field go with the next edit, because the
   // place may no longer hold. So does the line of an unknown outcome, which
   // holds for the body that was sent.
@@ -143,21 +167,29 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
       focusOn(errorFocus(first))
       return
     }
+    // The check of the review gives the words of the server for this body.
+    if (shown.kind === "refused") setShown({ kind: "none" })
     setView("review")
     focusOn(REVIEW_ID)
   }
 
+  // A refusal of the check goes with the user to its place in the form, as a
+  // refusal of the save does.
+  function back() {
+    setView("form")
+    if (refused === null || refusedPlace === null) return focusOn(REVIEW_BUTTON_ID)
+    setShown({ kind: "refused", problem: refused, place: refusedPlace })
+    focusOn(placeFocus(refusedPlace))
+  }
+
   async function save() {
-    const body = transfersSaveBody(rows, replication, inputs, sent)
     const step = await onSave(body)
     if (step === null) return
     switch (step.kind) {
       case "close":
         return onClose()
       case "moved":
-        setShown({ kind: "moved", revision: step.revision })
-        setView("form")
-        return focusOn(MOVED_ID)
+        return onMoved(step.revision)
       case "form": {
         const place = shownPlace(step.place, inputs)
         setShown({ kind: "refused", problem: step.problem, place })
@@ -199,6 +231,7 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
               {t("zones.edit.unknown")}
             </p>
           ) : null}
+          <ZoneCheckLines check={check} count={changes.length} above={underRow ? null : refused} />
           {changes.length > 0 ? (
             <ul id={REVIEW_ID} tabIndex={-1} className="divide-y rounded-lg border text-sm outline-none">
               {changes.map((change) => (
@@ -214,25 +247,21 @@ function TransfersForm({ onClose, rows, replication, tag, limits, saving, onSave
                       <Value line={change.new} />
                     </dd>
                   </dl>
+                  {refused !== null && change.new.row === refusedRow ? (
+                    <p className="text-crimson text-xs break-words">{problemText(refused, t)}</p>
+                  ) : null}
                 </li>
               ))}
             </ul>
           ) : null}
+          {check?.kind === "accepted" ? <CheckWarnings warnings={check.warnings} /> : null}
         </FormDrawerBody>
         {/* Cancel stays in the review, so a close that it arms shows on it.
             The arm ends when the focus moves to Back, and when
             the view changes. */}
         <FormDrawerFooter edited={edited} sending={saving}>
           <FormDrawerCancel />
-          <Button
-            type="button"
-            variant="outline"
-            disabled={saving}
-            onClick={() => {
-              setView("form")
-              focusOn(REVIEW_BUTTON_ID)
-            }}
-          >
+          <Button type="button" variant="outline" disabled={saving} onClick={back}>
             {t("feedback.back")}
           </Button>
           <Button
