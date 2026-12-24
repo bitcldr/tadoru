@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use dns_proto::tsig::TsigError;
-use tadoru_core::tsig::{Asked, Replays};
+use tadoru_core::tsig::{Replays, TsigAsked};
 use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
 
 use super::*;
@@ -98,15 +98,15 @@ async fn of(
 }
 
 /// `ask` signed by the key `held` now, and the check of its answer.
-fn signed(ask: &Ask, held: &str) -> (Vec<u8>, Asked) {
+fn signed(ask: &Ask, held: &str) -> (Vec<u8>, TsigAsked) {
     let mut query = ask.bytes();
-    let asked = Asked::sign(&mut query, key(held, TsigAlgorithm::HmacSha256), now()).unwrap();
+    let asked = TsigAsked::sign(&mut query, key(held, TsigAlgorithm::HmacSha256), now()).unwrap();
     (query, asked)
 }
 
 /// The answer in `out` without its TSIG record, where `asked` checks it, or as it came where the
 /// request was unsigned and the answer carries no record.
-fn read_back(out: &[u8], asked: Option<&Asked>) -> Message<'static> {
+fn read_back(out: &[u8], asked: Option<&TsigAsked>) -> Message<'static> {
     match asked {
         Some(asked) => {
             let without = asked
@@ -132,7 +132,7 @@ fn assert_refused(
     response: Response,
     out: &[u8],
     opt: Option<(u8, u8)>,
-    asked: Option<&Asked>,
+    asked: Option<&TsigAsked>,
     cell: &str,
 ) {
     if transport.is_datagram() {

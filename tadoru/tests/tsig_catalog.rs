@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use dns_proto::{Message, Name, Rcode};
-use tadoru_core::tsig::Asked;
+use tadoru_core::tsig::TsigAsked;
 use tadoru_core::{TsigAlgorithm, TsigKey};
 
 mod common;
@@ -213,7 +213,7 @@ fn over_tcp(server: &str, query: &[u8]) -> Vec<u8> {
 
 /// The code of the first message `answer`, checked by `asked` where the request was signed, and
 /// whether it holds records of the zone.
-fn code(answer: &[u8], asked: Option<&Asked>) -> (Rcode, bool) {
+fn code(answer: &[u8], asked: Option<&TsigAsked>) -> (Rcode, bool) {
     let message = match asked {
         Some(asked) => {
             let mut stream = asked.stream();
@@ -241,13 +241,13 @@ fn over_udp(server: &str, query: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// `query` signed by the key `name` now, and the check of its answer.
-fn signed(mut query: Vec<u8>, name: &str) -> (Vec<u8>, Asked) {
-    let asked = Asked::sign(&mut query, key(name), now()).expect("a signature");
+fn signed(mut query: Vec<u8>, name: &str) -> (Vec<u8>, TsigAsked) {
+    let asked = TsigAsked::sign(&mut query, key(name), now()).expect("a signature");
     (query, asked)
 }
 
 /// The code of a single answer `answer`, checked by `asked`, signed or not.
-fn checked(answer: &[u8], asked: &Asked) -> Rcode {
+fn checked(answer: &[u8], asked: &TsigAsked) -> Rcode {
     let without = asked.check_reply(answer, now()).expect("a signed answer");
     Message::parse(&without).expect("an answer").rcode()
 }

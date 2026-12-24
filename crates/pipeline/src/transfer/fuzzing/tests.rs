@@ -509,7 +509,7 @@ fn shut() -> Vec<(&'static str, Vec<u8>, Outcome)> {
 pub(super) fn signed_input(control: u8, message: &Message<'_>, at: u64) -> Vec<u8> {
     let mut query = wire(message);
     let key = Arc::new(crate::notify::fuzzing::key().unwrap());
-    tadoru_core::tsig::Asked::sign(&mut query, key, at).unwrap();
+    tadoru_core::tsig::TsigAsked::sign(&mut query, key, at).unwrap();
     let mut bytes = vec![control, 0x04, 0xd0];
     bytes.extend_from_slice(&query);
     bytes
@@ -641,7 +641,7 @@ async fn the_seal_follows_the_request() {
     assert!(failure.is_err_and(|failure| failure.contains("a signed request got an unsigned")));
 }
 
-/// A signed answer of one message checks with `Asked`: the current IXFR of `home.arpa` passes,
+/// A signed answer of one message checks with `TsigAsked`: the current IXFR of `home.arpa` passes,
 /// and fails with one octet of its MAC changed, and with a time that the check refuses.
 /// Break: the check of the MAC left out, or each answer signed 301 seconds off.
 #[cfg(debug_assertions)]

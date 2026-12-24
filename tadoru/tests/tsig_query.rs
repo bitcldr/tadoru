@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use dns_proto::{Class, Message, Name, Opcode, Question, Rcode, RecordType};
-use tadoru_core::tsig::Asked;
+use tadoru_core::tsig::TsigAsked;
 use tadoru_core::{TsigAlgorithm, TsigKey};
 
 mod common;
@@ -226,7 +226,7 @@ fn key(name: &str) -> Arc<TsigKey> {
 }
 
 /// The SOA query of `lab.test`, signed by `key`, and the check of its answer.
-fn signed(key: &Arc<TsigKey>) -> (Vec<u8>, Asked) {
+fn signed(key: &Arc<TsigKey>) -> (Vec<u8>, TsigAsked) {
     let question = Question {
         name: Name::from_text("lab.test.").expect("a name"),
         qtype: RecordType::SOA,
@@ -236,7 +236,7 @@ fn signed(key: &Arc<TsigKey>) -> (Vec<u8>, Asked) {
     Message::query(0x7c03, Opcode::QUERY, question)
         .write(&mut query)
         .expect("a query");
-    let asked = Asked::sign(&mut query, Arc::clone(key), now()).expect("a signature");
+    let asked = TsigAsked::sign(&mut query, Arc::clone(key), now()).expect("a signature");
     (query, asked)
 }
 
@@ -343,7 +343,7 @@ fn a_rule_of_a_key_reads_the_keys_of_the_server() {
         Rcode::REFUSED
     );
     let mut query = ixfr();
-    let asked = Asked::sign(&mut query, key(KEY), now()).expect("a signature");
+    let asked = TsigAsked::sign(&mut query, key(KEY), now()).expect("a signature");
     let answer = roots.over_tcp(&query);
     let without = asked
         .check_reply(&answer, now())

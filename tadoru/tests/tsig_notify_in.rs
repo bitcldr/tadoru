@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use dns_proto::{Message, Name, Rcode};
-use tadoru_core::tsig::Asked;
+use tadoru_core::tsig::TsigAsked;
 use tadoru_core::{TsigAlgorithm, TsigKey};
 
 mod common;
@@ -79,9 +79,9 @@ fn notify(id: u16) -> Vec<u8> {
 }
 
 /// [`notify`] signed by `key` now, and the check of its answer.
-fn signed(id: u16, key: &Arc<TsigKey>) -> (Vec<u8>, Asked) {
+fn signed(id: u16, key: &Arc<TsigKey>) -> (Vec<u8>, TsigAsked) {
     let mut wire = notify(id);
-    let asked = Asked::sign(&mut wire, Arc::clone(key), now()).expect("a signature");
+    let asked = TsigAsked::sign(&mut wire, Arc::clone(key), now()).expect("a signature");
     (wire, asked)
 }
 
@@ -204,7 +204,7 @@ fn over_tcp(server: &str, query: &[u8]) -> Vec<u8> {
 }
 
 /// The code of `answer`, checked by `asked` where the request was signed.
-fn code(answer: &[u8], asked: Option<&Asked>) -> Rcode {
+fn code(answer: &[u8], asked: Option<&TsigAsked>) -> Rcode {
     match asked {
         Some(asked) => {
             let without = asked

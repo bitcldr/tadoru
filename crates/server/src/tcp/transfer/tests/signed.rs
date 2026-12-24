@@ -7,7 +7,7 @@ use std::future::Future;
 
 use crate::testing::transfer::{SECRET, checked, keyed, now};
 use dns_proto::Rcode;
-use tadoru_core::tsig::{Asked, StreamCheck};
+use tadoru_core::tsig::{StreamCheck, TsigAsked};
 use tokio::io::DuplexStream;
 
 use super::*;
@@ -16,7 +16,7 @@ use super::*;
 const BOUND: Duration = Duration::from_secs(60);
 
 /// `query` signed by [`KEY`] now, and the client side that checks its answer.
-fn signing(query: Vec<u8>) -> (Vec<u8>, Asked) {
+fn signing(query: Vec<u8>) -> (Vec<u8>, TsigAsked) {
     crate::testing::transfer::signing(query, SECRET)
 }
 
@@ -33,7 +33,7 @@ async fn begun_signed(
     service: &DnsService,
     gate: &Arc<ConnectionGate>,
     id: u16,
-) -> (Transfer, Asked) {
+) -> (Transfer, TsigAsked) {
     let (query, asked) = signing(asked(id, RecordType::AXFR));
     let context = QueryContext::new(
         crate::testing::peer(PEER),

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use dns_proto::{Class, Message, Name, Opcode, Question, Rcode, RecordType};
-use tadoru_core::tsig::Asked;
+use tadoru_core::tsig::TsigAsked;
 use tadoru_core::{TsigAlgorithm, TsigKey};
 
 mod common;
@@ -163,7 +163,7 @@ fn key(name: &str) -> Arc<TsigKey> {
 
 /// An update of `lab.test` that adds `owner` A 192.0.2.77 with the ID `id`, signed by `signer`
 /// where given, and the check of its answer.
-fn adding(id: u16, owner: &str, signer: Option<&str>) -> (Vec<u8>, Option<Asked>) {
+fn adding(id: u16, owner: &str, signer: Option<&str>) -> (Vec<u8>, Option<TsigAsked>) {
     let mut query = id.to_be_bytes().to_vec();
     query.extend_from_slice(&[0x28, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00]);
     Name::from_text("lab.test.")
@@ -172,7 +172,8 @@ fn adding(id: u16, owner: &str, signer: Option<&str>) -> (Vec<u8>, Option<Asked>
     query.extend_from_slice(&[0x00, 0x06, 0x00, 0x01]);
     Name::from_text(owner).expect("a name").write(&mut query);
     query.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 77]);
-    let asked = signer.map(|name| Asked::sign(&mut query, key(name), now()).expect("a signature"));
+    let asked =
+        signer.map(|name| TsigAsked::sign(&mut query, key(name), now()).expect("a signature"));
     (query, asked)
 }
 

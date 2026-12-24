@@ -5,12 +5,12 @@
 
 use super::tsig::{KEY, key, now, signing};
 use super::*;
-use tadoru_core::tsig::{Asked as ClientSide, Replays};
+use tadoru_core::tsig::{Replays, TsigAsked};
 use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
 
 /// `unsigned` signed by `key` now, and the check of its answer.
-fn signed(mut unsigned: Vec<u8>, key: &Arc<TsigKey>) -> (Vec<u8>, ClientSide) {
-    let asked = ClientSide::sign(&mut unsigned, Arc::clone(key), now()).expect("a signature");
+fn signed(mut unsigned: Vec<u8>, key: &Arc<TsigKey>) -> (Vec<u8>, TsigAsked) {
+    let asked = TsigAsked::sign(&mut unsigned, Arc::clone(key), now()).expect("a signature");
     (unsigned, asked)
 }
 
@@ -54,7 +54,7 @@ async fn ask(
 }
 
 /// The answer in `out`, checked by `asked` as a client checks it, read without its record.
-fn checked(asked: &ClientSide, out: &[u8]) -> Message<'static> {
+fn checked(asked: &TsigAsked, out: &[u8]) -> Message<'static> {
     let without = asked
         .check_reply(out, now())
         .unwrap_or_else(|fault| panic!("the answer does not check: {fault:?}"));

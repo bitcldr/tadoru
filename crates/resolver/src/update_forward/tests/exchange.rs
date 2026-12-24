@@ -16,7 +16,7 @@ async fn a_reply_whose_name_reads_its_header_is_not_the_answer() {
     wire.extend_from_slice(&[0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0]);
     wire.extend_from_slice(b"\x07example\x04test\x00\x00\x06\x00\x01");
     wire.extend_from_slice(b"\x06laptop\xc0\x0c\x00\x05\x00\x01\x00\x00\x01\x2c\x00\x01\x00");
-    Asked::sign(&mut wire, key(CLIENT_KEY), unix_now()).unwrap();
+    TsigAsked::sign(&mut wire, key(CLIENT_KEY), unix_now()).unwrap();
     let fake = udp_fake(Box::new(|_, request| {
         let mut out = request[..2].to_vec();
         out.extend_from_slice(&[0xa8, 0x00, 0, 1, 0, 0, 0, 1, 0, 0]);
@@ -478,7 +478,7 @@ fn a_signed_mac_fits_its_algorithm() {
 #[test]
 fn random_replies_never_panic_and_each_answer_reads() {
     let mut wire = update(CLIENT_ID);
-    Asked::sign(&mut wire, key(CLIENT_KEY), unix_now()).unwrap();
+    TsigAsked::sign(&mut wire, key(CLIENT_KEY), unix_now()).unwrap();
     let prepared = prepare(foreign_request(&wire), ID, unix_now).unwrap();
     let mut valid = signed_reply(&prepared.wire, CLIENT_KEY, 0);
     let primary: SocketAddr = "127.0.0.1:53".parse().unwrap();

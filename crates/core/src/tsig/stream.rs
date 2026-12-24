@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use dns_proto::ProtoError;
 use dns_proto::tsig::{self, TsigError, TsigFault};
 
-use super::asked::{self, Asked};
+use super::asked::{self, TsigAsked};
 use super::mac::TsigHmac;
 use super::reply::ReplyFault;
 use super::signed::{Chain, FUDGE, Prior, Signer};
@@ -24,7 +24,7 @@ mod tests;
 /// The most messages in a row with no TSIG record that a client takes in a stream.
 const UNSIGNED_RUN: u8 = 99;
 
-/// The check of the messages of an AXFR or an IXFR that answers an [`Asked`], in the order that
+/// The check of the messages of an AXFR or an IXFR that answers a [`TsigAsked`], in the order that
 /// they come.
 ///
 /// It keeps no message. Its state is the request, one HMAC that holds the prior MAC and each
@@ -35,7 +35,7 @@ const UNSIGNED_RUN: u8 = 99;
 /// comes back as one copy without its record. Its print holds the key name and the state, never a
 /// MAC.
 pub struct StreamCheck {
-    asked: Asked,
+    asked: TsigAsked,
     state: State,
 }
 
@@ -55,7 +55,7 @@ enum State {
 }
 
 impl StreamCheck {
-    pub(super) fn new(asked: Asked) -> Self {
+    pub(super) fn new(asked: TsigAsked) -> Self {
         Self {
             asked,
             state: State::First,
@@ -138,7 +138,7 @@ impl StreamCheck {
 }
 
 /// A new HMAC of the key of `asked` that holds `prior`, the MAC of a signed message as it came.
-fn started(asked: &Asked, prior: &[u8]) -> Result<TsigHmac, ReplyFault> {
+fn started(asked: &TsigAsked, prior: &[u8]) -> Result<TsigHmac, ReplyFault> {
     let mut hmac = asked.hmac();
     tsig::prior_mac_input(prior, |octets| hmac.update(octets))
         .map_err(|error| ReplyFault::Malformed(TsigFault::Data(error)))?;

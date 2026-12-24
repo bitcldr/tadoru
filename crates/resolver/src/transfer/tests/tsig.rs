@@ -9,7 +9,7 @@ use std::cell::Cell;
 
 use dns_proto::tsig::TsigError;
 use tadoru_core::tsig::testing::stream_for_tests;
-use tadoru_core::tsig::{Asked, Judged, Replays, ReplyFault, Signed, TsigAlgorithm, judge};
+use tadoru_core::tsig::{Judged, Replays, ReplyFault, Signed, TsigAlgorithm, TsigAsked, judge};
 use tadoru_core::{Transport, TsigKey, TsigKeys};
 
 use super::*;
@@ -290,7 +290,7 @@ async fn each_fault_ends_the_transfer_at_its_message() {
                 Wrong::OtherKey => {
                     let other = key_of("other.example.test.");
                     let mut request = signed(wire).request().to_vec();
-                    Asked::sign(&mut request, Arc::clone(&other), unix_now()).unwrap();
+                    TsigAsked::sign(&mut request, Arc::clone(&other), unix_now()).unwrap();
                     let Judged::Signed(by_other) = judge(
                         &request,
                         &held(&other),

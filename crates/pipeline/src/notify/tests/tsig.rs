@@ -227,7 +227,7 @@ async fn a_signed_refusal_of_a_notify_meets_the_table_of_strangers() {
 async fn a_signed_notify_is_signed_on_each_path() {
     let ours = key(crate::tests::tsig::KEY, TsigAlgorithm::HmacSha256);
     let check = |mut unsigned: Vec<u8>| {
-        let asked = tadoru_core::tsig::Asked::sign(&mut unsigned, Arc::clone(&ours), now())
+        let asked = tadoru_core::tsig::TsigAsked::sign(&mut unsigned, Arc::clone(&ours), now())
             .expect("a signature");
         (unsigned, asked)
     };

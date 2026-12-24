@@ -1,4 +1,4 @@
-//! Fuzz a signed stream of TSIG (RFC 8945 section 5.3.1): a request that `Asked` signs, and an
+//! Fuzz a signed stream of TSIG (RFC 8945 section 5.3.1): a request that `TsigAsked` signs, and an
 //! AXFR that answers it, made from the octets of the input, with at most one changed octet.
 //!
 //! A stream signed here always checks. A change of one octet fails it, but a change of the TSIG

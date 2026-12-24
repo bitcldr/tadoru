@@ -7,7 +7,7 @@
 
 use super::tsig::{KEY, key, now};
 use super::*;
-use tadoru_core::tsig::{Asked as ClientSide, Replays};
+use tadoru_core::tsig::{Replays, TsigAsked};
 use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
 
 /// A second key that the service holds, which no rule names.
@@ -154,7 +154,7 @@ async fn asked(
 ) -> Option<Message<'static>> {
     let mut bytes = query(name, qtype);
     let check = signer.map(|signer| {
-        ClientSide::sign(&mut bytes, key(signer, TsigAlgorithm::HmacSha256), now())
+        TsigAsked::sign(&mut bytes, key(signer, TsigAlgorithm::HmacSha256), now())
             .expect("a signature")
     });
     let ip: std::net::IpAddr = client.parse().expect("an address");
@@ -329,7 +329,7 @@ async fn a_key_holder_that_a_zone_below_refuses_is_refused() {
 async fn a_signed_axfr_of_a_key_streams_and_checks() {
     let service = service(vec![rule(&[], &[KEY])], EVERY, None);
     let mut bytes = query("example.test.", RecordType::AXFR);
-    let check = ClientSide::sign(&mut bytes, key(KEY, TsigAlgorithm::HmacSha256), now())
+    let check = TsigAsked::sign(&mut bytes, key(KEY, TsigAlgorithm::HmacSha256), now())
         .expect("a signature");
     let ip: std::net::IpAddr = "198.51.100.9".parse().expect("an address");
     let ctx = context(Transport::Tcp).with_client(crate::tests::peer(SocketAddr::new(ip, 53535)));

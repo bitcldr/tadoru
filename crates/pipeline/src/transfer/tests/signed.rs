@@ -8,7 +8,7 @@ use crate::tests::tsig::{KEY, held, key, now};
 use crate::transfer::{Ended, Stop};
 use arc_swap::ArcSwap;
 use tadoru_core::TsigAlgorithm;
-use tadoru_core::tsig::{Asked, Replays};
+use tadoru_core::tsig::{Replays, TsigAsked};
 
 /// The client of these tests, which the rules of [`example`] and [`large`] allow.
 const CLIENT: &str = "192.0.2.1";
@@ -40,12 +40,12 @@ fn large() -> DnsService {
 }
 
 /// `message` with the ID `id`, signed by [`KEY`] now, and the client side that checks its answer.
-pub(super) fn signed(message: &Message<'_>, id: u16) -> (Vec<u8>, Asked) {
+pub(super) fn signed(message: &Message<'_>, id: u16) -> (Vec<u8>, TsigAsked) {
     let mut message = message.clone();
     message.id = id;
     let mut bytes = wire(&message);
-    let asked =
-        Asked::sign(&mut bytes, key(KEY, TsigAlgorithm::HmacSha256), now()).expect("a signature");
+    let asked = TsigAsked::sign(&mut bytes, key(KEY, TsigAlgorithm::HmacSha256), now())
+        .expect("a signature");
     (bytes, asked)
 }
 
@@ -73,7 +73,7 @@ pub(super) fn sealed(transfer: &Transfer) -> Vec<Vec<u8>> {
 
 /// The messages of a signed stream, each carrying a TSIG record, checked by `asked` in order and
 /// given back without their records. The stream as a whole checks too.
-pub(super) fn checked(asked: &Asked, messages: &[Vec<u8>]) -> Vec<Vec<u8>> {
+pub(super) fn checked(asked: &TsigAsked, messages: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let mut check = asked.stream();
     let without = messages
         .iter()

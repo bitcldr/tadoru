@@ -2,11 +2,11 @@
 //! fixtures of `tests/fixtures/tsig/`, so that no code of this server wrote the octets that it is
 //! held to.
 //!
-//! - Each answer of BIND checks with the `Asked` of the recorded request, each message of each
+//! - Each answer of BIND checks with the `TsigAsked` of the recorded request, each message of each
 //!   AXFR checks through `StreamCheck`, and each refusal of BIND is `Refused` with its error.
-//! - Each answer that this server signs to a recorded request checks with the `Asked` of that
+//! - Each answer that this server signs to a recorded request checks with the `TsigAsked` of that
 //!   request, and so does a stream that `StreamSigner` signs.
-//! - A recorded request of dig or nsupdate, without its record and signed again by `Asked` at its
+//! - A recorded request of dig or nsupdate, without its record and signed again by `TsigAsked` at its
 //!   own Time Signed, carries the same record and, with the owner in the same form, the same octets.
 
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use dns_proto::Name;
 use dns_proto::tsig::{self, TsigError};
 
-use super::Asked;
+use super::TsigAsked;
 use crate::Transport;
 use crate::tsig::{Judged, Replays, ReplyFault, TsigAlgorithm, TsigKey, TsigKeys, judge};
 
@@ -26,14 +26,14 @@ fn tsig_key(key: &Key) -> Arc<TsigKey> {
     Arc::new(TsigKey::new(&name, algorithm, &key.secret).expect("a key of a fixture"))
 }
 
-/// The `Asked` of a recorded request: its key, its MAC and its Original ID, as this server keeps
+/// The `TsigAsked` of a recorded request: its key, its MAC and its Original ID, as this server keeps
 /// them for a request that it signed.
-fn asked_of(key: &Key, request: &[u8]) -> Asked {
+fn asked_of(key: &Key, request: &[u8]) -> TsigAsked {
     let record = tsig::find(request)
         .unwrap()
         .expect("a signed request")
         .into_record();
-    Asked {
+    TsigAsked {
         key: tsig_key(key),
         request_mac: Box::from(record.mac()),
         original_id: record.original_id(),
@@ -58,7 +58,7 @@ fn exchanges(fixtures: &[Fixture]) -> impl Iterator<Item = (&Fixture, &Exchange)
     })
 }
 
-/// Each answer of BIND to a valid query and update checks with the `Asked` of its request, at the
+/// Each answer of BIND to a valid query and update checks with the `TsigAsked` of its request, at the
 /// time of its exchange. Each AXFR checks message by message, and `finish` passes. The BADTIME of
 /// BIND is `Refused` with the time of BIND, and BADSIG and BADKEY are `Refused` with their error.
 #[test]
@@ -140,7 +140,7 @@ fn each_answer_of_bind_checks_with_the_asked_of_its_request() {
 }
 
 /// The answers that `Signed::sign` gives to the valid requests of the fixtures check with the
-/// `Asked` of each request, and a stream of three messages that `StreamSigner` signs for each AXFR
+/// `TsigAsked` of each request, and a stream of three messages that `StreamSigner` signs for each AXFR
 /// request checks through `StreamCheck`.
 #[test]
 fn each_answer_signed_here_checks_with_the_asked_of_its_request() {
@@ -193,7 +193,7 @@ fn each_answer_signed_here_checks_with_the_asked_of_its_request() {
     assert!(count >= 27, "{count} requests");
 }
 
-/// A recorded request of dig or nsupdate, without its record and signed again by `Asked` at its
+/// A recorded request of dig or nsupdate, without its record and signed again by `TsigAsked` at its
 /// own Time Signed, carries the same record, MAC and all. Where the owner has the same form, the
 /// octets are the same.
 #[test]
@@ -213,7 +213,7 @@ fn a_request_of_dig_or_nsupdate_signed_again_here_is_the_same() {
             continue;
         }
         let mut ours = tsig::without(&found);
-        Asked::sign(&mut ours, tsig_key(&fixture.key), theirs.time_signed()).unwrap();
+        TsigAsked::sign(&mut ours, tsig_key(&fixture.key), theirs.time_signed()).unwrap();
         let mine = tsig::find(&ours).unwrap().unwrap();
         assert_eq!(mine.record(), theirs, "{place}: the record");
         assert_eq!(mine.record().mac(), theirs.mac(), "{place}: the MAC");

@@ -160,9 +160,9 @@ fn update(id: u16) -> Vec<u8> {
 }
 
 /// The update of a client, signed by [`CLIENT_KEY`], and the check of its replies.
-fn client_update() -> (Vec<u8>, Asked) {
+fn client_update() -> (Vec<u8>, TsigAsked) {
     let mut wire = update(CLIENT_ID);
-    let asked = Asked::sign(&mut wire, key(CLIENT_KEY), unix_now()).unwrap();
+    let asked = TsigAsked::sign(&mut wire, key(CLIENT_KEY), unix_now()).unwrap();
     (wire, asked)
 }
 
@@ -430,7 +430,7 @@ async fn a_held_update_goes_signed_by_the_key_of_the_primaries() {
 }
 
 /// A foreign update goes as it came but its ID, over UDP and over TCP, and the reply comes back as
-/// the primary sent it. The client checks it with its own `Asked` once its ID is back. Break: strip
+/// the primary sent it. The client checks it with its own `TsigAsked` once its ID is back. Break: strip
 /// the record of the client, relay the reply of another form.
 #[tokio::test]
 async fn a_foreign_update_goes_as_it_came() {
@@ -512,7 +512,7 @@ async fn the_valid_reply_wins() {
         );
         let mut other_key = reply(request, 0, true);
         let mut by_other = update(ID);
-        Asked::sign(&mut by_other, key("other.key."), unix_now()).unwrap();
+        TsigAsked::sign(&mut by_other, key("other.key."), unix_now()).unwrap();
         signer(&by_other, "other.key.")
             .sign(&mut other_key, unix_now())
             .unwrap();

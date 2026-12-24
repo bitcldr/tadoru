@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use dns_proto::tsig::{self, TsigError};
-use tadoru_core::tsig::{Asked, Judged, Replays, ReplyFault, Signed, TsigAlgorithm, judge};
+use tadoru_core::tsig::{Judged, Replays, ReplyFault, Signed, TsigAlgorithm, TsigAsked, judge};
 use tadoru_core::{Transport, TsigKey, TsigKeys};
 
 use super::*;
@@ -99,7 +99,7 @@ fn refusal(wire: &[u8], keys: &TsigKeys, ahead: u64) -> Vec<u8> {
 fn other_key(wire: &[u8], serial: u32) -> Vec<u8> {
     let other = key_of("other.example.test.");
     let mut request = signed(wire).request().to_vec();
-    Asked::sign(&mut request, Arc::clone(&other), unix_now()).unwrap();
+    TsigAsked::sign(&mut request, Arc::clone(&other), unix_now()).unwrap();
     let Judged::Signed(by_other) = judge(
         &request,
         &held(&other),
@@ -129,7 +129,7 @@ fn other_original_id(wire: &[u8], serial: u32) -> Vec<u8> {
     let mut request = signed(wire).request().to_vec();
     let id = u16::from_be_bytes([request[0], request[1]]);
     request[..2].copy_from_slice(&id.wrapping_add(1).to_be_bytes());
-    Asked::sign(&mut request, key(), unix_now()).unwrap();
+    TsigAsked::sign(&mut request, key(), unix_now()).unwrap();
     let mut answer = good(&query_of(wire), serial);
     signed(&request).sign(&mut answer, unix_now()).unwrap();
     answer

@@ -10,7 +10,7 @@ use arc_swap::ArcSwap;
 use dns_proto::Name;
 use dns_proto::transfer::{Limits, Mode, Reader, TransferError, Transferred};
 use pipeline::DnsService;
-use tadoru_core::tsig::{Asked, Replays, StreamCheck};
+use tadoru_core::tsig::{Replays, StreamCheck, TsigAsked};
 use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
 
 /// The zone of these tests: `example.test` with `texts` TXT records of about 1,000 octets each,
@@ -139,8 +139,8 @@ pub(crate) fn now() -> u64 {
 }
 
 /// `query` signed by [`KEY`] with `secret`, and the client side that checks its answer.
-pub(crate) fn signing(mut query: Vec<u8>, secret: &[u8]) -> (Vec<u8>, Asked) {
-    let asked = Asked::sign(&mut query, key(secret), now()).expect("a query this test wrote");
+pub(crate) fn signing(mut query: Vec<u8>, secret: &[u8]) -> (Vec<u8>, TsigAsked) {
+    let asked = TsigAsked::sign(&mut query, key(secret), now()).expect("a query this test wrote");
     (query, asked)
 }
 

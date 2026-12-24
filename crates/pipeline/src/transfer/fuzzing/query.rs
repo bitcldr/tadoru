@@ -16,7 +16,7 @@
 //!   stream every refusal goes out. A dropped query leaves nothing to send.
 //! - An answer to a request that the step refuses is the refusal of the step, with its code and
 //!   its record: the rules of `signature_rules` and of the refusal of the stream mode.
-//! - An answer to a request that passed carries a record that checks with `Asked`, as its client
+//! - An answer to a request that passed carries a record that checks with `TsigAsked`, as its client
 //!   checks it, whoever sent it, whatever path wrote it (a zone, a refusal of a rule, the answer of
 //!   a stranger). Over UDP the answer with its record fits the budget of the request. The answer
 //!   without its record keeps the rules of every answer (`answer_checked`).
@@ -537,7 +537,7 @@ mod tests {
         for (opcode, bits) in [(Opcode::UPDATE, 5u8), (Opcode::NOTIFY, 4)] {
             let mut other = wire(&plain);
             other[2] = (other[2] & 0x87) | (bits << 3);
-            tadoru_core::tsig::Asked::sign(&mut other, Arc::clone(&key), NOW).unwrap();
+            tadoru_core::tsig::TsigAsked::sign(&mut other, Arc::clone(&key), NOW).unwrap();
             let mut data = vec![0, 4, 0xd0];
             data.extend_from_slice(&other);
             assert!(query_input(&data).is_none(), "{opcode:?}");
@@ -548,7 +548,7 @@ mod tests {
         );
         let mut response = wire(&plain);
         response[2] |= 0x80;
-        tadoru_core::tsig::Asked::sign(&mut response, key, NOW).unwrap();
+        tadoru_core::tsig::TsigAsked::sign(&mut response, key, NOW).unwrap();
         let mut data = vec![0, 4, 0xd0];
         data.extend_from_slice(&response);
         assert!(query_input(&data).is_none(), "a response");

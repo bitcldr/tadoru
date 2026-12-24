@@ -4,9 +4,6 @@ alias	crates/query-log/src/frame/rows.rs	super::Kind as FrameKind
 alias	crates/query-log/src/reads.rs	threads::Point as ThreadPoint
 alias	crates/query-log/src/segment.rs	files::Entry as FileEntry
 alias	crates/resolver/src/chase.rs	crate::crypto::testing::Signer as Key
-alias	crates/resolver/src/check_soa.rs	tadoru_core::tsig::Asked as TsigAsked
-alias	crates/resolver/src/transfer.rs	tadoru_core::tsig::Asked as TsigAsked
-alias	crates/resolver/src/xot/exchange.rs	tadoru_core::tsig::Asked as TsigAsked
 alias	tadoru/src/cli/restore.rs	super::restore_pkcs12::Checked as Pkcs12Checked
 query	Above
 query	Asked

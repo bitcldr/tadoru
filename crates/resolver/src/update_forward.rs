@@ -33,7 +33,7 @@ use std::task::Poll;
 
 use dns_proto::tsig::{self, TsigError};
 use dns_proto::{Class, Header, Name, Opcode, Rcode, RecordType, Update, UpdateReply, header_free};
-use tadoru_core::tsig::Asked;
+use tadoru_core::tsig::TsigAsked;
 use tadoru_core::{TsigAlgorithm, TsigKey};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
@@ -181,7 +181,7 @@ struct Prepared {
 /// Who must sign the reply.
 enum Signer {
     /// The key of the primaries, which signed the request.
-    Held(Asked),
+    Held(TsigAsked),
     /// The key of the client, as the TSIG record of the request names it.
     Foreign {
         name: Name<'static>,
@@ -549,7 +549,7 @@ fn prepare(
             let mut view = update;
             with_id(&mut view, id).ok_or(ForwardFailed::Unsent("the update has no header"))?;
             let mut wire = view.clone();
-            let asked = Asked::sign(&mut wire, Arc::clone(&key), clock())
+            let asked = TsigAsked::sign(&mut wire, Arc::clone(&key), clock())
                 .map_err(|_| ForwardFailed::Unsent("the update could not be signed"))?;
             let found = tsig::find(&wire).map_err(|_| ForwardFailed::Unsent("no record"))?;
             let stripped = found.as_ref().map(tsig::without);

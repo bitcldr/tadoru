@@ -27,7 +27,7 @@ use hmac::{Hmac, Mac as _};
 use sha2::Sha256;
 use tadoru_core::Transport;
 use tadoru_core::tsig::{
-    Asked, Judged, Replays, ReplyFault, TsigAlgorithm, TsigKey, TsigKeys, judge,
+    Judged, Replays, ReplyFault, TsigAlgorithm, TsigAsked, TsigKey, TsigKeys, judge,
 };
 
 #[global_allocator]
@@ -112,13 +112,13 @@ fn ninety_nine_long_unsigned_messages_hold_no_copy_and_the_hundredth_fails() {
     request[2] = 0;
     request[6..8].copy_from_slice(&[0, 0]);
     request.truncate(12 + 17);
-    let asked = Asked::sign(&mut request, Arc::clone(&key), NOW).unwrap();
+    let asked = TsigAsked::sign(&mut request, Arc::clone(&key), NOW).unwrap();
     let mut keys = TsigKeys::new();
     keys.add(TsigKey::new(key.name(), key.algorithm(), SECRET).unwrap())
         .unwrap();
     let Judged::Signed(signed) = judge(&request, &keys, &Replays::new(), Transport::Tcp, NOW)
     else {
-        panic!("the request that Asked signed");
+        panic!("the request that TsigAsked signed");
     };
     let mut signer = signed.stream();
     let mut first = short(ID);

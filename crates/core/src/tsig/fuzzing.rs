@@ -7,7 +7,7 @@
 //! one octet. Each message is a valid header with the ID of the request, the question, and records
 //! of the answer section, so each one walks.
 //!
-//! - `judge` passes the request that [`Asked::sign`] signed, at a time inside its Fudge.
+//! - `judge` passes the request that [`TsigAsked::sign`] signed, at a time inside its Fudge.
 //! - The signer signs message k at `s_k` and writes `T_k`, the larger of `s_k` and `T_(k-1)`. The
 //!   check of message k runs at `T_k` plus an offset inside the Fudge.
 //! - A stream with no unsigned message is signed by [`StreamSigner`], and also by the chain of this
@@ -28,7 +28,7 @@ use dns_proto::tsig;
 use dns_proto::{Name, ProtoError};
 
 use super::stream::StreamSigner;
-use super::{Asked, Judged, Replays, ReplyFault, TsigAlgorithm, TsigKey, TsigKeys, judge};
+use super::{Judged, Replays, ReplyFault, TsigAlgorithm, TsigAsked, TsigKey, TsigKeys, judge};
 use crate::Transport;
 
 #[cfg(test)]
@@ -197,7 +197,7 @@ fn record(input: &mut Input<'_>) -> Record {
 
 /// A stream made and signed for a case.
 pub(super) struct Made {
-    pub(super) asked: Asked,
+    pub(super) asked: TsigAsked,
     /// Each message as it goes out.
     pub(super) wires: Vec<Vec<u8>>,
     /// Each message before its signature.
@@ -265,8 +265,8 @@ pub(super) fn made(case: &Case) -> Result<Made, String> {
     );
     let request_time = BASE + u64::from(case.request_time);
     let mut request = header(case.id, 0x00, 0);
-    let asked = Asked::sign(&mut request, Arc::clone(&key), request_time)
-        .map_err(|error| format!("Asked::sign: {error}"))?;
+    let asked = TsigAsked::sign(&mut request, Arc::clone(&key), request_time)
+        .map_err(|error| format!("TsigAsked::sign: {error}"))?;
     let mut keys = TsigKeys::new();
     keys.add(TsigKey::new(key.name(), algorithm, SECRET).map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
@@ -278,7 +278,11 @@ pub(super) fn made(case: &Case) -> Result<Made, String> {
         request_time.saturating_add_signed(case.judge_offset),
     ) {
         Judged::Signed(signed) => signed,
-        other => return Err(format!("judge of the request that Asked signed: {other:?}")),
+        other => {
+            return Err(format!(
+                "judge of the request that TsigAsked signed: {other:?}"
+            ));
+        }
     };
     let request_mac = tsig::find(&request)
         .map_err(|fault| fault.to_string())?
@@ -380,7 +384,7 @@ pub(super) fn check_times(case: &Case, times: &[u64]) -> Vec<u64> {
 /// Each message through a [`super::StreamCheck`] of `asked` at its time, up to the first fault,
 /// then one more message where one is left, which must give `After`, then `finish`.
 pub(super) fn check(
-    asked: &Asked,
+    asked: &TsigAsked,
     wires: &[Vec<u8>],
     checks: &[u64],
     case: &Case,

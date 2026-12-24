@@ -13,7 +13,7 @@ use super::*;
 use crate::update::{UpdateAnswer, UpdateRequest, UpdateResult};
 use dns_proto::tsig::TsigError;
 use dns_proto::{Record, Ttl};
-use tadoru_core::tsig::{Asked as ClientSide, Replays};
+use tadoru_core::tsig::{Replays, TsigAsked};
 use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
 use tokio::sync::mpsc;
 use zone::{NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
@@ -214,7 +214,7 @@ async fn sent(
     ctx: QueryContext,
 ) -> Sent {
     let check = signer.map(|signer| {
-        ClientSide::sign(&mut query, key(signer, TsigAlgorithm::HmacSha256), now())
+        TsigAsked::sign(&mut query, key(signer, TsigAlgorithm::HmacSha256), now())
             .expect("a signature")
     });
     let (sender, out) = answered(service, requests, query, ctx).await;
@@ -418,7 +418,7 @@ async fn the_updates_of_nsupdate_signed_by_each_key_reach_the_applier() {
             let mut query = unsigned.clone();
             // Another ID for each copy, so the replay book takes both.
             query[1] = query[1].wrapping_add(u8::try_from(at).expect("a small count"));
-            let asked = ClientSide::sign(&mut query, Arc::clone(&signer), now()).expect("signed");
+            let asked = TsigAsked::sign(&mut query, Arc::clone(&signer), now()).expect("signed");
             let (sender, out) =
                 answered(&service, &mut requests, query, from(CLIENT, transport)).await;
             let sender = sender.unwrap_or_else(|| panic!("{}: no request", path.display()));
@@ -632,7 +632,7 @@ async fn a_replayed_update_reaches_the_applier_once() {
     let (service, mut requests) =
         served(vec![rule(&[], &[KEY], &["*.example.test"], of_a(), true)]);
     let mut query = adding("a.example.test.");
-    ClientSide::sign(&mut query, key(KEY, TsigAlgorithm::HmacSha256), now()).expect("signed");
+    TsigAsked::sign(&mut query, key(KEY, TsigAlgorithm::HmacSha256), now()).expect("signed");
     let first = answered(
         &service,
         &mut requests,

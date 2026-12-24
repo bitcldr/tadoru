@@ -322,7 +322,7 @@ async fn a_fresh_resend_goes_while_its_first_waits_after_its_step() {
     let body = update();
     let (wire, _) = signed(body.clone(), HELD);
     let mut fresh = body;
-    Asked::sign(
+    TsigAsked::sign(
         &mut fresh,
         Arc::new(tsig_key(HELD, SECRET)),
         crate::tsig::unix_now() + 1,

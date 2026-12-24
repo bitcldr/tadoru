@@ -36,7 +36,7 @@ mod testing {}
 mod tests;
 
 pub use algorithm::TsigAlgorithm;
-pub use asked::Asked;
+pub use asked::TsigAsked;
 pub use fault::TsigFileFault;
 pub use judge::{Foreign, Judged, judge};
 pub use key::{TsigKey, TsigKeyProblem, TsigKeys, TsigNotAdded};

@@ -30,7 +30,7 @@ use dns_proto::{
     Class, Expire, Header, MAX_MESSAGE_LEN, Message, Name, Padding, ProtoError, Question, RData,
     Rcode, Record, RecordType, Soa, Ttl,
 };
-use tadoru_core::tsig::Asked as TsigAsked;
+use tadoru_core::tsig::TsigAsked;
 use tadoru_core::{Destination, TsigKey};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::Instant;

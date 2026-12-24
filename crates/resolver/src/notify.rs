@@ -14,7 +14,7 @@ use std::time::Duration;
 use dns_proto::notify::Notify;
 use dns_proto::{Name, ProtoError, Rcode, Record};
 use tadoru_core::TsigKey;
-use tadoru_core::tsig::{Asked, ReplyFault};
+use tadoru_core::tsig::{ReplyFault, TsigAsked};
 use tokio::time::Instant;
 
 use crate::client::{
@@ -48,7 +48,7 @@ pub enum NotifyOutcome {
     Unreachable,
     /// No source address of the family, the socket could not be made, or a send failed.
     Failed(UpstreamError),
-    /// The key could not sign the request, so nothing went out. `Asked::sign` refuses only a
+    /// The key could not sign the request, so nothing went out. `TsigAsked::sign` refuses only a
     /// message that this round cannot write, or a clock past the 48 bits of Time Signed.
     NotSigned(ProtoError),
 }
@@ -108,7 +108,7 @@ impl UpstreamClient {
         clock: impl Fn() -> u64,
     ) -> NotifyExchange {
         let mut dropped = None;
-        let room = key.as_deref().map_or(0, |key| Asked::room(key, apex));
+        let room = key.as_deref().map_or(0, |key| TsigAsked::room(key, apex));
         let request = Notify::new(transaction_id(), apex, soa, room);
         let _place = match self.budget().acquire() {
             Ok(place) => place,
@@ -130,7 +130,7 @@ impl UpstreamClient {
         }
         // Signed once, so each send carries the same octets and the ID that the record holds.
         let mut wire = request.wire().to_vec();
-        let asked = match key.map(|key| Asked::sign(&mut wire, key, clock())) {
+        let asked = match key.map(|key| TsigAsked::sign(&mut wire, key, clock())) {
             None => None,
             Some(Ok(asked)) => Some(asked),
             Some(Err(error)) => return ended(NotifyOutcome::NotSigned(error), 0, dropped),

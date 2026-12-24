@@ -280,7 +280,7 @@ fn forged(forged: Forged, wire: &[u8], id: u16) -> Vec<u8> {
         Forged::OtherKey => {
             let other = key_of("other.example.test.", TsigAlgorithm::HmacSha256);
             let mut request = Signed::request(&signed(wire, &keys)).to_vec();
-            Asked::sign(&mut request, Arc::clone(&other), now).unwrap();
+            TsigAsked::sign(&mut request, Arc::clone(&other), now).unwrap();
             signed_reply(&signed(&request, &held(&other)), id, now)
         }
         Forged::Mac => {
@@ -294,7 +294,7 @@ fn forged(forged: Forged, wire: &[u8], id: u16) -> Vec<u8> {
         Forged::OriginalId => {
             let mut request = Signed::request(&signed(wire, &keys)).to_vec();
             request[..2].copy_from_slice(&id.wrapping_add(1).to_be_bytes());
-            Asked::sign(&mut request, key(), now).unwrap();
+            TsigAsked::sign(&mut request, key(), now).unwrap();
             signed_reply(&signed(&request, &keys), id, now)
         }
         Forged::Stale => signed_reply(&signed(wire, &keys), id, now - 301),
@@ -371,15 +371,20 @@ async fn the_round_keeps_the_first_fault_that_it_dropped() {
 /// The round checks a reply as it came, and a check of the NOTIFY can also run on the reply without
 /// its TSIG record. The two give the same verdict on every reply of the tests above and on the
 /// signed control: the same code, or the same refusal, of `Notify::check_reply`, and so the same
-/// acceptance beside `Asked::check_reply`. The record is the last record, and it is no OPT record.
+/// acceptance beside `TsigAsked::check_reply`. The record is the last record, and it is no OPT record.
 /// Break: a check of the NOTIFY that reads a TSIG record as an OPT record.
 #[test]
 fn the_check_of_the_notify_reads_a_reply_as_it_reads_it_without_its_record() {
     let now = unix_now();
     let key = key();
-    let request = Notify::new(0x2b1c, &apex(), Some(&soa(7)), Asked::room(&key, &apex()));
+    let request = Notify::new(
+        0x2b1c,
+        &apex(),
+        Some(&soa(7)),
+        TsigAsked::room(&key, &apex()),
+    );
     let mut wire = request.wire().to_vec();
-    let asked = Asked::sign(&mut wire, Arc::clone(&key), now).unwrap();
+    let asked = TsigAsked::sign(&mut wire, Arc::clone(&key), now).unwrap();
     let id = request.id();
     let keys = held(&key);
     let refused = |keys: &TsigKeys, at: u64| {
@@ -559,7 +564,7 @@ async fn the_hint_goes_in_only_where_the_signed_notify_fits() {
     let fits = |size: usize| {
         let apex = apex_of(size);
         let hinted = Notify::new(0, &apex, Some(&soa_at(&apex)), 0).wire().len();
-        hinted + Asked::room(&edge_key, &apex) <= NOTIFY_LIMIT
+        hinted + TsigAsked::room(&edge_key, &apex) <= NOTIFY_LIMIT
     };
     let edge = (14..=255)
         .rev()

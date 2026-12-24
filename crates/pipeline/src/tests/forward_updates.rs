@@ -15,7 +15,7 @@ use super::*;
 use crate::update::forward::hooks;
 use dns_proto::tsig as wire_tsig;
 use tadoru_core::destination::DnsListener;
-use tadoru_core::tsig::{Asked, Judged, Replays, judge};
+use tadoru_core::tsig::{Judged, Replays, TsigAsked, judge};
 use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
 use tokio::net::UdpSocket;
 use tokio::sync::{Barrier, mpsc, watch};
@@ -202,8 +202,8 @@ fn update() -> Vec<u8> {
 }
 
 /// `update` signed by the key `key` of [`SECRET`], and its check of the replies.
-fn signed(mut update: Vec<u8>, key: &str) -> (Vec<u8>, Asked) {
-    let asked = Asked::sign(
+fn signed(mut update: Vec<u8>, key: &str) -> (Vec<u8>, TsigAsked) {
+    let asked = TsigAsked::sign(
         &mut update,
         Arc::new(tsig_key(key, SECRET)),
         crate::tsig::unix_now(),
@@ -517,7 +517,7 @@ async fn a_held_key_that_fails_keeps_its_refusal() {
     let service = service(&Secondary::of(vec![primary.address]));
     let mut wire = update();
     let other = TsigKey::new(&name(HELD), TsigAlgorithm::HmacSha512, SECRET).expect("a key");
-    Asked::sign(&mut wire, Arc::new(other), crate::tsig::unix_now()).expect("a signature");
+    TsigAsked::sign(&mut wire, Arc::new(other), crate::tsig::unix_now()).expect("a signature");
     let (_, out) = ask(&service, &wire, ctx(Transport::Tcp)).await;
     assert_eq!(tsig_error(&out), Some(wire_tsig::TsigError::BADKEY));
     let (mut wire, _) = signed(update(), HELD);

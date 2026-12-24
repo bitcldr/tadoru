@@ -42,14 +42,14 @@ pub(super) mod tests;
 
 /// A request that this server signed, and what the check of its answer needs: the key, the MAC of
 /// the request as it went out, and its ID. Its print holds the key name and the ID, never the MAC.
-pub struct Asked {
+pub struct TsigAsked {
     key: Arc<TsigKey>,
     request_mac: Box<[u8]>,
     /// The header ID of the request at its signature, which is its Original ID too.
     original_id: u16,
 }
 
-impl Asked {
+impl TsigAsked {
     /// Sign `message` with `key` at `now`, seconds since 1970, and keep its MAC.
     ///
     /// The record names the key, the algorithm by its name on the wire, Time Signed `now`, Fudge
@@ -290,10 +290,10 @@ fn server_time(other_data: &[u8]) -> Option<u64> {
 }
 
 /// The key name and the ID, never the request MAC.
-impl std::fmt::Debug for Asked {
+impl std::fmt::Debug for TsigAsked {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("Asked")
+            .debug_struct("TsigAsked")
             .field("key", &format_args!("{}", self.key.name()))
             .field("algorithm", &self.key.algorithm())
             .field("original_id", &self.original_id)

@@ -71,7 +71,7 @@ use tokio::time::Instant;
 
 use dns_proto::transfer::Bound;
 use tadoru_core::tsig::testing::{asked_for_tests, stream_for_tests};
-use tadoru_core::tsig::{Asked, Judged, Replays, ReplyFault, TsigAlgorithm, judge};
+use tadoru_core::tsig::{Judged, Replays, ReplyFault, TsigAlgorithm, TsigAsked, judge};
 use tadoru_core::{Transport, TsigKey, TsigKeys};
 
 use super::{Received, TransferAsk, TransferFailed};
@@ -223,7 +223,7 @@ struct Served {
     id: u16,
     frames: Vec<Vec<u8>>,
     rest: Vec<u8>,
-    asked: Option<(Asked, u64)>,
+    asked: Option<(TsigAsked, u64)>,
 }
 
 impl Served {
@@ -577,7 +577,7 @@ fn signable(input: &Input<'_>) -> bool {
     query.edns = None;
     let mut wire = Vec::new();
     if query.write(&mut wire).is_err()
-        || Asked::sign(&mut wire, Arc::clone(&key), input_now()).is_err()
+        || TsigAsked::sign(&mut wire, Arc::clone(&key), input_now()).is_err()
     {
         return false;
     }

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use dns_proto::tsig::{self, Tsig};
 use dns_proto::{Name, ProtoError};
 
-use super::{Asked, Signed, TsigKey};
+use super::{Signed, TsigAsked, TsigKey};
 
 /// The Fudge of every record of the chain.
 const FUDGE: u16 = 300;
@@ -39,10 +39,10 @@ pub fn stream_for_tests(
 /// the TSIG record of `request` as it went out. `None` where `request` carries no record that
 /// reads.
 #[cfg(any(test, fuzzing, all(debug_assertions, feature = "test-support")))]
-pub fn asked_for_tests(request: &[u8], key: Arc<TsigKey>) -> Option<Asked> {
+pub fn asked_for_tests(request: &[u8], key: Arc<TsigKey>) -> Option<TsigAsked> {
     let found = tsig::find(request).ok()??;
     let record = found.record();
-    Some(Asked::of_parts(
+    Some(TsigAsked::of_parts(
         key,
         Box::from(record.mac()),
         record.original_id(),

@@ -4,7 +4,7 @@
 //!
 //! The service of these tests holds one key, `xfr.example.test.` of `hmac-sha256`, and the zone
 //! `example.test.`, which `192.0.2.1` may transfer. Each request is signed by the client side of
-//! `tadoru-core`, [`ClientSide::sign`], at the time of the wall clock, as a peer signs it.
+//! `tadoru-core`, [`TsigAsked::sign`], at the time of the wall clock, as a peer signs it.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::*;
 use dns_proto::Header;
 use dns_proto::tsig::{Tsig, TsigError};
-use tadoru_core::tsig::{Asked as ClientSide, Replays};
+use tadoru_core::tsig::{Replays, TsigAsked};
 use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
 
 /// The secret of every key of these tests, 32 octets.
@@ -129,7 +129,7 @@ fn request(opcode: Opcode, name: &str, qtype: RecordType, opt: bool) -> Vec<u8> 
 
 /// `unsigned` signed by `key` at `at`.
 pub(crate) fn signed_by(mut unsigned: Vec<u8>, key: &Arc<TsigKey>, at: u64) -> Vec<u8> {
-    ClientSide::sign(&mut unsigned, Arc::clone(key), at).expect("a signature");
+    TsigAsked::sign(&mut unsigned, Arc::clone(key), at).expect("a signature");
     unsigned
 }
 
@@ -511,15 +511,15 @@ async fn unsigned_shape(asked: Asking, transport: Transport) -> String {
 }
 
 /// `unsigned` signed by `key` now, and the client side that checks its answer.
-fn checked_by(mut unsigned: Vec<u8>, key: &Arc<TsigKey>) -> (Vec<u8>, ClientSide) {
-    let client = ClientSide::sign(&mut unsigned, Arc::clone(key), now()).expect("a signature");
+fn checked_by(mut unsigned: Vec<u8>, key: &Arc<TsigKey>) -> (Vec<u8>, TsigAsked) {
+    let client = TsigAsked::sign(&mut unsigned, Arc::clone(key), now()).expect("a signature");
     (unsigned, client)
 }
 
 /// That `answered` is what a signed request of a passing cell gets: the answer of `control`, the
 /// same request unsigned, signed and checked by `client`. A transfer of a signed request streams
 /// with its seal, and its first message, signed by the seal, checks as the first of a stream.
-fn passes(answered: &(Streamed, Vec<u8>), control: &str, client: &ClientSide, cell: &str) {
+fn passes(answered: &(Streamed, Vec<u8>), control: &str, client: &TsigAsked, cell: &str) {
     assert_eq!(shape(answered), control, "{cell}");
     match answered {
         (Streamed::Once(Response::Answered), out) => {

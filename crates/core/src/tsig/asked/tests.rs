@@ -1,4 +1,4 @@
-//! The tests of `Asked`: the signature of a request, and the check of its reply, step by step,
+//! The tests of `TsigAsked`: the signature of a request, and the check of its reply, step by step,
 //! each fault beside the good reply. Every RCODE and TSIG error is a number of RFC 1035 and RFC
 //! 8945, written by hand. The helpers here serve the tests of a stream too.
 
@@ -7,7 +7,7 @@ use std::sync::Arc;
 use dns_proto::Name;
 use dns_proto::tsig::{self, Tsig, TsigError, TsigFault};
 
-use super::Asked;
+use super::TsigAsked;
 use crate::Transport;
 use crate::tsig::mac::TsigHmac;
 use crate::tsig::{Judged, Replays, ReplyFault, Signed, TsigAlgorithm, TsigKey, TsigKeys, judge};
@@ -45,17 +45,17 @@ pub(in crate::tsig) fn request(id: u16, qtype: u16) -> Vec<u8> {
     wire
 }
 
-/// A request of `key` for an AXFR, signed at `now` by `Asked`, and the `Signed` of the server
+/// A request of `key` for an AXFR, signed at `now` by `TsigAsked`, and the `Signed` of the server
 /// that judged it at the same time.
-pub(in crate::tsig) fn exchange(key: &Arc<TsigKey>, now: u64) -> (Asked, Signed) {
+pub(in crate::tsig) fn exchange(key: &Arc<TsigKey>, now: u64) -> (TsigAsked, Signed) {
     let mut wire = request(ID, 252);
-    let asked = Asked::sign(&mut wire, Arc::clone(key), now).expect("a request that signs");
+    let asked = TsigAsked::sign(&mut wire, Arc::clone(key), now).expect("a request that signs");
     let mut keys = TsigKeys::new();
     keys.add(TsigKey::new(key.name(), key.algorithm(), SECRET).expect("the same key"))
         .expect("a key that the set takes");
     match judge(&wire, &keys, &Replays::new(), Transport::Tcp, now) {
         Judged::Signed(signed) => (asked, signed),
-        other => panic!("the request that Asked signed: {other:?}"),
+        other => panic!("the request that TsigAsked signed: {other:?}"),
     }
 }
 
@@ -198,7 +198,7 @@ pub(in crate::tsig) fn layout(wire: &[u8]) -> Layout {
 }
 
 /// The request MAC that `asked` keeps, read from its print-free field.
-fn request_mac(asked: &Asked) -> Vec<u8> {
+fn request_mac(asked: &TsigAsked) -> Vec<u8> {
     asked.request_mac.to_vec()
 }
 
@@ -208,7 +208,7 @@ fn changed(wire: &[u8], at: usize, mask: u8) -> Vec<u8> {
     wire
 }
 
-/// A request signed by `Asked` passes `judge` for each algorithm, carries the fields of RFC 8945
+/// A request signed by `TsigAsked` passes `judge` for each algorithm, carries the fields of RFC 8945
 /// section 5.1, and a MAC of `mac_len` octets.
 #[test]
 fn a_request_that_asked_signs_passes_judge_for_each_algorithm() {
@@ -216,7 +216,7 @@ fn a_request_that_asked_signs_passes_judge_for_each_algorithm() {
         let key = key_of(KEY, algorithm);
         let mut wire = request(ID, 6);
         let before = wire.clone();
-        let asked = Asked::sign(&mut wire, Arc::clone(&key), NOW).unwrap();
+        let asked = TsigAsked::sign(&mut wire, Arc::clone(&key), NOW).unwrap();
         let found = tsig::find(&wire).unwrap().unwrap();
         let record = found.record();
         assert_eq!(tsig::without(&found), before, "{algorithm:?}");
@@ -252,28 +252,28 @@ fn a_request_that_cannot_be_signed_stays_as_it_was() {
     let mut full = request(ID, 6);
     full[10..12].copy_from_slice(&u16::MAX.to_be_bytes());
     let before = full.clone();
-    assert!(Asked::sign(&mut full, key(), NOW).is_err());
+    assert!(TsigAsked::sign(&mut full, key(), NOW).is_err());
     assert_eq!(full, before, "an ARCOUNT of 65,535");
 
     let mut long = request(ID, 6);
     long.resize(65_500, 0);
     let before = long.clone();
-    assert!(Asked::sign(&mut long, key(), NOW).is_err());
+    assert!(TsigAsked::sign(&mut long, key(), NOW).is_err());
     assert_eq!(long, before, "a message that does not fit");
 
     let mut short = vec![0x12, 0x34, 0];
-    assert!(Asked::sign(&mut short, key(), NOW).is_err());
+    assert!(TsigAsked::sign(&mut short, key(), NOW).is_err());
     assert_eq!(short, [0x12, 0x34, 0], "a message shorter than a header");
 
     let mut late = request(ID, 6);
     let before = late.clone();
-    assert!(Asked::sign(&mut late, key(), Tsig::MAX_TIME + 1).is_err());
+    assert!(TsigAsked::sign(&mut late, key(), Tsig::MAX_TIME + 1).is_err());
     assert_eq!(late, before, "a time past 48 bits");
 
     let mut unkeyed = request(ID, 6);
     let before = unkeyed.clone();
     let key = key();
-    let error = Asked::sign_with(
+    let error = TsigAsked::sign_with(
         &mut unkeyed,
         Arc::clone(&key),
         NOW,
@@ -618,7 +618,7 @@ fn notify_of(apex: &Name<'_>) -> Vec<u8> {
     wire
 }
 
-/// `Asked::room` is the exact octets that `Asked::sign` adds, for each of the nine algorithms: a
+/// `TsigAsked::room` is the exact octets that `TsigAsked::sign` adds, for each of the nine algorithms: a
 /// key name that points into the question, one that shares nothing with it, and the longest key
 /// name of 128 octets. So a NOTIFY that keeps this room for its hint keeps no octet too few or too
 /// many. Break: the room without the MAC.
@@ -631,9 +631,9 @@ fn the_room_is_the_octets_that_the_signature_adds() {
             let key = key_of(key_name, algorithm);
             let mut wire = notify_of(&apex);
             let before = wire.len();
-            Asked::sign(&mut wire, Arc::clone(&key), NOW).expect("a NOTIFY that signs");
+            TsigAsked::sign(&mut wire, Arc::clone(&key), NOW).expect("a NOTIFY that signs");
             assert_eq!(
-                Asked::room(&key, &apex),
+                TsigAsked::room(&key, &apex),
                 wire.len() - before,
                 "{algorithm:?} {key_name}"
             );
@@ -642,7 +642,7 @@ fn the_room_is_the_octets_that_the_signature_adds() {
     let shared = key_of("xfr.example.test.", TsigAlgorithm::HmacSha256);
     let apart = key_of("key.other.", TsigAlgorithm::HmacSha256);
     assert!(
-        Asked::room(&shared, &apex) < Asked::room(&apart, &apex),
+        TsigAsked::room(&shared, &apex) < TsigAsked::room(&apart, &apex),
         "a key name that points into the question takes less room"
     );
 }

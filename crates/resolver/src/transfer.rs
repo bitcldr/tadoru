@@ -29,7 +29,7 @@ use dns_proto::transfer::{Bound, Limits, Mode, Reader, Step, TransferError, Tran
 use dns_proto::{
     Class, Edns, Expire, Message, Name, Question, RData, Rcode, Record, RecordType, Soa, Ttl,
 };
-use tadoru_core::tsig::{Asked as TsigAsked, ReplyFault, StreamCheck};
+use tadoru_core::tsig::{ReplyFault, StreamCheck, TsigAsked};
 use tadoru_core::{Destination, TsigKey};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;

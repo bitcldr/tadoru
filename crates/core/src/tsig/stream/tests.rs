@@ -9,12 +9,12 @@ use dns_proto::tsig::{self, TsigError};
 use crate::tsig::asked::tests::{
     Fields, ID, KEY, NOW, body, exchange, key, key_of, layout, mac_of, name,
 };
-use crate::tsig::{Asked, ReplyFault, Signed, TsigAlgorithm, TsigKey};
+use crate::tsig::{ReplyFault, Signed, TsigAlgorithm, TsigAsked, TsigKey};
 
 /// What a check of `wires` at `times` gave: the first fault and its message, and `finish`.
 type Outcome = (Option<(usize, ReplyFault)>, Result<(), ReplyFault>);
 
-fn run(asked: &Asked, wires: &[Vec<u8>], times: &[u64]) -> Outcome {
+fn run(asked: &TsigAsked, wires: &[Vec<u8>], times: &[u64]) -> Outcome {
     let mut stream = asked.stream();
     let mut fault = None;
     for (index, (wire, &now)) in wires.iter().zip(times).enumerate() {
@@ -369,7 +369,7 @@ fn an_owner_pointer_to_another_copy_of_the_name_checks() {
     let key = key_of("x.", TsigAlgorithm::HmacSha256);
     let mut request = ID.to_be_bytes().to_vec();
     request.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, b'x', 0, 0, 252, 0, 1]);
-    let asked = Asked::sign(&mut request, Arc::clone(&key), NOW).unwrap();
+    let asked = TsigAsked::sign(&mut request, Arc::clone(&key), NOW).unwrap();
     let mut keys = crate::tsig::TsigKeys::new();
     keys.add(
         TsigKey::new(

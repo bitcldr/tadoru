@@ -60,7 +60,7 @@ use dns_proto::notify::{NotifyError, Received};
 use dns_proto::tsig::TsigError;
 use dns_proto::{Header, Message, MessageKind, Name, Opcode, Rcode};
 #[cfg(any(fuzzing, debug_assertions))]
-use tadoru_core::tsig::Asked;
+use tadoru_core::tsig::TsigAsked;
 use tadoru_core::tsig::{Judged, Replays, TsigRefusal};
 use tadoru_core::{TsigAlgorithm, TsigKey, TsigKeys};
 
@@ -477,7 +477,7 @@ impl Verdict {
 /// - An answer with the code of a signed refusal, BADTIME or BADTRUNC, names the key, the Original
 ///   ID and the error of the refusal, with a MAC that checks over the request MAC. A BADTIME
 ///   carries the time of the service, [`NOW`], in 6 octets of Other Data. A client stops at the
-///   error before the MAC, so this check is [`Asked::check_refusal`], not the check of a client.
+///   error before the MAC, so this check is [`TsigAsked::check_refusal`], not the check of a client.
 /// - An answer with the code of an unsigned refusal, BADKEY or BADSIG, carries the record of the
 ///   request as it came, with the error of the refusal, no MAC and no Other Data.
 /// - No other answer carries a record.
@@ -579,7 +579,7 @@ pub(crate) fn asked_of(
     query: &[u8],
     request: Option<&dns_proto::tsig::Found<'_>>,
     out: &[u8],
-) -> Result<(Asked, Vec<u8>), String> {
+) -> Result<(TsigAsked, Vec<u8>), String> {
     let request = request.ok_or_else(|| String::from("a signed request with no record"))?;
     let key = key().ok_or_else(|| String::from("the key of the mode does not build"))?;
     let asked = tadoru_core::tsig::testing::asked_for_tests(query, Arc::new(key))
@@ -817,7 +817,7 @@ mod tests {
     fn signed_at(at: u64) -> Vec<u8> {
         let mut query = notify(0x2400, "key.test", None, None, false);
         let key = Arc::new(key().unwrap());
-        tadoru_core::tsig::Asked::sign(&mut query, key, at).unwrap();
+        tadoru_core::tsig::TsigAsked::sign(&mut query, key, at).unwrap();
         query
     }
 
