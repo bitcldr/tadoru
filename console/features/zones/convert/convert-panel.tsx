@@ -14,12 +14,12 @@ import { Textarea } from "@/components/ui/textarea"
 import type { Problem } from "@/lib/api/problem"
 import type { ConvertZone, ZoneRow } from "@/lib/api/zones"
 import { writeView, type WriteView } from "@/lib/drafts/write"
-import { problemText } from "@/lib/feedback/problem-message"
 import type { Phrase } from "@/lib/phrase"
 import { withoutFinalDot } from "@/lib/record-line"
 import { ListField } from "@/features/zones/list-field"
 import { SchemeChoice } from "@/features/zones/scheme-choice"
-import { addressesIdOf, StubServers } from "@/features/zones/stub/stub-servers"
+import { addressesIdOf, refusedIdOf, StubServers } from "@/features/zones/stub/stub-servers"
+import { fieldRefusal, refusedRow } from "@/features/zones/outcome"
 import { noTagProblem } from "@/features/zones/remove"
 import { needsAddresses } from "@/features/zones/view"
 import {
@@ -256,13 +256,13 @@ function ConvertForm({ convert, zone, name, tag, ids, blocked, download, onRevie
     // A refusal of the check at a field goes under that field.
     if (check?.kind === "refused" && check.place.kind === "field") {
       setShown({ problem: check.problem, place: check.place })
-      focusOn(fieldTarget(check.place))
+      focusOn(fieldTarget(check.problem, check.place))
     }
     setCheck(null)
     go(writeView(view, { kind: "back" }))
   }
 
-  function fieldTarget(place: ConvertPlace): string {
+  function fieldTarget(problem: Problem, place: ConvertPlace): string {
     if (place.kind === "above") return PROBLEM_ID
     switch (place.field) {
       case "id":
@@ -272,8 +272,10 @@ function ConvertForm({ convert, zone, name, tag, ids, blocked, download, onRevie
         return ids_.primaries
       case "addresses":
         return ids_.addresses
-      case "servers":
-        return `${ids_.servers}-error`
+      case "servers": {
+        const server = refusedRow(problem, draft.servers)
+        return server === null ? `${ids_.servers}-error` : refusedIdOf(SERVER_ID, server)
+      }
       case "serial":
         return `${id}-serial-error`
     }
@@ -295,7 +297,7 @@ function ConvertForm({ convert, zone, name, tag, ids, blocked, download, onRevie
         setShown({ problem: step.problem, place: step.place })
         setCheck(null)
         go(writeView(view, { kind: "back" }))
-        return focusOn(fieldTarget(step.place))
+        return focusOn(fieldTarget(step.problem, step.place))
       case "review":
         return setSent({ kind: "problem", problem: step.problem })
       case "stale":
@@ -366,7 +368,12 @@ function ConvertForm({ convert, zone, name, tag, ids, blocked, download, onRevie
   }
 
   const placed = (field: Exclude<ConvertPlace, { kind: "above" }>["field"]) =>
-    shown !== null && shown.place.kind === "field" && shown.place.field === field ? problemText(shown.problem, t) : null
+    shown !== null && shown.place.kind === "field" && shown.place.field === field
+      ? fieldRefusal(shown.problem, [], t)
+      : null
+  // The words about one server stand in its row, and those about the whole list under the rows.
+  const serversError = placed("servers")
+  const server = shown === null || serversError === null ? null : refusedRow(shown.problem, draft.servers)
   const above = shown !== null && shown.place.kind === "above" ? shown.problem : null
   const targets = targetsOf(opened)
   const hint = journalHint(zone)
@@ -434,15 +441,16 @@ function ConvertForm({ convert, zone, name, tag, ids, blocked, download, onRevie
                 onServers={(servers) => setDraft({ ...draft, servers })}
                 idPrefix={SERVER_ID}
                 missing={missing}
+                refusal={server === null || serversError === null ? null : { ...server, text: serversError }}
               />
-              {placed("servers") === null ? null : (
+              {serversError === null || server !== null ? null : (
                 <p
                   id={`${ids_.servers}-error`}
                   tabIndex={-1}
                   role="alert"
                   className="text-crimson text-sm outline-none"
                 >
-                  {placed("servers")}
+                  {serversError}
                 </p>
               )}
             </div>

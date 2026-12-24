@@ -184,6 +184,50 @@ test("a refusal of the primaries goes back to the form, under Primaries, with th
   assert.ok(within(panel).getByText(/the list is empty/) !== null)
 })
 
+test("an address of a server that does not read goes under the addresses of its row after Back, with its number", async () => {
+  const detail = "not an address"
+  playServer(LEARNED, {
+    check: () =>
+      problem(422, {
+        type: "/problems/unreadable-body",
+        title: "Not read",
+        detail,
+        setting: "servers[0].addresses[1]",
+      }),
+  })
+  renderPage(ZonePage, { route: "zones/$id", at: "/zones/corp/" })
+  const { user, panel } = await openPanel("corp.example")
+  await user.click(within(panel).getByRole("radio", { name: words("zones.convert.target.listed") }))
+  const addresses = () => within(panel).getByRole("textbox", { name: words("zones.stub.serverAddresses") })
+  await user.type(addresses(), "{Enter}10.0.0.300")
+  await user.click(within(panel).getByRole("button", { name: words("settings.review") }))
+  await screen.findByText(words("zones.convert.check.refused"))
+  await user.click(screen.getByRole("button", { name: words("feedback.back") }))
+  await waitFor(() => assert.equal(document.activeElement?.id, addresses().id))
+  assert.equal(addresses().getAttribute("aria-invalid"), "true")
+  assert.equal(within(panel).getAllByText(`Not read. Entry 2: ${detail}`).length, 1)
+  await user.type(addresses(), "{Backspace}")
+  assert.equal(addresses().getAttribute("aria-invalid"), null)
+  assert.equal(within(panel).queryAllByText(new RegExp(detail)).length, 0)
+})
+
+test("an address of a new primary that does not read shows under its field with its number", async () => {
+  playServer(LEARNED, {
+    check: () =>
+      problem(422, { type: "/problems/unreadable-body", title: "Not read", detail: "why", setting: "addresses[1]" }),
+  })
+  renderPage(ZonePage, { route: "zones/$id", at: "/zones/corp/" })
+  const { user, panel } = await openPanel("corp.example")
+  await user.click(within(panel).getByRole("radio", { name: words("zones.convert.target.primary") }))
+  const addresses = () => within(panel).getByRole("textbox", { name: words("zones.addresses") })
+  await user.type(addresses(), "10.0.0.1{Enter}10.0.0.300")
+  await user.click(within(panel).getByRole("button", { name: words("settings.review") }))
+  await screen.findByText(words("zones.convert.check.refused"))
+  await user.click(screen.getByRole("button", { name: words("feedback.back") }))
+  await waitFor(() => assert.equal(document.activeElement?.id, addresses().id))
+  assert.equal(within(panel).getAllByText("Not read. Entry 2: why").length, 1)
+})
+
 test("a refusal of the id holds its words under Id", async () => {
   const detail = "home holds a journal. Name a new id"
   playServer(PRIMARY, {

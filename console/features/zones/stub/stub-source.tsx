@@ -18,7 +18,7 @@ type StubSourceProps = {
   onDraft: (draft: AddDraft) => void
   // The row of the servers that the dialog refused for want of an address.
   missing: number | null
-  // The row of the servers whose name the server refused, with its words.
+  // The row of the servers whose name or address the server refused, with its words.
   refusal?: ServerRefusal | null
   idPrefix: string
 }

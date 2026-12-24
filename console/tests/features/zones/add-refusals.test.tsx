@@ -78,7 +78,17 @@ test("a refusal of the addresses goes above the fields where the form does not s
   await waitFor(() => assert.equal(focused(), "add-zone-problem"))
 })
 
-// An entry that is no IP address fails before the server reads the zone, so it names no setting.
+test("an address that does not read shows under Addresses with the number of its line", async () => {
+  const { user, drawer, send } = await openAdd("addresses[1]", "/problems/unreadable-body")
+  const field = box(drawer, words("zones.addresses"))
+  await user.type(field, "192.168.1.3{Enter}192.168.1.300")
+  await send()
+  assert.deepEqual(invalid(drawer), [words("zones.addresses")])
+  assert.equal(described(field).includes(`Refused. Entry 2: ${DETAIL}`), true)
+  await waitFor(() => assert.equal(focused(), field.id))
+})
+
+// An older server names no place of a value that does not read.
 test("a refusal of a body that does not read marks no field and goes above the fields", async () => {
   const { user, drawer, send } = await openAdd(undefined, "/problems/unreadable-body")
   await user.type(box(drawer, words("zones.addresses")), "192.168.1.300")
@@ -116,6 +126,28 @@ test("a refusal of the third server marks the third row with a name", async () =
   assert.deepEqual(invalid(drawer), [server(4)])
   assert.equal(described(box(drawer, server(4))).includes(`Refused: ${DETAIL}`), true)
   await waitFor(() => assert.equal(focused(), box(drawer, server(4)).id))
+})
+
+test("an address of a server that does not read marks the addresses of its row, not its name", async () => {
+  const { user, drawer, send } = await openStub("servers[1].addresses[1]")
+  // The names inside the zone have a field for their addresses. The second row has no name.
+  await user.type(box(drawer, server(1)), ".corp.example")
+  await user.type(box(drawer, server(3)), ".corp.example")
+  const addresses = () => within(drawer).getAllByRole("textbox", { name: words("zones.stub.serverAddresses") })
+  const [first, second] = addresses()
+  assert.ok(first && second)
+  await user.type(first, "10.0.0.1")
+  await user.type(second, "10.0.0.2{Enter}10.0.0.300")
+  await send()
+  assert.deepEqual(
+    addresses().map((each) => each.getAttribute("aria-invalid")),
+    [null, "true"],
+  )
+  assert.deepEqual(invalid(drawer), [words("zones.stub.serverAddresses")])
+  assert.equal(described(second).includes(`Refused. Entry 2: ${DETAIL}`), true)
+  await waitFor(() => assert.equal(focused(), second.id))
+  await user.type(second, "{Backspace}")
+  assert.deepEqual(invalid(drawer), [])
 })
 
 // Without the clear, the words would stand at the server that moves into the row.

@@ -13,7 +13,7 @@ import { CatalogScopeFields } from "@/features/zones/catalog-scope-fields"
 import { KindBar } from "@/features/zones/kind-bar"
 import { RecordsChoice } from "@/features/zones/records-choice"
 import { SchemeChoice } from "@/features/zones/scheme-choice"
-import { addressesIdOf, serverNameIdOf } from "@/features/zones/stub/stub-servers"
+import { addressesIdOf, refusedIdOf, type ServerRefusal } from "@/features/zones/stub/stub-servers"
 import { SecondarySource, secondaryFieldId } from "@/features/zones/secondary-source"
 import { StubSource } from "@/features/zones/stub/stub-source"
 import type { Problem } from "@/lib/api/problem"
@@ -34,7 +34,6 @@ import {
   pendingAfterSend,
   missingAddress,
   sentFor,
-  serverRowOf,
   startPending,
   withFile,
   withId,
@@ -44,7 +43,7 @@ import {
   type ZonePending,
 } from "@/features/zones/add"
 import { fileProblem, IMPORT_LIMIT, importProblem, importText } from "@/features/zones/import/import"
-import { fieldRefusal, refusedServer, showsField, type ZoneField, zoneOutcome } from "@/features/zones/outcome"
+import { fieldRefusal, refusedRow, showsField, type ZoneField, zoneOutcome } from "@/features/zones/outcome"
 import { changeOf, runZoneChange, zoneChange } from "@/features/zones/reads"
 import { needsAddresses } from "@/features/zones/view"
 
@@ -131,13 +130,17 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
   const { mutateAsync, reset } = useMutation(zoneChange())
   const [draft, setDraftState] = useState(EMPTY_ADD)
   const [problem, setProblem] = useState<Problem | null>(null)
-  // The words of the server under a field. `row` is the row of a refused server.
-  const [fieldError, setFieldError] = useState<{ field: ZoneField; text: string; row?: number } | null>(null)
+  // The words of the server under a field. `server` is the row and the field of a refused server.
+  const [fieldError, setFieldError] = useState<{
+    field: ZoneField
+    text: string
+    server?: Omit<ServerRefusal, "text">
+  } | null>(null)
   const idError = fieldError?.field === "id" ? fieldError.text : null
   const nameError = fieldError?.field === "name" ? fieldError.text : null
   const nameServerError = fieldError?.field === "nameServer" ? fieldError.text : null
   const addressesError = fieldError?.field === "addresses" ? fieldError.text : null
-  const serverError = fieldError?.row === undefined ? null : { row: fieldError.row, text: fieldError.text }
+  const serverError = fieldError?.server === undefined ? null : { ...fieldError.server, text: fieldError.text }
   const [unknown, setUnknown] = useState(false)
   // The row of the servers that has no address, until the user edits the form.
   const [missing, setMissing] = useState<number | null>(null)
@@ -145,7 +148,7 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
   // that goes moves the rows after it, so the words would stand at another server.
   function setDraft(next: AddDraft) {
     setMissing(null)
-    setFieldError((error) => (error?.row === undefined ? error : null))
+    setFieldError((error) => (error?.server === undefined ? error : null))
     setDraftState(next)
   }
   const nameServerId = useId()
@@ -182,7 +185,9 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
         case "addresses":
           return document.getElementById(addressesId)
         case "server":
-          return document.getElementById(serverNameIdOf(SERVER_ID, fieldError.row ?? 0))
+          return fieldError.server === undefined
+            ? null
+            : document.getElementById(refusedIdOf(SERVER_ID, fieldError.server))
         default:
           return document.getElementById(secondaryFieldId(SECONDARY_ID, fieldError.field))
       }
@@ -259,10 +264,10 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
     switch (result.kind) {
       case "field": {
         // A refusal of a field or a row that the form does not show goes above the fields.
-        const at = refusedServer(result.problem)
-        const row = at === null ? undefined : serverRowOf(draft.servers, at)
-        if (row === null || !showsField(draft, result.field)) above(result.problem)
-        else setFieldError({ field: result.field, text: fieldRefusal(result.problem, lines(draft.primaries), t), row })
+        const { field, problem: refusal } = result
+        const server = refusedRow(refusal, draft.servers) ?? undefined
+        if ((field === "server" && server === undefined) || !showsField(draft, field)) above(refusal)
+        else setFieldError({ field, text: fieldRefusal(refusal, lines(draft.primaries), t), server })
         break
       }
       case "form":

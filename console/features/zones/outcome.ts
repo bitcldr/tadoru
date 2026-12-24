@@ -5,7 +5,7 @@ import type { Problem } from "../../lib/api/problem.ts"
 import { problemMessage, type Translate } from "../../lib/feedback/problem-message.ts"
 import type { Notice } from "../../lib/feedback/toast.ts"
 import type { SentOutcome } from "../../lib/drafts/save.ts"
-import type { AddDraft } from "./add.ts"
+import { type AddDraft, type ServerRow, serverRowOf } from "./add.ts"
 import { needsAddresses } from "./view.ts"
 
 export type ZoneAction = "add" | "remove" | "turnOff" | "turnOn" | "freeze" | "thaw" | "replace"
@@ -16,7 +16,7 @@ export type SecondaryField = "primaries" | "primaryKey" | "zonemd" | "pins" | "c
 export type CatalogField = "memberNames" | "maxMembers"
 // The fields of a new primary that starts empty.
 export type PrimaryField = "nameServer" | "addresses"
-// "server" is the Name of one row of the servers of a static stub (refusedServer).
+// "server" is one row of the servers of a static stub: its Name or its Addresses (refusedServer).
 export type ZoneField = "id" | "name" | "server" | PrimaryField | SecondaryField | CatalogField
 
 export type ZoneResult =
@@ -64,8 +64,8 @@ const FIELDS: ReadonlyMap<string, ZoneField> = new Map([
 
 // The field of the Add dialog that a problem belongs to: Id for `zone-exists`,
 // else the field of its setting. An entry of a list, such as
-// `primary_pins[1]`, belongs to the field of the list, and the name of a server
-// to its row. Every other problem, such as one of the whole list `servers`,
+// `primary_pins[1]`, belongs to the field of the list, and the name or an address
+// of a server to its row. Every other problem, such as one of the whole list `servers`,
 // gives null and shows above the fields.
 export function fieldOfZoneProblem(problem: Problem): ZoneField | null {
   if (problem.type === ZONE_EXISTS) return "id"
@@ -73,11 +73,23 @@ export function fieldOfZoneProblem(problem: Problem): ZoneField | null {
   return FIELDS.get(problem.setting?.replace(/\[.*$/, "") ?? "") ?? null
 }
 
-// The place of the server whose name the problem refuses, in the list that the body sent, from 0:
-// `servers[2].name` gives 2. Null for every other problem.
-export function refusedServer(problem: Problem): number | null {
-  const at = /^servers\[(\d+)\]\.name$/.exec(problem.setting ?? "")?.[1]
-  return at === undefined ? null : Number(at)
+// The field of a row of the servers.
+export type ServerPart = "name" | "addresses"
+
+// The server that the problem refuses, by its place in the list that the body sent, from 0, and the
+// field of its row: `servers[2].name` gives 2 and its Name, and `servers[0].addresses[1]` gives 0 and
+// its Addresses. Null for every other problem.
+export function refusedServer({ setting }: Problem): { at: number; part: ServerPart } | null {
+  const [, at, address] = /^servers\[(\d+)\]\.(?:name|(addresses)(?:\[\d+\])?)$/.exec(setting ?? "") ?? []
+  return at === undefined ? null : { at: Number(at), part: address === undefined ? "name" : "addresses" }
+}
+
+// The row of the form that holds the refused server, and its field. Null for every other problem,
+// and for a server that no row holds.
+export function refusedRow(problem: Problem, rows: readonly ServerRow[]): { row: number; part: ServerPart } | null {
+  const server = refusedServer(problem)
+  const row = server === null ? null : serverRowOf(rows, server.at)
+  return server === null || row === null ? null : { row, part: server.part }
 }
 
 // The sentence of the console for a refusal of a field that only primaries over TLS or QUIC take.
@@ -87,14 +99,14 @@ const PLAIN_PRIMARIES: ReadonlyMap<ZoneField, string> = new Map([
 ])
 
 // The words under a field after a refusal: the title of the problem, the number of the entry where
-// the setting names one of a list, from 1, and the detail. The words of a server stand in its own
-// row, so they have no number. A body with pins or a client certificate
+// the setting ends with one of a list, from 1, and the detail. The words of a server stand in its own
+// row, so they have the number of its address alone. A body with pins or a client certificate
 // gets the same fixed detail for almost each refusal, so the detail alone does not say what is
 // wrong. For the same reason, the console says itself that pins and the client certificate need
 // primaries over TLS or QUIC. `primaries` holds the entries that the body sent.
 export function fieldRefusal(problem: Problem, primaries: readonly string[], t: Translate): string {
   const { title, detail } = problemMessage(problem, t)
-  const at = refusedServer(problem) === null ? /^[^[]*\[(\d+)\]/.exec(problem.setting ?? "")?.[1] : undefined
+  const at = /\[(\d+)\]$/.exec(problem.setting ?? "")?.[1]
   const said =
     detail === undefined
       ? title

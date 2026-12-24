@@ -7,6 +7,7 @@ import { EMPTY_ADD } from "../../../features/zones/add.ts"
 import {
   fieldOfZoneProblem,
   fieldRefusal,
+  refusedRow,
   refusedServer,
   showsField,
   type ZoneAction,
@@ -255,18 +256,39 @@ test("fieldOfZoneProblem of the name server, its addresses and the name of one s
   assert.equal(field("name_server"), "nameServer")
   assert.equal(field("addresses"), "addresses")
   assert.equal(field("servers[2].name"), "server")
-  // The whole list, and a part of a server with no field of its own, show above the fields.
+  assert.equal(field("servers[0].addresses[1]"), "server")
+  assert.equal(field("servers[2].addresses"), "server")
+  // The whole list, and a server with no part, show above the fields.
   assert.equal(field("servers"), null)
   assert.equal(field("servers[2]"), null)
-  assert.equal(field("servers[2].addresses"), null)
+  assert.equal(field("servers[2].addresses[1].port"), null)
 })
 
-test("the words of a refused server have no number, because they stand in its row", () => {
+test("a value that does not read marks the field of its place, and a problem with no place marks none", () => {
+  const field = (setting?: string) => fieldOfZoneProblem(problem(422, "unreadable-body", { setting }))
+  assert.equal(field("addresses[1]"), "addresses")
+  assert.equal(field("max_members"), "maxMembers")
+  assert.equal(field(), null)
+})
+
+test("the words of a refused server have the number of an address, and none for the name of its row", () => {
   const t = (key: string, values: object = {}) => [key, ...Object.values(values)].join("|")
   const refusal = problem(422, "invalid-zone", { title: "T", detail: "D", setting: "servers[2].name" })
-  assert.equal(refusedServer(refusal), 2)
+  assert.deepEqual(refusedServer(refusal), { at: 2, part: "name" })
   assert.equal(fieldRefusal(refusal, [], t), "zones.refusedField|T|D")
+  const address = { ...refusal, setting: "servers[0].addresses[1]" }
+  assert.deepEqual(refusedServer(address), { at: 0, part: "addresses" })
+  assert.equal(fieldRefusal(address, [], t), "zones.refusedEntry|T|D|2")
   assert.equal(refusedServer(problem(422, "invalid-zone", { setting: "primaries[2]" })), null)
+})
+
+test("refusedRow gives the row of the form for a server of the body", () => {
+  const rows = ["a.example", " ", "b.example"].map((name) => ({ name, addresses: "" }))
+  const at = (setting: string) => refusedRow(problem(422, "unreadable-body", { setting }), rows)
+  assert.deepEqual(at("servers[1].addresses[0]"), { row: 2, part: "addresses" })
+  assert.deepEqual(at("servers[0].name"), { row: 0, part: "name" })
+  assert.equal(at("servers[2].name"), null)
+  assert.equal(at("servers"), null)
 })
 
 test("showsField gives the fields of an empty primary and the rows of a listed stub only where the form has them", () => {

@@ -289,12 +289,11 @@ file over a slow link can end in a time-out. Then run `tadoru zone import` on th
 
 If the id is in use or not valid, the words of the server show under "Id". If the name is not valid,
 such as a name with `*` or a name that is too long, its words show under "Name". For a primary zone
-that starts empty, the words also show under "Name server" and "Addresses of the name server". If a
-line is not an IP address, the words show above the fields. For a stub with servers that you list,
-the words about the name of a server show under that server, until you edit the panel. For a
-secondary zone, the words also show under "Primaries", "Shared key of the primaries", "ZONEMD
-check", "Certificate pins of the primaries" and "Show a client certificate to the primaries". For a
-secondary catalog, they also show under "Member names" and "Most members". If the server refuses
+that starts empty, the words also show under "Name server" and "Addresses of the name server". For a
+stub with servers that you list, the words about the name or an address of a server show in the row
+of that server, until you edit the panel. For a secondary zone, the words also show under "Primaries",
+"Shared key of the primaries", "ZONEMD check", "Certificate pins of the primaries" and "Show a client
+certificate to the primaries". For a secondary catalog, they also show under "Member names" and "Most members". If the server refuses
 something else, its words show above the fields. For one line of a list, such as a pin, the words
 give its number, such as "Entry 2". Empty lines do not count. If you set pins or a client
 certificate, the server repeats no part of what you sent, so its words can be general.
