@@ -21,6 +21,7 @@ dependencies = [
  "tokio-rustls",
  "toml",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
