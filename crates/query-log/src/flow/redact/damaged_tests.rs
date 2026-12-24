@@ -219,7 +219,7 @@ fn an_owed_start_past_step_4_pays_the_lists_once() {
     assert!(run.flow().health().rollups_stopped.is_some());
     assert!(paid(&run).is_empty(), "{:?}", paid(&run));
     std::fs::remove_file(&before).unwrap();
-    run.until("the rollups run again", |flow| {
+    run.step_until("the rollups run again", Duration::from_secs(10), |flow| {
         flow.health().rollups_stopped.is_none()
     });
     run.step_until("a pass of the lists", Duration::from_secs(30), |_| {
