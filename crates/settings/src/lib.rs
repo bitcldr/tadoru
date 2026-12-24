@@ -34,6 +34,7 @@ pub mod revision_warnings;
 pub mod rules;
 pub mod serial_number;
 pub mod server;
+pub mod shareable;
 pub mod skipped;
 pub mod telemetry;
 pub mod toml_text;
@@ -609,19 +610,10 @@ pub fn setting_value_of(
         let held =
             |table: Option<&toml::Table>, key: &str| table.is_some_and(|t| t.contains_key(key));
         match names.as_slice() {
-            ["forwarder_timeout_ms"] if !held(Some(&table), "forwarder_timeout_ms") => {
-                let ms = i64::try_from(server.forwarder_timeout().as_millis()).unwrap_or(i64::MAX);
-                return Ok(Some(toml::Value::Integer(ms)));
-            }
-            ["forwarder_retries"] if !held(Some(&table), "forwarder_retries") => {
-                let retries = i64::try_from(server.forwarder_retries()).unwrap_or(i64::MAX);
-                return Ok(Some(toml::Value::Integer(retries)));
-            }
-            ["rate_udp_queries_per_minute"]
-                if !held(Some(&table), "rate_udp_queries_per_minute") =>
-            {
-                let rate = i64::from(server.rate_udp_queries_per_minute());
-                return Ok(Some(toml::Value::Integer(rate)));
+            [key] if !held(Some(&table), key) => {
+                if let Some(value) = taken_from_another(server, key) {
+                    return Ok(Some(toml::Value::Integer(value)));
+                }
             }
             ["zones", "ns_ttl"]
                 if !held(table.get("zones").and_then(toml::Value::as_table), "ns_ttl") =>
@@ -641,6 +633,25 @@ pub fn setting_value_of(
             .ok_or_else(missing)?;
     }
     Ok(Some(value.clone()))
+}
+
+/// The settings of `server.toml` that take the value of another setting where the file leaves them
+/// out, and that the shape of the file then does not write.
+const TAKEN_FROM_ANOTHER: [&str; 3] = [
+    "forwarder_timeout_ms",
+    "forwarder_retries",
+    "rate_udp_queries_per_minute",
+];
+
+/// The value in use of `key` where it is one of [`TAKEN_FROM_ANOTHER`].
+fn taken_from_another(server: &Server, key: &str) -> Option<i64> {
+    let whole = |value: u128| i64::try_from(value).unwrap_or(i64::MAX);
+    match key {
+        "forwarder_timeout_ms" => Some(whole(server.forwarder_timeout().as_millis())),
+        "forwarder_retries" => Some(whole(server.forwarder_retries() as u128)),
+        "rate_udp_queries_per_minute" => Some(i64::from(server.rate_udp_queries_per_minute())),
+        _ => None,
+    }
 }
 
 /// A serializable value as a TOML table.

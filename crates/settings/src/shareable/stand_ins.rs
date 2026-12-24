@@ -1,0 +1,125 @@
+//! The stand-ins of one run: a name or an address gives a label and a number, such as `host-1`.
+
+use std::collections::HashMap;
+use std::net::IpAddr;
+
+use dns_proto::ip_net::IpNet;
+
+/// What a name is the name of, which is the label of its stand-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Kind {
+    Host,
+    /// The suffix of a zone or of a part of the DNS tree.
+    Zone,
+    /// A TSIG key, by its name.
+    Key,
+    /// A network device.
+    Device,
+}
+
+impl Kind {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Zone => "zone",
+            Self::Key => "key",
+            Self::Device => "device",
+        }
+    }
+}
+
+/// What stands for one name or one address, such as `zone-1` or `private4-2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StandIn {
+    label: &'static str,
+    number: u32,
+}
+
+impl std::fmt::Display for StandIn {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}-{}", self.label, self.number)
+    }
+}
+
+/// The names and the addresses that a run met, each with its stand-in. One value serves every file
+/// of a run, so a name has one stand-in in all of them.
+///
+/// The number is the order in which the run met the value. It is no hash, because names and private
+/// addresses are few enough to hash each one and compare.
+#[derive(Default)]
+pub struct StandIns {
+    names: HashMap<(Kind, String), StandIn>,
+    addresses: HashMap<IpAddr, StandIn>,
+    /// The last number of each label.
+    last: HashMap<&'static str, u32>,
+}
+
+/// The counts alone, because the keys are the values that the stand-ins hide.
+impl std::fmt::Debug for StandIns {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StandIns")
+            .field("names", &self.names.len())
+            .field("addresses", &self.addresses.len())
+            .finish()
+    }
+}
+
+impl StandIns {
+    /// The stand-in of `name`, whatever its case and with or without its last dot.
+    pub(super) fn name(&mut self, kind: Kind, name: &str) -> StandIn {
+        let name = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
+        let last = &mut self.last;
+        *self
+            .names
+            .entry((kind, name))
+            .or_insert_with(|| next(last, kind.label()))
+    }
+
+    /// The stand-in of `address`, or of the range of `prefix` bits that starts there. An address
+    /// and a range with the same start have one stand-in, and the label is that of the first one.
+    pub(super) fn address(&mut self, address: IpAddr, prefix: Option<u8>) -> StandIn {
+        let last = &mut self.last;
+        *self
+            .addresses
+            .entry(address)
+            .or_insert_with(|| next(last, class_of(address, prefix)))
+    }
+}
+
+fn next(last: &mut HashMap<&'static str, u32>, label: &'static str) -> StandIn {
+    let number = last.entry(label).or_default();
+    *number = number.saturating_add(1);
+    StandIn {
+        label,
+        number: *number,
+    }
+}
+
+/// The ranges that say what an address is for, with the label of an address inside each.
+const CLASSES: [(&str, &str); 8] = [
+    ("127.0.0.0/8", "loopback4"),
+    ("10.0.0.0/8", "private4"),
+    ("172.16.0.0/12", "private4"),
+    ("192.168.0.0/16", "private4"),
+    ("100.64.0.0/10", "shared4"),
+    ("169.254.0.0/16", "linklocal4"),
+    ("fe80::/10", "linklocal6"),
+    ("fc00::/7", "private6"),
+];
+
+/// The label of `address`. A range that reaches outside the class of its first address is public.
+fn class_of(address: IpAddr, prefix: Option<u8>) -> &'static str {
+    let inside = |range: &str| {
+        IpNet::parse(range).is_some_and(|range| {
+            range.contains(address) && prefix.is_none_or(|prefix| prefix >= range.prefix())
+        })
+    };
+    CLASSES.iter().find(|(range, _)| inside(range)).map_or(
+        match address {
+            IpAddr::V4(_) => "public4",
+            IpAddr::V6(_) => "public6",
+        },
+        |(_, label)| label,
+    )
+}
