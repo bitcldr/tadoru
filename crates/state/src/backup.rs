@@ -1881,6 +1881,9 @@ fn failed_at(what: &'static str, path: &Path, error: rustix::io::Errno) -> Store
 pub struct PinnedRoot {
     handle: OwnedFd,
     path: PathBuf,
+    /// The watch of the root over the run, where the run has one: each look at the path then also
+    /// asks it for a move that is over ([`PinnedRoot::open_watched`]).
+    watch: Option<std::rc::Rc<crate::root_watch::RootWatch>>,
 }
 
 impl PinnedRoot {
@@ -1913,7 +1916,26 @@ impl PinnedRoot {
         Ok(Self {
             handle,
             path: state_root.to_path_buf(),
+            watch: None,
         })
+    }
+
+    /// [`PinnedRoot::open`] of the state root that `watch` watches, at its real path. Each
+    /// [`PinnedRoot::still_at_its_path`] is then a look of that watch, which also finds a root that
+    /// was moved away and is back.
+    ///
+    /// # Errors
+    ///
+    /// As [`PinnedRoot::open`], and a directory at the path that is not the one of `watch`.
+    pub fn open_watched(
+        watch: &std::rc::Rc<crate::root_watch::RootWatch>,
+    ) -> Result<Self, StoreError> {
+        let mut opened = Self::open(watch.path())?;
+        watch
+            .is_of(&opened.handle)
+            .map_err(|moved| StoreError::failed("opening the state root", &moved))?;
+        opened.watch = Some(std::rc::Rc::clone(watch));
+        Ok(opened)
     }
 
     /// The path that the state root was opened at.
@@ -1937,8 +1959,15 @@ impl PinnedRoot {
     /// restore read the state root by the path before the sweep, and the databases open by the
     /// path after the files are in place, so the restore goes on only where the path names the
     /// root that it changes: before the sweep and after the last file, and before each act of the
-    /// check of the state file (`crate::state_file`).
+    /// check of the state file (`crate::state_file`). Where the root has a watch, the root must also
+    /// have stayed at its path since the watch began. The words then say the move alone, and the
+    /// caller says what it did and which run comes next.
     pub fn still_at_its_path(&self) -> Result<(), StoreError> {
+        if let Some(watch) = &self.watch {
+            return watch
+                .look()
+                .map_err(|moved| StoreError::failed("putting a restore in place", &moved));
+        }
         let opened = rustix::fs::fstat(&self.handle)
             .map_err(|error| failed_at("reading the state root", &self.path, error))?;
         // A path that names nothing now, or whose parent is no directory, is a root that moved as

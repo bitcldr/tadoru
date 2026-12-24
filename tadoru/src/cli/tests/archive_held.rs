@@ -373,7 +373,10 @@ fn a_restore_takes_the_lock_of_the_state_root_that_it_pinned() {
         .expect("the restore waits for the share of the root that it pinned");
     drop(share);
     let refused = restoring.join().unwrap().expect_err("another root");
-    assert!(refused.contains("is no longer the state root"), "{refused}");
+    assert!(
+        refused.contains("is no longer the directory that this run started with"),
+        "{refused}"
+    );
     assert_eq!(
         std::fs::read(roots.state.path.join("state.sqlite.aside.new")).unwrap(),
         b"other"
@@ -726,7 +729,10 @@ fn a_restore_refuses_a_state_root_swapped_after_its_finish() {
         std::fs::create_dir(&path).unwrap();
     });
     let refused = restore(&roots, &archive, None, true, "0.1.0").expect_err("another root");
-    assert!(refused.contains("is no longer the state root"), "{refused}");
+    assert!(
+        refused.contains("is no longer the directory that this run started with"),
+        "{refused}"
+    );
     assert!(
         refused.contains("a start or a salvage there began"),
         "{refused}"
@@ -762,16 +768,20 @@ fn the_prune_of_the_generations_needs_a_missing_lock_to_go_on_with_none() {
 /// The words of a restore that finds the path of the state root naming another directory after
 /// its finish say what the finish did there, for each answer: nothing, the marker of a start, or
 /// the marker of a restore of this archive, with the same selection or another, which a start
-/// refuses and whose mark still stands. Break: the words of the marker of a start for every
-/// marker.
+/// refuses and whose mark still stands. A first run found no mark, so it promises none. Breaks: the
+/// words of the marker of a start for every marker, and those of a run again for a first run.
 #[test]
 fn the_words_after_a_swap_say_what_the_finish_did() {
-    use crate::cli::restore::swapped_after_the_finish;
+    use crate::cli::restore::{Run, swapped_after_the_finish};
     use state::publish::{Finished, RestoreFinished};
     let error = "the path no longer names it";
-    let nothing = swapped_after_the_finish(error, &RestoreFinished::Nothing);
+    let nothing = swapped_after_the_finish(error, &RestoreFinished::Nothing, Run::Again);
     assert_eq!(nothing, format!("{error}. Nothing was replaced"));
-    let start = swapped_after_the_finish(error, &RestoreFinished::Other(Finished::MarkerDeleted));
+    let start = swapped_after_the_finish(
+        error,
+        &RestoreFinished::Other(Finished::MarkerDeleted),
+        Run::Again,
+    );
     assert!(
         start.contains("a start or a salvage there began"),
         "{start}"
@@ -787,7 +797,7 @@ fn the_words_after_a_swap_say_what_the_finish_did() {
             marked: Vec::new(),
         },
     ] {
-        let said = swapped_after_the_finish(error, &this);
+        let said = swapped_after_the_finish(error, &this, Run::Again);
         assert!(
             said.contains("an earlier restore of this archive there built"),
             "{said}"
@@ -796,5 +806,8 @@ fn the_words_after_a_swap_say_what_the_finish_did() {
         assert!(said.contains("still stands"), "{said}");
         assert!(!said.contains("Nothing of this archive"), "{said}");
         assert!(!said.contains("as a start there would finish"), "{said}");
+        let first = swapped_after_the_finish(error, &this, Run::First);
+        assert!(!first.contains("still stands"), "{first}");
+        assert!(first.contains("a start may not refuse"), "{first}");
     }
 }

@@ -1,12 +1,13 @@
 //! The marker of a publication: its text, its write in step 2, and its read.
 
 use std::io::Read as _;
-use std::path::Path;
+use std::os::fd::BorrowedFd;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sqlite_base::part::{MARKER, MARKER_NEW};
 
-use super::{Event, Kind, PublishError, Restored, SIDES, disk, reached, stands, sync, with_suffix};
+use super::{Event, FILE, Kind, PublishError, Restored, SIDES, disk, reached, stands, sync};
 
 /// The longest marker that a read takes: the selection of a restore names entries of an archive.
 pub(super) const MAX_MARKER_BYTES: u64 = 1 << 20;
@@ -41,16 +42,18 @@ impl Marker {
     /// The marker of a new publication of `kind` in `root`, with the first name aside of the kind
     /// under which neither the name nor a side name of it stands. It refuses a marker that its read
     /// would refuse, so no publication places a marker that a start cannot finish: the marker of a
-    /// restore with no fingerprint, and a text past [`MAX_MARKER_BYTES`].
-    pub(super) fn new(root: &Path, kind: Kind) -> Result<Self, PublishError> {
+    /// restore with no fingerprint, and a text past [`MAX_MARKER_BYTES`]. The names are looked up
+    /// below the open directory `directory` where one is given, which `root` names in the errors:
+    /// a name that is free in another directory at the path can be taken in that one, and each
+    /// finish of the marker would refuse.
+    pub(super) fn new(
+        directory: Option<BorrowedFd<'_>>,
+        root: &Path,
+        kind: Kind,
+    ) -> Result<Self, PublishError> {
         for number in 1..=MAX_ASIDE {
             let aside = name_aside(kind.aside_stem(), number);
-            let path = root.join(&aside);
-            let mut taken = stands(&path)?;
-            for side in SIDES {
-                taken = taken || stands(&with_suffix(&path, side))?;
-            }
-            if !taken {
+            if !aside_stands(directory, root, &aside)? {
                 let marker = Self { kind, aside };
                 marker.octets(root)?;
                 return Ok(marker);
@@ -129,7 +132,7 @@ impl Marker {
     /// [`Marker::read`] below the open directory `directory` where one is given, which `root`
     /// names in the errors, and else by the path `root`.
     pub(super) fn read_in(
-        directory: Option<std::os::fd::BorrowedFd<'_>>,
+        directory: Option<BorrowedFd<'_>>,
         root: &Path,
     ) -> Result<Option<Self>, PublishError> {
         use rustix::fs::{Mode, OFlags};
@@ -203,6 +206,67 @@ impl Marker {
             aside: text.aside,
         }))
     }
+}
+
+/// Whether the name `aside`, or a side name of it, stands in `root`, looked up below `directory`
+/// where one is given.
+fn aside_stands(
+    directory: Option<BorrowedFd<'_>>,
+    root: &Path,
+    aside: &str,
+) -> Result<bool, PublishError> {
+    for side in SIDES.into_iter().chain([""]) {
+        if stands_in(directory, root, &format!("{aside}{side}"))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `name` stands in `root`, a link as a link, looked up below `directory` where one is
+/// given.
+fn stands_in(
+    directory: Option<BorrowedFd<'_>>,
+    root: &Path,
+    name: &str,
+) -> Result<bool, PublishError> {
+    let Some(directory) = directory else {
+        return stands(&root.join(name));
+    };
+    match rustix::fs::statat(directory, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => Ok(true),
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        Err(error) => Err(disk("looking at", &root.join(name), error.into())),
+    }
+}
+
+/// Each state file that a restore in the open directory `directory`, which `root` names, moved
+/// aside, where no state file stands in it. A build of a new state file takes nothing from such a
+/// file. A publication takes the lowest free number, so the numbers do not tell which is the newest.
+///
+/// # Errors
+///
+/// [`PublishError::Disk`] where a name cannot be looked at.
+pub fn asides_with_no_file(
+    directory: BorrowedFd<'_>,
+    root: &Path,
+) -> Result<Vec<PathBuf>, PublishError> {
+    let mut aside = Vec::new();
+    if stands_in(Some(directory), root, FILE)? {
+        return Ok(aside);
+    }
+    let stem = Kind::Restore(Restored {
+        fingerprint: String::new(),
+        selection: Vec::new(),
+    })
+    .aside_stem();
+    for number in 1..=MAX_ASIDE {
+        let name = name_aside(stem, number);
+        if stands_in(Some(directory), root, &name)? {
+            aside.push(root.join(name));
+        }
+    }
+    Ok(aside)
 }
 
 /// The name aside `stem` for the first number, and `stem.N` for the next ones.

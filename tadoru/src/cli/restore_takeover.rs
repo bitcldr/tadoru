@@ -2,8 +2,11 @@
 //! before its claim, the second read of the mark under the claim, and the refusals before anything
 //! of it is replaced. Each refusal says what to do next.
 
+use std::rc::Rc;
+
 use state::backup::inputs::Inputs;
 use state::backup::{Mark, PinnedRoot, Staged};
+use state::root_watch::RootWatch;
 
 use super::Roots;
 
@@ -167,10 +170,15 @@ fn refused(why: &str) -> String {
 }
 
 /// Before the claim and before any write: the mark of the restore that the run replaces, read
-/// through the state root opened with no link followed. No mark, a mark of this archive, and a
-/// state root of the layout of an older build refuse. The archive of the mark joins `inputs`, so
+/// through the state root opened with no link followed and watched for a move. No mark, a mark of
+/// this archive, a state root that came after the watch was to begin, and a state root of the
+/// layout of an older build refuse. The archive of the mark joins `inputs`, so
 /// the search of the roots refuses each copy of it that lies there.
-pub(super) fn before_the_claim(roots: &Roots, inputs: &mut Inputs) -> Result<Over, String> {
+pub(super) fn before_the_claim(
+    roots: &Roots,
+    watch: Option<&Rc<RootWatch>>,
+    inputs: &mut Inputs,
+) -> Result<Over, String> {
     let none = "no restore stands unfinished here, so there is none for this run to replace. \
                 Look at the roots that this command names, and find out whether the restore that \
                 you meant to replace finished. Only where you mean to replace the installation \
@@ -187,8 +195,18 @@ pub(super) fn before_the_claim(roots: &Roots, inputs: &mut Inputs) -> Result<Ove
             )));
         }
     }
-    let pinned =
-        PinnedRoot::open(&roots.state.path).map_err(|error| refused(&error.to_string()))?;
+    let pinned = match watch {
+        Some(watch) => PinnedRoot::open_watched(watch),
+        None => PinnedRoot::open(&roots.state.path),
+    }
+    .map_err(|error| refused(&error.to_string()))?;
+    if watch.is_none() {
+        return Err(refused(&format!(
+            "the state root {} came to its path while this run started, so no watch of it runs. \
+             Make sure that the right directory is there, and run this again",
+            roots.state.path.display()
+        )));
+    }
     let Some((mark, bytes)) =
         Mark::read_with_bytes(&pinned).map_err(|error| refused(&error.to_string()))?
     else {
@@ -311,6 +329,16 @@ pub(super) fn checked(
         ));
     }
     Ok(marker)
+}
+
+/// The refusal over the marker of a restore with its new file and no mark, with the one way out. A
+/// run with `--yes` removed the leftovers before it came to the marker, so the words say so.
+pub(super) fn no_mark_refusal(error: &state::publish::PublishError) -> String {
+    format!(
+        "this restore is refused: {error}, and this run removed at most what an earlier restore \
+         left behind: its staging folders, its temporary files, and its old list of redactions \
+         beside the mark. Instead, {EMPTY_ROOT}. Keep the state root here until the new node runs"
+    )
 }
 
 /// The refusal of the finish of a publication by a run that replaces the restore of another

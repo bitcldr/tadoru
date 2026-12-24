@@ -6,6 +6,7 @@ use super::config_command::setting_off_line;
 use super::restore_pkcs12::{Pkcs12Checked, Pkcs12Password};
 use super::restore_query_log::{query_log_source, redactions_reported, tree_lines};
 use super::restore_usable::usable;
+use super::restore_watch::Watching;
 use super::restore_zones::{
     Judged, frozen_at_restore, frozen_preview, places_readable, stubs_preview,
 };
@@ -163,6 +164,29 @@ fn restore_run(
     ),
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
+    let watching = Watching::of(takeover);
+    restore_watched(
+        (roots, archive, passphrase_file, &watching),
+        (yes, takeover),
+        version,
+        choices,
+        report,
+    )
+    .map_err(|error| watching.said(error))
+}
+
+/// The run of [`restore_run`] under `watching`, the watch of its state root.
+fn restore_watched(
+    (roots, archive, passphrase_file, watching): (&Roots, &Path, Option<&Path>, &Watching),
+    (yes, takeover): (bool, bool),
+    version: &str,
+    choices: (
+        state::backup::WithoutMac,
+        state::backup::names::Leave,
+        Pkcs12Password,
+    ),
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
     let (without_mac, leave, pkcs12) = choices;
     let choices = (without_mac, leave);
     let mut previewed = Previewed::of(report);
@@ -171,17 +195,37 @@ fn restore_run(
     // held open to the return. Every read of them goes through these files.
     let mut inputs = Inputs::opened(archive, passphrase_file)
         .map_err(|error| format!("this restore is refused: {error} Nothing was changed."))?;
+    let roots = &super::restore_watch::links_followed(roots)?;
+    // The watch of the state root, before the first read and the first lock that the run rests on.
+    // From here on the run uses the real path, so a link above the state root that changes leads
+    // it nowhere else. A state root that is not there yet gets its watch once the run made it. A
+    // link or a file at the path gets none, and the open below refuses it.
+    let directory = std::fs::symlink_metadata(&roots.state.path).is_ok_and(|found| found.is_dir());
+    let real;
+    let roots = match directory {
+        true => {
+            let watched = watching.begin(&roots.state.path).map_err(|error| {
+                format!("this restore is refused: {error}. Nothing was changed.")
+            })?;
+            real = rooted(roots, watched);
+            &real
+        }
+        false => roots,
+    };
+    restore_step("after the watch")?;
     // A run that replaces the restore of another archive reads its mark before any write, and adds
     // the archive of that mark to the inputs that no root may hold.
     let over = match takeover {
         true => Some(super::restore_takeover::before_the_claim(
             roots,
+            watching.watch(),
             &mut inputs,
         )?),
         false => None,
     };
     // Bound whole: the state root, the lock of the accounts and the claim are held to the return.
-    let claimed = claimed(roots, &inputs, report)?;
+    let claimed = claimed(roots, &inputs, watching, report)?;
+    let roots = &claimed.roots;
     let setup = setup_checked(&claimed.pinned, roots, "changed", None)?;
     // The mark of the second read, which the rest of a run that replaces a restore goes by.
     let read_again = match &over {
@@ -227,6 +271,7 @@ fn restore_run(
         ));
     }
     let (run, line, mark) = mark_checked(&claimed.pinned, &staged, read_again)?;
+    watching.runs_as(run);
     // The refusals of a run that replaces the restore of another archive, before anything of it
     // is replaced, with the marker of a publication that it read.
     let taken = match &over {
@@ -312,9 +357,8 @@ fn restore_run(
             report,
         )?),
     };
-    let marked = std::cell::Cell::new(false);
     rest_of_run(
-        (roots, archive, &claimed, &marked),
+        (roots, archive, &claimed, watching),
         &staged,
         (query_log.as_ref(), &query_log_lines, keep),
         (yes, run, line, pkcs12),
@@ -332,7 +376,7 @@ enum Listed {
 /// The run past the list of the redactions: the marker of a publication, then the build with the
 /// checks, the mark, the files and the steps after them, or the dry run.
 fn rest_of_run(
-    (roots, archive, claimed, made): (&Roots, &Path, &Claimed, &std::cell::Cell<bool>),
+    (roots, archive, claimed, watching): (&Roots, &Path, &Claimed, &Watching),
     staged: &state::backup::Staged,
     (query_log, query_log_lines, listed): (Option<&state::backup::QueryLogPlan>, &[String], Listed),
     (yes, run, line, pkcs12): (bool, Run, Option<state::NodeMark>, Pkcs12Password),
@@ -368,7 +412,12 @@ fn rest_of_run(
         }
         false => None,
     };
-    let finished_first = match publication(claimed, &restored, (yes, taken.as_ref()), report)? {
+    let finished_first = match publication(
+        (claimed, watching),
+        &restored,
+        (yes, run, taken.as_ref()),
+        report,
+    )? {
         Publication::Reported => return Ok(()),
         Publication::Published => {
             // The run that left the marker was past its mark, and this one says the line of the
@@ -386,10 +435,19 @@ fn rest_of_run(
                 listed,
                 Listed::Now(super::restore_query_log::Keep::LegacyLost)
             );
-            return after_files(roots, claimed, staged, (holds, at, lost), report);
+            return after_files(
+                roots,
+                (claimed, watching),
+                staged,
+                (holds, at, lost),
+                report,
+            );
         }
         Publication::Build { finished } => finished,
     };
+    if run == Run::Again {
+        aside_warned(&claimed.pinned, report)?;
+    }
     // The list of a run that replaces a restore, now that the publication of that restore is
     // finished, before the build and the mark. A refusal says that the finish came first.
     let keep = match listed {
@@ -450,6 +508,7 @@ fn rest_of_run(
         // opens no database of the node.
         if !yes {
             let checked = DryRun {
+                pinned: &claimed.pinned,
                 blockers: &blockers,
                 query_log,
                 named: &named,
@@ -464,7 +523,7 @@ fn rest_of_run(
         drop(here);
         let preflown = preflighted(
             roots,
-            claimed,
+            (claimed, watching),
             staged,
             copy.as_ref(),
             (at, line, run),
@@ -485,18 +544,23 @@ fn rest_of_run(
         };
         super::restore_pkcs12::checked_before_mark(&pkcs12_checked, pkcs12, report)?;
         marked(
-            &claimed.pinned,
+            (&claimed.pinned, watching, run),
             (archive, preflown.mark),
             (staged, keep),
             query_log_lines,
             report,
         )?;
-        made.set(true);
         files_placed(&claimed.pinned, prune.as_ref(), staged, query_log)?;
         published(claimed, restored, &preflown.built)?;
         let holds = config::restore_holds_witness(&preflown.restored, &roots.state.path);
         let lost = matches!(keep, super::restore_query_log::Keep::LegacyLost);
-        after_files(roots, claimed, staged, (holds, at, lost), report)
+        after_files(
+            roots,
+            (claimed, watching),
+            staged,
+            (holds, at, lost),
+            report,
+        )
     };
     built().map_err(|error| match finished_first {
         true => finished_first_said(&error),
@@ -531,7 +595,7 @@ fn finished_first_said(refusal: &str) -> String {
 /// archive carries the tree of the query log, so an earlier run may have placed that tree.
 fn after_files(
     roots: &Roots,
-    claimed: &Claimed,
+    (claimed, watching): (&Claimed, &Watching),
     staged: &state::backup::Staged,
     (holds, at, lost): (bool, i64, bool),
     report: &mut dyn std::io::Write,
@@ -551,11 +615,29 @@ fn after_files(
         )
     })?;
 
+    restore_step("after the sync of the pointer")?;
+
+    // The steps since the files went by the path: the databases, the revision, the pointer and
+    // the zones. So the last look comes after all of them, and only then does the mark go.
+    watching
+        .last()
+        .map_err(|moved| format!("this restore does not finish: {moved}"))?;
+
     // Last, so everything before it is done. A failure here leaves a server that
     // refuses to start and an archive that finishes the job when it is run again,
     // which is the safe way round.
     let left = state::backup::mark_finished(&claimed.pinned).map_err(|error| {
-        format!("the restore finished and the mark it left could not be cleared: {error}")
+        match state::backup::Mark::read(&claimed.pinned) {
+            // The removal happened, and the sync after it did not.
+            Ok(None) => format!(
+                "the restore finished and removed its mark, and the removal is not durable yet: \
+                 {error}. After a power loss the mark can be back, and the server then does not \
+                 start. Fix the disk. Then start the server, which makes the removal durable, or \
+                 first run the same archive again{}, which restores every file again",
+                watching.without_the_flag()
+            ),
+            _ => format!("the restore finished and the mark it left could not be cleared: {error}"),
+        }
     })?;
     if lost {
         warned(
@@ -590,8 +672,8 @@ fn warned(report: &mut dyn std::io::Write, line: &str) {
 enum Publication {
     /// A preview reported the marker, and stops.
     Reported,
-    /// A run finished the publication of this restore with the same selection: every other file
-    /// is in place, and it goes on at the steps after the files.
+    /// A run again finished the publication of its restore with the same selection: every other
+    /// file is in place, and it goes on at the steps after the files.
     Published,
     /// No marker of this restore stands now: the run builds. `finished` says that the run first
     /// finished a publication of a new state file that a stop cut short, which moved files.
@@ -602,11 +684,20 @@ enum Publication {
 /// changes nothing. A run with `--yes` finishes it, and a marker of another archive refuses. With
 /// no marker, it deletes a marker that was never placed.
 fn publication(
-    claimed: &Claimed,
+    (claimed, watching): (&Claimed, &Watching),
     restored: &state::publish::Restored,
-    (yes, taken): (bool, Option<&(String, Option<state::publish::Marker>)>),
+    (yes, run, taken): (bool, Run, Option<&(String, Option<state::publish::Marker>)>),
     report: &mut dyn std::io::Write,
 ) -> Result<Publication, String> {
+    use super::restore_takeover::no_mark_refusal;
+    use state::publish::PublishError;
+    let refused = |error: &PublishError, other: &dyn Fn(&PublishError) -> String| match error {
+        PublishError::NoMark { .. } => {
+            watching.has_no_run_here();
+            no_mark_refusal(error)
+        }
+        _ => other(error),
+    };
     let root = claimed.pinned.path();
     // A preview of a run that replaces a restore names the marker that it read under its claim,
     // and that this run with --yes finishes it first: no start runs under the mark, and the restore
@@ -626,24 +717,36 @@ fn publication(
                 root.join(state::publish::MARKER).display()
             ),
         )?;
-        reported(report, END_OF_A_TAKEOVER_OVER_A_MARKER)?;
+        preview_ended(&claimed.pinned, END_OF_A_TAKEOVER_OVER_A_MARKER, report)?;
         return Ok(Publication::Reported);
     }
     if !yes {
+        match state::publish::restore_marker_seen(root, restored) {
+            // The report below names the marker of another archive and its restore.
+            Ok(_) | Err(PublishError::OtherArchive { .. }) => {}
+            Err(refused @ PublishError::NoMark { .. }) => {
+                reported(report, &refusal_with_yes(&no_mark_refusal(&refused)))?;
+                preview_ended(&claimed.pinned, END_OVER_A_MARKER, report)?;
+                return Ok(Publication::Reported);
+            }
+            // The run with --yes can meet the same error, so the preview names no run.
+            Err(error) => return Err(error.to_string()),
+        }
         let pending = state::publish::pending_report(root).map_err(|error| error.to_string())?;
         return match pending {
             Some(pending) => {
                 reported(report, &pending.to_string())?;
-                reported(report, END_OVER_A_MARKER)?;
+                preview_ended(&claimed.pinned, END_OVER_A_MARKER, report)?;
                 Ok(Publication::Reported)
             }
             None => Ok(Publication::Build { finished: false }),
         };
     }
+    hooks::before_the_finish();
     if let Some((over, expected)) = taken {
         let finished =
             state::publish::finish_restore_over(root, &claimed.accounts, expected.as_ref(), over)
-                .map_err(|error| super::restore_takeover::unfinished_refusal(&error))?;
+                .map_err(|error| refused(&error, &super::restore_takeover::unfinished_refusal))?;
         hooks::after_the_finish();
         // Each finish counts as done, also one that only deleted the marker of a publication whose
         // file was in place: a refusal after it says that the finish came first.
@@ -652,6 +755,7 @@ fn publication(
             state::publish::OverFinished::Other(finished)
             | state::publish::OverFinished::Replaced(finished) => {
                 let moved = matches!(finished, state::publish::Finished::Published(_));
+                watching.has_finished();
                 finished_reported(Some(finished), report)?;
                 (true, moved)
             }
@@ -659,9 +763,8 @@ fn publication(
         if let Err(error) = claimed.pinned.still_at_its_path() {
             return Err(match moved {
                 true => format!(
-                    "{error}. This run finished, in the directory that stands at the path now, \
-                     the publication of a new state file that a stop cut short there. Nothing of \
-                     this archive was placed"
+                    "{error}. This run finished, in {SOME_ROOT}, the publication of a new state \
+                     file that a stop cut short there. Nothing of this archive was placed"
                 ),
                 false => format!("{error}. Nothing was replaced"),
             });
@@ -671,24 +774,30 @@ fn publication(
         });
     }
     let finished = state::publish::finish_restore(root, &claimed.accounts, restored)
-        .map_err(|error| error.to_string())?;
-    // The finish goes by the path, so the path must still name the state root that the restore
-    // pinned and locked, after it as before it. A finish in a directory put at the path in between
-    // acts on a marker of that directory, and the restore stops here, with words of what it did
-    // there. A swap away and back between the two checks is not seen: a limit of the restore.
+        .map_err(|error| refused(&error, &PublishError::to_string))?;
+    // The finish goes by the path, so the path must have named the state root that the restore
+    // pinned and locked all the time. A finish in a directory put at the path in between acts on a
+    // marker of that directory, and the restore stops here, with words of what it did there.
+    // Else the answer `Same` would skip the files of a root that has none of them.
     hooks::after_the_finish();
+    if !matches!(finished, state::publish::RestoreFinished::Nothing) {
+        watching.has_finished();
+    }
     if let Err(error) = claimed.pinned.still_at_its_path() {
-        return Err(swapped_after_the_finish(&error.to_string(), &finished));
+        return Err(swapped_after_the_finish(&error.to_string(), &finished, run));
     }
     let moved = |finished: &state::publish::Finished| {
         matches!(finished, state::publish::Finished::Published(_))
     };
     let finished = match finished {
-        state::publish::RestoreFinished::Same(finished) => {
+        state::publish::RestoreFinished::Same(finished) if run == Run::Again => {
             finished_reported(Some(finished), report)?;
             return Ok(Publication::Published);
         }
-        state::publish::RestoreFinished::Other(finished) => {
+        // A restore writes its marker under its mark and deletes it before the mark. So a marker
+        // with no mark is of a run whose state root moved away, and it proves no file in place.
+        state::publish::RestoreFinished::Same(finished)
+        | state::publish::RestoreFinished::Other(finished) => {
             let moved = moved(&finished);
             finished_reported(Some(finished), report)?;
             moved
@@ -717,25 +826,38 @@ fn publication(
     Ok(Publication::Build { finished })
 }
 
-/// The refusal of a restore where the path of the state root names another directory after the
-/// finish of a publication by the path, `error`, with what `finished` did in that directory. The
+/// The directory where a run by the path worked while the state root moved. The look tells no
+/// more: the state root can be back.
+const SOME_ROOT: &str = "the state root or in a directory that took its place";
+
+/// The refusal of a restore where the state root moved around the finish of a publication by the
+/// path, `error`, with what `finished` did, in the state root or in the other directory. The
 /// marker of a start or of a salvage there is finished as a start there would finish it. The marker
 /// of a restore of this archive there is one that a start refuses: its finish published a state
 /// file that an earlier run built from this archive, and the mark of that run there still stands.
 pub(super) fn swapped_after_the_finish(
     error: &str,
     finished: &state::publish::RestoreFinished,
+    run: Run,
 ) -> String {
     use state::publish::RestoreFinished;
     match finished {
         RestoreFinished::Nothing => format!("{error}. Nothing was replaced"),
         RestoreFinished::Other(_) => format!(
-            "{error}. This run finished, in the directory that stands at the path now, the \
-             publication of a new state file that a start or a salvage there began, as a start \
-             there would finish it. Nothing of this archive was placed"
+            "{error}. This run finished, in {SOME_ROOT}, the publication of a new state file that \
+             a start or a salvage there began, as a start there would finish it. Nothing of this \
+             archive was placed"
         ),
+        RestoreFinished::Same(_) | RestoreFinished::Reselected { .. } if run == Run::First => {
+            format!(
+                "{error}. This run finished, in {SOME_ROOT}, the publication of a state file that \
+                 an earlier restore of this archive there began, and that a stop cut short. No \
+                 mark of a restore was there when this run started, so a start may not refuse. \
+                 Keep the server stopped until a restore finishes"
+            )
+        }
         RestoreFinished::Same(_) | RestoreFinished::Reselected { .. } => format!(
-            "{error}. This run finished, in the directory that stands at the path now, the \
+            "{error}. This run finished, in {SOME_ROOT}, the \
              publication of a state file that an earlier restore of this archive there built, \
              and that a stop cut short. A start refuses that publication. The mark of that \
              restore there still stands, so a start there refuses until a restore there finishes"
@@ -746,6 +868,8 @@ pub(super) fn swapped_after_the_finish(
 /// What a restore holds from its claim until it returns: the state root, held open, the lock of
 /// the accounts, and the claim of the state root. They drop in this order, the order of the fields.
 struct Claimed {
+    /// The roots of the run, with the real path of the state root, which the watch gave.
+    roots: Roots,
     /// The state root, held open with no link followed. The mark, the preflight, the sweep and the
     /// restored files go through it.
     pinned: state::backup::PinnedRoot,
@@ -937,12 +1061,44 @@ fn stage_checked(pinned: &state::backup::PinnedRoot) -> Result<(), String> {
     }
 }
 
+/// `roots` with the real path of the state root that `watched` watches.
+fn rooted(roots: &Roots, watched: &super::watched::Watched) -> Roots {
+    let mut roots = roots.clone();
+    roots.state.path = watched.watch().path().to_path_buf();
+    roots
+}
+
+/// Warn, in a run again, of each state file that an earlier restore moved aside where no state file
+/// stands: one can hold the accounts and the serial witness of the node, and the build takes
+/// nothing from it. A name aside does not tell which is the newest.
+fn aside_warned(
+    pinned: &state::backup::PinnedRoot,
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    let aside = state::publish::asides_with_no_file(pinned.descriptor(), pinned.path())
+        .map_err(|error| format!("this restore is refused: {error}. {MARK_STAYS}"))?;
+    if aside.is_empty() {
+        return Ok(());
+    }
+    reported(
+        report,
+        &format!(
+            "warning: no state file stands in {}. Earlier restores moved these aside: {}. Each \
+             can hold accounts and a serial witness of this node, and this restore takes nothing \
+             from them. Keep them until the restore checks out",
+            pinned.path().display(),
+            names_of(&aside)
+        ),
+    )
+}
+
 /// The claim of the state root, the lock of the accounts, and the state root held open, where none of
 /// `inputs` is a file of a root. A line of `report` names each directory of a root where the search
 /// for them could not look.
 fn claimed(
     roots: &Roots,
     inputs: &Inputs,
+    watching: &Watching,
     report: &mut dyn std::io::Write,
 ) -> Result<Claimed, String> {
     // The lock of an older build first, before anything opens, makes or narrows a root: its
@@ -952,29 +1108,89 @@ fn claimed(
     // the lock is taken. As root, it refuses a state root that another user owns, and so it makes
     // nothing there: a lock file or a root that root made would be root's, and the server could not
     // open it. Review found the lock made before the refusal.
-    let pinned = match std::fs::symlink_metadata(&roots.state.path) {
-        Ok(_) => Some(
-            state::backup::PinnedRoot::open(&roots.state.path)
-                .map_err(|error| error.to_string())?,
+    let pinned = match (
+        watching.watch(),
+        std::fs::symlink_metadata(&roots.state.path),
+    ) {
+        (Some(watch), _) => Some(
+            state::backup::PinnedRoot::open_watched(watch).map_err(|error| error.to_string())?,
         ),
-        Err(_) => None,
+        // Something stands there now that was no directory when the run began. A directory made
+        // since is watched from below, as one that the run makes.
+        (None, Ok(_)) => {
+            state::backup::PinnedRoot::open(&roots.state.path)
+                .map_err(|error| error.to_string())?;
+            None
+        }
+        (None, Err(_)) => None,
     };
     // The setup that a restore supports, by the paths of the roots, and no input of the run in a
     // root, before a root is made or narrowed and before a lock file is made: a refusal leaves the
     // disk as it was.
-    let passed_over =
+    let supported = |roots: &Roots, unchanged: &str, left: &str| {
         state::backup::supported_setup_at(&roots.state.path, &roots.config.path, inputs).map_err(
             |refused| {
                 let changed = match &refused {
                     StartRefused::Setup(Unsupported::ProbeStays(_)) => {
-                        "Remove it by hand. Nothing else was changed."
+                        format!("Remove it by hand. {left}")
                     }
-                    _ => "Nothing was changed.",
+                    _ => unchanged.to_owned(),
                 };
                 format!("this restore is refused: {refused} {changed}")
             },
-        )?;
-    for directory in passed_over {
+        )
+    };
+    let passed_over = supported(roots, "Nothing was changed.", "Nothing else was changed.")?;
+    passed_over_said(&passed_over, report)?;
+    // The directories first, then the lock. A restore is the one command whose
+    // whole point is that the state root may not be there, and the lock lives in it.
+    restore_step("before the roots")?;
+    config::make_roots(roots).map_err(|error| error.to_string())?;
+    // A state root that the restore made is watched and opened now, before its claim, so the lock
+    // and each step after it are of the directory that the run holds.
+    let watched = watching
+        .begin(&roots.state.path)
+        .map_err(|error| format!("this restore is refused: {error}. {ROOTS_STAY}"))?;
+    let roots = rooted(roots, watched);
+    let pinned = match pinned {
+        Some(pinned) => pinned,
+        None => {
+            // The search above found no state root. One that came since, before the restore made
+            // its own, can hold an input, which the sweep of stale folders could then remove.
+            let mut more = supported(&roots, ROOTS_STAY, ROOTS_STAY)?;
+            more.retain(|directory| !passed_over.contains(directory));
+            passed_over_said(&more, report)?;
+            state::backup::PinnedRoot::open_watched(watched.watch())
+                .map_err(|error| error.to_string())?
+        }
+    };
+    watched.warn();
+    let _claim = claim_or_make(&roots, RESTORE_WAY_OUT)?;
+    // The gate and the lock of the accounts, exclusive, right after the claim and until the
+    // restore returns (`Claimed` holds them), so the order is the claim, then these, then the lock
+    // of the prune. A preview takes them too. An account command holds the lock shared for its
+    // whole run, and a change that it made during the staging or the checks would go when the files
+    // are replaced, so this waits for one that runs. The gate keeps a new one out while this waits.
+    // Nothing until the restore returns starts another process, which would keep them past this
+    // one.
+    let accounts = accounts_lock(&roots, "restore", |waiting| {
+        state::auth_lock::AuthLock::take_waiting(&roots.state.path, waiting)
+    })?;
+    restore_step("after the claim")?;
+    Ok(Claimed {
+        roots,
+        pinned,
+        accounts,
+        _claim,
+    })
+}
+
+/// A line for each directory of a root where the search for the inputs of the run could not look.
+fn passed_over_said(
+    directories: &[PathBuf],
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    for directory in directories {
         reported(
             report,
             &format!(
@@ -985,36 +1201,7 @@ fn claimed(
             ),
         )?;
     }
-    // The directories first, then the lock. A restore is the one command whose
-    // whole point is that the state root may not be there, and the lock lives in it.
-    config::make_roots(roots).map_err(|error| error.to_string())?;
-    let _claim = claim_or_make(roots, RESTORE_WAY_OUT)?;
-    // The gate and the lock of the accounts, exclusive, right after the claim and until the
-    // restore returns (`Claimed` holds them), so the order is the claim, then these, then the lock
-    // of the prune. A preview takes them too. An account command holds the lock shared for its
-    // whole run, and a change that it made during the staging or the checks would go when the files
-    // are replaced, so this waits for one that runs. The gate keeps a new one out while this waits.
-    // Nothing until the restore returns starts another process, which would keep them past this
-    // one.
-    let accounts = accounts_lock(roots, "restore", |waiting| {
-        state::auth_lock::AuthLock::take_waiting(&roots.state.path, waiting)
-    })?;
-    restore_step("after the claim")?;
-    // The state root, held open with no link followed. The mark, the preflight, the sweep and the
-    // restored files go through it, so a state root swapped for a link since it was opened sends
-    // none of them into the link's target. A state root that the restore made is opened now, after
-    // its claim.
-    let pinned = match pinned {
-        Some(pinned) => pinned,
-        None => {
-            state::backup::PinnedRoot::open(&roots.state.path).map_err(|error| error.to_string())?
-        }
-    };
-    Ok(Claimed {
-        pinned,
-        accounts,
-        _claim,
-    })
+    Ok(())
 }
 
 /// The archive staged, with the line of the revision that it holds and the line of a MAC that
@@ -1569,6 +1756,8 @@ fn refused_or_named(
 
 /// What the dry run reads of the checks before it.
 struct DryRun<'a> {
+    /// The state root of the run.
+    pinned: &'a state::backup::PinnedRoot,
     /// The entries that stop the sweep.
     blockers: &'a [PathBuf],
     /// The plan of the query log, or none where the run with `--yes` refuses it.
@@ -1593,6 +1782,7 @@ fn dry_run(
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     let DryRun {
+        pinned,
         blockers,
         query_log,
         named,
@@ -1606,7 +1796,7 @@ fn dry_run(
     // so the dry run names that refusal alone, and none that `--yes` does not give.
     if let Err(refusal) = places_readable(roots) {
         reported(report, &refused_with_yes(&refusal))?;
-        return reported(report, END_OF_DRY_RUN);
+        return preview_ended(pinned, END_OF_DRY_RUN, report);
     }
     let witness = here.as_ref().map(|here| {
         restore_witness::kept_or_lost(
@@ -1687,8 +1877,21 @@ fn dry_run(
     // Replaced, rather than written. The roots and the lock file are there by now,
     // which review was right to call a write. Nothing of the installation was
     // touched, and that is what an operator is reading this line for.
-    reported(report, END_OF_DRY_RUN)?;
-    Ok(())
+    preview_ended(pinned, END_OF_DRY_RUN, report)
+}
+
+/// Write `end`, the end of a preview, once a last look finds the state root at its path: the lines
+/// above it can else be of another directory.
+fn preview_ended(
+    pinned: &state::backup::PinnedRoot,
+    end: &str,
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    restore_step("before the end of a preview")?;
+    pinned.still_at_its_path().map_err(|moved| {
+        format!("the lines of this preview do not count: {moved}. Nothing was replaced")
+    })?;
+    reported(report, end)
 }
 
 /// The lock of the prune of a journal, taken after a backup that still copies lets it go: none
@@ -1717,7 +1920,7 @@ fn prune_held(
 /// state file, then the frozen journals, before the mark.
 fn preflighted(
     roots: &Roots,
-    claimed: &Claimed,
+    (claimed, watching): (&Claimed, &Watching),
     staged: &state::backup::Staged,
     copy: Option<&state::SerialWitness>,
     (at, line, run): (i64, Option<state::NodeMark>, Run),
@@ -1732,6 +1935,9 @@ fn preflighted(
     // file before the stop.
     let finished = state::state_file::restore_finish(&claimed.pinned, &claimed.accounts)
         .map_err(|error| format!("{}. Nothing was replaced", unread_refusal(&error)))?;
+    if finished.is_some() {
+        watching.has_finished();
+    }
     finished_reported(finished, report)?;
     let preflown = restore_witness::preflight(
         roots,
@@ -1755,12 +1961,25 @@ fn preflighted(
 /// older mark. Where that list stands and does not read, the mark keeps the older form, with the
 /// list beside it.
 fn marked(
-    pinned: &state::backup::PinnedRoot,
+    (pinned, watching, run): (&state::backup::PinnedRoot, &Watching, Run),
     (archive, node): (&Path, state::NodeMark),
     (staged, keep): (&state::backup::Staged, &super::restore_query_log::Keep),
     query_log_lines: &[String],
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
+    restore_step("before the mark")?;
+    // The plan, the checks and the build read the node by the path, so none of them counts where
+    // the state root moved meanwhile. The look before the mark also keeps the mark of an earlier
+    // run as it is.
+    pinned.still_at_its_path().map_err(|moved| {
+        let stays = match run {
+            Run::First => "Nothing was replaced",
+            Run::Again => MARK_STAYS,
+            Run::Takeover => super::restore_takeover::TAKEOVER_STAYS,
+        };
+        format!("this restore is refused before its mark: {moved}. {stays}")
+    })?;
+    restore_step("at the write of the mark")?;
     // Before anything is replaced. A restore is several durability domains and
     // cannot be one atomic step, so a failure halfway leaves configuration from the
     // archive beside credentials from the installation that was here. That mixture
@@ -1775,7 +1994,8 @@ fn marked(
                 node,
                 list,
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| unmarked(pinned, (watching, run), staged, &error))?;
+            watching.has_marked();
             hooks::mark_written();
             if let Err(error) = state::backup::kept_list::removed(pinned) {
                 reported(
@@ -1790,7 +2010,8 @@ fn marked(
         }
         super::restore_query_log::Keep::Legacy | super::restore_query_log::Keep::LegacyLost => {
             state::backup::mark_unfinished(pinned, archive, &staged.manifest, &staged.sealed, node)
-                .map_err(|error| error.to_string())?
+                .map_err(|error| unmarked(pinned, (watching, run), staged, &error))?;
+            watching.has_marked();
         }
     }
     for line in query_log_lines {
@@ -1798,6 +2019,39 @@ fn marked(
     }
     restore_step("after the mark")?;
     Ok(())
+}
+
+/// The refusal of a run whose write of the mark failed with `error`, by the mark that stands now:
+/// the new mark can stand already where only the sync after it failed.
+fn unmarked(
+    pinned: &state::backup::PinnedRoot,
+    (watching, run): (&Watching, Run),
+    staged: &state::backup::Staged,
+    error: &state::StoreError,
+) -> String {
+    let ours = state::backup::fingerprint(&staged.manifest);
+    let stays = match (state::backup::Mark::read(pinned), run) {
+        (Ok(Some(mark)), _) if mark.fingerprint() == ours => {
+            watching.has_marked();
+            MARK_STAYS
+        }
+        (Ok(Some(_)), Run::Takeover) => super::restore_takeover::TAKEOVER_STAYS,
+        (Ok(_), _) => "Nothing was replaced.",
+        (Err(unread), _) => {
+            watching.reads_no_mark();
+            return format!(
+                "{error}. Also, {unread}. So this run cannot say which mark stands. No file of \
+                 the archive was placed. Keep the server stopped, and correct the error of the \
+                 read of the mark first. Then {}",
+                watching.again()
+            );
+        }
+    };
+    match watching.has_moved() {
+        // The sentence of the move names the next run.
+        true => format!("{error}. {stays}"),
+        false => format!("{error}. {stays} Fix the cause, and {}", watching.again()),
+    }
 }
 
 /// The files under the mark: the deletes, the place of the query log, and the files of the archive
@@ -2637,6 +2891,9 @@ mod hooks {
     pub(super) fn prune_waits() {}
 
     #[inline(always)]
+    pub(super) fn before_the_finish() {}
+
+    #[inline(always)]
     pub(super) fn after_the_finish() {}
 
     #[inline(always)]
@@ -2663,9 +2920,21 @@ pub(super) mod hooks {
         /// Where the restore finds the lock of the prune held and is about to wait for it.
         pub(crate) static PRUNE_WAITS: RefCell<Option<Box<dyn FnOnce()>>> =
             const { RefCell::new(None) };
+        /// Right before the finish of a publication by the path.
+        pub(crate) static BEFORE_THE_FINISH: RefCell<Option<Box<dyn FnOnce()>>> =
+            const { RefCell::new(None) };
+        /// What a test runs at the step of a name, each once.
+        static AT_STEPS: RefCell<Vec<AtStep>> = const { RefCell::new(Vec::new()) };
         /// Right after the finish of a publication by the path.
         pub(crate) static AFTER_THE_FINISH: RefCell<Option<Box<dyn FnOnce()>>> =
             const { RefCell::new(None) };
+    }
+
+    type AtStep = (&'static str, Box<dyn FnOnce()>);
+
+    /// Run `hook` once at the step `step` of the next restore on this thread that reaches it.
+    pub(crate) fn at_step(step: &'static str, hook: impl FnOnce() + 'static) {
+        AT_STEPS.with(|steps| steps.borrow_mut().push((step, Box::new(hook))));
     }
 
     /// Run the hook of `point`, where a test set one.
@@ -2688,6 +2957,10 @@ pub(super) mod hooks {
         run(&PRUNE_WAITS);
     }
 
+    pub(super) fn before_the_finish() {
+        run(&BEFORE_THE_FINISH);
+    }
+
     pub(super) fn after_the_finish() {
         run(&AFTER_THE_FINISH);
     }
@@ -2703,6 +2976,14 @@ pub(super) mod hooks {
     /// `TADORU_TEST_RESTORE_ABORT` names that step.
     pub(super) fn step_reached(step: &str) {
         state::backup::stops::abort_at(step);
+        let at = AT_STEPS.with(|steps| {
+            let mut steps = steps.borrow_mut();
+            let at = steps.iter().position(|(named, _)| *named == step)?;
+            Some(steps.remove(at).1)
+        });
+        if let Some(hook) = at {
+            hook();
+        }
     }
 }
 

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::super::marker::{MAX_MARKER_BYTES, Marker};
+use super::super::marker::{MAX_MARKER_BYTES, Marker, asides_with_no_file};
 use super::super::{RESTORE_FILE, Restored, pending};
 use super::{
     Event, Kind, NEW_FILE, PublishError, STOPPED, asked, hooks, lock, names, publish, salvage_root,
@@ -124,7 +124,7 @@ fn a_marker_that_a_start_could_not_read_is_never_written() {
         fingerprint: String::from("6f1c"),
         selection: vec!["e".repeat(length)],
     };
-    let base = Marker::new(root.path(), Kind::Restore(sized(0)))
+    let base = Marker::new(None, root.path(), Kind::Restore(sized(0)))
         .unwrap()
         .octets(root.path())
         .unwrap()
@@ -137,6 +137,46 @@ fn a_marker_that_a_start_could_not_read_is_never_written() {
         matches!(&refused, PublishError::Unwritable { problem, .. } if problem.contains("1048577 bytes")),
         "{refused}"
     );
+}
+
+/// The name aside comes from the directory that is held open, also where another directory stands at
+/// the path: a name that is free there and taken in the held one would make each finish refuse.
+/// Break: look the names up by the path.
+#[test]
+fn the_name_aside_is_free_in_the_directory_that_is_held() {
+    let (held, other) = (restore_root(), restore_root());
+    std::fs::write(held.path().join("state.sqlite.replaced"), b"old").unwrap();
+    std::fs::write(held.path().join("state.sqlite.replaced.2-wal"), b"old").unwrap();
+    let directory = std::fs::File::open(held.path()).unwrap();
+    let marker = Marker::new(
+        Some(std::os::fd::AsFd::as_fd(&directory)),
+        other.path(),
+        Kind::Restore(Restored {
+            fingerprint: String::from("6f1c"),
+            selection: Vec::new(),
+        }),
+    )
+    .unwrap();
+    assert_eq!(marker.aside(), "state.sqlite.replaced.3");
+}
+
+/// Each state file that a restore moved aside is named where no state file stands, and only there.
+/// A lower number can be the newer file, so none is chosen. Breaks: no look at the state file, and
+/// the highest number alone.
+#[test]
+fn a_file_aside_is_named_where_no_state_file_stands() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = std::fs::File::open(root.path()).unwrap();
+    let named = || asides_with_no_file(std::os::fd::AsFd::as_fd(&directory), root.path()).unwrap();
+    assert_eq!(named(), Vec::<std::path::PathBuf>::new());
+    let mut aside = Vec::new();
+    for name in ["state.sqlite.replaced", "state.sqlite.replaced.4"] {
+        std::fs::write(root.path().join(name), b"old").unwrap();
+        aside.push(root.path().join(name));
+        assert_eq!(named(), aside);
+    }
+    std::fs::write(root.path().join("state.sqlite"), b"new").unwrap();
+    assert_eq!(named(), Vec::<std::path::PathBuf>::new());
 }
 
 /// Every marker that the publication writes reads back after a stop, with its kind, its archive

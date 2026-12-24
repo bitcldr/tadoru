@@ -1,9 +1,9 @@
 //! `tadoru backup`, which writes an archive of the state root, and the dispatch of the commands
 //! of an archive, whose restore is in `restore.rs`.
 
+use super::watched::{Command, Watched};
 use super::{ConfigManager, Outcome, Path, PathBuf, Roots, answering, open};
 use state::backup::RunHold;
-use state::root_watch::{Moved, RootWatch, Unwatched};
 use tadoru_core::Revision;
 
 /// What a backup or a restore is asked for.
@@ -169,17 +169,13 @@ pub(super) fn backup_reporting(
     crate::accounts::made_by_a_start(roots)?;
     config::make_roots(roots).map_err(|error| error.to_string())?;
 
-    let watched = Watched {
-        watch: RootWatch::begin(&roots.state.path).map_err(|error| error.to_string())?,
-        passed: std::cell::Cell::new(false),
-    };
-    if let Some(unwatched) = watched.watch.unwatched() {
-        eprintln!("tadoru backup: {}", unwatched_line(unwatched));
-    }
+    let watched =
+        Watched::begin(&roots.state.path, Command::Backup).map_err(|error| error.to_string())?;
+    watched.warn();
     // Only the real path from here on, so a link above the state root that changes while the
     // backup runs leads it nowhere else.
     let mut roots = roots.clone();
-    roots.state.path = watched.watch.path().to_path_buf();
+    roots.state.path = watched.watch().path().to_path_buf();
     let wanted = Wanted {
         output,
         telemetry,
@@ -216,52 +212,6 @@ struct Made {
     manager: ConfigManager,
     share: Option<state::prune_lock::PruneLock>,
     _claim: Option<state::Owner>,
-}
-
-/// The warning of a backup that has no watch of a directory.
-fn unwatched_line(unwatched: &Unwatched) -> String {
-    match unwatched {
-        Unwatched::Part(why) => format!(
-            "warning: this backup cannot watch a part of the path of the state root for a move: \
-             {why}. It looks only at its start and at its end that these directories are at their \
-             paths, and it watches the others. Do not move one of them while the backup runs"
-        ),
-        Unwatched::All(why) => format!(
-            "warning: this backup cannot watch the state root or any directory above it for a \
-             move: {why}. It looks only at its start and at its end that they are at their paths. \
-             Do not move one of them while the backup runs"
-        ),
-    }
-}
-
-/// The watch of the state root of a backup, which counts until its last look.
-struct Watched {
-    watch: RootWatch,
-    /// Whether the last look found no move. The archive takes its name right after it, so a later
-    /// move has no part in it, and a later error does not say one.
-    passed: std::cell::Cell<bool>,
-}
-
-impl Watched {
-    /// The last look, right before the archive takes its name.
-    fn last(&self) -> Result<(), Moved> {
-        self.watch.look()?;
-        self.passed.set(true);
-        Ok(())
-    }
-
-    /// `error` with a move that came before the last look, where it does not say it already.
-    fn said(&self, error: String) -> String {
-        if self.passed.get() {
-            return error;
-        }
-        match self.watch.look() {
-            Err(moved) if !error.contains(&moved.to_string()) => {
-                format!("{}. Also, {moved}", error.trim_end_matches('.'))
-            }
-            _ => error,
-        }
-    }
 }
 
 /// Take the locks, read the state root and write the archive.

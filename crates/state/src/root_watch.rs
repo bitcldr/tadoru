@@ -274,6 +274,28 @@ impl RootWatch {
         }
     }
 
+    /// Whether `opened` is the state root of this watch, and that root stayed at its path so far.
+    ///
+    /// # Errors
+    ///
+    /// [`Moved`] says what is known.
+    pub(crate) fn is_of(&self, opened: &OwnedFd) -> Result<(), Moved> {
+        let root = self.steps.last().map(|step| step.identity);
+        let found = rustix::fs::fstat(opened).map(|found| identity_of(&found));
+        let other = match found {
+            Ok(found) if Some(found) == root => return self.look(),
+            Ok(_) => Moved::Elsewhere {
+                root: self.path.clone(),
+                directory: self.path.clone(),
+            },
+            Err(error) => Moved::Lost {
+                root: self.path.clone(),
+                why: std::io::Error::from(error).to_string(),
+            },
+        };
+        Err(self.moved.get_or_init(|| other).clone())
+    }
+
     /// The first directory whose path names something else now, or does not tell.
     fn elsewhere(&self) -> Option<Moved> {
         self.steps.iter().find_map(|step| {

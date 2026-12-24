@@ -5,8 +5,12 @@ use std::path::{Path, PathBuf};
 
 use sqlite_base::part::MARKER;
 
-use super::{Event, Finished, Kind, Marker, PublishError, Restored, finish, pending};
+use super::{
+    Event, Finished, Kind, Marker, PublishError, RESTORE_FILE, Restored, disk, finish, pending,
+    pending_in,
+};
 use crate::auth_lock::AuthLock;
+use crate::backup::{Mark, PinnedRoot};
 
 /// How [`finish_restore`] ended the publication whose marker stood.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,8 +50,9 @@ pub enum Seen {
 ///
 /// # Errors
 ///
-/// [`PublishError::OtherArchive`] where the marker is one of a restore of another archive, and the
-/// errors of [`pending`].
+/// [`PublishError::OtherArchive`] where the marker is one of a restore of another archive,
+/// [`PublishError::NoMark`] where its new file stands with no mark of the restore, and the errors of
+/// [`pending`].
 pub fn restore_marker_seen(root: &Path, restored: &Restored) -> Result<Seen, PublishError> {
     Ok(classified(root, restored)?.map_or(Seen::Nothing, |(_, seen)| seen))
 }
@@ -55,7 +60,8 @@ pub fn restore_marker_seen(root: &Path, restored: &Restored) -> Result<Seen, Pub
 /// The marker that stands in `root`, if any, and its class for `restored`, which is never
 /// [`Seen::Nothing`].
 fn classified(root: &Path, restored: &Restored) -> Result<Option<(Marker, Seen)>, PublishError> {
-    let Some(marker) = pending(root)? else {
+    let opened = opened(root)?;
+    let Some(marker) = pending_in(opened.descriptor(), root)? else {
         return Ok(None);
     };
     let seen = match marker.kind() {
@@ -72,7 +78,39 @@ fn classified(root: &Path, restored: &Restored) -> Result<Option<(Marker, Seen)>
         },
         Kind::Made | Kind::Salvage => Seen::Other,
     };
+    marked(&opened, &marker)?;
     Ok(Some((marker, seen)))
+}
+
+/// The directory at `root`, held open, so the marker, its new file and the mark of the restore are
+/// read in one directory, whatever the path names since.
+fn opened(root: &Path) -> Result<PinnedRoot, PublishError> {
+    PinnedRoot::open(root).map_err(|error| disk("opening", root, std::io::Error::other(error)))
+}
+
+/// Refuse the marker of a restore whose new file stands in `root` with no mark of that restore. A
+/// marker with no new file moves no file into place, so it needs no mark.
+fn marked(root: &PinnedRoot, marker: &Marker) -> Result<(), PublishError> {
+    use rustix::fs::AtFlags;
+    let Kind::Restore(restored) = marker.kind() else {
+        return Ok(());
+    };
+    let staged = root.path().join(RESTORE_FILE);
+    match rustix::fs::statat(root.descriptor(), RESTORE_FILE, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => {}
+        Err(rustix::io::Errno::NOENT) => return Ok(()),
+        Err(error) => return Err(disk("looking at", &staged, error.into())),
+    }
+    let mark = Mark::read(root)
+        .map_err(|error| disk("looking at", root.path(), std::io::Error::other(error)))?;
+    match mark.is_some_and(|mark| mark.fingerprint() == restored.fingerprint) {
+        true => Ok(()),
+        false => Err(PublishError::NoMark {
+            marker: root.path().join(MARKER),
+            marked: restored.fingerprint.clone(),
+            staged,
+        }),
+    }
 }
 
 /// Finish the publication whose marker stands in `root`, for a run of a restore with `--yes`, the
@@ -83,7 +121,8 @@ fn classified(root: &Path, restored: &Restored) -> Result<Option<(Marker, Seen)>
 ///
 /// # Errors
 ///
-/// [`PublishError::OtherArchive`] where the marker is one of a restore of another archive, with
+/// [`PublishError::OtherArchive`] where the marker is one of a restore of another archive, and
+/// [`PublishError::NoMark`] where its new file stands with no mark of the restore, each with
 /// nothing changed, and the errors of [`pending`] and of [`finish`].
 pub fn finish_restore(
     root: &Path,
@@ -167,9 +206,10 @@ pub enum OverFinished {
 ///
 /// # Errors
 ///
-/// [`PublishError::Changed`] where the marker is not `expected`, and
-/// [`PublishError::ThirdArchive`] where it is one of a restore of another archive than `over`, each
-/// with nothing changed, and the errors of [`pending`], of the sync of the directory and of
+/// [`PublishError::Changed`] where the marker is not `expected`,
+/// [`PublishError::ThirdArchive`] where it is one of a restore of another archive than `over`, and
+/// [`PublishError::NoMark`] where its new file stands with no mark of the restore, each with
+/// nothing changed, and the errors of [`pending`], of the sync of the directory and of
 /// [`finish`].
 pub fn finish_restore_over(
     root: &Path,
@@ -177,7 +217,8 @@ pub fn finish_restore_over(
     expected: Option<&Marker>,
     over: &str,
 ) -> Result<OverFinished, PublishError> {
-    let marker = pending(root)?;
+    let opened = opened(root)?;
+    let marker = pending_in(opened.descriptor(), root)?;
     if marker.as_ref() != expected {
         return Err(PublishError::Changed {
             marker: root.join(MARKER),
@@ -195,6 +236,7 @@ pub fn finish_restore_over(
             over: over.to_owned(),
         });
     }
+    marked(&opened, &marker)?;
     // The run that placed the marker may have stopped before the sync of the directory after it, so
     // one sync comes before the first move that the marker names.
     super::sync(root, Event::SyncedPlaced, true)?;

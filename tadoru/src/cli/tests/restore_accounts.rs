@@ -34,7 +34,7 @@ fn promote() -> AccountCommand {
 }
 
 /// The role of alice, read with no lock, once nothing else runs.
-fn role_of_alice(roots: &Roots) -> tadoru_core::Role {
+pub(super) fn role_of_alice(roots: &Roots) -> tadoru_core::Role {
     state::AuthStore::open(&roots.state.path)
         .unwrap()
         .account_named("alice")

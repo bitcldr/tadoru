@@ -53,12 +53,14 @@ mod restore_pkcs12;
 mod restore_query_log;
 mod restore_takeover;
 mod restore_usable;
+mod restore_watch;
 mod restore_witness;
 mod restore_zones;
 mod rewrite;
 mod secret;
 mod transfer;
 mod tsig;
+mod watched;
 mod witness;
 mod zone_change;
 // Named apart from the crate `zone`, which the files of `cli` reach as `zone::`.

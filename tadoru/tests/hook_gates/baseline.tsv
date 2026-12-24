@@ -930,9 +930,9 @@ finding	b	tadoru/src/cli/archive.rs	stage_refused	a statement under cfg(test): i
 finding	b	tadoru/src/cli/blocklist_status.rs	pass_over_held	a statement under cfg(test): after_the_opens
 finding	b	tadoru/src/cli/blocklist_status.rs	pass_over_held	a statement under cfg(test): after_the_routes
 finding	b	tadoru/src/cli/restore.rs	accounts_lock	a statement under cfg(test): RESTORE_WAITS.with
-finding	b	tadoru/src/cli/restore.rs	restore_run	a statement under cfg(test): STAGED_HOOK.with
 finding	b	tadoru/src/cli/restore.rs	restore_step	a statement under cfg(test): RESTORE_RUNS_AT.with
 finding	b	tadoru/src/cli/restore.rs	restore_step	a statement under cfg(test): if RESTORE_STOPS_AT.with
+finding	b	tadoru/src/cli/restore.rs	restore_watched	a statement under cfg(test): STAGED_HOOK.with
 finding	b	tadoru/src/cli/restore.rs	staged_archive	a statement under cfg(test): STAGE_IN_HOOK.with
 finding	b	tadoru/src/cli/restore_usable.rs	staged_record	a statement under cfg(test): if LEDGER_READ_FAILS.with
 finding	b	tadoru/src/cli/restore_usable.rs	usable	a statement under cfg(all(test, debug_assertions)): let _on_open

@@ -4656,9 +4656,12 @@ server makes it at its start, as its own user, with mode 0644. These refusals na
 | `is in the state root`                                          | Write the archive of a backup somewhere outside the state root. Where the words name `TMPDIR`, set it to a folder outside the state root that only this user can change |
 | `is not known, because` with `does not let this user look above it` | The backup cannot tell whether the folder is in the state root, because its user cannot pass the directory that the words name. Write the archive into another folder, or run the backup again after you let that user pass the directory |
 | `is not the directory whose lock this backup holds` | The state root moved around the time when the backup took its lock, so the backup wrote nothing. Make sure that the right directory is at the path, and run the backup again |
-| `was moved while this ran` or `is no longer the directory that this run started with` | The state root or a directory above it moved while a backup ran, so the backup wrote no archive. Make sure that the right directory is at the path, and run the backup again |
-| `is no directory that stays at its path, or it is a link` | Something moves the state root as the backup starts, or its path is a link. Name the directory itself, and run the backup again |
-| `the system no longer tells of a move of the state root` | The backup cannot tell whether the state root moved, so it wrote no archive. The words in brackets give the reason. Where they name a directory with `Permission denied`, let the user of the backup pass that directory. Then run it again |
+| `was moved while this ran` or `is no longer the directory that this run started with` | The state root or a directory above it moved while a backup ran, so the backup wrote no archive. Make sure that the right directory is at the path, and run the backup again. A restore gives the same words, and its last sentence says which run comes next |
+| `is no directory that stays at its path, or it is a link` | Something moves the state root as the backup or the restore starts, or its path is a link. Name the directory itself, and run the command again |
+| `the system no longer tells of a move of the state root` | The backup cannot tell whether the state root moved, so it wrote no archive. The words in brackets give the reason. Where they name a directory with `Permission denied`, let the user of the backup or of the restore pass that directory. Then run it again. A restore gives the same words, and its last sentence says which run comes next |
+| `the lines of this preview do not count` | The state root or a directory above it moved while the preview of a restore ran, so its lines can be of another directory. Nothing was replaced. Make sure that the right directory is at the path, and run the preview again |
+| `came to its path while this run started` | The state root was not there when the restore started, and it is there now. Nothing was changed. Make sure that the right directory is at the path, and run the command again |
+| `removed its mark, and the removal is not durable yet` | The restore finished, and the disk refused the last sync. After a power loss the mark can be back, and the server then does not start. Repair the disk, and start the server, which syncs the state root again. You can also first run the same archive again, without `--replace-unfinished`, which restores every file again |
 | `is a lock of the node that the archive came from`              | The archive is not one that `tadoru backup` wrote. Use one that it wrote                                            |
 | `is the serial witness of the node, which a restore merges and never replaces` | The archive is not one that `tadoru backup` wrote. Use one that it wrote. A restore never puts a file of the serial witness in place |
 | `is the file of the zone clock of the node, which no archive holds and a restore keeps` | The archive is not one that `tadoru backup` wrote. Use one that it wrote. A restore keeps the `aging.clock` of this machine |
@@ -5040,14 +5043,15 @@ Remove it, and run the same archive again. A link made while the restore runs st
 mark. The way out is the same: remove the entry, and run the same archive again, which finishes
 the job.
 
-A restore opens the state root once, right after it takes the lock, and follows no link there.
+A restore opens the state root once, before it takes the lock, and follows no link there.
 It writes its mark, removes and writes the restored files, and clears its mark through that
 directory. It reads the frozen zones and opens the databases by the path. A state root that is a link is refused with `is a link or no directory,
 and a restore follows no link`: name the directory itself with `--data-dir`. A state root that is
-moved or replaced while the restore runs stops it with `is no longer the state root that the
-restore opened`. Put the directory that the restore opened back where it was, and run the same
-archive again. Where the restore stopped after its removals, that directory holds its mark, and
-the same archive finishes the job.
+moved or replaced while the restore runs stops it with `was moved while this ran` or `is no longer
+the directory that this run started with`, also where it is back at its path. The end of the
+words says which mark stands and which run comes next. Make sure that the right directory is at the
+path, then do that run. [Backup and restore](backup.md) says what such a restore can leave in the
+other directory.
 
 A restore refuses an archive whose stored answers of changes of records it cannot close. It
 refuses before it writes its mark and before it replaces anything, also in the preview:
@@ -5167,6 +5171,14 @@ finish, such as `names a publication whose new file is gone, and no state file s
 files that it names with the server stopped, as [The state file does not open](#the-state-file-does-not-open)
 says. Where the restore can finish it, the run with `--yes` finishes it first. The preview finishes
 nothing: it names the marker, and says that nothing was replaced.
+
+A marker of a restore of the same archive with `state.sqlite.restore` beside it, and with no mark
+of that restore, refuses the restore with `no mark of that restore stands`. The staged file can hold
+the accounts of another installation. Nothing is replaced, and the server does not start here. The
+run with `--yes` removes at most what an earlier restore left behind: its staging folders, its
+temporary files, and its old list of redactions beside the mark. Keep the server stopped, and
+restore the archive into a separate empty state root, as the words say, also where they name a move
+of the state root. Keep the state root here until the new node runs.
 
 The preview and the run with `--yes` find all of this on a copy of the state file and its side
 files, in a folder of the state root, `.state-check-` and a random part, mode 0700. So the file of

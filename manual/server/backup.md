@@ -217,14 +217,49 @@ Linux where the system gives no queue of events or `/proc` is not mounted:
 tadoru backup: warning: this backup cannot watch the state root or any directory above it for a move: this build watches no directory on this system. It looks only at its start and at its end that they are at their paths. Do not move one of them while the backup runs
 ```
 
-A restore has two checks and no watch. They do not see the state root moved away and back between
-them. Then these can happen:
+A restore has the same watch, with the same limits and the same warning. Its watch begins before it
+reads the mark of an earlier run and before its first lock. Where the restore makes the state root,
+the watch begins right after that. It ends right before the restore clears its mark. The restore
+looks between its steps, and it stops at the first look after a move. So it reports success only
+where no move came. A preview places nothing. It looks a last time before its last line, so it
+reports a plan only where no move came.
 
-- A restore finishes the publication of a state file in the other directory, and that
-  publication can stop partway there.
-- A run again of a restore reports success, while the mark of its first run still stands and a
-  start refuses the state root.
-- A restore reports success, with no file of the archive placed in the state root.
+A restore follows a link above the state root or above the config root once, at its start. A
+change of that link while the restore runs does not lead it to another installation. A link there
+that leads to no directory refuses the restore: correct the link, and run the restore again.
+
+A restore that stops for a move says what it did, which mark stands, and which run comes next:
+
+| When the move is found | What stands | The next run |
+| --- | --- | --- |
+| Before the mark of this run | The state root as it was, with the mark of an earlier run where one stood. A run that first finished the publication of a state file that a stop cut short says so | The same command, with its flags |
+| After the mark of this run | Files of two installations, and the mark. The server does not start | The same archive, without `--replace-unfinished` |
+
+Make sure that the right directory is at the path first. The next run places every file of the
+archive again. One case is shorter: where the earlier run of the same archive stopped in the
+publication of the state file, every other file is in place. The next run then finishes that
+publication and places no file again. That holds only where the mark of the same archive still
+stands and the run restores the same selection of its files.
+
+The watch finds a move and does not prevent it. So a restore can have worked in the other directory
+before it stops:
+
+- It can finish the publication of a state file there, or begin one.
+- It can record a revision there, and change its pointer and its config files.
+- It can delete staging folders there, and leave a lock file, a side file of a database, or a folder
+  whose name starts with `.`. Such a folder can hold accounts and password hashes of the state
+  root. The next restore of that directory deletes it.
+
+The state root can also have taken rows of the other directory. The next run takes the accounts and
+the serial witness of the node from the state file that it finds. Where a run again finds no state
+file, and earlier restores moved some aside, it warns with the name of each. The number at the end
+of a name does not tell which file is the newest, so look at their times:
+
+```
+warning: no state file stands in /var/lib/tadoru. Earlier restores moved these aside: /var/lib/tadoru/state.sqlite.replaced, /var/lib/tadoru/state.sqlite.replaced.2. Each can hold accounts and a serial witness of this node, and this restore takes nothing from them. Keep them until the restore checks out
+```
+
+The restore does not watch the config root.
 
 The lock also keeps the prune of a journal out of the copy. Where the server prunes a journal
 at that moment, the backup waits for the prune to end. The server makes the file at its start,
@@ -1092,7 +1127,8 @@ restore may have started to replace the query log: use an archive with the query
 
 After a stop, the mark that stands decides the next run. Where it still names the archive of the
 restore that this run replaces, preview the takeover again with `--replace-unfinished`. Where it
-names this archive, run this archive again without the flag, which finishes it.
+names this archive, run this archive again without the flag, which finishes it. The words of a run
+that stopped because the state root moved say which of the two it is.
 
 Stay on a build that has the flag until the restore finishes, on a node like a Raspberry Pi that
 follows the releases too. A build before the fourth form of the mark refuses this mark as the

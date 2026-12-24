@@ -13,6 +13,7 @@ use super::{
     salvaged, set, state_file, zones,
 };
 use crate::auth_lock::AuthLock;
+use crate::backup::UNFINISHED;
 use sqlite_base::part::{MARKER, MARKER_NEW};
 
 fn restored(fingerprint: &str, selection: &[&str]) -> Restored {
@@ -28,11 +29,12 @@ fn first() -> Restored {
 }
 
 /// A root with the file of the node and the build of a restore of [`first`], whose publication
-/// stopped after the act `stop`, where it runs.
+/// stopped after the act `stop`, where it runs, with the mark of that restore.
 fn stopped_restore(stop: Event) -> (tempfile::TempDir, AuthLock) {
     let root = tempfile::tempdir().unwrap();
     state_file(root.path(), FILE, "old");
     state_file(root.path(), RESTORE_FILE, "new");
+    std::fs::write(root.path().join(UNFINISHED), "6f1c\n").unwrap();
     let held = lock(root.path());
     hooks::set(None, Some(stop));
     // A stop at the move of a side file that does not stand stops nothing, so the publication ends.
@@ -67,7 +69,10 @@ fn a_restore_marker_finishes_by_its_archive_and_says_whether_the_selection_is_th
         matches!(finished, RestoreFinished::Same(Finished::Published(_))),
         "{finished:?}"
     );
-    assert_eq!(names(root.path()), set(&[FILE, "state.sqlite.replaced"]));
+    assert_eq!(
+        names(root.path()),
+        set(&[FILE, "state.sqlite.replaced", UNFINISHED])
+    );
     assert_eq!(zones(&root.path().join(FILE)), ["new"]);
 
     let (root, held) = stopped_restore(Event::Renamed);
@@ -118,6 +123,38 @@ fn a_restore_marker_finishes_by_its_archive_and_says_whether_the_selection_is_th
         finish_restore(root.path(), &held, &first()).unwrap(),
         RestoreFinished::Nothing
     );
+}
+
+/// The marker of a restore with its new file finishes only beside the mark of that restore: with no
+/// mark, and with the mark of another archive, the look alone, the finish of a run again and the
+/// finish of a run that replaces the restore each refuse and change nothing. With no new file each
+/// goes on. Break: no look at the mark.
+#[test]
+fn a_restore_marker_with_its_new_file_needs_the_mark_of_the_restore() {
+    use super::super::{finish_restore_over, pending};
+    for mark in [None, Some("9a2b\n")] {
+        let (root, held) = stopped_restore(Event::SyncedPlaced);
+        let root = root.path();
+        let path = root.join(UNFINISHED);
+        match mark {
+            None => std::fs::remove_file(path).unwrap(),
+            Some(text) => std::fs::write(path, text).unwrap(),
+        }
+        let before = bytes_of(root);
+        let read = pending(root).unwrap();
+        for refused in [
+            restore_marker_seen(root, &first()).unwrap_err(),
+            finish_restore(root, &held, &first()).unwrap_err(),
+            finish_restore_over(root, &held, read.as_ref(), "6f1c").unwrap_err(),
+        ] {
+            assert!(matches!(refused, PublishError::NoMark { .. }), "{refused}");
+        }
+        assert_eq!(bytes_of(root), before);
+        std::fs::remove_file(root.join(RESTORE_FILE)).unwrap();
+        restore_marker_seen(root, &first()).unwrap();
+        finish_restore(root, &held, &first()).unwrap();
+        assert!(!root.join(MARKER).exists());
+    }
 }
 
 /// The report of a preview at each state that a stop of a publication leaves, of a restore and of

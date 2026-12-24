@@ -100,8 +100,11 @@ impl Staged {
 
 /// Publish the build of a restore, `state.sqlite.restore` in the pinned root, at `state.sqlite`, of
 /// the kind "a restore" with the archive and the selection of `restored`, after the other files of
-/// the archive are in place. `held` is the hold of the accounts that the restore took. The steps go
-/// by the path, so they run only where that path still names the root.
+/// the archive are in place. `held` is the hold of the accounts that the restore took. The name
+/// that the old state file gets is chosen below the pinned root. The steps go by the path, so they
+/// run only where that path still names the root, and where a watch of the root saw no move: the
+/// marker then says that every other file of the archive is in this root, which a run again rests
+/// on.
 ///
 /// # Errors
 ///
@@ -113,5 +116,10 @@ pub fn publish_restore(
 ) -> Result<crate::publish::Published, crate::state_file::StateFileError> {
     root.still_at_its_path()?;
     let kind = crate::publish::Kind::Restore(restored);
-    Ok(crate::publish::publish(root.path(), kind, held)?)
+    Ok(crate::publish::publish_below(
+        Some(root.descriptor()),
+        root.path(),
+        kind,
+        held,
+    )?)
 }

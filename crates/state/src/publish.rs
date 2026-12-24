@@ -48,7 +48,7 @@ mod tests;
 pub use hooks::{
     ACTS_OF_A_PUBLICATION, stop_after_act, stop_after_the_marker, stop_after_the_move_of_the_file,
 };
-pub use marker::Marker;
+pub use marker::{Marker, asides_with_no_file};
 pub use recovery::{AtStart, Finished, at_start, clear_staged, finish, finishes};
 pub use restore::{
     OverFinished, PendingReport, RestoreFinished, Seen, finish_restore, finish_restore_over,
@@ -144,6 +144,14 @@ pub enum PublishError {
         marked: String,
         over: String,
     },
+    /// The marker of a restore of the archive `marked` stands with its new file `staged`, and no
+    /// mark of that restore does: nothing says that this restore made the file, so the finish could
+    /// put the accounts of another installation in the place of those here.
+    NoMark {
+        marker: PathBuf,
+        marked: String,
+        staged: PathBuf,
+    },
     /// The new file is not ready to publish: missing, not a regular file, or with a side file.
     NotReady { path: PathBuf, problem: String },
     /// A descriptor of this process holds the file or a side file of it, which a move would leave
@@ -219,6 +227,17 @@ impl std::fmt::Display for PublishError {
                  the unfinished restore of the archive {over} with another archive. This run does \
                  not finish the publication of a third archive. Nothing was replaced",
                 marker.display()
+            ),
+            Self::NoMark {
+                marker,
+                marked,
+                staged,
+            } => write!(
+                formatter,
+                "{} names a publication of a restore of the archive {marked}, and no mark of that \
+                 restore stands, so {} can be of another installation. Nothing was replaced",
+                marker.display(),
+                staged.display()
             ),
             Self::NotReady { path, problem } => {
                 write!(formatter, "{}: {problem}", path.display())
@@ -330,6 +349,17 @@ pub(crate) enum Event {
 /// is not a regular file with no side file, and the error of the step that failed. A failure from
 /// step 2 on leaves the marker, and the next start goes on from it.
 pub fn publish(root: &Path, kind: Kind, held: &AuthLock) -> Result<Published, PublishError> {
+    publish_below(None, root, kind, held)
+}
+
+/// [`publish`], where the name aside is chosen below the open directory `directory`, where one is
+/// given, and not by the path.
+pub(crate) fn publish_below(
+    directory: Option<std::os::fd::BorrowedFd<'_>>,
+    root: &Path,
+    kind: Kind,
+    held: &AuthLock,
+) -> Result<Published, PublishError> {
     let _ = held;
     for name in [MARKER, MARKER_NEW] {
         let marker = root.join(name);
@@ -357,7 +387,7 @@ pub fn publish(root: &Path, kind: Kind, held: &AuthLock) -> Result<Published, Pu
             });
         }
     }
-    let marker = Marker::new(root, kind)?;
+    let marker = Marker::new(directory, root, kind)?;
     sync(&new, Event::SyncedNew, false)?;
     // A mode that cannot narrow refuses here, with no marker: the steps narrow again for a
     // recovery, which finds each name as narrow as this left it.

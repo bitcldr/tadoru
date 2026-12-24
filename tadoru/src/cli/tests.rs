@@ -229,6 +229,10 @@ mod restore_pkcs12;
 #[cfg(debug_assertions)]
 #[cfg(target_os = "linux")]
 mod restore_mark_list;
+/// The watch of the state root by a restore.
+#[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
+mod restore_moved;
 /// The notes of records and the zone clock over a backup and a restore.
 #[cfg(target_os = "linux")]
 mod restore_notes;

@@ -21,7 +21,7 @@ fn backed(roots: &Roots, archive: &Path) -> (Result<(), String>, String) {
 }
 
 /// A copy of the whole directory `from` at `to`.
-fn copied(from: &Path, to: &Path) {
+pub(super) fn copied(from: &Path, to: &Path) {
     std::fs::create_dir(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
@@ -34,13 +34,13 @@ fn copied(from: &Path, to: &Path) {
 }
 
 /// Move the state root at `root` away and put `other` at its path.
-fn put_in(root: &Path, other: &Path) {
+pub(super) fn put_in(root: &Path, other: &Path) {
     std::fs::rename(root, root.with_extension("aside")).unwrap();
     std::fs::rename(other, root).unwrap();
 }
 
 /// Undo [`put_in`].
-fn put_back(root: &Path, other: &Path) {
+pub(super) fn put_back(root: &Path, other: &Path) {
     std::fs::rename(root, other).unwrap();
     std::fs::rename(root.with_extension("aside"), root).unwrap();
 }
