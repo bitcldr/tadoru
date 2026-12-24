@@ -58,6 +58,16 @@ impl FileKind {
     }
 }
 
+/// How the check judges a set of files. The server runs some settings that it refuses in a change, and
+/// it logs a warning for each one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Judged {
+    /// As a start reads the configuration that runs.
+    Running,
+    /// As a change that somebody submits.
+    Change,
+}
+
 /// The settings of one file.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SharedFile {
@@ -65,7 +75,7 @@ pub struct SharedFile {
     /// The zone of the file, where it is of one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zone: Option<StandIn>,
-    /// The settings, or `None` where [`shared_check`] says that the file is refused.
+    /// The settings, or `None` where [`shared_check`] refuses the file, judged in the same way.
     pub settings: Option<SharedTable>,
 }
 
@@ -106,10 +116,12 @@ pub struct SharedSetting(Vec<(&'static str, Option<usize>)>);
 /// zone has of its own: `action` and `private` of a list, `blocking` of a group, `group` of a client,
 /// `kind` and `enabled` of a zone. Another key that the file leaves out shows as not set.
 ///
-/// The check of a list with a `path` looks at each step of it under `root`.
+/// `judged` says how the check takes the files, and a file that it refuses shows no settings. The
+/// check of a list with a `path` looks at each step of it under `root`.
 pub fn shared_settings(
     root: &Path,
     files: &[(&str, &str)],
+    judged: Judged,
     stand_ins: &mut StandIns,
 ) -> Vec<SharedFile> {
     link_zones(files, stand_ins);
@@ -134,7 +146,7 @@ pub fn shared_settings(
         .map(|(file, path, text)| SharedFile {
             file,
             zone: zone_of(path, stand_ins),
-            settings: checked(root, path, text)
+            settings: checked(root, path, text, judged)
                 .ok()
                 .map(|table| shared_table(file.rows(), &table, stand_ins)),
         })
@@ -143,11 +155,12 @@ pub fn shared_settings(
 
 /// What the check of one file says of each of `files`, by its path in the config root `root` and its
 /// text, in their order. It reads one file at a time, so a conflict between two files is not here. A
-/// file that the server does not read is not checked. The check of a list with a `path` looks at
+/// file that the server does not read is not checked. `judged` says how the others are. The check of a list with a `path` looks at
 /// each step of it under `root`.
 pub fn shared_check(
     root: &Path,
     files: &[(&str, &str)],
+    judged: Judged,
     stand_ins: &mut StandIns,
 ) -> Vec<SharedCheck> {
     link_zones(files, stand_ins);
@@ -158,13 +171,15 @@ pub fn shared_check(
             SharedCheck {
                 file,
                 zone: zone_of(path, stand_ins),
-                refused: check(root, path, text).err().map(|error| SharedRefusal {
-                    setting: error
-                        .setting
-                        .map(|setting| SharedSetting::of(file.rows(), &setting)),
-                    line: error.line,
-                    rule: error.rule.map(crate::error::Rule::token),
-                }),
+                refused: check(root, path, text, judged)
+                    .err()
+                    .map(|error| SharedRefusal {
+                        setting: error
+                            .setting
+                            .map(|setting| SharedSetting::of(file.rows(), &setting)),
+                        line: error.line,
+                        rule: error.rule.map(crate::error::Rule::token),
+                    }),
             }
         })
         .collect()
@@ -214,26 +229,35 @@ fn zone_of(path: &str, stand_ins: &mut StandIns) -> Option<StandIn> {
 }
 
 /// The one check of a file, for its settings and for its refusal.
-fn check(root: &Path, path: &str, text: &str) -> Result<(), ConfigError> {
+fn check(root: &Path, path: &str, text: &str, judged: Judged) -> Result<(), ConfigError> {
     let relative = Path::new(path);
+    let check_file = match judged {
+        Judged::Running => crate::check_file_of_running,
+        Judged::Change => crate::check_file,
+    };
     match placed(path).0 {
         // A copy such as `old/node.toml` has the name of a file that the server reads, and
         // `check_file` goes by the name alone.
         FileKind::Other => Ok(()),
         FileKind::Stray => zones::placement_of(relative).map(|_| ()),
         // The records of a zone are known by the path from the root, and their check opens nothing.
-        FileKind::Records | FileKind::Included => crate::check_file(relative, text),
+        FileKind::Records | FileKind::Included => check_file(relative, text),
         FileKind::Node
         | FileKind::Server
         | FileKind::Blocking
         | FileKind::Clients
-        | FileKind::Zone => crate::check_file(&root.join(path), text),
+        | FileKind::Zone => check_file(&root.join(path), text),
     }
 }
 
 /// The settings of a file that its check passes, with the defaults that are its own.
-fn checked(root: &Path, path: &str, text: &str) -> Result<toml::Table, ConfigError> {
-    check(root, path, text)?;
+fn checked(
+    root: &Path,
+    path: &str,
+    text: &str,
+    judged: Judged,
+) -> Result<toml::Table, ConfigError> {
+    check(root, path, text, judged)?;
     let file = &root.join(path);
     match placed(path).0 {
         FileKind::Node => checked_node(text),

@@ -14,15 +14,17 @@
 //!   that are the same on every network, and of numbers. The list is written by hand and does not
 //!   come from the rows, so a rule that copies a text of the file meets it.
 //! - Each key of an answer, and of the place of a refusal, is one of a list here.
-//! - The answer says that the file is refused exactly where `settings::check_file` refuses it, at the
-//!   same line, and that it has no settings there alone.
+//! - The answer says that the file is refused exactly where the server refuses it, at the same line,
+//!   and that it has no settings there alone: `settings::check_file` for a change, and
+//!   `settings::check_file_of_running` for the configuration that runs.
 //!
 //! It does not hold the rule of each setting: a stand-in passes in the place of a count. The tests of
 //! each row do that.
 
 use std::path::Path;
 
-use settings::shareable::{StandIns, shared_check, shared_settings};
+use settings::error::ConfigError;
+use settings::shareable::{Judged, StandIns, shared_check, shared_settings};
 
 /// The config root of each input. It is not there, so the path of a list finds nothing.
 const ROOT: &str = "/tadoru-fuzz-no-such-root";
@@ -318,18 +320,30 @@ fn hold(value: &serde_json::Value) {
     }
 }
 
-/// Whether the file `file` with the text `text` shows its settings, after holding the rules above.
-/// A broken rule panics.
+/// Whether the file `file` with the text `text` shows its settings as a change, after holding the
+/// rules above for both judges. A broken rule panics.
 pub fn check(file: &str, text: &str) -> bool {
+    let path = Path::new(ROOT).join(file);
+    let running = settings::check_file_of_running(&path, text);
+    judged(file, text, Judged::Running, running);
+    judged(
+        file,
+        text,
+        Judged::Change,
+        settings::check_file(&path, text),
+    )
+}
+
+/// Hold both answers for `judged` to `alone`, what the server says of the file.
+fn judged(file: &str, text: &str, judged: Judged, alone: Result<(), ConfigError>) -> bool {
     let files = [(file, text)];
     let mut stand_ins = StandIns::default();
     let root = Path::new(ROOT);
-    let settings = shared_settings(root, &files, &mut stand_ins);
-    let checks = shared_check(root, &files, &mut stand_ins);
+    let settings = shared_settings(root, &files, judged, &mut stand_ins);
+    let checks = shared_check(root, &files, judged, &mut stand_ins);
     hold(&serde_json::to_value(&settings).expect("settings as JSON"));
     hold(&serde_json::to_value(&checks).expect("checks as JSON"));
 
-    let alone = settings::check_file(&root.join(file), text);
     let [checked] = checks.as_slice() else {
         panic!("one file has {} checks", checks.len());
     };

@@ -245,7 +245,7 @@ fn host_of(place: &str, stand_ins: &mut StandIns) -> (Host, Option<u16>) {
         Some((name, port)) => (name, port.parse().ok()),
         None => (place, None),
     };
-    (Host::Name(stand_ins.name(Kind::Host, name)), port)
+    (Host::Name(stand_ins.url_host(name)), port)
 }
 
 impl std::fmt::Display for SharedPlace {

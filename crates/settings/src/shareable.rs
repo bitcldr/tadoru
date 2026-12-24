@@ -29,7 +29,8 @@ mod rows;
 mod stand_ins;
 
 pub use files::{
-    FileKind, SharedCheck, SharedFile, SharedRefusal, SharedSetting, shared_check, shared_settings,
+    FileKind, Judged, SharedCheck, SharedFile, SharedRefusal, SharedSetting, shared_check,
+    shared_settings,
 };
 pub use place::{SharedAddress, SharedPlace};
 pub use stand_ins::{StandIn, StandIns};

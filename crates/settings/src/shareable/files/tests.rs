@@ -13,13 +13,19 @@ fn shown(files: &[(&str, &str)]) -> serde_json::Value {
     serde_json::to_value(shared_settings(
         Path::new(ROOT),
         files,
+        Judged::Change,
         &mut StandIns::default(),
     ))
     .unwrap()
 }
 
 fn refusal(path: &str, text: &str) -> serde_json::Value {
-    let checks = shared_check(Path::new(ROOT), &[(path, text)], &mut StandIns::default());
+    let checks = shared_check(
+        Path::new(ROOT),
+        &[(path, text)],
+        Judged::Change,
+        &mut StandIns::default(),
+    );
     serde_json::to_value(checks).unwrap()[0]["refused"].clone()
 }
 
@@ -264,10 +270,16 @@ fn a_member_of_a_catalog_shows_no_label() {
 fn a_zone_takes_the_stand_in_that_its_name_has() {
     let mut stand_ins = StandIns::default();
     let server = "ecs_exclude = [\"other.example\", \"marker.lan\"]\n";
-    shared_settings(Path::new(ROOT), &[("server.toml", server)], &mut stand_ins);
+    shared_settings(
+        Path::new(ROOT),
+        &[("server.toml", server)],
+        Judged::Change,
+        &mut stand_ins,
+    );
     let files = shared_settings(
         Path::new(ROOT),
         &[(ID, "name = \"marker.lan\"\n")],
+        Judged::Change,
         &mut stand_ins,
     );
     let files = serde_json::to_value(files).unwrap();
@@ -281,7 +293,7 @@ fn zones_of(configurations: &[&[(&str, &str)]]) -> Vec<[String; 2]> {
     let mut stand_ins = StandIns::default();
     let mut last = Vec::new();
     for files in configurations {
-        last = shared_settings(Path::new(ROOT), files, &mut stand_ins);
+        last = shared_settings(Path::new(ROOT), files, Judged::Change, &mut stand_ins);
     }
     let last = serde_json::to_value(last).unwrap();
     let text = |value: &serde_json::Value| value.as_str().unwrap_or("none").to_owned();
@@ -365,6 +377,57 @@ fn each_spelling_of_a_name_has_one_stand_in() {
     assert_eq!(spelled, ["zone-1"; 3]);
     let others = [r"a\.q.example", "a.q.example", "b..example", "B..example."].map(&mut zone);
     assert_eq!(others, ["zone-2", "zone-3", "zone-4", "zone-4"]);
+}
+
+/// The host of a URL is compared by its text in any case, because the fetch of a list keeps a backslash
+/// that a name of the DNS reads as an escape. A host with no backslash is the same name as in every
+/// other setting. Break: the host of a URL read as a name of the DNS.
+#[test]
+fn the_host_of_a_url_is_compared_by_its_text() {
+    let hosts = [r"a\\q.example", r"A\\Q.Example", "aq.example", "AQ.example"];
+    let blocking: String = hosts
+        .iter()
+        .enumerate()
+        .map(|(n, host)| format!("[[source]]\nid = \"s{n}\"\nurl = \"https://{host}/feed\"\n"))
+        .collect();
+    let files = shown(&[
+        ("server.toml", "rebind_allow = [\"aq.example\"]\n"),
+        ("blocking.toml", &blocking),
+    ]);
+    assert_eq!(files[1]["settings"]["rebind_allow"], json!(["host-1"]));
+    let urls: Vec<_> = (0..hosts.len())
+        .map(|at| &files[2]["settings"]["source"][at]["url"])
+        .collect();
+    let (broken, name) = ("https://host-2", "https://host-1");
+    assert_eq!(urls, [broken, broken, name, name]);
+}
+
+/// A start serves a forwarder under `onion` with addresses, which a build of before took, and a
+/// change with one is refused. The two answers follow the judge of the set. Break: one check for
+/// both.
+#[test]
+fn a_configuration_that_runs_is_judged_as_the_start_judges_it() {
+    let files = [(
+        "server.toml",
+        "forwarders = [\"tls://marker.onion (198.51.100.7)\"]\n",
+    )];
+    let of = |judged| {
+        let mut stand_ins = StandIns::default();
+        let settings = shared_settings(Path::new(ROOT), &files, judged, &mut stand_ins);
+        let checks = shared_check(Path::new(ROOT), &files, judged, &mut stand_ins);
+        let both = json!([settings, checks]);
+        assert_no_marker(&both);
+        (
+            both[0][1]["settings"].clone(),
+            both[1][0]["refused"].clone(),
+        )
+    };
+    let (settings, refused) = of(Judged::Running);
+    assert_eq!(settings["forwarders"], json!(["tls://host-1 (public4-1)"]));
+    assert_eq!(refused, json!(null));
+    let (settings, refused) = of(Judged::Change);
+    assert_eq!(settings, json!(null));
+    assert_eq!(refused["setting"], json!("forwarders[0]"));
 }
 
 /// The groups of the members of a catalog are compared by their exact text, as the server does, so a
@@ -479,7 +542,12 @@ fn a_file_with_no_settings_takes_no_stand_in() {
     let server = ("server.toml", "ecs_exclude = [\"other.example\"]\n");
     let orphan = ("zones/orphan/records.zone", "");
     assert_eq!(shown(&[server, orphan]), shown(&[server]));
-    let checks = shared_check(Path::new(ROOT), &[server, orphan], &mut StandIns::default());
+    let checks = shared_check(
+        Path::new(ROOT),
+        &[server, orphan],
+        Judged::Change,
+        &mut StandIns::default(),
+    );
     let checks = serde_json::to_value(checks).unwrap();
     assert_eq!(checks[1]["zone"], json!("zone-1"));
 }
@@ -495,8 +563,8 @@ fn the_path_of_a_list_is_looked_at_under_the_root() {
     let both = |root: &Path, path: &str| {
         let text = source(path);
         let files = [("blocking.toml", text.as_str())];
-        let settings = shared_settings(root, &files, &mut StandIns::default());
-        let checks = shared_check(root, &files, &mut StandIns::default());
+        let settings = shared_settings(root, &files, Judged::Change, &mut StandIns::default());
+        let checks = shared_check(root, &files, Judged::Change, &mut StandIns::default());
         let refused = checks[0].refused.as_ref();
         let place = refused.map(|refused| refused.setting.as_ref().unwrap().to_string());
         (settings[2].settings.is_some(), place)
@@ -591,6 +659,7 @@ fn the_check_says_what_each_file_is() {
             ("zones/marker-lan/marker.zone", ""),
             ("zones/Marker_Lan/zone.toml", "name = \"marker.lan\"\n"),
         ],
+        Judged::Change,
         &mut StandIns::default(),
     );
     assert_no_marker(&json!(format!("{checks:?}")));

@@ -10,6 +10,8 @@ use dns_proto::ip_net::IpNet;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Kind {
     Host,
+    /// A host of a URL whose text is no name of the DNS as it stands, by that text.
+    UrlHost,
     /// The suffix of a zone or of a part of the DNS tree.
     Zone,
     /// A TSIG key, by its name.
@@ -34,7 +36,7 @@ pub(super) enum Kind {
 impl Kind {
     const fn label(self) -> &'static str {
         match self {
-            Self::Host => "host",
+            Self::Host | Self::UrlHost => "host",
             Self::Zone | Self::ZoneId => "zone",
             Self::Key => "key",
             Self::Device | Self::Scope => "device",
@@ -107,6 +109,18 @@ impl StandIns {
         stand_in
     }
 
+    /// The stand-in of `host`, the host of a URL. The reader of a URL keeps a backslash as a part of the
+    /// host, where a name of the DNS has an escape. So a host with one is compared by its text, and it
+    /// joins no name. Any other host has the stand-in of the same name in every setting.
+    pub(super) fn url_host(&mut self, host: &str) -> StandIn {
+        let kind = if host.contains('\\') {
+            Kind::UrlHost
+        } else {
+            Kind::Host
+        };
+        self.name(kind, host)
+    }
+
     fn give(&mut self, key: (Kind, String), stand_in: StandIn) {
         match key.0 {
             Kind::Zone => self.zone_names.insert(stand_in),
@@ -177,6 +191,7 @@ fn spelled(kind: Kind, name: &str) -> String {
             let name = read.as_deref().unwrap_or(name);
             name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase()
         }
+        Kind::UrlHost => name.to_ascii_lowercase(),
         Kind::Device
         | Kind::Scope
         | Kind::Client
