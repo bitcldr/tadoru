@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import type { NewZoneKind } from "../../../lib/api/zones.ts"
+import type { NewZoneKind, RevisionWarning } from "../../../lib/api/zones.ts"
 import { test } from "node:test"
 
 import {
@@ -595,4 +595,29 @@ test("the review of a change of a zone has the warnings of the zone in words, an
   })
   assert.deepEqual(zoneCheckWarnings("cat", [own, other], ["tls://ns1.example"], t), { words: [], cut: false })
   assert.deepEqual(zoneCheckWarnings("cat", undefined, [], t), { words: [], cut: false })
+})
+
+test("the check of a zone keeps each warning about the zone, whatever file the server names", () => {
+  const t = (_: string, values?: Record<string, unknown>) => String(values?.["detail"])
+  const detailOf = (file: string, code: RevisionWarning["code"], detail: string) => ({ file, code, detail })
+  const warnings = [
+    detailOf("node.toml", "transfer_no_encrypted_listener", "zone home has a transfer rule that needs TLS or QUIC"),
+    detailOf("zones/home/records.zone", "transfer_aname", "zone home holds an ANAME, and no transfer carries it"),
+    detailOf("server.toml", "transfer_whole_family", "zone home can be transferred by every address of IPv4"),
+    detailOf("zones/home/records.zone", "transfer_oversized", "a record is too large"),
+    detailOf("node.toml", "transfer_no_encrypted_listener", "zone home-2 has a transfer rule that needs TLS or QUIC"),
+    detailOf("zones/home-2/records.zone", "transfer_aname", "zone home-2 holds an ANAME"),
+    detailOf("node.toml", "exposure_private_range", "the node answers a private range"),
+  ]
+  assert.deepEqual(zoneCheckWarnings("home", warnings, [], t), {
+    words: [
+      "zone home has a transfer rule that needs TLS or QUIC.",
+      "zone home holds an ANAME, and no transfer carries it.",
+      "zone home can be transferred by every address of IPv4.",
+      "a record is too large.",
+    ],
+    cut: false,
+  })
+  // The toast of an add keeps the warnings of zone.toml alone.
+  assert.deepEqual(zoneWarnings("home", warnings, []), [])
 })

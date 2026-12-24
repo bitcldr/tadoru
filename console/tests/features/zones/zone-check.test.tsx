@@ -91,6 +91,11 @@ async function openDrawer(zone: object, { check, save, tag = () => 7 }: Answers)
   }
 }
 
+const saveIsOff = (drawer: HTMLElement) =>
+  within(drawer)
+    .getByRole("button", { name: words("settings.save") })
+    .hasAttribute("disabled")
+
 const sentOf = (call: Call) => ({
   body: JSON.parse(String(call.init.body)) as unknown,
   tag: headersOf(call).get("if-match"),
@@ -145,12 +150,7 @@ test("a refusal of the check shows under its row of the review, and Back moves i
   assert.equal(row?.textContent?.includes(detail), true, "the words are not under the row")
   assert.equal(within(drawer).queryAllByRole("alert").length, 0, "the words show above the list too")
   // A refusal of the check never locks the save.
-  assert.equal(
-    within(drawer)
-      .getByRole("button", { name: words("settings.save") })
-      .hasAttribute("disabled"),
-    false,
-  )
+  assert.equal(saveIsOff(drawer), false)
   await press("feedback.back")
   assert.equal(document.activeElement?.id, "transfers-servers")
   assert.equal(document.activeElement?.closest("[data-slot=field]")?.textContent?.includes(detail), true)
@@ -254,6 +254,45 @@ test("the review counts the warnings of the zone and lists them below the change
   assert.equal(shows("of the node"), false)
   await press("settings.save")
   await waitFor(() => assert.equal(saves().length, 1))
+})
+
+test("the review of the primaries of a catalog says that no key signs a copy that goes plain", async () => {
+  const warnings = [{ file: "zones/home/zone.toml", code: "catalog_unsigned", detail: "names no primary_key" }]
+  const catalog = { ...COPY, kind: "secondary_catalog" }
+  const { user, drawer, press, shows } = await openDrawer(catalog, { check: () => accepted({ warnings }) })
+  const box = within(drawer).getByRole("textbox", { name: words(PRIMARIES) })
+  await user.clear(box)
+  await user.type(box, "10.0.0.54")
+  await press("zones.transfers.review")
+  await within(drawer).findByText(words("settings.check.warns_one", { "count, number": "1" }))
+  const list = within(drawer).getByRole("heading", { name: words("settings.check.warnings") }).parentElement
+  assert.equal(list?.textContent?.includes(words("zones.addWarnings.catalogUnsigned")), true)
+  assert.equal(shows("names no primary_key"), false)
+})
+
+test("a check that the server did not finish says so with the cause, and the save stays on", async () => {
+  const detail = "Too many changes wait. Send it again in a moment"
+  const busy = () => problem(503, { type: "/problems/too-many-changes", title: "Too many changes wait", detail })
+  const { drawer, review } = await openDrawer(HOME, { check: busy })
+  await review(SERVERS, "192.0.2.54")
+  await within(drawer).findByText(words("settings.check.unsettled"))
+  const status = within(drawer).getByRole("status").textContent
+  assert.equal(status?.includes(words("settings.check.unsettled")), true)
+  assert.equal(status?.includes(detail), true, "the cause is not in the status region")
+  assert.equal(within(drawer).queryAllByRole("alert").length, 0)
+  assert.equal(saveIsOff(drawer), false)
+})
+
+test("a check that failed shows the words of the server and no answer, and the save stays on", async () => {
+  const detail = "This credential sent too many changes"
+  const limited = () => problem(429, { type: "/problems/rate-limited", title: "Too many requests", detail })
+  const { drawer, review, shows } = await openDrawer(HOME, { check: limited })
+  await review(SERVERS, "192.0.2.54")
+  const alert = await within(drawer).findByRole("alert")
+  assert.equal(alert.textContent?.includes(detail), true)
+  assert.equal(shows(PASSES), false)
+  assert.equal(within(drawer).queryAllByRole("status").length, 0)
+  assert.equal(saveIsOff(drawer), false)
 })
 
 test("after a save with an unknown outcome, the check asks under the key of that save", async () => {

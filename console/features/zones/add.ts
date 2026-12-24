@@ -387,14 +387,18 @@ const WARNINGS: ReadonlyMap<RevisionWarning["code"], string> = new Map([
 ])
 
 // What the server warns of in the zone `id` after its add, as sentences. The
-// answer lists the warnings of the whole configuration, so those of another file stay out. The
-// server warns of a catalog with no shared key for every transport. Over TLS or QUIC the certificate
-// check protects the copy, so nothing is wrong where every one of `primaries`, the entries that the
-// body sent, is encrypted.
+// answer lists the warnings of the whole configuration, so those of another file stay out.
 export function zoneWarnings(id: string, warnings: readonly RevisionWarning[], primaries: readonly string[]): Phrase[] {
+  const own = warnings.filter((warning) => warning.file === `zones/${id}/zone.toml`)
+  return warningPhrases(own, primaries)
+}
+
+// The sentences of `warnings`, all of one zone. The server warns of a catalog with no shared key for
+// every transport. Over TLS or QUIC the certificate check protects the copy, so nothing is wrong where
+// every one of `primaries`, the entries that the body sent, is encrypted.
+function warningPhrases(warnings: readonly RevisionWarning[], primaries: readonly string[]): Phrase[] {
   const encrypted = primaries.length > 0 && primaries.every((primary) => /^(tls|quic):\/\//.test(primary))
   return warnings
-    .filter((warning) => warning.file === `zones/${id}/zone.toml`)
     .filter((warning) => !(encrypted && warning.code === "catalog_unsigned"))
     .map(({ code, detail }): Phrase => {
       const key = WARNINGS.get(code)
@@ -403,7 +407,14 @@ export function zoneWarnings(id: string, warnings: readonly RevisionWarning[], p
     })
 }
 
-// What the review of a change of zone.toml shows of the warnings of its check: those of the zone, in
+// True where a warning is about the zone `id`. A warning about its records names their file. One that
+// the server finds with a setting of the node or of [zones] names node.toml or server.toml, and only
+// its words name the zone. The entry `more` counts the warnings that the server left out.
+function ofZone(id: string, { file, code, detail }: RevisionWarning): boolean {
+  return code !== "more" && (file.startsWith(`zones/${id}/`) || detail.startsWith(`zone ${id} `))
+}
+
+// What the review of a change of zone.toml shows of the warnings of its check: those about the zone (ofZone), in
 // the words of the toast after an add. The answer of the server can be cut (fileWarnings).
 export function zoneCheckWarnings(
   id: string,
@@ -413,7 +424,10 @@ export function zoneCheckWarnings(
 ): FileWarnings {
   const list = warnings ?? []
   return {
-    words: zoneWarnings(id, list, primaries).map((phrase) => textOf(phrase, t)),
+    words: warningPhrases(
+      list.filter((warning) => ofZone(id, warning)),
+      primaries,
+    ).map((phrase) => textOf(phrase, t)),
     cut: list.some(({ code }) => code === "more"),
   }
 }
