@@ -6,8 +6,8 @@
 //! `net`. A test can break one part of it ([`Fault`]).
 //!
 //! The source serves the root by AXFR and IXFR over TCP and its SOA over UDP. The root server
-//! answers from the index of the true root, and the servers of `com` and `net` answer their one
-//! name. Each counts its queries.
+//! answers from the index of the true root, and the servers of `com` and `net` answer from a
+//! table. Each counts its queries.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -185,7 +185,8 @@ impl Scratch {
         records
     }
 
-    /// What the server of `com` answers: its signed DNSKEY set and a signed address of `www.com`.
+    /// What the server of `com` answers: its signed DNSKEY set, a signed address of `www.com`, the
+    /// signed alias `alias.com` to `www.net`, and an address of `bad.com` with a broken signature.
     pub(super) fn com_answers(&self) -> Answers {
         let key = record("com.", 3_600, RData::Dnskey(self.com.dnskey.clone()));
         let www = record("www.com.", 3_600, RData::A(Ipv4Addr::new(192, 0, 2, 80)));
@@ -198,6 +199,14 @@ impl Scratch {
             (name("www.com."), RecordType::A),
             self.sign(&self.com, vec![www]),
         );
+        let alias = record("alias.com.", 3_600, RData::Cname(name("www.net.")));
+        answers.insert(
+            (name("alias.com."), RecordType::A),
+            self.sign(&self.com, vec![alias]),
+        );
+        let bad = record("bad.com.", 3_600, RData::A(Ipv4Addr::new(192, 0, 2, 82)));
+        let bad = self.sign(&self.com, vec![bad]).into_iter().map(broken);
+        answers.insert((name("bad.com."), RecordType::A), bad.collect());
         answers
     }
 }

@@ -1,6 +1,6 @@
 //! A signed root with the signed zone `com.` under it.
 
-use dns_proto::Record;
+use dns_proto::{Dnskey, Record};
 use resolver::testing::Signed;
 
 use crate::upstream::address;
@@ -40,10 +40,14 @@ impl Tree {
 
     /// The text of a `trust-anchors.toml` that trusts the key of this root.
     pub fn anchor(&self) -> String {
-        let key = &self.root.dnskey;
-        format!(
-            "original_ttl = 172800\n\n[[key]]\ntag = {}\ndnskey = \"{key}\"\nstate = \"valid\"\n",
-            key.key_tag()
-        )
+        anchor_of(&self.root.dnskey)
     }
+}
+
+/// The text of a `trust-anchors.toml` that trusts `key`.
+pub fn anchor_of(key: &Dnskey<'_>) -> String {
+    format!(
+        "original_ttl = 172800\n\n[[key]]\ntag = {}\ndnskey = \"{key}\"\nstate = \"valid\"\n",
+        key.key_tag()
+    )
 }

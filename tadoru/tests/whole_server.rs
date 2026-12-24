@@ -24,6 +24,15 @@ mod forward;
 mod lists_by_url;
 #[path = "whole_server/publisher.rs"]
 mod publisher;
+// A release build of the server reads no route of the walk, so its walk reaches no fake.
+#[cfg(debug_assertions)]
+#[path = "whole_server/recursive.rs"]
+mod recursive;
+// The scratch root of the tests of the binary in process.
+#[cfg(debug_assertions)]
+#[allow(dead_code, clippy::unwrap_used)]
+#[path = "../src/tests/local_root/scratch.rs"]
+mod scratch;
 #[path = "whole_server/server.rs"]
 mod server;
 #[path = "whole_server/signed.rs"]
