@@ -4765,6 +4765,86 @@ mod install_script {
         packaged("tadoru-install.sh")
     }
 
+    /// "Install with the script" of `manual/server/install.md` gives the line of the latest release
+    /// and the line of one tag at the address of the release asset, each into a file that `sh` then
+    /// runs. Each command of the section that names one release names the same one. The table of the arguments names each
+    /// argument of the usage text of the script, and no other. Break: pipe a line into `sh`, change
+    /// the owner in an address, change the tag or the version in one line alone, or drop a row of the table.
+    #[test]
+    fn the_manual_gives_the_line_and_the_arguments_of_the_script() {
+        let page = super::root().join("manual/server/install.md");
+        let page = std::fs::read_to_string(&page).expect("install.md");
+        let (_, section) = page
+            .split_once("## Install with the script\n")
+            .expect("the section of the script");
+        let section = section.split("\n## ").next().unwrap_or_default();
+        let releases = format!("{}/releases", env!("CARGO_PKG_REPOSITORY"));
+        let fetch = "curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh";
+        let lines: Vec<&str> = section
+            .lines()
+            .filter(|line| line.starts_with("curl ") && line.contains(" && "))
+            .collect();
+        let [tagged, latest] = lines[..] else {
+            panic!("the line of a tag and the line of the latest release: {lines:?}");
+        };
+        assert_eq!(
+            latest,
+            format!("{fetch} {releases}/latest/download/tadoru-install.sh && sh tadoru-install.sh")
+        );
+        let version = tagged
+            .split_once(" --version ")
+            .and_then(|(_, rest)| rest.split(' ').next())
+            .expect("the version of the line of a tag");
+        tadoru_core::Version::parse_tag(&format!("v{version}")).expect("a version of a release");
+        let download = format!("{fetch} {releases}/download/v{version}/tadoru-install.sh");
+        let run = format!("sh tadoru-install.sh --version {version} --start");
+        assert_eq!(tagged, format!("{download} && {run}"));
+        // The same line as separate commands.
+        assert!(
+            section.contains(&format!("\n{download}\nless tadoru-install.sh\n{run}\n")),
+            "the separate commands"
+        );
+        // The list of the sums and the upgrade are of the same release.
+        let sums = format!("curl --proto '=https' -fLO {releases}/download/v{version}/SHA256SUMS");
+        let upgrade = format!("sh tadoru-install.sh --version {version} --upgrade --start");
+        for text in [
+            format!("\n{sums}\nsha256sum --check --ignore-missing SHA256SUMS\n"),
+            format!("\n{download}\n{upgrade}\n"),
+            format!("`LC_ALL=C {run}`"),
+        ] {
+            assert!(
+                section.contains(&text),
+                "the section does not hold {text:?}"
+            );
+        }
+        // No download of a release goes into a pipe.
+        let downloads = |line: &&str| line.starts_with("curl ") && line.contains("/releases/");
+        for line in page.lines().filter(downloads) {
+            assert!(!line.contains('|'), "a download into a pipe: {line}");
+        }
+
+        let long = |text: &str| -> std::collections::BTreeSet<String> {
+            text.split(|c: char| !c.is_ascii_lowercase() && c != '-')
+                .filter(|word| word.starts_with("--") && word.len() > 2)
+                .map(str::to_owned)
+                .collect()
+        };
+        let script = script();
+        let usage = script
+            .split_once("\tusage() {\n")
+            .and_then(|(_, rest)| rest.split_once("\n\t}\n"))
+            .map(|(usage, _)| usage)
+            .expect("the usage text");
+        let rows: String = section
+            .lines()
+            .filter(|line| line.starts_with("| `-"))
+            .filter_map(|line| line.split('|').nth(1))
+            .collect();
+        let named = long(&rows);
+        assert_eq!(named, long(usage), "the arguments of the page");
+        assert!(named.len() > 7, "the table was read: {named:?}");
+    }
+
     /// Whether `word` stands in `line` as a word of its own.
     fn has_word(line: &str, word: &str) -> bool {
         let part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';

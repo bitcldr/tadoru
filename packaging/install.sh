@@ -9,9 +9,10 @@
 #   sudo ./install.sh
 #   sudo ./packaging/install.sh --binary ./target/release/tadoru
 #
-# It fetches nothing. There is no `curl | sh` form and there will not be one. A script piped from a
-# URL runs whatever answers that URL at that moment, with no checksum and no chance to read it
-# first. manual/server/install.md has the steps that download a release and check it against SHA256SUMS.
+# It fetches nothing. tadoru-install.sh downloads a release, checks its archive against SHA256SUMS, and
+# then runs this file. The one-line install writes tadoru-install.sh to a file and runs the file. It
+# never pipes curl into sh: a pipe runs what arrives, with no chance to read it first and no file to
+# compare with SHA256SUMS. manual/server/install.md has the line, and the same steps by hand.
 #
 # Running it twice is safe, and it is not a no-op. It creates the account and the two roots only
 # where they are absent, and it keeps an existing root's own owner and mode. It always replaces

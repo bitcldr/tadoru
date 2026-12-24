@@ -20,43 +20,133 @@ For a house with one router, [A home network, start to end](home-network.md) is 
 ## Install with the script
 
 On a Linux machine with systemd, such as Debian, Ubuntu or the 64-bit Raspberry Pi OS, this is the
-shortest way. It sets up [the systemd unit](#the-systemd-unit). Run the two commands in your home
-directory, as a user who can use `sudo`:
+shortest way. It sets up [the systemd unit](#the-systemd-unit). Run this line as a user who can use
+`sudo`:
 
 ```bash
-curl --proto '=https' -fLO https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.3/tadoru-install.sh
+curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.3/tadoru-install.sh && sh tadoru-install.sh --version 0.1.0-alpha.3 --start
+```
+
+To read the script before you run it, use separate commands:
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.3/tadoru-install.sh
+less tadoru-install.sh
 sh tadoru-install.sh --version 0.1.0-alpha.3 --start
 ```
 
-For another release, put its version in both commands. You can read the script before you run it.
+For another release, put its version in the address and after `--version`.
+
+The script of 0.1.0-alpha.3 has three limits that a later release does not have:
+
+- On a system in another language than English, it can say that systemd does not run when it does.
+  Then run it as `LC_ALL=C sh tadoru-install.sh --version 0.1.0-alpha.3 --start`.
+- It does not stop where `dpkg-query` cannot tell whether a package owns `/usr/bin/tadoru`.
+- `--uninstall` leaves `/usr/bin/tadoru.new`, a file of an install that stopped half way.
+
+Run the line in your home directory, or in a new directory of your own. `curl` writes the script into
+the current directory. In a directory that others can write, such as `/tmp`, another user can replace
+the file before you run it. The script prints a warning there.
 
 The script finds the archive for your machine and downloads it. It compares the archive with
 `SHA256SUMS`, and it asks for root only after every check passes. With `--start`, it also starts the
 service and waits until the server answers. Without `--start`, it installs the server and does not
 start it.
 
-Without `--version`, the script installs the latest release. A pre-release is never the latest
-release, so name its version. While each release is a pre-release, the script needs `--version`.
-
 For a new install, the script prints the command that shows the setup token at the end. With `--start`,
 it also prints that command before it starts the service, so you have it if the wait fails.
 [The first start](#the-first-start) says what to do next.
 
-Three more arguments are useful:
+### The line of the latest release
 
-| Argument       | What it does                                                                           |
-| -------------- | -------------------------------------------------------------------------------------- |
-| `--check-only` | Makes every check, and installs nothing                                                |
-| `--upgrade`    | Replaces an older version. Take a backup first, as [Upgrade](#upgrade) says            |
-| `--uninstall`  | Removes the service and the binary. Keeps the configuration, the state and the account |
+A pre-release is never the latest release. While each release is a pre-release, the address below
+answers 404, `curl` fails, and nothing runs. After the first full release, this line installs the latest
+one and does not start it:
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitcldr/tadoru/releases/latest/download/tadoru-install.sh && sh tadoru-install.sh
+```
+
+### What the checks prove
+
+The check of `SHA256SUMS` proves that the archive is whole and matches the list. It does not prove who
+made the archive, because the list comes from the same place. Without `--from`, that place is GitHub, over
+HTTPS, and nothing else vouches for the files. With `--from`, both files come from your directory, so
+the check says nothing about where they came from.
+
+`SHA256SUMS` also lists the script. To compare the script with it, download the list of the same release
+next to the script:
+
+```bash
+curl --proto '=https' -fLO https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.3/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+`sha256sum` must print `tadoru-install.sh: OK`.
+
+### The arguments of the script
+
+| Argument              | What it does                                                                           |
+| --------------------- | -------------------------------------------------------------------------------------- |
+| (none)                | Installs the latest release, and does not start the service                            |
+| `--version V`         | Installs version `V`, such as `0.2.0` or `0.2.0-alpha.1`, with no `v`                  |
+| `--start`             | Enables the service, starts or restarts it, and waits until the server answers         |
+| `--upgrade`           | Replaces an older version. Take a backup first, as [Upgrade](#upgrade) says            |
+| `--uninstall`         | Removes the service and the binary. Keeps the configuration, the state and the account |
+| `--from DIR`          | Takes `SHA256SUMS` and the archive from `DIR`, not from GitHub. Needs `--version`      |
+| `--check-only`        | Makes every check, and installs nothing                                                |
+| `--require-signature` | Fails where the script cannot check a signature. No release has one, so it fails now   |
+| `-h`, `--help`        | Prints the arguments                                                                   |
+
+[The install script and its temporary directory](#the-install-script-and-its-temporary-directory)
+says which directories the script accepts.
+
+The script reads no `~/.curlrc`. A proxy comes from the environment. The first `curl` needs it too, so
+export it before both:
+
+```bash
+export https_proxy=http://proxy.example:3128
+```
+
+### Upgrade with the script
+
+Read [Upgrade](#upgrade) first, and take the backup that it names. Then download the script of the new
+release, and run it with `--upgrade`. For version 0.1.0-alpha.3:
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.3/tadoru-install.sh
+sh tadoru-install.sh --version 0.1.0-alpha.3 --upgrade --start
+```
+
+`--start` restarts the service. Without it, the old server runs until you restart it. If the installed
+version is the same, the script installs nothing. It never replaces a newer version with an older one.
+
+### Remove the server with the script
+
+If you can need the configuration or the state again, take a [backup](backup.md) first. The removal takes
+the `tadoru` command away, and a backup needs it.
+
+```bash
+sh tadoru-install.sh --uninstall
+```
+
+This stops the service, and removes the unit and the binary. The configuration, the state and the
+account stay. The script prints the commands that remove them and does not run them:
+
+```bash
+sudo rm -rf /etc/tadoru /var/lib/tadoru
+sudo userdel tadoru
+```
+
+Nothing brings those files back.
 
 `--uninstall` also removes `/usr/bin/tadoru.new`, which an install leaves where it stops while it
 copies the binary. A file at that name that root does not own alone, that is a link, or that belongs to
 a Debian package stays, and the script prints a warning. It also stays where the script cannot read
 which package owns it.
 
-[The install script and its temporary directory](#the-install-script-and-its-temporary-directory)
-says which directories the script accepts.
+The script never replaces or removes a `/usr/bin/tadoru` that belongs to a Debian package. If
+`dpkg-query` cannot tell, the script stops before it changes anything.
 
 ## Install with Homebrew
 
@@ -84,6 +174,13 @@ The service answers on `127.0.0.1:5300`. macOS gives port 53 of an address to ro
 service cannot be the DNS server of your network. It is a way to try Tadoru, or to use it behind
 another program. For a server of a network, use a Linux machine and
 [Install with the script](#install-with-the-script).
+
+The service has none of the hardening of the systemd unit. It can read and write every file that your
+user can. Its log is `log/tadoru.log` in the `var` directory of Homebrew:
+
+```bash
+tail -n 20 "$(brew --prefix)/var/log/tadoru.log"
+```
 
 To upgrade, take a backup first, as [Upgrade](#upgrade) says. Then replace the program and restart the
 service:
@@ -178,10 +275,11 @@ For a container, use the image of the release in place of `tadoru:local` in
 docker pull ghcr.io/bitcldr/tadoru:0.2.0
 ```
 
-There is no one-line `curl | sh` form and there will not be one. The script of [Install with the
-script](#install-with-the-script) is a file that you download first. A script piped from a URL runs
-whatever answers that URL at that moment. You cannot read it first, and no checksum says you got
-what the project published. The check of `SHA256SUMS` above is the step that such a form skips.
+The line of [Install with the script](#install-with-the-script) writes the script to a file and then
+runs the file. It does not pipe `curl` into `sh`, and no form of this project does. A shell that reads a
+pipe runs what arrives, so you cannot read it first, and nothing of it stays to compare with
+`SHA256SUMS`. With a file, `sh` starts only after `curl` has the whole script. The file stays, so you can
+read it, compare it, and use it again for the removal.
 
 ### Make a release
 
