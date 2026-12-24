@@ -528,6 +528,16 @@ async fn a_new_link_at_a_full_socket_budget_fails_the_primary_at_once() {
     .await;
     let hooks = &running.shared.hooks;
     let address = quic.relay.address;
+    // The system can give the port of a closed socket to the next one, and two links then count as
+    // one. So the test holds the port of each link that closed.
+    let mut held_ports = Vec::new();
+    let mut hold_ports = || {
+        for from in quic.relay.sources().into_iter().skip(held_ports.len()) {
+            // A port that another process took in between is not free either.
+            held_ports.push(std::net::UdpSocket::bind(from).ok());
+        }
+    };
+    hold_ports();
     for (serial, full, connections) in [(12, true, 2), (13, false, 4)] {
         source.set("copy.test", |served| {
             served.serial = serial;
@@ -550,6 +560,7 @@ async fn a_new_link_at_a_full_socket_budget_fails_the_primary_at_once() {
             budget.in_flight() == 0
         })
         .await;
+        hold_ports();
         let place = full.then(|| resolver::testing::xot::hold_place(&budget).expect("a place"));
         assert_eq!(budget.in_flight(), usize::from(full));
         drop(held);
