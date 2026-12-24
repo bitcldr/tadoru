@@ -126,7 +126,7 @@ pub(super) fn restore_with(
 
 /// [`restore_reporting`] of a run that replaces the unfinished restore of another archive with
 /// `archive`, as `tadoru restore --replace-unfinished` runs it.
-#[cfg(test)]
+#[cfg(all(test, debug_assertions, target_os = "linux"))]
 pub(super) fn restore_taking_over(
     roots: &Roots,
     archive: &Path,
