@@ -18,6 +18,7 @@ use super::split_tests::{
 };
 use crate::Column;
 use crate::durable::Step;
+use crate::flow::FLUSH_EVERY;
 use crate::flow::testing::{Run, free, send, taken};
 use crate::retention::Policy;
 use crate::segment::Place;
@@ -51,6 +52,19 @@ fn busy_hour(run: &Run, from: u64) {
     run.step(Duration::from_secs(61));
     settled(run);
     idle(run, 1);
+}
+
+/// Five flushes of one row each, from `from`, with the end of the turn of the writer after each. A
+/// prune by size comes only after the sync of a flush, and a flush of few rows comes
+/// [`FLUSH_EVERY`] after the last one. So each step is longer than that: a prune then comes in each
+/// turn, at any time of the last flush before the call.
+fn flushes(run: &Run, from: u64) {
+    for n in 0..5 {
+        send(run, from + n, 1, run.clock.wall_ms());
+        taken(run);
+        run.step(FLUSH_EVERY + Duration::from_secs(1));
+        settled(run);
+    }
 }
 
 /// Make each write of the job file of `run` fail once the first part of a split is renamed, and
@@ -247,12 +261,7 @@ fn a_stalled_job_holds_no_split_against_the_prune() {
         .as_ref()
         .unwrap()
         .set_policy(with_target(&run, 0));
-    for n in 0..5 {
-        send(&run, 15_100 + n, 1, run.clock.wall_ms());
-        taken(&run);
-        run.step(Duration::from_secs(2));
-        settled(&run);
-    }
+    flushes(&run, 15_100);
     assert!(source_unlinked(&run), "the prune kept the segment");
 }
 
@@ -297,12 +306,7 @@ fn a_stalled_split_goes_to_the_prune_as_one_unit() {
     // The prune takes segment 1, then the segment of the split, and then it is within its target.
     let target = account.usage().bytes - first - source_charge / 2;
     account.set_policy(with_target(&run, target));
-    for n in 0..5 {
-        send(&run, 19_100 + n, 1, run.clock.wall_ms());
-        taken(&run);
-        run.step(Duration::from_secs(2));
-        settled(&run);
-    }
+    flushes(&run, 19_100);
     assert!(source_unlinked(&run), "the prune kept the segment");
     for part in &parts {
         assert!(
