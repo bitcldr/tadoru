@@ -272,6 +272,43 @@ export type AsideRoomState = 'unlisted' | 'trimmed';
 export type AttemptState = 'read' | 'unchanged' | 'recompiled' | 'refused' | 'unreachable' | 'failed';
 
 /**
+ * How the attempts of the last hour ended, and how long the usable replies took.
+ */
+export type Attempts = {
+    /**
+     * The attempts with a usable reply. The percentiles count these alone.
+     */
+    answered: number;
+    /**
+     * The attempts that count: the sum of `answered`, `failed` and `dropped`. A probe of the server
+     * does not count, and an attempt that ends because this machine has no socket or no room left
+     * does not count. An attempt with a known result counts, also where a bound on the queries stops
+     * the retry after it.
+     */
+    asked: number;
+    /**
+     * The attempts that the server dropped because another upstream answered first. Where this is
+     * high, the percentiles look better than the upstream is.
+     */
+    dropped: number;
+    /**
+     * The attempts with no usable reply: a timeout, a failure code, a reply that the rules refuse,
+     * such as a referral, a broken connection or certificate, or a route that the transport does
+     * not take.
+     */
+    failed: number;
+    p50?: LatencyBand | null;
+    p95?: LatencyBand | null;
+    /**
+     * The start of what the counts cover, in milliseconds since the Unix epoch. It is less than
+     * an hour ago after a start of the server, because a start empties the counts. A reload keeps the
+     * counts of an upstream that stays in its route with nothing about it changed. A new address,
+     * protocol, server name, path or proxy starts its counts again.
+     */
+    since: number;
+};
+
+/**
  * One label below the name, and how many names at or below it hold something.
  */
 export type BelowEntry = {
@@ -9931,6 +9968,60 @@ export type UpdateState = 'waiting' | 'ok' | 'failed';
 export type UploadAction = 'block' | 'allow';
 
 /**
+ * One upstream of one route.
+ */
+export type UpstreamRow = Attempts & {
+    /**
+     * How the server asks it.
+     */
+    protocol: QueryStepProtocol;
+    /**
+     * The route of the upstream: `ordinary`, or the suffix of a `[[forward]]`.
+     *
+     * `upstream` and `protocol` are labels of the metrics. `route` is a label of
+     * `dns_upstream_rests_total` and `dns_upstream_suspects_total` alone. `dns_upstream_chosen_total`
+     * and `dns_upstream_duration_seconds` have no `route`, so they add up an upstream that is in two
+     * routes.
+     */
+    route: string;
+    /**
+     * Whether the server asks it in its turn.
+     */
+    state: UpstreamUse;
+    /**
+     * The address and port of the upstream, such as `192.0.2.1:53` or `[2001:db8::1]:853`, or its
+     * name and port, such as `dns.example:853`, for a forwarder with no addresses that a SOCKS5
+     * proxy reaches by its name.
+     */
+    upstream: string;
+};
+
+/**
+ * Whether the server asks an upstream in its turn: `in-use` for one that takes its turn,
+ * `suspect` for one that was silent several times in a row, and `resting` for one that the server
+ * asks after the others. The probes of a resting upstream are not counted, so `failed` can stay
+ * at 0 while it is down.
+ */
+export type UpstreamUse = 'in-use' | 'suspect' | 'resting';
+
+/**
+ * How each upstream did in the last hour.
+ */
+export type Upstreams = {
+    /**
+     * One row for each upstream of each route, in the order of the settings. Empty where nothing
+     * forwards.
+     */
+    upstreams: Array<UpstreamRow>;
+    walk?: Attempts | null;
+    /**
+     * The span that the counts are for, in seconds. They are kept in steps of 5 minutes, so they can
+     * reach up to 5 minutes further back. `since` says how far.
+     */
+    window_seconds: number;
+};
+
+/**
  * What DNSSEC says of a value. `unchecked` where validation is off, and the four states of RFC
  * 4035 otherwise. `secure`: a chain of signed keys runs to the value. `insecure`: no chain can.
  * `bogus`: a chain has to, and it is broken. `indeterminate`: the server cannot decide now.
@@ -14949,6 +15040,43 @@ export type TopBlockedResponses = {
 };
 
 export type TopBlockedResponse = TopBlockedResponses[keyof TopBlockedResponses];
+
+export type UpstreamsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/stats/upstreams';
+};
+
+export type UpstreamsErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * Another read of the upstreams is running (`busy`). The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * Nothing answers this route, or the read outlasted the wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type UpstreamsError = UpstreamsErrors[keyof UpstreamsErrors];
+
+export type UpstreamsResponses = {
+    /**
+     * The upstreams in the order of the settings, and the walk from the root
+     */
+    200: Upstreams;
+};
+
+export type UpstreamsResponse = UpstreamsResponses[keyof UpstreamsResponses];
 
 export type ListTokensData = {
     body?: never;

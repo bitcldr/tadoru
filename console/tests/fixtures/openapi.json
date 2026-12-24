@@ -9328,6 +9328,97 @@
         }
       }
     },
+    "/api/stats/upstreams": {
+      "get": {
+        "tags": ["statistics"],
+        "summary": "How each upstream did in the last hour: the attempts, the failures, and how long it took.",
+        "description": "Each percentile is the band of time that holds it, in the bands of `GET /api/stats/latency`.\nThe counts are in memory, so the route answers with the query log off, and a start of the\nserver empties them. With few answers the percentiles jump, and `answered` says how few.\n\nRole: any role.",
+        "operationId": "upstreams",
+        "responses": {
+          "200": {
+            "description": "The upstreams in the order of the settings, and the walk from the root",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Upstreams"
+                },
+                "example": {
+                  "upstreams": [
+                    {
+                      "answered": 805,
+                      "asked": 812,
+                      "dropped": 0,
+                      "failed": 7,
+                      "p50": {
+                        "from_us": 13300,
+                        "to_us": 17800
+                      },
+                      "p95": {
+                        "from_us": 42200,
+                        "to_us": 56200
+                      },
+                      "protocol": "tls",
+                      "route": "ordinary",
+                      "since": 1789134000000,
+                      "state": "in-use",
+                      "upstream": "192.0.2.1:853"
+                    }
+                  ],
+                  "walk": {
+                    "answered": 0,
+                    "asked": 0,
+                    "dropped": 0,
+                    "failed": 0,
+                    "since": 1789134000000
+                  },
+                  "window_seconds": 3600
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Another read of the upstreams is running (`busy`). The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nothing answers this route, or the read outlasted the wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/tokens": {
       "get": {
         "tags": ["tokens"],
@@ -13631,6 +13722,65 @@
         "type": "string",
         "description": "What the last pass over one blocklist source ended as.",
         "enum": ["read", "unchanged", "recompiled", "refused", "unreachable", "failed"]
+      },
+      "Attempts": {
+        "type": "object",
+        "description": "How the attempts of the last hour ended, and how long the usable replies took.",
+        "required": ["since", "asked", "answered", "failed", "dropped"],
+        "properties": {
+          "answered": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The attempts with a usable reply. The percentiles count these alone.",
+            "minimum": 0
+          },
+          "asked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The attempts that count: the sum of `answered`, `failed` and `dropped`. A probe of the server\ndoes not count, and an attempt that ends because this machine has no socket or no room left\ndoes not count. An attempt with a known result counts, also where a bound on the queries stops\nthe retry after it.",
+            "minimum": 0
+          },
+          "dropped": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The attempts that the server dropped because another upstream answered first. Where this is\nhigh, the percentiles look better than the upstream is.",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The attempts with no usable reply: a timeout, a failure code, a reply that the rules refuse,\nsuch as a referral, a broken connection or certificate, or a route that the transport does\nnot take.",
+            "minimum": 0
+          },
+          "p50": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LatencyBand",
+                "description": "The band of time that holds the median of the usable replies. Absent where `answered` is 0."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "p95": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LatencyBand",
+                "description": "The band that holds the 95th percentile, the same way."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "since": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The start of what the counts cover, in milliseconds since the Unix epoch. It is less than\nan hour ago after a start of the server, because a start empties the counts. A reload keeps the\ncounts of an upstream that stays in its route with nothing about it changed. A new address,\nprotocol, server name, path or proxy starts its counts again.",
+            "example": 1789134000000
+          }
+        }
       },
       "BelowEntry": {
         "type": "object",
@@ -24404,6 +24554,75 @@
         "type": "string",
         "description": "What the rules of the list do, as the query names it.",
         "enum": ["block", "allow"]
+      },
+      "UpstreamRow": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Attempts"
+          },
+          {
+            "type": "object",
+            "required": ["route", "upstream", "protocol", "state"],
+            "properties": {
+              "protocol": {
+                "$ref": "#/components/schemas/QueryStepProtocol",
+                "description": "How the server asks it."
+              },
+              "route": {
+                "type": "string",
+                "description": "The route of the upstream: `ordinary`, or the suffix of a `[[forward]]`.\n\n`upstream` and `protocol` are labels of the metrics. `route` is a label of\n`dns_upstream_rests_total` and `dns_upstream_suspects_total` alone. `dns_upstream_chosen_total`\nand `dns_upstream_duration_seconds` have no `route`, so they add up an upstream that is in two\nroutes.",
+                "example": "ordinary"
+              },
+              "state": {
+                "$ref": "#/components/schemas/UpstreamUse",
+                "description": "Whether the server asks it in its turn."
+              },
+              "upstream": {
+                "type": "string",
+                "description": "The address and port of the upstream, such as `192.0.2.1:53` or `[2001:db8::1]:853`, or its\nname and port, such as `dns.example:853`, for a forwarder with no addresses that a SOCKS5\nproxy reaches by its name.",
+                "example": "192.0.2.1:853"
+              }
+            }
+          }
+        ],
+        "description": "One upstream of one route."
+      },
+      "UpstreamUse": {
+        "type": "string",
+        "description": "Whether the server asks an upstream in its turn: `in-use` for one that takes its turn,\n`suspect` for one that was silent several times in a row, and `resting` for one that the server\nasks after the others. The probes of a resting upstream are not counted, so `failed` can stay\nat 0 while it is down.",
+        "enum": ["in-use", "suspect", "resting"]
+      },
+      "Upstreams": {
+        "type": "object",
+        "description": "How each upstream did in the last hour.",
+        "required": ["window_seconds", "upstreams"],
+        "properties": {
+          "upstreams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UpstreamRow"
+            },
+            "description": "One row for each upstream of each route, in the order of the settings. Empty where nothing\nforwards."
+          },
+          "walk": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Attempts",
+                "description": "Every server that the walk from the root asked, together. Absent where the server does not\nrecurse.\n\nOne attempt is one exchange with one server, also where it takes more than one query. Where a\nserver changes the case of the name and no other server of its zone gives an answer, it is\nasked again over TCP, and that is one more attempt. Where it is the only server to ask, the TCP\nquery is part of the same attempt.\n\nA network error after the question left counts as failed, and one before it does not count. A\nwait that the deadline of a question cut short does not count. In a race, an attempt that ended\ncounts by how it ended. One that was sent, and that the server stopped while it waited, counts\nas dropped.\n\nThe questions for the list of the root servers do not count, so where no root server answers,\n`asked` can stay at 0 while clients get SERVFAIL. The walks of stub zones do not count, but the\nlookup of the address of a stub server on the walk from the root does. The probes of the server\nand their lookups of an address do not count. The DS and DNSKEY lookups that a probe needs, and\nthat the cache does not hold, can count in `walk` or in the row of a forwarder."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "window_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The span that the counts are for, in seconds. They are kept in steps of 5 minutes, so they can\nreach up to 5 minutes further back. `since` says how far.",
+            "example": 3600,
+            "minimum": 0
+          }
+        }
       },
       "ValidationState": {
         "type": "string",
