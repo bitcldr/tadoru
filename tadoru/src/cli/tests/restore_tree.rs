@@ -214,7 +214,7 @@ fn pending_in(tree: &Path, count: u32) {
 /// A node with a tree, its archive with the part of the query log holding one record of `a`, and
 /// after the backup 30 more records here, every one for `client` but the 25th, for `name`, with the
 /// record of `a` again, and a job of 30 requests.
-fn a_node_after_its_backup() -> (tempfile::TempDir, Roots, PathBuf) {
+pub(super) fn a_node_after_its_backup() -> (tempfile::TempDir, Roots, PathBuf) {
     let (dir, roots) = adopted();
     a_tree(&roots);
     recorded(&roots, &[(1_000, "client", "a")]);
@@ -280,7 +280,7 @@ impl std::io::Write for Fails {
 }
 
 /// Run `tadoru restore` of `archive`, with `--yes` where `yes`, and give what it said.
-fn restored(roots: &Roots, archive: &Path, yes: bool) -> (Result<(), String>, String) {
+pub(super) fn restored(roots: &Roots, archive: &Path, yes: bool) -> (Result<(), String>, String) {
     let mut report = Vec::new();
     let ran =
         crate::cli::restore::restore_reporting(roots, archive, None, yes, "0.1.0", &mut report);
@@ -288,7 +288,7 @@ fn restored(roots: &Roots, archive: &Path, yes: bool) -> (Result<(), String>, St
 }
 
 /// The lines of the records and the requests of [`a_node_after_its_backup`] in `said`, each once.
-fn every_line_in(said: &str) {
+pub(super) fn every_line_in(said: &str) {
     assert!(
         said.contains("the archive carries the tree of the query log"),
         "{said}"
@@ -435,12 +435,12 @@ fn a_stale_staging_of_a_restore_goes_at_a_run_and_at_a_start() {
 /// tree, a step of the restore, or a step of the kept list.
 /// The kept list of the state root of `roots`.
 #[cfg(debug_assertions)]
-fn list_of(roots: &Roots) -> PathBuf {
+pub(super) fn list_of(roots: &Roots) -> PathBuf {
     state::backup::kept_list::path(&roots.state.path)
 }
 
 #[cfg(debug_assertions)]
-enum Cut {
+pub(super) enum Cut {
     Files,
     Step(&'static str),
     List(&'static str),
@@ -449,7 +449,7 @@ enum Cut {
 }
 
 #[cfg(debug_assertions)]
-fn cut_at(roots: &Roots, archive: &Path, cut: &Cut) -> String {
+pub(super) fn cut_at(roots: &Roots, archive: &Path, cut: &Cut) -> String {
     let segment = PathBuf::from("telemetry/log/2026/12/11/001.seg");
     match cut {
         Cut::Files => {
@@ -472,13 +472,45 @@ fn cut_at(roots: &Roots, archive: &Path, cut: &Cut) -> String {
     said
 }
 
+/// Whether the mark in the state root of `roots` is of the form that holds its list, with a list
+/// that a run read, and no kept list of an older form stands beside it.
+#[cfg(debug_assertions)]
+pub(super) fn holds_its_list(roots: &Roots) -> bool {
+    let pinned = state::backup::PinnedRoot::open(&roots.state.path).unwrap();
+    let held = state::backup::Mark::read(&pinned).unwrap();
+    !list_of(roots).exists()
+        && matches!(
+            held.as_ref().and_then(state::backup::Mark::list),
+            Some(state::backup::MarkList::By { .. })
+        )
+}
+
+/// The mark of `archive` in the state root of `roots`, written again in the form of the build
+/// before the mark held its list, with that list beside it in the file of that form: the node that
+/// such a build stopped.
+#[cfg(debug_assertions)]
+pub(super) fn as_an_older_mark(roots: &Roots, archive: &Path) -> Vec<u8> {
+    let pinned = state::backup::PinnedRoot::open(&roots.state.path).unwrap();
+    let held = state::backup::Mark::read(&pinned).unwrap().unwrap();
+    let Some(state::backup::MarkList::By { list, .. }) = held.list().cloned() else {
+        panic!("the mark holds no list: {held:?}");
+    };
+    let node = state::backup::marked_node_witness(&pinned)
+        .unwrap()
+        .unwrap();
+    let manifest = state::backup::manifest_of(archive).unwrap();
+    state::backup::mark_unfinished(&pinned, archive, &manifest, &[], node).unwrap();
+    std::fs::write(list_of(roots), &list).unwrap();
+    list
+}
+
 /// A run again after each cut of a run with --yes. Past the mark, after the files of the tree, with
 /// the marker of the publication that stands, and after the publication, the run again prints the
-/// kept list, not the target, which is then the part of the archive. Before the rename of the list
-/// and before the mark, it reads the target again and keeps the same list. After the removal of
-/// the mark and before that of the list, the next start removes the list, and so does a run with
-/// --yes. Each run again ends with no mark and no list. Breaks: read the target again past the
-/// mark; no kept list where the marker of the publication stands; remove the list before the mark.
+/// list that the mark holds, not the target, which is then the part of the archive. Before the
+/// mark, it reads the target again. After the removal of the mark, a list of an older form left
+/// beside it goes at the next start, and at a run with --yes. Each run
+/// again ends with no mark and no list. Breaks: read the target again past the mark; no list in
+/// the mark where the marker of the publication stands.
 #[cfg(debug_assertions)]
 #[test]
 fn a_run_again_after_each_cut_says_the_same_list() {
@@ -489,27 +521,24 @@ fn a_run_again_after_each_cut_says_the_same_list() {
         (Cut::Files, true),
         (Cut::Publication, true),
         (Cut::Step("after the publication"), true),
-        (Cut::List(stops::BEFORE_RENAME), false),
         (Cut::Step("after the preflight"), false),
         (Cut::List(stops::MARK_GONE), false),
         (Cut::List(stops::LIST_GONE), false),
     ] {
         let (_dir, roots, archive) = a_node_after_its_backup();
-        cut_at(&roots, &archive, &cut);
-        if let Cut::Publication = cut {
-            let pending = state::publish::pending_report(&roots.state.path).unwrap();
-            assert!(pending.is_some(), "the marker of the publication went");
-        }
-        let list = state::backup::kept_list::path(&roots.state.path);
         if let Cut::List(stops::MARK_GONE) = cut {
+            // A cut between the removal of the mark and that of the lists beside it, with a list
+            // of an older form left there.
+            cut_at(&roots, &archive, &cut);
+            let list = list_of(&roots);
             assert!(!state::backup::unfinished(&roots.state.path));
-            assert!(list.exists(), "the list went before the mark");
+            std::fs::write(&list, b"tadoru-kept-redactions-1\nleft\n").unwrap();
             drop(crate::claim_state(&roots).unwrap());
             assert!(!list.exists(), "the start left a list with no mark");
             // The same cut, then a run with --yes in place of the start.
             let (_dir, roots, archive) = a_node_after_its_backup();
             cut_at(&roots, &archive, &cut);
-            assert!(list_of(&roots).exists(), "the list went before the mark");
+            std::fs::write(list_of(&roots), b"tadoru-kept-redactions-1\nleft\n").unwrap();
             let (ran, said) = restored(&roots, &archive, true);
             ran.unwrap();
             assert!(!said.contains(kept), "{said}");
@@ -520,7 +549,12 @@ fn a_run_again_after_each_cut_says_the_same_list() {
             );
             continue;
         }
-        assert_eq!(list.exists(), again_keeps);
+        cut_at(&roots, &archive, &cut);
+        if let Cut::Publication = cut {
+            let pending = state::publish::pending_report(&roots.state.path).unwrap();
+            assert!(pending.is_some(), "the marker of the publication went");
+        }
+        assert_eq!(holds_its_list(&roots), again_keeps);
         let (ran, said) = restored(&roots, &archive, true);
         ran.unwrap();
         assert_eq!(said.contains(kept), again_keeps, "{said}");
@@ -528,31 +562,34 @@ fn a_run_again_after_each_cut_says_the_same_list() {
             every_line_in(&said);
         }
         assert!(!state::backup::unfinished(&roots.state.path));
-        assert!(!list.exists());
+        assert!(!list_of(&roots).exists());
     }
 }
 
-/// Where the mark of this archive stands and its kept list is missing, or does not read, a run
-/// again refuses before any change and names the list, and a preview says what --yes refuses.
-/// Only a file of no bytes, which a person writes, is the way out: the run then warns that values
-/// of unknown redactions can come back, and ends. A run again that meets a refusal of its own
-/// keeps the mark and the bytes of the list, and the next one prints the first list. Breaks: take a
-/// missing list as an empty one; remove the list in the clean-up of an error of a run again; take
-/// a list that does not read for the way out.
+/// Where the mark of this archive is of the older form and its kept list beside it is missing, or
+/// does not read, a run again refuses before any change and names the list, and a preview says
+/// what --yes refuses. Only a file of no bytes, which a person writes, is the way out: the run then
+/// warns that values of unknown redactions can come back, and ends. A run again that meets a
+/// refusal of its own keeps the mark, which it writes again in the form that holds the list, and
+/// the next one prints the first list. Breaks: take a missing list as an empty one; take a list
+/// that does not read for the way out.
 #[cfg(debug_assertions)]
 #[test]
 fn a_run_again_with_no_list_that_reads_refuses_until_a_person_empties_it() {
     let (_dir, roots, archive) = a_node_after_its_backup();
     cut_at(&roots, &archive, &Cut::Files);
-    let list = state::backup::kept_list::path(&roots.state.path);
-    let first = std::fs::read(&list).unwrap();
-    // A refusal of the run again: the mark and the list stand as they were.
-    crate::cli::restore::RESTORE_STOPS_AT.with(|at| at.set(Some("after the preflight")));
+    let first = as_an_older_mark(&roots, &archive);
+    let list = list_of(&roots);
+    // A refusal of the run again past its mark: the mark holds the list now, and the file of the
+    // older form is gone.
+    crate::cli::restore::RESTORE_STOPS_AT.with(|at| at.set(Some("after the mark")));
     let (ran, _) = restored(&roots, &archive, true);
     crate::cli::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
     assert!(ran.is_err());
     assert!(state::backup::unfinished(&roots.state.path));
-    assert_eq!(std::fs::read(&list).unwrap(), first);
+    assert!(holds_its_list(&roots));
+    // The mark of the older form again, with the same list.
+    assert_eq!(as_an_older_mark(&roots, &archive), first);
     let before = tree_here(&roots);
     for planted in [None, Some(&b"no list"[..])] {
         match planted {

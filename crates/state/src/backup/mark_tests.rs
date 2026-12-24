@@ -210,10 +210,11 @@ fn the_bound_holds_every_mark_and_refuses_a_longer_one() {
     mark_allows(&pinned, &manifest, &[]).unwrap();
 }
 
-/// A mark of the form of a newer build refuses every check of a restore with its words, and
-/// the helpers of the words give no hint from it.
+/// A mark of the fourth form, written by hand as this build writes it, reads with its values: the
+/// fingerprint after the tag, the node line, the list, and the path of the archive from its bytes.
+/// The helpers of the words read it too.
 #[test]
-fn a_mark_of_a_newer_build_refuses() {
+fn a_mark_of_the_fourth_form_reads_with_its_list() {
     let manifest = manifest();
     let fp = fingerprint(&manifest);
     let text = format!(
@@ -221,18 +222,15 @@ fn a_mark_of_a_newer_build_refuses() {
          of /a started and did not finish.\nRun the same archive again.\n"
     );
     let (dir, pinned) = marked(text.as_bytes());
-    for refused in [
-        mark_allows(&pinned, &manifest, &[]).unwrap_err(),
-        marked_node_witness(&pinned).unwrap_err(),
-        Mark::read(&pinned).unwrap_err(),
-    ] {
-        assert!(
-            refused.to_string().contains("comes from a newer build"),
-            "{refused}"
-        );
-    }
-    assert_eq!(unfinished_archive(&pinned), None);
-    assert_eq!(unfinished_fingerprint(&pinned), None);
+    mark_allows(&pinned, &manifest, &[]).unwrap();
+    assert_eq!(
+        marked_node_witness(&pinned).unwrap(),
+        Some(NodeMark::Unknown)
+    );
+    let held = Mark::read(&pinned).unwrap().unwrap();
+    assert_eq!(held.list(), Some(&super::MarkList::None));
+    assert_eq!(unfinished_archive(&pinned), Some(PathBuf::from("/a")));
+    assert_eq!(unfinished_fingerprint(&pinned), Some(fp));
     assert_eq!(
         std::fs::read_to_string(dir.path().join(UNFINISHED)).unwrap(),
         text,

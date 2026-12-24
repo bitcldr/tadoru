@@ -149,8 +149,8 @@ pub(super) fn restore_checking(
     };
     super::restore_pkcs12::checked_early(&pkcs12_checked, (yes, pkcs12), report)?;
     // The list of the redactions whose values the tree of the archive brings back, said and
-    // flushed, and kept whole beside the place of the mark, before any change of the run.
-    let kept = redactions_reported(
+    // flushed before any change of the run, and what the mark of this run holds of it.
+    let keep = redactions_reported(
         &staged,
         &claimed.pinned,
         &roots.runtime.path,
@@ -158,19 +158,13 @@ pub(super) fn restore_checking(
         report,
     )?;
     let marked = std::cell::Cell::new(false);
-    let ran = rest_of_run(
+    rest_of_run(
         (roots, archive, &claimed, &marked),
         &staged,
-        (query_log.as_ref(), &query_log_lines),
+        (query_log.as_ref(), &query_log_lines, &keep),
         (yes, retry, line, pkcs12),
         report,
-    );
-    // A refusal of a first run before its mark takes the list that it kept away again. While a
-    // mark stands, and once this run made one, the list stays, whatever the run met.
-    if ran.is_err() && kept && !marked.get() && !state::backup::unfinished(&roots.state.path) {
-        let _ = state::backup::kept_list::removed(&claimed.pinned);
-    }
-    ran
+    )
 }
 
 /// The run past the list of the redactions: the marker of a publication, then the build with the
@@ -178,7 +172,11 @@ pub(super) fn restore_checking(
 fn rest_of_run(
     (roots, archive, claimed, made): (&Roots, &Path, &Claimed, &std::cell::Cell<bool>),
     staged: &state::backup::Staged,
-    (query_log, query_log_lines): (Option<&state::backup::QueryLogPlan>, &[String]),
+    (query_log, query_log_lines, keep): (
+        Option<&state::backup::QueryLogPlan>,
+        &[String],
+        &super::restore_query_log::Keep,
+    ),
     (yes, retry, line, pkcs12): (bool, bool, Option<state::NodeMark>, Pkcs12Password),
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
@@ -296,7 +294,7 @@ fn rest_of_run(
         marked(
             &claimed.pinned,
             (archive, preflown.mark),
-            staged,
+            (staged, keep),
             query_log_lines,
             report,
         )?;
@@ -1291,12 +1289,15 @@ fn preflighted(
     Ok(preflown)
 }
 
-/// The mark of an unfinished restore, and the lines of the query log that a run with `--yes` says
-/// after it.
+/// The mark of an unfinished restore, with the list of the redactions of `keep` inside it, and the
+/// lines of the query log that a run with `--yes` says after it. Only once that mark is durable does
+/// the list of a mark of an older form beside it go, since a cut before could still give back the
+/// older mark. Where that list stands and does not read, the mark keeps the older form, with the
+/// list beside it.
 fn marked(
     pinned: &state::backup::PinnedRoot,
     (archive, node): (&Path, state::NodeMark),
-    staged: &state::backup::Staged,
+    (staged, keep): (&state::backup::Staged, &super::restore_query_log::Keep),
     query_log_lines: &[String],
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
@@ -1305,8 +1306,33 @@ fn marked(
     // archive beside credentials from the installation that was here. That mixture
     // starts and looks like a working server. The mark is what stops it, and it goes
     // when the revision is recorded. Found by review.
-    state::backup::mark_unfinished(pinned, archive, &staged.manifest, &staged.sealed, node)
-        .map_err(|error| error.to_string())?;
+    match keep {
+        super::restore_query_log::Keep::Mark(list) => {
+            state::backup::mark_unfinished_holding(
+                pinned,
+                archive,
+                (&staged.manifest, &staged.sealed),
+                node,
+                list,
+            )
+            .map_err(|error| error.to_string())?;
+            hooks::mark_written();
+            if let Err(error) = state::backup::kept_list::removed(pinned) {
+                reported(
+                    report,
+                    &format!(
+                        "warning: the list of the redactions of an older form beside the mark was \
+                         not removed, or its removal may not be durable: {error}. The mark holds \
+                         the list now, so a later run or start removes that file"
+                    ),
+                )?;
+            }
+        }
+        super::restore_query_log::Keep::Legacy => {
+            state::backup::mark_unfinished(pinned, archive, &staged.manifest, &staged.sealed, node)
+                .map_err(|error| error.to_string())?
+        }
+    }
     for line in query_log_lines {
         writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))?;
     }
@@ -2137,6 +2163,9 @@ mod hooks {
 
     #[inline(always)]
     pub(super) fn after_the_finish() {}
+
+    #[inline(always)]
+    pub(super) fn mark_written() {}
 }
 
 /// The points where a test steps into the hold of the lock of the prune and the finish of a
@@ -2183,6 +2212,13 @@ pub(super) mod hooks {
 
     pub(super) fn after_the_finish() {
         run(&AFTER_THE_FINISH);
+    }
+
+    /// Right after the mark of a run is durable, and before the list of an older form beside it
+    /// goes: the process ends there, as a crash would, where `TADORU_TEST_RESTORE_ABORT` names the
+    /// step `mark:written`.
+    pub(super) fn mark_written() {
+        state::backup::stops::abort_at("mark:written");
     }
 }
 

@@ -180,10 +180,7 @@ pub(super) fn redaction_lines(
             lines.push(String::from("This node holds no record of a redaction."));
         }
         Ok(records) => {
-            lines.push(String::from(
-                "The archive does not hold these redactions of this node, so their values come \
-                 back, but where an equal record is in the archive:",
-            ));
+            lines.push(String::from(LEAD));
             for (record, equal) in records {
                 lines.push(format!(
                     "- {} {}, {} rows, asked by {}, purge not recorded{}",
@@ -192,15 +189,13 @@ pub(super) fn redaction_lines(
                     record.rows,
                     record.who.escape_debug(),
                     match equal {
-                        true => ", an equal record is in the archive",
+                        true => EQUAL,
                         false => "",
                     }
                 ));
             }
             if let Some(why) = &found.no_mark {
-                lines.push(format!(
-                    "No record carries the mark of an equal one in the archive: {why}."
-                ));
+                lines.push(format!("{NO_MARK} {why}."));
             }
         }
         Err(_) if none_here => lines.push(String::from(
@@ -266,19 +261,35 @@ fn shown_time(at_ms: i64) -> String {
         .to_string()
 }
 
-/// The list of the redactions, said in `report` and flushed before any change of a run: by the
-/// target on a first run, and kept whole and durable before any change where the run has `--yes`.
-/// A run again where a mark stands reads the kept list in place of the target, which is then the
-/// part of the archive. A kept list that is missing or does not read refuses that run before any
-/// change, but where it has no bytes: a person wrote it so, and the run warns and goes on. Whether
-/// this run kept a new list.
+/// What the mark of this run holds of the list of the redactions: a mark of the newer form with
+/// its list, or the mark of today with its list beside it, where that list stands and does not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Keep {
+    Mark(state::backup::MarkList),
+    Legacy,
+}
+
+/// The texts that a fresh list holds and the strip takes out or puts in its place.
+const LEAD: &str = "The archive does not hold these redactions of this node, so their values come \
+                    back, but where an equal record is in the archive:";
+const EQUAL: &str = ", an equal record is in the archive";
+const NO_MARK: &str = "No record carries the mark of an equal one in the archive:";
+
+/// The list of the redactions, said in `report` and flushed before any change of a run, and the
+/// value that the mark of this run holds of it. A first run reads the redactions of the target, and
+/// with `--yes` first removes a kept list that a cut left with no mark. A run again reads the list
+/// that the mark holds, or, under a mark of an older form, the list beside it, as the first run of
+/// its chain read it: word for word where that run judged it against this archive, else with its
+/// marks of an equal record taken out. Under a mark of an older form, a list that is missing or does
+/// not read refuses a run again that places a tree, until a person writes an empty file there.
 pub(super) fn redactions_reported(
     staged: &state::backup::Staged,
     pinned: &state::backup::PinnedRoot,
     runtime_root: &Path,
     (yes, retry): (bool, bool),
     report: &mut dyn std::io::Write,
-) -> Result<bool, String> {
+) -> Result<Keep, String> {
+    use state::backup::MarkList;
     let said = |report: &mut dyn std::io::Write, lines: &[String]| {
         lines
             .iter()
@@ -286,59 +297,195 @@ pub(super) fn redactions_reported(
             .and_then(|()| report.flush())
             .map_err(|error| format!("the report failed: {error}. Nothing was replaced"))
     };
-    if !staged.places_tree() {
-        // A list that a cut left with no mark goes before the first change of a run.
-        if yes && !retry {
-            state::backup::kept_list::removed(pinned).map_err(|error| error.to_string())?;
+    let this = state::backup::fingerprint(&staged.manifest);
+    let tree = staged.places_tree();
+    let fresh = |report: &mut dyn std::io::Write| -> Result<Keep, String> {
+        let lines = redaction_lines(staged, pinned.path(), runtime_root)?;
+        let list = state::backup::kept_list::encoded(&lines);
+        if list.len() as u64 > state::backup::kept_list::MOST_BYTES {
+            return Err(format!(
+                "this restore is refused: the list of the redactions of this node is longer than \
+                 {} bytes, which a restore keeps. Nothing was replaced.",
+                state::backup::kept_list::MOST_BYTES
+            ));
         }
-        return Ok(false);
-    }
-    if retry {
-        let path = state::backup::kept_list::path(pinned.path());
-        return match state::backup::kept_list::read(pinned) {
-            Ok(state::backup::kept_list::Kept::Lines(lines)) => {
-                let mut lines = lines;
-                lines.insert(
-                    0,
-                    format!(
-                        "a restore of this archive started here, and its list of the redactions of \
-                         this node, kept in {}, says:",
-                        path.display()
-                    ),
-                );
-                said(report, &lines).map(|()| false)
-            }
-            Ok(state::backup::kept_list::Kept::GivenUp) => said(
-                report,
-                &[format!(
-                    "{} is empty, as a person writes it where the list of the redactions of this \
-                     node was lost. So values of unknown redactions can come back. Run the \
-                     redactions that you know of again after the restore",
-                    path.display()
-                )],
-            )
-            .map(|()| false),
-            Err(error) => {
-                let refusal = format!(
-                    "a restore of this archive started here, and its list of the redactions of \
-                     this node does not read: {error}. So this run cannot say which values of \
-                     redactions come back, and changes nothing. Where that list is lost, write an \
-                     empty file at {} and run the same archive again: the run then says that \
-                     values of unknown redactions can come back, and goes on",
-                    path.display()
-                );
-                match yes {
-                    true => Err(refusal),
-                    false => said(report, &[format!("with --yes, {refusal}")]).map(|()| false),
-                }
-            }
+        said(report, &lines)?;
+        Ok(Keep::Mark(MarkList::By {
+            compared: this.clone(),
+            list,
+        }))
+    };
+    if !retry {
+        // A list that a cut left with no mark goes before the first change of a run, after a sync
+        // of the root that found no mark.
+        if yes {
+            state::backup::kept_list::removed_with_no_mark(pinned)
+                .map_err(|error| error.to_string())?;
+        }
+        return match tree {
+            true => fresh(report),
+            false => Ok(Keep::Mark(MarkList::None)),
         };
     }
-    let lines = redaction_lines(staged, pinned.path(), runtime_root)?;
-    said(report, &lines)?;
-    if yes {
-        state::backup::kept_list::keep(pinned, &lines)
-            .map_err(|error| format!("{error}. Nothing was replaced"))?;
+    let mark = state::backup::Mark::read(pinned).map_err(|error| error.to_string())?;
+    let held = mark.as_ref().and_then(state::backup::Mark::list).cloned();
+    match held {
+        Some(MarkList::By { compared, list }) => {
+            if tree {
+                let lines = match state::backup::kept_list::parse(&list) {
+                    Ok(state::backup::kept_list::Kept::Lines(lines)) => lines,
+                    Ok(state::backup::kept_list::Kept::GivenUp) => Vec::new(),
+                    Err(why) => {
+                        return Err(format!(
+                            "the list of the redactions in the mark does not read: {why}"
+                        ));
+                    }
+                };
+                let lines = match compared == this {
+                    true => with_its_head(lines, pinned),
+                    false => stripped(&lines),
+                };
+                said(report, &lines)?;
+            }
+            Ok(Keep::Mark(MarkList::By { compared, list }))
+        }
+        Some(MarkList::GivenUp) => {
+            if tree {
+                said(
+                    report,
+                    &[format!(
+                        "the mark {} says that a person gave up the list of the redactions of \
+                         this node, where it was lost. So values of unknown redactions can come \
+                         back. Run the redactions that you know of again after the restore",
+                        state::backup::unfinished_path(pinned.path()).display()
+                    )],
+                )?;
+            }
+            Ok(Keep::Mark(MarkList::GivenUp))
+        }
+        Some(MarkList::None) => match tree {
+            true => fresh(report),
+            false => Ok(Keep::Mark(MarkList::None)),
+        },
+        None => legacy(pinned, &this, (yes, tree), report),
     }
-    Ok(yes)
+}
+
+/// The list of a run again under a mark of an older form, from the list beside it, as the build of
+/// today reads it, with the value of the mark that this run writes in its place.
+fn legacy(
+    pinned: &state::backup::PinnedRoot,
+    this: &str,
+    (yes, tree): (bool, bool),
+    report: &mut dyn std::io::Write,
+) -> Result<Keep, String> {
+    use state::backup::MarkList;
+    use state::backup::kept_list::Kept;
+    let said = |report: &mut dyn std::io::Write, lines: &[String]| {
+        lines
+            .iter()
+            .try_for_each(|line| writeln!(report, "{line}"))
+            .and_then(|()| report.flush())
+            .map_err(|error| format!("the report failed: {error}. Nothing was replaced"))
+    };
+    let by = |lines: &[String]| MarkList::By {
+        compared: this.to_owned(),
+        list: state::backup::kept_list::encoded(lines),
+    };
+    if !tree {
+        // The run places no tree, so it says nothing of the list, as today, and carries it on in
+        // its mark. A list that stands and does not read stays beside a mark of the older form.
+        return Ok(match state::backup::kept_list::seen(pinned) {
+            Ok(Some(Kept::Lines(lines))) => Keep::Mark(by(&lines)),
+            Ok(Some(Kept::GivenUp)) => Keep::Mark(MarkList::GivenUp),
+            Ok(None) => Keep::Mark(MarkList::None),
+            Err(_) => Keep::Legacy,
+        });
+    }
+    let path = state::backup::kept_list::path(pinned.path());
+    match state::backup::kept_list::read(pinned) {
+        Ok(Kept::Lines(lines)) => {
+            let mut said_lines = lines.clone();
+            said_lines.insert(
+                0,
+                format!(
+                    "a restore of this archive started here, and its list of the redactions of \
+                     this node, kept in {}, says:",
+                    path.display()
+                ),
+            );
+            said(report, &said_lines)?;
+            Ok(Keep::Mark(by(&lines)))
+        }
+        Ok(Kept::GivenUp) => {
+            said(report, &[given_up(&path)])?;
+            Ok(Keep::Mark(MarkList::GivenUp))
+        }
+        Err(error) => {
+            let refusal = format!(
+                "a restore of this archive started here, and its list of the redactions of this \
+                 node does not read: {error}. So this run cannot say which values of redactions \
+                 come back, and changes nothing. Where that list is lost, write an empty file at \
+                 {} and run the same archive again: the run then says that values of unknown \
+                 redactions can come back, and goes on",
+                path.display()
+            );
+            match yes {
+                true => Err(refusal),
+                false => said(report, &[format!("with --yes, {refusal}")]).map(|()| Keep::Legacy),
+            }
+        }
+    }
+}
+
+/// The words of a list that a person gave up by an empty file at `path`.
+fn given_up(path: &Path) -> String {
+    format!(
+        "{} was empty, as a person writes it where the list of the redactions of this node was \
+         lost. So values of unknown redactions can come back. Run the redactions that you know of \
+         again after the restore",
+        path.display()
+    )
+}
+
+/// The lines of the list that the mark in `pinned` holds, judged against this archive, after the
+/// line that names the mark.
+fn with_its_head(mut lines: Vec<String>, pinned: &state::backup::PinnedRoot) -> Vec<String> {
+    lines.insert(
+        0,
+        format!(
+            "a restore of this archive started here, and its list of the redactions of this node, \
+             kept in {}, says:",
+            state::backup::unfinished_path(pinned.path()).display()
+        ),
+    );
+    lines
+}
+
+/// The lines of a list that a run judged against another archive, with its marks of an equal
+/// record taken out, between the two lines that say so.
+fn stripped(lines: &[String]) -> Vec<String> {
+    let mut said = vec![String::from(
+        "A restore of another archive started here, and it may have started to replace the query \
+         log. Its list of the redactions of this node says the redactions below. This run cannot \
+         prove that the list was judged against this archive, so it cannot tell which of these \
+         records this archive holds:",
+    )];
+    for line in lines.iter().skip(2) {
+        if line == LEAD {
+            said.push(String::from(
+                "These are the records of redactions of this node from before the restore that \
+                 did not finish:",
+            ));
+        } else if line.starts_with(NO_MARK) {
+            continue;
+        } else {
+            said.push(line.strip_suffix(EQUAL).unwrap_or(line).to_owned());
+        }
+    }
+    said.push(String::from(
+        "Take each record above as one whose value comes back, and run each of those redactions \
+         again after the restore.",
+    ));
+    said
 }

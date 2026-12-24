@@ -359,14 +359,22 @@ machine, with no tree and no state file in the state root, the list says that no
 node comes back. Where the staging folder has no room for the copies, the restore refuses before it
 changes anything.
 
-The run with `--yes` keeps the list beside its mark, in `restore-unfinished.redactions` of the state
-root, with mode 0600. It writes the list whole and durable before its first change. A run again of
-the same archive after a crash past the mark prints that list, since the query log here is then the
-log of the archive. The list goes with the mark: first the mark, then the list. A list that stands
-with no mark goes at the next run with `--yes` or the next start. Where a mark of the archive stands
-and the list is missing or does not read, the run refuses before it changes anything, and names the
-list. Where you know that the list is lost, write an empty file at that path. The run then says that
-values of unknown redactions can come back, and goes on. The server never writes an empty list.
+The run with `--yes` keeps the list inside its mark, `restore-unfinished` of the state root, with
+mode 0600. One rename writes the whole mark, so the mark and its list never disagree, and no cut
+leaves one without the other. A run again of the same archive after a crash past the mark prints
+that list, since the query log here is then the log of the archive. The list goes with the mark.
+
+A build before this one kept the list beside its mark, in `restore-unfinished.redactions`. A run
+again of this build under such a mark reads that file, and moves the list into the mark that it
+writes. The file goes only after the new mark is on the disk for good. Where such a mark stands and
+the file is missing or does not read, a run that places the tree refuses before it changes anything,
+and names the file. Where you know that the list is lost, write an empty file at that path. The run
+then says that values of unknown redactions can come back, and goes on. The server never writes an
+empty list. A file of that name with no mark goes at the next run with `--yes` or the next start.
+
+A build before this one does not read the mark of this build. It refuses it as the mark of another
+archive, before it changes a file of the restore. So finish a restore with this build, or a later
+one, and do not go back to an older build while the mark stands.
 
 Where the restored configuration keeps the query log in memory, or `telemetry.place` does not read,
 the restore leaves the whole tree in the archive, and the tree here stays.

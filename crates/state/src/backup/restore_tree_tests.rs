@@ -380,20 +380,18 @@ fn the_start_removes_the_stale_staging_of_a_restore() {
     assert!(!list.exists());
 }
 
-/// The kept list reads back whole, with mode 0600. A file of no bytes reads as a list that a
+/// The kept list of an older form reads back whole, from the bytes that its form gives the lines,
+/// with a line break inside a line written as a space. A file of no bytes reads as a list that a
 /// person gave up. A file that does not start with the tag, or ends with no line break, or is
-/// missing, does not read, and the error names it.
+/// missing, does not read, and the error names it. `seen` takes a missing file as none.
 #[test]
 fn the_kept_list_reads_back_or_names_why_not() {
     let (_dir, _what, _archive, target) = a_target();
     let root = PinnedRoot::open(&target).unwrap();
     let lines = vec![String::from("one"), String::from("two\nlines")];
-    kept_list::keep(&root, &lines).unwrap();
     let path = kept_list::path(&target);
-    assert_eq!(
-        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    assert_eq!(kept_list::seen(&root).unwrap(), None);
+    std::fs::write(&path, kept_list::encoded(&lines)).unwrap();
     assert_eq!(
         kept_list::read(&root).unwrap(),
         kept_list::Kept::Lines(vec![String::from("one"), String::from("two lines")])

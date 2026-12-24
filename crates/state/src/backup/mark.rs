@@ -7,8 +7,14 @@
 //! line 3. Each is read as leniently as the builds that wrote it read it: the fingerprint is line
 //! 1, the sealed list is line 2 where it starts `sealed: ` and parses, the node line is line 3
 //! where it starts `node witness: `, and the archive is the first line of any number that starts
-//! `A restore of `. A mark whose line 1 starts with [`TAG`] is of a newer build, which keeps the
-//! list of the redactions inside it, and this build refuses it.
+//! `A restore of `.
+//!
+//! This build writes the fourth form, whose line 1 is [`TAG`] and the fingerprint, so a build before
+//! it refuses the mark as one of another archive, before it reads or writes a list. Its lines: the
+//! fingerprint, `sealed: <json>`, `node witness: <value>`, `kept list: <value>` with the list of the
+//! redactions of this node inside it ([`MarkList`]), `archive: <base64 of the path>` or `absent`,
+//! the archive line for a person, and the advice. It is read strictly, line by line, since only this
+//! build writes it. One rename writes the whole mark, so the mark and its list never disagree.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -21,17 +27,18 @@ use super::{
 /// The start of the line of the mark that names the files a run left sealed, as a JSON list.
 pub(super) const SEALED: &str = "sealed: ";
 
-/// The start of line 1 of a mark of the form of a newer build, before its fingerprint. Line 1 of
-/// every older form is the fingerprint alone, 64 hex, so no older mark starts with it.
+/// The start of line 1 of a mark of the fourth form, before its fingerprint. Line 1 of every older
+/// form is the fingerprint alone, 64 hex, so no older mark starts with it.
 pub(super) const TAG: &str = "tadoru-restore-mark-4 ";
 
-/// The most bytes of the list of the redactions that a mark of the newer form holds: the base64 of
-/// the 32 MiB that the reader of a kept list takes, 4 bytes for each 3.
+/// The most bytes of the list of the redactions that a mark of the fourth form holds: the base64 of
+/// the 32 MiB that the reader of a kept list takes ([`super::kept_list::MOST_BYTES`]), 4 bytes for
+/// each 3, rounded up.
 const LIST_MOST_BYTES: u64 = 44_739_244;
 
 /// The most bytes of a mark that [`Mark::read`] reads: the sealed line, which names paths of the
-/// manifest and so is never longer than the manifest, the list of a newer form, and 64 KiB for the
-/// rest. Every mark that a build wrote fits, and a longer one is an error, not a cut mark.
+/// manifest and so is never longer than the manifest, the list of the fourth form, and 64 KiB for
+/// the rest, which holds the path of the archive twice at most and short lines. Every mark that a build wrote fits, and a longer one is an error, not a cut mark.
 pub(super) const MOST_BYTES: u64 = MAX_MANIFEST_BYTES + LIST_MOST_BYTES + 64 * 1024;
 
 /// The mark of a restore that did not finish, read once.
@@ -46,6 +53,9 @@ pub struct Mark {
     node: Option<String>,
     /// The archive that the mark names, where its line is whole and its path absolute.
     hint: Option<PathBuf>,
+    /// The list of the redactions, in a mark of the fourth form. `None` in an older mark, whose
+    /// list is the file beside it ([`super::kept_list`]).
+    list: Option<MarkList>,
 }
 
 impl Mark {
@@ -55,7 +65,7 @@ impl Mark {
     /// # Errors
     ///
     /// Where the mark is no regular file, does not read, is longer than [`MOST_BYTES`], is no text,
-    /// or is of the form of a newer build.
+    /// or is of the fourth form with a line that does not read.
     pub fn read(root: &PinnedRoot) -> Result<Option<Self>, StoreError> {
         use rustix::fs::{FileType, Mode, OFlags};
         let shown = unfinished_path(root.path());
@@ -94,16 +104,8 @@ impl Mark {
 
     /// The mark of `text`, which `shown` names in a refusal.
     fn parsed(text: &str, shown: &Path) -> Result<Self, StoreError> {
-        if text.starts_with(TAG) {
-            return Err(StoreError::failed(
-                "reading the mark a restore left",
-                &Message(format!(
-                    "{} comes from a newer build of tadoru, which keeps the list of the \
-                     redactions inside the mark. Finish that restore with that build or a later \
-                     one",
-                    shown.display()
-                )),
-            ));
+        if let Some(rest) = text.strip_prefix(TAG) {
+            return Self::fourth(rest, shown);
         }
         let mut lines = text.lines();
         let fingerprint = lines.next().unwrap_or_default().trim().to_owned();
@@ -129,6 +131,52 @@ impl Mark {
             sealed,
             node,
             hint,
+            list: None,
+        })
+    }
+
+    /// The mark of the fourth form whose text after [`TAG`] is `rest`, line by line.
+    fn fourth(rest: &str, shown: &Path) -> Result<Self, StoreError> {
+        let unread = |why: &str| {
+            StoreError::failed(
+                "reading the mark a restore left",
+                &Message(format!("{} does not read: {why}", shown.display())),
+            )
+        };
+        let mut lines = rest.split('\n');
+        let fingerprint = lines
+            .next()
+            .filter(|fingerprint| is_fingerprint(fingerprint))
+            .ok_or_else(|| unread("its first line names no archive"))?;
+        let sealed = lines
+            .next()
+            .and_then(|line| line.strip_prefix(SEALED))
+            .and_then(|list| serde_json::from_str(list).ok())
+            .ok_or_else(|| unread("its line of the sealed files does not read"))?;
+        let node = lines
+            .next()
+            .and_then(|line| line.strip_prefix(super::node_witness::NODE_WITNESS))
+            .ok_or_else(|| unread("it has no line of the witness of the node"))?;
+        let list = lines
+            .next()
+            .and_then(|line| line.strip_prefix(KEPT))
+            .and_then(MarkList::of)
+            .ok_or_else(|| unread("its line of the list of the redactions does not read"))?;
+        let hint = lines
+            .next()
+            .and_then(|line| line.strip_prefix(ARCHIVE))
+            .and_then(archive_hint)
+            .ok_or_else(|| unread("its line of the archive does not read"))?;
+        lines
+            .next()
+            .filter(|line| line.starts_with("A restore of "))
+            .ok_or_else(|| unread("it has no line that names the archive for a person"))?;
+        Ok(Self {
+            fingerprint: fingerprint.to_owned(),
+            sealed: Some(sealed),
+            node: Some(node.to_owned()),
+            hint,
+            list: Some(list),
         })
     }
 
@@ -148,6 +196,126 @@ impl Mark {
     pub fn hint(&self) -> Option<&Path> {
         self.hint.as_deref()
     }
+
+    /// The list of the redactions that a mark of the fourth form holds. `None` for an older mark,
+    /// whose list is the file beside it.
+    pub fn list(&self) -> Option<&MarkList> {
+        self.list.as_ref()
+    }
+}
+/// The start of line 4 of a mark of the newer form, which holds its list of the redactions.
+pub(super) const KEPT: &str = "kept list: ";
+
+/// The start of line 5 of a mark of the newer form, which holds the bytes of the path of its
+/// archive in base64, or `absent`.
+pub(super) const ARCHIVE: &str = "archive: ";
+
+/// The most bytes of the path of an archive that a mark names. A longer path is written as
+/// `absent`, so the hint is not there and a takeover looks for the archive in the roots.
+const PATH_MOST_BYTES: usize = 4096;
+
+/// The list of the redactions of this node that a mark of the newer form holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkList {
+    /// No run of the chain read a list, since none placed a tree of the query log.
+    None,
+    /// A person gave the list up: values of unknown redactions can come back.
+    GivenUp,
+    /// The bytes of a kept list of format 1 ([`super::kept_list::encoded`]), as the first fresh
+    /// read of the chain made them, judged against the archive of the fingerprint `compared`.
+    By { compared: String, list: Vec<u8> },
+}
+
+impl MarkList {
+    /// The value of line 4.
+    fn line(&self) -> String {
+        use base64::Engine as _;
+        match self {
+            Self::None => format!("{KEPT}none"),
+            Self::GivenUp => format!("{KEPT}given up"),
+            Self::By { compared, list } => format!(
+                "{KEPT}by {compared} {}",
+                base64::engine::general_purpose::STANDARD.encode(list)
+            ),
+        }
+    }
+
+    /// The value of line 4 from its text after [`KEPT`], or `None` where it does not read.
+    fn of(value: &str) -> Option<Self> {
+        use base64::Engine as _;
+        match value {
+            "none" => Some(Self::None),
+            "given up" => Some(Self::GivenUp),
+            _ => {
+                let (compared, encoded) = value.strip_prefix("by ")?.split_once(' ')?;
+                if !is_fingerprint(compared) || encoded.len() as u64 > LIST_MOST_BYTES {
+                    return None;
+                }
+                let list = base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .ok()?;
+                Some(Self::By {
+                    compared: compared.to_owned(),
+                    list,
+                })
+            }
+        }
+    }
+}
+
+/// Whether `text` is a fingerprint: 64 lowercase hex.
+fn is_fingerprint(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The value of line 5 for `archive`: the bytes of its absolute path in base64, or `absent` where
+/// that path is longer than [`PATH_MOST_BYTES`] or cannot be made.
+fn archive_line(archive: &Path) -> String {
+    use base64::Engine as _;
+    use std::os::unix::ffi::OsStrExt as _;
+    let absolute = std::fs::canonicalize(archive).or_else(|_| std::path::absolute(archive));
+    match absolute {
+        Ok(path) if path.as_os_str().len() <= PATH_MOST_BYTES => format!(
+            "{ARCHIVE}{}",
+            base64::engine::general_purpose::STANDARD.encode(path.as_os_str().as_bytes())
+        ),
+        _ => format!("{ARCHIVE}absent"),
+    }
+}
+
+/// The hint of line 5 from its text after [`ARCHIVE`]: `Some(None)` for `absent` or a path that
+/// is not absolute, and `None` where the line does not read.
+fn archive_hint(value: &str) -> Option<Option<PathBuf>> {
+    use base64::Engine as _;
+    use std::os::unix::ffi::OsStringExt as _;
+    if value == "absent" {
+        return Some(None);
+    }
+    if value.len() > PATH_MOST_BYTES * 2 {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value)
+        .ok()?;
+    let path = PathBuf::from(std::ffi::OsString::from_vec(bytes));
+    Some(path.is_absolute().then_some(path))
+}
+
+/// The path of `archive` for a person, cut to its first [`PATH_MOST_BYTES`] bytes on the boundary
+/// of a character, with `...` where it was cut.
+fn shown_archive(archive: &Path) -> String {
+    let shown = archive.display().to_string();
+    if shown.len() <= PATH_MOST_BYTES {
+        return shown;
+    }
+    let mut end = PATH_MOST_BYTES;
+    while !shown.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &shown[..end])
 }
 
 /// Say that a restore is under way, before anything is replaced.
@@ -171,8 +339,6 @@ pub fn mark_unfinished(
     sealed: &[PathBuf],
     node: crate::control::NodeMark,
 ) -> Result<(), StoreError> {
-    use rustix::fs::{AtFlags, OFlags};
-    use std::io::Write as _;
     let sealed: Vec<String> = sealed
         .iter()
         .map(|path| path.to_string_lossy().into_owned())
@@ -186,6 +352,59 @@ pub fn mark_unfinished(
         super::node_witness::line(node),
         archive.display()
     );
+    written(root, &text)
+}
+
+/// [`mark_unfinished`] in the fourth form, which holds `list`, the list of the redactions of this
+/// node, and the bytes of the absolute path of `archive`, or `absent` where that path is longer than
+/// 4,096 bytes. A build before this one refuses it as the mark of another archive, before it reads
+/// or writes a list.
+///
+/// # Errors
+///
+/// Where the text of the mark would pass [`MOST_BYTES`], with nothing written, and the errors of
+/// the write.
+pub fn mark_unfinished_holding(
+    root: &PinnedRoot,
+    archive: &Path,
+    (manifest, sealed): (&Manifest, &[PathBuf]),
+    node: crate::control::NodeMark,
+    list: &MarkList,
+) -> Result<(), StoreError> {
+    let sealed: Vec<String> = sealed
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    let text = format!(
+        "{TAG}{}\n{SEALED}{}\n{}\n{}\n{}\nA restore of {} started and did not finish.\nRun the \
+         same archive again to finish it, with the passphrase file of the first run where it had \
+         one. This server will not serve until it is gone. A build older than the one that wrote \
+         this mark refuses it: finish it with this build or a later one.\n",
+        fingerprint(manifest),
+        serde_json::to_string(&sealed).unwrap_or_default(),
+        super::node_witness::line(node),
+        list.line(),
+        archive_line(archive),
+        shown_archive(archive)
+    );
+    if text.len() as u64 > MOST_BYTES {
+        return Err(StoreError::failed(
+            "marking a restore as started",
+            &Message(format!(
+                "the mark would hold {} bytes, more than the {MOST_BYTES} that a restore reads. \
+                 Nothing was replaced",
+                text.len()
+            )),
+        ));
+    }
+    written(root, &text)
+}
+
+/// Write `text` as the mark in `root`, whole: a fresh temporary, its sync, the rename over the mark,
+/// and the sync of the root, which makes the rename durable before the caller goes on.
+fn written(root: &PinnedRoot, text: &str) -> Result<(), StoreError> {
+    use rustix::fs::{AtFlags, OFlags};
+    use std::io::Write as _;
     let shown = unfinished_path(root.path());
     // Written beside the mark and renamed on, so the mark is whole or absent and never
     // half of one. Writing in place truncates a mark that is already there, and a crash
@@ -224,8 +443,12 @@ pub fn mark_unfinished(
         UNFINISHED,
     )
     .map_err(|error| failed_at("marking a restore as started", &shown, error))?;
-    rustix::fs::fsync(root.handle())
-        .map_err(|error| failed_at("marking a restore as started", &shown, error))
+    super::hooks::stops::abort_at("mark:renamed");
+    super::kept_list::before_the_sync(root)
+        .and_then(|()| rustix::fs::fsync(root.handle()))
+        .map_err(|error| failed_at("marking a restore as started", &shown, error))?;
+    super::kept_list::reached("the mark synced");
+    Ok(())
 }
 
 /// Refuse when a mark from a different archive is there, or from a run of this archive that

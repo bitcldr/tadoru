@@ -2869,7 +2869,9 @@ mod mark;
 pub mod names;
 #[cfg(test)]
 mod names_tests;
-pub use mark::{Mark, mark_allows, mark_unfinished};
+pub use mark::{Mark, MarkList, mark_allows, mark_unfinished, mark_unfinished_holding};
+#[cfg(test)]
+mod mark_list_tests;
 #[cfg(test)]
 mod mark_tests;
 mod node_witness;
