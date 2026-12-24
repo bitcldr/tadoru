@@ -2090,6 +2090,65 @@ export type DamagedMore = {
 };
 
 /**
+ * The counters of the server.
+ */
+export type DebugCounters = {
+    /**
+     * Whether `text` ends before the last line of the counters, at the bound.
+     */
+    cut: boolean;
+    /**
+     * The text form of Prometheus, with the labels as they are.
+     */
+    text: string;
+};
+
+/**
+ * What a report of a bug holds of the running server.
+ */
+export type DebugReport = {
+    /**
+     * The commit of the build, absent where the build did not know it.
+     */
+    build?: string;
+    /**
+     * The counters, absent where `metrics_listen` is off since the start, or where its address did
+     * not bind.
+     */
+    counters?: DebugCounters;
+    /**
+     * The lines that never reached the ring since the start.
+     */
+    log_lost: number;
+    /**
+     * The places in the source that logged the warnings and the errors that the ring of recent
+     * lines holds, the one that logged last first.
+     */
+    log_places: Array<LogPlace>;
+    /**
+     * The places that did not fit, which logged before the others.
+     */
+    log_places_left_out: number;
+    /**
+     * The time of the first line that the ring holds, in milliseconds since 1970. The places count no
+     * line that came before it. Absent where the ring is empty.
+     */
+    log_since_ms?: number;
+    /**
+     * The seconds since the start.
+     */
+    uptime_seconds: number;
+    /**
+     * The version of the server.
+     */
+    version: string;
+    /**
+     * The settings whose change waits for a restart.
+     */
+    waits_for_restart: Array<string>;
+};
+
+/**
  * The lifetime of a record that an add gives a primary zone where it names none: the key of
  * `zone.toml`, and the value that applies.
  */
@@ -4318,6 +4377,41 @@ export type LogPage = {
      * The thread of the log ended in a panic, so no new line comes until a restart.
      */
     stopped: boolean;
+};
+
+/**
+ * One place that logged a warning or an error, and how often.
+ */
+export type LogPlace = {
+    /**
+     * How many lines of this place the ring holds.
+     */
+    count: number;
+    /**
+     * The source file, from the root of the repository. Absent for a line that came through the
+     * `log` crate, and in a build outside of a checkout, such as `cargo install --git`.
+     */
+    file?: string;
+    /**
+     * The time of the first of them, in milliseconds since 1970.
+     */
+    first_at_ms: number;
+    /**
+     * The time of the last of them, in milliseconds since 1970.
+     */
+    last_at_ms: number;
+    /**
+     * `warn` or `error`.
+     */
+    level: LogLevel;
+    /**
+     * The line in `file`. Absent where `file` is.
+     */
+    line?: number;
+    /**
+     * The part of the server, such as `tadoru::listeners`.
+     */
+    target: string;
 };
 
 /**
@@ -12616,6 +12710,51 @@ export type CheckClientsResponses = {
 };
 
 export type CheckClientsResponse = CheckClientsResponses[keyof CheckClientsResponses];
+
+export type DebugReportData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/debug-report';
+};
+
+export type DebugReportErrors = {
+    /**
+     * Any query parameter, because this route takes none. Or two session cookies (`two-session-cookies`)
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
+     * Another read of the report runs (`debug-report-busy`), with `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * The read of the report failed, and the log says why
+     */
+    500: Problem;
+    /**
+     * Nothing handed the API what the report reads, or this connection cannot watch the delivery of an answer (`debug-report-unavailable`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type DebugReportError = DebugReportErrors[keyof DebugReportErrors];
+
+export type DebugReportResponses = {
+    /**
+     * What runs, on the socket alone. `counters` is absent where `metrics_listen` is off since the start, or where its address did not bind
+     */
+    200: DebugReport;
+};
+
+export type DebugReportResponse = DebugReportResponses[keyof DebugReportResponses];
 
 export type AskServerData = {
     /**

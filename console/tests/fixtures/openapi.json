@@ -4358,6 +4358,86 @@
         }
       }
     },
+    "/api/debug-report": {
+      "get": {
+        "tags": ["health"],
+        "summary": "What a report of a bug needs of the running server: the version, the counters, and the places in\nthe source that logged warnings and errors.",
+        "description": "`tadoru debug-bundle` reads it. The socket alone serves it, and `console_listen` and `api_listen`\nanswer 404. The labels of the counters are the real ones, such as the address of an upstream and\nthe ID of a zone. A place names a line of the source and never the text that was logged.\n\nThe places come from the ring of recent lines, so they count no line that newer ones pushed out.\nOne read runs at a time for the whole server. Where bytes of an answer still wait for the client\nafter 30 seconds, the server drops them and closes the connection.\n\nRole: operator or admin, or the server's own uid or root on the socket. Those two need no\ncredential. Where a request has one, the credential alone counts, so a bad one refuses them too.",
+        "operationId": "debug_report",
+        "responses": {
+          "200": {
+            "description": "What runs, on the socket alone. `counters` is absent where `metrics_listen` is off since the start, or where its address did not bind",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DebugReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Any query parameter, because this route takes none. Or two session cookies (`two-session-cookies`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Another read of the report runs (`debug-report-busy`), with `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The read of the report failed, and the log says why",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nothing handed the API what the report reads, or this connection cannot watch the delivery of an answer (`debug-report-unavailable`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/dns-client": {
       "post": {
         "tags": ["DNS client"],
@@ -15732,6 +15812,77 @@
           }
         }
       },
+      "DebugCounters": {
+        "type": "object",
+        "description": "The counters of the server.",
+        "required": ["text", "cut"],
+        "properties": {
+          "cut": {
+            "type": "boolean",
+            "description": "Whether `text` ends before the last line of the counters, at the bound."
+          },
+          "text": {
+            "type": "string",
+            "description": "The text form of Prometheus, with the labels as they are."
+          }
+        }
+      },
+      "DebugReport": {
+        "type": "object",
+        "description": "What a report of a bug holds of the running server.",
+        "required": ["version", "uptime_seconds", "waits_for_restart", "log_places", "log_places_left_out", "log_lost"],
+        "properties": {
+          "build": {
+            "type": "string",
+            "description": "The commit of the build, absent where the build did not know it."
+          },
+          "counters": {
+            "$ref": "#/components/schemas/DebugCounters",
+            "description": "The counters, absent where `metrics_listen` is off since the start, or where its address did\nnot bind."
+          },
+          "log_lost": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The lines that never reached the ring since the start.",
+            "minimum": 0
+          },
+          "log_places": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LogPlace"
+            },
+            "description": "The places in the source that logged the warnings and the errors that the ring of recent\nlines holds, the one that logged last first."
+          },
+          "log_places_left_out": {
+            "type": "integer",
+            "description": "The places that did not fit, which logged before the others.",
+            "minimum": 0
+          },
+          "log_since_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The time of the first line that the ring holds, in milliseconds since 1970. The places count no\nline that came before it. Absent where the ring is empty.",
+            "minimum": 0
+          },
+          "uptime_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The seconds since the start.",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string",
+            "description": "The version of the server."
+          },
+          "waits_for_restart": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The settings whose change waits for a restart."
+          }
+        }
+      },
       "DefaultTtlRow": {
         "type": "object",
         "description": "The lifetime of a record that an add gives a primary zone where it names none: the key of\n`zone.toml`, and the value that applies.",
@@ -18354,6 +18505,49 @@
           "stopped": {
             "type": "boolean",
             "description": "The thread of the log ended in a panic, so no new line comes until a restart."
+          }
+        }
+      },
+      "LogPlace": {
+        "type": "object",
+        "description": "One place that logged a warning or an error, and how often.",
+        "required": ["level", "target", "count", "first_at_ms", "last_at_ms"],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many lines of this place the ring holds.",
+            "minimum": 0
+          },
+          "file": {
+            "type": "string",
+            "description": "The source file, from the root of the repository. Absent for a line that came through the\n`log` crate, and in a build outside of a checkout, such as `cargo install --git`."
+          },
+          "first_at_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The time of the first of them, in milliseconds since 1970.",
+            "minimum": 0
+          },
+          "last_at_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The time of the last of them, in milliseconds since 1970.",
+            "minimum": 0
+          },
+          "level": {
+            "$ref": "#/components/schemas/LogLevel",
+            "description": "`warn` or `error`."
+          },
+          "line": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The line in `file`. Absent where `file` is.",
+            "minimum": 0
+          },
+          "target": {
+            "type": "string",
+            "description": "The part of the server, such as `tadoru::listeners`."
           }
         }
       },
