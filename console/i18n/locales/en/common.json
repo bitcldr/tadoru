@@ -3732,6 +3732,8 @@
     "ttl": "TTL",
     "ttlInfo": "Time to live: how long other servers can keep the record in their cache",
     "data": "Data",
+    "changed": "Changed",
+    "changedInfo": "When the record last changed on this server. The cell is empty where the server does not know the time.",
     "turnOff": "Turn off",
     "turnOn": "Turn on",
     "turnOffTitle": "Turn off {{name}}?",

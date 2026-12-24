@@ -12,12 +12,13 @@ import { type DataField, dataView, durationText } from "@/features/zones/records
 import { RecordType } from "@/components/records/labeled-record"
 import { RecordActions } from "@/features/zones/records/record-actions"
 import type { RecordLine } from "@/lib/api/zones"
+import { formatHourOfDate } from "@/lib/format"
 import { textOf } from "@/lib/phrase"
 import { pageMoves, pageOfStart, pagePlace } from "@/lib/pages"
 import { changedPages, PAGE_SIZES, type PageSize, pagerShows, placePhrase } from "@/features/zones/records/record-pages"
 import { editedData, editOnto, type RecordEdit, setOfLine } from "@/features/zones/records/records-draft"
 import { rowMark, type RowMark } from "@/features/zones/records/row-marks"
-import { type NoteLine, noteLines, notesOfLine } from "@/features/zones/records/notes"
+import { type NoteLine, noteLines, notesOfLine, utcText } from "@/features/zones/records/notes"
 import { RowNotes } from "@/features/zones/records/row-notes"
 import type { RecordMenuItem } from "@/features/zones/view"
 import { splitRecord } from "@/lib/record-line"
@@ -143,7 +144,7 @@ export function RecordsTable({
   )
 }
 
-type ColumnId = "owner" | "type" | "ttl" | "data" | "actions"
+type ColumnId = "owner" | "type" | "ttl" | "data" | "changed" | "actions"
 
 // What one row draws: the parts of its line, its change in the draft, and the notes under its data.
 type RecordRow = Line & {
@@ -159,7 +160,8 @@ type RecordRow = Line & {
 // header row. On a phone, the header goes and each row stacks in two lines: the owner, the type
 // and the actions, centered on their line, then the TTL and the data. An empty element after the
 // actions (the "after" of the row) breaks the line. A long owner breaks inside its line, and long
-// data breaks beside the TTL, so each row keeps its two lines.
+// data breaks beside the TTL, so each row keeps its two lines. The time of the last change shows from
+// the breakpoint `2xl` alone: below it, with the sidebar open, it leaves too little for the data.
 const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
   owner: {
     head: "w-44",
@@ -171,6 +173,7 @@ const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
     cell: "text-right [&>span]:items-end max-md:order-3 max-md:mt-0.5 max-md:flex max-md:shrink-0 max-md:items-baseline max-md:text-left max-md:[&>span]:items-start",
   },
   data: { cell: "max-md:order-3 max-md:mt-0.5 max-md:min-w-0 max-md:flex-1" },
+  changed: { head: "w-44 max-2xl:hidden", cell: "max-2xl:hidden" },
   actions: { head: "w-52", cell: "py-1 max-md:order-1 max-md:ml-auto max-md:self-center" },
 }
 
@@ -238,6 +241,11 @@ function Rows({
           id: "data" satisfies ColumnId,
           header: t("zones.data"),
           cell: ({ row }) => <DataCell row={row.original} />,
+        }),
+        helper.display({
+          id: "changed" satisfies ColumnId,
+          header: () => <CodeTip info={t("zones.changedInfo")}>{t("zones.changed")}</CodeTip>,
+          cell: ({ row }) => <ChangedCell at={row.original.source.modified_at} />,
         }),
         ...(writer
           ? [
@@ -353,6 +361,18 @@ function DataCell({ row }: { row: RecordRow }) {
       </div>
       {row.source.off ? <span className="text-muted-foreground shrink-0 font-sans">{t("zones.off")}</span> : null}
     </div>
+  )
+}
+
+// The time of the last change of a record on this server, in seconds since 1970. It is the local time
+// of the browser, to the minute, and its tip gives UTC, as an expiry time does. The server leaves the
+// time out where it does not know it, and then the cell is empty.
+function ChangedCell({ at }: { at: number | undefined }) {
+  if (at === undefined) return null
+  return (
+    <CodeTip info={utcText(at)} className="whitespace-nowrap tabular-nums">
+      {formatHourOfDate(at * 1000)}
+    </CodeTip>
   )
 }
 

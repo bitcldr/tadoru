@@ -128,6 +128,11 @@ export const ZONES_WORDS: readonly (readonly [string, string])[] = [
   ["zones.ttl", "TTL"],
   ["zones.ttlInfo", "Time to live: how long other servers can keep the record in their cache"],
   ["zones.data", "Data"],
+  ["zones.changed", "Changed"],
+  [
+    "zones.changedInfo",
+    "When the record last changed on this server. The cell is empty where the server does not know the time.",
+  ],
   ["zones.turnOff", "Turn off"],
   ["zones.turnOn", "Turn on"],
   ["zones.turnOffTitle", "Turn off {{name}}?"],

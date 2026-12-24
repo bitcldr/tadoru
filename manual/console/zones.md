@@ -1343,6 +1343,13 @@ The table has one row for each record, in the order of the zone:
   leaves](../server/zones.md#when-a-record-leaves) says when the server holds removals. A record with a comment shows "Comment" and its
   words, such as `the NAS in the hall`. A record with neither shows nothing more.
 
+- "Changed": when the record last changed on this server, in the time of your computer, such as
+  `2026-12-01 09:30`. Tap, click or press Enter on the time to see it in UTC. The time moves when the
+  record is added, gets another TTL, or is turned off or on. New data makes a new record, so the time
+  moves then too. The cell is empty where the server does not know the time, such as after a restore.
+  [The change times of the server](../server/zones.md#the-time-a-record-last-changed) have more cases. The column shows only
+  on a wide screen, of 1536 pixels or more.
+
 A record that is turned off shows in gray, with the word "Off" at the end of its row. On a phone, each record has two lines: the name and the type, then the TTL and the data.
 The type, the TTL and the data each have a label. The page does not scroll sideways. The label
 "TTL" of each record opens its description, as the header does on a wider screen.

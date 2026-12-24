@@ -12,6 +12,7 @@ import type { PageSize } from "@/features/zones/records/record-pages"
 import { type RecordsEditing, RecordsTable } from "@/features/zones/records/records-table"
 import type { RecordEdit } from "@/features/zones/records/records-draft"
 import type { RecordLine } from "@/lib/api/zones"
+import { formatHourOfDate } from "@/lib/format"
 
 import { english } from "../../../helpers.ts"
 
@@ -78,12 +79,12 @@ const rowOf = (text: string) => {
 }
 const cellsOf = (text: string) => within(rowOf(text)).getAllByRole("cell")
 
-test("each record is a row with its name, its type, its TTL and its data, and no actions without a draft", () => {
+test("each record is a row with its name, its type, its TTL its data and its last change, and no actions without a draft", () => {
   render(<Records />)
   const heads = within(table()).getAllByRole("columnheader")
   assert.deepEqual(
     heads.map((head) => head.textContent),
-    [words("zones.owner"), words("zones.type"), words("zones.ttl"), words("zones.data")],
+    [words("zones.owner"), words("zones.type"), words("zones.ttl"), words("zones.data"), words("zones.changed")],
   )
   assert.equal(bodyRows().length, 4)
   const [owner, type, ttl, data] = cellsOf("192.168.1.10")
@@ -95,6 +96,29 @@ test("each record is a row with its name, its type, its TTL and its data, and no
   // Names, types, TTLs and data use the mono face, and a TTL is at the right on a wide screen.
   assert.equal(has(rowOf("192.168.1.10"), "font-mono"), true)
   assert.equal(has(ttl, "text-right"), true)
+})
+
+// The server sends seconds. A record with no time gets an empty cell, and never a date.
+test("Changed shows the time of the last change with UTC in its tip, and nothing where it is not known", async () => {
+  const user = userEvent.setup()
+  const at = Date.UTC(2026, 10, 19, 8, 30, 5) / 1000
+  const [first, ...rest] = RECORDS
+  assert.ok(first)
+  render(<Records records={[{ ...first, modified_at: at }, ...rest]} />)
+  const known = cellsOf("192.168.1.10")[4]
+  assert.equal(known?.textContent, formatHourOfDate(Date.UTC(2026, 10, 19, 8, 30, 5)))
+  assert.equal(cellsOf("192.168.1.99")[4]?.textContent, "")
+  await user.click(within(rowOf("192.168.1.10")).getByRole("button", { name: known?.textContent ?? "" }))
+  assert.equal(screen.queryAllByText("2026-11-19T08:30:05Z").length, 1)
+})
+
+test("Changed leaves the table below a wide screen, in the header and in each row", () => {
+  render(<Records />)
+  assert.equal(has(within(table()).getAllByRole("columnheader")[4], "max-2xl:hidden"), true)
+  assert.deepEqual(
+    bodyRows().map((row) => has(within(row).getAllByRole("cell")[4], "max-2xl:hidden")),
+    [true, true, true, true],
+  )
 })
 
 test("an off record is muted with its word, and a removed record is struck", () => {
@@ -114,7 +138,7 @@ test("an off record is muted with its word, and a removed record is struck", () 
 
 test("an edit shows the old data struck and the new data under it, with the change of the row", () => {
   render(<Records draft={editing()} />)
-  const [, , , data, actions] = cellsOf("192.168.1.10")
+  const [, , , data, , actions] = cellsOf("192.168.1.10")
   assert.equal(has(within(data as HTMLElement).getByText("192.168.1.10"), "line-through"), true)
   assert.equal(
     within(data as HTMLElement)
@@ -151,7 +175,7 @@ test("on a phone, each record stacks in two lines with the labels of its values"
   for (const name of ["max-md:flex", "max-md:flex-wrap", "max-md:after:basis-full", "max-md:py-2"]) {
     assert.equal(has(row, name), true, name)
   }
-  const [owner, type, ttl, data, actions] = within(row).getAllByRole("cell")
+  const [owner, type, ttl, data, changed, actions] = within(row).getAllByRole("cell")
   const order = (cell: Element | undefined) =>
     [...(cell?.classList ?? [])].find((name) => name.startsWith("max-md:order-"))
   assert.deepEqual([owner, type, actions, ttl, data].map(order), [
@@ -167,6 +191,7 @@ test("on a phone, each record stacks in two lines with the labels of its values"
   for (const name of ["max-md:min-w-0", "max-md:flex-1"]) assert.equal(has(data, name), true, `the data has no ${name}`)
   assert.equal(has(type, "max-md:text-muted-foreground"), true)
   assert.equal(has(actions, "max-md:ml-auto"), true)
+  assert.equal(has(changed, "max-2xl:hidden"), true)
   const labels = [type, ttl, data].map((cell) => cell?.querySelector(".md\\:hidden")?.textContent?.trim())
   assert.deepEqual(labels, [words("zones.type"), words("zones.ttl"), words("zones.data")])
 })
