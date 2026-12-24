@@ -29,7 +29,7 @@ fn index_on_hosts(authority: &Authority) -> Canned {
 /// What the store holds for the directory: `key.pem` and `key.next.pem`.
 fn keys(store: &Store, directory: &str) -> (Vec<u8>, Option<Vec<u8>>) {
     (
-        store.account(directory).unwrap().unwrap().key,
+        store.account(directory).unwrap().unwrap().key.to_vec(),
         store.next_account_key(directory).unwrap(),
     )
 }

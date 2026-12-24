@@ -198,11 +198,23 @@ fn read_platform(limits: Limits) -> Found {
     let found = rustls_native_certs::load_native_certs();
     let mut problems = Problems::new(limits.problems);
     for error in &found.errors {
-        problems.push(error.to_string());
+        problems.push(platform_words(error));
     }
     Found {
         certificates: found.certs,
         problems: problems.lines(),
+    }
+}
+
+/// The words of a problem of `rustls-native-certs`. A PEM error keeps its kind alone, as for the files
+/// above: `SSL_CERT_FILE` can name a private key, and the error holds a line of it.
+#[cfg(any(test, not(all(unix, not(target_os = "macos")))))]
+fn platform_words(error: &rustls_native_certs::Error) -> String {
+    match &error.kind {
+        rustls_native_certs::ErrorKind::Pem(fault) => {
+            format!("{}: {}", error.context, pem_kind(fault))
+        }
+        _ => error.to_string(),
     }
 }
 

@@ -159,7 +159,9 @@ impl Rounds {
 }
 
 /// Why a PKCS #12 file does not open. No text holds a secret or a byte of the content of the file:
-/// only identifiers, tags, lengths and offsets of its structure.
+/// only identifiers, tags, lengths and offsets of its structure, and three numbers that say how it is
+/// sealed: the iterations of a KDF, the length of the key that PBKDF2 gives, and the version of an
+/// encrypted safe.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Unopened {
     #[error("it is {size} bytes, and a PKCS #12 file of a certificate is at most {MAX_FILE}")]

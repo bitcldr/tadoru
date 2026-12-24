@@ -77,7 +77,7 @@ fn stored(renewal: Option<Renewal>) -> Stored {
     Stored {
         serial: String::from("01-aa"),
         chain: Vec::new(),
-        key: Vec::new(),
+        key: Vec::new().into(),
         order: OrderRecord {
             names: vec!["dns.example.net".to_owned()],
             directory: String::from("https://ca.test/dir"),

@@ -501,3 +501,60 @@ fn a_sweep_of_entries_takes_the_route_of_each_whole_entry() {
         "{direct} {proxied} {none} {named} {named_none}"
     );
 }
+
+/// The error line of an entry that makes no upstream shows its scheme, its host and a port of its own,
+/// and not its path, which can hold a token of the provider. An IPv6 host is in brackets. Breaks: the
+/// whole entry in one of the four lines, an IPv6 host without its brackets.
+#[tokio::test]
+async fn the_line_of_an_entry_with_no_route_shows_no_path() {
+    let path = tadoru_core::UrlPath::parse("/marker-token").unwrap();
+    let named = named_entry(
+        tadoru_core::Encryption::Https { path },
+        "dns.proxied.invalid",
+    );
+    for (entry, routes, shown, words) in [
+        (
+            entry("https://dns.test/marker-token (192.0.2.1, 198.51.100.1)"),
+            socks(&["192.0.2.0/24"], None),
+            "entry=\"https://dns.test\"",
+            "has no route",
+        ),
+        (
+            entry("h3://dns.test/marker-token (192.0.2.1)"),
+            socks(&[], None),
+            "entry=\"h3://dns.test\"",
+            "has a route through a proxy",
+        ),
+        (
+            entry("h3://2001:db8::1/marker-token (2001:db8::1)"),
+            socks(&[], None),
+            "entry=\"h3://[2001:db8::1]\"",
+            "has a route through a proxy",
+        ),
+        (
+            entry("h3://[2001:db8::1]:8443/marker-token (2001:db8::1)"),
+            socks(&[], None),
+            "entry=\"h3://[2001:db8::1]:8443\"",
+            "has a route through a proxy",
+        ),
+        (
+            entry("https://dns.0x123/marker-token (192.0.2.1)"),
+            Routes::direct(),
+            "entry=\"https://dns.0x123\"",
+            "is not one TLS can check",
+        ),
+        (
+            named,
+            http_proxy(),
+            "entry=\"https://dns.proxied.invalid\"",
+            "goes through a SOCKS5 proxy alone",
+        ),
+    ] {
+        let log = crate::scripted::logged(tracing::Level::ERROR, async {
+            assert!(Upstream::routed(&entry, &routes).is_empty());
+        })
+        .await;
+        assert!(log.contains(shown) && log.contains(words), "{log}");
+        assert!(!log.contains("marker-token"), "{log}");
+    }
+}

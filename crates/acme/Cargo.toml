@@ -36,6 +36,8 @@ tracing.workspace = true
 # reads, and the routes and the password of the proxy, which the binary writes and each request
 # reads.
 arc-swap.workspace = true
+# The holder of a private key, which is wiped at its drop and prints nothing of it.
+zeroize.workspace = true
 
 [dev-dependencies]
 # The paused clock of the test of the removals of many records.

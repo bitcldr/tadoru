@@ -201,6 +201,23 @@ pub struct Upstream {
     addresses: Vec<UpstreamAddress>,
 }
 
+/// `forwarder` as an error line shows it: an encrypted entry by its scheme, its host and a port that is
+/// not the one of its transport, because its path can hold a token. An IPv6 host is in brackets.
+fn shown(forwarder: &tadoru_core::Forwarder) -> String {
+    let tadoru_core::Forwarder::Encrypted(entry) = forwarder else {
+        return forwarder.to_string();
+    };
+    let scheme = entry.protocol().scheme();
+    let host = match entry.name() {
+        tadoru_core::PeerName::Address(std::net::IpAddr::V6(address)) => format!("[{address}]"),
+        name => name.to_string(),
+    };
+    match entry.port() == entry.protocol().default_port() {
+        true => format!("{scheme}://{host}"),
+        false => format!("{scheme}://{host}:{}", entry.port()),
+    }
+}
+
 impl Upstream {
     /// The same upstream with its addresses rotated by `by`.
     ///
@@ -317,7 +334,7 @@ impl Upstream {
             Ok(route) => route,
             Err(tadoru_core::RouteProblem::OnionDirect(_)) => Route::Direct,
             Err(problem) => {
-                tracing::error!(entry = %forwarder, %problem, "a forwarder has no route, so it is not asked");
+                tracing::error!(entry = shown(forwarder), %problem, "a forwarder has no route, so it is not asked");
                 return Vec::new();
             }
         };
@@ -333,13 +350,20 @@ impl Upstream {
                     tadoru_core::Encryption::Tls | tadoru_core::Encryption::Https { .. }
                 );
                 if proxied && !carried {
-                    tracing::error!(entry = %forwarder, "a forwarder of QUIC or HTTP/3 has a route through a proxy, which carries TCP alone, so it is not asked");
+                    tracing::error!(
+                        entry = shown(forwarder),
+                        "a forwarder of QUIC or HTTP/3 has a route through a proxy, which carries TCP alone, so it is not asked"
+                    );
                     return Vec::new();
                 }
-                // `PeerName` holds a host name or an IP address, and both parse. Should one ever
-                // not, the entry is said, rather than left out without a word.
+                // `PeerName` takes a host whose last label is a number in hexadecimal, such as
+                // `dns.0x123`, and TLS does not, so the entry is said rather than left out without a
+                // word.
                 let Ok(name) = ServerName::try_from(entry.name().to_string()) else {
-                    tracing::error!(%entry, "a forwarder name is not one TLS can check, so it is not asked");
+                    tracing::error!(
+                        entry = shown(forwarder),
+                        "a forwarder name is not one TLS can check, so it is not asked"
+                    );
                     return Vec::new();
                 };
                 match entry.addresses() {
@@ -353,7 +377,7 @@ impl Upstream {
                         Ok(peer) => vec![Self::encrypted_at(entry, &name, peer)],
                         Err(cause) => {
                             tracing::error!(
-                                %entry,
+                                entry = shown(forwarder),
                                 "a forwarder that names no address goes through a SOCKS5 proxy \
                                  alone, and {cause}, so it is not asked"
                             );

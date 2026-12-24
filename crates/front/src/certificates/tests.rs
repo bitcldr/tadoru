@@ -1225,3 +1225,101 @@ fn a_pkcs12_file_with_no_pinned_reopen_is_refused() {
     );
     assert!(by_path.is_ok());
 }
+
+/// A body of base64 that is no key, for the files of [`damaged`].
+pub(crate) const BODY: &str = "MIIEvQSyntheticBodyOfNoKeyAtAll0123456789abcdefghijklmnopqrstuvw";
+
+/// Three files of a key that do not read as PEM, each with [`BODY`] or a label of the test in the part
+/// that the parser names, and the fixed words of the fault.
+pub(crate) fn damaged() -> [(String, &'static str); 3] {
+    [
+        (
+            format!("-----BEGIN PRIVATE KEY-----{BODY}\n-----END PRIVATE KEY-----\n"),
+            "a BEGIN line is not five dashes, a label and five dashes",
+        ),
+        (
+            format!("-----BEGIN {BODY}-----\n{BODY}\n"),
+            "a section has no END line",
+        ),
+        (
+            format!("-----BEGIN PRIVATE KEY-----\n{BODY}!!\n-----END PRIVATE KEY-----\n"),
+            "a section is not base64",
+        ),
+    ]
+}
+
+/// The form of a part of [`BODY`] that `said` holds, or `None`: four bytes in a row as text, or as
+/// decimal or hexadecimal numbers with anything between them, or eight characters of the base64 of the
+/// body. For captured output, where a test cannot compare the whole text.
+pub(crate) fn body_in(said: &str) -> Option<String> {
+    use base64::Engine as _;
+    // Without what stands between two numbers.
+    let joined: String = said
+        .replace("\\x", "")
+        .replace("0x", "")
+        .to_ascii_lowercase()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    let body = BODY.as_bytes();
+    let numbers = body.windows(4).flat_map(|four| {
+        [
+            four.iter().map(u8::to_string).collect::<String>(),
+            four.iter().map(|byte| format!("{byte:02x}")).collect(),
+        ]
+    });
+    let text = body.windows(4).map(String::from_utf8_lossy);
+    // The body can start at any of the three places of a group of base64.
+    let base64: Vec<String> = (0..3)
+        .map(|at| base64::engine::general_purpose::STANDARD_NO_PAD.encode(&body[at..]))
+        .collect();
+    let base64 = base64
+        .iter()
+        .flat_map(|text| text.as_bytes().windows(8).map(String::from_utf8_lossy));
+    numbers
+        .filter(|form| joined.contains(form))
+        .chain(
+            text.chain(base64)
+                .filter(|form| said.contains(&**form))
+                .map(std::borrow::Cow::into_owned),
+        )
+        .next()
+}
+
+/// [`body_in`] sees each form of a part of the body, and nothing in a line without one. Break: a form
+/// left out.
+#[test]
+fn each_form_of_the_body_is_seen() {
+    let part = &BODY.as_bytes()[7..15];
+    let hexadecimal: Vec<String> = part.iter().map(|byte| format!("{byte:02x}")).collect();
+    let engine = &base64::engine::general_purpose::STANDARD;
+    for said in [
+        BODY[7..15].to_owned(),
+        format!("{part:?}"),
+        format!("{part:#?}"),
+        format!("{part:02X?}"),
+        hexadecimal.concat(),
+        hexadecimal.join(":").to_ascii_uppercase(),
+        format!("\\x{}", hexadecimal.join("\\x")),
+        format!("0x{}", hexadecimal.join(", 0x")),
+        base64::Engine::encode(engine, part),
+        base64::Engine::encode(engine, format!("-{}", &BODY[7..15])),
+        base64::Engine::encode(engine, format!("--{}", &BODY[7..15])),
+    ] {
+        assert!(body_in(&said).is_some(), "{said}");
+    }
+    let line =
+        "2026-12-24T13:16:21.081465Z  WARN tadoru::listeners::watch: the TLS certificate did not";
+    assert_eq!(body_in(line), None);
+}
+
+/// A leaf that `x509-parser` does not read gives fixed words, and the refusal of the files holds these
+/// alone. Break: the words of the parser in `validity`.
+#[test]
+fn a_leaf_whose_fields_do_not_read_gives_fixed_words() {
+    let key = PrivateKeyDer::from_pem_slice(&fixture("p256.key")).unwrap();
+    let signing = rustls::crypto::ring::sign::any_supported_type(&key).unwrap();
+    let leaf = CertificateDer::from(BODY.as_bytes().to_vec());
+    let read = validity(&CertifiedKey::new(vec![leaf], signing));
+    assert_eq!(read.unwrap_err(), "a field of it does not read");
+}

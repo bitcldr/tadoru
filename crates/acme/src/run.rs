@@ -158,7 +158,7 @@ pub struct Issuance {
     /// The chain in PEM, leaf first.
     pub chain: Vec<u8>,
     /// The certificate key, PKCS #8 DER.
-    pub key: Vec<u8>,
+    pub key: zeroize::Zeroizing<Vec<u8>>,
 }
 
 /// How a run ended without a served certificate.
@@ -337,7 +337,7 @@ impl Run<'_> {
         };
         let issuance = Issuance {
             chain: issued.chain,
-            key: key_der,
+            key: key_der.into(),
         };
         // The write runs under the lock of the slots, and only where the source is unchanged. Its
         // error comes back whole through the publisher.

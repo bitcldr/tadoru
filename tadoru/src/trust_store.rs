@@ -36,7 +36,15 @@ impl TrustStore {
     /// The store that these certificates make, with `errors` from the read.
     fn from(certificates: Vec<CertificateDer<'static>>, errors: Vec<String>) -> Self {
         let mut roots = rustls::RootCertStore::empty();
-        let (_, unparsed) = roots.add_parsable_certificates(certificates);
+        let mut unparsed = 0;
+        for certificate in certificates {
+            // One by one, and not by `add_parsable_certificates`: rustls writes each certificate that
+            // it refuses there to the log, byte for byte, and a file can hold a private key under the
+            // label of a certificate.
+            if roots.add(certificate).is_err() {
+                unparsed += 1;
+            }
+        }
         if roots.is_empty() {
             return Self::Empty { unparsed, errors };
         }

@@ -118,7 +118,8 @@ pub(crate) enum Refusal {
     NotPem {
         setting: &'static str,
         path: PathBuf,
-        reason: String,
+        /// The words of [`pem_fault`], and never those of the parser.
+        reason: &'static str,
     },
     #[error("node.toml: tls_certificate_file names {}, which holds no certificate", path.display())]
     NoCertificate { path: PathBuf },
@@ -974,9 +975,14 @@ pub(crate) fn issued(chain_text: &[u8], key_der: &[u8]) -> Result<Loaded, String
 /// The fixed words of a leaf whose DER does not parse as a certificate, with no word of the parser.
 pub(crate) const LEAF_UNPARSED: &str = "the leaf does not parse as a certificate";
 
+/// The fixed words of a leaf that holds a certificate whose fields do not read, with no word of the
+/// parser.
+const LEAF_FIELDS: &str = "a field of it does not read";
+
 /// The kind of a fault of the PEM parser, in fixed words: no part of the error, whose words can
-/// hold a line or a label of the file.
-pub(crate) fn pem_fault(error: &rustls::pki_types::pem::Error) -> &'static str {
+/// hold a line or a label of the file. A line can be the body of a private key, and a refusal of the
+/// files goes to the log, the health report and the answers of the API.
+pub fn pem_fault(error: &rustls::pki_types::pem::Error) -> &'static str {
     use rustls::pki_types::pem::Error;
     match error {
         Error::MissingSectionEnd { .. } => "a section has no END line",
@@ -1229,7 +1235,7 @@ fn validity(certified: &CertifiedKey) -> Result<tadoru_core::Validity, String> {
         .first()
         .ok_or_else(|| String::from("the chain holds no certificate"))?;
     let (_, parsed) =
-        x509_parser::parse_x509_certificate(leaf).map_err(|error| error.to_string())?;
+        x509_parser::parse_x509_certificate(leaf).map_err(|_| String::from(LEAF_FIELDS))?;
     // A time before 1970 reads as the earliest time: a leaf that expired then has expired.
     let time = |seconds: i64| {
         u64::try_from(seconds).map_or(UNIX_EPOCH, |seconds| {
@@ -1359,7 +1365,7 @@ impl<'a> Named<'a> {
         Refusal::NotPem {
             setting: self.setting,
             path: self.path.to_owned(),
-            reason: error.to_string(),
+            reason: pem_fault(&error),
         }
     }
 }

@@ -63,10 +63,10 @@ pub(crate) struct Leaf {
 }
 
 impl Leaf {
-    /// Read the leaf `der` with `x509-parser`.
+    /// Read the leaf `der` with `x509-parser`. A leaf that does not parse gives fixed words.
     pub(crate) fn read(der: &[u8]) -> Result<Self, String> {
-        let (_, parsed) =
-            x509_parser::parse_x509_certificate(der).map_err(|error| error.to_string())?;
+        let (_, parsed) = x509_parser::parse_x509_certificate(der)
+            .map_err(|_| String::from(certificates::LEAF_UNPARSED))?;
         let from_floor = parsed
             .subject()
             .iter_organizational_unit()
@@ -162,7 +162,10 @@ pub(crate) fn make(names: &Names, key: Option<&[u8]>, dates: &Dates) -> Result<M
     let (signer, pkcs8) = match key {
         Some(pem) => {
             let der = PrivatePkcs8KeyDer::from_pem_slice(pem).map_err(|error| {
-                format!("the key of the certificate is not PKCS #8 PEM: {error}")
+                format!(
+                    "the key of the certificate is not PKCS #8 PEM: {}",
+                    certificates::pem_fault(&error)
+                )
             })?;
             let pkcs8 = zeroize::Zeroizing::new(der.secret_pkcs8_der().to_vec());
             let signer =
@@ -390,5 +393,27 @@ mod tests {
         // The store reads the PEM that it writes.
         let key = PrivatePkcs8KeyDer::from_pem_slice(&second.key).unwrap();
         certificates::issued(&second.chain, key.secret_pkcs8_der()).unwrap();
+    }
+
+    /// A key of the store that does not read is refused in fixed words, with no byte of it in any form.
+    /// Break: the words of the PEM parser in `make`.
+    #[test]
+    fn a_key_that_does_not_read_is_refused_without_its_bytes() {
+        let started = Instant::now();
+        let dates = Dates::at(&gate(started), floor() + Duration::from_secs(10), started);
+        for (damaged, fault) in certificates::tests::damaged() {
+            let refused = make(&names(), Some(damaged.as_bytes()), &dates).unwrap_err();
+            assert_eq!(
+                refused,
+                format!("the key of the certificate is not PKCS #8 PEM: {fault}")
+            );
+        }
+    }
+
+    /// A leaf that does not parse gives fixed words. Break: the words of the parser in `Leaf::read`.
+    #[test]
+    fn a_leaf_that_does_not_parse_gives_fixed_words() {
+        let refused = Leaf::read(certificates::tests::BODY.as_bytes()).unwrap_err();
+        assert_eq!(refused, "the leaf does not parse as a certificate");
     }
 }

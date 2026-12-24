@@ -3490,7 +3490,7 @@ async fn an_issued_certificate_serves_only_under_its_source() {
 
         let issuance = acme::run::Issuance {
             chain: made(1).chain.clone().into_bytes(),
-            key: key_der(1),
+            key: key_der(1).into(),
         };
         // The write of the run: the certificate directory, then `current`.
         let store = acme::store::Store::new(dir.path());
@@ -3604,7 +3604,7 @@ async fn the_publish_refuses_an_unservable_chain_before_the_write() {
     let sinks = listeners.acme_sinks(no_zones());
     let issuance = acme::run::Issuance {
         chain: b"no chain".to_vec(),
-        key: key_der(1),
+        key: key_der(1).into(),
     };
     let mut wrote = false;
     let mut write = || {

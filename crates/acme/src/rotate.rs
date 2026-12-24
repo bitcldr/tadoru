@@ -397,7 +397,7 @@ mod tests {
             panic!("the refusal was lost: {refused:?}");
         };
         assert_eq!(problem.kind(), Some("urn:ietf:params:acme:error:malformed"));
-        assert_eq!(store.account(&directory).unwrap().unwrap().key, old_pkcs8);
+        assert_eq!(*store.account(&directory).unwrap().unwrap().key, old_pkcs8);
         assert_eq!(store.next_account_key(&directory).unwrap(), None);
     }
 
@@ -415,7 +415,7 @@ mod tests {
             matches!(unknown, Err(RotateError::Unknown { status: 500 })),
             "{unknown:?}"
         );
-        assert_eq!(store.account(&directory).unwrap().unwrap().key, old_pkcs8);
+        assert_eq!(*store.account(&directory).unwrap().unwrap().key, old_pkcs8);
         assert!(store.next_account_key(&directory).unwrap().is_some());
     }
 
@@ -453,7 +453,7 @@ mod tests {
             let key = store.account(&directory).unwrap().unwrap().key;
             if holds {
                 assert!(matches!(outcome, Rotated::Finished { .. }), "{outcome:?}");
-                assert_eq!(key, next);
+                assert_eq!(*key, next);
                 assert!(
                     authority
                         .seen()
@@ -463,8 +463,8 @@ mod tests {
                 );
             } else {
                 assert!(matches!(outcome, Rotated::Rotated { .. }), "{outcome:?}");
-                assert_ne!(key, next);
-                assert_ne!(key, old_pkcs8);
+                assert_ne!(*key, next);
+                assert_ne!(*key, old_pkcs8);
             }
             assert_eq!(store.next_account_key(&directory).unwrap(), None);
         }
@@ -531,7 +531,7 @@ mod tests {
         );
         let stored = store.account(&directory).unwrap().unwrap();
         assert_eq!(stored.record.unwrap().account, authority.url("/acct/1"));
-        assert_ne!(stored.key, pkcs8);
+        assert_ne!(*stored.key, pkcs8);
     }
 
     /// Only 200 completes a key change. A 202 leaves it open, so the new key stays and the old one
@@ -552,7 +552,7 @@ mod tests {
             matches!(unknown, Err(RotateError::Unknown { status: 202 })),
             "{unknown:?}"
         );
-        assert_eq!(store.account(&directory).unwrap().unwrap().key, old_pkcs8);
+        assert_eq!(*store.account(&directory).unwrap().unwrap().key, old_pkcs8);
         assert!(store.next_account_key(&directory).unwrap().is_some());
     }
 }

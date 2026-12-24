@@ -57,19 +57,39 @@ pub struct Request {
     pub name: Option<String>,
 }
 
-/// One line of the master file for the first certificate of `pem`: the owner, the class, the type
-/// and the data.
-pub fn line(pem: &[u8], request: &Request) -> Result<String, String> {
+/// The first certificate of `pem`. A file that does not read is refused in fixed words, because the
+/// words of a parser can hold a line of it, and a file named by mistake can be a private key.
+///
+/// The certificate is read here too, so bytes that are no certificate are refused rather than hashed.
+pub fn certificate(pem: &[u8]) -> Result<CertificateDer<'static>, String> {
     let certificate = CertificateDer::pem_slice_iter(pem)
         .next()
         .ok_or_else(|| String::from("the file holds no certificate in PEM"))?
-        .map_err(|error| format!("the file is not PEM: {error}"))?;
-    // Read for either selector, so bytes that are no certificate are refused rather than hashed.
-    let (_, parsed) = x509_parser::parse_x509_certificate(&certificate)
-        .map_err(|error| format!("the certificate does not read: {error}"))?;
+        .map_err(|error| {
+            let fault = front::certificates::pem_fault(&error);
+            format!("the file is not PEM: {fault}")
+        })?;
+    parsed(&certificate)?;
+    Ok(certificate)
+}
+
+fn parsed<'a>(
+    certificate: &'a CertificateDer<'_>,
+) -> Result<x509_parser::certificate::X509Certificate<'a>, String> {
+    x509_parser::parse_x509_certificate(certificate)
+        .map(|(_, parsed)| parsed)
+        .map_err(|_| String::from("the certificate does not read"))
+}
+
+/// One line of the master file for `certificate`: the owner, the class, the type and the data.
+pub fn line(certificate: &CertificateDer<'_>, request: &Request) -> Result<String, String> {
     let selected: Vec<u8> = match request.selector {
         Selector::Cert => certificate.to_vec(),
-        Selector::Spki => parsed.tbs_certificate.subject_pki.raw.to_vec(),
+        Selector::Spki => parsed(certificate)?
+            .tbs_certificate
+            .subject_pki
+            .raw
+            .to_vec(),
     };
     let data = match request.matching {
         Matching::Full => selected,
@@ -127,6 +147,11 @@ mod tests {
 
     /// A certificate that `openssl req -x509 -newkey ec` made for this test, for `dns.example.test`.
     const CERTIFICATE: &[u8] = include_bytes!("../tests/fixtures/tlsa/certificate.pem");
+
+    /// The line of the first certificate of `pem`.
+    fn line(pem: &[u8], request: &Request) -> Result<String, String> {
+        super::line(&certificate(pem)?, request)
+    }
 
     fn request() -> Request {
         Request {

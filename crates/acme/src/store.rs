@@ -136,7 +136,7 @@ struct ChallengesFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredAccount {
     /// The account key, PKCS #8 DER.
-    pub key: Vec<u8>,
+    pub key: zeroize::Zeroizing<Vec<u8>>,
     /// The record of the account, or `None` where it was lost and only the key is left.
     pub record: Option<AccountRecord>,
 }
@@ -187,7 +187,7 @@ pub struct Stored {
     /// The chain in PEM, leaf first.
     pub chain: Vec<u8>,
     /// The certificate key, PKCS #8 DER.
-    pub key: Vec<u8>,
+    pub key: zeroize::Zeroizing<Vec<u8>>,
     /// What the order asked for.
     pub order: OrderRecord,
     /// The leaf of the chain, read.
@@ -369,7 +369,10 @@ impl Store {
                 Some(record)
             }
         };
-        Ok(Some(StoredAccount { key, record }))
+        Ok(Some(StoredAccount {
+            key: key.into(),
+            record,
+        }))
     }
 
     /// Write the account key of `directory`. The key is written once, at the first order.
@@ -619,7 +622,7 @@ impl Store {
         Ok(Stored {
             serial: serial.to_owned(),
             chain,
-            key,
+            key: key.into(),
             order,
             leaf,
         })
@@ -1016,7 +1019,10 @@ mod tests {
         let current = store.current().unwrap().unwrap();
         assert_eq!(current.serial, serial);
         assert_eq!(current.chain, chain);
-        assert_eq!(current.key, key);
+        assert_eq!(*current.key, key);
+        // The `Debug` of a key as plain bytes is this list.
+        let bytes = format!("{key:?}");
+        assert!(!format!("{current:?}").contains(&bytes));
         assert_eq!(
             current.order,
             order(&["doh.example.net", "dns.example.net"])
@@ -1039,10 +1045,11 @@ mod tests {
         );
         assert_eq!(store.account(directory), Ok(None));
         store.save_account_key(directory, &key).unwrap();
+        assert!(!format!("{:?}", store.account(directory)).contains(&bytes));
         assert_eq!(
             store.account(directory),
             Ok(Some(StoredAccount {
-                key: key.clone(),
+                key: key.clone().into(),
                 record: None
             }))
         );
@@ -1066,7 +1073,7 @@ mod tests {
         assert_eq!(
             store.account(directory),
             Ok(Some(StoredAccount {
-                key,
+                key: key.into(),
                 record: Some(record)
             }))
         );

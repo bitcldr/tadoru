@@ -355,6 +355,86 @@ fn a_start_with_a_certificate_file_that_does_not_read_refuses() {
     );
 }
 
+/// A start whose key file does not read as PEM refuses and says why in fixed words, and it writes
+/// nothing else, so no byte of the file. The body is no key. Break: the words of the PEM parser in the
+/// refusal.
+#[test]
+fn a_start_with_a_damaged_key_shows_no_byte_of_it() {
+    let body = "MIIEvQSyntheticBodyOfNoKeyAtAll";
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (chain, key) = made(dir.path());
+    std::fs::write(&key, format!("-----BEGIN PRIVATE KEY-----{body}\n")).expect("a damaged key");
+    let node = format!(
+        "{}tls_listen = [\"127.0.0.1:{}\"]\ntls_certificate_file = {:?}\n\
+         tls_private_key_file = {:?}\n",
+        listening(),
+        common::port(),
+        chain.display().to_string(),
+        key.display().to_string(),
+    );
+    let data = dir.path().join("data");
+    let Start::Refused(stderr) = start(&node, &data) else {
+        panic!("a start with a damaged key published");
+    };
+    assert_eq!(
+        stderr,
+        format!(
+            "tadoru: the configuration files were not adopted, so nothing was started: \
+             {}/config/node.toml, setting tls_private_key_file: node.toml: tls_private_key_file names \
+             {}, which is not PEM: a BEGIN line is not five dashes, a label and five dashes. Put it \
+             right and start again. Each start judges the files again\n",
+            data.display(),
+            key.display()
+        )
+    );
+}
+
+/// `tadoru zone tlsa` of a file that is no PEM names the file and the kind of the fault, and writes
+/// nothing else, so no byte of the file. A good section before the damaged one changes no word. Breaks:
+/// the words of the PEM parser in `tlsa::certificate`, the path left out.
+#[test]
+fn a_tlsa_record_of_a_damaged_file_names_the_file_and_the_fault() {
+    let body = "MIIEvQSyntheticBodyOfNoKeyAtAll0";
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let file = dir.path().join("leaf.pem");
+    for (text, fault) in [
+        (
+            format!("-----BEGIN PRIVATE KEY-----{body}\n-----END PRIVATE KEY-----\n"),
+            "a BEGIN line is not five dashes, a label and five dashes",
+        ),
+        (
+            format!("-----BEGIN CERTIFICATE-----\n{body}\n"),
+            "a section has no END line",
+        ),
+        (
+            format!("-----BEGIN CERTIFICATE-----\n{body}!\n-----END CERTIFICATE-----\n"),
+            "a section is not base64",
+        ),
+        (
+            format!(
+                "-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n\
+                 -----BEGIN CERTIFICATE-----\n{body}\n"
+            ),
+            "a section has no END line",
+        ),
+    ] {
+        std::fs::write(&file, text).expect("a damaged file");
+        let output = Command::new(BINARY)
+            .args(["zone", "tlsa"])
+            .arg(&file)
+            .output()
+            .expect("the command runs");
+        assert!(!output.status.success() && output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!(
+                "tadoru zone tlsa: {}: the file is not PEM: {fault}\n",
+                file.display()
+            )
+        );
+    }
+}
+
 /// A `node.toml` that an older release loaded, with a door of `console_listen` on the port of a
 /// listener of `http3_listen`: the start of this release refuses it under `console_listen`, with
 /// the words of its row in `manual/server/troubleshooting.md`. Control: the same files with the

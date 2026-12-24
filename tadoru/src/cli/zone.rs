@@ -847,9 +847,10 @@ fn zone_with(
 
 /// `zone tlsa`, which reads one certificate and no root.
 fn tlsa(certificate: &Path, request: &crate::tlsa::Request) -> Result<(), String> {
-    let pem = std::fs::read(certificate)
-        .map_err(|error| format!("{}: {error}", certificate.display()))?;
-    println!("{}", crate::tlsa::line(&pem, request)?);
+    let named = |error: String| format!("{}: {error}", certificate.display());
+    let pem = std::fs::read(certificate).map_err(|error| named(error.to_string()))?;
+    let certificate = crate::tlsa::certificate(&pem).map_err(named)?;
+    println!("{}", crate::tlsa::line(&certificate, request)?);
     Ok(())
 }
 

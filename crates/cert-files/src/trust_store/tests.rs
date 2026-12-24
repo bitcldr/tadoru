@@ -609,6 +609,28 @@ fn a_bad_line_of_a_private_key_is_named_without_its_bytes() {
     );
 }
 
+/// The store of the platform keeps the kind of a PEM error alone too, and the whole words of any other
+/// error. Break: the words of `rustls-native-certs` for each error.
+#[test]
+fn a_pem_error_of_the_platform_store_is_named_without_its_bytes() {
+    let of = |kind| rustls_native_certs::Error {
+        context: "failed to read PEM from file",
+        kind,
+    };
+    let line = format!("-----BEGIN PRIVATE KEY-----{SECRET}").into_bytes();
+    let fault = rustls_pki_types::pem::Error::IllegalSectionStart { line };
+    assert_eq!(
+        platform_words(&of(rustls_native_certs::ErrorKind::Pem(fault))),
+        "failed to read PEM from file: its first line is not a whole begin line"
+    );
+    let path = PathBuf::from("/bundle.pem");
+    let inner = std::io::Error::other("a fault of the disk");
+    assert_eq!(
+        platform_words(&of(rustls_native_certs::ErrorKind::Io { inner, path })),
+        "failed to read PEM from file: a fault of the disk at '/bundle.pem'"
+    );
+}
+
 /// A file whose file system cannot be told is not read, and the words name it. Break: read the file
 /// where the look fails.
 #[test]

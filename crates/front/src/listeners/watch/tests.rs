@@ -209,6 +209,61 @@ async fn a_new_file_at_the_path_serves_within_one_period() {
     task.abort();
 }
 
+/// The key file changes to one that does not read, and the warning of the reload says why in fixed
+/// words, with no byte of the file in any form: a line of the file can hold the key. So does the health
+/// report. Break: the words of the PEM parser in `Named::not_pem`.
+#[test]
+fn the_warning_of_a_damaged_key_holds_no_byte_of_the_file() {
+    for (damaged, words) in crate::certificates::tests::damaged() {
+        let mut said = None;
+        let log = crate::outbound_ways::tests::logged(|| {
+            crate::outbound_ways::tests::inheriting().block_on(async {
+                tokio::time::pause();
+                let dir = tempfile::tempdir().unwrap();
+                let chain = placed(dir.path(), "chain.pem", made(0).chain.as_bytes(), 0o644);
+                let key = placed(dir.path(), "key.pem", made(0).key.as_bytes(), 0o600);
+                let serving = Serving::start(&chain, &key);
+                let task = watch_certificates(
+                    &tokio::runtime::Handle::current(),
+                    Arc::clone(&serving.listeners),
+                    Arc::clone(&serving.live),
+                );
+                replace(&key, damaged.as_bytes(), 0o600);
+                serving.listeners.read_now.notify_one();
+                let report = || {
+                    serving.listeners.certificate_report().load()[0]
+                        .problem
+                        .clone()
+                };
+                until(|| report().is_some()).await;
+                let refusal = format!(
+                    "node.toml: tls_private_key_file names {}, which is not PEM: {words}",
+                    key.display()
+                );
+                said = Some((report().unwrap(), refusal));
+                // The task logs a refusal before it reads again, so the line is there once the next
+                // pair serves.
+                replace(&key, made(1).key.as_bytes(), 0o600);
+                replace(&chain, made(1).chain.as_bytes(), 0o644);
+                serving.listeners.read_now.notify_one();
+                until(|| serving.leaf() == Some(made(1).leaf.clone())).await;
+                task.abort();
+            });
+        });
+        let warned: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("WARN") && line.contains("did not reload"))
+            .collect();
+        let (problem, refusal) = said.unwrap();
+        assert_eq!(problem, refusal);
+        assert!(
+            warned.len() == 1 && warned[0].ends_with(&format!(" refusal={refusal}")),
+            "{log}"
+        );
+        assert_eq!(crate::certificates::tests::body_in(&log), None, "{log}");
+    }
+}
+
 /// A link moved to a new target is seen at the next period. A link moved during the read leaves
 /// the read with the file it opened, and the period after it reads the new target.
 #[tokio::test]
