@@ -398,9 +398,25 @@ mod tests {
 
     use super::{Endpoint, register, serve, with_buckets};
 
+    /// What `take` gives once it takes the port that a socket had, or its last error after 10 s. A
+    /// socket of another test can hold the port for a moment: its local port is any free one, and a
+    /// child process holds a copy of each socket of this process until it starts its program.
+    fn once_free<T, E>(mut take: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+        let limit = std::time::Duration::from_secs(10);
+        let start = std::time::Instant::now();
+        loop {
+            match take() {
+                Err(_) if start.elapsed() < limit => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                last => return last,
+            }
+        }
+    }
+
     /// Tries at a port that another program holds fail and leave no task on the runtime of the caller,
     /// and a try at the port once it is free serves the metrics. Break: the build on the runtime of
-    /// the caller.
+    /// the caller. Break: a stop that keeps the socket.
     #[tokio::test]
     async fn a_failed_bind_of_the_metrics_leaves_nothing_behind() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -417,7 +433,7 @@ mod tests {
         }
         assert_eq!(tasks(), before, "a failed try left a task");
         drop(holder);
-        let (recorder, worker) = serve(address).unwrap();
+        let (recorder, worker) = once_free(|| serve(address)).unwrap();
         assert_eq!(tasks(), before, "the endpoint runs on its own runtime");
         with_local_recorder(&recorder, || gauge!("dns_cache_entries").set(7.0));
         let scrape = async {
@@ -433,7 +449,7 @@ mod tests {
         let answer = answer.expect("the endpoint answers");
         assert!(answer.contains("dns_cache_entries 7\n"), "{answer}");
         drop(worker);
-        std::net::TcpListener::bind(address).expect("the stop frees the port");
+        once_free(|| std::net::TcpListener::bind(address)).expect("the stop frees the port");
     }
 
     /// Where the process has a recorder already, the endpoint is not installed and its port is free
@@ -460,7 +476,7 @@ mod tests {
         let address = free.local_addr().unwrap();
         drop(free);
         assert!(Endpoint::install(address).is_err());
-        std::net::TcpListener::bind(address).expect("the port is free");
+        once_free(|| std::net::TcpListener::bind(address)).expect("the port is free");
     }
 
     #[test]
