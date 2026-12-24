@@ -159,3 +159,7 @@ tasks = { workspace = true, features = ["test-support"] }
 # the certificate files, and the faults of the files of the secrets, that the tests of the binary
 # use.
 front = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The calls of fanotify, for the test that a restore never opens the old query log of an archive.
+libc.workspace = true

@@ -26,7 +26,7 @@ metrics-exporter-prometheus = { version = "0.19", default-features = false, feat
 arc-swap = "1"
 socket2 = { version = "0.6", features = ["all"] }
 # The number of the error `EMSGSIZE`, which the send of a link over QUIC of the resolver does not
-# log. Only its constants are used, so `unsafe_code = deny` stands.
+# log. The server uses only its constants, so `unsafe_code = deny` stands. A test calls fanotify.
 libc = "0.2"
 thiserror = "2"
 # The filesystem calls `std` does not expose: `openat` with `O_NOFOLLOW`, which is the only way to

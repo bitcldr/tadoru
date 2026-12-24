@@ -3001,6 +3001,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "log",
  "metrics",
  "metrics-exporter-prometheus",
