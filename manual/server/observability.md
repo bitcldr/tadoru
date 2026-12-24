@@ -681,6 +681,8 @@ upstream that is in two routes.
   100 took no longer than `p95`. A failed attempt has no time, so read `failed` beside them.
 - `state` is `in-use`, `suspect` or `resting`. The server asks a resting upstream after the others,
   so `failed` can stay at 0 while that upstream is down.
+- `walk` counts every server that a recursive server asked, all together, because it asks thousands
+  of them. It has no state, and it is absent where the server forwards. More on it is below.
 - `since` is where the counts start. The server keeps them in memory, so a restart empties them. A
   reload keeps the counts of an upstream that stays in its route with nothing about it changed. A
   new address, protocol, server name, path or proxy starts its counts again.
@@ -690,6 +692,21 @@ where the first answer is good. A dropped attempt has no time. So where `dropped
 the upstream is slower than its `p50` and `p95` say.
 
 A few answers make both bands jump. `answered` says how many answers they stand for.
+
+In `walk`, one attempt is one exchange with one server, also where it takes more than one query.
+Where a server changes the case of the name and no other server of its zone gives an answer, it is
+asked again over TCP, and that is one more attempt. Where it is the only server to ask, the TCP
+query is part of the same attempt.
+
+A network error after the question left counts as failed, and one before it does not count. A wait
+that the deadline of a question cut short does not count. In a race, an attempt that ended counts by
+how it ended. One that was sent, and that the server stopped while it waited, counts as dropped.
+
+The questions for the list of the root servers do not count, so where no root server answers,
+`asked` can stay at 0 while clients get SERVFAIL. The walks of stub zones do not count, but the
+lookup of the address of a stub server on the walk from the root does. The probes of the server and
+their lookups of an address do not count. The DS and DNSKEY lookups that a probe needs, and that the
+cache does not hold, can count in `walk` or in the row of a forwarder.
 
 ## Every metric
 

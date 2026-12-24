@@ -3074,4 +3074,6 @@ async fn a_probe_walks_alone_and_still_asks_each_server() {
     .await;
     assert_eq!(replies.len(), 4, "the walk and each of the three servers");
     assert_eq!((first.udp(), second.udp(), third.udp()), (2, 1, 1));
+    let counted = super::last_hour::counted(&namespace.iteration);
+    assert_eq!(counted, (0, 0, 0), "a probe is no work of a client");
 }

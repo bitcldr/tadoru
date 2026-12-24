@@ -13,15 +13,17 @@ use metrics::counter;
 use tokio::time::Instant;
 
 use super::group::Member;
+use super::last_hour::Ran;
 use super::{
     Candidate, Exchanged, Heard, Hedge, Iteration, IterationError, Lost, Parallel, Pending, Plan,
-    Raced, Silence, Told, read_outcome, replied, spent_bound, told, unwalkable_reply,
+    Raced, Silence, read_outcome, replied, spent_bound, unwalkable_reply,
 };
 use crate::allowance::{Allowance, BoundStep, Reserved};
 use crate::client::{Exchange, OnMismatch};
 use crate::delegation::Delegation;
 use crate::error::UpstreamError;
 use crate::path::{Outcome, Purpose};
+use crate::recent::Attempt;
 use crate::request::Request;
 use crate::resolution::{error_outcome, outcome_of};
 use crate::selection::Server;
@@ -146,6 +148,7 @@ pub(super) struct Booked {
     /// A refusal of the socket before anything left: the address was not asked, so the walk can
     /// ask it again.
     refused_unsent: bool,
+    ran: Ran,
 }
 
 /// What the loop does after the read of one reply, from [`Round::heard`].
@@ -491,6 +494,7 @@ impl<'z> Round<'z> {
         step: Pending,
         again_alone: Option<Candidate<'z>>,
         name: &'z Name<'static>,
+        timing: &Timing,
     ) -> Result<Booked, IterationError> {
         let (zone, asking) = (self.zone, self.asking);
         let Fetched {
@@ -529,13 +533,25 @@ impl<'z> Round<'z> {
                 (false, None) => None,
             };
         }
+        // The ends below leave before the reply is read, so each counts what is known of it.
+        let ran = Ran::of(exchange, timing.until < timing.full);
+        let count_error = || {
+            if let Err(error) = &exchange.reply {
+                it.count_error(error, ran);
+            }
+        };
         // The half of a hedge that lost found no socket, and this one said nothing useful.
         if let Some(limit) = no_sockets {
+            match exchange.reply {
+                Ok(_) => it.last_hour.count(Attempt::Failed),
+                Err(_) => count_error(),
+            }
             step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
             return Err(IterationError::NoSocketsLeft { limit });
         }
         // The bound of the walk stopped the exchange. No other server can relieve it.
         if spent_bound(exchange) {
+            count_error();
             step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
             return Err(IterationError::Spent(Bound::Queries));
         }
@@ -584,6 +600,8 @@ impl<'z> Round<'z> {
                     && !gone.in_grace
                     && let Err(bound) = walk.refuse()
                 {
+                    // A reply that came is not read any more, so it counts nothing.
+                    count_error();
                     step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
                     return Err(IterationError::Spent(bound));
                 }
@@ -592,6 +610,7 @@ impl<'z> Round<'z> {
         Ok(Booked {
             step,
             refused_unsent,
+            ran,
         })
     }
 
@@ -616,7 +635,7 @@ impl<'z> Round<'z> {
         }
         match exchange.reply {
             Ok(reply) => self.judged(it, walk, &reply, &fetched, booked.step),
-            Err(error) => self.failed(it, walk, error, &fetched, booked, timing, replied, name),
+            Err(error) => self.failed(it, walk, error, &fetched, booked, timing, name),
         }
     }
 
@@ -630,13 +649,13 @@ impl<'z> Round<'z> {
         fetched: &Fetched,
         booked: Booked,
         timing: &Timing,
-        replied: bool,
         name: &'z Name<'static>,
     ) -> Result<Then, IterationError> {
         let (zone, asking) = (self.zone, self.asking);
         let Booked {
             step,
             refused_unsent,
+            ran,
         } = booked;
         let (address, socket) = (fetched.address, fetched.socket);
         let (until, full) = (timing.until, timing.full);
@@ -668,17 +687,7 @@ impl<'z> Round<'z> {
                     %socket,
                     "name server did not answer"
                 );
-                // A second attempt follows a reply, so a timeout after it is not silence.
-                // Review found a server that truncates and then drops TCP put to rest.
-                match (told(&error, until < full), replied) {
-                    (Told::Silence, false) => it.silent(address),
-                    (Told::Silence | Told::UselessReply, _) => it.useless(address),
-                    (Told::Unreachable, _) => {
-                        it.health
-                            .record_failure(address, it.client.timeout(), StdInstant::now())
-                    }
-                    (Told::Nothing, _) => {}
-                }
+                it.failed(address, &error, ran);
                 match &error {
                     // A wait the resolution's deadline cut short says nothing about the
                     // server, and neither does a reply that arrived and did not parse.
@@ -737,6 +746,10 @@ impl<'z> Round<'z> {
         self.silence.heard();
         let (judged, outcome) = self.judged_reply(it, walk, reply, address, socket, arrived);
         step.record(walk, zone.apex(), asking, outcome);
+        if judged.is_err() {
+            // The reply ends the walk, so its server gets no sample.
+            it.last_hour.count(Attempt::Failed);
+        }
         if let Some((step, followed)) = judged? {
             it.sample(address, fetched.took);
             it.delegations.answered(zone.apex());
@@ -840,20 +853,23 @@ impl<'z> Round<'z> {
         }
     }
 
-    /// Book and read the exchange of the escalation, which started at `now`.
+    /// Book and read the exchange of the escalation, which ran for `took`. `cut` says whether the
+    /// deadline of the walk cut its wait short. The order of the servers takes no second sample.
     pub(super) fn escalated(
         &mut self,
         it: &Iteration,
         walk: &mut Walk,
         exchange: Exchange,
-        address: IpAddr,
-        socket: SocketAddr,
-        now: Instant,
+        (address, socket): (IpAddr, SocketAddr),
+        (took, cut): (Duration, bool),
     ) -> Result<Option<Heard>, IterationError> {
         let (zone, asking) = (self.zone, self.asking);
         walk.spend_on(socket, &asking.question, exchange.used);
         // The rest of the case sequence, over TCP, is one exchange and one step.
-        let step = Exchanged::of(&exchange, socket, UpstreamProtocol::Tcp, now.elapsed());
+        let step = Exchanged::of(&exchange, socket, UpstreamProtocol::Tcp, took);
+        if let Err(error) = &exchange.reply {
+            it.count_error(error, Ran::of(&exchange, cut));
+        }
         if spent_bound(&exchange) {
             if let Some(step) = step {
                 step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
@@ -882,6 +898,10 @@ impl<'z> Round<'z> {
             if let Some(step) = step {
                 step.record(walk, zone.apex(), asking, outcome);
             }
+            it.last_hour.count(match &judged {
+                Ok(Some(_)) => Attempt::Answered(took),
+                Ok(None) | Err(_) => Attempt::Failed,
+            });
             if let Some((step, followed)) = judged? {
                 return Ok(Some(Heard {
                     step,

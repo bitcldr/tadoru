@@ -307,6 +307,20 @@ pub(crate) enum Resolved<'r> {
 }
 
 impl PrivateRoute {
+    /// The same route for a probe of the server ([`Outside::uncounted`]).
+    fn uncounted(&self) -> Self {
+        match self {
+            Self::Stub(other) => Self::Stub(Box::new(StubWalk {
+                iteration: other.iteration.uncounted(),
+                ..StubWalk::clone(other)
+            })),
+            Self::Until(deadline, inner) => {
+                Self::Until(Arc::clone(deadline), Box::new(inner.uncounted()))
+            }
+            Self::Zone(_) | Self::Forward(_) => self.clone(),
+        }
+    }
+
     /// The route at the moment that `now` gives, which it reads once, and only for a route that
     /// holds until a deadline. A route inside a route with a deadline takes the same moment.
     fn resolved(&self, now: &LazyCell<SystemTime, impl FnOnce() -> SystemTime>) -> Resolved<'_> {
@@ -345,6 +359,22 @@ impl Outside {
         Self {
             routes: routes.into(),
             ..self
+        }
+    }
+
+    /// The same route for a probe of the server, whose lookups the walk from the root does not
+    /// count, whichever stub they go through.
+    pub(crate) fn uncounted(&self) -> Self {
+        let routes = self.routes.iter();
+        Self {
+            ordinary: match &self.ordinary {
+                Ordinary::Walk(walk) => Ordinary::Walk(walk.uncounted()),
+                forward @ Ordinary::Forward(_) => forward.clone(),
+            },
+            private: Arc::clone(&self.private),
+            routes: routes
+                .map(|(server, route)| (server.clone(), route.uncounted()))
+                .collect(),
         }
     }
 

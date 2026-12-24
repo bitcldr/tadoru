@@ -99,7 +99,7 @@ fn address(last: u8) -> RData<'static> {
 /// answer is not authentic.
 ///
 /// Breaks: a walk that does not get `root_hints`; a walk that validates nothing; an unsigned zone
-/// taken as bogus; AD on an answer with an unsigned half.
+/// taken as bogus; AD on an answer with an unsigned half; a report of the upstreams with no walk.
 #[test]
 fn a_walk_from_the_root_tells_signed_unsigned_and_broken_apart() {
     let servers = Servers::new(Fault::None);
@@ -125,6 +125,11 @@ fn a_walk_from_the_root_tells_signed_unsigned_and_broken_apart() {
     ] {
         assert!(fake.queries() > 0, "no query reached the server of {zone}");
     }
+    let report = server.read("/api/stats/upstreams", &server.administrator());
+    assert_eq!(report["upstreams"], serde_json::json!([]), "{report}");
+    let answered = report["walk"]["answered"].as_u64().expect("the count");
+    let queries = servers.root.queries() + servers.com.queries() + servers.net.queries();
+    assert!((3..=queries as u64).contains(&answered), "{report}");
     server.stop();
 }
 

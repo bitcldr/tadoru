@@ -289,6 +289,39 @@ async fn a_reload_starts_another_upstream_anew() {
     }
 }
 
+/// A server that recurses has no row, and `walk` counts the exchanges of its walk, all servers
+/// together. A server that forwards has no `walk`, and so has one whose walk serves stub zones
+/// alone. Its network needs debug assertions. Breaks: no `walk` in the report; a `walk` for every walk
+/// that a server has.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn the_walk_from_the_root_counts_beside_the_rows() {
+    use super::declared_network::{asking, policy, service};
+
+    let (walking, _zone) = service(24, policy(&[])).await;
+    let before = report(&walking);
+    assert_eq!(before.upstreams, []);
+    assert_eq!(before.walk.map(|walk| walk.asked()), Some(0));
+    answer_as(&walking, &asking("www.example.test.", None), "192.168.1.5").await;
+    let walk = report(&walking).walk.unwrap();
+    // This root answers the shortened question for `test` with the servers of `example.test`, which
+    // the walk cannot use, so the walk asks it again with the whole name.
+    assert_eq!((walk.answered, walk.failed, walk.dropped), (2, 1, 0));
+    assert_eq!(walk.times.total(), 2);
+
+    assert_eq!(report(&serving(&[ONE], &[])).walk, None);
+    let stubs = resolver::Iteration::new(
+        resolver::UpstreamClient::new(),
+        Arc::new(resolver::Delegations::default()),
+        resolver::Limits::default(),
+    );
+    let service = DnsService::new().built_with(Settings {
+        walk: Some(WalkBase::Stubs(stubs)),
+        ..settings()
+    });
+    assert_eq!(report(&service).walk, None);
+}
+
 fn forwards(entries: &[(&str, &str)]) -> tadoru_core::Forwards {
     tadoru_core::Forwards::of(forwards_to(entries))
 }

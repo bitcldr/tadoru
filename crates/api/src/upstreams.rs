@@ -72,7 +72,23 @@ pub struct Upstreams {
     /// forwards.
     pub upstreams: Vec<UpstreamRow>,
     /// Every server that the walk from the root asked, together. Absent where the server does not
-    /// recurse. The walks of stub zones are not counted.
+    /// recurse.
+    ///
+    /// One attempt is one exchange with one server, also where it takes more than one query. Where a
+    /// server changes the case of the name and no other server of its zone gives an answer, it is
+    /// asked again over TCP, and that is one more attempt. Where it is the only server to ask, the TCP
+    /// query is part of the same attempt.
+    ///
+    /// A network error after the question left counts as failed, and one before it does not count. A
+    /// wait that the deadline of a question cut short does not count. In a race, an attempt that ended
+    /// counts by how it ended. One that was sent, and that the server stopped while it waited, counts
+    /// as dropped.
+    ///
+    /// The questions for the list of the root servers do not count, so where no root server answers,
+    /// `asked` can stay at 0 while clients get SERVFAIL. The walks of stub zones do not count, but the
+    /// lookup of the address of a stub server on the walk from the root does. The probes of the server
+    /// and their lookups of an address do not count. The DS and DNSKEY lookups that a probe needs, and
+    /// that the cache does not hold, can count in `walk` or in the row of a forwarder.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub walk: Option<Attempts>,
 }

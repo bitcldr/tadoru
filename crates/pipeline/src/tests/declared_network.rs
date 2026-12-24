@@ -14,7 +14,7 @@ const ROOT: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 const ZONE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 53);
 
 /// The server of `example.test`: what it heard, and how it answers.
-struct Zone {
+pub(super) struct Zone {
     heard: std::sync::Mutex<Vec<(String, Option<ClientSubnet>)>>,
     changed: tokio::sync::Notify,
     /// The SCOPE of a reply to a query with an option. A name that starts with `plain` gets 0.
@@ -175,7 +175,7 @@ fn option(text: &str, bits: u8) -> ClientSubnet {
 }
 
 /// `ecs_send = "24/56"`, with `10.0.0.5` trusted, and `networks` declared.
-fn policy(networks: &[&str]) -> tadoru_core::SubnetPolicy {
+pub(super) fn policy(networks: &[&str]) -> tadoru_core::SubnetPolicy {
     let networks: Vec<_> = networks.iter().map(|text| net(text)).collect();
     tadoru_core::SubnetPolicy::new(
         Some(tadoru_core::SendBits { v4: 24, v6: 56 }),
@@ -214,7 +214,10 @@ fn walking_with(
 }
 
 /// A service that walks over a new root and a new zone whose replies carry `scope`.
-async fn service(scope: u8, subnets: tadoru_core::SubnetPolicy) -> (DnsService, Arc<Zone>) {
+pub(super) async fn service(
+    scope: u8,
+    subnets: tadoru_core::SubnetPolicy,
+) -> (DnsService, Arc<Zone>) {
     let (root, (at, zone)) = (self::root().await, zone(scope).await);
     let service = DnsService::new();
     service.reload(Revision::new(1), walking(root, at, subnets));
@@ -222,7 +225,7 @@ async fn service(scope: u8, subnets: tadoru_core::SubnetPolicy) -> (DnsService, 
 }
 
 /// The query for the address of `owner`, with the option `subnet` where it is given.
-fn asking(owner: &str, subnet: Option<ClientSubnet>) -> Vec<u8> {
+pub(super) fn asking(owner: &str, subnet: Option<ClientSubnet>) -> Vec<u8> {
     let mut wire = Vec::new();
     dns_name(owner).write(&mut wire);
     let query = query_for(&wire, RecordType::A);

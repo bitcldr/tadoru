@@ -859,6 +859,11 @@ async fn an_escalation_carries_the_subnet_and_its_check_records_the_exchange() {
             1
         ))
     );
+    assert_eq!(
+        hour(&namespace),
+        (0, 3, 0),
+        "the datagram, the silence and the stream"
+    );
 }
 
 /// An escalation whose second query the bound of the walk withholds ends the walk with that
@@ -888,6 +893,11 @@ async fn an_escalation_past_the_query_bound_is_a_step() {
             Outcome::Unusable,
             1
         ))
+    );
+    assert_eq!(
+        hour(&namespace),
+        (0, 3, 0),
+        "the datagram, the silence and the stream"
     );
 }
 
@@ -996,6 +1006,11 @@ async fn an_escalation_whose_reply_passes_the_alias_bound_ends_with_it() {
             Outcome::Unusable,
             1
         ))
+    );
+    assert_eq!(
+        hour(&namespace),
+        (0, 3, 0),
+        "the datagram, the silence and the stream"
     );
 }
 
@@ -1212,4 +1227,331 @@ async fn the_read_half_of_a_hedge_that_ended_first_in_another_case_is_escalated(
 
     assert_eq!(heard.map(|heard| heard.from).ok(), Some(IpAddr::V4(ip(6))));
     assert_eq!((lead.counts().1 > 0, second.counts().1), (true, 0));
+}
+
+/// What the counts of the last hour hold of the walk of `namespace`: answered, failed, dropped.
+fn hour(namespace: &Namespace) -> (u64, u64, u64) {
+    super::last_hour::counted(&namespace.iteration)
+}
+
+/// A socket error counts as failed where the question left: a closed port answers it with a refusal
+/// of the system. Where the system refuses the send, here to the broadcast address, nothing left
+/// and nothing counts. The server sinks in the order in both. Breaks: count neither; count both.
+#[tokio::test]
+async fn a_socket_error_counts_where_the_question_left() {
+    let unsendable = SocketAddr::from((Ipv4Addr::BROADCAST, 53));
+    for (socket, failed) in [(crate::scripted::closed_udp(), 1), (unsendable, 0)] {
+        let (namespace, zone) = held(&[("ns1.example.com", 6, socket)], Limits::default());
+        let mut walk = traced(Limits::default());
+        let error = failure(asked_of(&namespace, &zone, &www(), &mut walk, None).await);
+        assert!(
+            matches!(error, IterationError::Unresolvable { .. }),
+            "{socket}: {error:?}"
+        );
+        assert_eq!(hour(&namespace), (0, failed, 0), "{socket}");
+        let sampled = namespace.iteration.health.latency(IpAddr::V4(ip(6)));
+        assert!(sampled.is_some(), "{socket}: it sinks");
+    }
+}
+
+/// A server that reads the question over TCP and closes the connection failed. Break: count no
+/// socket error.
+#[tokio::test]
+async fn a_peer_that_closes_after_the_question_counts_as_failed() {
+    let asked = AtomicUsize::new(0);
+    let server = FakeServer::serve(Box::new(move |query| {
+        let mut message = reply(query, false);
+        message.flags = message.flags.with_truncated(true);
+        // The second query is the one over TCP. With no reply, the server drops the stream.
+        (asked.fetch_add(1, Ordering::SeqCst) == 0).then_some(message)
+    }))
+    .await;
+    let (namespace, zone) = held(&[("ns1.example.com", 6, server.socket)], Limits::default());
+    let mut walk = traced(Limits::default());
+    failure(asked_of(&namespace, &zone, &www(), &mut walk, None).await);
+    assert_eq!(server.queries(), 2, "a datagram and a stream");
+    assert_eq!(hour(&namespace), (0, 1, 0));
+}
+
+/// The timer that ends the wait of the escalation says whether it was a whole timeout or the
+/// deadline of the walk. The clock moves past both before the walk runs again, so the time that
+/// went by says nothing. The datagram in another case and the SERVFAIL beside it count in both
+/// runs, and the stream only after a whole timeout. Break: read the time that went by.
+#[tokio::test]
+async fn a_late_task_still_tells_a_cut_wait_from_a_whole_one() {
+    for (timeout, deadline, failed) in [(2, 30, 3), (30, 5, 2)] {
+        let streamed = Arc::new(Semaphore::new(0));
+        let came = Arc::clone(&streamed);
+        let rewriting = Split::serve(Box::new(move |over, query| match over {
+            Over::Udp => Some(flipped(query)),
+            Over::Tcp => {
+                came.add_permits(1);
+                None
+            }
+        }))
+        .await;
+        let broken = Split::serve(Box::new(|_, query| Some(coded(query, Rcode::SERVFAIL)))).await;
+        let (mut namespace, zone) = held(
+            &[
+                ("ns1.example.com", 6, rewriting.socket),
+                ("ns2.example.com", 3, broken.socket),
+            ],
+            Limits::default(),
+        );
+        namespace.iteration.client = UpstreamClient::new()
+            .with_timeout(Duration::from_secs(timeout))
+            .with_case_randomisation(true);
+        measured(&namespace);
+        let mut walk = traced(Limits::default());
+        let request = www();
+        let ask = Box::pin(namespace.iteration.ask(
+            &mut walk,
+            &zone,
+            &request,
+            Query::Whole,
+            None,
+            Instant::now() + Duration::from_secs(deadline),
+        ));
+        let (asked, ()) = tokio::join!(ask, async {
+            one(&streamed).await;
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(60)).await;
+            tokio::time::resume();
+        });
+        failure(asked);
+        assert_eq!(hour(&namespace), (0, failed, 0), "timeout {timeout} s");
+    }
+}
+
+/// An exchange whose end is known counts where a bound of the walk ends the walk on it: a reply
+/// with more aliases than the bound, and a truncated reply whose stream the bound on queries
+/// withholds. With no query left at the start nothing is sent, and nothing counts. Break: leave the
+/// walk before the count, at either bound.
+#[tokio::test]
+async fn a_reply_that_a_bound_ends_the_walk_on_counts_as_failed() {
+    let aliases = |query: &Message<'_>| {
+        wire(&answer(
+            query,
+            vec![
+                cname("www.example.com", "a.example.com"),
+                cname("a.example.com", "b.example.com"),
+                a("b.example.com", Ipv4Addr::new(198, 51, 100, 2)),
+            ],
+        ))
+    };
+    let whole = Limits::default();
+    let cases: [(Box<Wire>, Limits, Bound, u64); 3] = [
+        (
+            Box::new(move |_, query| Some(aliases(query))),
+            Limits {
+                aliases: 1,
+                ..whole
+            },
+            Bound::Aliases,
+            1,
+        ),
+        (
+            Box::new(|_, query| Some(truncated(query))),
+            Limits {
+                queries: 1,
+                ..whole
+            },
+            Bound::Queries,
+            1,
+        ),
+        (
+            Box::new(|_, query| Some(answering(query))),
+            Limits {
+                queries: 0,
+                ..whole
+            },
+            Bound::Queries,
+            0,
+        ),
+    ];
+    for (table, limits, bound, failed) in cases {
+        let server = Split::serve(table).await;
+        let (namespace, zone) = held(&[("ns1.example.com", 6, server.socket)], limits);
+        let mut walk = traced(limits);
+        let error = failure(asked_of(&namespace, &zone, &www(), &mut walk, None).await);
+        assert!(
+            matches!(&error, IterationError::Spent(spent) if *spent == bound),
+            "{error:?}"
+        );
+        assert_eq!(server.queries() as u64, failed, "{bound:?}");
+        assert_eq!(hour(&namespace), (0, failed, 0), "{bound:?}");
+        assert_eq!(
+            namespace.iteration.health.latency(IpAddr::V4(ip(6))),
+            None,
+            "{bound:?}: no sample"
+        );
+    }
+}
+
+/// The two servers of a race both reply in another case, and the bound on refused replies ends the
+/// walk on the one that lost. The end of the other is known too, so each counts as failed. Break:
+/// leave the walk before the count of the reply that the race gave.
+#[tokio::test]
+async fn both_ends_of_a_race_count_where_the_refused_bound_ends_the_walk() {
+    let rewriting = || Split::gated(Box::new(|_, query| Some(flipped(query))));
+    let (first, second) = (rewriting().await, rewriting().await);
+    let limits = Limits {
+        refused: 1,
+        ..Limits::default()
+    };
+    let (mut namespace, zone) = held(
+        &[
+            ("ns1.example.com", 6, first.socket),
+            ("ns2.example.com", 3, second.socket),
+        ],
+        limits,
+    );
+    namespace.iteration = namespace.iteration.clone().with_hedge(true);
+    namespace.iteration.client = UpstreamClient::new()
+        .with_timeout(Duration::from_secs(20))
+        .with_case_randomisation(true);
+    let ends = Arc::new(Semaphore::new(0));
+    namespace.iteration.member_ends = Some(Arc::clone(&ends));
+    measured(&namespace);
+    let mut walk = traced(limits);
+    let request = www();
+    let (asked, ()) = tokio::join!(
+        asked_of(&namespace, &zone, &request, &mut walk, None),
+        async {
+            one(&second.got).await;
+            first.open();
+            one(&ends).await;
+            second.open();
+        }
+    );
+    let error = failure(asked);
+    assert!(
+        matches!(error, IterationError::Spent(Bound::Refused)),
+        "{error:?}"
+    );
+    assert_eq!((first.queries(), second.queries()), (1, 1));
+    assert_eq!(hour(&namespace), (0, 2, 0));
+}
+
+/// Long beside an exchange on loopback, so a time that holds it shows.
+const SLOW_CHECK: Duration = Duration::from_secs(1);
+
+/// A recorder that takes 50 ms for each count of a query below the root, which the walk writes
+/// between the end of an exchange and the read of its reply. The check of the client subnet takes
+/// [`SLOW_CHECK`] where it counts a server that does not take the option.
+struct SlowRecorder;
+
+impl metrics::Recorder for SlowRecorder {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        if key.name() == crate::telemetry::BELOW_ROOT_QUERIES {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if key.name() == crate::telemetry::ECS_UNSUPPORTED {
+            std::thread::sleep(SLOW_CHECK);
+        }
+        metrics::Counter::noop()
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// The band of the one answer that `namespace` counted is the one of the last step of `walk`, and
+/// the time of that step.
+fn timed(namespace: &Namespace, walk: &mut Walk, protocol: UpstreamProtocol) -> Duration {
+    let path = walk.take_path();
+    let step = path.steps().last().unwrap();
+    assert_eq!((step.protocol, step.outcome), (protocol, Outcome::Answer));
+    let mut bands = [0; tadoru_core::bands::BANDS];
+    bands[tadoru_core::bands::band_of(i64::try_from(step.elapsed.as_micros()).unwrap())] = 1;
+    let counted = namespace.iteration.last_hour(Instant::now()).unwrap();
+    assert_eq!(counted.times, bands.into(), "{:?}", step.elapsed);
+    step.elapsed
+}
+
+/// The time of the escalation in the counts is the one of its step: both end with the exchange, and
+/// the work on the reply is in neither, the check of the client subnet included. Where the question
+/// goes again without the option, both end with that retry. Break: read the clock again for the
+/// count, or after the check.
+#[tokio::test]
+async fn the_time_of_an_escalation_ends_with_its_exchange() {
+    let retried = Duration::from_millis(100);
+    for (request, refuses) in [
+        (www(), false),
+        (with_subnet(), false),
+        (with_subnet(), true),
+    ] {
+        let (_rewriting, _silent, namespace, zone) = escalating(
+            move |query| {
+                let carries = query
+                    .edns
+                    .as_ref()
+                    .is_some_and(|edns| edns.client_subnet().is_some());
+                if refuses && carries {
+                    let mut message = reply(query, false);
+                    message.edns = None;
+                    message.set_rcode(Rcode::FORMERR);
+                    return Some(wire(&message));
+                }
+                if refuses {
+                    std::thread::sleep(retried);
+                }
+                Some(answering(query))
+            },
+            Limits::default(),
+        )
+        .await;
+        let mut walk = traced(Limits::default());
+        let heard = {
+            let _local = metrics::set_default_local_recorder(&SlowRecorder);
+            asked_of(&namespace, &zone, &request, &mut walk, None).await
+        };
+        assert_eq!(heard.map(|heard| heard.from).ok(), Some(IpAddr::V4(ip(6))));
+        let took = timed(&namespace, &mut walk, UpstreamProtocol::Tcp);
+        assert!(took < SLOW_CHECK, "{took:?}, refuses {refuses}");
+        assert!(!refuses || took >= retried, "{took:?} ends with the retry");
+    }
+}
+
+/// The same for the first exchange with a server, which is over UDP.
+#[tokio::test]
+async fn the_check_of_the_subnet_is_in_no_time_of_a_first_exchange() {
+    let server = Split::serve(Box::new(|_, query| Some(answering(query)))).await;
+    let (namespace, zone) = held(&[("ns1.example.com", 6, server.socket)], Limits::default());
+    let mut walk = traced(Limits::default());
+    let heard = {
+        let _local = metrics::set_default_local_recorder(&SlowRecorder);
+        asked_of(&namespace, &zone, &with_subnet(), &mut walk, None).await
+    };
+    assert_eq!(heard.map(|heard| heard.from).ok(), Some(IpAddr::V4(ip(6))));
+    let took = timed(&namespace, &mut walk, UpstreamProtocol::Udp);
+    assert!(took < SLOW_CHECK, "{took:?}");
 }

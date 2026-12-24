@@ -28,6 +28,7 @@ use crate::minimise::{Disbelieved, Minimiser, Mode};
 use crate::offer::Offer;
 use crate::path::{Outcome, Path, Purpose};
 use crate::priming::{Priming, PrimingError, ROOT_HINTS};
+use crate::recent::Attempt;
 use crate::request::{Recursion, Request};
 use crate::resolution::{error_outcome, outcome_of};
 use crate::selection::{Family, Led, Server, ServerHealth, servers_of};
@@ -51,6 +52,7 @@ mod copy;
 mod forwarded;
 mod group;
 mod held;
+mod last_hour;
 mod resolved;
 mod withdraw;
 
@@ -91,6 +93,9 @@ pub struct Iteration {
     /// How fast each name server address answered, which orders the servers of a zone.
     /// Shared by every clone and carried across a reload.
     pub(crate) health: Arc<ServerHealth>,
+    /// How the exchanges of the last hour ended, for every server together. Shared by every clone
+    /// and carried across a reload. The walk of a stub counts nothing.
+    last_hour: last_hour::LastHour,
     /// How long a lame server is left alone for the zone it failed (RFC 4697 section 2.2.1).
     lame_interval: Duration,
     /// Whether a slow first name server earns a second query to another.
@@ -503,6 +508,7 @@ impl Iteration {
             failure: Self::DEFAULT_FAILURE,
             priming: Arc::new(Priming::new(ROOT_HINTS.to_vec())),
             health: Arc::default(),
+            last_hour: last_hour::LastHour::new(),
             lame_interval: Self::DEFAULT_LAME_INTERVAL,
             hedge: true,
             parallel: Parallel::One,
@@ -545,6 +551,7 @@ impl Iteration {
             cache: None,
             validator: None,
             local_root: None,
+            last_hour: last_hour::LastHour::off(),
             bound: Some(start),
             outside,
             forwarded: Arc::default(),
@@ -700,7 +707,7 @@ impl Iteration {
     /// beside one already running. Found by review.
     ///
     /// The speed of each name server is carried always. It is a property of the machines, and no
-    /// setting changes it.
+    /// setting changes it. The counts of the last hour are carried with it.
     ///
     /// The shortened names the `relaxed` mode disbelieved are carried where the store of zone cuts
     /// is the same one, because they are what the servers of those zones said. A new store is a
@@ -710,6 +717,7 @@ impl Iteration {
     #[must_use]
     pub fn keeping(mut self, previous: &Self) -> Self {
         self.health = Arc::clone(&previous.health);
+        self.last_hour = previous.last_hour.clone();
         let same_store = Arc::ptr_eq(&previous.delegations, &self.delegations);
         if same_store {
             self.disbelieved = Arc::clone(&previous.disbelieved);
@@ -986,7 +994,7 @@ impl Iteration {
             cache: None,
             validator: Some(Arc::new(validator.ignoring_negative_anchors())),
             stray: Stray::Deny,
-            ..self.clone()
+            ..self.uncounted()
         };
         let request = Request {
             dnssec_ok: true,
@@ -1055,7 +1063,7 @@ impl Iteration {
         let probing = Self {
             cache: None,
             stray: Stray::Deny,
-            ..self.clone()
+            ..self.uncounted()
         };
         let request = Request {
             dnssec_ok: true,
@@ -2061,17 +2069,14 @@ impl Iteration {
                                     .uncut(timing.until == timing.full),
                             )
                             .await;
+                        let mut took = timing.now.elapsed();
                         let exchange = match carries {
                             true => {
                                 // The first exchange is a step where the retry without the
                                 // option cannot follow it, because the bound of the walk is
                                 // spent.
-                                let first = Exchanged::of(
-                                    &exchange,
-                                    socket,
-                                    UpstreamProtocol::Udp,
-                                    timing.now.elapsed(),
-                                );
+                                let first =
+                                    Exchanged::of(&exchange, socket, UpstreamProtocol::Udp, took);
                                 let said = outcome_of(&exchange.reply);
                                 match self
                                     .checked_subnet(
@@ -2086,7 +2091,12 @@ impl Iteration {
                                     )
                                     .await
                                 {
-                                    Ok(exchange) => exchange,
+                                    Ok((exchange, again)) => {
+                                        if let Some(ended) = again {
+                                            took = ended.duration_since(timing.now);
+                                        }
+                                        exchange
+                                    }
                                     Err(error) => {
                                         if let Some(first) = first {
                                             first.record(walk, zone.apex(), asking, said);
@@ -2097,7 +2107,7 @@ impl Iteration {
                             }
                             false => exchange,
                         };
-                        Fetched::alone(address, socket, exchange, timing.now.elapsed())
+                        Fetched::alone(address, socket, exchange, took)
                     }
                 };
                 let booked = round.booked(
@@ -2108,6 +2118,7 @@ impl Iteration {
                     step,
                     again_alone,
                     server.name,
+                    &timing,
                 )?;
                 tried = true;
                 match round.heard(self, walk, fetched, exchange, booked, &timing, server.name)? {
@@ -2130,7 +2141,8 @@ impl Iteration {
                 // its reply. The first version sent `asking` whatever the zone was, and read the
                 // reply unchecked. Found by review.
                 let carries = round.carries(self, address);
-                let until = deadline.min(now + self.client.timeout());
+                let full = now + self.client.timeout();
+                let until = deadline.min(full);
                 let exchange = self
                     .client
                     .exchange_after_mismatch(
@@ -2141,10 +2153,12 @@ impl Iteration {
                         &Sends::within(allowance).spending(walk.budget()),
                     )
                     .await;
+                // The one time of the step and the count, taken as the exchange returns. Where the
+                // question goes again without the option, it is the time that retry returned.
+                let mut took = now.elapsed();
                 let exchange = match carries {
                     true => {
-                        let first =
-                            Exchanged::of(&exchange, socket, UpstreamProtocol::Tcp, now.elapsed());
+                        let first = Exchanged::of(&exchange, socket, UpstreamProtocol::Tcp, took);
                         let said = outcome_of(&exchange.reply);
                         match self
                             .checked_subnet(
@@ -2159,7 +2173,12 @@ impl Iteration {
                             )
                             .await
                         {
-                            Ok(exchange) => exchange,
+                            Ok((exchange, again)) => {
+                                if let Some(ended) = again {
+                                    took = ended.duration_since(now);
+                                }
+                                exchange
+                            }
                             Err(error) => {
                                 if let Some(first) = first {
                                     first.record(walk, zone.apex(), asking, said);
@@ -2170,7 +2189,9 @@ impl Iteration {
                     }
                     false => exchange,
                 };
-                if let Some(heard) = round.escalated(self, walk, exchange, address, socket, now)? {
+                let to = (address, socket);
+                let ended = (took, until < full);
+                if let Some(heard) = round.escalated(self, walk, exchange, to, ended)? {
                     return Ok(heard);
                 }
             }
@@ -2205,6 +2226,9 @@ impl Iteration {
     /// reply with no option means SCOPE 0, and the server is marked the same way, for a day. A
     /// reply that echoes the option records its SCOPE on the walk, which is what the answer is
     /// stored under.
+    ///
+    /// The time is the end of the query without the option, or `None` where none went, so the work
+    /// on a reply is in no time of its server.
     #[allow(clippy::too_many_arguments)]
     async fn checked_subnet(
         &self,
@@ -2216,13 +2240,13 @@ impl Iteration {
         until: Instant,
         on_mismatch: OnMismatch,
         allowance: Allowance,
-    ) -> Result<Exchange, IterationError> {
+    ) -> Result<(Exchange, Option<Instant>), IterationError> {
         counter!(ECS_SENT).increment(1);
         let Some(option) = sent.client_subnet else {
-            return Ok(exchange);
+            return Ok((exchange, None));
         };
         let Ok(reply) = &exchange.reply else {
-            return Ok(exchange);
+            return Ok((exchange, None));
         };
         let now = StdInstant::now();
         let unsupported = |walk: &mut Walk| {
@@ -2252,9 +2276,13 @@ impl Iteration {
             let left = allowance.after(exchange.used);
             if left.left(UpstreamProtocol::Udp) == 0 {
                 BoundStep::Subnet.refused();
-                return Ok(exchange);
+                return Ok((exchange, None));
             }
-            walk.permit().map_err(IterationError::Spent)?;
+            if let Err(bound) = walk.permit() {
+                // The refusal is the end of the exchange, and nobody reads it after this.
+                self.last_hour.count(Attempt::Failed);
+                return Err(IterationError::Spent(bound));
+            }
             let sends = Sends::within(left)
                 .spending(walk.budget())
                 .opening(BoundStep::Subnet);
@@ -2272,6 +2300,7 @@ impl Iteration {
                     &sends,
                 )
                 .await;
+            let ended = Instant::now();
             if refused_edns
                 && retry
                     .reply
@@ -2280,29 +2309,30 @@ impl Iteration {
             {
                 unsupported(walk);
             }
-            return Ok(Exchange {
+            let both = Exchange {
                 queries: exchange.queries + retry.queries,
                 used: exchange.used.and(retry.used),
                 reply: retry.reply,
                 replied: exchange.replied || retry.replied,
                 lost_large: exchange.lost_large || retry.lost_large,
-            });
+            };
+            return Ok((both, Some(ended)));
         }
         match reply.edns.as_ref().and_then(dns_proto::Edns::client_subnet) {
             None => {
                 unsupported(walk);
-                Ok(exchange)
+                Ok((exchange, None))
             }
             Some(Ok(echoed))
                 if echoed.address() == option.address() && echoed.source() == option.source() =>
             {
                 self.health.mark_subnet(address, true, now);
                 walk.note_subnet_scope(echoed.scope());
-                Ok(exchange)
+                Ok((exchange, None))
             }
             Some(_) => {
                 counter!(ECS_MISMATCHES).increment(1);
-                Ok(Exchange {
+                let refused = Exchange {
                     queries: exchange.queries,
                     used: exchange.used,
                     reply: Err(UpstreamError::SubnetMismatch {
@@ -2310,7 +2340,8 @@ impl Iteration {
                     }),
                     replied: exchange.replied,
                     lost_large: exchange.lost_large,
-                })
+                };
+                Ok((refused, None))
             }
         }
     }
@@ -2771,15 +2802,13 @@ impl Iteration {
         let Some((exchange, took)) = done else {
             // A member dropped with nothing sent asked nothing, so its wait says nothing about its
             // server.
-            if let Some(waited) = waited
-                && used.total() > 0
-            {
-                self.health
-                    .record_failure(address, waited, StdInstant::now());
+            if used.total() > 0 {
+                self.dropped(address, waited);
             }
             return lost;
         };
         let replied = replied(&exchange);
+        let ran = last_hour::Ran::of(&exchange, cut);
         match exchange.reply {
             Ok(_) => {
                 lost.heard = true;
@@ -2812,43 +2841,10 @@ impl Iteration {
                         | UpstreamError::SubnetMismatch { .. }
                         | UpstreamError::EdnsRefused { .. }
                 );
-                match (told, replied) {
-                    (Told::Silence, false) => self.silent(address),
-                    (Told::Silence | Told::UselessReply, _) => self.useless(address),
-                    (Told::Unreachable, _) => self.health.record_failure(
-                        address,
-                        self.client.timeout(),
-                        StdInstant::now(),
-                    ),
-                    (Told::Nothing, _) => {}
-                }
+                self.failed(address, &error, ran);
             }
         }
         lost
-    }
-
-    /// Record that the walk used a reply of `address` after `rtt`. Each real time comes here.
-    fn sample(&self, address: IpAddr, rtt: Duration) {
-        self.health.record(address, rtt, StdInstant::now());
-    }
-
-    /// Record that `address` sent what the walk cannot use. It is worth the timeout, as silence is,
-    /// but the machine is up, so unlike `record_failure` it ends the silence count and a rest.
-    fn useless(&self, address: IpAddr) {
-        self.health
-            .record(address, self.client.timeout(), StdInstant::now());
-    }
-
-    /// Record that `address` sent nothing back. The third time in a row rests it for a minute.
-    fn silent(&self, address: IpAddr) {
-        let now = StdInstant::now();
-        if self
-            .health
-            .record_silence(address, self.client.timeout(), now)
-        {
-            counter!(THROTTLED).increment(1);
-            tracing::debug!(server = %address, "a name server stayed silent, so it rests for a minute");
-        }
     }
 
     /// Read one reply of `zone`'s server at `socket`, and answer with the step the walk takes, or

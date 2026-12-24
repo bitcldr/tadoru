@@ -12,6 +12,7 @@ mod fallback;
 mod forwarded;
 mod held_replies;
 mod key_questions;
+mod last_hour;
 mod members;
 mod memory;
 mod sharing;
@@ -722,6 +723,11 @@ async fn the_probe_asks_every_server_of_the_zone() {
     let deadline = Instant::now() + Duration::from_secs(3);
     let states = namespace.iteration.probe(&name("example"), deadline).await;
     assert_eq!(states, vec![Some(Validation::Secure); 3]);
+    assert_eq!(
+        last_hour::counted(&namespace.iteration),
+        (0, 0, 0),
+        "a probe"
+    );
 }
 
 /// The walk of a probe is charged the exchange it sent before the reply is validated, so the
@@ -6280,7 +6286,7 @@ mod subnet {
             replied: true,
             lost_large: false,
         };
-        let kept = iteration
+        let (kept, again) = iteration
             .checked_subnet(
                 &mut walk,
                 &sent,
@@ -6298,6 +6304,7 @@ mod subnet {
             Rcode::FORMERR,
             "the refusal stands"
         );
+        assert_eq!(again, None, "no retry ran");
         assert!(
             !iteration
                 .health
@@ -6408,6 +6415,11 @@ mod subnet {
             .last()
             .map(|step| (step.socket(), step.outcome));
         assert_eq!(last, Some((zone.socket, Outcome::Code(Rcode::REFUSED))));
+        assert_eq!(
+            super::last_hour::counted(&namespace.iteration),
+            (2, 1, 0),
+            "the two referrals, and the refusal"
+        );
     }
 
     /// Both exchanges of a question with the option spend from the bound of the walk. Here the
@@ -6719,6 +6731,12 @@ mod hedge {
             sampled > Some(Duration::from_millis(10)),
             "the loser is measured: {sampled:?}"
         );
+        let hour = namespace.iteration.last_hour(Instant::now()).unwrap();
+        assert_eq!(
+            (hour.answered, hour.failed, hour.dropped),
+            (2, 0, 1),
+            "the root and the second answer, and the lead is dropped"
+        );
     }
 
     /// The steps of a traced walk of `www.example.com` to the zone `example.com`, as server,
@@ -6939,56 +6957,70 @@ mod hedge {
 
     /// A lead that said nothing useful, where the second half found no socket, ends the walk
     /// with this server's limit, and the lead is still a step with its code. The lead replies
-    /// once the walk saw the second half end. Break: return the limit from the race before
-    /// the lead is recorded.
+    /// once the walk saw the second half end, with a failure code, or in another case. The lead
+    /// counts as failed in both. Breaks: return the limit from the race before the lead is
+    /// recorded; count neither kind.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_lead_beside_a_half_with_no_socket_is_a_step() {
-        let top = root().await;
-        let lead = Held::serve(servfail).await;
-        let second = fast().await;
-        let (mut namespace, ends) = gated(&top, lead.socket, second.socket);
-        namespace.iteration.client = UpstreamClient::new()
-            .with_timeout(LONG)
-            .with_budget(crate::SocketBudget::new(1));
-        let request = Request::new(Question {
-            name: name("www.example.com"),
-            qtype: RecordType::A,
-            qclass: Class::IN,
-        });
-        let mut path = Path::new();
-        let (failed, ()) = within(async {
-            tokio::join!(
-                namespace
-                    .iteration
-                    .resolve_traced(&request, Instant::now() + WALK, &mut path),
-                async {
-                    one(&ends).await;
-                    lead.open();
-                }
-            )
-        })
-        .await;
-        assert!(
-            matches!(failed, Err(IterationError::NoSocketsLeft { .. })),
-            "{failed:?}"
-        );
-        assert_eq!(second.queries(), 0, "the second half had no socket");
-        let zone: Vec<_> = path
-            .steps()
-            .iter()
-            .filter(|step| {
-                step.zone
-                    .as_ref()
-                    .is_some_and(|zone| zone.to_string() == "example.com.")
+        let useless: [(Replying, Outcome); 2] = [
+            (servfail, Outcome::Code(Rcode::SERVFAIL)),
+            (flipped, Outcome::Unusable),
+        ];
+        for (reply, outcome) in useless {
+            let top = root().await;
+            let lead = Held::serve(reply).await;
+            let second = fast().await;
+            let (mut namespace, ends) = gated(&top, lead.socket, second.socket);
+            namespace.iteration.client = UpstreamClient::new()
+                .with_timeout(LONG)
+                .with_case_randomisation(true)
+                .with_budget(crate::SocketBudget::new(1));
+            let request = Request::new(Question {
+                name: name("www.example.com"),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            });
+            let mut path = Path::new();
+            let (failed, ()) = within(async {
+                tokio::join!(
+                    namespace
+                        .iteration
+                        .resolve_traced(&request, Instant::now() + WALK, &mut path),
+                    async {
+                        one(&ends).await;
+                        lead.open();
+                    }
+                )
             })
-            .map(|step| (step.socket(), step.outcome, step.queries))
-            .collect();
-        assert_eq!(zone, vec![(lead.socket, Outcome::Code(Rcode::SERVFAIL), 1)]);
+            .await;
+            assert!(
+                matches!(failed, Err(IterationError::NoSocketsLeft { .. })),
+                "{failed:?}"
+            );
+            assert_eq!(second.queries(), 0, "the second half had no socket");
+            let zone: Vec<_> = path
+                .steps()
+                .iter()
+                .filter(|step| {
+                    step.zone
+                        .as_ref()
+                        .is_some_and(|zone| zone.to_string() == "example.com.")
+                })
+                .map(|step| (step.socket(), step.outcome, step.queries))
+                .collect();
+            assert_eq!(zone, vec![(lead.socket, outcome, 1)]);
+            assert_eq!(
+                super::last_hour::counted(&namespace.iteration),
+                (1, 1, 0),
+                "the referral, and the lead"
+            );
+        }
     }
 
     /// Where both halves stay silent, the half the walk reads and the half that finished
     /// beside it are each a timeout, the lead first. A half that finished with an error is
-    /// that error, not `lost`. Break: record a finished half as `lost` whatever it ended in.
+    /// that error, not `lost`. Each counts as failed, and none as dropped. Breaks: record a
+    /// finished half as `lost` whatever it ended in; count a finished half as dropped.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_half_that_finished_with_an_error_is_that_error() {
         let root = root().await;
@@ -7005,6 +7037,11 @@ mod hedge {
                 (first.socket, Outcome::Timeout, 1),
                 (second.socket, Outcome::Timeout, 1)
             ]
+        );
+        assert_eq!(
+            super::last_hour::counted(&namespace.iteration),
+            (1, 2, 0),
+            "the referral, and the two halves"
         );
     }
 
@@ -7292,6 +7329,11 @@ mod case {
             .unwrap();
         assert_eq!(reply.rcode(), Rcode::NOERROR);
         assert_eq!(rewriting.queries(), 3);
+        assert_eq!(
+            super::last_hour::counted(&namespace.iteration),
+            (2, 0, 0),
+            "the root, and one exchange of three queries"
+        );
 
         let again = namespace
             .resolve("www.example.com", RecordType::A)
@@ -7389,6 +7431,12 @@ mod case {
             rewriting.queries(),
             3,
             "one datagram in the loop, then a stream, and then the caller's case"
+        );
+        let hour = namespace.iteration.last_hour(Instant::now()).unwrap();
+        assert_eq!(
+            (hour.answered, hour.failed, hour.dropped),
+            (2, 2, 0),
+            "the root and the stream answer, and the datagram and the silent server fail"
         );
     }
 
