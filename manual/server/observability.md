@@ -31,7 +31,7 @@ writes that queue to standard output.
 The thread `log` also keeps the recent lines of the log in memory. It keeps them in a ring of 10,000
 lines or 4 MiB, whichever comes first, and a restart empties it. A line longer than 64 KiB is kept
 there as its first 64 KiB, with the mark `[cut at 64 KiB]` at its end. The two queues and the ring
-take up to about 24 MiB of memory: 20 MiB of lines, and about 4 MiB of slots, entries and headers.
+take up to about 25 MiB of memory: 20 MiB of lines, and about 5 MiB of slots, entries and headers.
 
 A reader that stops reading, such as a paused terminal or a stuck log collector, holds `log-out`
 alone. The thread `log` and the pipe go on, the server goes on answering, and a stop still ends.

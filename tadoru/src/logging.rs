@@ -479,7 +479,8 @@ where
     fn on_event(&self, event: &tracing::Event<'_>, ctx: Context<'_, S>) {
         let target = log_target(event);
         let ring = ring_takes(event, target.as_deref(), &ctx);
-        pipe::with_event(target, ring, || {
+        let place = place_of(event, target.as_deref());
+        pipe::with_event(target, place, ring, || {
             match self.json_on.load(Ordering::Relaxed) {
                 true => self.json.on_event(event, ctx),
                 false => self.text.on_event(event, ctx),
@@ -506,6 +507,26 @@ where
         self.text.on_id_change(old, new, ctx.clone());
         self.json.on_id_change(old, new, ctx);
     }
+}
+
+/// The place in the source of `event`, or `None` for a record of the `log` crate with the target
+/// `record`. The metadata of such an event names no file and no line, and a place there could only be
+/// one of the bridge.
+fn place_of(event: &tracing::Event<'_>, record: Option<&str>) -> Option<api::logs::Place> {
+    if record.is_some() {
+        return None;
+    }
+    let metadata = event.metadata();
+    Some(api::logs::Place {
+        file: in_repository(metadata.file()?)?,
+        line: metadata.line()?,
+    })
+}
+
+/// `file` where it is a path from the root of the repository. A build outside of a checkout, such as
+/// `cargo install --git`, gives the compiler absolute paths, which name the home of who built it.
+fn in_repository(file: &'static str) -> Option<&'static str> {
+    std::path::Path::new(file).is_relative().then_some(file)
 }
 
 /// The target of the record of the `log` crate that `event` carries, where it is one. The bridge

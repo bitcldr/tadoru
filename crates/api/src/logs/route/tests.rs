@@ -32,6 +32,7 @@ fn push(writer: &mut Writer, level: Level, at_ms: u64, text: &str) {
         at_ms: crate::unsigned::unsigned_millis(at_ms),
         level,
         target: Box::from("tadoru::test"),
+        place: None,
         line: Arc::new(format!("{text}\n").into_bytes()),
     });
 }
@@ -216,6 +217,7 @@ async fn the_route_filters_by_source_and_text() {
             at_ms: crate::unsigned::unsigned_millis(1_000),
             level,
             target: Box::from(target),
+            place: None,
             line: Arc::new(format!("{text}\n").into_bytes()),
         });
     }

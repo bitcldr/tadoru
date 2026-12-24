@@ -34,6 +34,7 @@ fn line(text: &[u8], level: Level, at_ms: u64) -> NewLine {
         at_ms: crate::unsigned::unsigned_millis(at_ms),
         level,
         target: "t".into(),
+        place: None,
         line: Arc::new(octets),
     }
 }

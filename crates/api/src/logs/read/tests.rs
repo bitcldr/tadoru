@@ -29,6 +29,7 @@ fn line(len: usize, level: Level, at_ms: u64) -> NewLine {
         at_ms: crate::unsigned::unsigned_millis(at_ms),
         level,
         target: "".into(),
+        place: None,
         line: Arc::new(octets),
     }
 }
@@ -617,6 +618,7 @@ fn said(text: &[u8], target: &str) -> NewLine {
         at_ms: crate::unsigned::unsigned_millis(1),
         level: Level::Info,
         target: target.into(),
+        place: None,
         line: Arc::new(text.to_vec()),
     }
 }

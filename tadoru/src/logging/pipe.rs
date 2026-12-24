@@ -677,6 +677,7 @@ pub(super) struct Meta {
     pub(super) level: Level,
     /// The target, cut to [`TARGET`] bytes.
     pub(super) target: Box<str>,
+    pub(super) place: Option<logs::Place>,
 }
 
 /// A line of the log and the metadata of its event.
@@ -1077,6 +1078,7 @@ impl Held {
         shared: &Arc<Shared>,
         metadata: &Metadata<'_>,
         target: &str,
+        place: Option<logs::Place>,
         ring: bool,
     ) -> Result<(Self, Meta), Loss> {
         let mut end = target.len().min(TARGET);
@@ -1103,6 +1105,7 @@ impl Held {
             time,
             level: *metadata.level(),
             target: target.into(),
+            place,
         };
         Ok((held, meta))
     }
@@ -1238,6 +1241,9 @@ thread_local! {
     /// formatted on this thread. The event of the bridge has the target `log`.
     static LOG_TARGET: RefCell<Option<String>> = const { RefCell::new(None) };
 
+    /// The place in the source of the event being formatted on this thread.
+    static PLACE: std::cell::Cell<Option<logs::Place>> = const { std::cell::Cell::new(None) };
+
     /// Whether the ring takes the event being formatted on this thread, as the layer of the forms
     /// decided. `None` outside that layer: the ring then refuses the event, and a test of the pipe
     /// alone writes into it.
@@ -1248,26 +1254,34 @@ thread_local! {
     static DIRECT: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
 }
 
-/// Run `format` with `target` as the target of the event that it writes, and `ring` as whether the
-/// ring takes it, and put back after the marks that were there, whether or not a writer asked for
-/// them, and on a panic too. An event logged while the fields of another are formatted, such as
-/// in a `Debug` of a field, sets its own marks and leaves those of the outer event as they were.
-pub(super) fn with_event<T>(target: Option<String>, ring: bool, format: impl FnOnce() -> T) -> T {
-    let _outer = Marks::set(target, ring);
+/// Run `format` with `target` as the target of the event that it writes, `place` as its place in the
+/// source, and `ring` as whether the ring takes it. Then put back the marks that were there, whether
+/// or not a writer asked for them, and on a panic too. An event logged while the fields of another
+/// are formatted, such as in a `Debug` of a field, sets its own marks and leaves those of the outer
+/// event as they were.
+pub(super) fn with_event<T>(
+    target: Option<String>,
+    place: Option<logs::Place>,
+    ring: bool,
+    format: impl FnOnce() -> T,
+) -> T {
+    let _outer = Marks::set(target, place, ring);
     format()
 }
 
 /// The marks of the event that a [`with_event`] around this one set, put back when this one ends.
 struct Marks {
     target: Option<String>,
+    place: Option<logs::Place>,
     ring: Option<bool>,
 }
 
 impl Marks {
     /// Set the marks of an event, and keep those that were there.
-    fn set(target: Option<String>, ring: bool) -> Self {
+    fn set(target: Option<String>, place: Option<logs::Place>, ring: bool) -> Self {
         Self {
             target: LOG_TARGET.with(|own| own.replace(target)),
+            place: PLACE.replace(place),
             ring: RING_TAKES.with(|takes| takes.replace(Some(ring))),
         }
     }
@@ -1277,6 +1291,7 @@ impl Drop for Marks {
     fn drop(&mut self) {
         let target = self.target.take();
         LOG_TARGET.with(|own| *own.borrow_mut() = target);
+        PLACE.set(self.place);
         RING_TAKES.with(|takes| takes.set(self.ring));
     }
 }
@@ -1610,6 +1625,7 @@ impl<'a> MakeWriter<'a> for Pipe {
     /// moment, so no line is formatted twice.
     fn make_writer_for(&'a self, metadata: &Metadata<'_>) -> Self::Writer {
         let own = LOG_TARGET.with(|own| own.borrow_mut().take());
+        let place = PLACE.take();
         // Outside the layer of the forms, an event fails closed for the ring. A test of the pipe
         // alone writes events with no layer, so a test build takes them.
         let ring = RING_TAKES.with(|takes| takes.take()).unwrap_or(cfg!(test));
@@ -1617,7 +1633,7 @@ impl<'a> MakeWriter<'a> for Pipe {
             return self.make_writer();
         }
         let target = own.as_deref().unwrap_or_else(|| metadata.target());
-        let state = match Held::of_event(&self.shared, metadata, target, ring) {
+        let state = match Held::of_event(&self.shared, metadata, target, place, ring) {
             Ok((held, meta)) => State::Queued(held, Some(meta)),
             Err(_) => State::Refused,
         };
@@ -1995,6 +2011,7 @@ fn hand(
             at_ms: logs::saturating_millis(meta.time),
             level: meta.level.into(),
             target: meta.target,
+            place: meta.place,
             line: Arc::clone(&line),
         });
         match pushed {

@@ -108,6 +108,16 @@ pub fn saturating_millis(millis: u64) -> UnixMillis {
     crate::unsigned::unsigned_millis(millis)
 }
 
+/// Where the source of the server logs an event. The compiler wrote both, so they hold nothing of an
+/// operator, and each event of one place shares the text of the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Place {
+    /// The path of the source file from the root of the repository.
+    pub file: &'static str,
+    /// The line in it.
+    pub line: u32,
+}
+
 /// A line that the binary offers to the ring.
 #[derive(Debug)]
 pub struct NewLine {
@@ -118,6 +128,7 @@ pub struct NewLine {
     ///     at_ms: 1_789_134_000_123_u64,
     ///     level: api::logs::Level::Info,
     ///     target: "".into(),
+    ///     place: None,
     ///     line: std::sync::Arc::new(Vec::new()),
     /// };
     /// ```
@@ -129,6 +140,7 @@ pub struct NewLine {
     ///     at_ms: api::logs::saturating_millis(1_789_134_000_123),
     ///     level: api::logs::Level::Info,
     ///     target: "".into(),
+    ///     place: None,
     ///     line: std::sync::Arc::new(Vec::new()),
     /// };
     /// ```
@@ -137,6 +149,10 @@ pub struct NewLine {
     /// The target of the event. The pipe of the binary cuts it to 128 octets, and the ring counts
     /// whatever length it gets.
     pub target: Box<str>,
+    /// The place of the event, or `None` for a record of the `log` crate, whose event names no place,
+    /// and for a file whose path is absolute. The ring counts no octets for it, because the text is a constant of the program and
+    /// no line has a copy of it.
+    pub place: Option<Place>,
     /// The octets of the line as the log wrote it, with its line end. A line of 64 KiB or less is
     /// shared with the other sinks.
     pub line: Arc<Vec<u8>>,
@@ -149,6 +165,7 @@ pub struct Entry {
     at_ms: u64,
     level: Level,
     target: Box<str>,
+    place: Option<Place>,
     line: Octets,
     /// The octets of the allocation of the line and the length of the target, which the bound of
     /// the ring counts.
@@ -209,6 +226,12 @@ impl Entry {
     #[must_use]
     pub fn target(&self) -> &str {
         &self.target
+    }
+
+    /// The place in the source that logged the line.
+    #[must_use]
+    pub const fn place(&self) -> Option<Place> {
+        self.place
     }
 
     #[must_use]
@@ -688,6 +711,7 @@ impl Writer {
             at_ms: u64::try_from(line.at_ms.value()).unwrap_or(0),
             level: line.level,
             target: line.target,
+            place: line.place,
             line: octets,
             cost,
         })

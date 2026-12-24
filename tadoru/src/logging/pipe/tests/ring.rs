@@ -557,6 +557,70 @@ fn the_ring_takes_the_events_of_the_server_alone() {
     }
 }
 
+/// Each line of the ring has the place in the source that logged it, in both forms, also where the
+/// target of the event is another name, and its file is a relative path. A record of the `log` crate
+/// has none, also where the event of the bridge has a line, as the third event here. Breaks: the
+/// place of another event, the place of the bridge given.
+#[test]
+fn each_line_of_the_ring_has_its_place_in_the_source() {
+    for format in [LogFormat::Text, LogFormat::Json] {
+        let sink = Sink::new(true, Mode::Fine);
+        let pipe = queues(64, 1 << 20, &sink);
+        let (dispatch, _log) = logged_by(&pipe, "info", format);
+        let reader = pipe.logs();
+        logged_lines(&dispatch, &sink, 5, || {
+            tracing::warn!("logged at {}.", line!());
+            tracing::error!(target: "tadoru::elsewhere", "logged at {}.", line!());
+            tracing::warn!(target: "log", { log.target = "tadoru::test" }, "a record");
+            let record = log::Record::builder()
+                .target("tadoru::test")
+                .level(log::Level::Warn)
+                .file(Some("/home/a/x.rs"))
+                .line(Some(1))
+                .args(format_args!("a record of the crate"))
+                .build();
+            tracing_log::format_trace(&record).unwrap();
+            tracing::info!("logged at {}.", line!());
+        });
+        let snapshot = newest(&reader);
+        let lines = snapshot.lines();
+        assert_eq!(lines.len(), 5, "{format:?}");
+        let mut places = std::collections::BTreeSet::new();
+        for entry in lines {
+            let text = String::from_utf8_lossy(entry.line()).into_owned();
+            if text.contains("a record") {
+                assert_eq!(entry.place(), None, "{format:?}: {text}");
+                continue;
+            }
+            let place = entry.place().expect("the place of an event");
+            assert_eq!(place.file, file!(), "{format:?}: {text}");
+            assert!(std::path::Path::new(place.file).is_relative(), "{place:?}");
+            let said = format!("logged at {}.", place.line);
+            assert!(text.contains(&said), "{format:?} {place:?}: {text}");
+            places.insert(place);
+        }
+        assert_eq!(places.len(), 3, "{format:?}");
+    }
+}
+
+/// A file has a place only by its path from the root of the repository. Break: an absolute path,
+/// which names the home of who built the server, kept.
+#[test]
+fn an_absolute_path_is_no_place() {
+    let of = super::super::super::in_repository;
+    assert_eq!(of("/home/a/x.rs"), None);
+    let file = "crates/api/src/logs.rs";
+    assert_eq!(of(file), Some(file));
+}
+
+/// An item of the pipe takes at most 128 octets on a 64-bit system, because the pipe makes its
+/// 16,389 slots at the start. Break: an owned text in the place of an event.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn an_item_of_the_pipe_stays_small() {
+    assert!(size_of::<super::super::Piece>() <= 128);
+}
+
 /// Under a bare `debug` or `trace`, of `log_level` or of `TADORU_LOG`, the spans of the libraries
 /// do not exist, so an event of the server that runs inside one, as the warning of a ticket key
 /// does in the handshake that the driver of quinn polls in its `debug` span `drive`, reaches the
@@ -688,28 +752,37 @@ fn an_event_in_a_span_that_the_filter_asked_for_stays_out_of_the_ring() {
 /// after the inner one.
 #[test]
 fn the_marks_of_an_event_come_back_after_an_event_inside_it() {
+    let at = |line| Some(api::logs::Place { file: "a.rs", line });
     let take = || {
         (
             super::super::LOG_TARGET.with(|own| own.borrow_mut().take()),
+            super::super::PLACE.take(),
             super::super::RING_TAKES.with(std::cell::Cell::take),
         )
     };
     let (inner, outer) =
-        super::super::with_event(Some(String::from("rustls::conn")), false, || {
-            let inner = super::super::with_event(Some(String::from("tadoru::test")), true, take);
+        super::super::with_event(Some(String::from("rustls::conn")), at(1), false, || {
+            let inner =
+                super::super::with_event(Some(String::from("tadoru::test")), at(2), true, take);
             (inner, take())
         });
-    assert_eq!(inner, (Some(String::from("tadoru::test")), Some(true)));
-    assert_eq!(outer, (Some(String::from("rustls::conn")), Some(false)));
-    let inner = super::super::with_event(None, true, take);
     assert_eq!(
         inner,
-        (None, Some(true)),
+        (Some(String::from("tadoru::test")), at(2), Some(true))
+    );
+    assert_eq!(
+        outer,
+        (Some(String::from("rustls::conn")), at(1), Some(false))
+    );
+    let inner = super::super::with_event(None, None, true, take);
+    assert_eq!(
+        inner,
+        (None, None, Some(true)),
         "an inner event with no target of its own"
     );
     assert_eq!(
         take(),
-        (None, None),
+        (None, None, None),
         "no mark is left after the outer event"
     );
 }

@@ -12,6 +12,7 @@ fn line(text: &[u8], target: &str) -> NewLine {
         at_ms: UnixMillis::new(1),
         level: Level::Info,
         target: target.into(),
+        place: None,
         line: Arc::new(octets),
     }
 }
@@ -25,6 +26,7 @@ fn spare(len: usize, capacity: usize, target: &str) -> NewLine {
         at_ms: UnixMillis::new(1),
         level: Level::Info,
         target: target.into(),
+        place: None,
         line: Arc::new(octets),
     }
 }
@@ -775,6 +777,7 @@ fn the_ring_follows_its_model() {
                         at_ms: UnixMillis::new(1),
                         level: Level::Info,
                         target: "t".repeat(target).into(),
+                        place: None,
                         line: Arc::new(octets),
                     });
                     let expected = model.push(&text, capacity, target, hold.is_some());
@@ -910,4 +913,26 @@ fn a_replay_waits_for_no_reader_and_takes_the_backlog() {
     assert_eq!(replayed(&replay), [1, 2]);
     assert_eq!(writer.backlog(), 0);
     assert_eq!(seqs(&reader), [1, 2]);
+}
+
+/// The place of a line comes back with it. It costs no octets of the bound, because the text of the
+/// file is a constant of the program and an entry holds only where it is. Breaks: the place left
+/// out, an owned copy of the text in each entry.
+#[test]
+fn a_place_comes_back_and_costs_a_line_no_octets() {
+    let place = Place {
+        file: "crates/api/src/logs.rs",
+        line: 7,
+    };
+    let (mut writer, reader) = server();
+    writer.push(line(b"plain", "t"));
+    writer.push(NewLine {
+        place: Some(place),
+        ..line(b"known", "t")
+    });
+    let lines = reader.ring.lines.lock().unwrap();
+    let (plain, known) = (&lines.entries[0], &lines.entries[1]);
+    assert_eq!((plain.place(), known.place()), (None, Some(place)));
+    assert_eq!(plain.cost(), known.cost());
+    assert!(size_of::<Option<Place>>() <= 3 * size_of::<usize>());
 }
