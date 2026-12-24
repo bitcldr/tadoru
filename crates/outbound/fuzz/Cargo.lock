@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "dns-proto"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "thiserror",
 ]
@@ -260,7 +260,7 @@ dependencies = [
 
 [[package]]
 name = "outbound"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "base64",
  "tadoru-core",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "tadoru-core"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "argon2",
  "dns-proto",

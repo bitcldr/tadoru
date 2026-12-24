@@ -24,8 +24,8 @@ shortest way. It sets up [the systemd unit](#the-systemd-unit). Run the two comm
 directory, as a user who can use `sudo`:
 
 ```bash
-curl --proto '=https' -fLO https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.2/tadoru-install.sh
-sh tadoru-install.sh --version 0.1.0-alpha.2 --start
+curl --proto '=https' -fLO https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.3/tadoru-install.sh
+sh tadoru-install.sh --version 0.1.0-alpha.3 --start
 ```
 
 For another release, put its version in both commands. You can read the script before you run it.

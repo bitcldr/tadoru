@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "blocklist"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "blake3",
  "dns-proto",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "dns-proto"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "thiserror",
 ]
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "file-io"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "thiserror",
  "toml 1.2.3+spec-1.1.0",
@@ -585,7 +585,7 @@ dependencies = [
 
 [[package]]
 name = "settings"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "arc-swap",
  "blake3",
@@ -676,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "tadoru-core"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "argon2",
  "dns-proto",
@@ -947,7 +947,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zone"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "blake3",
  "dns-proto",
