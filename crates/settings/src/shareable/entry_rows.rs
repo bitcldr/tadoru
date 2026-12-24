@@ -73,7 +73,7 @@ const CLIENT: &[Row] = &[
 /// One `[[group]]` of `clients.toml`.
 const GROUP: &[Row] = &[
     row("name", GROUP_NAME),
-    row("sources", Rule::WordOrName("all", Kind::List)),
+    row("sources", Rule::WordOrNames("all", Kind::List)),
     row("blocking", Rule::Value),
     row("allow", Rule::Count),
     row("block", Rule::Count),

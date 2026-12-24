@@ -1,8 +1,9 @@
 //! The stand-ins of one run: a name or an address gives a label and a number, such as `host-1`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
+use dns_proto::Name;
 use dns_proto::ip_net::IpNet;
 
 /// What a name is the name of, which is the label of its stand-in.
@@ -13,7 +14,7 @@ pub(super) enum Kind {
     Zone,
     /// A TSIG key, by its name.
     Key,
-    /// A network device, by its name as it is, because Linux tells the case and the last dot apart.
+    /// A network device, by its name.
     Device,
     /// The number of a network device, as the scope of an IPv6 address holds it.
     Scope,
@@ -23,8 +24,8 @@ pub(super) enum Kind {
     Group,
     /// A block list or an allow list, by its id.
     List,
-    /// A zone by its id, the name of its folder. [`StandIns::link_zone`] gives it the stand-in of
-    /// the name of its zone.
+    /// A zone by its id, the name of its folder. [`StandIns::link_zone`] joins it to the name of
+    /// its zone.
     ZoneId,
     /// A group of the members of a catalog zone.
     MemberGroup,
@@ -46,7 +47,7 @@ impl Kind {
 }
 
 /// What stands for one name or one address, such as `zone-1` or `private4-2`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StandIn {
     label: &'static str,
     number: u32,
@@ -74,6 +75,10 @@ pub struct StandIns {
     names: HashMap<(Kind, String), StandIn>,
     /// An address is the range of itself alone.
     ranges: HashMap<(IpAddr, u8), StandIn>,
+    /// The stand-ins that a name of a zone has, and those that an id of a zone has. One stand-in
+    /// never has two of either, so two zones never look like one.
+    zone_names: HashSet<StandIn>,
+    zone_ids: HashSet<StandIn>,
     /// The last number of each label.
     last: HashMap<&'static str, u32>,
 }
@@ -90,39 +95,65 @@ impl std::fmt::Debug for StandIns {
 }
 
 impl StandIns {
-    /// The stand-in of `name`. A name of the DNS is the same in any case, and with or without its
-    /// last dot.
+    /// The stand-in of `name`. A name of the DNS is the same in each spelling, and every other name
+    /// is the text as it is, as the server compares it.
     pub(super) fn name(&mut self, kind: Kind, name: &str) -> StandIn {
-        let name = match kind {
-            Kind::Device | Kind::Scope => name.to_owned(),
-            _ => folded(name),
+        let key = (kind, spelled(kind, name));
+        if let Some(known) = self.names.get(&key) {
+            return *known;
+        }
+        let stand_in = next(&mut self.last, kind.label());
+        self.give(key, stand_in);
+        stand_in
+    }
+
+    fn give(&mut self, key: (Kind, String), stand_in: StandIn) {
+        match key.0 {
+            Kind::Zone => self.zone_names.insert(stand_in),
+            Kind::ZoneId => self.zone_ids.insert(stand_in),
+            _ => false,
         };
-        let last = &mut self.last;
-        *self
-            .names
-            .entry((kind, name))
-            .or_insert_with(|| next(last, kind.label()))
+        self.names.insert(key, stand_in);
     }
 
     /// Give the zone of the folder `id` one stand-in for its id and for `name`, where the file of
-    /// the zone holds one. The name that already has a stand-in gives it to the id. A zone at the
-    /// root has the name `.`, which needs none.
+    /// the zone holds one. A zone at the root has the name `.`, which needs none.
+    ///
+    /// One stand-in has at most one id and at most one name for the whole life of this value, and
+    /// each keeps the one that it has. So a second folder with the same name has a number of its
+    /// own, and so has a new name in a folder that had another name.
     ///
     /// A run links each zone before it reads any file, because a file can name a zone by its id
     /// before the file of that zone comes.
     pub(super) fn link_zone(&mut self, id: &str, name: Option<&str>) {
-        let id = (Kind::ZoneId, folded(id));
-        let name = name
-            .map(|name| (Kind::Zone, folded(name)))
+        let id_key = (Kind::ZoneId, spelled(Kind::ZoneId, id));
+        let name_key = name
+            .map(|name| (Kind::Zone, spelled(Kind::Zone, name)))
             .filter(|(_, name)| !name.is_empty());
-        let stand_in = name
+        let of_name = name_key
             .as_ref()
-            .and_then(|name| self.names.get(name))
-            .or_else(|| self.names.get(&id))
-            .copied()
-            .unwrap_or_else(|| next(&mut self.last, Kind::Zone.label()));
-        for key in name.into_iter().chain([id]) {
-            self.names.entry(key).or_insert(stand_in);
+            .and_then(|key| self.names.get(key))
+            .copied();
+        let of_id = match (self.names.get(&id_key).copied(), of_name) {
+            (Some(known), _) => known,
+            (None, Some(named)) if !self.zone_ids.contains(&named) => {
+                self.give(id_key, named);
+                named
+            }
+            (None, _) => {
+                let new = next(&mut self.last, Kind::Zone.label());
+                self.give(id_key, new);
+                new
+            }
+        };
+        if let Some(key) = name_key
+            && of_name.is_none()
+        {
+            let stand_in = match self.zone_names.contains(&of_id) {
+                true => next(&mut self.last, Kind::Zone.label()),
+                false => of_id,
+            };
+            self.give(key, stand_in);
         }
     }
 
@@ -137,9 +168,23 @@ impl StandIns {
     }
 }
 
-/// `name` in the one case and with no last dot, as the DNS compares names.
-fn folded(name: &str) -> String {
-    name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase()
+/// `name` as the server compares names of `kind`. A name of the DNS that does not read is its text in
+/// one case and with no last dot.
+fn spelled(kind: Kind, name: &str) -> String {
+    match kind {
+        Kind::Host | Kind::Zone | Kind::Key => {
+            let read = Name::from_text(name).map(|name| name.to_string());
+            let name = read.as_deref().unwrap_or(name);
+            name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase()
+        }
+        Kind::Device
+        | Kind::Scope
+        | Kind::Client
+        | Kind::Group
+        | Kind::List
+        | Kind::ZoneId
+        | Kind::MemberGroup => name.to_owned(),
+    }
 }
 
 fn next(last: &mut HashMap<&'static str, u32>, label: &'static str) -> StandIn {

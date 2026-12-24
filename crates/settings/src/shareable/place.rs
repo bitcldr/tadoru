@@ -208,7 +208,7 @@ impl SharedPlace {
         Some(Self {
             scheme: SCHEMES
                 .into_iter()
-                .find(|known| *known == scheme)
+                .find(|known| known.eq_ignore_ascii_case(scheme))
                 .unwrap_or("other"),
             host,
             port,

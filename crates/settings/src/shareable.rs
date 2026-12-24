@@ -15,7 +15,7 @@
 
 use std::path::Path;
 
-use serde::ser::SerializeMap as _;
+use serde::ser::{SerializeMap as _, SerializeSeq as _};
 
 use dns_proto::RecordType;
 use dns_proto::text::seconds_of;
@@ -40,7 +40,8 @@ use stand_ins::Kind;
 /// One value as it goes out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shared {
-    /// The file does not set it, and the server has no one value for it.
+    /// The file does not set it. The server then has no value for it, takes the value of another
+    /// setting or file, or takes a default of a kind of zone, as the manual says for each key.
     Unset,
     Flag(bool),
     /// A number, or the count of the entries of a list.
@@ -53,7 +54,8 @@ pub enum Shared {
     Address(SharedAddress),
     Place(SharedPlace),
     RecordType(RecordType),
-    List(Vec<Shared>),
+    /// The first entries of a list, and how many it left out.
+    List(Vec<Shared>, usize),
     Table(SharedTable),
 }
 
@@ -141,6 +143,10 @@ fn shared_table(rows: &[Row], table: &toml::Table, stand_ins: &mut StandIns) -> 
     SharedTable { settings, unlisted }
 }
 
+/// The most entries of one list that go out. A file can hold a list of any length in its bound, and
+/// an entry in memory is many times its text.
+const MAX_ENTRIES: usize = 256;
+
 /// The value of one setting by `rule`, or `None` where the rule keeps the setting out.
 fn shared(rule: Rule, value: Option<&toml::Value>, stand_ins: &mut StandIns) -> Option<Shared> {
     match (rule, value) {
@@ -153,12 +159,20 @@ fn shared(rule: Rule, value: Option<&toml::Value>, stand_ins: &mut StandIns) -> 
         (Rule::Count, Some(toml::Value::Array(entries))) => Some(Shared::Number(
             i64::try_from(entries.len()).unwrap_or(i64::MAX),
         )),
-        (_, Some(toml::Value::Array(entries))) => Some(Shared::List(
-            entries
-                .iter()
-                .map(|entry| shared_entry(rule, entry, stand_ins))
-                .collect(),
-        )),
+        (_, Some(toml::Value::Array(entries))) => {
+            let rule = match rule {
+                Rule::WordOrNames(_, kind) => Rule::Name(kind),
+                rule => rule,
+            };
+            Some(Shared::List(
+                entries
+                    .iter()
+                    .take(MAX_ENTRIES)
+                    .map(|entry| shared_entry(rule, entry, stand_ins))
+                    .collect(),
+                entries.len().saturating_sub(MAX_ENTRIES),
+            ))
+        }
         (_, Some(value)) => Some(shared_entry(rule, value, stand_ins)),
     }
 }
@@ -205,8 +219,12 @@ fn shared_text(rule: Rule, text: &str, stand_ins: &mut StandIns) -> Option<Share
             None => SharedAddress::of(text, stand_ins).map(Shared::Address),
         },
         Rule::Name(kind) => Some(Shared::Name(stand_ins.name(kind, text))),
-        Rule::WordOrName(word, _) if text == word => Some(Shared::Word(word)),
-        Rule::WordOrName(_, kind) => Some(Shared::Name(stand_ins.name(kind, text))),
+        Rule::WordOrName(word, _) | Rule::WordOrNames(word, _) if text == word => {
+            Some(Shared::Word(word))
+        }
+        Rule::WordOrName(_, kind) | Rule::WordOrNames(_, kind) => {
+            Some(Shared::Name(stand_ins.name(kind, text)))
+        }
         Rule::RecordType if text == "*" => Some(Shared::Word("*")),
         Rule::RecordType => RecordType::parse(text).map(Shared::RecordType),
         Rule::Interval => seconds_of(&dns_proto::text::Word::new(text, false))
@@ -214,6 +232,12 @@ fn shared_text(rule: Rule, text: &str, stand_ins: &mut StandIns) -> Option<Share
             .map(|seconds| Shared::Number(i64::from(seconds))),
         Rule::Value | Rule::Count | Rule::Set | Rule::Table(_) | Rule::Out => None,
     }
+}
+
+/// The last element of a list that is longer than [`MAX_ENTRIES`].
+#[derive(serde::Serialize)]
+struct LeftOut {
+    left_out: usize,
 }
 
 impl serde::Serialize for Shared {
@@ -228,7 +252,18 @@ impl serde::Serialize for Shared {
             Self::Address(address) => serializer.collect_str(address),
             Self::Place(place) => serializer.collect_str(place),
             Self::RecordType(record_type) => serializer.collect_str(record_type),
-            Self::List(entries) => serializer.collect_seq(entries),
+            Self::List(entries, left_out) => {
+                let mut list = serializer.serialize_seq(None)?;
+                for entry in entries {
+                    list.serialize_element(entry)?;
+                }
+                if *left_out > 0 {
+                    list.serialize_element(&LeftOut {
+                        left_out: *left_out,
+                    })?;
+                }
+                list.end()
+            }
             Self::Table(table) => table.serialize(serializer),
         }
     }

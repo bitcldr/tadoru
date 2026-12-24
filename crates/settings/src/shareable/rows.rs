@@ -31,6 +31,9 @@ pub(super) enum Rule {
     Name(Kind),
     /// This word, which every server knows, or a name by a stand-in.
     WordOrName(&'static str, Kind),
+    /// This word alone, or a list of names by stand-ins. An entry of the list that spells the word is
+    /// a name.
+    WordOrNames(&'static str, Kind),
     /// A record type, by its number, or `*` for every type.
     RecordType,
     /// A time with the units of a zone file, such as `7d`, in seconds.

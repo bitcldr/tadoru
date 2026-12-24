@@ -4,14 +4,22 @@ use serde_json::json;
 
 use super::*;
 
+/// A config root that is not there, for the tests whose files name no other file.
+const ROOT: &str = "/tadoru-test-no-such-root";
+
 const ID: &str = "zones/marker-lan/zone.toml";
 
 fn shown(files: &[(&str, &str)]) -> serde_json::Value {
-    serde_json::to_value(shared_settings(files, &mut StandIns::default())).unwrap()
+    serde_json::to_value(shared_settings(
+        Path::new(ROOT),
+        files,
+        &mut StandIns::default(),
+    ))
+    .unwrap()
 }
 
 fn refusal(path: &str, text: &str) -> serde_json::Value {
-    let checks = shared_check(&[(path, text)], &mut StandIns::default());
+    let checks = shared_check(Path::new(ROOT), &[(path, text)], &mut StandIns::default());
     serde_json::to_value(checks).unwrap()[0]["refused"].clone()
 }
 
@@ -71,6 +79,10 @@ note = "marker note"
     assert_eq!(ads["path"], json!("not set"));
     assert_eq!(ads["format"], json!("abp"));
     assert_eq!(ads["min_rules"], json!(7));
+    assert_eq!(
+        [&ads["action"], &ads["private"]],
+        [&json!("block"), &json!(false)]
+    );
     assert_eq!(own["id"], json!("list-2"));
     assert_eq!(own["url"], json!(null));
     assert_eq!(own["path"], json!("set"));
@@ -252,39 +264,277 @@ fn a_member_of_a_catalog_shows_no_label() {
 fn a_zone_takes_the_stand_in_that_its_name_has() {
     let mut stand_ins = StandIns::default();
     let server = "ecs_exclude = [\"other.example\", \"marker.lan\"]\n";
-    shared_settings(&[("server.toml", server)], &mut stand_ins);
-    let files = shared_settings(&[(ID, "name = \"marker.lan\"\n")], &mut stand_ins);
+    shared_settings(Path::new(ROOT), &[("server.toml", server)], &mut stand_ins);
+    let files = shared_settings(
+        Path::new(ROOT),
+        &[(ID, "name = \"marker.lan\"\n")],
+        &mut stand_ins,
+    );
     let files = serde_json::to_value(files).unwrap();
     assert_eq!(files[4]["zone"], json!("zone-2"));
     assert_eq!(files[4]["settings"]["name"], json!("zone-2"));
 }
 
-/// Two reads with one value of stand-ins give one zone the same stand-in, also where the second
-/// configuration renames it. A swap of the names of two zones shows as one.
-#[test]
-fn a_renamed_zone_keeps_its_stand_in() {
+/// The stand-ins of the folder and of the name of each zone, from the last of `configurations`, which
+/// one value of stand-ins reads in their order.
+fn zones_of(configurations: &[&[(&str, &str)]]) -> Vec<[String; 2]> {
     let mut stand_ins = StandIns::default();
-    let two = |a: &str, b: &str| [format!("name = \"{a}\"\n"), format!("name = \"{b}\"\n")];
-    let mut names = |[a, b]: [String; 2]| {
-        let files = shared_settings(
-            &[("zones/a/zone.toml", &a), ("zones/b/zone.toml", &b)],
-            &mut stand_ins,
-        );
-        let files = serde_json::to_value(files).unwrap();
-        [4, 5].map(|at| {
-            [&files[at]["zone"], &files[at]["settings"]["name"]]
-                .map(|name| name.as_str().unwrap().to_owned())
-        })
-    };
-    assert_eq!(names(two("a.lan", "b.lan")), [["zone-1"; 2], ["zone-2"; 2]]);
+    let mut last = Vec::new();
+    for files in configurations {
+        last = shared_settings(Path::new(ROOT), files, &mut stand_ins);
+    }
+    let last = serde_json::to_value(last).unwrap();
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or("none").to_owned();
+    last.as_array().unwrap()[4..]
+        .iter()
+        .map(|file| [text(&file["zone"]), text(&file["settings"]["name"])])
+        .collect()
+}
+
+const A: &str = "zones/a/zone.toml";
+const B: &str = "zones/b/zone.toml";
+
+/// A second read shows a new name of a zone as a rename: the folder keeps its stand-in, and the name
+/// has a number of its own. A swap of the names of two zones shows as one. Break: the new name takes
+/// the stand-in of the folder.
+#[test]
+fn a_renamed_zone_shows_as_a_rename() {
+    let [a, b, new] = ["a.lan", "b.lan", "new.lan"].map(|name| format!("name = \"{name}\"\n"));
+    let first: &[(&str, &str)] = &[(A, &a), (B, &b)];
+    assert_eq!(zones_of(&[first]), [["zone-1"; 2], ["zone-2"; 2]]);
     assert_eq!(
-        names(two("new.lan", "b.lan")),
-        [["zone-1"; 2], ["zone-2"; 2]]
+        zones_of(&[first, &[(A, &new), (B, &b)]]),
+        [["zone-1", "zone-3"], ["zone-2", "zone-2"]]
     );
     assert_eq!(
-        names(two("b.lan", "a.lan")),
+        zones_of(&[first, &[(A, &b), (B, &a)]]),
         [["zone-1", "zone-2"], ["zone-2", "zone-1"]]
     );
+}
+
+/// Two folders never have one stand-in. The first one with a name keeps the stand-in of the name,
+/// whatever the order of the folders is and also where its file is refused. An id that is spelled as
+/// the name of another zone is no name. Break: each folder takes the stand-in of its name.
+#[test]
+fn two_folders_with_one_name_have_two_stand_ins() {
+    let same = "name = \"same.lan\"\n";
+    let refused = "name = \"same.lan\"\nmarker = 1\n";
+    assert_eq!(
+        zones_of(&[&[(A, same), (B, same)]]),
+        [["zone-1", "zone-1"], ["zone-2", "zone-1"]]
+    );
+    assert_eq!(
+        zones_of(&[&[(B, same), (A, same)]]),
+        [["zone-1", "zone-1"], ["zone-2", "zone-1"]]
+    );
+    assert_eq!(
+        zones_of(&[&[(A, refused), (B, same)]]),
+        [["zone-1", "none"], ["zone-2", "zone-1"]]
+    );
+    assert_eq!(
+        zones_of(&[&[(A, same), (B, refused)]]),
+        [["zone-1", "zone-1"], ["zone-2", "none"]]
+    );
+    assert_eq!(
+        zones_of(&[&[(A, "name = \"b\"\n"), (B, "name = \"a\"\n")]]),
+        [["zone-1"; 2], ["zone-2"; 2]]
+    );
+}
+
+/// The name of one folder in the first configuration can be the name of another folder in the second
+/// one, and the two folders still have two stand-ins. The same holds where the first folder is gone.
+#[test]
+fn a_name_that_moves_to_another_folder_joins_no_two_folders() {
+    let first: &[(&str, &str)] = &[(A, "name = \"a.lan\"\n")];
+    let (new, moved) = ("name = \"c.lan\"\n", "name = \"a.lan\"\n");
+    assert_eq!(
+        zones_of(&[first, &[(A, new), (B, moved)]]),
+        [["zone-1", "zone-2"], ["zone-3", "zone-1"]]
+    );
+    assert_eq!(zones_of(&[first, &[(B, moved)]]), [["zone-2", "zone-1"]]);
+}
+
+/// Each spelling of one name of the DNS has one stand-in, and another name has another one. A name
+/// that does not read has one for its text in any case. Break: the text compared with no read of
+/// the name.
+#[test]
+fn each_spelling_of_a_name_has_one_stand_in() {
+    let mut stand_ins = StandIns::default();
+    let mut zone = |name: &str| stand_ins.name(Kind::Zone, name).to_string();
+    let spelled = ["aq.example", r"a\q.EXAMPLE.", r"\097q.example"].map(&mut zone);
+    assert_eq!(spelled, ["zone-1"; 3]);
+    let others = [r"a\.q.example", "a.q.example", "b..example", "B..example."].map(&mut zone);
+    assert_eq!(others, ["zone-2", "zone-3", "zone-4", "zone-4"]);
+}
+
+/// The groups of the members of a catalog are compared by their exact text, as the server does, so a
+/// wrong case shows. Break: the text folded as a name of the DNS.
+#[test]
+fn two_spellings_of_a_member_group_are_two_groups() {
+    let consumer = "name = \"c.lan\"\nkind = \"secondary_catalog\"\n\
+        primaries = [\"192.168.7.1\"]\nmember_names = [\".\"]\n[[group]]\nname = \"Lab\"\ntake = false\n\
+        [[group]]\nname = \"lab\"\n[[group]]\nname = \"lab.\"\n";
+    let member = "name = \"tv.lan\"\nkind = \"secondary\"\nprimaries = [\"192.168.7.1\"]\n\
+        member_of = \"a\"\nmember_label = \"m\"\nmember_groups = [\"lab\"]\n";
+    let files = shown(&[(A, consumer), (B, member)]);
+    let groups = files[4]["settings"]["group"].as_array().unwrap();
+    let names: Vec<_> = groups.iter().map(|group| &group["name"]).collect();
+    assert_eq!(
+        names,
+        ["member-group-1", "member-group-2", "member-group-3"]
+    );
+    assert_eq!(
+        files[5]["settings"]["member_groups"],
+        json!(["member-group-2"])
+    );
+}
+
+/// `sources = "all"` is the word, and `all` in a list is the id of a list, which has the stand-in of
+/// that list. Break: the word read in the list too.
+#[test]
+fn a_list_with_the_id_all_has_a_stand_in() {
+    let blocking = "[[source]]\nid = \"ads\"\nurl = \"https://a.example/\"\n\
+        [[source]]\nid = \"all\"\nurl = \"https://b.example/\"\n";
+    let clients = "[[group]]\nname = \"kids\"\nsources = [\"all\"]\n\
+        [[group]]\nname = \"tv\"\nsources = \"all\"\n";
+    let files = shown(&[("blocking.toml", blocking), ("clients.toml", clients)]);
+    assert_eq!(files[2]["settings"]["source"][1]["id"], json!("list-2"));
+    let groups = &files[3]["settings"]["group"];
+    assert_eq!(groups[0]["sources"], json!(["list-2"]));
+    assert_eq!(groups[1]["sources"], json!("all"));
+}
+
+/// The defaults that an entry has of its own are filled in, and what the file says wins. A key that
+/// takes its value from another table shows as not set. Break: no default filled in.
+#[test]
+fn an_entry_shows_its_own_defaults() {
+    let blocking = "[[source]]\nid = \"a\"\nurl = \"https://a.example/\"\n\
+        [[source]]\nid = \"b\"\nurl = \"https://b.example/\"\naction = \"allow\"\n\
+        private = true\n";
+    let clients = "[[client]]\nname = \"tv\"\naddresses = [\"192.168.7.2\"]\n\
+        [[group]]\nname = \"kids\"\nsources = \"all\"\n\
+        [[group]]\nname = \"old\"\nsources = \"all\"\nblocking = false\n";
+    let files = shown(&[("blocking.toml", blocking), ("clients.toml", clients)]);
+    let source = &files[2]["settings"]["source"];
+    let shown = |at: usize| [&source[at]["action"], &source[at]["private"]];
+    assert_eq!(shown(0), [&json!("block"), &json!(false)]);
+    assert_eq!(shown(1), [&json!("allow"), &json!(true)]);
+    assert_eq!(source[0]["min_rules"], json!(null));
+    let clients = &files[3]["settings"];
+    assert_eq!(clients["client"][0]["group"], json!("default"));
+    assert_eq!(clients["group"][0]["blocking"], json!(true));
+    assert_eq!(clients["group"][1]["blocking"], json!(false));
+    assert_eq!(clients["group"][0]["canary"], json!(null));
+}
+
+/// A list shows its first 256 entries and then how many it left out, and the entries that it left
+/// out take no stand-in. Breaks: no bound, no count, the entries read before the bound.
+#[test]
+fn a_long_list_says_how_many_entries_it_left_out() {
+    let zone = |count: usize| {
+        let from: Vec<String> = (0..count)
+            .map(|at| format!("\"192.168.{}.{}\"", at / 250, at % 250 + 1))
+            .collect();
+        format!(
+            "name = \"a.lan\"\nnotify = [\"192.168.9.9\"]\n[[update.allow]]\n\
+             names = [\"a.lan\"]\ntypes = [\"*\"]\nfrom = [{}]\n",
+            from.join(",")
+        )
+    };
+    let list = |count: usize| {
+        let files = shown(&[(A, &zone(count))]);
+        let settings = &files[4]["settings"];
+        let list = settings["update"]["allow"][0]["from"]
+            .as_array()
+            .unwrap()
+            .clone();
+        (list, settings["notify"].clone())
+    };
+    let (whole, notify) = list(256);
+    assert_eq!((whole.len(), &whole[255]), (256, &json!("private4-256")));
+    assert_eq!(notify, json!(["private4-257"]));
+    let (cut, notify) = list(259);
+    assert_eq!(cut.len(), 257);
+    assert_eq!(cut[..256], whole[..]);
+    assert_eq!(cut[256], json!({"left_out": 3}));
+    assert_eq!(notify, json!(["private4-257"]));
+}
+
+/// A scheme is the same in any case. Break: the scheme compared as it is written.
+#[test]
+fn a_scheme_in_another_case_is_the_scheme() {
+    let of = |scheme: &str| {
+        let text =
+            format!("[[source]]\nid = \"a\"\nurl = \"{scheme}://lists.example:8443/feed\"\n");
+        shown(&[("blocking.toml", &text)])[2]["settings"]["source"][0]["url"].clone()
+    };
+    assert_eq!(of("https"), json!("https://host-1:8443"));
+    assert_eq!(of("HTTPS"), of("https"));
+}
+
+/// The folder of a zone with no `zone.toml` changes nothing of the settings, and the check still
+/// names it. Break: the stand-in taken before the file is left out.
+#[test]
+fn a_file_with_no_settings_takes_no_stand_in() {
+    let server = ("server.toml", "ecs_exclude = [\"other.example\"]\n");
+    let orphan = ("zones/orphan/records.zone", "");
+    assert_eq!(shown(&[server, orphan]), shown(&[server]));
+    let checks = shared_check(Path::new(ROOT), &[server, orphan], &mut StandIns::default());
+    let checks = serde_json::to_value(checks).unwrap();
+    assert_eq!(checks[1]["zone"], json!("zone-1"));
+}
+
+/// The path of a list is looked at under the config root and nowhere else. A link there refuses the
+/// file in both answers. The test runs in the folder of the crate, where `src/lib.rs` is a file and
+/// no folder, so a check that looks there refuses the second path. Breaks: the check given the bare
+/// name of the file, in each of the two answers.
+#[cfg(unix)]
+#[test]
+fn the_path_of_a_list_is_looked_at_under_the_root() {
+    let source = |path: &str| format!("[[source]]\nid = \"a\"\npath = \"{path}\"\n");
+    let both = |root: &Path, path: &str| {
+        let text = source(path);
+        let files = [("blocking.toml", text.as_str())];
+        let settings = shared_settings(root, &files, &mut StandIns::default());
+        let checks = shared_check(root, &files, &mut StandIns::default());
+        let refused = checks[0].refused.as_ref();
+        let place = refused.map(|refused| refused.setting.as_ref().unwrap().to_string());
+        (settings[2].settings.is_some(), place)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("real")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("lists")).unwrap();
+    let refused = (false, Some(String::from("source[0].path")));
+    assert_eq!(both(dir.path(), "lists/own.txt"), refused);
+    assert_eq!(both(dir.path(), "real/own.txt"), (true, None));
+
+    let inside = "src/lib.rs/own.txt";
+    assert!(Path::new("src/lib.rs").is_file());
+    assert_eq!(both(Path::new("."), inside), refused);
+    assert_eq!(both(dir.path(), inside), (true, None));
+}
+
+/// The settings of a file show only where the check passes, and the check of `blocking.toml` builds
+/// the one program of its patterns. Each pattern here is small enough alone. Break: the settings
+/// read with no such build.
+#[test]
+fn the_settings_and_the_check_refuse_the_same_file() {
+    let patterns = |count: usize| -> String {
+        (0..count)
+            .map(|at| format!("[[regex]]\npattern = \"^a{{4000}}b{at}$\"\n"))
+            .collect()
+    };
+    for (count, passes) in [(1, true), (200, false)] {
+        let text = patterns(count);
+        let files = [("blocking.toml", text.as_str())];
+        let settings = shown(&files);
+        assert_eq!(settings[2]["settings"] != json!(null), passes);
+        let refused = refusal("blocking.toml", &text);
+        assert_eq!(refused == json!(null), passes);
+        if !passes {
+            assert_eq!(refused["setting"], json!("regex"));
+        }
+    }
 }
 
 /// The four files with one place each go out with their defaults where the configuration lacks
@@ -325,13 +575,17 @@ fn the_files_of_a_configuration_go_out_in_order() {
     assert_no_marker(&files);
 }
 
-/// The check gives each file in its order, with its kind and its zone and never its name.
+/// The check gives each file in its order, with its kind and its zone and never its name. A file that
+/// the server does not read is not checked, also where it has the name of one that it reads. Breaks:
+/// the path of a file given, `old/node.toml` read as `node.toml`.
 #[test]
 fn the_check_says_what_each_file_is() {
     let checks = shared_check(
+        Path::new(ROOT),
         &[
             ("node.toml", ""),
             ("marker.txt", "marker"),
+            ("old/node.toml", "marker = 1"),
             (ID, "name = \"marker.lan\"\n"),
             ("zones/marker-lan/records.zone", "@ 60 IN NS ns.marker.\\\n"),
             ("zones/marker-lan/marker.zone", ""),
@@ -339,18 +593,21 @@ fn the_check_says_what_each_file_is() {
         ],
         &mut StandIns::default(),
     );
+    assert_no_marker(&json!(format!("{checks:?}")));
     let checks = serde_json::to_value(checks).unwrap();
     assert_no_marker(&checks);
     assert_eq!(checks[0], json!({"file": "node.toml", "refused": null}));
-    assert_eq!(checks[1], json!({"file": "other", "refused": null}));
+    for at in [1, 2] {
+        assert_eq!(checks[at], json!({"file": "other", "refused": null}));
+    }
     let zone = |file: &str| json!({"file": file, "zone": "zone-1", "refused": null});
-    assert_eq!(checks[2], zone("zone.toml"));
-    assert_eq!(checks[3]["file"], json!("records.zone"));
-    assert_eq!(checks[3]["zone"], json!("zone-1"));
-    assert_ne!(checks[3]["refused"], json!(null));
-    assert_eq!(checks[4], zone("included records"));
-    assert_eq!(checks[5]["file"], json!("stray"));
-    assert_eq!(checks[5]["refused"]["setting"], json!("other"));
+    assert_eq!(checks[3], zone("zone.toml"));
+    assert_eq!(checks[4]["file"], json!("records.zone"));
+    assert_eq!(checks[4]["zone"], json!("zone-1"));
+    assert_ne!(checks[4]["refused"], json!(null));
+    assert_eq!(checks[5], zone("included records"));
+    assert_eq!(checks[6]["file"], json!("stray"));
+    assert_eq!(checks[6]["refused"]["setting"], json!("other"));
 }
 
 /// A refusal gives the setting by the keys of the rows, the line and the rule, and no word of the

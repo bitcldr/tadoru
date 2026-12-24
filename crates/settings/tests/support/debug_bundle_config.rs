@@ -15,11 +15,17 @@
 //!   come from the rows, so a rule that copies a text of the file meets it.
 //! - Each key of an answer, and of the place of a refusal, is one of a list here.
 //! - The answer says that the file is refused exactly where `settings::check_file` refuses it, at the
-//!   same line. A file with no settings is one that the check refuses. The reverse holds for
-//!   `node.toml`, `clients.toml` and `zone.toml`: the check of the other two reads more than the
-//!   settings do.
+//!   same line, and that it has no settings there alone.
+//!
+//! It does not hold the rule of each setting: a stand-in passes in the place of a count. The tests of
+//! each row do that.
+
+use std::path::Path;
 
 use settings::shareable::{StandIns, shared_check, shared_settings};
+
+/// The config root of each input. It is not there, so the path of a list finds nothing.
+const ROOT: &str = "/tadoru-fuzz-no-such-root";
 
 /// The files, by the first byte of an input. The folder of the zone is a word that no answer holds.
 pub const FILES: [&str; 5] = [
@@ -156,7 +162,7 @@ const KEYS: &str = "\
     forwarder_concurrency forwarder_retries forwarder_timeout_ms forwarders from group groups \
     hedge http3_listen http_client_header http_help_page http_listen http_path http_socket \
     http_trust https_listen id invert ipv6 keep_one_row_in key kind lame_interval_minutes \
-    latency_alpha line listen local_zones log_file_days log_file_mib log_format log_level \
+    latency_alpha left_out line listen local_zones log_file_days log_file_mib log_format log_level \
     log_local_time log_resolution_errors max_compiled_bytes max_concurrent_resolutions \
     max_count_drift_percent max_invalid_percent max_members max_refresh max_retries max_retry \
     max_source_bytes maximum_ttl member member_groups member_label member_names member_of \
@@ -317,12 +323,13 @@ fn hold(value: &serde_json::Value) {
 pub fn check(file: &str, text: &str) -> bool {
     let files = [(file, text)];
     let mut stand_ins = StandIns::default();
-    let settings = shared_settings(&files, &mut stand_ins);
-    let checks = shared_check(&files, &mut stand_ins);
+    let root = Path::new(ROOT);
+    let settings = shared_settings(root, &files, &mut stand_ins);
+    let checks = shared_check(root, &files, &mut stand_ins);
     hold(&serde_json::to_value(&settings).expect("settings as JSON"));
     hold(&serde_json::to_value(&checks).expect("checks as JSON"));
 
-    let alone = settings::check_file(std::path::Path::new(file), text);
+    let alone = settings::check_file(&root.join(file), text);
     let [checked] = checks.as_slice() else {
         panic!("one file has {} checks", checks.len());
     };
@@ -334,14 +341,6 @@ pub fn check(file: &str, text: &str) -> bool {
         .iter()
         .find(|shown| shown.file == checked.file)
         .is_some_and(|shown| shown.settings.is_some());
-    if !shown {
-        assert!(
-            alone.is_err(),
-            "a file that the check passes shows no settings"
-        );
-    }
-    if !["server.toml", "blocking.toml"].contains(&file) {
-        assert_eq!(shown, alone.is_ok(), "{alone:?}");
-    }
+    assert_eq!(shown, alone.is_ok(), "{alone:?}");
     shown
 }

@@ -210,7 +210,8 @@ fn every_setting_has_one_row() {
     assert!(faults.is_empty(), "{faults:#?}");
 }
 
-/// As [`every_setting_has_one_row`], for the files of entries and each table in them.
+/// As [`every_setting_has_one_row`], for the files of entries and each table in them. The entries of
+/// a list under [`Rule::Count`] have no rows, because a count shows nothing of them.
 #[test]
 fn every_key_of_an_entry_has_one_row() {
     let member = table_rows(ZONE, "member");
@@ -433,10 +434,12 @@ fn the_words_of_a_zone_are_those_of_its_check() {
         })
         .expect("the serial has closed words");
     let member = table_rows(ZONE, "member");
-    let cases: [(&[Row], &str, &[&str]); 5] = [
+    let cases: [(&[Row], &str, &[&str]); 7] = [
         (ZONE, "kind", &kinds),
         (ZONE, "serial", serial),
         (ZONE, "zonemd", &ZonemdPolicy::WORDS),
+        (ZONE, "dnssec", &tadoru_core::Dnssec::WORDS),
+        (member, "dnssec", &tadoru_core::Dnssec::WORDS),
         (member, "serial", serial),
         (member, "zonemd", &ZonemdPolicy::WORDS),
     ];
@@ -1105,7 +1108,7 @@ fn fits(rule: Rule, text: &str) -> bool {
         Rule::Place => text == "off" || place(text, false),
         Rule::Forwarder => address(text) || place(text, true),
         Rule::Name(_) => stand_in(text),
-        Rule::WordOrName(word, _) => text == word || stand_in(text),
+        Rule::WordOrName(word, _) | Rule::WordOrNames(word, _) => text == word || stand_in(text),
         Rule::RecordType => text == "*" || RecordType::parse(text).is_some(),
         Rule::Value | Rule::Interval | Rule::Count | Rule::Table(_) | Rule::Out => false,
     }
