@@ -1,0 +1,17 @@
+forwarders = ["https://dns.example/q (192.0.2.1, 2001:db8::1)"]
+resolution = "forward"
+ecs_send = "24/56"
+rebind_inside = ["192.168.0.0/16", "2001:db8:7::/56"]
+
+[[forward]]
+suffix = "lan"
+to = ["192.168.1.1"]
+dnssec = "insecure"
+note = "the router"
+
+[zones]
+name_server = "ns1.example"
+
+[[zones.transfer.allow]]
+from = ["192.0.2.53"]
+key = ["xfr.example"]

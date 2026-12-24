@@ -1,0 +1,14 @@
+mode = "address"
+block_v4 = "192.0.2.1"
+bypass = ["192.168.1.0/24"]
+
+[[source]]
+id = "ads"
+url = "https://lists.example/ads?token=(127.0.0.1)"
+
+[[block]]
+name = "ads.example"
+note = "the banner"
+
+[[regex]]
+pattern = "^ads"

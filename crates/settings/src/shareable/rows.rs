@@ -29,6 +29,12 @@ pub(super) enum Rule {
     Forwarder,
     /// A name, by a stand-in of this kind.
     Name(Kind),
+    /// This word, which every server knows, or a name by a stand-in.
+    WordOrName(&'static str, Kind),
+    /// A record type, by its number, or `*` for every type.
+    RecordType,
+    /// A time with the units of a zone file, such as `7d`, in seconds.
+    Interval,
     /// How many entries the list has.
     Count,
     /// Whether the file sets it.
@@ -239,7 +245,7 @@ const ZONE_DEFAULTS: &[Row] = &[
 ];
 
 /// `[zones.transfer]`.
-const ZONE_TRANSFER: &[Row] = &[row("allow", Rule::Table(TRANSFER_ALLOW))];
+pub(super) const ZONE_TRANSFER: &[Row] = &[row("allow", Rule::Table(TRANSFER_ALLOW))];
 
 /// One `[[zones.transfer.allow]]`. A pin names a client on the internet, so the count goes out.
 const TRANSFER_ALLOW: &[Row] = &[

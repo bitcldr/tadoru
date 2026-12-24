@@ -1,5 +1,5 @@
-//! Every input that ever failed the `setting_write`, `blocking_read`, `clients_read` and
-//! `list_import` fuzz targets, replayed under `cargo test`, and the seeds of the targets, written
+//! Every input that ever failed the `setting_write`, `blocking_read`, `clients_read`, `list_import`
+//! and `debug_bundle_config` fuzz targets, replayed under `cargo test`, and the seeds of the targets, written
 //! and replayed here.
 //!
 //! Two layers, for the reason given in `crates/dns-proto/tests/regressions.rs`: a named test per
@@ -29,6 +29,10 @@ mod clients_read;
 /// The input of the target `list_import` and what it holds the import to.
 #[path = "support/list_import.rs"]
 mod list_import;
+
+/// The input of the target `debug_bundle_config` and what it holds the settings to.
+#[path = "support/debug_bundle_config.rs"]
+mod debug_bundle_config;
 
 fn fuzz_dir(kind: &str) -> PathBuf {
     target_dir(kind, "setting_write")
@@ -907,4 +911,106 @@ fn the_two_reads_of_names_part_past_the_bound() {
         settings::list_import::with_distinct_names("", settings::list_import::Which::Block, &read),
         Err(settings::list_import::Untaken::TooMany { .. })
     ));
+}
+
+/// The seeds of `debug_bundle_config`, each with the number of its file and whether the file shows
+/// its settings: each file as it ships, a file of every table, and refusals of each kind.
+fn bundle_seeds() -> Vec<(&'static str, u8, String, bool)> {
+    let text = |text: &str| text.to_owned();
+    let server = "forwarders = [\"https://dns.example/q (192.0.2.1, 2001:db8::1)\"]\n\
+        resolution = \"forward\"\necs_send = \"24/56\"\n\
+        rebind_inside = [\"192.168.0.0/16\", \"2001:db8:7::/56\"]\n\n[[forward]]\nsuffix = \"lan\"\n\
+        to = [\"192.168.1.1\"]\ndnssec = \"insecure\"\nnote = \"the router\"\n\n[zones]\n\
+        name_server = \"ns1.example\"\n\n[[zones.transfer.allow]]\nfrom = [\"192.0.2.53\"]\nkey = [\"xfr.example\"]\n";
+    let plain = "forwarders = [\"tcp://[fe80::1%7]:5353\", \"tcp://[::1%8]:53\", \"9.9.9.9\"]\n\
+        resolution = \"forward\"\n";
+    let node = "name = \"dns1\"\nlisten = [\"192.168.1.2:53\", \"[fe80::1%2]:53\"]\n\
+        allow_recursion = [\"10.0.0.0/8\", \"!10.1.0.0/16\"]\nhttp_path = \"/hidden\"\n\
+        outbound_proxy = \"socks5://127.0.0.1:9050\"\noutbound_proxy_user = \"dns\"\n";
+    let blocking = "mode = \"address\"\nblock_v4 = \"192.0.2.1\"\nbypass = [\"192.168.1.0/24\"]\n\n\
+        [[source]]\nid = \"ads\"\nurl = \"https://lists.example/ads?token=(127.0.0.1)\"\n\n\
+        [[block]]\nname = \"ads.example\"\nnote = \"the banner\"\n\n[[regex]]\npattern = \"^ads\"\n";
+    let zone = "name = \"home.arpa\"\nserial = \"date\"\nnotify = [\"192.0.2.53\"]\n\n\
+        [[update.allow]]\nkey = [\"ddns.example\"]\nnames = [\"*.home.arpa\"]\n\
+        types = [\"A\", \"TYPE65000\"]\n\n[update.aging]\nrefresh_interval = \"36h\"\n";
+    let consumer = CATALOG_PROFILES.replacen("lab.home.arpa", ".", 1);
+    vec![
+        ("node-empty", 0, String::new(), true),
+        ("node-every", 0, text(node), true),
+        ("node-unknown-key", 0, text("sentinel_key = 1\n"), false),
+        ("node-refused", 0, text("listen = [\"sentinel\"]\n"), false),
+        ("server-empty", 1, String::new(), true),
+        ("server-every", 1, text(server), true),
+        ("server-plain", 1, text(plain), true),
+        ("server-unparsable", 1, text("resolution = \n"), false),
+        (
+            "server-wrong-type",
+            1,
+            text("[zones]\nretry = \"x\"\n"),
+            false,
+        ),
+        ("blocking-empty", 2, String::new(), true),
+        ("blocking-every", 2, text(blocking), true),
+        (
+            "blocking-refused",
+            2,
+            text("[[source]]\nid = \"a\"\nurl = \"http://a.example/\"\n"),
+            false,
+        ),
+        ("clients-empty", 3, String::new(), true),
+        ("clients-every", 3, text(CLIENTS), true),
+        (
+            "clients-refused-group",
+            3,
+            text("[[group]]\nname = \"sentinel\"\nsources = \"some\"\n"),
+            false,
+        ),
+        ("zone-primary", 4, text(zone), true),
+        ("zone-consumer", 4, consumer, true),
+        ("zone-empty", 4, String::new(), false),
+    ]
+}
+
+/// The seeds of `debug_bundle_config`: written where `TADORU_WRITE_FUZZ_SEEDS` is set, and else held
+/// to the files, which the target reads alike.
+#[test]
+fn bundle_seeds_are_written_and_hold() {
+    let dir = target_dir("seeds", "debug_bundle_config");
+    for (name, file, text, shows) in bundle_seeds() {
+        let mut data = vec![file];
+        data.extend_from_slice(text.as_bytes());
+        let (file, read) = debug_bundle_config::decode(&data).expect("a seed is an input");
+        assert_eq!(read, text, "{name}");
+        let refused = settings::check_file(std::path::Path::new(file), read).err();
+        let shown = debug_bundle_config::check(file, read);
+        assert_eq!(shown, shows, "{name}: {refused:?}");
+        let path = dir.join(name);
+        if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+            std::fs::create_dir_all(&dir).expect("the seed directory");
+            std::fs::write(&path, &data).expect("a seed written");
+        }
+        assert_eq!(
+            std::fs::read(&path).ok(),
+            Some(data),
+            "{name} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p settings seeds"
+        );
+    }
+}
+
+/// Every file under `regressions/debug_bundle_config/` holds the rules of the target. The target has
+/// found no crash, so the directory holds no input, and this says so rather than passing on
+/// nothing.
+#[test]
+fn every_bundle_regression_holds() {
+    let dir = target_dir("regressions", "debug_bundle_config");
+    assert!(
+        inputs(&dir).is_empty(),
+        "flip this assertion with the first crash file"
+    );
+    for (name, bytes) in inputs(&dir) {
+        if let Some((file, text)) = debug_bundle_config::decode(&bytes) {
+            eprintln!("replaying {name}");
+            let _ = debug_bundle_config::check(file, text);
+        }
+    }
 }

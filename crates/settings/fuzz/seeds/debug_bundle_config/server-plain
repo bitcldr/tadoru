@@ -1,0 +1,2 @@
+forwarders = ["tcp://[fe80::1%7]:5353", "tcp://[::1%8]:53", "9.9.9.9"]
+resolution = "forward"

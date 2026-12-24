@@ -17,15 +17,30 @@ pub(super) enum Kind {
     Device,
     /// The number of a network device, as the scope of an IPv6 address holds it.
     Scope,
+    /// A client of `clients.toml`.
+    Client,
+    /// A group of `clients.toml`.
+    Group,
+    /// A block list or an allow list, by its id.
+    List,
+    /// A zone by its id, the name of its folder. [`StandIns::link_zone`] gives it the stand-in of
+    /// the name of its zone.
+    ZoneId,
+    /// A group of the members of a catalog zone.
+    MemberGroup,
 }
 
 impl Kind {
     const fn label(self) -> &'static str {
         match self {
             Self::Host => "host",
-            Self::Zone => "zone",
+            Self::Zone | Self::ZoneId => "zone",
             Self::Key => "key",
             Self::Device | Self::Scope => "device",
+            Self::Client => "client",
+            Self::Group => "group",
+            Self::List => "list",
+            Self::MemberGroup => "member-group",
         }
     }
 }
@@ -40,6 +55,12 @@ pub struct StandIn {
 impl std::fmt::Display for StandIn {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "{}-{}", self.label, self.number)
+    }
+}
+
+impl serde::Serialize for StandIn {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
     }
 }
 
@@ -74,13 +95,35 @@ impl StandIns {
     pub(super) fn name(&mut self, kind: Kind, name: &str) -> StandIn {
         let name = match kind {
             Kind::Device | Kind::Scope => name.to_owned(),
-            _ => name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase(),
+            _ => folded(name),
         };
         let last = &mut self.last;
         *self
             .names
             .entry((kind, name))
             .or_insert_with(|| next(last, kind.label()))
+    }
+
+    /// Give the zone of the folder `id` one stand-in for its id and for `name`, where the file of
+    /// the zone holds one. The name that already has a stand-in gives it to the id. A zone at the
+    /// root has the name `.`, which needs none.
+    ///
+    /// A run links each zone before it reads any file, because a file can name a zone by its id
+    /// before the file of that zone comes.
+    pub(super) fn link_zone(&mut self, id: &str, name: Option<&str>) {
+        let id = (Kind::ZoneId, folded(id));
+        let name = name
+            .map(|name| (Kind::Zone, folded(name)))
+            .filter(|(_, name)| !name.is_empty());
+        let stand_in = name
+            .as_ref()
+            .and_then(|name| self.names.get(name))
+            .or_else(|| self.names.get(&id))
+            .copied()
+            .unwrap_or_else(|| next(&mut self.last, Kind::Zone.label()));
+        for key in name.into_iter().chain([id]) {
+            self.names.entry(key).or_insert(stand_in);
+        }
     }
 
     /// The stand-in of `range`. Two ranges with the same start have two, and so do a range and the
@@ -92,6 +135,11 @@ impl StandIns {
             .entry((range.address(), range.prefix()))
             .or_insert_with(|| next(last, class_of(range)))
     }
+}
+
+/// `name` in the one case and with no last dot, as the DNS compares names.
+fn folded(name: &str) -> String {
+    name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase()
 }
 
 fn next(last: &mut HashMap<&'static str, u32>, label: &'static str) -> StandIn {

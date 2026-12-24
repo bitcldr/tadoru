@@ -417,7 +417,7 @@ jobs:
           - crate: settings
             targets: >-
               setting_write blocking_read clients_read
-              list_import
+              list_import debug_bundle_config
           - crate: cert-files
             targets: >-
               pkcs12_read pkcs12_inside
@@ -628,7 +628,8 @@ jobs:
         crates/resolver:local_root_reply crates/resolver:transfer_in
         crates/acme:certificate_read crates/acme:order_step
         crates/settings:setting_write crates/settings:blocking_read crates/settings:clients_read
-        crates/settings:list_import crates/cert-files:pkcs12_read crates/cert-files:pkcs12_inside
+        crates/settings:list_import crates/settings:debug_bundle_config
+        crates/cert-files:pkcs12_read crates/cert-files:pkcs12_inside
         crates/api:settings_body crates/api:dns_client_reply crates/api:secret_body
         crates/api:client_header
         crates/http3-quic:frame_read crates/http3-quic:head_read

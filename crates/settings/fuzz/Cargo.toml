@@ -16,6 +16,8 @@ libfuzzer-sys = "0.4"
 # The target reads the text that the edit gives, and the key of the setting, as `settings` does.
 toml = "0.9"
 toml_edit = "0.25"
+# The target reads the answer as JSON, as the archive of a bug report holds it.
+serde_json = "1"
 
 [dependencies.settings]
 path = ".."
@@ -23,6 +25,10 @@ path = ".."
 # The bound of the patterns, which the target holds the reader of `list_import` to.
 [dependencies.blocklist]
 path = "../../blocklist"
+
+# The names of the record types, which can go out.
+[dependencies.dns-proto]
+path = "../../dns-proto"
 
 [[bin]]
 name = "setting_write"
@@ -48,6 +54,13 @@ bench = false
 [[bin]]
 name = "list_import"
 path = "fuzz_targets/list_import.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "debug_bundle_config"
+path = "fuzz_targets/debug_bundle_config.rs"
 test = false
 doc = false
 bench = false

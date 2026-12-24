@@ -10,18 +10,27 @@
 //! A key that is no setting makes the server refuse the file, so none of its settings goes out. The
 //! count of the keys with no row is of settings alone, which a test holds at none.
 //!
-//! It covers `node.toml` and `server.toml`.
+//! [`shared_settings`] gives the settings of each file of a configuration, and [`shared_check`] says
+//! which files of one a check refuses, and where.
 
 use std::path::Path;
 
 use serde::ser::SerializeMap as _;
 
+use dns_proto::RecordType;
+use dns_proto::text::seconds_of;
+
 use crate::{ConfigError, Node, Server, cross_file, node, raw, server};
 
+mod entry_rows;
+mod files;
 mod place;
 mod rows;
 mod stand_ins;
 
+pub use files::{
+    FileKind, SharedCheck, SharedFile, SharedRefusal, SharedSetting, shared_check, shared_settings,
+};
 pub use place::{SharedAddress, SharedPlace};
 pub use stand_ins::{StandIn, StandIns};
 
@@ -43,6 +52,7 @@ pub enum Shared {
     Name(StandIn),
     Address(SharedAddress),
     Place(SharedPlace),
+    RecordType(RecordType),
     List(Vec<Shared>),
     Table(SharedTable),
 }
@@ -195,6 +205,13 @@ fn shared_text(rule: Rule, text: &str, stand_ins: &mut StandIns) -> Option<Share
             None => SharedAddress::of(text, stand_ins).map(Shared::Address),
         },
         Rule::Name(kind) => Some(Shared::Name(stand_ins.name(kind, text))),
+        Rule::WordOrName(word, _) if text == word => Some(Shared::Word(word)),
+        Rule::WordOrName(_, kind) => Some(Shared::Name(stand_ins.name(kind, text))),
+        Rule::RecordType if text == "*" => Some(Shared::Word("*")),
+        Rule::RecordType => RecordType::parse(text).map(Shared::RecordType),
+        Rule::Interval => seconds_of(&dns_proto::text::Word::new(text, false))
+            .ok()
+            .map(|seconds| Shared::Number(i64::from(seconds))),
         Rule::Value | Rule::Count | Rule::Set | Rule::Table(_) | Rule::Out => None,
     }
 }
@@ -210,6 +227,7 @@ impl serde::Serialize for Shared {
             Self::Name(name) => serializer.collect_str(name),
             Self::Address(address) => serializer.collect_str(address),
             Self::Place(place) => serializer.collect_str(place),
+            Self::RecordType(record_type) => serializer.collect_str(record_type),
             Self::List(entries) => serializer.collect_seq(entries),
             Self::Table(table) => table.serialize(serializer),
         }

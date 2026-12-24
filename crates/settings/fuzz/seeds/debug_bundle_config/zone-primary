@@ -1,0 +1,11 @@
+name = "home.arpa"
+serial = "date"
+notify = ["192.0.2.53"]
+
+[[update.allow]]
+key = ["ddns.example"]
+names = ["*.home.arpa"]
+types = ["A", "TYPE65000"]
+
+[update.aging]
+refresh_interval = "36h"

@@ -1,0 +1,10 @@
+# the tv
+[[client]]
+name = "tv"
+addresses = ["192.168.1.20"]
+group = "kids"
+
+# the kids
+[[group]]
+name = "kids"
+sources = "all"

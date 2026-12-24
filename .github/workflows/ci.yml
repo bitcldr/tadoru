@@ -714,7 +714,7 @@ jobs:
           - crate: settings
             targets: >-
               setting_write blocking_read clients_read
-              list_import
+              list_import debug_bundle_config
           - crate: cert-files
             targets: >-
               pkcs12_read pkcs12_inside

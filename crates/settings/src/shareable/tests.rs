@@ -3,6 +3,7 @@
 
 use serde_json::json;
 
+use super::entry_rows::{BLOCKING, CLIENTS, ZONE};
 use super::rows::{NODE, SERVER, row};
 use super::*;
 use crate::rules::Limit;
@@ -209,6 +210,49 @@ fn every_setting_has_one_row() {
     assert!(faults.is_empty(), "{faults:#?}");
 }
 
+/// As [`every_setting_has_one_row`], for the files of entries and each table in them.
+#[test]
+fn every_key_of_an_entry_has_one_row() {
+    let member = table_rows(ZONE, "member");
+    let group = table_rows(ZONE, "group");
+    let update = table_rows(ZONE, "update");
+    let rules = |rows: &[Row]| table_rows(table_rows(rows, "transfer"), "allow");
+    let faults = faults_in(
+        &[
+            ("blocking.toml", BLOCKING),
+            ("clients.toml", CLIENTS),
+            ("zone.toml", ZONE),
+        ],
+        &[
+            checked::<raw::Blocking>("blocking.toml", BLOCKING),
+            checked::<raw::Source>("blocking.toml.source", table_rows(BLOCKING, "source")),
+            checked::<raw::Clients>("clients.toml", CLIENTS),
+            checked::<raw::Client>("clients.toml.client", table_rows(CLIENTS, "client")),
+            checked::<raw::Group>("clients.toml.group", table_rows(CLIENTS, "group")),
+            checked::<raw::Zone>("zone.toml", ZONE),
+            checked::<raw::ZoneTransfer>("zone.toml.transfer", table_rows(ZONE, "transfer")),
+            checked::<raw::TransferAllow>("zone.toml.transfer.allow", rules(ZONE)),
+            checked::<raw::MemberSettings>("zone.toml.member", member),
+            checked::<raw::ZoneTransfer>(
+                "zone.toml.member.transfer",
+                table_rows(member, "transfer"),
+            ),
+            checked::<raw::TransferAllow>("zone.toml.member.transfer.allow", rules(member)),
+            checked::<raw::MemberSettings>("zone.toml.group", group),
+            checked::<raw::ZoneTransfer>("zone.toml.group.transfer", table_rows(group, "transfer")),
+            checked::<raw::TransferAllow>("zone.toml.group.transfer.allow", rules(group)),
+            checked::<raw::ZoneUpdate>("zone.toml.update", update),
+            checked::<raw::UpdateAllow>("zone.toml.update.allow", table_rows(update, "allow")),
+            checked::<raw::UpdateAging>("zone.toml.update.aging", table_rows(update, "aging")),
+            checked::<raw::UpdateForward>(
+                "zone.toml.update.forward",
+                table_rows(update, "forward"),
+            ),
+        ],
+    );
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
 /// A table is held to the raw type of its own key. A new table that takes the rows of another one
 /// has a fault, whether the test has no entry for it, an entry of the other type, or one of its own
 /// type. Break: the tables compared by their rows alone.
@@ -335,7 +379,13 @@ fn the_words_of_a_row_are_those_of_its_setting() {
         .chain(crate::zone_defaults::RULES.iter().map(|rule| {
             let key = rule.setting.strip_prefix("zones.").expect("a key of zones");
             (zones, key, rule)
-        }));
+        }))
+        .chain(raw_rules(BLOCKING, crate::Blocking::RULES))
+        .chain(raw_rules(
+            table_rows(BLOCKING, "source"),
+            raw::Source::RULES,
+        ))
+        .chain(raw_rules(table_rows(CLIENTS, "group"), raw::Group::RULES));
     for (rows, key, rule) in settings {
         let words = rule.limits.iter().find_map(|limit| match limit {
             Limit::Choices(words) | Limit::ItemChoices(words) => Some(*words),
@@ -349,7 +399,54 @@ fn the_words_of_a_row_are_those_of_its_setting() {
         assert_eq!(shown, words, "{key}");
         compared += 1;
     }
-    assert!(compared >= 12, "{compared} settings with closed words");
+    assert!(compared >= 19, "{compared} settings with closed words");
+}
+
+fn raw_rules(
+    rows: &'static [Row],
+    rules: &'static [crate::rules::Rule],
+) -> impl Iterator<Item = (&'static [Row], &'static str, &'static crate::rules::Rule)> {
+    rules.iter().map(move |rule| (rows, rule.setting, rule))
+}
+
+/// The words of `zone.toml` are the words of its check, which has no rule for them. Break: a kind
+/// of a zone dropped from its row.
+#[test]
+fn the_words_of_a_zone_are_those_of_its_check() {
+    use crate::zones::{
+        CATALOG, KIND, LOCAL_ROOT, SECONDARY, SECONDARY_CATALOG, STUB, ZonemdPolicy,
+    };
+    let kinds = [
+        KIND,
+        STUB,
+        SECONDARY,
+        CATALOG,
+        LOCAL_ROOT,
+        SECONDARY_CATALOG,
+    ];
+    let serial = crate::zone_defaults::RULES
+        .iter()
+        .find(|rule| rule.setting == "zones.serial")
+        .and_then(|rule| match rule.limits {
+            [Limit::Choices(words)] => Some(*words),
+            _ => None,
+        })
+        .expect("the serial has closed words");
+    let member = table_rows(ZONE, "member");
+    let cases: [(&[Row], &str, &[&str]); 5] = [
+        (ZONE, "kind", &kinds),
+        (ZONE, "serial", serial),
+        (ZONE, "zonemd", &ZonemdPolicy::WORDS),
+        (member, "serial", serial),
+        (member, "zonemd", &ZonemdPolicy::WORDS),
+    ];
+    for (rows, key, words) in cases {
+        let row = rows.iter().find(|row| row.key == key).expect("a row");
+        assert!(
+            matches!(row.rule, Rule::Word(shown) if shown == words),
+            "{key}: {row:?}"
+        );
+    }
 }
 
 /// The default files go out with every value that says how the server runs, and the ranges that are
@@ -938,11 +1035,15 @@ impl Random {
 
 /// Whether `text` is a stand-in: a label and a number.
 fn stand_in(text: &str) -> bool {
-    const LABELS: [&str; 12] = [
+    const LABELS: [&str; 16] = [
         "host",
         "zone",
         "key",
         "device",
+        "client",
+        "group",
+        "list",
+        "member-group",
         "private4",
         "private6",
         "public4",
@@ -1004,7 +1105,9 @@ fn fits(rule: Rule, text: &str) -> bool {
         Rule::Place => text == "off" || place(text, false),
         Rule::Forwarder => address(text) || place(text, true),
         Rule::Name(_) => stand_in(text),
-        Rule::Value | Rule::Count | Rule::Table(_) | Rule::Out => false,
+        Rule::WordOrName(word, _) => text == word || stand_in(text),
+        Rule::RecordType => text == "*" || RecordType::parse(text).is_some(),
+        Rule::Value | Rule::Interval | Rule::Count | Rule::Table(_) | Rule::Out => false,
     }
 }
 
@@ -1030,7 +1133,8 @@ fn assert_texts(rows: &[Row], value: &serde_json::Value, seen: &mut usize) {
                     *seen += usize::from(text.contains('-'));
                 }
                 (serde_json::Value::Number(_) | serde_json::Value::Bool(_), rule) => {
-                    assert!(matches!(rule, Rule::Value | Rule::Count), "{key}: {entry}");
+                    let number = matches!(rule, Rule::Value | Rule::Count | Rule::Interval);
+                    assert!(number, "{key}: {entry}");
                 }
                 (entry, _) => assert!(entry.is_null(), "{key}: {entry}"),
             }
@@ -1047,7 +1151,7 @@ fn no_text_of_any_file_goes_out() {
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
     let mut stand_ins = 0;
     for _ in 0..3000 {
-        for rows in [NODE, SERVER] {
+        for rows in [NODE, SERVER, BLOCKING, CLIENTS, ZONE] {
             let table = random.table(rows);
             let shown = shared_table(rows, &table, &mut StandIns::default());
             assert_eq!(shown.unlisted(), 1);
