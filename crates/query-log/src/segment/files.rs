@@ -16,7 +16,7 @@ use crate::durable::{DurableError, Step, Tree, Untrusted};
 
 /// What an entry of a folder is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Entry {
+pub(crate) enum FolderEntry {
     Folder,
     File,
     /// A symbolic link, a FIFO, a socket or a device: never read.
@@ -91,7 +91,7 @@ pub(super) fn walk(tree: &Tree, path: &str) -> Result<Option<OwnedFd>, DurableEr
 /// The entries of the folder at `path` below the root of `tree`, by their names, with what each
 /// is, never through a symbolic link. Empty where the folder is missing. A name that is not UTF-8
 /// is given lossy, as another entry, so no read ever takes it.
-pub(crate) fn list(tree: &Tree, path: &str) -> Result<Vec<(String, Entry)>, DurableError> {
+pub(crate) fn list(tree: &Tree, path: &str) -> Result<Vec<(String, FolderEntry)>, DurableError> {
     let Some(at) = walk(tree, path)? else {
         return Ok(Vec::new());
     };
@@ -110,14 +110,14 @@ pub(crate) fn list(tree: &Tree, path: &str) -> Result<Vec<(String, Entry)>, Dura
             continue;
         }
         let Ok(name) = raw.to_str() else {
-            entries.push((raw.to_string_lossy().into_owned(), Entry::Other));
+            entries.push((raw.to_string_lossy().into_owned(), FolderEntry::Other));
             continue;
         };
         let kind = match rustix::fs::statat(&at, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
-                FileType::Directory => Entry::Folder,
-                FileType::RegularFile => Entry::File,
-                _ => Entry::Other,
+                FileType::Directory => FolderEntry::Folder,
+                FileType::RegularFile => FolderEntry::File,
+                _ => FolderEntry::Other,
             },
             Err(Errno::NOENT) => continue,
             Err(errno) => return Err(failed(here.join(name), Step::Stat)(errno)),

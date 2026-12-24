@@ -30,7 +30,7 @@ use crate::frame::{
     self, After, Before, Body, Budget, Kind, Magic, Mark, Position, Seal, State, Unwritable,
 };
 use crate::segment::{
-    self, Aside, Damaged, FileEntry, Reading, SegmentError, Source, Stayed, list_files,
+    self, Aside, Damaged, FolderEntry, Reading, SegmentError, Source, Stayed, list_files,
 };
 
 use super::DAY_MS;
@@ -1050,7 +1050,7 @@ const TARGET: &str = "state::telemetry::rollup::month";
 pub fn months(tree: &Tree) -> Result<Vec<(i32, u8)>, MonthError> {
     let mut found: Vec<(i32, u8)> = list_files(tree, FOLDER)?
         .iter()
-        .filter(|(_, entry)| *entry == FileEntry::File)
+        .filter(|(_, entry)| *entry == FolderEntry::File)
         .filter_map(|(name, _)| parse_month(name))
         .collect();
     found.sort_unstable();

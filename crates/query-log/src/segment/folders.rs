@@ -118,7 +118,7 @@ fn folders_of(
     let listed = super::files::list(tree, folder)?;
     let mut names: Vec<String> = listed
         .into_iter()
-        .filter(|(name, kind)| *kind == super::files::Entry::Folder && shaped(name))
+        .filter(|(name, kind)| *kind == super::files::FolderEntry::Folder && shaped(name))
         .map(|(name, _)| name)
         .collect();
     names.sort_unstable();
@@ -197,7 +197,7 @@ pub fn segments_aside(tree: &Tree) -> Result<u64, DurableError> {
     let count = listed
         .iter()
         .filter(|(name, kind)| {
-            *kind == super::files::Entry::File
+            *kind == super::files::FolderEntry::File
                 && name.starts_with(&prefix)
                 && name.contains(".damaged-")
         })

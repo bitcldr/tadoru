@@ -60,7 +60,7 @@ fn empty_folders(tree: &Tree, open: Place) -> Vec<String> {
             empty.push(folder.clone());
         }
         for (name, kind) in listed {
-            if kind == files::Entry::Folder {
+            if kind == files::FolderEntry::Folder {
                 stack.push(format!("{folder}/{name}"));
             }
         }

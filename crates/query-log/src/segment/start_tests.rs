@@ -41,7 +41,7 @@ pub(super) fn segment_paths(tree: &Tree) -> Vec<String> {
                 let at = format!("log/{year}/{month}/{day}");
                 for (name, kind) in files::list(tree, &at).unwrap() {
                     let path = format!("{at}/{name}");
-                    if kind == files::Entry::File && Place::parse(&path).is_some() {
+                    if kind == files::FolderEntry::File && Place::parse(&path).is_some() {
                         paths.push(path);
                     }
                 }

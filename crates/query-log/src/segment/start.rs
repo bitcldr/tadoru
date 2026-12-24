@@ -211,19 +211,19 @@ pub(super) fn list(
     let mut odd = |path: String| report.not_segments.push(path);
     for (year, kind) in files::list(tree, "log")? {
         let at = format!("log/{year}");
-        if kind != files::Entry::Folder || year_of(&year).is_none() {
+        if kind != files::FolderEntry::Folder || year_of(&year).is_none() {
             odd(at);
             continue;
         }
         for (month, kind) in files::list(tree, &at)? {
             let at = format!("{at}/{month}");
-            if kind != files::Entry::Folder || two_digits(&month).is_none() {
+            if kind != files::FolderEntry::Folder || two_digits(&month).is_none() {
                 odd(at);
                 continue;
             }
             for (day, kind) in files::list(tree, &at)? {
                 let at = format!("{at}/{day}");
-                if kind != files::Entry::Folder || two_digits(&day).is_none() {
+                if kind != files::FolderEntry::Folder || two_digits(&day).is_none() {
                     odd(at);
                     continue;
                 }
@@ -231,8 +231,8 @@ pub(super) fn list(
                     let path = format!("{at}/{name}");
                     let new = path.strip_suffix(crate::durable::NEW);
                     match (kind, Place::parse(new.unwrap_or(&path)), new) {
-                        (files::Entry::File, Some(place), None) => segments.push(place),
-                        (files::Entry::File, Some(place), Some(_)) => news.push(place),
+                        (files::FolderEntry::File, Some(place), None) => segments.push(place),
+                        (files::FolderEntry::File, Some(place), Some(_)) => news.push(place),
                         _ => odd(path),
                     }
                 }

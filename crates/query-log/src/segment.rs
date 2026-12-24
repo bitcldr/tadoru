@@ -55,7 +55,7 @@ pub use damaged::ASIDES_LISTED;
 pub use damaged::{Aside, Damage, Damaged, DarkBound, Evidence, More, Stayed, Uncounted};
 #[cfg(feature = "bench-internals")]
 pub use damaged::{DAMAGE_KEYS, DAMAGE_LISTED};
-pub(crate) use files::{Entry as FileEntry, list as list_files, stat_files};
+pub(crate) use files::{FolderEntry, list as list_files, stat_files};
 pub use folders::{
     SET_ASIDE, Source, link_aside, remove_empty_folders, remove_segment, set_aside_bytes,
 };
