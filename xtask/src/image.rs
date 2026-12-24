@@ -94,26 +94,7 @@ struct Layout {
 /// image index that `index.json` names.
 pub fn check(bytes: &[u8], binaries: &[(Arch, &[u8])]) -> Result<String, Error> {
     let (top, blobs) = read_layout(bytes)?;
-    let top_file = |name: &'static str| top.get(name).ok_or(Error::ImageMissing { name });
-    let layout: Layout = json("oci-layout", top_file("oci-layout")?)?;
-    if layout.image_layout_version != "1.0.0" {
-        return Err(Error::ImageLayout {
-            found: layout.image_layout_version,
-        });
-    }
-    let named_by_top: Index = json("index.json", top_file("index.json")?)?;
-    schema("index.json", named_by_top.schema_version)?;
-    of_type("index.json", named_by_top.media_type.as_deref(), INDEX)?;
-    let [descriptor] = named_by_top.manifests.as_slice() else {
-        return Err(Error::ImageTopCount {
-            count: named_by_top.manifests.len(),
-        });
-    };
-    if descriptor.media_type != INDEX {
-        return Err(Error::ImageTop {
-            found: descriptor.media_type.clone(),
-        });
-    }
+    let descriptor = &named_index(&top)?;
     let mut named = BTreeSet::new();
     let digest = descriptor.digest.clone();
     let index: Index = json(&digest, blob(&blobs, &mut named, descriptor, &[INDEX])?)?;
@@ -208,6 +189,37 @@ pub fn check(bytes: &[u8], binaries: &[(Arch, &[u8])]) -> Result<String, Error> 
         });
     }
     Ok(digest)
+}
+
+/// The descriptor of the one image index that `index.json` of the layout names.
+fn named_index(top: &Files) -> Result<Descriptor, Error> {
+    let top_file = |name: &'static str| top.get(name).ok_or(Error::ImageMissing { name });
+    let layout: Layout = json("oci-layout", top_file("oci-layout")?)?;
+    if layout.image_layout_version != "1.0.0" {
+        return Err(Error::ImageLayout {
+            found: layout.image_layout_version,
+        });
+    }
+    let mut named_by_top: Index = json("index.json", top_file("index.json")?)?;
+    schema("index.json", named_by_top.schema_version)?;
+    of_type("index.json", named_by_top.media_type.as_deref(), INDEX)?;
+    let count = named_by_top.manifests.len();
+    let (1, Some(descriptor)) = (count, named_by_top.manifests.pop()) else {
+        return Err(Error::ImageTopCount { count });
+    };
+    if descriptor.media_type != INDEX {
+        return Err(Error::ImageTop {
+            found: descriptor.media_type,
+        });
+    }
+    Ok(descriptor)
+}
+
+/// The digest of the image index that the OCI archive `bytes` names. It reads the name alone:
+/// `check` holds the contents of the archive to it.
+pub fn digest(bytes: &[u8]) -> Result<String, Error> {
+    let (top, _) = read_layout(bytes)?;
+    Ok(named_index(&top)?.digest)
 }
 
 /// A schema version of an index or a manifest is 2.

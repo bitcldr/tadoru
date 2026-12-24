@@ -49,6 +49,7 @@ fn release() -> Release {
         ("tadoru-0.2.0-linux-arm64.tar.gz", "b".repeat(64)),
         ("tadoru-0.2.0-macos-arm64.tar.gz", "c".repeat(64)),
         ("tadoru-install.sh", "d".repeat(64)),
+        ("tadoru-image-digest.txt", "7".repeat(64)),
     ];
     let sums: String = files
         .iter()

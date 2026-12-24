@@ -63,14 +63,16 @@ pub struct Want<'w> {
 }
 
 /// The files that the statement of the files names: each archive of the release, with the one of
-/// macOS where `macos` says so, the install script and `SHA256SUMS`. This list is its own: an asset of the publication that is no build output, such
-/// as a signature, is in no statement.
+/// macOS where `macos` says so, the install script, the file of the image digest and `SHA256SUMS`.
+/// This list is its own: an asset of the publication that is no build output, such as a signature,
+/// is in no statement.
 pub fn provenance_files(version: &str, macos: bool) -> Vec<String> {
     let mut names: Vec<String> = Target::all(macos)
         .into_iter()
         .map(|target| target.archive(version))
         .collect();
-    names.extend([build::SCRIPT.to_owned(), payload::SUMS.to_owned()]);
+    let files = [build::SCRIPT, payload::IMAGE_DIGEST, payload::SUMS];
+    names.extend(files.map(str::to_owned));
     names
 }
 
@@ -439,6 +441,7 @@ mod tests {
                 subject("tadoru-0.2.0-linux-amd64.tar.gz", 'a'),
                 subject("tadoru-0.2.0-linux-arm64.tar.gz", 'b'),
                 subject("tadoru-install.sh", 'd'),
+                subject("tadoru-image-digest.txt", '7'),
                 subject("SHA256SUMS", 'c'),
             ],
             commit: SHA,
@@ -666,7 +669,7 @@ mod tests {
         Digest::try_from(format!("sha256:{}", hex(c))).expect("digest")
     }
 
-    /// The release of `want` as the publication has it, with `more` assets after the four.
+    /// The release of `want` as the publication has it, with `more` assets after its files.
     fn expected(more: &[&str]) -> Expected {
         let mut assets: Vec<_> = want()
             .subjects
@@ -686,11 +689,11 @@ mod tests {
     }
 
     #[test]
-    fn the_wants_are_the_four_files_and_the_image_of_the_plan() {
+    fn the_wants_are_the_files_and_the_image_of_the_plan() {
         let plan = tag_plan();
-        // A publication of five assets, such as one with a signature: the statement keeps four.
-        let five = expected(&["SHA256SUMS.sig"]);
-        let [files, image] = wants(&plan, &five, "bitcldr/tadoru").expect("wants");
+        // A publication with a signature: the statement does not name it.
+        let signed = expected(&["SHA256SUMS.sig"]);
+        let [files, image] = wants(&plan, &signed, "bitcldr/tadoru").expect("wants");
         assert_eq!(files.subjects, want().subjects);
         assert_eq!(
             image.subjects,
@@ -704,7 +707,7 @@ mod tests {
             assert_eq!(found.git_ref, "refs/tags/v0.2.0");
             assert_eq!(found.repository, "https://github.com/bitcldr/tadoru");
         }
-        // A release without one of the four files has no statement to check.
+        // A release without one of the files has no statement to check.
         let mut short = want().subjects;
         short.pop();
         let assets = short
@@ -746,7 +749,7 @@ mod tests {
         ));
     }
 
-    /// A payload whose `SHA256SUMS` lists the three files of `want`, and the SHA-256 of that list.
+    /// A payload whose `SHA256SUMS` lists the files of `want`, and the SHA-256 of that list.
     fn payload() -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().expect("dir");
         let sums: String = want()
@@ -763,7 +766,7 @@ mod tests {
         (dir, digest)
     }
 
-    /// The four subjects of the files of `payload`: the digest of SHA256SUMS is its own.
+    /// The subjects of the files of `payload`: the digest of SHA256SUMS is its own.
     fn file_subjects(sums: &str) -> Vec<Subject> {
         let mut subjects = want().subjects;
         for subject in &mut subjects {

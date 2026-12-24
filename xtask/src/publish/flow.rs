@@ -377,8 +377,12 @@ mod tests {
         BASE, Fault, Hub, REPO, SHA, VERSION, plan, release, run_in, tag, words,
     };
 
-    /// A payload copy in a new directory: the two archives, the install script, the sums, and the
-    /// image archive, with bytes of their own, and the bytes that this run expects of them.
+    /// The assets of `payload`.
+    const ASSETS: usize = 5;
+
+    /// A payload copy in a new directory: the archives, the install script, the image digest, the
+    /// sums, and the image archive, with bytes of their own, and the bytes that this run expects of
+    /// them.
     fn payload(version: &str) -> (tempfile::TempDir, Expected) {
         let dir = tempfile::tempdir().expect("temporary directory");
         std::fs::create_dir(dir.path().join("requests")).expect("requests");
@@ -386,6 +390,7 @@ mod tests {
             format!("tadoru-{version}-linux-amd64.tar.gz"),
             format!("tadoru-{version}-linux-arm64.tar.gz"),
             "tadoru-install.sh".to_owned(),
+            "tadoru-image-digest.txt".to_owned(),
             "SHA256SUMS".to_owned(),
         ];
         let digest = |bytes: &[u8]| {
@@ -576,7 +581,7 @@ mod tests {
         );
         // The draft stage ends with the last upload: the image is public once it is in the
         // registry, so the final stage pushes it, after the attestations of the workflow.
-        assert_eq!(counts(&hub), [1, 0, 4, 0, 0]);
+        assert_eq!(counts(&hub), [1, 0, ASSETS, 0, 0]);
         assert!(hub.image.is_none());
         let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Final);
         verified(found);
@@ -595,6 +600,7 @@ mod tests {
                 upload("tadoru-0.1.0-alpha.1-linux-amd64.tar.gz"),
                 upload("tadoru-0.1.0-alpha.1-linux-arm64.tar.gz"),
                 upload("tadoru-install.sh"),
+                upload("tadoru-image-digest.txt"),
                 upload("SHA256SUMS"),
                 format!(
                     "copy --all --preserve-digests oci-archive:{d}/tadoru-0.1.0-alpha.1-image.tar docker://ghcr.io/bitcldr/tadoru:0.1.0-alpha.1"
@@ -667,7 +673,7 @@ mod tests {
         let starts = write_starts(&hub);
         assert_eq!(
             starts.len(),
-            7,
+            ASSETS + 3,
             "the publication of the final stage included"
         );
         // The end of a write to the start of the next, and the publication, in a new run, too.
@@ -685,6 +691,7 @@ mod tests {
             "amd64",
             "arm64",
             "tadoru-install.sh --jq",
+            "tadoru-image-digest.txt --jq",
             "SHA256SUMS --jq",
             "copy",
             "-X PATCH",
@@ -699,7 +706,12 @@ mod tests {
             assert!(found.is_none(), "{key}: the job died");
             let (found, hub) = both(hub, &plan(), &dir, &expected);
             verified(found);
-            assert_eq!(counts(&hub), [1, 0, 4, 1, 1], "{key}: {:#?}", writes(&hub));
+            assert_eq!(
+                counts(&hub),
+                [1, 0, ASSETS, 1, 1],
+                "{key}: {:#?}",
+                writes(&hub)
+            );
         }
     }
 
@@ -710,6 +722,7 @@ mod tests {
             "amd64",
             "arm64",
             "tadoru-install.sh --jq",
+            "tadoru-image-digest.txt --jq",
             "SHA256SUMS --jq",
             "copy",
             "-X PATCH",
@@ -734,7 +747,7 @@ mod tests {
             verified(found);
             assert_eq!(
                 writes(&hub).len(),
-                at + 1 + 7 - at,
+                at + 1 + ASSETS + 3 - at,
                 "{key}: the rerun writes the rest"
             );
         }
@@ -747,6 +760,7 @@ mod tests {
             "amd64",
             "arm64",
             "tadoru-install.sh --jq",
+            "tadoru-image-digest.txt --jq",
             "SHA256SUMS --jq",
             "copy",
             "-X PATCH",
@@ -764,7 +778,12 @@ mod tests {
             );
             let (found, hub) = both(hub, &plan(), &dir, &expected);
             verified(found);
-            assert_eq!(counts(&hub), [1, 0, 4, 1, 1], "{key}: {:#?}", writes(&hub));
+            assert_eq!(
+                counts(&hub),
+                [1, 0, ASSETS, 1, 1],
+                "{key}: {:#?}",
+                writes(&hub)
+            );
         }
         // An upload that stops in the middle leaves an unfinished asset: the rerun deletes it,
         // after it reads the draft again by its ID, and uploads it again.
@@ -780,7 +799,12 @@ mod tests {
         );
         let (found, hub) = both(hub, &plan(), &dir, &expected);
         verified(found);
-        assert_eq!(counts(&hub), [1, 1, 5, 1, 1], "{:#?}", writes(&hub));
+        assert_eq!(
+            counts(&hub),
+            [1, 1, ASSETS + 1, 1, 1],
+            "{:#?}",
+            writes(&hub)
+        );
     }
 
     #[test]
@@ -792,7 +816,7 @@ mod tests {
         };
         let (found, hub) = both(hub, &plan(), &dir, &expected);
         verified(found);
-        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, ASSETS, 1, 1]);
         // Missing past the time to settle: the run stops and pushes nothing more.
         let hub = Hub {
             image_lag: 1000,
@@ -803,7 +827,7 @@ mod tests {
             matches!(&found, Some(Err(Error::WriteUnseen { .. }))),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 4, 1, 0]);
+        assert_eq!(counts(&hub), [1, 0, ASSETS, 1, 0]);
         // A rerun that still reads it missing pushes the same bytes again, which replace nothing.
         let hub = Hub {
             image_lag: 2,
@@ -811,7 +835,7 @@ mod tests {
         };
         let (found, hub) = both(hub, &plan(), &dir, &expected);
         verified(found);
-        assert_eq!(counts(&hub), [1, 0, 4, 2, 1]);
+        assert_eq!(counts(&hub), [1, 0, ASSETS, 2, 1]);
     }
 
     #[test]
@@ -834,7 +858,7 @@ mod tests {
             matches!(&found, Some(Err(Error::StaleDraft { .. }))),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, ASSETS, 1, 1]);
         let hub = Hub {
             stale: Some((100, draft, hub.assets.clone())),
             ..hub
@@ -844,7 +868,7 @@ mod tests {
             matches!(&found, Some(Err(Error::StaleDraft { .. }))),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, ASSETS, 1, 1]);
     }
 
     #[test]
@@ -864,7 +888,7 @@ mod tests {
             matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail == "it is published"),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, ASSETS, 1, 1]);
     }
 
     #[test]
@@ -965,7 +989,11 @@ mod tests {
                 matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail.contains(words)),
                 "{words}: {found:?}"
             );
-            assert_eq!(counts(&hub), [1, 0, 4, 1, 0], "{words}: no publication");
+            assert_eq!(
+                counts(&hub),
+                [1, 0, ASSETS, 1, 0],
+                "{words}: no publication"
+            );
         }
     }
 
@@ -984,7 +1012,7 @@ mod tests {
             matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail == "it is published"),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, ASSETS, 1, 1]);
         // A draft whose list misses an asset that the read by its ID shows.
         let mut hub = drafted(&dir, &expected);
         hub.stale = Some((100, hub.releases.clone(), hub.assets[1..].to_vec()));
@@ -993,7 +1021,7 @@ mod tests {
             matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail.contains("already holds")),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 4, 0, 0]);
+        assert_eq!(counts(&hub), [1, 0, ASSETS, 0, 0]);
         // A draft whose list shows an unfinished asset that the read by its ID shows uploaded.
         let mut hub = drafted(&dir, &expected);
         let mut assets = hub.assets.clone();
@@ -1004,7 +1032,7 @@ mod tests {
             matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail.contains("no longer an unfinished")),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 4, 0, 0]);
+        assert_eq!(counts(&hub), [1, 0, ASSETS, 0, 0]);
     }
 
     #[test]
@@ -1045,7 +1073,7 @@ mod tests {
         );
         let (found, hub) = both(hub, &plan(), &dir, &expected);
         verified(found);
-        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, ASSETS, 1, 1]);
     }
 
     #[test]
@@ -1119,7 +1147,12 @@ mod tests {
         let id = script_asset(&mut hub)["id"].clone();
         let (found, hub) = both(hub, &plan(), &dir, &expected);
         verified(found);
-        assert_eq!(counts(&hub), [1, 1, 5, 1, 1], "{:#?}", writes(&hub));
+        assert_eq!(
+            counts(&hub),
+            [1, 1, ASSETS + 1, 1, 1],
+            "{:#?}",
+            writes(&hub)
+        );
         let all = writes(&hub);
         let deleted = all
             .iter()
@@ -1189,7 +1222,7 @@ mod tests {
         let reads = hub.calls.len();
         let (found, hub) = both(hub, &plan(), &dir, &expected);
         verified(found);
-        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, ASSETS, 1, 1]);
         let fresh: Vec<String> = words(&hub)[reads..].to_vec();
         // The draft stage reads once; the final stage reads, decides, and reads again to check.
         assert_eq!(fresh.len(), 14, "{fresh:#?}");
@@ -1216,10 +1249,10 @@ mod tests {
             matches!(&found, Some(Ok(Done::Drafted { next: "check" }))),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
+        assert_eq!(counts(&hub), [1, 0, ASSETS, 1, 1]);
         let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Final);
         verified(found);
-        assert_eq!(counts(&hub), [1, 0, 4, 2, 1]);
+        assert_eq!(counts(&hub), [1, 0, ASSETS, 2, 1]);
     }
 
     #[test]
@@ -1244,7 +1277,7 @@ mod tests {
                     "{found:?}"
                 );
             }
-            assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
+            assert_eq!(counts(&hub), [1, 0, ASSETS, 1, 1]);
         }
         // A tag that shows to the witness and then drops out of the lists: the check reads again,
         // and passes once it is back, or stops where it never comes back. No write follows.
@@ -1264,7 +1297,7 @@ mod tests {
                     "{found:?}"
                 );
             }
-            assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
+            assert_eq!(counts(&hub), [1, 0, ASSETS, 1, 1]);
         }
     }
 
@@ -1309,7 +1342,7 @@ mod tests {
                 matches!(found, Some(Ok(Done::Verified { .. }))),
                 "{target:?}: {found:?}"
             );
-            assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
+            assert_eq!(counts(&hub), [1, 0, ASSETS, 1, 1]);
             let publish: Value = serde_json::from_slice(
                 &std::fs::read(dir.path().join("requests/publish.json")).expect("publish"),
             )

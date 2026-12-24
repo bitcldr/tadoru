@@ -234,9 +234,32 @@ fn stores(setup: &Setup) -> (String, String) {
     (cargo.display().to_string(), rustup)
 }
 
-/// Runs the build into `out` and returns whether it passed, and what it wrote to stderr.
+/// Runs the build into `out`, and then the steps of the build job after it: the image, and
+/// `release sums`. It returns whether all passed, and what the last one wrote.
 fn build(setup: &Setup, out: &Path) -> (bool, String) {
-    build_with(setup, out, &[])
+    complete(setup, out, build_with(setup, out, &[]))
+}
+
+/// The image and the sums of the payload in `out` after its build, where that passed.
+fn complete(setup: &Setup, out: &Path, built: (bool, String)) -> (bool, String) {
+    if !built.0 {
+        return built;
+    }
+    add_image(out, "a base");
+    sums(setup, out)
+}
+
+/// Runs `release sums` on the payload in `dir`.
+fn sums(setup: &Setup, dir: &Path) -> (bool, String) {
+    let plan = setup.dir.path().join("plan.json");
+    let args = [
+        "sums".as_ref(),
+        "--plan".as_ref(),
+        plan.as_os_str(),
+        "--payload".as_ref(),
+        dir.as_os_str(),
+    ];
+    helper(setup, &args)
 }
 
 /// As `build`, with `more` arguments.
@@ -376,12 +399,8 @@ fn add_image(dir: &Path, base: &str) -> String {
     digest
 }
 
-/// Runs check-payload of the payload in `dir`, as `build` runs the build, with the image of
-/// `add_image` where the payload has none yet.
+/// Runs check-payload of the payload in `dir`, as `build` runs the build.
 fn check_payload(setup: &Setup, dir: &Path, more: &[&str]) -> (bool, String) {
-    if !dir.join(IMAGE).exists() {
-        add_image(dir, "a base");
-    }
     let plan = setup.dir.path().join("plan.json");
     let mut args = vec![
         "check-payload".as_ref(),
@@ -571,8 +590,10 @@ fn the_payload_holds_the_archives_the_script_the_sums_and_the_plan_the_same_twic
     let names = [
         "SHA256SUMS",
         "plan.json",
+        IMAGE,
         "tadoru-1.0.0-alpha.1-linux-amd64.tar.gz",
         "tadoru-1.0.0-alpha.1-linux-arm64.tar.gz",
+        "tadoru-image-digest.txt",
         "tadoru-install.sh",
     ];
     let mut found: Vec<String> = std::fs::read_dir(root.join("first"))
@@ -619,13 +640,13 @@ fn the_payload_holds_the_archives_the_script_the_sums_and_the_plan_the_same_twic
     };
     // The script of the commit, not the one of the work tree that the fake console step rewrote.
     assert_eq!(read("first", "tadoru-install.sh"), SCRIPT.as_bytes());
-    let sums: String = names[2..]
+    let listed: String = names[3..]
         .iter()
         .map(|name| format!("{}  {name}\n", digest(name)))
         .collect();
     assert_eq!(
         String::from_utf8(read("first", "SHA256SUMS")).unwrap(),
-        sums
+        listed
     );
     assert_eq!(
         read("first", "plan.json"),
@@ -633,6 +654,21 @@ fn the_payload_holds_the_archives_the_script_the_sums_and_the_plan_the_same_twic
     );
     let (passed, text) = check_payload(&setup, &root.join("first"), &[]);
     assert!(passed, "{text}");
+    // The file of the image digest names the image of the plan by the digest that the check gives.
+    let digest = text
+        .lines()
+        .find_map(|line| line.strip_prefix("image_digest="))
+        .expect("a digest");
+    assert_eq!(
+        String::from_utf8(read("first", "tadoru-image-digest.txt")).unwrap(),
+        format!("ghcr.io/bitcldr/tadoru@{digest}\n")
+    );
+    // A second run of the last step replaces nothing.
+    let (passed, text) = sums(&setup, &root.join("first"));
+    assert!(
+        !passed && text.contains("tadoru-image-digest.txt"),
+        "{text}"
+    );
     // A second build of the same commit gives the same bytes.
     git(
         &setup.work,
@@ -699,7 +735,8 @@ fn a_macos_binary_and_a_console_of_earlier_jobs_join_the_payload() {
 
     let more = [macos[0], macos[1], "--console".as_ref(), &console];
     let out = root.join("payload");
-    let (passed, text) = build_with(&setup, &out, &more);
+    let built = build_with(&setup, &out, &more);
+    let (passed, text) = complete(&setup, &out, built);
     assert!(passed, "{text}");
     assert!(
         !log(&setup).contains("pnpm"),
@@ -731,6 +768,7 @@ fn a_macos_binary_and_a_console_of_earlier_jobs_join_the_payload() {
             "tadoru-1.0.0-alpha.1-linux-amd64.tar.gz",
             "tadoru-1.0.0-alpha.1-linux-arm64.tar.gz",
             "tadoru-1.0.0-alpha.1-macos-arm64.tar.gz",
+            "tadoru-image-digest.txt",
             "tadoru-install.sh"
         ]
     );
@@ -841,13 +879,26 @@ fn an_image_of_the_same_binaries_on_another_base_fails_against_the_image_digest(
     let out = setup.dir.path().join("out");
     let (passed, text) = build(&setup, &out);
     assert!(passed, "{text}");
+    let again = || {
+        for name in ["SHA256SUMS", "tadoru-image-digest.txt"] {
+            std::fs::remove_file(out.join(name)).unwrap();
+        }
+        let (passed, text) = sums(&setup, &out);
+        assert!(passed, "{text}");
+    };
     let digest = add_image(&out, "base one");
+    // The file of the image digest is still of the image before.
+    let (passed, text) = check_payload(&setup, &out, &[]);
+    let line = format!("the one line ghcr.io/bitcldr/tadoru@{digest},");
+    assert!(!passed && text.contains(&line), "{text}");
+    again();
     let (passed, text) = check_payload(&setup, &out, &["--image-digest", &digest]);
     assert!(passed, "{text}");
     let line = format!("image_digest={digest}");
     assert!(text.lines().any(|found| found == line), "{text}");
     let other = add_image(&out, "base two");
     assert_ne!(other, digest);
+    again();
     let (passed, text) = check_payload(&setup, &out, &[]);
     assert!(passed, "the form and the binaries pass: {text}");
     let (passed, text) = check_payload(&setup, &out, &["--image-digest", &digest]);

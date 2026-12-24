@@ -105,9 +105,9 @@ pub enum ImageTag {
     At(Digest),
 }
 
-/// The bytes of this run, from a payload that passed the full check. The assets are the two
-/// archives, the install script and `SHA256SUMS`: the image archive goes to the registry, and
-/// `plan.json` stays in the run, so neither is uploaded.
+/// The bytes of this run, from a payload that passed the full check. The assets are the archives,
+/// the install script, the file of the image digest and `SHA256SUMS`: the image archive goes to the
+/// registry, and `plan.json` stays in the run, so neither is uploaded.
 #[derive(Debug, Clone)]
 pub struct Expected {
     assets: Vec<ExpectedAsset>,

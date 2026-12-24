@@ -4584,9 +4584,13 @@ esac
     /// The version of the plan of the fake run.
     const VERSION: &str = "0.1.0-alpha.7";
     /// The files of the payload that the statements name, with their bytes.
-    const PAYLOAD_FILES: [(&str, &str); 3] = [
+    const PAYLOAD_FILES: [(&str, &str); 4] = [
         ("tadoru-0.1.0-alpha.7-linux-amd64.tar.gz", "amd64"),
         ("tadoru-0.1.0-alpha.7-linux-arm64.tar.gz", "arm64"),
+        (
+            "tadoru-image-digest.txt",
+            "ghcr.io/bitcldr/tadoru@sha256:2\n",
+        ),
         ("tadoru-install.sh", "#!/bin/sh\n"),
     ];
     /// The macOS archive of the payload, where the plan names one.
@@ -5315,6 +5319,7 @@ esac
                 format!("{payload}tadoru-{version}-linux-arm64.tar.gz"),
                 MACOS_SUBJECT.to_owned(),
                 format!("{payload}tadoru-install.sh"),
+                format!("{payload}tadoru-image-digest.txt"),
                 format!("{payload}SHA256SUMS"),
             ]
         );
@@ -5389,7 +5394,7 @@ esac
     fn a_run_of_another_commit_stops_before_any_write() {
         let other = "4444444444444444444444444444444444444444";
         type Change = dyn Fn(&mut Runner);
-        let cases: [(&str, &Change); 9] = [
+        let cases: [(&str, &Change); 10] = [
             ("another GITHUB_SHA", &|runner| {
                 runner.set("INHERIT_GITHUB_SHA", other);
             }),
@@ -5405,6 +5410,12 @@ esac
             ("a changed archive", &|runner| {
                 let file = runner.path("fake/payload/tadoru-0.1.0-alpha.7-linux-arm64.tar.gz");
                 std::fs::write(file, "other bytes").expect("write");
+            }),
+            ("a list with no image digest", &|runner| {
+                let mut files = PAYLOAD_FILES.to_vec();
+                files.remove(2);
+                let sums = write_payload(&runner.path("fake/payload"), &files);
+                runner.set("SUMS", &sums);
             }),
             ("another version", &|runner| {
                 runner.set("VERSION", "0.1.0-alpha.8");

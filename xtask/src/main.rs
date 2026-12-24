@@ -129,13 +129,13 @@ enum Release {
     },
     /// Build the payload of a release in the checkout of the planned commit, which is the working
     /// directory: the checks of check-plan --checkout first, then the console once, both Linux
-    /// binaries with `cargo zigbuild`, `readelf` of each (the machine, and no GLIBC_ version
-    /// above 2.31) and the --version line where this host runs the amd64 binary, and into --out
-    /// the archive of each target, tadoru-install.sh of the commit, SHA256SUMS of those, and
-    /// plan.json byte for byte. The macOS binary comes from --macos-binary, where the plan names a
-    /// macOS archive. It takes zig and cargo-zigbuild from `mise which` with the lock of mise.lock
-    /// required and refuses any tool of another version than its pin. The builds start with an
-    /// empty environment and an allowlist of variables.
+    /// binaries with `cargo zigbuild`, `readelf` of each (the machine, and no GLIBC_ version above
+    /// 2.31) and the --version line where this host runs the amd64 binary, and into --out the
+    /// archive of each target, tadoru-install.sh of the commit, and plan.json byte for byte.
+    /// release sums completes the payload once the image is there. The macOS binary comes from
+    /// --macos-binary, where the plan names a macOS archive. It takes zig and cargo-zigbuild from
+    /// `mise which` with the lock of mise.lock required and refuses any tool of another version
+    /// than its pin. The builds start with an empty environment and an allowlist of variables.
     Build {
         /// The plan.json of the plan job.
         #[arg(long)]
@@ -151,17 +151,31 @@ enum Release {
         #[arg(long)]
         macos_binary: Option<PathBuf>,
     },
-    /// Check the payload that release build wrote, after check-plan of this run: exactly the
-    /// archives that the plan names, tadoru-install.sh, SHA256SUMS of those, plan.json byte for
-    /// byte, and the image. Each archive holds exactly the files of a release, with their modes and owner 0, and
-    /// is the archive that release build writes of them. The image, tadoru-<version>-image.tar, is
-    /// the OCI archive that BuildKit exports: one image index of linux/amd64 and linux/arm64, each
-    /// with the binary of its archive and cap_net_bind_service=+ep. It prints
-    /// `image_digest=<digest>`, the digest of that index, which GHCR must report. Without
-    /// --checkout or --sums the check of the archives and the script is of the shape alone: a
-    /// payload made again with other files and new sums passes it. Without --image-digest the
-    /// image is checked for its form and its binaries alone: an image made again of the same
-    /// binaries on another base passes it.
+    /// Write the last two files of a payload, after check-plan of this run, once release build wrote
+    /// it and the image is in it as tadoru-<version>-image.tar. tadoru-image-digest.txt holds the
+    /// one line `<image>@sha256:<hex>`, the name of the image and the digest of its index. SHA256SUMS
+    /// lists the archives that the plan names, tadoru-install.sh and that file. It replaces no
+    /// file, and check-payload then checks both. It prints `image_digest=<digest>`.
+    Sums {
+        /// The plan.json of the plan job.
+        #[arg(long)]
+        plan: PathBuf,
+        /// The payload directory.
+        #[arg(long)]
+        payload: PathBuf,
+    },
+    /// Check the payload that release build and release sums wrote, after check-plan of this run:
+    /// exactly the archives that the plan names, tadoru-install.sh, tadoru-image-digest.txt,
+    /// SHA256SUMS of those, plan.json byte for byte, and the image, which tadoru-image-digest.txt
+    /// must name by its digest. Each archive holds exactly the files of a release, with their modes
+    /// and owner 0, and is the archive that release build writes of them. The image,
+    /// tadoru-<version>-image.tar, is the OCI archive that BuildKit exports: one image index of
+    /// linux/amd64 and linux/arm64, each with the binary of its archive and
+    /// cap_net_bind_service=+ep. It prints `image_digest=<digest>`, the digest of that index, which
+    /// GHCR must report. Without --checkout or --sums the check of the archives and the script is
+    /// of the shape alone: a payload made again with other files and new sums passes it. Without
+    /// --image-digest the image is checked for its form and its binaries alone: an image made again
+    /// of the same binaries on another base passes it.
     CheckPayload {
         /// The plan.json of the plan job.
         #[arg(long)]
@@ -216,13 +230,14 @@ enum Release {
         image: Option<PathBuf>,
     },
     /// Check the two provenance statements of a release before the final stage of publish. Each
-    /// bundle, as the attestation step wrote it, must hold one in-toto statement of SLSA
-    /// provenance v1 whose subjects are exactly the expected names and SHA-256 digests, and that
-    /// names the planned commit, the tag of the run and .github/workflows/release.yml of
-    /// GITHUB_REPOSITORY. The files are the archives of the plan, tadoru-install.sh and
+    /// bundle, as the attestation step wrote it, must hold one in-toto statement of SLSA provenance
+    /// v1 whose subjects are exactly the expected names and SHA-256 digests, and that names the
+    /// planned commit, the tag of the run and .github/workflows/release.yml of GITHUB_REPOSITORY.
+    /// The files are the archives of the plan, tadoru-install.sh, tadoru-image-digest.txt and
     /// SHA256SUMS, with the sums that SHA256SUMS of the payload gives, held to --sums. The image is
-    /// the image of the plan by --image-digest. It reads the same variables as check-plan, checks no signature
-    /// and makes no request. It prints each statement with its commit and its subjects.
+    /// the image of the plan by --image-digest. It reads the same variables as check-plan, checks
+    /// no signature and makes no request. It prints each statement with its commit and its
+    /// subjects.
     CheckStatements {
         /// The plan.json of the plan job.
         #[arg(long)]
@@ -284,6 +299,7 @@ fn main() -> ExitCode {
             };
             release_build(&plan, &out, &built)
         }
+        Command::Release(Release::Sums { plan, payload }) => release_sums(&plan, &payload),
         Command::Release(Release::CheckPayload {
             plan,
             payload,
@@ -477,6 +493,15 @@ fn release_build(path: &Path, out: &Path, built: &build::Built<'_>) -> Result<()
     Ok(())
 }
 
+/// The file of the image digest and `SHA256SUMS`, after the checks of check-plan that need no
+/// checkout.
+fn release_sums(path: &Path, dir: &Path) -> Result<(), Error> {
+    let (planned, _) = check_plan(path, None, None)?;
+    let digest = payload::write_sums(dir, &planned.version, planned.macos, &planned.image)?;
+    println!("image_digest={digest}");
+    Ok(())
+}
+
 /// After the checks of check-plan that need no checkout.
 fn check_payload(
     path: &Path,
@@ -487,8 +512,8 @@ fn check_payload(
 ) -> Result<(), Error> {
     let (planned, bytes) = check_plan(path, None, None)?;
     let checked = payload::check(dir, &planned.version, planned.macos, &bytes, path, sums)?;
-    let image_digest =
-        payload::check_image(dir, &planned.version, &checked.archives, image_digest)?;
+    let image = &planned.image;
+    let image_digest = payload::check_image(dir, &planned.version, &checked, image, image_digest)?;
     if let Some(checkout) = checkout {
         at_planned_commit(&planned, checkout)?;
         let sha = planned.sha.as_str();
@@ -538,7 +563,8 @@ fn release_publish(
     let version = &planned.version;
     let macos = planned.macos;
     let checked = payload::check(&copy, version, macos, &bytes, path, Some(sums))?;
-    let found = payload::check_image(&copy, version, &checked.archives, Some(image_digest))?;
+    let name = &planned.image;
+    let found = payload::check_image(&copy, version, &checked, name, Some(image_digest))?;
     let image = publication::Digest::try_from(found)?;
     let expected = payload::expected(&copy, version, macos, sums, image)?;
     let programs = publish::Programs {

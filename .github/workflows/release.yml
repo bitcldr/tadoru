@@ -532,7 +532,7 @@ jobs:
 
       # Steps 1 to 4: both Linux binaries with the console of `console`, readelf of each, the
       # archives, with the one of the macOS binary where the plan names it, the install script of the
-      # commit, SHA256SUMS of the archives and the script, and the copy of the plan. As
+      # commit, and the copy of the plan. As
       # `cargo xtask release-build` runs it.
       - name: Build the payload
         env:
@@ -582,7 +582,14 @@ jobs:
             --output "type=oci,dest=$PAYLOAD/tadoru-$VERSION-image.tar,name=$IMAGE:$VERSION,compression=gzip,rewrite-timestamp=true" \
             "$context"
 
-      # Step 6, and the two digests that `publish` holds the payload to.
+      # Step 6: the file that names the image by its digest, and SHA256SUMS of the archives, the
+      # install script and that file. The image is made of the archives, so the list comes last.
+      - name: Write the sums
+        run: |
+          set -euo pipefail
+          "$HELPER" release sums --plan "$PLAN" --payload "$PAYLOAD"
+
+      # Step 7, and the two digests that `publish` holds the payload to.
       - name: Check the payload
         id: check
         run: |
@@ -1663,9 +1670,9 @@ jobs:
     if: github.event_name == 'push'
     # A hosted runner, with the write token there.
     runs-on: ubuntu-24.04
-    # Above the sum of the step limits below (295), so each step, and the cleanup last, has its
+    # Above the sum of the step limits below (318), so each step, and the cleanup last, has its
     # time.
-    timeout-minutes: 302
+    timeout-minutes: 325
     # The release, its assets and its tag, and the image. The OIDC token and the attestations are
     # for the provenance statements alone, and no other job holds them.
     permissions:
@@ -1855,9 +1862,9 @@ jobs:
             false) ;;
             *) echo "::error::the plan says '$MACOS' for the macOS archive"; exit 1 ;;
           esac
-          want=$(printf '%s\n' "${names[@]}" tadoru-install.sh)
+          want=$(printf '%s\n' "${names[@]}" tadoru-image-digest.txt tadoru-install.sh)
           if [ "$listed" != "$want" ]; then
-            echo "::error::SHA256SUMS lists other files than the archives of the plan and the install script"
+            echo "::error::SHA256SUMS lists other files than the archives of the plan, the image digest and the install script"
             exit 1
           fi
           (cd "$PAYLOAD" && sha256sum --check --strict --quiet SHA256SUMS)
@@ -1888,16 +1895,15 @@ jobs:
             exit 1
           fi
 
-      # The draft and its missing assets, which the public list does not show, and who can write to the
-      # repository sees. The limit is the sum of the
-      # phases of the helper (xtask/src/publish.rs BUDGET, xtask/src/publish/write.rs): the first
-      # read 300 s, the draft (a read by tag 120, the notes 300, a wait 120, the write 60, a read
-      # 120), five deletions (120 + 120 + 60 + 120 each), and five uploads (120 + 120 + 600 + 120
-      # each), one for each asset of the three archives, the install script and SHA256SUMS: 7920 s,
-      # and 15 minutes for the copy and the check of the payload. tadoru/tests/packaging.rs holds
-      # this sum.
+      # The draft and its missing assets, which the public list does not show, and who can write to
+      # the repository sees. The limit is the sum of the phases of the helper (xtask/src/publish.rs
+      # BUDGET, xtask/src/publish/write.rs): the first read 300 s, the draft (a read by tag 120, the
+      # notes 300, a wait 120, the write 60, a read 120), six deletions (120 + 120 + 60 + 120 each),
+      # and six uploads (120 + 120 + 600 + 120 each), one for each asset of the three archives, the
+      # install script, the image digest and SHA256SUMS: 9300 s, and 15 minutes for the copy and the
+      # check of the payload. tadoru/tests/packaging.rs holds this sum.
       - name: Publish the draft
-        timeout-minutes: 147
+        timeout-minutes: 170
         env:
           HOME: ${{ runner.temp }}/release-home
           GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
@@ -1930,6 +1936,7 @@ jobs:
             ${{ runner.temp }}/release-payload/tadoru-${{ needs.plan.outputs.version }}-linux-arm64.tar.gz
             ${{ needs.plan.outputs.macos == 'true' && format('{0}/release-payload/tadoru-{1}-macos-arm64.tar.gz', runner.temp, needs.plan.outputs.version) || '' }}
             ${{ runner.temp }}/release-payload/tadoru-install.sh
+            ${{ runner.temp }}/release-payload/tadoru-image-digest.txt
             ${{ runner.temp }}/release-payload/SHA256SUMS
 
       - name: Attest the image

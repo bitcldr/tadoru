@@ -1,6 +1,7 @@
 //! The archive part of `check-payload`. The payload holds the two Linux archives, the macOS archive
-//! where the plan names one, the install script, `SHA256SUMS` of those and the plan, each as
-//! `release build` writes it, and no other file. That much is the shape of the payload alone: a payload made again with other files and
+//! where the plan names one, the install script and the plan, each as `release build` writes it, the
+//! file of the image digest and `SHA256SUMS`, as `release sums` writes them, the image, and no other
+//! file. That much is the shape of the payload alone: a payload made again with other files and
 //! new sums passes it. The digest of `SHA256SUMS` that the build job hands on, and the files of the
 //! planned commit, tie it to the build. The image is the last file, and `check_image` holds it to
 //! the binaries of the archives that this check gives.
@@ -21,13 +22,43 @@ use crate::publication::{Digest as Digest256, Expected, ExpectedAsset};
 /// The name of the file of the sums.
 pub const SUMS: &str = "SHA256SUMS";
 
+/// The file that names the image by the digest of its index. `SHA256SUMS` lists it, so what vouches
+/// for that list vouches for the image too.
+pub const IMAGE_DIGEST: &str = "tadoru-image-digest.txt";
+
 /// The most bytes of one file of the payload, far above the image archive of a release.
 const MAX_FILE: u64 = 4 << 30;
 
-/// The files of a payload that passed `check`: the files of each archive, and the install script.
+/// The files of a payload that passed `check`: the files of each archive, the install script, and
+/// the file of the image digest, which `check_image` holds to the image.
 pub struct Checked {
     pub archives: Vec<(Target, Vec<Entry>)>,
     pub script: Vec<u8>,
+    pub image_digest: Vec<u8>,
+}
+
+/// The text of the file of the image digest: `<image>@sha256:<hex>`, the form that a pull takes.
+fn image_line(image: &str, digest: &str) -> String {
+    format!("{image}@{digest}\n")
+}
+
+/// `release sums`: writes the file of the digest of the image of the payload in `dir`, and then
+/// `SHA256SUMS` of the archives, the install script and that file. It replaces no file. `image` is
+/// the name of the image in the registry. It gives the digest.
+pub fn write_sums(dir: &Path, version: &str, macos: bool, image: &str) -> Result<String, Error> {
+    let digest = image::digest(&read_file(dir, &image::file(version))?)?;
+    let mut listed = Vec::new();
+    for target in Target::all(macos) {
+        let name = target.archive(version);
+        let bytes = read_file(dir, &name)?;
+        listed.push((name, bytes));
+    }
+    listed.push((build::SCRIPT.to_owned(), read_file(dir, build::SCRIPT)?));
+    let line = image_line(image, &digest).into_bytes();
+    build::write_new(&dir.join(IMAGE_DIGEST), &line)?;
+    listed.push((IMAGE_DIGEST.to_owned(), line));
+    build::write_new(&dir.join(SUMS), archive::sums(&listed).as_bytes())?;
+    Ok(digest)
 }
 
 /// Checks the payload in `dir` of the plan whose bytes `plan_bytes` are at `plan_path`, with the
@@ -49,7 +80,7 @@ pub fn check(
         .collect();
     let image_name = image::file(version);
     let mut expected: Vec<&str> = archive_names.iter().map(String::as_str).collect();
-    expected.extend([build::SCRIPT, SUMS, PAYLOAD_COPY, &image_name]);
+    expected.extend([build::SCRIPT, IMAGE_DIGEST, SUMS, PAYLOAD_COPY, &image_name]);
     let read_dir = std::fs::read_dir(dir).map_err(|error| file_error(dir, error))?;
     let mut found = Vec::new();
     for entry in read_dir {
@@ -78,6 +109,8 @@ pub fn check(
     let script = read(build::SCRIPT)?;
     let mut listed = archives;
     listed.push((build::SCRIPT.to_owned(), script.clone()));
+    let image_digest = read(IMAGE_DIGEST)?;
+    listed.push((IMAGE_DIGEST.to_owned(), image_digest.clone()));
     let sums = read(SUMS)?;
     if sums != archive::sums(&listed).as_bytes() {
         return Err(Error::PayloadSums);
@@ -97,21 +130,27 @@ pub fn check(
         .zip(listed)
         .map(|(target, (name, bytes))| Ok((target, check_archive(target, &name, &bytes)?)))
         .collect::<Result<_, Error>>()?;
-    Ok(Checked { archives, script })
+    Ok(Checked {
+        archives,
+        script,
+        image_digest,
+    })
 }
 
-/// The image of the payload in `dir` holds the binary of each Linux archive of `archives`, and carries the
-/// capability. Its digest, the digest of the image index, is `expected` where the build job handed
-/// it on. It gives that digest, which GHCR must report for the image.
+/// The image of the payload in `dir` holds the binary of each Linux archive of `checked`, and
+/// carries the capability. Its digest, the digest of the image index, is `expected` where the build
+/// job handed it on, and the file of the image digest names `name` by it. It gives that digest,
+/// which GHCR must report for the image.
 pub fn check_image(
     dir: &Path,
     version: &str,
-    archives: &[(Target, Vec<Entry>)],
+    checked: &Checked,
+    name: &str,
     expected: Option<&str>,
 ) -> Result<String, Error> {
     let bytes = read_file(dir, &image::file(version))?;
     let mut binaries = Vec::new();
-    for (target, entries) in archives {
+    for (target, entries) in &checked.archives {
         let Target::Linux(arch) = target else {
             continue;
         };
@@ -128,6 +167,12 @@ pub fn check_image(
         return Err(Error::ImageDigest {
             found,
             expected: expected.to_owned(),
+        });
+    }
+    let line = image_line(name, &found);
+    if checked.image_digest != line.as_bytes() {
+        return Err(Error::ImageDigestFile {
+            expected: line.trim_end().to_owned(),
         });
     }
     Ok(found)
@@ -305,16 +350,17 @@ pub fn stage(src: &Path, dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// The most assets that `expected` returns: the archives with the one of macOS, the install script
-/// and `SHA256SUMS`. A release without the macOS archive has one less. The test of the time of the
-/// publish step in `tadoru/tests/packaging.rs` reads this line, so a release that carries one asset
-/// more fails until the time of its step counts it.
-pub const ASSET_COUNT: usize = 5;
+/// The most assets that `expected` returns: the archives with the one of macOS, the install script,
+/// the file of the image digest and `SHA256SUMS`. A release without the macOS archive has one less.
+/// The test of the time of the publish step in `tadoru/tests/packaging.rs` reads this line, so a
+/// release that carries one asset more fails until the time of its step counts it.
+pub const ASSET_COUNT: usize = 6;
 
 /// The assets of a release from the payload in `dir` after its full check, in the order of their
-/// upload: each archive and the install script with the sum that `SHA256SUMS` gives it, and
-/// `SHA256SUMS` last with `sums_sha256`, the SHA-256 that the build job handed on. `SHA256SUMS` is read again and held to that digest, so every digest comes
-/// from the build and none from a file read after the check.
+/// upload: each archive, the install script and the file of the image digest with the sum that
+/// `SHA256SUMS` gives it, and `SHA256SUMS` last with `sums_sha256`, the SHA-256 that the build job
+/// handed on. `SHA256SUMS` is read again and held to that digest, so every digest comes from the
+/// build and none from a file read after the check.
 pub fn expected(
     dir: &Path,
     version: &str,
@@ -336,7 +382,7 @@ pub fn expected(
     let listed = Target::all(macos)
         .into_iter()
         .map(|target| target.archive(version))
-        .chain([build::SCRIPT.to_owned()]);
+        .chain([build::SCRIPT.to_owned(), IMAGE_DIGEST.to_owned()]);
     for name in listed {
         let mut lines = text
             .lines()
@@ -383,6 +429,9 @@ mod tests {
     /// The install script of the commit.
     const SCRIPT: &[u8] = b"#!/bin/sh\ntadoru_install() { :; }\ntadoru_install \"$@\"\n";
 
+    /// The file of the image digest. The archive part holds it to the sums alone.
+    const LINE: &[u8] = b"ghcr.io/bitcldr/tadoru@sha256:e\n";
+
     /// The files of an archive as `release build` writes them, with the binary of `arch`. The
     /// other files are those of the commit, the same in both archives.
     fn files(arch: Arch) -> Vec<Entry> {
@@ -416,6 +465,7 @@ mod tests {
             .zip(archives)
             .collect();
         named.push((build::SCRIPT.to_owned(), script.to_vec()));
+        named.push((IMAGE_DIGEST.to_owned(), LINE.to_vec()));
         for (name, bytes) in &named {
             std::fs::write(out.join(name), bytes).expect("file");
         }
@@ -466,6 +516,7 @@ mod tests {
         std::fs::write(out.join(&name), &archive).expect("archive");
         named.push((name, archive));
         named.push((build::SCRIPT.to_owned(), SCRIPT.to_vec()));
+        named.push((IMAGE_DIGEST.to_owned(), LINE.to_vec()));
         std::fs::write(out.join(SUMS), archive::sums(&named)).expect("sums");
         (dir, out, plan)
     }
@@ -518,7 +569,7 @@ mod tests {
     }
 
     #[test]
-    fn a_release_with_macos_uploads_five_assets_and_one_without_it_four() {
+    fn a_release_with_macos_uploads_one_asset_more_than_one_without_it() {
         let (_dir, out, _plan) = payload_with_macos(macos_archive(binary::MACOS_HEADER));
         let sums = std::fs::read(out.join(SUMS)).expect("sums");
         let hex = format!("{:x}", Sha256::digest(&sums));
@@ -536,6 +587,7 @@ mod tests {
                 "tadoru-1.0.0-alpha.1-linux-arm64.tar.gz",
                 "tadoru-1.0.0-alpha.1-macos-arm64.tar.gz",
                 "tadoru-install.sh",
+                "tadoru-image-digest.txt",
                 SUMS
             ]
         );
@@ -570,7 +622,7 @@ mod tests {
         );
         assert_eq!(checked.script, SCRIPT);
         assert!(check_sources(&checked, commit).is_ok());
-        // SHA256SUMS names the script after the archives, in the order of the names.
+        // SHA256SUMS names the archives first, in the order of the names.
         let sums = std::fs::read_to_string(out.join(SUMS)).expect("sums");
         let names: Vec<&str> = sums
             .lines()
@@ -582,6 +634,7 @@ mod tests {
             [
                 "tadoru-1.0.0-alpha.1-linux-amd64.tar.gz",
                 "tadoru-1.0.0-alpha.1-linux-arm64.tar.gz",
+                "tadoru-image-digest.txt",
                 "tadoru-install.sh"
             ]
         );
@@ -764,6 +817,7 @@ mod tests {
             "tadoru-1.0.0-alpha.1-linux-amd64.tar.gz",
             "tadoru-1.0.0-alpha.1-linux-arm64.tar.gz",
             "tadoru-install.sh",
+            IMAGE_DIGEST,
             SUMS,
             PAYLOAD_COPY,
             "tadoru-1.0.0-alpha.1-image.tar",
@@ -795,7 +849,7 @@ mod tests {
         bytes.push(0);
         std::fs::write(&name, bytes).expect("write");
         assert!(matches!(checked(&out, &plan), Err(Error::PayloadSums)));
-        // SHA256SUMS with a fourth line.
+        // SHA256SUMS with a line more.
         let (_dir, out, plan) = payload(written());
         let mut sums = std::fs::read_to_string(out.join(SUMS)).expect("sums");
         sums.push_str(&format!("{}  plan.json\n", "0".repeat(64)));
@@ -951,6 +1005,10 @@ mod tests {
                     build::SCRIPT.to_owned(),
                     format!("sha256:{:x}", Sha256::digest(SCRIPT)),
                 ),
+                (
+                    IMAGE_DIGEST.to_owned(),
+                    format!("sha256:{:x}", Sha256::digest(LINE)),
+                ),
                 (SUMS.to_owned(), format!("sha256:{sums_hex}")),
             ])
             .collect();
@@ -988,22 +1046,26 @@ mod tests {
             matches!(found, Err(Error::ExpectedAssets { .. })),
             "{found:?}"
         );
-        // Sums that do not list the script, or list it twice, with their own digest, are refused.
-        let script_line = text
-            .lines()
-            .find(|line| line.ends_with(build::SCRIPT))
-            .expect("the line of the script");
-        let archives_alone: String = text
-            .lines()
-            .filter(|line| *line != script_line)
-            .map(|line| format!("{line}\n"))
-            .collect();
-        for sums in [archives_alone.clone(), format!("{text}{script_line}\n")] {
+        // Sums that do not list the script or the image digest, or list one twice, with their own
+        // digest, are refused.
+        let cases = [build::SCRIPT, IMAGE_DIGEST].into_iter().flat_map(|name| {
+            let own = text
+                .lines()
+                .find(|line| line.ends_with(name))
+                .expect("the line of the file");
+            let without: String = text
+                .lines()
+                .filter(|line| *line != own)
+                .map(|line| format!("{line}\n"))
+                .collect();
+            [(name, without), (name, format!("{text}{own}\n"))]
+        });
+        for (name, sums) in cases {
             std::fs::write(out.join(SUMS), &sums).expect("sums");
             let hex = format!("{:x}", Sha256::digest(sums.as_bytes()));
             let found = expected(&out, VERSION, false, &hex, image.clone());
             assert!(
-                matches!(&found, Err(Error::ExpectedAssets { detail }) if detail == "SHA256SUMS does not list tadoru-install.sh once"),
+                matches!(&found, Err(Error::ExpectedAssets { detail }) if *detail == format!("SHA256SUMS does not list {name} once")),
                 "{found:?}"
             );
         }

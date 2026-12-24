@@ -1,6 +1,6 @@
 //! `release build`: in the checkout of the planned commit, after `check-plan` proved it. The
 //! console once, or the console that `release console` built in an earlier job, the server once for
-//! both Linux targets with `cargo zigbuild`, then the archives, the install script, `SHA256SUMS` and
+//! both Linux targets with `cargo zigbuild`, then the archives, the install script and
 //! the copy of the plan in the output directory. The binary of the macOS archive comes from a job on
 //! macOS, where the plan names that archive: a link for macOS needs the SDK of Apple. The archives
 //! take every file but the binary from the commit, and so does the script, not from the work tree
@@ -236,8 +236,9 @@ impl Built<'_> {
     }
 }
 
-/// The archive of each target, the install script, `SHA256SUMS` of those, and the plan byte for
-/// byte, into `out`. `macos` is the macOS binary, where the release has a macOS archive.
+/// The archive of each target, the install script, and the plan byte for byte, into `out`. The
+/// image is built from these archives, and `payload::write_sums` then writes `SHA256SUMS`. `macos`
+/// is the macOS binary, where the release has a macOS archive.
 pub fn payload(
     dir: &Path,
     version: &str,
@@ -248,7 +249,6 @@ pub fn payload(
 ) -> Result<(), Error> {
     let linux = Arch::ALL.map(|arch| (Target::Linux(arch), arch.binary(dir)));
     let macos = macos.map(|path| (Target::Macos, path.to_owned()));
-    let mut archives = Vec::new();
     for (target, binary) in linux.into_iter().chain(macos) {
         let mut entries = Vec::new();
         for (name, mode) in target.files() {
@@ -258,20 +258,16 @@ pub fn payload(
             };
             entries.push(Entry { name, mode, bytes });
         }
-        let name = target.archive(version);
         let bytes = archive::tar_gz(entries, time)?;
-        write_new(&out.join(&name), &bytes)?;
-        archives.push((name, bytes));
+        write_new(&out.join(target.archive(version)), &bytes)?;
     }
     let script = tools::file_at_head(dir, SCRIPT_SOURCE)?;
     write_new(&out.join(SCRIPT), &script)?;
-    archives.push((SCRIPT.to_owned(), script));
-    write_new(&out.join("SHA256SUMS"), archive::sums(&archives).as_bytes())?;
     write_new(&out.join(PAYLOAD_COPY), plan_bytes)
 }
 
 /// Writes a new file: one that is there already is an error, not replaced.
-fn write_new(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+pub fn write_new(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     use std::io::Write;
     std::fs::OpenOptions::new()
         .write(true)

@@ -373,7 +373,7 @@ pub enum Error {
     MacosBinary { found: String },
 
     #[error(
-        "the payload lacks {missing:?} and holds {extra:?}; it must hold the archives that plan.json names, tadoru-install.sh, SHA256SUMS, plan.json and the image alone"
+        "the payload lacks {missing:?} and holds {extra:?}; it must hold the archives that plan.json names, tadoru-install.sh, tadoru-image-digest.txt, SHA256SUMS, plan.json and the image alone"
     )]
     PayloadFiles {
         missing: Vec<String>,
@@ -390,7 +390,7 @@ pub enum Error {
     },
 
     #[error(
-        "SHA256SUMS of the payload is not the list of the sums of its two archives and its install script"
+        "SHA256SUMS of the payload is not the list of the sums of its archives, its install script and tadoru-image-digest.txt"
     )]
     PayloadSums,
 
@@ -398,6 +398,11 @@ pub enum Error {
         "SHA256SUMS of the payload has the SHA-256 {found}, and the build job gave {expected}; the payload is not the one that the build wrote"
     )]
     PayloadSumsDigest { found: String, expected: String },
+
+    #[error(
+        "tadoru-image-digest.txt of the payload does not hold the one line {expected}, which names the image of the payload"
+    )]
+    ImageDigestFile { expected: String },
 
     #[error(
         "{name} in the {target} archive differs from {path} of the planned commit; the payload is not the one that the build wrote"

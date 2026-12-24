@@ -199,7 +199,8 @@ which `SHA256SUMS` does not list.
 | `tadoru-<version>-linux-arm64.tar.gz` | The same for 64-bit ARM, such as a Raspberry Pi with a 64-bit system              |
 | `tadoru-<version>-macos-arm64.tar.gz` | The binary for a Mac with Apple silicon, and `LICENSE`. From 0.1.0-alpha.2 on     |
 | `tadoru-install.sh`                   | The install script of the release. A release made before it has none              |
-| `SHA256SUMS`                          | The SHA-256 of each archive, and of the install script `tadoru-install.sh`        |
+| `tadoru-image-digest.txt`             | The digest of the container image. The first releases have none                   |
+| `SHA256SUMS`                          | The SHA-256 of each file above                                                    |
 
 The binary of a release holds the web console. You turn the console on with a setting, and
 [Console and remote API](console.md) says how. The image of the release is
@@ -278,7 +279,7 @@ read it, compare it, and use it again for the removal.
 
 `SHA256SUMS` proves that a download is whole, not who made it. GitHub also keeps build provenance
 statements for each release, with the attestations of the repository: one for the archives,
-`tadoru-install.sh` and `SHA256SUMS`, and one for the image. They are not files of the release. A
+`tadoru-install.sh`, `tadoru-image-digest.txt` and `SHA256SUMS`, and one for the image. They are not files of the release. A
 statement is the word of a run of the release workflow of this repository, at the commit that it
 names, about those bytes. A release made before the statements has none, and the check fails for it.
 
@@ -299,6 +300,9 @@ gh attestation verify oci://ghcr.io/bitcldr/tadoru:0.2.0 -R bitcldr/tadoru \
   --signer-workflow bitcldr/tadoru/.github/workflows/release.yml \
   --source-ref refs/tags/v0.2.0 --source-digest "$commit"
 ```
+
+`tadoru-image-digest.txt` names the image too, as `ghcr.io/bitcldr/tadoru@sha256:<digest>`. Compare it
+with the digest of the image that you pull. To pull exactly that image, use this name in place of the tag.
 
 Each command must end with exit code 0. If one fails, do not install the file. The first command
 takes the commit from the tag, so the check holds a file to the tag. To hold it to a commit that you
