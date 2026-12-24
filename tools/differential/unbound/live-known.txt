@@ -1,0 +1,7 @@
+# The known differences of `run.sh --unbound`, in the form of scratch-known.txt: a name, a type, the
+# outcome of this server, the outcome of Unbound, and the reason. Once the two agree, the line is stale
+# and fails the run.
+
+ed448.extended-dns-errors.com.              A  NOERROR  NOERROR+ad  this server has no Ed448, so the zone counts as unsigned (RFC 4035 section 5.2)
+rsasha1.extended-dns-errors.com.            A  NOERROR  NOERROR+ad  dnssec_sha1 is insecure by default, so a zone signed only with SHA-1 counts as unsigned
+rsasha1-nsec3-sha1.extended-dns-errors.com. A  NOERROR  NOERROR+ad  dnssec_sha1 is insecure by default, so a zone signed only with SHA-1 counts as unsigned

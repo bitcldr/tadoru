@@ -653,9 +653,8 @@ fn unbound_lines(file: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// `compare.py` of the runs against Unbound, over the saved answers `saved` and the files given. It
-/// answers with the exit status and what the run printed.
-fn judged(names: &str, known: &str, saved: &str) -> (Option<i32>, String) {
+/// An empty directory for one run of the comparison with Unbound.
+fn unbound_scratch() -> std::path::PathBuf {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static RUN: AtomicUsize = AtomicUsize::new(0);
     let directory = std::env::temp_dir().join(format!(
@@ -664,10 +663,29 @@ fn judged(names: &str, known: &str, saved: &str) -> (Option<i32>, String) {
         RUN.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&directory).expect("a scratch directory");
+    directory
+}
+
+/// `compare.py` of the runs against Unbound, over the saved answers `saved` and the files given. It
+/// answers with the exit status and what the run printed.
+fn judged(names: &str, known: &str, saved: &str) -> (Option<i32>, String) {
+    judged_with(names, known, saved, None, &[])
+}
+
+/// [`judged`] with a popularity list and more options.
+fn judged_with(
+    names: &str,
+    known: &str,
+    saved: &str,
+    popular: Option<&str>,
+    more: &[&str],
+) -> (Option<i32>, String) {
+    let directory = unbound_scratch();
     for (file, text) in [("names", names), ("known", known), ("saved", saved)] {
         std::fs::write(directory.join(file), text).expect("a file of the run");
     }
-    let output = Command::new("python3")
+    let mut command = Command::new("python3");
+    command
         .arg("-I")
         .arg(fixture().join("unbound/compare.py"))
         .arg("--names")
@@ -676,15 +694,23 @@ fn judged(names: &str, known: &str, saved: &str) -> (Option<i32>, String) {
         .arg(directory.join("known"))
         .arg("--replay")
         .arg(directory.join("saved"))
-        .output()
-        .expect("python3 runs");
+        .args(more);
+    if let Some(list) = popular {
+        std::fs::write(directory.join("popular"), list).expect("a popularity list");
+        command.arg("--popular").arg(directory.join("popular"));
+    }
+    let output = command.output().expect("python3 runs");
     std::fs::remove_dir_all(&directory).expect("the scratch is removed");
-    let said = format!(
+    (output.status.code(), printed(&output))
+}
+
+/// What a run printed on both of its outputs.
+fn printed(output: &std::process::Output) -> String {
+    format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
-    );
-    (output.status.code(), said)
+    )
 }
 
 /// Each question against Unbound reads, and has either the outcome that both servers must give or a
@@ -787,7 +813,7 @@ fn the_comparison_with_unbound_fails_for_each_kind_of_difference() {
         ("1 a.test. A NOERROR NOERROR", 1, "WRONG   1 a.test. A"),
         // The second pass counts as the first does.
         (
-            "1 a.test. A NOERROR+ad NOERROR+ad\n2 a.test. A NOERROR+ad NOERROR",
+            "1 a.test. A NOERROR+ad NOERROR+ad\n2 a.test. A NOERROR+ad NOERROR\n2 b.test. A NOERROR NOERROR+ad",
             1,
             "DIFFER  2 a.test. A",
         ),
@@ -848,7 +874,62 @@ fn a_known_difference_covers_its_pair_alone_and_goes_stale() {
     }
     let (got, said) = judged(names, good, "1 b.test. A NOERROR NOERROR\n");
     assert_eq!(got, Some(2), "a question with no saved answer: {said}");
-    assert!(said.contains("holds no answer to a.test. A"), "{said}");
+    assert!(
+        said.contains("pass 1 holds no answer to a.test. A"),
+        "{said}"
+    );
+}
+
+/// A saved run is judged only as a whole. A file that stops inside a pass, that lacks a pass, or that
+/// holds a word that is no outcome is refused before any answer is judged.
+#[test]
+fn a_saved_run_that_is_not_whole_is_refused() {
+    let names = "a.test. A NOERROR\nb.test. A\n";
+    let first = "1 a.test. A NOERROR NOERROR\n1 b.test. A NOERROR NOERROR\n";
+    let second = "2 a.test. A NOERROR NOERROR\n2 b.test. A NOERROR NOERROR\n";
+    let (status, said) = judged(names, "", &format!("{first}{second}"));
+    assert_eq!(status, Some(0), "{said}");
+    assert!(said.contains("4 of 4 answers pass"), "{said}");
+    for (saved, says) in [
+        (
+            format!("{first}2 a.test. A NOERROR NOERROR\n"),
+            "pass 2 holds no answer to b.test. A",
+        ),
+        (second.to_string(), "pass 1 holds no answer to a.test. A"),
+        (
+            format!("{first}{}", second.replace("2 ", "3 ")),
+            "pass 2 holds no answer to a.test. A",
+        ),
+        (
+            format!("{first}1 a.test. A NOERROR NOERROR\n"),
+            "pass 1 holds a.test. A twice",
+        ),
+        (String::new(), "pass 1 holds no answer to a.test. A"),
+        (
+            first.replace("b.test. A NOERROR NOERROR", "b.test. A NOERR NOERR"),
+            "NOERR is not an outcome",
+        ),
+        (
+            first.replace("b.test. A NOERROR NOERROR", "b.test. A NOERROR nothing"),
+            "nothing is not an outcome",
+        ),
+        (
+            first.replace("1 b.test.", "0 b.test."),
+            "a line is a pass, a name",
+        ),
+    ] {
+        let (status, said) = judged(names, "", &saved);
+        assert_eq!(status, Some(2), "{saved}: {said}");
+        assert!(said.contains(says), "{saved}: {said}");
+        assert!(!said.contains("answers pass"), "{saved}: {said}");
+    }
+    // No answer is a word of the record, and fails as a difference.
+    let (status, said) = judged(
+        names,
+        "",
+        &first.replace("b.test. A NOERROR", "b.test. A none"),
+    );
+    assert_eq!(status, Some(1), "{said}");
 }
 
 /// `root-anchors.txt` holds the keys that this server has built in. A scratch run marks these as
@@ -993,4 +1074,259 @@ fn the_unbound_forms_are_wired_and_their_files_read() {
                 .any(|zone| line.contains(&format!(".{zone}. ")))),
         "control.txt has a line of another zone"
     );
+}
+
+/// The files of the live form read and pass where both servers give what the files say. A line with
+/// no outcome and no known difference asks for agreement alone, and few lines do. The list asks for a
+/// zone of each algorithm and for zones that must fail.
+#[test]
+fn the_live_files_pass_the_comparison_that_reads_them() {
+    let read =
+        |file: &str| std::fs::read_to_string(fixture().join("unbound").join(file)).expect(file);
+    let differences = unbound_lines("live-known.txt");
+    let lines = unbound_lines("live-names.txt");
+    let mut saved = String::new();
+    for words in &lines {
+        assert!(
+            Name::from_text(&words[0]).is_some() && RecordType::parse(&words[1]).is_some(),
+            "{words:?} is not a question"
+        );
+        let (ours, theirs) = match differences.iter().find(|line| line[..2] == words[..2]) {
+            Some(line) => (line[2].as_str(), line[3].as_str()),
+            None => {
+                let both = words.get(2).map_or("NOERROR", String::as_str);
+                (both, both)
+            }
+        };
+        saved.push_str(&format!("1 {} {} {ours} {theirs}\n", words[0], words[1]));
+    }
+    let (status, said) = judged(&read("live-names.txt"), &read("live-known.txt"), &saved);
+    assert_eq!(status, Some(0), "{said}");
+
+    let expects = |name: &str, outcome: &str| {
+        lines
+            .iter()
+            .any(|words| words[0] == name && words.get(2).is_some_and(|has| has == outcome))
+    };
+    for algorithm in [
+        "rsasha256",
+        "rsasha512",
+        "ecdsap256sha256",
+        "ecdsap384sha384",
+        "ed25519",
+    ] {
+        let name = format!("{algorithm}.extended-dns-errors.com.");
+        assert!(expects(&name, "NOERROR+ad"), "{name} is not asked for AD");
+    }
+    for name in ["dnssec-failed.org.", "brokendnssec.net."] {
+        assert!(expects(name, "SERVFAIL"), "{name} is not asked to fail");
+    }
+}
+
+/// The live form is parsed and written up, and no workflow runs it, since its result depends on
+/// zones of other people. Its options stop a run of another form.
+#[test]
+fn the_live_form_is_wired_and_no_workflow_runs_it() {
+    let tools = fixture();
+    let run = std::fs::read_to_string(tools.join("run.sh")).expect("run.sh");
+    assert!(run.contains("--unbound) form \"$1\"; UNBOUND_RUN=live; shift ;;"));
+    let readme = std::fs::read_to_string(tools.join("README.md")).expect("README.md");
+    assert!(readme.contains("run.sh --unbound --popular LIST.csv --record outcomes.txt\n"));
+    for entry in std::fs::read_dir(workspace().join(".github/workflows")).expect("the workflows") {
+        let path = entry.expect("a workflow").path();
+        let text = std::fs::read_to_string(&path).expect("a workflow");
+        assert!(
+            !text
+                .split_whitespace()
+                .any(|word| word.trim_matches(['"', '\'']) == "--unbound"),
+            "{} runs the live form",
+            path.display()
+        );
+    }
+    for option in ["--popular", "--record"] {
+        let output = Command::new("bash")
+            .arg(tools.join("run.sh"))
+            .args(["--unbound-scratch", option, "file"])
+            .output()
+            .expect("bash runs");
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(
+            printed(&output).contains("options of --unbound"),
+            "{output:?}"
+        );
+    }
+}
+
+/// A popularity list reads in both of its forms. Its names come after those of the names file, a name
+/// that is in both keeps its outcome, and a name that is there twice is asked once. A line that is not
+/// a domain stops the run, so no line reaches `dig` as anything but a name.
+#[test]
+fn a_popularity_list_adds_its_first_names() {
+    let names = "a.test. A SERVFAIL\n";
+    let fails = "1 a.test. A SERVFAIL SERVFAIL\n";
+    let whole =
+        format!("{fails}1 b.test. A NOERROR+ad NOERROR+ad\n1 xn--c-1ga.test. A NOERROR NOERROR\n");
+    for list in [
+        "1,b.test\r\n2,a.test\r\n3,xn--c-1ga.test\r\n4,d.test\r\n",
+        "B.test\na.test\nb.test\nxn--c-1ga.test\nd.test\n",
+    ] {
+        let (status, said) = judged_with(names, "", &whole, Some(list), &["--top", "3"]);
+        assert_eq!(status, Some(0), "{list}: {said}");
+        for says in [
+            "the first 3 names of ",
+            "  this server: NOERROR 1, NOERROR+ad 1, SERVFAIL 1\n",
+            "  Unbound: NOERROR 1, NOERROR+ad 1, SERVFAIL 1\n",
+            "3 of 3 answers pass, over 3 questions",
+        ] {
+            assert!(said.contains(says), "{list}: {said}");
+        }
+    }
+    // A difference on a popular name fails the run as any other does.
+    let differs = format!("{fails}1 b.test. A SERVFAIL NOERROR\n");
+    let (status, said) = judged_with(names, "", &differs, Some("b.test\n"), &[]);
+    assert_eq!(status, Some(1), "{said}");
+    assert!(said.contains("DIFFER  1 b.test. A"), "{said}");
+
+    // The outcome of the names file still holds for a name that is in both.
+    let wrong = "1 a.test. A NOERROR NOERROR\n";
+    let (status, said) = judged_with(names, "", wrong, Some("a.test\n"), &[]);
+    assert_eq!(status, Some(1), "{said}");
+    assert!(said.contains("WRONG   1 a.test. A"), "{said}");
+
+    for bad in [
+        "",
+        "rank,domain\n1,b.test\n",
+        "1,2,b.test\n",
+        "b.test\n\n",
+        "-x.test\n",
+        "@127.0.0.1\n",
+        "b test\n",
+        "b..test\n",
+        "b.test.\n",
+        &format!("{}.test\n", "b".repeat(64)),
+    ] {
+        let (status, said) = judged_with(names, "", fails, Some(bad), &[]);
+        assert_eq!(status, Some(2), "{bad:?}: {said}");
+        assert!(said.contains("domain"), "{bad:?}: {said}");
+    }
+}
+
+/// `compare.py` against a `dig` of the test. This server gives `late.test.` SERVFAIL once and then
+/// NOERROR, `never.test.` always SERVFAIL, and any other name NOERROR. Unbound gives NOERROR.
+/// It answers with the exit status, what the run printed, what it recorded, and each question to this
+/// server in order.
+fn asked_again(more: &[&str]) -> (Option<i32>, String, String, Vec<String>) {
+    let directory = unbound_scratch();
+    std::fs::write(
+        directory.join("names"),
+        "sound.test. A NOERROR\nlate.test. A NOERROR\nnever.test. A\nlast.test. A NOERROR\n",
+    )
+    .expect("the names");
+    std::fs::write(directory.join("known"), "").expect("no known difference");
+    std::fs::write(
+        directory.join("fake"),
+        r#"#!/bin/sh
+code=NOERROR
+if [ "$1" = "@127.0.0.1" ]; then
+	echo "$5" >>"$FAKE/asked"
+	case "$5" in
+	late.test.) [ -e "$FAKE/late" ] || code=SERVFAIL; : >"$FAKE/late" ;;
+	never.test.) code=SERVFAIL ;;
+	esac
+fi
+echo ";; ->>HEADER<<- opcode: QUERY, status: $code, id: 1"
+echo ";; flags: qr rd ra; QUERY: 1, ANSWER: 0, AUTHORITY: 0, ADDITIONAL: 0"
+"#,
+    )
+    .expect("the text of the fake");
+    // The shell makes the program. A file that this process had open to write could not start while
+    // another test forks.
+    let output = Command::new("sh")
+        .arg("-c")
+        .arg(r#"mkdir "$FAKE/bin" && cp "$FAKE/fake" "$FAKE/bin/dig" && chmod 700 "$FAKE/bin/dig" && PATH="$FAKE/bin:$PATH" && exec python3 -I "$@""#)
+        .arg("sh")
+        .arg(fixture().join("unbound/compare.py"))
+        .args(["--ours", "127.0.0.1:1", "--theirs", "127.0.0.2:1", "--passes", "1", "--pause", "0"])
+        .arg("--names")
+        .arg(directory.join("names"))
+        .arg("--known")
+        .arg(directory.join("known"))
+        .arg("--record")
+        .arg(directory.join("record"))
+        .args(more)
+        .env("FAKE", &directory)
+        .output()
+        .expect("sh runs");
+    let recorded = std::fs::read_to_string(directory.join("record")).unwrap_or_default();
+    let asked = std::fs::read_to_string(directory.join("asked"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    std::fs::remove_dir_all(&directory).expect("the scratch is removed");
+    (output.status.code(), printed(&output), recorded, asked)
+}
+
+/// A question that does not pass is asked again up to `--tries`, and one that passes is not. An answer
+/// that passed on a later try alone is named, and one that never passes still fails. Without the
+/// option each question is asked once, as the scratch forms ask.
+#[test]
+fn only_a_question_that_fails_is_asked_again_and_the_report_names_it() {
+    let (status, said, recorded, asked) = asked_again(&[]);
+    assert_eq!(status, Some(1), "{said}");
+    assert_eq!(
+        asked,
+        ["sound.test.", "late.test.", "never.test.", "last.test."]
+    );
+    assert!(said.contains("DIFFER  1 late.test. A"), "{said}");
+    assert!(!said.contains("later try"), "{said}");
+    assert!(said.contains("2 of 4 answers pass"), "{said}");
+    assert!(
+        recorded.contains("1 late.test. A SERVFAIL NOERROR\n"),
+        "{recorded}"
+    );
+
+    let (status, said, recorded, asked) = asked_again(&["--tries", "3"]);
+    assert_eq!(status, Some(1), "{said}");
+    assert_eq!(
+        asked,
+        [
+            "sound.test.",
+            "late.test.",
+            "never.test.",
+            "last.test.",
+            "late.test.",
+            "never.test.",
+            "never.test.",
+        ]
+    );
+    assert!(
+        said.contains(
+            "1 answers passed on a later try alone:\n  1 late.test. A, on try 2\n\n3 of 4 answers pass"
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains("DIFFER  1 never.test. A: this server SERVFAIL, Unbound NOERROR"),
+        "{said}"
+    );
+    // Each question has one line in the record, with its last outcome, so a replay judges the same.
+    let mut lines: Vec<&str> = recorded.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            "1 last.test. A NOERROR NOERROR",
+            "1 late.test. A NOERROR NOERROR",
+            "1 never.test. A SERVFAIL NOERROR",
+            "1 sound.test. A NOERROR NOERROR",
+        ]
+    );
+
+    // Several questions at once give the same verdicts.
+    let (status, said, _, mut asked) = asked_again(&["--tries", "3", "--jobs", "4"]);
+    asked.sort_unstable();
+    assert_eq!(status, Some(1), "{said}");
+    assert_eq!(asked.len(), 7, "{asked:?}");
+    assert!(said.contains("3 of 4 answers pass"), "{said}");
 }

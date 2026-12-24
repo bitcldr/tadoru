@@ -525,8 +525,38 @@ line fails the run as `STALE`, so it cannot outlive its reason.
 the response code differs. The exit status is 0 where the comparison fails on exactly the lines of
 `unbound/control.txt`.
 
+### The names of the Internet
+
+```bash
+./tools/differential/run.sh --unbound --popular LIST.csv --record outcomes.txt
+```
+
+`--unbound` compares the two servers in the same way on the DNS of the Internet. It needs a host that can
+send DNS queries out over IPv4. It asks a root server first, and stops where none answers. No workflow runs
+it, because its result depends on zones that other people change.
+
+- Both servers walk from their built-in root hints and trust the two keys of `unbound/root-anchors.txt`.
+  Both use IPv4 alone.
+- Unbound runs on a Docker network of its own. Its port is published on `127.0.0.1` alone, and the run
+  stops where Docker shows another address. This server listens on loopback alone.
+- The names are those of `unbound/live-names.txt`: signed zones, broken zones, and one zone for each
+  algorithm. The differences with a reason are in `unbound/live-known.txt`.
+- `--popular FILE` adds the A records of the first 1000 names of a popularity list, or of the first `--top`.
+  Each line is `DOMAIN` or `RANK,DOMAIN`. You bring the list, because the repository holds no copy of one. The
+  report gives the SHA-256 of the file, so a later run can use the same one. These names have no expected
+  outcome, so the two servers only have to agree.
+- A server of the Internet can fail for a moment. So both servers are asked again, up to three times and 10
+  seconds apart, where a question does not pass. Each server holds a failure for 5 seconds here, so a new
+  try is a new walk.
+- The report lists each answer that passed on a later try alone. Read that list. A server that always fails
+  on its first answer looks the same as a zone that failed for a moment.
+- `--record FILE` keeps each pair of outcomes.
+
+The exit status is 0 where each answer passes, 1 where one does not, and 2 where the run could not compare.
+
 `compare.py --record FILE` keeps the outcomes of a run, and `--replay FILE` judges such a file and asks
-nobody. `tadoru/tests/differential.rs` tests the comparison that way.
+nobody. It refuses a file in which a pass lacks a question, because that run stopped early.
+`tadoru/tests/differential.rs` tests the comparison that way.
 
 ## The zone with an ANAME
 
@@ -568,6 +598,7 @@ records file, and holds it to what the zone reader finds.
 | `unbound/root-anchors.txt` | The keys of the real root that are built into this server       |
 | `unbound/compare.py` | Asks both servers and compares the response code and the AD bit      |
 | `unbound/scratch-names.txt`, `unbound/scratch-known.txt` | The questions, and the differences with a reason |
+| `unbound/live-names.txt`, `unbound/live-known.txt` | The same for `--unbound` |
 | `unbound/control.txt` | The lines that must fail in `--unbound-control`                     |
 | `local-root/questions.txt` | The questions of `--local-root`: absolute names, each with `do tcp` |
 

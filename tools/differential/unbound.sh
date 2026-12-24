@@ -1,10 +1,11 @@
 # shellcheck shell=bash
-# The --unbound-scratch run of run.sh and its control: this server and Unbound resolve and validate
-# the same names, from the same root anchor, and must agree in the response code and the AD bit.
+# The forms of run.sh with Unbound: this server and Unbound resolve and validate the same names, from
+# the same root anchor, and must agree in the response code and the AD bit. --unbound-scratch and its
+# control walk a scratch tree. --unbound walks the DNS of the Internet.
 # run.sh reads this file, bind-primary.sh and local-root.sh, whose helpers it uses, and calls
 # unbound_run once the options are known. It needs the variables of run.sh: here, BINARY, OURS, BASE,
-# IMAGE, CONTAINER, ROOT_CONTAINERS, ROOT_NETWORK, SCRATCH, PID, WAIT, and UNBOUND_RUN: `scratch`, or
-# `control`. tools/differential/README.md says what each step checks.
+# IMAGE, CONTAINER, ROOT_CONTAINERS, ROOT_NETWORK, SCRATCH, PID, WAIT, THEIRS, POPULAR, TOP,
+# RECORD, and UNBOUND_RUN: `scratch`, `control` or `live`. tools/differential/README.md says what each step checks.
 #
 # The tree is a signed root, three TLDs and the zones below them, which unbound/zones.sh makes. Three
 # containers of BIND serve it, one for each level, so each cut is a referral. They and Unbound run on
@@ -19,6 +20,14 @@ UNBOUND_ADDRESS=192.0.2.10
 # The zones that the Unbound of the control does not validate: one that is Secure, and one whose
 # signatures are past their time.
 UNVALIDATED=(ed25519.org expired.com)
+# The root servers that the live form asks before it starts anything: a, b and k.
+REAL_ROOTS=(198.41.0.4 170.247.170.2 193.0.14.129)
+# How often the live form asks a question that does not pass, the seconds between two tries, how many
+# questions are open at once, and how long each server holds a failure, which is less than the wait.
+TRIES=3
+PAUSE=10
+JOBS=8
+FAILURE_TTL=5
 
 # The named.conf of an authority of the tree, for the zones given. It logs each query.
 write_tree_conf() {
@@ -49,16 +58,18 @@ write_tree_conf() {
 	chmod 644 "$file"
 }
 
-# The configuration of Unbound for the scratch tree. aggressive-nsec is on, as aggressive_nsec is in
-# this server by default. The rest are the defaults of Unbound, apart from where it listens.
+# The configuration of Unbound, for clients of the network SUBNET. aggressive-nsec is on, as
+# aggressive_nsec is in this server by default. The live form walks from the root hints that are built
+# into Unbound, and holds an answer that fails for less time than compare.py waits to ask again. The
+# rest are the defaults of Unbound, apart from where it listens.
 write_unbound_conf() {
-	local zone
+	local subnet=$1 zone
 	{
 		echo 'server:'
 		echo '    interface: 0.0.0.0'
 		echo '    port: 53'
 		echo '    do-ip6: no'
-		echo "    access-control: $ROOT_SUBNET allow"
+		echo "    access-control: $subnet allow"
 		echo '    username: "unbound"'
 		echo '    chroot: ""'
 		echo '    directory: "/etc/unbound"'
@@ -68,7 +79,11 @@ write_unbound_conf() {
 		echo '    val-log-level: 2'
 		echo '    module-config: "validator iterator"'
 		echo '    aggressive-nsec: yes'
-		echo '    root-hints: "/run-files/hints"'
+		if [ "$UNBOUND_RUN" = live ]; then
+			echo "    val-bogus-ttl: $FAILURE_TTL"
+		else
+			echo '    root-hints: "/run-files/hints"'
+		fi
 		echo '    trust-anchor-file: "/run-files/anchor.key"'
 		if [ "$UNBOUND_RUN" = control ]; then
 			for zone in "${UNVALIDATED[@]}"; do echo "    domain-insecure: \"$zone.\""; done
@@ -101,12 +116,14 @@ trusted_tags() {
 print(" ".join(str(tag) for tag in sorted(json.load(sys.stdin)["dnssec"]["anchors"]["trusted"])))'
 }
 
-# The two images: BIND, for the tree, and Unbound with the signer.
+# The images: Unbound with the signer, and BIND, which serves the tree.
 unbound_images() {
 	local build
-	build=(docker build -q -t "$IMAGE")
-	[ -n "$BASE" ] && build+=(--build-arg "BASE=$BASE")
-	"${build[@]}" "$here/bind" >/dev/null || die "the image of BIND did not build"
+	if [ "$UNBOUND_RUN" != live ]; then
+		build=(docker build -q -t "$IMAGE")
+		[ -n "$BASE" ] && build+=(--build-arg "BASE=$BASE")
+		"${build[@]}" "$here/bind" >/dev/null || die "the image of BIND did not build"
+	fi
 	docker build -q -t "$UNBOUND_IMAGE" "$UNBOUND_FILES" >/dev/null || die "the image of Unbound did not build"
 }
 
@@ -155,7 +172,7 @@ start_tree() {
 start_unbound() {
 	mkdir -p "$SCRATCH/unbound"
 	cp "$SCRATCH/tree/anchor.key" "$SCRATCH/unbound/anchor.key"
-	write_unbound_conf
+	write_unbound_conf "$ROOT_SUBNET"
 	docker run -d --name "$CONTAINER" --network "$ROOT_NETWORK" --ip "$UNBOUND_ADDRESS" \
 		-v "$SCRATCH/unbound/run.conf:/etc/unbound/run.conf:ro" -v "$SCRATCH/unbound:/run-files:ro" \
 		"$UNBOUND_IMAGE" >/dev/null || fail "Unbound did not start"
@@ -163,25 +180,62 @@ start_unbound() {
 	echo "Unbound: $(docker exec "$CONTAINER" unbound -V | head -1), at $UNBOUND_ADDRESS"
 }
 
-# This server, on loopback alone, which walks from the root of the tree. It trusts the keys of the file
-# that Unbound trusts and not the built-in keys of the real root. The run stops where its health report
-# names other keys.
+# Whether this host can ask a root server of the Internet over UDP.
+root_servers_answer() {
+	local at
+	for at in "${REAL_ROOTS[@]}"; do
+		if authority_answers "$at" .; then return 0; fi
+	done
+	return 1
+}
+
+# Unbound on a network of its own, which has a route out, with its port published on 127.0.0.1 alone.
+start_live_unbound() {
+	local subnet published
+	mkdir -p "$SCRATCH/unbound"
+	cp "$UNBOUND_FILES/root-anchors.txt" "$SCRATCH/unbound/anchor.key"
+	ROOT_NETWORK="tadoru-differential-live-$$"
+	docker network create "$ROOT_NETWORK" >/dev/null || die "the network $ROOT_NETWORK did not start"
+	subnet=$(docker network inspect -f '{{(index .IPAM.Config 0).Subnet}}' "$ROOT_NETWORK") ||
+		die "the network $ROOT_NETWORK has no subnet"
+	write_unbound_conf "$subnet"
+	docker run -d --name "$CONTAINER" --network "$ROOT_NETWORK" \
+		-p "127.0.0.1:$THEIRS:53/udp" -p "127.0.0.1:$THEIRS:53/tcp" \
+		-v "$SCRATCH/unbound/run.conf:/etc/unbound/run.conf:ro" -v "$SCRATCH/unbound:/run-files:ro" \
+		"$UNBOUND_IMAGE" >/dev/null || fail "Unbound did not start"
+	published=$(docker port "$CONTAINER") || fail "Unbound is gone"
+	if grep -v -- "-> 127\.0\.0\.1:$THEIRS\$" <<<"$published" >&2; then
+		fail "Unbound publishes a port beyond 127.0.0.1:$THEIRS"
+	fi
+	wait_for "$WAIT" resolver_answers 127.0.0.1 "$THEIRS" ||
+		fail "Unbound does not answer on 127.0.0.1:$THEIRS, so its container cannot ask the root servers"
+	echo "Unbound: $(docker exec "$CONTAINER" unbound -V | head -1), on 127.0.0.1:$THEIRS"
+}
+
+# This server, on loopback alone. It trusts the keys of the file that Unbound trusts. In a scratch
+# form it walks from the root of the tree, and does not trust the built-in keys of the real root. The
+# run stops where its health report names other keys.
 start_validating() {
-	local tags trusted
+	local tags trusted removed=()
 	mkdir -p "$SCRATCH/config" "$SCRATCH/state" "$SCRATCH/run"
 	printf 'listen = ["127.0.0.1:%s"]\nallow_recursion = ["127.0.0.0/8", "::1/128"]\nmetrics_listen = ""\nclock_grace_minutes = 0\n' \
 		"$OURS" >"$SCRATCH/config/node.toml"
 	{
 		echo 'resolution = "recurse"'
-		echo "root_hints = [\"${TREE[0]}\"]"
+		if [ "$UNBOUND_RUN" = live ]; then
+			echo "failure_ttl = $FAILURE_TTL"
+		else
+			echo "root_hints = [\"${TREE[0]}\"]"
+		fi
 		echo 'ipv6 = "disabled"'
 		# One client asks every question from one address.
 		echo 'rate_queries_per_minute = 0'
 		echo 'rate_resolutions_per_minute = 0'
 		echo 'rate_resolutions_in_flight = 0'
 	} >"$SCRATCH/config/server.toml"
+	[ "$UNBOUND_RUN" = live ] || removed=(--removed "$UNBOUND_FILES/root-anchors.txt")
 	tags=$(python3 -I "$UNBOUND_FILES/anchors.py" --keys "$SCRATCH/unbound/anchor.key" \
-		--removed "$UNBOUND_FILES/root-anchors.txt" --out "$SCRATCH/state/trust-anchors.toml") || die "the root anchor does not read"
+		${removed[@]+"${removed[@]}"} --out "$SCRATCH/state/trust-anchors.toml") || die "the root anchor does not read"
 	"$BINARY" --config-dir "$SCRATCH/config" --state-dir "$SCRATCH/state" \
 		--runtime-dir "$SCRATCH/run" >"$SCRATCH/tadoru.log" 2>&1 &
 	PID=$!
@@ -191,7 +245,7 @@ start_validating() {
 	trusted=$(trusted_tags) || fail "this server gives no health report"
 	[ "$trusted" = "$tags" ] ||
 		fail "this server trusts the root keys '$trusted', and the anchor of Unbound is '$tags'"
-	echo "both trust the root key $tags"
+	echo "both trust the root keys: $tags"
 }
 
 # Each server took the answers from the tree: the authority of the lowest level has a query for a www
@@ -207,9 +261,35 @@ both_asked_the_tree() {
 	echo "the authority at ${TREE[2]} has queries from both servers"
 }
 
+# The live form: the names of live-names.txt, and the top of the popularity list that the operator gives.
+live_run() {
+	local compared=0 more=()
+	[ -z "$POPULAR" ] || [ -r "$POPULAR" ] || die "$POPULAR does not read"
+	root_servers_answer ||
+		die "no root server answers this host over UDP (${REAL_ROOTS[*]}). --unbound needs a host that can send DNS queries to the Internet"
+	unbound_images
+	start_live_unbound
+	start_validating
+	[ -z "$POPULAR" ] || more+=(--popular "$POPULAR" --top "$TOP")
+	[ -z "$RECORD" ] || more+=(--record "$RECORD")
+	echo
+	python3 "$UNBOUND_FILES/compare.py" --ours "127.0.0.1:$OURS" --theirs "127.0.0.1:$THEIRS" \
+		--names "$UNBOUND_FILES/live-names.txt" --known "$UNBOUND_FILES/live-known.txt" \
+		--tries "$TRIES" --pause "$PAUSE" --jobs "$JOBS" ${more[@]+"${more[@]}"} || compared=$?
+	echo
+	kill -0 "$PID" 2>/dev/null || fail "this server stopped"
+	[ "$compared" -ne 2 ] || die "compare.py stopped before it judged the answers"
+	# The answers are the report here. The logs of the two servers would hide it.
+	[ "$compared" -eq 0 ] || exit 1
+}
+
 unbound_run() {
 	local compared=0 published
 	command -v curl >/dev/null || die "curl is needed to read this server over its socket"
+	if [ "$UNBOUND_RUN" = live ]; then
+		live_run
+		return
+	fi
 	unbound_images
 	start_tree
 	start_unbound

@@ -1,0 +1,96 @@
+# The questions of `run.sh --unbound` to the DNS of the Internet: a name, a type, and the outcome that
+# both servers must give. A line with no outcome asks for agreement alone, unless its pair is in
+# live-known.txt. The popularity list that an operator gives comes after these.
+#
+# The names of extended-dns-errors.com and what each zone holds are from the list that the project
+# publishes on its site, read on 2026-12-23. An outcome here follows from the setup that the site gives
+# and from the RFCs. If the owner of a zone changes it, change its line.
+
+# The top, and zones that are signed, not signed, and broken.
+.                                                     NS     NOERROR+ad
+.                                                     DNSKEY NOERROR+ad
+no-such-tld-7f3a.                                     A      NXDOMAIN+ad
+isc.org.                                              A      NOERROR+ad
+ietf.org.                                             A      NOERROR+ad
+extended-dns-errors.com.                              SOA    NOERROR+ad
+valid.extended-dns-errors.com.                        A      NOERROR+ad
+unsigned.extended-dns-errors.com.                     A      NOERROR
+dnssec-failed.org.                                    A      SERVFAIL
+brokendnssec.net.                                     A      SERVFAIL
+
+# A key set that a client asks for before any other name of its zone.
+nlnetlabs.nl.                                         DNSKEY NOERROR+ad
+
+# One zone for each algorithm.
+rsamd5.extended-dns-errors.com.                       A
+dsa.extended-dns-errors.com.                          A
+dsa-nsec3-sha1.extended-dns-errors.com.               A
+rsasha1.extended-dns-errors.com.                      A
+rsasha1-nsec3-sha1.extended-dns-errors.com.           A
+rsasha256.extended-dns-errors.com.                    A      NOERROR+ad
+rsasha512.extended-dns-errors.com.                    A      NOERROR+ad
+ecdsap256sha256.extended-dns-errors.com.              A      NOERROR+ad
+ecdsap384sha384.extended-dns-errors.com.              A      NOERROR+ad
+ed25519.extended-dns-errors.com.                      A      NOERROR+ad
+ed448.extended-dns-errors.com.                        A
+
+# The DS set at the parent. A set that holds only a digest type or an algorithm that nobody knows makes
+# the zone count as unsigned (RFC 4035 section 5.2).
+no-ds.extended-dns-errors.com.                        A      NOERROR
+ds-bad-tag.extended-dns-errors.com.                   A      SERVFAIL
+ds-bogus-digest-value.extended-dns-errors.com.        A      SERVFAIL
+ds-unassigned-digest-algo.extended-dns-errors.com.    A      NOERROR
+ds-unassigned-key-algo.extended-dns-errors.com.       A      NOERROR
+ds-reserved-key-algo.extended-dns-errors.com.         A      NOERROR
+ds-bad-key-algo.extended-dns-errors.com.              A
+
+# The key set of the zone.
+no-zsk.extended-dns-errors.com.                       A      SERVFAIL
+no-ksk.extended-dns-errors.com.                       A      SERVFAIL
+no-dnskey.extended-dns-errors.com.                    A      SERVFAIL
+bad-zsk.extended-dns-errors.com.                      A      SERVFAIL
+bad-ksk.extended-dns-errors.com.                      A      SERVFAIL
+no-dnskey-rrsig.extended-dns-errors.com.              A      SERVFAIL
+bad-dnskey-rrsig.extended-dns-errors.com.             A      SERVFAIL
+no-dnskey-256.extended-dns-errors.com.                A      SERVFAIL
+no-dnskey-257.extended-dns-errors.com.                A      SERVFAIL
+no-dnskey-256-257.extended-dns-errors.com.            A      SERVFAIL
+bad-zsk-algo.extended-dns-errors.com.                 A      SERVFAIL
+bad-ksk-algo.extended-dns-errors.com.                 A      SERVFAIL
+unassigned-zsk-algo.extended-dns-errors.com.          A      SERVFAIL
+unassigned-ksk-algo.extended-dns-errors.com.          A      SERVFAIL
+reserved-zsk-algo.extended-dns-errors.com.            A      SERVFAIL
+reserved-ksk-algo.extended-dns-errors.com.            A      SERVFAIL
+
+# The signatures. The two of rrsig-not-yet were to become valid one year after the site signed them, so
+# their outcome depends on the day.
+no-rrsig-all.extended-dns-errors.com.                 A      SERVFAIL
+no-rrsig-a.extended-dns-errors.com.                   A      SERVFAIL
+rrsig-exp-all.extended-dns-errors.com.                A      SERVFAIL
+rrsig-exp-a.extended-dns-errors.com.                  A      SERVFAIL
+rrsig-exp-before-all.extended-dns-errors.com.         A      SERVFAIL
+rrsig-exp-before-a.extended-dns-errors.com.           A      SERVFAIL
+rrsig-not-yet-all.extended-dns-errors.com.            A
+rrsig-not-yet-a.extended-dns-errors.com.              A
+
+# The denials: a name that is not there, in a zone with each count of NSEC3 iterations.
+foo.valid.extended-dns-errors.com.                    A
+foo.unsigned.extended-dns-errors.com.                 A
+foo.nsec3-iter-0.extended-dns-errors.com.             A
+foo.nsec3-iter-1.extended-dns-errors.com.             A
+foo.nsec3-iter-50.extended-dns-errors.com.            A
+foo.nsec3-iter-100.extended-dns-errors.com.           A
+foo.nsec3-iter-150.extended-dns-errors.com.           A
+foo.nsec3-iter-200.extended-dns-errors.com.           A
+foo.nsec3-iter-500.extended-dns-errors.com.           A
+foo.nsec3-iter-2500.extended-dns-errors.com.          A
+
+# The same denial where the NSEC3 records are missing or wrong.
+foo.no-nsec3.extended-dns-errors.com.                 A
+foo.no-nsec3-rrsig.extended-dns-errors.com.           A
+foo.no-nsec3param.extended-dns-errors.com.            A
+foo.no-nsec3param-nsec3.extended-dns-errors.com.      A
+foo.bad-nsec3-hash.extended-dns-errors.com.           A
+foo.bad-nsec3-next.extended-dns-errors.com.           A
+foo.bad-nsec3-rrsig.extended-dns-errors.com.          A
+foo.bad-nsec3param-salt.extended-dns-errors.com.      A

@@ -143,6 +143,15 @@
 #                   The control of --unbound-scratch: Unbound does not validate one Secure zone and
 #                   one Bogus zone. The comparison must fail on exactly the lines of
 #                   unbound/control.txt. The exit status is 0 where it does.
+#   --unbound       This server and Unbound, on 127.0.0.1:THEIRS, resolve and validate names of the
+#                   Internet from the root, and must agree as in --unbound-scratch. The names are
+#                   those of unbound/live-names.txt and, with --popular, the top of a popularity list.
+#                   It needs curl, and a host that can send DNS queries to the Internet, over IPv4.
+#                   The exit status is 1 where the two differ. No workflow runs it.
+#   --popular FILE  the popularity list of --unbound: a domain on each line, or RANK,DOMAIN, with the
+#                   most popular first. The repository has no copy of such a list.
+#   --top N         how many names of that list --unbound asks. Default 1000
+#   --record FILE   where --unbound writes each pair of outcomes, to keep beside its report
 #
 # One run takes one form: a second, other form stops the parse.
 #
@@ -178,8 +187,11 @@ PRODUCER=""
 PRODUCER_RUN=""
 TSIG=""
 XOT=""
-# `scratch` in --unbound-scratch and `control` in its control.
+# `scratch` in --unbound-scratch, `control` in its control, and `live` in --unbound.
 UNBOUND_RUN=""
+POPULAR=""
+TOP=1000
+RECORD=""
 REPLIES="$repo/target/debug/examples/local_root_replies"
 REPLIES_PID=""
 # The relay of --tsig, a tool in the container of BIND.
@@ -249,10 +261,16 @@ while [ $# -gt 0 ]; do
 	--bind-zonemd-control) form "$1"; ZONEMD=1; ZONEMD_RUN=off; shift ;;
 	--unbound-scratch) form "$1"; UNBOUND_RUN=scratch; shift ;;
 	--unbound-control) form "$1"; UNBOUND_RUN=control; shift ;;
+	--unbound) form "$1"; UNBOUND_RUN=live; shift ;;
+	--popular) POPULAR="$2"; shift 2 ;;
+	--top) TOP="$2"; shift 2 ;;
+	--record) RECORD="$2"; shift 2 ;;
 	--replies) REPLIES="$2"; shift 2 ;;
 	*) die "unknown option $1" ;;
 	esac
 done
+
+[ "$UNBOUND_RUN" = live ] || [ -z "$POPULAR$RECORD" ] || die "--popular and --record are options of --unbound"
 
 [ -x "$BINARY" ] || die "$BINARY is not there. Run cargo build --release --bin tadoru first"
 [ "$OURS" != "$THEIRS" ] || die "--ours and --theirs are one port, so one server would answer both"
