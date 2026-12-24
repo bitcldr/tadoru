@@ -20,6 +20,7 @@ import { RecordsPart } from "@/features/zones/records/records-part"
 import type { RecordsEditing } from "@/features/zones/records/records-table"
 import { NsTtlPanel } from "@/features/zones/ns-ttl-panel"
 import { RecordExpiryPanel } from "@/features/zones/record-expiry-panel"
+import { UpdatesPanel } from "@/features/zones/updates/updates-panel"
 import { consumerOf, madeMembers } from "@/features/zones/catalog/made-members"
 import { MadeMembersPanel } from "@/features/zones/catalog/made-members-panel"
 import { MembersPanel } from "@/features/zones/catalog/members-panel"
@@ -436,6 +437,7 @@ function ZoneBody({ id }: { id: string }) {
     settings: (
       <>
         <TransfersPanel zone={zone.data} tag={zone.etag} />
+        <UpdatesPanel zone={zone.data} />
         <NsTtlPanel zone={zone.data} tag={zone.etag} />
         <RecordExpiryPanel zone={zone.data} tag={zone.etag} />
       </>

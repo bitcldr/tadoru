@@ -401,7 +401,8 @@ The page of a primary zone has two tabs under the header:
 
 - "Records" shows the records, with a search and "Add record" ([The records](#the-records)). The page
   opens on this tab.
-- "Settings" has the panels "Transfers and NOTIFY", "NS records" and "Expiry times".
+- "Settings" has the panels "Transfers and NOTIFY", "Dynamic updates", "NS records" and "Expiry
+  times".
 
 The address keeps the open tab and the search, so you can send a link or keep a bookmark.
 
@@ -1139,6 +1140,41 @@ No answer of the check stops "Save changes". Click "Save changes":
 "Cancel" and the other ways to close work as in "Add zone": with a change, the first one turns
 "Cancel" into "Discard changes". While the save sends, nothing closes the panel. When the panel
 closes, the focus goes back to "Edit".
+
+## Dynamic updates
+
+A dynamic update is a DNS message that adds or removes records of a zone. A DHCP server sends one,
+for example, to register the name of a laptop. The panel "Dynamic updates" of a primary zone shows
+who can send one. Every role reads the panel. Other kinds of zone have no such panel. On the
+server, the rules are `[[update.allow]]` in the file `zones/<zone-id>/zone.toml`.
+
+The panel has one block for each rule. The server takes an update where one rule matches the sender
+in every condition, and where rules that match the sender cover each record of the update:
+
+- "Who can update": the networks of the sender, the shared key that signs the update, or both. A
+  rule with a key and no network says "from any address", because the key alone proves the sender.
+- "Names": the names that the sender can change. `*.dhcp.home.arpa` covers every name under
+  `dhcp.home.arpa`, and not that name itself.
+- "Types": the types of record that the sender can change, or "Every type". Only a rule with a key
+  can change the SOA record and the name servers of the zone itself. Such a rule says so in a gray
+  line. Give its key to an administrator alone.
+- "Over UDP": whether the rule takes an update over UDP. A sender can forge its address over UDP, so
+  a rule with no key takes UDP only where the file says so. A rule with a key takes UDP unless the
+  file says no.
+
+A zone with no rule says "This zone takes no updates." If the server did not read the rules, the
+panel says so in red. It does not mean that the zone takes no updates. Click "Read again", and read
+the log of the server if the line stays. A rule that says "This rule has more parts, which the
+console does not show." comes from a server that is newer than the console. Read the file on the
+server then.
+
+"Aging" is "On" where the zone gives a time to each record that an update adds. Two times then
+show, as the file writes them, such as `36h`, or "7 days, the default of the server":
+
+- "No-refresh interval": how long after a refresh a further refresh of the record changes nothing.
+- "Refresh interval": how long after that a record that nobody refreshed stays.
+
+This version of the server keeps these times, and removes no record by them yet.
 
 ## NS records
 

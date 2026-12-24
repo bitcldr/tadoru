@@ -61,6 +61,9 @@ export type TransferRuleRow = Gen.TransferRuleRow
 // server reads as false.
 export type TransferRuleBody = Omit<TransferRuleRow, "encrypted"> & { encrypted?: boolean }
 export type NsTtlRow = Gen.NsTtlRow
+export type UpdateRow = Gen.UpdateRow
+export type UpdateAllowRow = Gen.UpdateAllowRow
+export type UpdateAgingRow = Gen.UpdateAgingRow
 export type ConvertZone = Gen.ConvertZone
 export type Converted = Gen.Converted
 export type ConvertChecked = Gen.ConvertChecked
@@ -131,8 +134,8 @@ export function zonesQuery(send?: typeof fetch, now: () => number = Date.now) {
 }
 
 // One zone, with `stub` for a stub zone, `anames` for a zone with ANAME
-// records, and `replication` and `ns_ttl` for a primary zone: its rules of
-// zone transfers, its notify list, and the lifetime of its new NS sets. The answer carries the tag of its revision in its
+// records, and `replication`, `ns_ttl` and `update` for a primary zone: its rules of
+// zone transfers, its notify list, the lifetime of its new NS sets, and who can update it. The answer carries the tag of its revision in its
 // ETag, which a change of the zone sends back in If-Match.
 export function readZone(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<ZoneRow>> {
   return call(one({ path: { id }, signal, fetch: send }))

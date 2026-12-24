@@ -1,0 +1,97 @@
+// The rules of the panel "Dynamic updates" on the page of one primary zone: who can change its
+// records with an update, a DNS message that adds or removes records, and the two times of aging.
+// Each rule shows as the server reads it, with its defaults, so no part of a rule stays out of
+// sight. The component calls `t`, so this file gives keys of common.json and no English.
+import type { UpdateAgingRow, UpdateAllowRow, ZoneRow } from "../../../lib/api/zones.ts"
+import { ruleWords } from "../../../lib/drafts/tables.ts"
+import type { Phrase } from "../../../lib/phrase.ts"
+import { withoutFinalDot } from "../../../lib/record-line.ts"
+
+// One rule of the panel. `who` is the sender: its networks, its keys, or both. `apex` is true where the rule can change the SOA record or the name servers of
+// the zone itself. `more` is true where the rule holds a part that the console does not know.
+export type UpdateLine = {
+  who: readonly Phrase[]
+  names: readonly string[]
+  everyType: boolean
+  types: readonly string[]
+  apex: boolean
+  udp: Phrase
+  more: boolean
+}
+
+// What the panel shows. `unread` is a primary zone whose read has no rules, because the server
+// could not read its zone.toml. It never reads as a zone with no rule. `aging` is null where the
+// zone has none.
+export type UpdatesView =
+  | { kind: "unread" }
+  | { kind: "read"; rules: readonly UpdateLine[]; aging: { noRefresh: Phrase; refresh: Phrase } | null }
+
+// The view of a zone, or null for a zone of another kind, which takes no such rules.
+export function updatesView(zone: Pick<ZoneRow, "kind" | "name" | "update">): UpdatesView | null {
+  if (zone.kind !== "primary") return null
+  const { update } = zone
+  if (update === undefined) return { kind: "unread" }
+  // The server gives null for a file with no rule, and a file can hold an empty list too.
+  const rules = (update.allow ?? []).map((rule) => updateLine(rule, zone.name))
+  return { kind: "read", rules, aging: update.aging === null ? null : agingLines(update.aging) }
+}
+
+function updateLine(rule: UpdateAllowRow, apexName: string): UpdateLine {
+  const { from = [], key = [], names = [], types = [], udp, ...others } = rule
+  const keyed = key.length > 0
+  return {
+    who: whoOf(from, key),
+    names,
+    everyType: types.includes("*"),
+    types,
+    apex: keyed && coversApex(names, apexName) && (types.includes("*") || types.some(isApexType)),
+    udp: udpWords(udp ?? keyed, keyed),
+    more: Object.keys(others).length > 0,
+  }
+}
+
+// The words of the sender. A rule with a key and no network takes a signed update from any
+// address, and the words say so. The server refuses a rule that names neither, so such a rule lets
+// nobody in.
+function whoOf(from: readonly string[], key: readonly string[]): readonly Phrase[] {
+  if (from.length === 0 && key.length === 0) return [{ key: "zones.updates.whoNobody", values: {} }]
+  const words = ruleWords({ from, key })
+  return from.length === 0 ? [...words, { key: "zones.updates.anyAddress", values: {} }] : words
+}
+
+// The default of `udp` follows the key: a signature proves the sender, and an address over UDP
+// proves nothing. So a rule with a key takes UDP unless it says no, and a rule without one takes it
+// only where it says yes.
+function udpWords(taken: boolean, keyed: boolean): Phrase {
+  if (!taken) return { key: "zones.updates.udpNo", values: {} }
+  return { key: keyed ? "zones.updates.udpSigned" : "zones.updates.udpForged", values: {} }
+}
+
+// Whether a rule names the zone itself. A name of `*.` covers what is under it and not the name, and
+// no name of a rule is above the zone, so only the name of the zone covers it.
+function coversApex(names: readonly string[], apexName: string): boolean {
+  const apex = plainName(apexName)
+  return names.some((name) => plainName(name) === apex)
+}
+
+function plainName(name: string): string {
+  return withoutFinalDot(name).toLowerCase()
+}
+
+// The SOA record and the NS records, by their names and by their numbers.
+const APEX_TYPES: ReadonlySet<string> = new Set(["SOA", "NS", "TYPE6", "TYPE2"])
+
+function isApexType(type: string): boolean {
+  return APEX_TYPES.has(type.toUpperCase())
+}
+
+// The two times as the file writes them, such as "36h". The server takes 7 days for a time that the
+// file leaves out, and the read then gives null.
+function agingLines(aging: UpdateAgingRow) {
+  return { noRefresh: interval(aging.no_refresh_interval), refresh: interval(aging.refresh_interval) }
+}
+
+function interval(written: string | null): Phrase {
+  if (written === null) return { key: "zones.updates.agingDefault", values: {} }
+  return { key: "zones.updates.agingWritten", values: { time: written } }
+}

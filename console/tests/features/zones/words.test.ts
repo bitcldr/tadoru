@@ -26,6 +26,7 @@ import { SECONDARY_CATALOG_WORDS } from "../../fixtures/words/secondary-catalog.
 import { ZONE_FILES_WORDS } from "../../fixtures/words/zone-files.ts"
 import { ZONE_KINDS_WORDS } from "../../fixtures/words/zone-kinds.ts"
 import { ZONE_TRANSFERS_WORDS } from "../../fixtures/words/zone-transfers.ts"
+import { ZONE_UPDATES_WORDS } from "../../fixtures/words/zone-updates.ts"
 import { ZONES_WORDS } from "../../fixtures/words/zones.ts"
 import { english } from "../../helpers.ts"
 
@@ -184,6 +185,14 @@ test("each key of the table of the secondary catalog has the text of the table",
   for (const [key, text] of SECONDARY_CATALOG_WORDS) assert.equal(english(key), text, key)
 })
 
+test("each key of the table of dynamic updates has the text of the table", () => {
+  const rows = ZONE_UPDATES_WORDS
+  assert.ok(rows.length >= 20, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
 test("no key is in two tables", () => {
   const seen = new Set<string>()
   const rows = [
@@ -197,6 +206,7 @@ test("no key is in two tables", () => {
     ...NEW_SECONDARY_WORDS,
     ...PRIMARY_CHECK_WORDS,
     ...SECONDARY_CATALOG_WORDS,
+    ...ZONE_UPDATES_WORDS,
   ]
   for (const [key] of rows) {
     assert.ok(!seen.has(key), key)
@@ -216,6 +226,7 @@ test("no key of the table is both a text and the parent of other keys", () => {
     ...NEW_SECONDARY_WORDS,
     ...PRIMARY_CHECK_WORDS,
     ...SECONDARY_CATALOG_WORDS,
+    ...ZONE_UPDATES_WORDS,
   ].map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
