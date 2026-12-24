@@ -65,27 +65,39 @@ fn expired(running: &Running) -> bool {
     running.served(APEX).1.as_deref() == Some(config::STOP_EXPIRED)
 }
 
-/// Wait for `done`, with the clock moved by hand by `step` at each turn, at most 20 seconds of real
-/// time and `most` of the clock. A worker that a hook holds stops the clock of tokio, so the
-/// tests that hold one move it by hand.
-async fn by_hand(
-    running: &Running,
-    what: &str,
-    (step, most): (Duration, Duration),
-    done: impl Fn(&Running) -> bool,
-) {
-    let real = std::time::Instant::now() + Duration::from_secs(20);
+/// How far past a deadline the tests move the clock: a timer of tokio ends on a whole millisecond,
+/// and this stays in the second of the deadline.
+const PAST: Duration = Duration::from_millis(10);
+
+/// Wait for `done`, at most 20 seconds of real time, with the clock moved by hand up to `most`, and
+/// stopped there. A worker that a hook holds stops the clock of tokio, so the tests that hold one
+/// move it by hand.
+///
+/// The work of a blocking thread takes real time, which has no part in the clock. So the clock
+/// never runs on while the test waits for such a worker: on a busy machine it passed the time that
+/// the test holds the task to.
+async fn by_hand(running: &Running, what: &str, most: Duration, done: impl Fn(&Running) -> bool) {
     let end = tokio::time::Instant::now() + most;
     while !done(running) {
-        assert!(
-            std::time::Instant::now() < real && tokio::time::Instant::now() < end,
-            "waited for {what}: {:?}",
-            running.tries.load()
-        );
-        tokio::time::advance(step).await;
+        let left = end.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return until_stopped(what, || done(running)).await;
+        }
+        tokio::time::advance(left.min(QUARTER)).await;
         tokio::task::yield_now().await;
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// Wait for `done`, with the clock moved by hand to `deadline` and stopped in its second.
+async fn at_deadline(
+    running: &Running,
+    what: &str,
+    deadline: SystemTime,
+    done: impl Fn(&Running) -> bool,
+) {
+    let left = deadline.duration_since(wall(running)).unwrap();
+    by_hand(running, what, left + PAST, done).await;
 }
 
 /// Run the runtime and the blocking threads for `real` of real time, with the clock stopped, so
@@ -146,8 +158,8 @@ async fn fails(running: &Running) {
     assert_eq!(answer(running).await.0, Rcode::SERVFAIL);
 }
 
-/// The zone answers before `deadline`, and is stopped `expired` within a second past it, with the
-/// clock moved by hand. Then it answers SERVFAIL.
+/// The zone answers before `deadline`, and is stopped `expired` in the second of it, with the clock
+/// moved by hand. Then it answers SERVFAIL.
 async fn stops_at(running: &Running, deadline: SystemTime) {
     assert!(wall(running) < deadline, "the deadline is ahead");
     assert!(
@@ -157,18 +169,11 @@ async fn stops_at(running: &Running, deadline: SystemTime) {
          clock"
     );
     answers(running).await;
-    let left = deadline.duration_since(wall(running)).unwrap();
-    by_hand(
-        running,
-        "the stop of the zone",
-        (QUARTER, left + Duration::from_secs(2)),
-        expired,
-    )
-    .await;
+    at_deadline(running, "the stop of the zone", deadline, expired).await;
     assert!(
-        wall(running) <= deadline + Duration::from_secs(1),
-        "stopped {:?} past the deadline",
-        wall(running).duration_since(deadline)
+        wall(running) >= deadline,
+        "stopped {:?} before the deadline",
+        deadline.duration_since(wall(running))
     );
     fails(running).await;
 }
@@ -428,7 +433,7 @@ async fn a_load_whose_worker_panics_after_its_commit_stops_at_its_deadline() {
 /// deadline from two hours to 30 seconds with no publish: the load is `Current`. Its worker panics
 /// after the commit, and the read and the end of the try are held, so no end of the try wakes the
 /// task. The last wake came at the ask, whose next fallback is the longest sleep after it. The
-/// zone stops within a second past its new deadline. The control: the set in force is the one
+/// zone stops in the second of its new deadline. The control: the set in force is the one
 /// before the load. Break: no wake in the keep of a copy that brings its deadline earlier.
 #[tokio::test(start_paused = true)]
 async fn a_current_load_that_brings_the_deadline_earlier_wakes_the_task() {
@@ -466,7 +471,7 @@ async fn a_current_load_that_brings_the_deadline_earlier_wakes_the_task() {
 /// 3,600 and `min_retry` 600, E is 4,200 seconds. A revision lowers both to the lowest bounds, so E
 /// becomes their sum, shorter than the longest sleep. A NOTIFY starts a try, whose check brings
 /// the deadline to now plus E, and whose end is held, so no end of a try wakes the task. The zone
-/// stops within a second past the new deadline. Break: no wake in the write of a check that brings
+/// stops in the second of the new deadline. Break: no wake in the write of a check that brings
 /// the deadline earlier: the zone answers until the fallback wake.
 #[tokio::test(start_paused = true)]
 async fn a_check_that_brings_the_deadline_earlier_wakes_the_task() {
@@ -527,13 +532,7 @@ async fn a_read_that_waits_holds_no_expiry_back() {
             content: meta(APEX, &[primary.address], "min_retry = 20\n"),
         },
     );
-    by_hand(
-        &running,
-        "the read",
-        (QUARTER, Duration::from_secs(5)),
-        |running| running.shared.hooks.reads.load(Ordering::SeqCst) > reads,
-    )
-    .await;
+    until_stopped("the read", || hooks.reads.load(Ordering::SeqCst) > reads).await;
     stops_at(&running, deadline).await;
     assert_eq!(
         hooks.follows.load(Ordering::SeqCst),
@@ -541,12 +540,9 @@ async fn a_read_that_waits_holds_no_expiry_back() {
         "the read still waits"
     );
     drop(held);
-    by_hand(
-        &running,
-        "the follow of the revision",
-        (QUARTER, Duration::from_secs(5)),
-        |running| running.shared.hooks.follows.load(Ordering::SeqCst) == 2,
-    )
+    until_stopped("the follow of the revision", || {
+        hooks.follows.load(Ordering::SeqCst) == 2
+    })
     .await;
 }
 
@@ -588,20 +584,14 @@ async fn a_copy_of_the_start_expires_before_the_first_follow() {
     assert_eq!(running.served(APEX), (Some(10), None));
     let deadline = running.deadline(APEX);
     let hooks = &running.shared.hooks;
-    by_hand(
-        &running,
-        "the first read",
-        (QUARTER, Duration::from_secs(5)),
-        |running| running.shared.hooks.reads.load(Ordering::SeqCst) >= 1,
-    )
-    .await;
+    until_stopped("the first read", || hooks.reads.load(Ordering::SeqCst) >= 1).await;
     stops_at(&running, deadline).await;
     assert_eq!(hooks.follows.load(Ordering::SeqCst), 0, "no follow yet");
     hooks.fail_reads_from.store(0, Ordering::SeqCst);
     by_hand(
         &running,
         "the follow after the retry of the read",
-        (QUARTER, REMOVAL_RETRY + Duration::from_secs(5)),
+        REMOVAL_RETRY + Duration::from_secs(5),
         |running| running.shared.hooks.follows.load(Ordering::SeqCst) == 1,
     )
     .await;
@@ -661,13 +651,9 @@ async fn a_worker_of_an_expiry_that_waits_starts_no_second() {
     let deadline = running.deadline(APEX);
     let hooks = &running.shared.hooks;
     let held = hooks.hold_expiry.lock().unwrap();
-    let left = deadline.duration_since(wall(&running)).unwrap();
-    by_hand(
-        &running,
-        "the call of the expiry",
-        (QUARTER, left + Duration::from_secs(2)),
-        |running| running.shared.hooks.expiries.load(Ordering::SeqCst) == 1,
-    )
+    at_deadline(&running, "the call of the expiry", deadline, |running| {
+        running.shared.hooks.expiries.load(Ordering::SeqCst) == 1
+    })
     .await;
     let end = tokio::time::Instant::now() + LONGEST_SLEEP * 10;
     while tokio::time::Instant::now() < end {
@@ -679,13 +665,7 @@ async fn a_worker_of_an_expiry_that_waits_starts_no_second() {
     assert_eq!(hooks.expiries.load(Ordering::SeqCst), 1, "one call");
     assert_eq!(running.served(APEX), (Some(10), None));
     drop(held);
-    by_hand(
-        &running,
-        "the stop of the zone",
-        (QUARTER, Duration::from_secs(5)),
-        expired,
-    )
-    .await;
+    until_stopped("the stop of the zone", || expired(&running)).await;
     fails(&running).await;
     let real = std::time::Instant::now();
     // The stop runs on its own task, and a watchdog of real time bounds it, as the clock is paused.
@@ -719,13 +699,9 @@ async fn a_late_answer_of_an_expiry_moves_no_cell() {
     let hooks = &running.shared.hooks;
     let held = hooks.hold_expiry.lock().unwrap();
     let answer = hooks.hold_expiry_answer.lock().unwrap();
-    let left = first.duration_since(wall(&running)).unwrap();
-    by_hand(
-        &running,
-        "the call of the expiry",
-        (QUARTER, left + Duration::from_secs(2)),
-        |running| running.shared.hooks.expiries.load(Ordering::SeqCst) == 1,
-    )
+    at_deadline(&running, "the call of the expiry", first, |running| {
+        running.shared.hooks.expiries.load(Ordering::SeqCst) == 1
+    })
     .await;
     primary.set(APEX, |served| {
         served.serial = 11;
@@ -822,13 +798,9 @@ async fn a_cell_that_moves_back_to_its_deadline_expires() {
     let hooks = &running.shared.hooks;
     let held = hooks.hold_expiry.lock().unwrap();
     let answer = hooks.hold_expiry_answer.lock().unwrap();
-    let left = deadline.duration_since(wall(&running)).unwrap();
-    by_hand(
-        &running,
-        "the call of the expiry",
-        (QUARTER, left + Duration::from_secs(2)),
-        |running| running.shared.hooks.expiries.load(Ordering::SeqCst) == 1,
-    )
+    at_deadline(&running, "the call of the expiry", deadline, |running| {
+        running.shared.hooks.expiries.load(Ordering::SeqCst) == 1
+    })
     .await;
     let second = seconds(wall(&running));
     assert_eq!(second, seconds(deadline), "the second of D");
@@ -864,9 +836,9 @@ async fn a_cell_that_moves_back_to_its_deadline_expires() {
 /// C1) has a deadline D1. At the turn of D1, right after its snapshot, the test loads copy 11 (cell
 /// C2), whose deadline D2 passed too, so the count of the zones moves. The turn starts the expiry
 /// of C1 at D1 with the count from before its snapshot, the applier answers `Moved`, and the gate
-/// takes that older count. The next turn finds another count, and stops the zone within a second,
-/// well before [`REMOVAL_RETRY`]. Break: take the count when the job starts, after the hook: the
-/// gate takes the newer count, and the zone answers until the retry ends.
+/// takes that older count. The next turn finds another count, and stops the zone with the clock
+/// stopped, so before [`REMOVAL_RETRY`]. Break: take the count when the job starts, after the hook:
+/// the gate takes the newer count, and the zone answers until the retry ends.
 #[tokio::test(start_paused = true)]
 async fn a_publish_after_the_snapshot_opens_the_gate() {
     let (primary, running) = serving(lasting(Some(30)), "zonemd = \"off\"\n").await;
@@ -885,13 +857,9 @@ async fn a_publish_after_the_snapshot_opens_the_gate() {
         );
     }));
     answers(&running).await;
-    let left = first.duration_since(wall(&running)).unwrap();
-    by_hand(
-        &running,
-        "the load after the snapshot",
-        (QUARTER, left + Duration::from_secs(2)),
-        |_| loaded.lock().unwrap().is_some(),
-    )
+    at_deadline(&running, "the load after the snapshot", first, |_| {
+        loaded.lock().unwrap().is_some()
+    })
     .await;
     assert!(
         matches!(
@@ -901,13 +869,7 @@ async fn a_publish_after_the_snapshot_opens_the_gate() {
         "{loaded:?}"
     );
     assert!(wall(&running) >= first, "the turn of D1");
-    by_hand(
-        &running,
-        "the stop of the zone",
-        (QUARTER, Duration::from_secs(1)),
-        expired,
-    )
-    .await;
+    until_stopped("the stop of the zone", || expired(&running)).await;
     assert_eq!(
         running.served(APEX),
         (Some(11), Some(String::from("expired")))
@@ -942,13 +904,7 @@ async fn a_read_that_waits_makes_no_hot_loop() {
             ),
         },
     );
-    by_hand(
-        &running,
-        "the read",
-        (QUARTER, Duration::from_secs(5)),
-        |running| running.shared.hooks.reads.load(Ordering::SeqCst) > reads,
-    )
-    .await;
+    until_stopped("the read", || hooks.reads.load(Ordering::SeqCst) > reads).await;
     let (turns, queries) = (hooks.turns.load(Ordering::SeqCst), primary.queries());
     let end = tokio::time::Instant::now() + Duration::from_secs(600);
     while tokio::time::Instant::now() < end {
@@ -964,11 +920,5 @@ async fn a_read_that_waits_makes_no_hot_loop() {
     assert_eq!(running.ended(), 1);
     assert_eq!(running.state(APEX), CopyState::Due);
     drop(held);
-    by_hand(
-        &running,
-        "the try after the read",
-        (QUARTER, Duration::from_secs(10)),
-        |running| running.ended() == 2,
-    )
-    .await;
+    until_stopped("the try after the read", || running.ended() == 2).await;
 }
