@@ -58,7 +58,13 @@ in_image() {
 		-v "$payload:/payload:ro" "$image" "$@" </dev/null
 }
 
-timeout 600 docker pull --quiet --platform "$platform" "$image" >/dev/null || fail "the pull failed"
+# A registry can fail for a moment, so the pull gets three tries.
+try=1
+until timeout 180 docker pull --quiet --platform "$platform" "$image" >/dev/null; do
+	[ "$try" -lt 3 ] || fail "the pull failed"
+	try=$((try + 1))
+	sleep 15
+done
 
 # The shell of the image expands the text, and the tools are one word each.
 # shellcheck disable=SC2016,SC2086

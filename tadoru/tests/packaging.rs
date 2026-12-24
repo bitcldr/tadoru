@@ -1981,7 +1981,7 @@ fn installer_job() -> String {
 }
 
 /// The table of `installer` names each system that the script meets, by the digest of its image, and
-/// its rows run on the runner that can run them. Debian 12 is the same index on both machines.
+/// its rows run on the runner of their machine. Debian 12 is the same index on both machines.
 #[test]
 fn the_installer_job_names_each_system_by_digest() {
     let job = installer_job();
@@ -2016,16 +2016,14 @@ fn the_installer_job_names_each_system_by_digest() {
             "amd64 ubuntu:24.04 glibc-2.39 systemctl",
             "amd64 fedora:45 glibc-2.44 systemctl,dpkg-query",
             "amd64 alpine:3.25 musl useradd,systemctl,dpkg-query",
-            "amd64 arm32v7/debian:bookworm 32-bit systemctl",
             "arm64 debian:bookworm glibc-2.36 systemctl",
         ]
     );
 }
 
-/// `installer` gets the emulator of 32-bit arm from the archive of Ubuntu, on the amd64 runner alone,
-/// and makes sure that the kernel holds it. It runs no privileged container and no other action, and
-/// it names no token. Every row runs, a failed row fails the job, and a table without a row for the
-/// runner does too.
+/// `installer` runs the rows without emulation first. Then the amd64 runner gets the emulator of
+/// 32-bit arm from the archive of Ubuntu, also after a failed row, and makes sure that the kernel
+/// holds it. The job runs no privileged container and no other action, and it names no token.
 #[test]
 fn the_installer_job_runs_every_row_with_no_more_rights() {
     let job = installer_job();
@@ -2058,35 +2056,126 @@ fn the_installer_job_runs_every_row_with_no_more_rights() {
             .position(|step| step.starts_with(&format!("name: {name}\n")))
             .unwrap_or_else(|| panic!("installer has no step '{name}'"))
     };
-    let emulator = step("Install the emulator of 32-bit arm");
     let check = step("Check each image");
-    assert!(
-        emulator < check,
-        "the rows run before the emulator is there"
-    );
-    let lines = |at: usize| -> Vec<&str> { steps[at].lines().map(str::trim).collect() };
+    let emulated = step("Check a system of 32-bit arm under emulation");
+    assert!(check < emulated, "the emulator comes before the other rows");
+    assert_eq!(emulated, steps.len() - 1, "a step follows the last row");
+    for (at, step) in steps.iter().enumerate() {
+        assert_eq!(step.contains("qemu"), at == emulated, "step {at}: {step}");
+        assert_eq!(step.contains("\n        if: "), at == emulated, "{step}");
+    }
+    let lines: Vec<&str> = steps[emulated].lines().map(str::trim).collect();
     for line in [
-        "if: matrix.arch == 'amd64'",
+        "if: ${{ !cancelled() && matrix.arch == 'amd64' }}",
+        "set -euo pipefail",
         "sudo apt-get install -y --no-install-recommends qemu-user-static",
         "sudo systemctl restart systemd-binfmt",
         "grep -qE '^flags: [A-Z]*F' /proc/sys/fs/binfmt_misc/qemu-arm || {",
-        "exit 1",
+        "\"$ARM_IMAGE\" 32-bit systemctl || {",
     ] {
+        assert!(lines.contains(&line), "the emulated row lacks `{line}`");
+    }
+    assert_eq!(
+        lines.iter().filter(|line| **line == "exit 1").count(),
+        2,
+        "the emulated row passes after a failure"
+    );
+    let image = job
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("ARM_IMAGE: arm32v7/debian:bookworm@sha256:")
+        })
+        .expect("the image of 32-bit arm by digest");
+    assert!(is_digest(image), "the image of 32-bit arm has no digest");
+}
+
+/// The lines of `text` after the line that ends with `start`, up to the first line with a smaller
+/// indent, without that indent.
+fn literal(text: &str, start: &str, indent: usize) -> String {
+    let at = text
+        .find(start)
+        .unwrap_or_else(|| panic!("no `{start}` in the text"));
+    let margin = " ".repeat(indent);
+    text[at + start.len()..]
+        .lines()
+        .map_while(|line| line.strip_prefix(&margin))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// The step "Check each image", run by bash with a check that reads its standard input and fails for
+/// one row in the middle: each row of the runner has its call, and the step fails. A runner without
+/// a row fails too.
+#[cfg(unix)]
+#[test]
+fn a_failed_row_of_the_installer_job_stops_no_other_row() {
+    use std::os::unix::fs::PermissionsExt;
+    let job = installer_job();
+    let images = literal(&job, "IMAGES: |\n", 8);
+    let step = &job[job.find("- name: Check each image\n").expect("the step")..];
+    let text = literal(step, "run: |\n", 10);
+    // This test runs the text on the machine of the developer.
+    for word in ["sudo", "docker", "apt"] {
         assert!(
-            lines(emulator).contains(&line),
-            "the emulator lacks `{line}`"
+            !text.contains(word),
+            "the step has `{word}`, so it does not run here"
         );
     }
-    for line in [
-        "[ \"$runner\" = \"$ARCH\" ] || continue",
-        "packaging/release/check-installer.sh \"$RUNNER_TEMP/release-payload\" \"$VERSION\" \"$ARCH\" \\",
-        "\"$image\" \"$expect\" \"$lacks\" < /dev/null || {",
-        "failed=1",
-        "[ \"$rows\" -gt 0 ] || { echo \"::error::the table has no row for $ARCH\"; exit 1; }",
-        "exit \"$failed\"",
-    ] {
-        assert!(lines(check).contains(&line), "the check lacks `{line}`");
+    let run = |arch: &str, fails: &str| {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let scripts = dir.path().join("packaging/release");
+        std::fs::create_dir_all(&scripts).expect("a directory of scripts");
+        let check = scripts.join("check-installer.sh");
+        std::fs::write(
+            &check,
+            "#!/bin/sh\ncat >/dev/null\necho \"$*\" >>calls\ncase \"$4\" in \"$FAILS\"@*) exit 1 ;; esac\n",
+        )
+        .expect("a check");
+        std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o755))
+            .expect("an executable check");
+        let done = std::process::Command::new("bash")
+            .args(["-c", &text])
+            .current_dir(dir.path())
+            .env("RUNNER_TEMP", "/runner")
+            .env("VERSION", "1.2.3")
+            .env("ARCH", arch)
+            .env("IMAGES", &images)
+            .env("FAILS", fails)
+            .output()
+            .expect("bash runs");
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap_or_default();
+        (
+            done.status.code(),
+            String::from_utf8_lossy(&done.stdout).into_owned(),
+            calls.lines().map(str::to_owned).collect::<Vec<_>>(),
+        )
+    };
+    let expected = |arch: &str| -> Vec<String> {
+        images
+            .lines()
+            .filter_map(|row| row.strip_prefix(&format!("{arch} ")))
+            .map(|row| format!("/runner/release-payload 1.2.3 {arch} {row}"))
+            .collect()
+    };
+    assert_eq!(expected("amd64").len(), 7);
+    assert_eq!(expected("arm64").len(), 1);
+    for arch in ["amd64", "arm64"] {
+        let (code, out, calls) = run(arch, "none");
+        assert_eq!((code, calls), (Some(0), expected(arch)), "{arch}: {out}");
     }
+    let (code, out, calls) = run("amd64", "ubuntu:20.04");
+    assert_eq!((code, calls), (Some(1), expected("amd64")), "{out}");
+    let errors: Vec<&str> = out.lines().filter(|l| l.starts_with("::error::")).collect();
+    assert_eq!(errors.len(), 1, "{out}");
+    assert!(
+        errors[0].starts_with("::error::the check of ubuntu:20.04@sha256:")
+            && errors[0].ends_with(" failed, see the line above"),
+        "{out}"
+    );
+    let (code, out, calls) = run("riscv64", "none");
+    assert_eq!((code, calls.len()), (Some(1), 0), "{out}");
+    assert!(out.contains("the table has no row for riscv64"), "{out}");
 }
 
 /// `packaging/release/check-installer.sh` against a `docker` that answers from files, so each rule of
@@ -2104,6 +2193,8 @@ mod check_installer {
         missing: String,
         /// Standard output, standard error and the exit code, with `--check-only` and without.
         runs: [(String, String, u8); 2],
+        /// How many pulls fail before one passes.
+        failed_pulls: u32,
     }
 
     const NAME: &str =
@@ -2150,6 +2241,7 @@ mod check_installer {
                 (out(&all), format!("{SYSTEMD}{SYSTEMCTL}{WARNING}"), 1),
                 (out(&start), SYSTEMD.to_owned(), 1),
             ],
+            failed_pulls: 0,
         }
     }
 
@@ -2164,6 +2256,7 @@ mod check_installer {
             lacks: "-",
             missing: String::new(),
             runs: [run.clone(), run],
+            failed_pulls: 0,
         }
     }
 
@@ -2190,11 +2283,15 @@ mod check_installer {
         std::fs::create_dir(&bin).expect("a directory of programs");
         for (program, body) in [
             ("timeout", "shift\nexec \"$@\"\n"),
+            ("sleep", ""),
             (
                 "docker",
                 r#"printf '%s ' "$@" | tr '\n' ' ' >>"$ANSWERS/calls"
 echo >>"$ANSWERS/calls"
-[ "$1" = run ] || exit 0
+if [ "$1" = pull ]; then
+	[ "$(wc -l <"$ANSWERS/calls")" -gt "$(cat "$ANSWERS/failed_pulls")" ]
+	exit
+fi
 case "$*" in
 *'command -v'*) cat "$ANSWERS/missing"; exit 0 ;;
 *--check-only*) run=0 ;;
@@ -2215,6 +2312,7 @@ exit "$(cat "$ANSWERS/$run.code")"
             std::fs::write(dir.path().join(name), text).expect("an answer");
         };
         put("missing".to_owned(), &image.missing);
+        put("failed_pulls".to_owned(), &image.failed_pulls.to_string());
         for (run, (out, err, code)) in image.runs.iter().enumerate() {
             put(format!("{run}.out"), out);
             put(format!("{run}.err"), err);
@@ -2391,12 +2489,43 @@ exit "$(cat "$ANSWERS/$run.code")"
             assert_eq!(code, Some(1), "{name}: {err}");
             assert!(err.contains(*why), "{name}: {err}");
         }
-        for line in PASSED {
+        for line in PASSED.into_iter().chain([
+            "architecture: x86_64 (linux-amd64)",
+            "check only: tadoru 1.2.3, from tadoru-1.2.3-linux-amd64.tar.gz",
+        ]) {
             let mut image = glibc();
-            image.runs[0].0 = image.runs[0].0.replace(&out(&[line]), "");
+            let rest = image.runs[0].0.replace(&out(&[line]), "");
+            assert_ne!(rest, image.runs[0].0, "no `{line}` to drop");
+            image.runs[0].0 = rest;
             let (code, err, _) = check(&image, NAME);
             assert_eq!(code, Some(1), "without `{line}`");
             assert!(err.contains("no line '"), "without `{line}`: {err}");
+        }
+    }
+
+    /// A registry that fails for a moment fails no row. One that always fails ends the check after
+    /// three pulls, before any container.
+    #[test]
+    fn it_tries_a_pull_three_times() {
+        for (failed_pulls, passes) in [(1, true), (2, true), (3, false), (9, false)] {
+            let image = Image {
+                failed_pulls,
+                ..glibc()
+            };
+            let (code, err, calls) = check(&image, NAME);
+            let pulls = calls
+                .iter()
+                .filter(|call| call.starts_with("pull "))
+                .count();
+            let runs = calls.iter().filter(|call| call.starts_with("run ")).count();
+            if passes {
+                assert_eq!(code, Some(0), "{failed_pulls}: {err}");
+                assert_eq!((pulls, runs), (failed_pulls as usize + 1, 3));
+            } else {
+                assert_eq!(code, Some(1), "{failed_pulls}: {err}");
+                assert!(err.contains("the pull failed"), "{err}");
+                assert_eq!((pulls, runs), (3, 0));
+            }
         }
     }
 

@@ -1466,8 +1466,8 @@ jobs:
         amd64 ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 glibc-2.39 systemctl
         amd64 fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c glibc-2.44 systemctl,dpkg-query
         amd64 alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e musl useradd,systemctl,dpkg-query
-        amd64 arm32v7/debian:bookworm@sha256:de50c0890954948a5e5369ba1dc321f4f4b94464f294d76a9f94a77b0c032097 32-bit systemctl
         arm64 debian:bookworm@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6 glibc-2.36 systemctl
+      ARM_IMAGE: arm32v7/debian:bookworm@sha256:de50c0890954948a5e5369ba1dc321f4f4b94464f294d76a9f94a77b0c032097
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1487,21 +1487,6 @@ jobs:
           packaging/release/unpack-payload.sh "$RUNNER_TEMP/release-payload" "$SHA" "$ARCH" \
             "$RUNNER_TEMP/release-archive" >> "$GITHUB_ENV"
 
-      # A hosted runner runs no program of 32-bit arm. The emulator comes from the archive of Ubuntu, as
-      # dig does in the jobs above, so the job needs no other action and no privileged container. The F in
-      # its flags means that the kernel holds the emulator open, so a container that lacks it can use it.
-      - name: Install the emulator of 32-bit arm
-        if: matrix.arch == 'amd64'
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-user-static
-          sudo systemctl restart systemd-binfmt
-          grep -qE '^flags: [A-Z]*F' /proc/sys/fs/binfmt_misc/qemu-arm || {
-            echo "::error::the kernel does not hold the emulator of 32-bit arm"
-            exit 1
-          }
-
       # Every row runs, also after one that failed, so one run names each image that changed.
       - name: Check each image
         run: |
@@ -1513,12 +1498,33 @@ jobs:
             rows=$((rows + 1))
             packaging/release/check-installer.sh "$RUNNER_TEMP/release-payload" "$VERSION" "$ARCH" \
               "$image" "$expect" "$lacks" < /dev/null || {
-              echo "::error::$image is not as the table says"
+              echo "::error::the check of $image failed, see the line above"
               failed=1
             }
           done <<< "${IMAGES%$'\n'}"
           [ "$rows" -gt 0 ] || { echo "::error::the table has no row for $ARCH"; exit 1; }
           exit "$failed"
+
+      # The 32-bit system comes last, and also after a failed row, so the emulator changes no other row.
+      # A hosted runner runs no program of 32-bit arm. The emulator comes from the archive of Ubuntu, as
+      # dig does in the jobs above, so the job needs no other action and no privileged container. The F in
+      # its flags means that the kernel holds the emulator open, so a container that lacks it can use it.
+      - name: Check a system of 32-bit arm under emulation
+        if: ${{ !cancelled() && matrix.arch == 'amd64' }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static
+          sudo systemctl restart systemd-binfmt
+          grep -qE '^flags: [A-Z]*F' /proc/sys/fs/binfmt_misc/qemu-arm || {
+            echo "::error::the kernel does not hold the emulator of 32-bit arm"
+            exit 1
+          }
+          packaging/release/check-installer.sh "$RUNNER_TEMP/release-payload" "$VERSION" "$ARCH" \
+            "$ARM_IMAGE" 32-bit systemctl || {
+            echo "::error::the check of $ARM_IMAGE failed, see the line above"
+            exit 1
+          }
 
   # The release links against glibc 2.31, and Debian 11 ships 2.31. A symbol of a later glibc fails
   # the start here. The base is named by its tag and the digest of its index, as in
