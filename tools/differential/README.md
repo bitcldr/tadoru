@@ -545,17 +545,26 @@ it, because its result depends on zones that other people change.
   Each line is `DOMAIN` or `RANK,DOMAIN`. You bring the list, because the repository holds no copy of one. The
   report gives the SHA-256 of the file, so a later run can use the same one. These names have no expected
   outcome, so the two servers only have to agree.
-- A server of the Internet can fail for a moment. So both servers are asked again, up to three times and 10
-  seconds apart, where a question does not pass. Each server holds a failure for 5 seconds here, so a new
-  try is a new walk.
-- The report lists each answer that passed on a later try alone. Read that list. A server that always fails
-  on its first answer looks the same as a zone that failed for a moment.
-- `--record FILE` keeps each pair of outcomes.
+- Two servers with no network agree on SERVFAIL. So a SERVFAIL of both on a line with no expected outcome
+  is `UNKNOWN`, which neither passes nor fails. The run says nothing where more than 5% of the popular names end
+  so in a pass, or where no root server answers after the comparison.
+- A server of the Internet can fail for a moment. So both servers are asked again, up to three times, where
+  a server gave no answer, or SERVFAIL where an answer was due. Any other failure stands at once: a
+  different AD bit, or an answer from a zone that must fail.
+- The wait between two tries is 65 seconds. Unbound holds a failed key set for 60 seconds, which no option
+  changes, and both servers hold a failed answer for 60 seconds by default. A failure that a server holds for
+  longer can still outlast the three tries.
+- The report has both outcomes of each try that failed, and lists each answer that passed on a later try
+  alone. Read that list. A server that always fails on its first answer looks the same as a zone that failed
+  for a moment.
+- `--record FILE` keeps the outcomes of each try.
 
-The exit status is 0 where each answer passes, 1 where one does not, and 2 where the run could not compare.
+The exit status is 0 where no answer fails, 1 where one does, and 2 where the run could not compare or says
+nothing.
 
 `compare.py --record FILE` keeps the outcomes of a run, and `--replay FILE` judges such a file and asks
-nobody. It refuses a file in which a pass lacks a question, because that run stopped early.
+nobody. The last line of the file is `whole` and the number of passes. A file with no such line, or in which
+a pass lacks a question, is refused, because that run stopped early.
 `tadoru/tests/differential.rs` tests the comparison that way.
 
 ## The zone with an ANAME

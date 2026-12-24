@@ -22,12 +22,12 @@ UNBOUND_ADDRESS=192.0.2.10
 UNVALIDATED=(ed25519.org expired.com)
 # The root servers that the live form asks before it starts anything: a, b and k.
 REAL_ROOTS=(198.41.0.4 170.247.170.2 193.0.14.129)
-# How often the live form asks a question that does not pass, the seconds between two tries, how many
-# questions are open at once, and how long each server holds a failure, which is less than the wait.
+# How often the live form asks a question whose failure can pass by itself, the seconds between two
+# tries, and how many questions are open at once. Each server holds a failure for 60 seconds by default,
+# and Unbound holds a failed key set for 60 seconds with no option to change it. So the wait is longer.
 TRIES=3
-PAUSE=10
+PAUSE=65
 JOBS=8
-FAILURE_TTL=5
 
 # The named.conf of an authority of the tree, for the zones given. It logs each query.
 write_tree_conf() {
@@ -60,8 +60,7 @@ write_tree_conf() {
 
 # The configuration of Unbound, for clients of the network SUBNET. aggressive-nsec is on, as
 # aggressive_nsec is in this server by default. The live form walks from the root hints that are built
-# into Unbound, and holds an answer that fails for less time than compare.py waits to ask again. The
-# rest are the defaults of Unbound, apart from where it listens.
+# into Unbound. The rest are the defaults of Unbound, apart from where it listens.
 write_unbound_conf() {
 	local subnet=$1 zone
 	{
@@ -79,11 +78,7 @@ write_unbound_conf() {
 		echo '    val-log-level: 2'
 		echo '    module-config: "validator iterator"'
 		echo '    aggressive-nsec: yes'
-		if [ "$UNBOUND_RUN" = live ]; then
-			echo "    val-bogus-ttl: $FAILURE_TTL"
-		else
-			echo '    root-hints: "/run-files/hints"'
-		fi
+		[ "$UNBOUND_RUN" = live ] || echo '    root-hints: "/run-files/hints"'
 		echo '    trust-anchor-file: "/run-files/anchor.key"'
 		if [ "$UNBOUND_RUN" = control ]; then
 			for zone in "${UNVALIDATED[@]}"; do echo "    domain-insecure: \"$zone.\""; done
@@ -222,11 +217,7 @@ start_validating() {
 		"$OURS" >"$SCRATCH/config/node.toml"
 	{
 		echo 'resolution = "recurse"'
-		if [ "$UNBOUND_RUN" = live ]; then
-			echo "failure_ttl = $FAILURE_TTL"
-		else
-			echo "root_hints = [\"${TREE[0]}\"]"
-		fi
+		[ "$UNBOUND_RUN" = live ] || echo "root_hints = [\"${TREE[0]}\"]"
 		echo 'ipv6 = "disabled"'
 		# One client asks every question from one address.
 		echo 'rate_queries_per_minute = 0'
@@ -278,7 +269,9 @@ live_run() {
 		--tries "$TRIES" --pause "$PAUSE" --jobs "$JOBS" ${more[@]+"${more[@]}"} || compared=$?
 	echo
 	kill -0 "$PID" 2>/dev/null || fail "this server stopped"
-	[ "$compared" -ne 2 ] || die "compare.py stopped before it judged the answers"
+	[ "$compared" -ne 2 ] || die "the comparison says nothing. The line of compare.py above has the reason"
+	wait_for 10 root_servers_answer ||
+		die "no root server answers this host after the comparison, so the network was lost and the run says nothing"
 	# The answers are the report here. The logs of the two servers would hide it.
 	[ "$compared" -eq 0 ] || exit 1
 }

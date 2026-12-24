@@ -73,24 +73,26 @@ rrsig-exp-before-a.extended-dns-errors.com.           A      SERVFAIL
 rrsig-not-yet-all.extended-dns-errors.com.            A
 rrsig-not-yet-a.extended-dns-errors.com.              A
 
-# The denials: a name that is not there, in a zone with each count of NSEC3 iterations.
-foo.valid.extended-dns-errors.com.                    A
-foo.unsigned.extended-dns-errors.com.                 A
-foo.nsec3-iter-0.extended-dns-errors.com.             A
-foo.nsec3-iter-1.extended-dns-errors.com.             A
-foo.nsec3-iter-50.extended-dns-errors.com.            A
-foo.nsec3-iter-100.extended-dns-errors.com.           A
-foo.nsec3-iter-150.extended-dns-errors.com.           A
-foo.nsec3-iter-200.extended-dns-errors.com.           A
-foo.nsec3-iter-500.extended-dns-errors.com.           A
-foo.nsec3-iter-2500.extended-dns-errors.com.          A
+# The denials: a name that is not there, in a zone with each count of NSEC3 iterations. Both servers
+# take a count of up to 150, and treat a zone above it as unsigned.
+foo.valid.extended-dns-errors.com.                    A      NXDOMAIN+ad
+foo.unsigned.extended-dns-errors.com.                 A      NXDOMAIN
+foo.nsec3-iter-0.extended-dns-errors.com.             A      NXDOMAIN+ad
+foo.nsec3-iter-1.extended-dns-errors.com.             A      NXDOMAIN+ad
+foo.nsec3-iter-50.extended-dns-errors.com.            A      NXDOMAIN+ad
+foo.nsec3-iter-100.extended-dns-errors.com.           A      NXDOMAIN+ad
+foo.nsec3-iter-150.extended-dns-errors.com.           A      NXDOMAIN+ad
+foo.nsec3-iter-200.extended-dns-errors.com.           A      NXDOMAIN
+foo.nsec3-iter-500.extended-dns-errors.com.           A      NXDOMAIN
+foo.nsec3-iter-2500.extended-dns-errors.com.          A      NXDOMAIN
 
-# The same denial where the NSEC3 records are missing or wrong.
-foo.no-nsec3.extended-dns-errors.com.                 A
-foo.no-nsec3-rrsig.extended-dns-errors.com.           A
+# The same denial where the NSEC3 records are missing or wrong. A line with no outcome depends on what
+# the servers of the zone make of the change.
+foo.no-nsec3.extended-dns-errors.com.                 A      SERVFAIL
+foo.no-nsec3-rrsig.extended-dns-errors.com.           A      SERVFAIL
 foo.no-nsec3param.extended-dns-errors.com.            A
-foo.no-nsec3param-nsec3.extended-dns-errors.com.      A
-foo.bad-nsec3-hash.extended-dns-errors.com.           A
+foo.no-nsec3param-nsec3.extended-dns-errors.com.      A      SERVFAIL
+foo.bad-nsec3-hash.extended-dns-errors.com.           A      SERVFAIL
 foo.bad-nsec3-next.extended-dns-errors.com.           A
-foo.bad-nsec3-rrsig.extended-dns-errors.com.          A
+foo.bad-nsec3-rrsig.extended-dns-errors.com.          A      SERVFAIL
 foo.bad-nsec3param-salt.extended-dns-errors.com.      A

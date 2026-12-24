@@ -667,13 +667,33 @@ fn unbound_scratch() -> std::path::PathBuf {
 }
 
 /// `compare.py` of the runs against Unbound, over the saved answers `saved` and the files given. It
-/// answers with the exit status and what the run printed.
+/// answers with the exit status and what the run printed. The last line of a whole run is added here.
 fn judged(names: &str, known: &str, saved: &str) -> (Option<i32>, String) {
     judged_with(names, known, saved, None, &[])
 }
 
+/// The saved answers with the last line of a whole run, which has the number of its passes.
+fn whole(saved: &str) -> String {
+    let passes = saved
+        .lines()
+        .filter_map(|line| line.split(' ').next()?.parse::<u32>().ok())
+        .max();
+    format!("{}\nwhole {}\n", saved.trim_end(), passes.unwrap_or(1))
+}
+
 /// [`judged`] with a popularity list and more options.
 fn judged_with(
+    names: &str,
+    known: &str,
+    saved: &str,
+    popular: Option<&str>,
+    more: &[&str],
+) -> (Option<i32>, String) {
+    judged_as_saved(names, known, &whole(saved), popular, more)
+}
+
+/// [`judged_with`] over the file as it is, with no last line added.
+fn judged_as_saved(
     names: &str,
     known: &str,
     saved: &str,
@@ -919,6 +939,31 @@ fn a_saved_run_that_is_not_whole_is_refused() {
         ),
     ] {
         let (status, said) = judged(names, "", &saved);
+        assert_eq!(status, Some(2), "{saved}: {said}");
+        assert!(said.contains(says), "{saved}: {said}");
+        assert!(!said.contains("answers pass"), "{saved}: {said}");
+    }
+    // The last line: none, where the run stopped between two passes or inside one, one that names
+    // another number of passes, and one that is not the last.
+    for (saved, says) in [
+        (first.to_string(), "no last line"),
+        (format!("{first}{second}"), "no last line"),
+        (String::new(), "no last line"),
+        (
+            format!("{first}whole 2\n"),
+            "pass 2 holds no answer to a.test. A",
+        ),
+        (
+            format!("{first}{second}whole 1\n"),
+            "holds 2 passes, and its last line says 1",
+        ),
+        (
+            format!("{first}whole 1\n{second}"),
+            "a line comes after the last one",
+        ),
+        (format!("{first}whole\n"), "a line is a pass, a name"),
+    ] {
+        let (status, said) = judged_as_saved(names, "", &saved, None, &[]);
         assert_eq!(status, Some(2), "{saved}: {said}");
         assert!(said.contains(says), "{saved}: {said}");
         assert!(!said.contains("answers pass"), "{saved}: {said}");
@@ -1211,42 +1256,107 @@ fn a_popularity_list_adds_its_first_names() {
     }
 }
 
-/// `compare.py` against a `dig` of the test. This server gives `late.test.` SERVFAIL once and then
-/// NOERROR, `never.test.` always SERVFAIL, and any other name NOERROR. Unbound gives NOERROR.
-/// It answers with the exit status, what the run printed, what it recorded, and each question to this
-/// server in order.
-fn asked_again(more: &[&str]) -> (Option<i32>, String, String, Vec<String>) {
+/// Two servers with no network give SERVFAIL to each name. So a SERVFAIL of both with no expected
+/// outcome does not count as an answer that passes, and more than 5% of the popular names with it in
+/// one pass stop the run with 2, whatever else it holds.
+#[test]
+fn a_run_whose_popular_names_never_resolve_says_nothing() {
+    let names = "a.test. A NOERROR\nb.test. A SERVFAIL\nc.test. A\n";
+    let list: String = (1..=40)
+        .map(|rank| format!("{rank},p{rank}.test\n"))
+        .collect();
+    let pass = |number: u32, silent: u32, other: &str| {
+        let mut saved = format!(
+            "{number} a.test. A {other} NOERROR\n{number} b.test. A SERVFAIL SERVFAIL\n\
+             {number} c.test. A SERVFAIL SERVFAIL\n"
+        );
+        for rank in 1..=40 {
+            let code = if rank <= silent {
+                "SERVFAIL"
+            } else {
+                "NOERROR"
+            };
+            saved.push_str(&format!("{number} p{rank}.test. A {code} {code}\n"));
+        }
+        saved
+    };
+    for (saved, status, says) in [
+        // 2 of 40 is 5%, and 3 is more.
+        (pass(1, 2, "NOERROR"), 0, "40 of 43 answers pass"),
+        (
+            pass(1, 3, "NOERROR"),
+            2,
+            "3 of 40 popular names are UNKNOWN in pass 1",
+        ),
+        (
+            pass(1, 40, "NOERROR"),
+            2,
+            "40 of 40 popular names are UNKNOWN in pass 1",
+        ),
+        (
+            pass(1, 0, "NOERROR") + &pass(2, 3, "NOERROR"),
+            2,
+            "3 of 40 popular names are UNKNOWN in pass 2",
+        ),
+        (pass(1, 2, "SERVFAIL"), 1, "DIFFER  1 a.test. A"),
+        (pass(1, 3, "SERVFAIL"), 2, "says nothing"),
+    ] {
+        let (got, said) = judged_with(names, "", &saved, Some(&list), &[]);
+        assert_eq!(got, Some(status), "{said}");
+        assert!(said.contains(says), "{says}: {said}");
+        // A line of the names file is UNKNOWN too, and alone it does not stop the run. A line that
+        // expects SERVFAIL is not.
+        assert!(said.contains("UNKNOWN 1 c.test. A"), "{said}");
+        assert!(said.contains("agree   1 b.test. A"), "{said}");
+    }
+}
+
+/// `compare.py` against a `dig` of the test, over `names`. The table `outcomes` has a line for each
+/// name that does not always give NOERROR from both: the name, `ours` or `theirs`, and the outcome of
+/// each try in order, whose last one stays. It answers with the exit status, what the run printed,
+/// what it recorded, and each question to this server in order.
+fn asked_again(
+    names: &str,
+    outcomes: &str,
+    more: &[&str],
+) -> (Option<i32>, String, String, Vec<String>) {
     let directory = unbound_scratch();
-    std::fs::write(
-        directory.join("names"),
-        "sound.test. A NOERROR\nlate.test. A NOERROR\nnever.test. A\nlast.test. A NOERROR\n",
-    )
-    .expect("the names");
-    std::fs::write(directory.join("known"), "").expect("no known difference");
-    std::fs::write(
-        directory.join("fake"),
-        r#"#!/bin/sh
-code=NOERROR
-if [ "$1" = "@127.0.0.1" ]; then
-	echo "$5" >>"$FAKE/asked"
-	case "$5" in
-	late.test.) [ -e "$FAKE/late" ] || code=SERVFAIL; : >"$FAKE/late" ;;
-	never.test.) code=SERVFAIL ;;
-	esac
-fi
-echo ";; ->>HEADER<<- opcode: QUERY, status: $code, id: 1"
-echo ";; flags: qr rd ra; QUERY: 1, ANSWER: 0, AUTHORITY: 0, ADDITIONAL: 0"
+    for (file, text) in [
+        ("names", names),
+        ("known", ""),
+        ("outcomes", outcomes),
+        (
+            "fake",
+            r#"#!/bin/sh
+who=theirs
+if [ "$1" = "@127.0.0.1" ]; then who=ours; echo "$5" >>"$FAKE/asked"; fi
+echo >>"$FAKE/count-$who-$5"
+tried=$(($(wc -l <"$FAKE/count-$who-$5")))
+outcome=$(awk -v name="$5" -v who="$who" -v tried="$tried" \
+	'$1 == name && $2 == who { at = tried + 2; if (at > NF) at = NF; print $at }' "$FAKE/outcomes")
+[ "$outcome" != none ] || exit 9
+ad=
+case "$outcome" in *+ad) ad=" ad" ;; esac
+outcome=${outcome:-NOERROR}
+echo ";; ->>HEADER<<- opcode: QUERY, status: ${outcome%+ad}, id: 1"
+echo ";; flags: qr rd ra$ad; QUERY: 1, ANSWER: 0, AUTHORITY: 0, ADDITIONAL: 0"
 "#,
-    )
-    .expect("the text of the fake");
+        ),
+    ] {
+        std::fs::write(directory.join(file), text).expect("a file of the run");
+    }
     // The shell makes the program. A file that this process had open to write could not start while
     // another test forks.
     let output = Command::new("sh")
         .arg("-c")
-        .arg(r#"mkdir "$FAKE/bin" && cp "$FAKE/fake" "$FAKE/bin/dig" && chmod 700 "$FAKE/bin/dig" && PATH="$FAKE/bin:$PATH" && exec python3 -I "$@""#)
+        .arg(
+            r#"mkdir "$FAKE/bin" && cp "$FAKE/fake" "$FAKE/bin/dig" && chmod 700 "$FAKE/bin/dig" &&
+PATH="$FAKE/bin:$PATH" && exec python3 -I "$@""#,
+        )
         .arg("sh")
         .arg(fixture().join("unbound/compare.py"))
-        .args(["--ours", "127.0.0.1:1", "--theirs", "127.0.0.2:1", "--passes", "1", "--pause", "0"])
+        .args(["--ours", "127.0.0.1:1", "--theirs", "127.0.0.2:1"])
+        .args(["--passes", "1", "--pause", "0"])
         .arg("--names")
         .arg(directory.join("names"))
         .arg("--known")
@@ -1257,22 +1367,26 @@ echo ";; flags: qr rd ra; QUERY: 1, ANSWER: 0, AUTHORITY: 0, ADDITIONAL: 0"
         .env("FAKE", &directory)
         .output()
         .expect("sh runs");
-    let recorded = std::fs::read_to_string(directory.join("record")).unwrap_or_default();
-    let asked = std::fs::read_to_string(directory.join("asked"))
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_string)
-        .collect();
+    let read = |file: &str| std::fs::read_to_string(directory.join(file)).unwrap_or_default();
+    let (recorded, asked) = (read("record"), read("asked"));
     std::fs::remove_dir_all(&directory).expect("the scratch is removed");
-    (output.status.code(), printed(&output), recorded, asked)
+    (
+        output.status.code(),
+        printed(&output),
+        recorded,
+        asked.lines().map(str::to_string).collect(),
+    )
 }
 
-/// A question that does not pass is asked again up to `--tries`, and one that passes is not. An answer
-/// that passed on a later try alone is named, and one that never passes still fails. Without the
-/// option each question is asked once, as the scratch forms ask.
+/// A question whose failure can pass by itself is asked again up to `--tries`, and one that passes is
+/// not. The report has the outcomes of each try that failed. Without the option each question is
+/// asked once, as the scratch forms ask.
 #[test]
-fn only_a_question_that_fails_is_asked_again_and_the_report_names_it() {
-    let (status, said, recorded, asked) = asked_again(&[]);
+fn a_question_that_failed_for_a_moment_is_asked_again_and_each_try_is_reported() {
+    let names =
+        "sound.test. A NOERROR\nlate.test. A NOERROR\nnever.test. A\nlast.test. A NOERROR\n";
+    let outcomes = "late.test. ours SERVFAIL NOERROR\nnever.test. ours SERVFAIL\n";
+    let (status, said, recorded, asked) = asked_again(names, outcomes, &[]);
     assert_eq!(status, Some(1), "{said}");
     assert_eq!(
         asked,
@@ -1286,7 +1400,7 @@ fn only_a_question_that_fails_is_asked_again_and_the_report_names_it() {
         "{recorded}"
     );
 
-    let (status, said, recorded, asked) = asked_again(&["--tries", "3"]);
+    let (status, said, recorded, asked) = asked_again(names, outcomes, &["--tries", "3"]);
     assert_eq!(status, Some(1), "{said}");
     assert_eq!(
         asked,
@@ -1302,31 +1416,177 @@ fn only_a_question_that_fails_is_asked_again_and_the_report_names_it() {
     );
     assert!(
         said.contains(
-            "1 answers passed on a later try alone:\n  1 late.test. A, on try 2\n\n3 of 4 answers pass"
+            "1 answers passed on a later try alone:\n  1 late.test. A, on try 2\n    \
+             try 1: this server SERVFAIL, Unbound NOERROR\n\n3 of 4 answers pass"
         ),
         "{said}"
     );
     assert!(
-        said.contains("DIFFER  1 never.test. A: this server SERVFAIL, Unbound NOERROR"),
+        said.contains(
+            "DIFFER  1 never.test. A: this server SERVFAIL, Unbound NOERROR\n        \
+             try 1: this server SERVFAIL, Unbound NOERROR\n        \
+             try 2: this server SERVFAIL, Unbound NOERROR\n"
+        ),
         "{said}"
     );
-    // Each question has one line in the record, with its last outcome, so a replay judges the same.
+    // Each question has one line in the record, with each try, and the last line says that the run is
+    // whole. So a replay judges and reports the same.
     let mut lines: Vec<&str> = recorded.lines().collect();
+    assert_eq!(lines.pop(), Some("whole 1"), "{recorded}");
     lines.sort_unstable();
     assert_eq!(
         lines,
         [
             "1 last.test. A NOERROR NOERROR",
-            "1 late.test. A NOERROR NOERROR",
-            "1 never.test. A SERVFAIL NOERROR",
+            "1 late.test. A SERVFAIL NOERROR NOERROR NOERROR",
+            "1 never.test. A SERVFAIL NOERROR SERVFAIL NOERROR SERVFAIL NOERROR",
             "1 sound.test. A NOERROR NOERROR",
         ]
     );
+    assert_eq!(
+        judged_as_saved(names, "", &recorded, None, &[]),
+        (Some(1), said)
+    );
 
     // Several questions at once give the same verdicts.
-    let (status, said, _, mut asked) = asked_again(&["--tries", "3", "--jobs", "4"]);
-    asked.sort_unstable();
+    let (status, said, _, asked) = asked_again(names, outcomes, &["--tries", "3", "--jobs", "4"]);
     assert_eq!(status, Some(1), "{said}");
     assert_eq!(asked.len(), 7, "{asked:?}");
     assert!(said.contains("3 of 4 answers pass"), "{said}");
+}
+
+/// Only no answer, and SERVFAIL where an answer is due, are asked again. An answer where SERVFAIL is
+/// expected and a different AD bit fail at once, so a later try cannot hide them. A SERVFAIL of both
+/// that nobody expects is asked again. A server that takes back an answer fails.
+#[test]
+fn a_failure_that_cannot_pass_by_itself_fails_on_its_first_try() {
+    for (expected, outcomes, status, tries, says) in [
+        // The Bogus zone that validates on a cold cache alone.
+        (
+            " SERVFAIL",
+            "ours NOERROR+ad SERVFAIL\nx.test. theirs SERVFAIL",
+            1,
+            1,
+            "DIFFER",
+        ),
+        (
+            " SERVFAIL",
+            "ours NOERROR+ad SERVFAIL\nx.test. theirs none SERVFAIL",
+            1,
+            1,
+            "DIFFER",
+        ),
+        (
+            " NOERROR+ad",
+            "ours NOERROR NOERROR+ad\nx.test. theirs NOERROR+ad",
+            1,
+            1,
+            "DIFFER",
+        ),
+        ("", "ours NOERROR+ad NOERROR", 1, 1, "DIFFER"),
+        ("", "ours NXDOMAIN NOERROR", 1, 1, "DIFFER"),
+        (
+            " NXDOMAIN",
+            "ours NOERROR NXDOMAIN\nx.test. theirs NOERROR NXDOMAIN",
+            1,
+            1,
+            "WRONG",
+        ),
+        // What can pass by itself.
+        ("", "ours none NOERROR", 0, 2, "agree"),
+        (" NOERROR", "theirs none none NOERROR", 0, 3, "agree"),
+        (
+            " SERVFAIL",
+            "ours SERVFAIL\nx.test. theirs none SERVFAIL",
+            0,
+            2,
+            "agree",
+        ),
+        (
+            " NOERROR",
+            "ours SERVFAIL NOERROR\nx.test. theirs SERVFAIL NOERROR",
+            0,
+            2,
+            "agree",
+        ),
+        (
+            "",
+            "ours SERVFAIL NOERROR\nx.test. theirs SERVFAIL NOERROR",
+            0,
+            2,
+            "agree",
+        ),
+        (
+            "",
+            "ours SERVFAIL\nx.test. theirs SERVFAIL",
+            0,
+            3,
+            "UNKNOWN",
+        ),
+        // An answer on one try, and another outcome on the last one.
+        (
+            "",
+            "ours NOERROR+ad SERVFAIL\nx.test. theirs SERVFAIL",
+            1,
+            3,
+            "gave NOERROR+ad on try 1",
+        ),
+        (
+            "",
+            "ours NOERROR+ad NOERROR\nx.test. theirs SERVFAIL NOERROR",
+            1,
+            2,
+            "gave NOERROR+ad on try 1",
+        ),
+    ] {
+        let names = format!("x.test. A{expected}\n");
+        let outcomes = format!("x.test. {outcomes}\n");
+        let (got, said, _, asked) = asked_again(&names, &outcomes, &["--tries", "3"]);
+        assert_eq!(got, Some(status), "{names}{outcomes}{said}");
+        assert_eq!(asked.len(), tries, "{names}{outcomes}{said}");
+        assert!(said.contains(says), "{names}{outcomes}{said}");
+    }
+}
+
+/// The live form asks the root servers before it starts and after the comparison. It passes only where
+/// both answer and no answer fails, and a comparison that says nothing stops it with 2.
+#[test]
+fn the_live_form_stops_where_the_network_is_lost() {
+    let script = r#"
+set -euo pipefail
+here=$1 before=$2 verdict=$3 after=$4
+OURS=1 THEIRS=2 POPULAR="" TOP=1 RECORD="" PID=$$ WAIT=1 asked=0
+die() { echo "$*" >&2; exit 2; }
+fail() { die "$*"; }
+. "$here/unbound.sh"
+wait_for() { shift; "$@"; }
+unbound_images() { :; }
+start_live_unbound() { echo started; }
+start_validating() { :; }
+python3() { return "$verdict"; }
+root_servers_answer() { asked=$((asked + 1)); if [ "$asked" = 1 ]; then return "$before"; fi; return "$after"; }
+live_run
+"#;
+    for (before, compared, after, status, started) in [
+        ("0", "0", "0", 0, true),
+        ("0", "1", "0", 1, true),
+        ("0", "2", "0", 2, true),
+        ("0", "0", "1", 2, true),
+        ("0", "1", "1", 2, true),
+        ("1", "0", "0", 2, false),
+    ] {
+        let output = Command::new("bash")
+            .args(["-c", script, "bash"])
+            .arg(fixture())
+            .args([before, compared, after])
+            .output()
+            .expect("bash runs");
+        let said = printed(&output);
+        assert_eq!(
+            output.status.code(),
+            Some(status),
+            "{before} {compared} {after}: {said}"
+        );
+        assert_eq!(said.contains("started"), started, "{said}");
+    }
 }

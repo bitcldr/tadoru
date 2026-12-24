@@ -147,7 +147,8 @@
 #                   Internet from the root, and must agree as in --unbound-scratch. The names are
 #                   those of unbound/live-names.txt and, with --popular, the top of a popularity list.
 #                   It needs curl, and a host that can send DNS queries to the Internet, over IPv4.
-#                   The exit status is 1 where the two differ. No workflow runs it.
+#                   The exit status is 1 where the two differ, and 2 where the network failed and the
+#                   run says nothing. No workflow runs it.
 #   --popular FILE  the popularity list of --unbound: a domain on each line, or RANK,DOMAIN, with the
 #                   most popular first. The repository has no copy of such a list.
 #   --top N         how many names of that list --unbound asks. Default 1000
