@@ -639,6 +639,7 @@ export const checkClients = <ThrowOnError extends boolean = false>(options: Opti
  * `tadoru debug-bundle` reads it. The socket alone serves it, and `console_listen` and `api_listen`
  * answer 404. The labels of the counters are the real ones, such as the address of an upstream and
  * the ID of a zone. A place names a line of the source and never the text that was logged.
+ * `log_text=true` adds the text of the newest warnings and errors, and never a line of another level.
  *
  * The places come from the ring of recent lines, so they count no line that newer ones pushed out.
  * One read runs at a time for the whole server. Where bytes of an answer still wait for the client

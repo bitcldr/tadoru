@@ -2154,6 +2154,16 @@ export type DebugReport = {
      */
     counters?: DebugCounters;
     /**
+     * The text of the newest warnings and errors of the ring, the oldest first, each as the log wrote
+     * it. Only with `log_text=true`, and absent without it.
+     */
+    log_lines?: Array<string>;
+    /**
+     * The warnings and errors that did not fit in `log_lines`, which are older than the others. Absent
+     * where `log_lines` is.
+     */
+    log_lines_left_out?: number;
+    /**
      * The lines that never reached the ring since the start.
      */
     log_lost: number;
@@ -12805,13 +12815,21 @@ export type CheckClientsResponse = CheckClientsResponses[keyof CheckClientsRespo
 export type DebugReportData = {
     body?: never;
     path?: never;
-    query?: never;
+    query?: {
+        /**
+         * Whether the answer holds `log_lines`, the text of the newest warnings and errors. `false` by
+         * default. The text can hold names of accounts, names and addresses of clients and of other
+         * servers, such as a forwarder, names of zones and of their records, names that clients asked for,
+         * paths, and a secret that stands in a wrong setting.
+         */
+        log_text?: boolean;
+    };
     url: '/api/debug-report';
 };
 
 export type DebugReportErrors = {
     /**
-     * Any query parameter, because this route takes none. Or two session cookies (`two-session-cookies`)
+     * A query parameter that is not `log_text`, `log_text` given twice, or a value of it that is not `true` or `false`. Or two session cookies (`two-session-cookies`)
      */
     400: Problem;
     /**

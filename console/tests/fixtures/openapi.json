@@ -4362,8 +4362,20 @@
       "get": {
         "tags": ["health"],
         "summary": "What a report of a bug needs of the running server: the version, the counters, and the places in\nthe source that logged warnings and errors.",
-        "description": "`tadoru debug-bundle` reads it. The socket alone serves it, and `console_listen` and `api_listen`\nanswer 404. The labels of the counters are the real ones, such as the address of an upstream and\nthe ID of a zone. A place names a line of the source and never the text that was logged.\n\nThe places come from the ring of recent lines, so they count no line that newer ones pushed out.\nOne read runs at a time for the whole server. Where bytes of an answer still wait for the client\nafter 30 seconds, the server drops them and closes the connection.\n\nRole: operator or admin, or the server's own uid or root on the socket. Those two need no\ncredential. Where a request has one, the credential alone counts, so a bad one refuses them too.",
+        "description": "`tadoru debug-bundle` reads it. The socket alone serves it, and `console_listen` and `api_listen`\nanswer 404. The labels of the counters are the real ones, such as the address of an upstream and\nthe ID of a zone. A place names a line of the source and never the text that was logged.\n`log_text=true` adds the text of the newest warnings and errors, and never a line of another level.\n\nThe places come from the ring of recent lines, so they count no line that newer ones pushed out.\nOne read runs at a time for the whole server. Where bytes of an answer still wait for the client\nafter 30 seconds, the server drops them and closes the connection.\n\nRole: operator or admin, or the server's own uid or root on the socket. Those two need no\ncredential. Where a request has one, the credential alone counts, so a bad one refuses them too.",
         "operationId": "debug_report",
+        "parameters": [
+          {
+            "name": "log_text",
+            "in": "query",
+            "description": "Whether the answer holds `log_lines`, the text of the newest warnings and errors. `false` by\ndefault. The text can hold names of accounts, names and addresses of clients and of other\nservers, such as a forwarder, names of zones and of their records, names that clients asked for,\npaths, and a secret that stands in a wrong setting.",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "What runs, on the socket alone. `counters` is absent where `metrics_listen` is off since the start, or where its address did not bind",
@@ -4376,7 +4388,7 @@
             }
           },
           "400": {
-            "description": "Any query parameter, because this route takes none. Or two session cookies (`two-session-cookies`)",
+            "description": "A query parameter that is not `log_text`, `log_text` given twice, or a value of it that is not `true` or `false`. Or two session cookies (`two-session-cookies`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15989,6 +16001,18 @@
           "counters": {
             "$ref": "#/components/schemas/DebugCounters",
             "description": "The counters, absent where `metrics_listen` is off since the start, or where its address did\nnot bind."
+          },
+          "log_lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The text of the newest warnings and errors of the ring, the oldest first, each as the log wrote\nit. Only with `log_text=true`, and absent without it."
+          },
+          "log_lines_left_out": {
+            "type": "integer",
+            "description": "The warnings and errors that did not fit in `log_lines`, which are older than the others. Absent\nwhere `log_lines` is.",
+            "minimum": 0
           },
           "log_lost": {
             "type": "integer",
