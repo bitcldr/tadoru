@@ -348,6 +348,8 @@ fn a_segment_of_a_later_version_is_deleted_in_step_4() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use crate::durable::images::Entry;
+
     let (mut run, path, number, later) = with_later(8, |_| {});
     let from = Arc::new(AtomicUsize::new(usize::MAX));
     run.flow().shared().redaction_hooks.after_boundary.set({
@@ -372,12 +374,21 @@ fn a_segment_of_a_later_version_is_deleted_in_step_4() {
             return;
         };
         // A cut whose job file and files of the log are those of an image seen before gives the
-        // same step 4.
+        // same step 4. A start deletes each `.new` before it reads a segment, and before that takes
+        // its name and its blocks alone, so the images of a `.new` of as many blocks are one cut.
         let key: Vec<_> = image
             .tree()
             .iter()
             .filter(|(at, _)| at.starts_with("telemetry/log/") || at.ends_with(super::JOB_FILE))
-            .map(|(at, entry)| (at.clone(), entry.clone()))
+            .map(|(at, entry)| {
+                let entry = match entry {
+                    Entry::File(bytes) if at.ends_with(".new") => {
+                        Entry::File(vec![0; bytes.len().div_ceil(4096)])
+                    }
+                    entry => entry.clone(),
+                };
+                (at.clone(), entry)
+            })
             .collect();
         if at_cut.boundary.is_none() || !seen.insert(key) {
             return;

@@ -26,16 +26,3 @@ fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 10 }
 retries = 0
 failure-output = "immediate-final"
-
-# The test of a segment of a later version in step 4 starts the flow again from each image of a
-# crash, so its time follows the load of the runner: two to four minutes, and once past ten. It
-# gets twenty minutes; each wait inside it still fails after its own limit.
-[[profile.ci.overrides]]
-filter = "package(query-log) & test(=flow::redact::clear_tests::a_segment_of_a_later_version_is_deleted_in_step_4)"
-slow-timeout = { period = "60s", terminate-after = 20 }
-
-# The test of a cut at each step of the write of the parts does the same, and it took 268 seconds
-# alone on a fast machine, and longer beside other tests. It gets twenty minutes too.
-[[profile.ci.overrides]]
-filter = "package(query-log) & test(=flow::redact::split_tests::a_cut_at_each_step_of_the_write_of_the_parts_goes_on_to_the_end)"
-slow-timeout = { period = "60s", terminate-after = 20 }

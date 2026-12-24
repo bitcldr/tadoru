@@ -436,15 +436,21 @@ fn write(data: &mut Vec<u8>, at: u64, bytes: &[u8], choice: &Choice) {
             data.resize(to, 0);
         }
     };
+    let sector = usize::try_from(SECTOR).unwrap();
+    // A sector at a time, by the offset of its start in the file: a debug build takes most of the
+    // time of a test of images for a copy by bytes.
     let keep = |data: &mut Vec<u8>, kept: &dyn Fn(usize) -> bool| {
         grow(data, end);
-        for (n, &byte) in bytes.iter().enumerate() {
-            if kept(at + n) {
-                data[at + n] = byte;
+        let mut from = at;
+        while from < end {
+            let start = from / sector * sector;
+            let to = end.min(start + sector);
+            if kept(start) {
+                data[from..to].copy_from_slice(&bytes[from - at..to - at]);
             }
+            from = to;
         }
     };
-    let sector = usize::try_from(SECTOR).unwrap();
     match choice {
         Choice::Kept | Choice::Halves { .. } => keep(data, &|_| true),
         Choice::Lost => {}
@@ -454,12 +460,12 @@ fn write(data: &mut Vec<u8>, at: u64, bytes: &[u8], choice: &Choice) {
         }
         Choice::LostSector(start) => {
             let start = usize::try_from(*start).unwrap();
-            keep(data, &|offset| offset < start || offset >= start + sector);
+            keep(data, &|kept| kept != start);
         }
         Choice::SizeAlone => grow(data, end),
         Choice::Pages(kept) => {
             let first = at / sector;
-            keep(data, &|offset| kept[offset / sector - first]);
+            keep(data, &|start| kept[start / sector - first]);
         }
     }
 }
@@ -734,13 +740,11 @@ pub(crate) fn each(
     from: usize,
     visit: &mut dyn FnMut(&Image),
 ) {
+    let all: Vec<Event> = events.iter().map(|(_, event)| event.clone()).collect();
     for cut in from..=events.len() {
-        let before: Vec<Event> = events[..cut]
-            .iter()
-            .map(|(_, event)| event.clone())
-            .collect();
+        let before = &all[..cut];
         let open: Vec<(usize, Vec<Choice>)> = (0..cut)
-            .map(|n| (n, choices(&before, n)))
+            .map(|n| (n, choices(before, n)))
             .filter(|(_, choices)| !choices.is_empty())
             .collect();
         let commits: Vec<String> = before
@@ -752,11 +756,17 @@ pub(crate) fn each(
             .collect();
         let lists: Vec<Vec<Choice>> = open.iter().map(|(_, choices)| choices.clone()).collect();
         let mut seen: BTreeSet<(BTreeMap<String, Entry>, BTreeMap<String, Id>)> = BTreeSet::new();
+        // Each image of the cut holds the ops before the first open one, so they run once.
+        let settled = open.first().map_or(cut, |(n, _)| *n);
+        let mut start = baseline.clone();
+        for event in &before[..settled] {
+            start.apply(event, &Choice::Kept);
+        }
         for set in sets(&lists) {
-            let mut model = baseline.clone();
+            let mut model = start.clone();
             let mut said = format!("cut after {cut} of {} ops", events.len());
             let mut at = 0;
-            for (n, event) in before.iter().enumerate() {
+            for (n, event) in before.iter().enumerate().skip(settled) {
                 let choice = match open.get(at) {
                     Some((open_n, _)) if *open_n == n => {
                         at += 1;
