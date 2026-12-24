@@ -186,6 +186,7 @@ test("membersOf gives no member for a secondary catalog zone, whose object has a
     group: [],
     held: null,
     max_members: 64,
+    built_in_zones: [],
     member: {},
     member_names: ["a.example."],
     members: [{ groups: [], label: "a1", leaving_to: null, name: "a.example.", profile: null, zone: "a.example" }],

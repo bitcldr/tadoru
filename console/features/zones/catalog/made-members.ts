@@ -21,6 +21,8 @@ export type RefusedMember = { name: string; why: Phrase }
 // - `reason`: the words of the server for a state that needs them. A change that waits has its own
 //   row in place of them, because the server gives only a code there.
 // - `names`: the names at or below which the catalog makes members, with "." for every name.
+// - `builtIn`: the zones that the server answers itself, such as 10.in-addr.arpa. A wider name keeps
+//   no member in one of them. An older server lists none.
 // - `held`: the change that waits for the operator: why, its counts, and the plan as the server
 //   gives it, for the release.
 // - `lastSync`: the last sync, with its counts where it has some to tell, or null before the first since the start of the server.
@@ -31,6 +33,7 @@ export type MadeMembers = {
   reason: string | null
   names: string[]
   limit: number
+  builtIn: string[]
   held: { why: Phrase; counts: Phrase; plan: HeldRow } | null
   lastSync: { at: string; outcome: StateWord; counts: Phrase | null } | null
   freesAt: string | null
@@ -115,6 +118,8 @@ export function madeMembers(row: ConsumerRow, enabled: boolean): MadeMembers {
     reason: held === null && !moved ? (row.reason ?? null) : null,
     names: row.member_names.map(zoneName),
     limit: row.max_members,
+    // The type says that the field is always there, but an older server leaves it out.
+    builtIn: ((row.built_in_zones as string[] | undefined) ?? []).map(zoneName),
     held:
       held === null
         ? null

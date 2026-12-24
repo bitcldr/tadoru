@@ -12,11 +12,16 @@ import { linesOf, type TransfersStep, transfersStep } from "../transfers/transfe
 import { insideZone } from "../view.ts"
 import type { MadeMembers } from "./made-members.ts"
 
-// The two settings, and the names of the members of now.
-export type ScopeRead = { names: string[]; limit: number; members: string[] }
+// The two settings, the names of the members of now, and the zones that the server answers itself.
+export type ScopeRead = { names: string[]; limit: number; members: string[]; builtIn: string[] }
 
-export function scopeRead({ names, limit, rows }: Pick<MadeMembers, "names" | "limit" | "rows">): ScopeRead {
-  return { names, limit, members: rows.map((row) => row.name) }
+export function scopeRead({
+  names,
+  limit,
+  rows,
+  builtIn,
+}: Pick<MadeMembers, "names" | "limit" | "rows" | "builtIn">): ScopeRead {
+  return { names, limit, members: rows.map((row) => row.name), builtIn }
 }
 
 // What the server takes where zone.toml has no max_members. The help of the field names it.
@@ -77,25 +82,43 @@ export function scopeReview(read: ScopeRead, body: ScopeBody): ScopeChange[] {
 
 const EVERY_NAME = "."
 
+// Why the names do not keep the member: null where none of them is at or above it, or the zone that
+// the server answers itself and that the member is in or above. A member in such a zone needs one of
+// those names in the zone too, and no name keeps a member above one. Undefined where the member stays.
+function lossOf(member: string, names: readonly string[], builtIn: readonly string[]): string | null | undefined {
+  const above = names.filter((name) => name === EVERY_NAME || insideZone(member, name))
+  if (above.length === 0) return null
+  return builtIn.find((zone) =>
+    insideZone(member, zone) ? !above.some((name) => insideZone(name, zone)) : insideZone(zone, member),
+  )
+}
+
 // The ochre lines of the review: what the save does to the members of now.
-// - The next sync deletes each member that is at or below none of the names, also where the list of
+// - The next sync deletes each member that the names do not keep, also where the list of
 //   the primary still has it. The words name the limit, because a sync that would end past it with
 //   more members than before deletes none either.
 // - A sync that deletes at least 3 members, and more than half of them, waits for a release.
+// - Where a name is above such a member, a line says that the server answers its zone itself. It names
+//   the zone of the first one.
 // - A lower limit deletes no member. A sync that would end past the limit with more members than
 //   before changes nothing.
 // - A dot takes every name. The server says so in its log alone, not in the answer to the check.
 export function scopeLines(read: ScopeRead, body: ScopeBody): Phrase[] {
   const names = body.member_names ?? read.names
   const every = names.includes(EVERY_NAME)
-  const lost = every ? 0 : read.members.filter((member) => !names.some((name) => insideZone(member, name))).length
-  const deletes = body.member_names === undefined ? 0 : lost
+  const losses =
+    body.member_names === undefined
+      ? []
+      : read.members.map((member) => lossOf(member, names, read.builtIn)).filter((loss) => loss !== undefined)
+  const deletes = losses.length
+  const zone = losses.find((loss) => loss !== null)
   const left = read.members.length - deletes
   const limit = body.max_members === undefined ? null : (body.max_members ?? DEFAULT_LIMIT)
   return [
     ...(every && !read.names.includes(EVERY_NAME) ? [{ key: "zones.made.everyName", values: {} }] : []),
     ...(deletes > 0 ? [{ key: "zones.made.scope.deletes", values: { count: deletes } }] : []),
     ...(deletes >= 3 && deletes * 2 > read.members.length ? [{ key: "zones.made.scope.waits", values: {} }] : []),
+    ...(zone === undefined ? [] : [{ key: "zones.made.scope.builtIn", values: { zone } }]),
     ...(limit !== null && left > limit ? [{ key: "zones.made.scope.overLimit", values: { count: left } }] : []),
   ]
 }

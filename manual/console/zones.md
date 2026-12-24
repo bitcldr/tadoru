@@ -926,8 +926,8 @@ The review also says in yellow-brown what the change does to the members of now:
 
 - The new names leave out some members. If the catalog then stays within its limit, its next sync
   deletes them: the server stops answering for each one and deletes its files. The line gives their
-  count. A sync that would end over the limit with more members than now changes nothing, so it
-  deletes none of them either.
+  count, from the members of now. The server decides at the sync. A sync that would end over the limit
+  with more members than now changes nothing, so it deletes none of them either.
 - The new names leave out at least 3 members, and more than half of them. The sync then waits until
   somebody releases it ([Release a change that waits](#release-a-change-that-waits)).
 - The limit is lower than the count of the members that stay. The limit deletes no member. While the
@@ -936,8 +936,8 @@ The review also says in yellow-brown what the change does to the members of now:
   this server covers.
 
 If this server answers for a private address range itself, such as `10.in-addr.arpa`, a member there
-needs a name of its own in "Member names". A dot, or a name above the range, does not cover it. The
-review does not count such a member.
+needs a name in that range in "Member names", such as `10.in-addr.arpa`. A dot, or a name above the
+range, does not keep it. The review counts such a member too, and a line names the range.
 
 ### Release a change that waits
 

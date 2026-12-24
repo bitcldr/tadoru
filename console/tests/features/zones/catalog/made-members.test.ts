@@ -13,6 +13,7 @@ const consumer = (parts: Partial<ConsumerRow> = {}): ConsumerRow => ({
   state: "valid",
   member_names: ["partner.example."],
   max_members: 50,
+  built_in_zones: [],
   member: {},
   group: [],
   members: [],
@@ -47,6 +48,13 @@ test("consumerOf gives the object of a secondary catalog alone", () => {
   assert.equal(of({ members: [] }), null)
   assert.equal(of("catalog"), null)
   assert.equal(of(undefined), null)
+})
+
+test("the zones that the server answers itself lose their final dot, and an older server lists none", () => {
+  const row = consumer({ built_in_zones: ["localhost.", "10.in-addr.arpa."] })
+  assert.deepEqual(madeMembers(row).builtIn, ["localhost", "10.in-addr.arpa"])
+  const older = { ...row, built_in_zones: undefined } as unknown as ConsumerRow
+  assert.deepEqual(madeMembers(older).builtIn, [])
 })
 
 test("the members keep the order of the read, with the id under a name, the profile and the move, and no menu", () => {

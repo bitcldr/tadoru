@@ -20,6 +20,7 @@ const READ: ScopeRead = {
   names: ["partner.example", "corp.example"],
   limit: 50,
   members: ["a.partner.example", "b.partner.example", "c.corp.example", "corp.example"],
+  builtIn: [],
 }
 const keys = (read: ScopeRead, body: object) => scopeLines(read, body).map(({ key }) => key.replace("zones.made.", ""))
 
@@ -96,6 +97,47 @@ test("a limit below the members that stay deletes none, and the review says so",
 test("a new dot takes every name, so no member goes", () => {
   assert.deepEqual(keys(READ, { member_names: ["."] }), ["everyName"])
   assert.deepEqual(keys({ ...READ, names: [".", "corp.example"] }, { member_names: ["."] }), [])
+})
+
+test("a member in a zone that the server answers itself stays only with a name in that zone", () => {
+  const read = { ...READ, members: ["5.10.In-Addr.arpa"], builtIn: ["localhost", "10.in-addr.arpa"] }
+  const gone = [
+    { key: "zones.made.scope.deletes", values: { count: 1 } },
+    { key: "zones.made.scope.builtIn", values: { zone: "10.in-addr.arpa" } },
+  ]
+  for (const name of ["5.10.in-addr.arpa", "10.in-addr.arpa", "10.IN-ADDR.ARPA."]) {
+    assert.deepEqual(scopeLines(read, { member_names: [name] }), [], name)
+  }
+  assert.deepEqual(scopeLines(read, { member_names: ["in-addr.arpa"] }), gone)
+  assert.deepEqual(scopeLines(read, { member_names: ["."] }), [{ key: "zones.made.everyName", values: {} }, ...gone])
+  // A name in the zone that is not above the member does not keep it, and beside it a wider name does not either.
+  assert.deepEqual(scopeLines(read, { member_names: [".", "6.10.in-addr.arpa"] }).slice(1), gone)
+  assert.deepEqual(keys(read, { member_names: [".", "10.in-addr.arpa"] }), ["everyName"])
+  // The zone itself is a member that its own name keeps.
+  const apex = { ...read, members: ["10.in-addr.arpa"] }
+  assert.deepEqual(keys(apex, { member_names: ["10.in-addr.arpa"] }), [])
+  assert.deepEqual(keys(apex, { member_names: ["arpa"] }), ["scope.deletes", "scope.builtIn"])
+})
+
+test("no name keeps a member above a zone that the server answers itself", () => {
+  const read = { ...READ, members: ["in-addr.arpa", "corp.example"], builtIn: ["10.in-addr.arpa."] }
+  for (const name of [".", "in-addr.arpa"]) {
+    assert.deepEqual(scopeLines(read, { member_names: [name, "corp.example"] }).slice(-2), [
+      { key: "zones.made.scope.deletes", values: { count: 1 } },
+      { key: "zones.made.scope.builtIn", values: { zone: "10.in-addr.arpa." } },
+    ])
+  }
+})
+
+test("a member that no name covers counts with no word of the zones of the server, and both kinds count together", () => {
+  const read = { ...READ, builtIn: ["10.in-addr.arpa"] }
+  assert.deepEqual(keys(read, { member_names: ["partner.example"] }), ["scope.deletes"])
+  const mixed = { ...read, members: ["1.10.in-addr.arpa", "2.10.in-addr.arpa", "corp.example", "a.partner.example"] }
+  assert.deepEqual(scopeLines(mixed, { member_names: ["arpa", "partner.example"], max_members: 1 }), [
+    { key: "zones.made.scope.deletes", values: { count: 3 } },
+    { key: "zones.made.scope.waits", values: {} },
+    { key: "zones.made.scope.builtIn", values: { zone: "10.in-addr.arpa" } },
+  ])
 })
 
 test("a new read moves the setting that the user did not change", () => {

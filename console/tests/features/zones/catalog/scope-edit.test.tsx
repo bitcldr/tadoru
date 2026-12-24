@@ -140,6 +140,20 @@ test("the drawer starts from the names and the limit of the catalog, and one sav
   assert.deepEqual(checks(), [save])
 })
 
+test("a dot counts a member in a zone that the server answers itself, and the review says why", async () => {
+  const zone = () => {
+    const { catalog, ...rest } = catalogZone()
+    const members = [...catalog.members, member("5.10.in-addr.arpa")]
+    return { ...rest, catalog: { ...catalog, members, built_in_zones: ["localhost.", "10.in-addr.arpa."] } }
+  }
+  const { drawer, press, type, shows } = await openDrawer({ zone })
+  await type(NAMES, ".")
+  await press("zones.transfers.review")
+  await within(drawer).findByText(PASSES(1))
+  assert.equal(shows(words("zones.made.scope.deletes", { count: 1 })), true)
+  assert.equal(shows(words("zones.made.scope.builtIn", { zone: "10.in-addr.arpa" })), true)
+})
+
 test("an empty line that the user just typed stays while the rest of the page loads", async () => {
   const held = Promise.withResolvers<void>()
   const { user, drawer, client } = await openDrawer({ records: held.promise })
