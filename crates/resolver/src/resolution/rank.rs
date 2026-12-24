@@ -4,7 +4,7 @@
 /// not the code of the answer, which is SERVFAIL for most of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RaceFailure<U> {
-    /// A share of the budget that an earlier half or candidate reduced ran out: `spent()`.
+    /// A share of the budget that an earlier half or candidate reduced ran out.
     Spent,
     /// Validation found the reply Bogus.
     Bogus,
@@ -12,8 +12,8 @@ pub enum RaceFailure<U> {
     Unjudged(U),
     /// The reply carries a failure code.
     Code,
-    /// Rebinding protection refused the answer of the reply (`DnsService::rebound`), which a
-    /// race reads after the judgement.
+    /// The caller refused the answer of the reply after its judgement, as rebinding protection
+    /// does.
     Refused,
 }
 
@@ -32,15 +32,15 @@ impl<U> RaceFailure<U> {
     }
 }
 
-/// Which reply goes out of a race where no candidate passed (the choice of the maintainer,
-/// 2026-11-09): the place in `failed`, the candidates that failed in the order they were judged, of
-/// the one whose answer goes out, or `None` where the route's own answer goes out, which
-/// `Race::unanswered` gives: the failure reply of the schedule, else its error.
+/// Which reply goes out of a race where no candidate passed: the place in `failed`, the candidates
+/// that failed in the order they were judged, of the one whose answer goes out, or `None` where the
+/// route's own answer goes out, which `Race::unanswered` gives: the failure reply of the schedule,
+/// else its error.
 ///
 /// The rank, the best first:
 ///
-/// 1. a candidate that ran out of a share an earlier one reduced: `spent()`, SERVFAIL with no
-///    failure entry;
+/// 1. a candidate that ran out of a share an earlier one reduced: SERVFAIL with no failure
+///    entry;
 /// 2. a Bogus candidate, so a client with CD gets its data and its failure entry is written;
 /// 3. a candidate whose chase gave no verdict;
 /// 4. a candidate that rebinding protection refused, with the refusal of today;
