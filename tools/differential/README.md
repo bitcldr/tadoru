@@ -5,6 +5,9 @@ answer must agree in its response code, its AA, TC and RA bits, and the records 
 in any order. The test holds the zone lookup that [the zones page of the manual](../../manual/server/zones.md)
 describes: cuts, glue, DS at a cut, wildcards and DNAME.
 
+One more pair of forms compares this server with Unbound, where both resolve and validate:
+[Validation against Unbound](#validation-against-unbound).
+
 BIND runs in a container, so `cargo test` does not run it. `scheduled.yml` runs it each Sunday, and a run by hand
 selects the `differential` or `all` suite. `tadoru/tests/differential.rs` holds the fixture under `cargo test`: every file
 validates, the zones read as one set, and every question reads.
@@ -14,7 +17,7 @@ validates, the zones read as one set, and every question reads.
 You need `docker`, `dig` and `python3`. The forms with BIND as the primary also need `nsupdate` and `curl`,
 `--bind-zonemd` needs `curl` alone of those two, and the
 forms of catalog zones need `curl`, and `--catalog-producer` also needs `nsupdate`. `--xot` needs `curl`, `nsupdate`, `openssl` and a `dig` with `+tls` (BIND 9.18 or later). `--tsig` needs `curl`, and runs
-nsupdate and faketime in the container of BIND.
+nsupdate and faketime in the container of BIND. The forms with Unbound need `curl`.
 
 ```bash
 cargo build --release --bin tadoru
@@ -479,6 +482,52 @@ of the client identity of this node, which the route `/api/node/transfer-identit
 BIND has no DoQ, so there is no case of QUIC here. `sockets.py` stops the run where either server listens beyond loopback,
 and with `--expect-tcp` it asks for each TLS port. The run takes about 20 seconds.
 
+## Validation against Unbound
+
+```bash
+./tools/differential/run.sh --unbound-scratch
+./tools/differential/run.sh --unbound-control
+```
+
+`--unbound-scratch` runs this server and Unbound as validating resolvers. Both trust the same root key
+and answer the same names. The two must agree in the response code and the AD bit of each answer. No
+record is compared.
+
+The run makes the tree that both walk, with new keys and at the time of the run. So no signature in it
+goes stale, and no query leaves the host:
+
+- `unbound/zones.sh` signs a root, the top-level domains `com`, `net` and `org`, and the zones below
+  them. It runs in the container of Unbound with no network, and the keys stay there. `ldns-signzone`
+  signs all of them but `org`, because it signs with more than 50 iterations of NSEC3, and
+  `dnssec-signzone` does not. `dnssec-signzone` signs `org`, because it leaves the delegations with no
+  DS record out of an opt-out range, and `ldns-signzone` does not. The top-level domain `test` is not
+  there, because Unbound answers it by itself.
+- Three containers of BIND serve the tree, one for each level, at 192.0.2.1, 192.0.2.2 and 192.0.2.3.
+  They and Unbound, at 192.0.2.10, run on an internal Docker network with no port published and no
+  route out. The run stops where a network of Docker already holds 192.0.2.0/24.
+- This server runs on the host and listens on loopback alone, which `sockets.py` checks. It walks from
+  192.0.2.1.
+- One file, `anchor.key`, is the `trust-anchor-file` of Unbound. `unbound/anchors.py` makes the
+  `trust-anchors.toml` of this server from the same file. It writes the built-in keys of the real root as
+  removed, because a start adds each built-in key that the file does not name. The run stops where the
+  health report of this server names other keys than that file.
+- `unbound/compare.py` asks both servers each question of `unbound/scratch-names.txt`, in two passes. The
+  second pass reads what each cache kept. Each line has the outcome that both must give, so two servers
+  that both fail do not pass. No answer is a difference.
+- The query log of the lowest level must show a question for a `www` name from each server.
+
+A difference that has a reason goes in `unbound/scratch-known.txt`, with both outcomes. The line covers
+that pair alone, and its question has no outcome in `scratch-names.txt`. Once the two servers agree, the
+line fails the run as `STALE`, so it cannot outlive its reason.
+
+`--unbound-control` checks that the comparison can fail. Its Unbound does not validate two zones. In
+`ed25519.org`, which is sound, only the AD bit then differs. In `expired.com`, whose signatures are old,
+the response code differs. The exit status is 0 where the comparison fails on exactly the lines of
+`unbound/control.txt`.
+
+`compare.py --record FILE` keeps the outcomes of a run, and `--replay FILE` judges such a file and asks
+nobody. `tadoru/tests/differential.rs` tests the comparison that way.
+
 ## The zone with an ANAME
 
 `zones/aname-test` holds an ANAME, which BIND reads in no file and which no transfer carries. So
@@ -503,7 +552,7 @@ records file, and holds it to what the zone reader finds.
 | `bind-zonemd.sh` | The steps of `--bind-zonemd`, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `zonemd/make.py` | The two zones of `--bind-zonemd` and their ZONEMD digests, on dnspython in the container |
 | `bind-primary.sh` | The steps of the forms with BIND as the primary, which `run.sh` reads    |
-| `sockets.py`    | Reads where a server listens, for `--secondary`, `--bind-primary`, the catalog forms, `--tsig` and `--xot`, and refuses beyond loopback |
+| `sockets.py`    | Reads where a server listens, for `--secondary`, `--bind-primary`, the catalog forms, `--tsig`, `--xot` and the forms with Unbound, and refuses beyond loopback |
 | `local-root.sh` | The steps of `--local-root`, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `catalog-consumer.sh` | The steps of the forms with BIND as a consumer of catalog zones, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `tsig.sh`       | The keys and the loads of `--tsig`, which `run.sh` reads with the helpers of `bind-primary.sh` |
@@ -512,6 +561,14 @@ records file, and holds it to what the zone reader finds.
 | `xot-tripwire.py` | A listener of TCP and UDP that records the first octet of each connection and each datagram, for `--xot` |
 | `tsig/tool.py`  | The relay, the replay, the AXFR, the probe and the short MAC (`trunc`) of `--tsig`, on dnspython in the container of BIND |
 | `catalog-producer.sh` | The steps of the forms with BIND as the producer of catalog zones, which `run.sh` reads with the helpers of `bind-primary.sh` and `catalog-consumer.sh` |
+| `unbound.sh`    | The steps of the forms with Unbound, which `run.sh` reads with the helpers of `bind-primary.sh` and the network of `local-root.sh` |
+| `unbound/Dockerfile` | The image of Unbound, with the tools that sign the scratch tree. The base image is pinned by its digest and the packages by a time of the snapshot archive |
+| `unbound/zones.sh` | Makes and signs the scratch tree |
+| `unbound/anchors.py` | Makes the trust anchor file of this server from DNSKEY lines          |
+| `unbound/root-anchors.txt` | The keys of the real root that are built into this server       |
+| `unbound/compare.py` | Asks both servers and compares the response code and the AD bit      |
+| `unbound/scratch-names.txt`, `unbound/scratch-known.txt` | The questions, and the differences with a reason |
+| `unbound/control.txt` | The lines that must fail in `--unbound-control`                     |
 | `local-root/questions.txt` | The questions of `--local-root`: absolute names, each with `do tcp` |
 
 ## The policy of both servers

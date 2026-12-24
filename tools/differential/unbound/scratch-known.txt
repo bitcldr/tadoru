@@ -1,0 +1,11 @@
+# The known differences of `run.sh --unbound-scratch`: a name, a type, the outcome of this server, the
+# outcome of Unbound, and the reason. A line covers that pair alone. Once the two agree, the line is
+# stale and fails the run, so a fix takes its line out and gives the outcome in scratch-names.txt.
+
+www.ed448.com.            A      NOERROR    NOERROR+ad   this server has no Ed448, so the zone counts as unsigned (RFC 4035 section 5.2)
+nothing.ed448.com.        A      NXDOMAIN   NXDOMAIN+ad  this server has no Ed448, so the zone counts as unsigned (RFC 4035 section 5.2)
+
+www.sha1.com.             A      NOERROR    NOERROR+ad   dnssec_sha1 is insecure by default, so a zone signed only with SHA-1 counts as unsigned
+nothing.sha1.com.         A      NXDOMAIN   NXDOMAIN+ad  dnssec_sha1 is insecure by default, so a zone signed only with SHA-1 counts as unsigned
+
+keys.com.                 DNSKEY SERVFAIL   NOERROR+ad   a defect of this server: a walk asks each address a question once, so the check of a key set that a client asked for finds nobody left to ask for that set

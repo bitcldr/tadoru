@@ -132,6 +132,17 @@
 #   --bind-zonemd-control
 #                   The control of --bind-zonemd: both zones of this server set zonemd to "off". The
 #                   zone with the wrong digest must then load. The exit status is 0 where it does.
+#   --unbound-scratch
+#                   This server and Unbound, both as validating resolvers with the same root anchor,
+#                   answer the names of unbound/scratch-names.txt twice, and must agree in the
+#                   response code and the AD bit of each. The run makes and signs the tree that both
+#                   walk: a root, three TLDs, and zones that are Secure, Insecure and Bogus. It is on an
+#                   internal Docker network, so no query leaves this host. It needs curl.
+#                   tools/differential/README.md has each step.
+#   --unbound-control
+#                   The control of --unbound-scratch: Unbound does not validate one Secure zone and
+#                   one Bogus zone. The comparison must fail on exactly the lines of
+#                   unbound/control.txt. The exit status is 0 where it does.
 #
 # One run takes one form: a second, other form stops the parse.
 #
@@ -167,6 +178,8 @@ PRODUCER=""
 PRODUCER_RUN=""
 TSIG=""
 XOT=""
+# `scratch` in --unbound-scratch and `control` in its control.
+UNBOUND_RUN=""
 REPLIES="$repo/target/debug/examples/local_root_replies"
 REPLIES_PID=""
 # The relay of --tsig, a tool in the container of BIND.
@@ -175,7 +188,8 @@ RELAY_PID=""
 XOT_TRIP_UDP_PID=""
 XOT_TRIP_UDP_PID2=""
 XOT_TRIP_TCP_PID=""
-# The fake root servers of --local-root, and their network once it is made.
+# The fake root servers of --local-root, or the authorities of --unbound-scratch, and their network once
+# it is made.
 ROOT_CONTAINERS=("tadoru-differential-root-a-$$" "tadoru-differential-root-b-$$")
 ROOT_NETWORK=""
 # The zone whose transfer rule the control drops, and how long BIND has to load each zone.
@@ -233,6 +247,8 @@ while [ $# -gt 0 ]; do
 	--xot) form "$1"; XOT=1; shift ;;
 	--bind-zonemd) form "$1"; ZONEMD=1; shift ;;
 	--bind-zonemd-control) form "$1"; ZONEMD=1; ZONEMD_RUN=off; shift ;;
+	--unbound-scratch) form "$1"; UNBOUND_RUN=scratch; shift ;;
+	--unbound-control) form "$1"; UNBOUND_RUN=control; shift ;;
 	--replies) REPLIES="$2"; shift 2 ;;
 	*) die "unknown option $1" ;;
 	esac
@@ -241,7 +257,7 @@ done
 [ -x "$BINARY" ] || die "$BINARY is not there. Run cargo build --release --bin tadoru first"
 [ "$OURS" != "$THEIRS" ] || die "--ours and --theirs are one port, so one server would answer both"
 command -v dig >/dev/null || die "dig is needed to ask both servers"
-command -v docker >/dev/null || die "docker is needed to run BIND"
+command -v docker >/dev/null || die "docker is needed to run BIND or Unbound"
 command -v python3 >/dev/null || die "python3 is needed to compare the answers"
 
 # Whether a records file holds an ANAME, on a line that is not a comment.
@@ -357,6 +373,19 @@ if [ -n "$CATALOG" ]; then
 	# shellcheck source=tools/differential/catalog-consumer.sh
 	. "$here/catalog-consumer.sh"
 	catalog_consumer
+	exit 0
+fi
+
+# This server and Unbound as validating resolvers: a run of its own, in unbound.sh, which takes the
+# helpers of bind-primary.sh and the network of local-root.sh.
+if [ -n "$UNBOUND_RUN" ]; then
+	# shellcheck source=tools/differential/bind-primary.sh
+	. "$here/bind-primary.sh"
+	# shellcheck source=tools/differential/local-root.sh
+	. "$here/local-root.sh"
+	# shellcheck source=tools/differential/unbound.sh
+	. "$here/unbound.sh"
+	unbound_run
 	exit 0
 fi
 

@@ -15,6 +15,8 @@
 //! - The zone that notifies BIND in `run.sh --secondary` is one that BIND loads, names no notify
 //!   list of its own or of `server.toml`, so the control of the NOTIFY has none, and holds the SOA
 //!   record whose REFRESH `run.sh` rewrites.
+//! - The names, the known differences and the root keys of the runs against Unbound read, and the
+//!   comparison of those runs fails for each kind of difference, over saved answers.
 //!
 //! See `tools/differential/README.md`.
 
@@ -633,4 +635,362 @@ fn the_tripwire_records_the_first_octet_and_the_datagrams() {
     let text = read(&|text| text.contains("\"datagrams\": 1") && text.contains("[22, null]"));
     std::fs::remove_dir_all(&directory).expect("the scratch is removed");
     assert!(text.contains("\"connections\": 2"), "{text}");
+}
+
+/// The words of each line of a file of `tools/differential/unbound/`, with comments left out.
+fn unbound_lines(file: &str) -> Vec<Vec<String>> {
+    let text = std::fs::read_to_string(fixture().join("unbound").join(file)).expect(file);
+    text.lines()
+        .map(|line| {
+            line.split('#')
+                .next()
+                .unwrap_or_default()
+                .split_whitespace()
+                .map(str::to_string)
+                .collect()
+        })
+        .filter(|words: &Vec<String>| !words.is_empty())
+        .collect()
+}
+
+/// `compare.py` of the runs against Unbound, over the saved answers `saved` and the files given. It
+/// answers with the exit status and what the run printed.
+fn judged(names: &str, known: &str, saved: &str) -> (Option<i32>, String) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RUN: AtomicUsize = AtomicUsize::new(0);
+    let directory = std::env::temp_dir().join(format!(
+        "tadoru-unbound-{}-{}",
+        std::process::id(),
+        RUN.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&directory).expect("a scratch directory");
+    for (file, text) in [("names", names), ("known", known), ("saved", saved)] {
+        std::fs::write(directory.join(file), text).expect("a file of the run");
+    }
+    let output = Command::new("python3")
+        .arg("-I")
+        .arg(fixture().join("unbound/compare.py"))
+        .arg("--names")
+        .arg(directory.join("names"))
+        .arg("--known")
+        .arg(directory.join("known"))
+        .arg("--replay")
+        .arg(directory.join("saved"))
+        .output()
+        .expect("python3 runs");
+    std::fs::remove_dir_all(&directory).expect("the scratch is removed");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.code(), said)
+}
+
+/// Each question against Unbound reads, and has either the outcome that both servers must give or a
+/// known difference. The list holds each outcome that the run is for, so a list cut down to answers
+/// that no server validates does not pass.
+#[test]
+fn every_scratch_name_has_an_outcome_or_a_known_difference() {
+    let known: Vec<Vec<String>> = unbound_lines("scratch-known.txt");
+    let mut outcomes = Vec::new();
+    for words in unbound_lines("scratch-names.txt") {
+        assert!(
+            words[0].ends_with('.') && Name::from_text(&words[0]).is_some(),
+            "{} is not an absolute name",
+            words[0]
+        );
+        assert!(
+            RecordType::parse(&words[1]).is_some(),
+            "{} is not a type",
+            words[1]
+        );
+        match words.get(2) {
+            Some(outcome) => outcomes.push(outcome.clone()),
+            None => assert!(
+                known.iter().any(|line| line[..2] == words[..2]),
+                "{} {} has no outcome and no known difference",
+                words[0],
+                words[1]
+            ),
+        }
+    }
+    for outcome in [
+        "NOERROR+ad",
+        "NXDOMAIN+ad",
+        "NOERROR",
+        "NXDOMAIN",
+        "SERVFAIL",
+    ] {
+        assert!(
+            outcomes.iter().any(|has| has == outcome),
+            "no name expects {outcome}"
+        );
+    }
+}
+
+/// The names and the known differences of the repository pass the comparison where both servers give
+/// what the files say. So the two files read together.
+#[test]
+fn the_scratch_files_pass_the_comparison_that_reads_them() {
+    let names = std::fs::read_to_string(fixture().join("unbound/scratch-names.txt"))
+        .expect("scratch-names.txt");
+    let known = std::fs::read_to_string(fixture().join("unbound/scratch-known.txt"))
+        .expect("scratch-known.txt");
+    let differences = unbound_lines("scratch-known.txt");
+    let saved: String = unbound_lines("scratch-names.txt")
+        .iter()
+        .map(|words| {
+            let (ours, theirs) = match words.get(2) {
+                Some(both) => (both, both),
+                None => {
+                    let line = differences
+                        .iter()
+                        .find(|line| line[..2] == words[..2])
+                        .expect("a known difference");
+                    (&line[2], &line[3])
+                }
+            };
+            format!("1 {} {} {ours} {theirs}\n", words[0], words[1])
+        })
+        .collect();
+    let (status, said) = judged(&names, &known, &saved);
+    assert_eq!(status, Some(0), "{said}");
+}
+
+/// The comparison fails for each kind of difference, and only there. An outcome that both servers
+/// share still fails where the line expects another, so two servers that break in one way are seen.
+#[test]
+fn the_comparison_with_unbound_fails_for_each_kind_of_difference() {
+    let names = "a.test. A NOERROR+ad\nb.test. A\n";
+    let known = "b.test. A NOERROR NOERROR+ad a reason\n";
+    let whole = "1 b.test. A NOERROR NOERROR+ad\n";
+    for (saved, status, says) in [
+        (
+            "1 a.test. A NOERROR+ad NOERROR+ad",
+            0,
+            "agree   1 a.test. A",
+        ),
+        ("1 a.test. A NOERROR+ad NOERROR", 1, "DIFFER  1 a.test. A"),
+        ("1 a.test. A NOERROR NOERROR+ad", 1, "DIFFER  1 a.test. A"),
+        ("1 a.test. A SERVFAIL NOERROR+ad", 1, "DIFFER  1 a.test. A"),
+        // The code alone, with the same AD bit on both sides.
+        (
+            "1 a.test. A NXDOMAIN+ad NOERROR+ad",
+            1,
+            "DIFFER  1 a.test. A",
+        ),
+        ("1 a.test. A SERVFAIL NOERROR", 1, "DIFFER  1 a.test. A"),
+        ("1 a.test. A none NOERROR+ad", 1, "gave no answer"),
+        ("1 a.test. A none none", 1, "gave no answer"),
+        ("1 a.test. A SERVFAIL SERVFAIL", 1, "WRONG   1 a.test. A"),
+        ("1 a.test. A NOERROR NOERROR", 1, "WRONG   1 a.test. A"),
+        // The second pass counts as the first does.
+        (
+            "1 a.test. A NOERROR+ad NOERROR+ad\n2 a.test. A NOERROR+ad NOERROR",
+            1,
+            "DIFFER  2 a.test. A",
+        ),
+    ] {
+        let (got, said) = judged(names, known, &format!("{saved}\n{whole}"));
+        assert_eq!(got, Some(status), "{saved}: {said}");
+        assert!(said.contains(says), "{saved}: {said}");
+        assert!(said.contains("known   1 b.test. A"), "{saved}: {said}");
+    }
+}
+
+/// A known difference covers its own pair of outcomes, and fails once the servers agree. A line that
+/// cannot be checked is refused before any answer is judged.
+#[test]
+fn a_known_difference_covers_its_pair_alone_and_goes_stale() {
+    let names = "a.test. A\nb.test. A NOERROR\n";
+    let good = "a.test. A NOERROR NOERROR+ad a reason\n";
+    let answer = |pair: &str| format!("1 a.test. A {pair}\n1 b.test. A NOERROR NOERROR\n");
+    for (known, pair, status, says) in [
+        (good, "NOERROR NOERROR+ad", 0, "known   1 a.test. A"),
+        (good, "NOERROR+ad NOERROR", 1, "DIFFER  1 a.test. A"),
+        (good, "SERVFAIL NOERROR+ad", 1, "DIFFER  1 a.test. A"),
+        (good, "NOERROR+ad NOERROR+ad", 1, "STALE   1 a.test. A"),
+        (
+            "a.test. A NOERROR NOERROR+ad\n",
+            "NOERROR NOERROR+ad",
+            2,
+            "a reason",
+        ),
+        (
+            "a.test. A NOERROR NOERROR a reason\n",
+            "NOERROR NOERROR",
+            2,
+            "are the same",
+        ),
+        (
+            "a.test. A NOERROR SECURE a reason\n",
+            "NOERROR NOERROR",
+            2,
+            "SECURE is not an outcome",
+        ),
+        (
+            "c.test. A NOERROR NOERROR+ad a reason\n",
+            "NOERROR NOERROR",
+            2,
+            "no question asks c.test. A",
+        ),
+        (
+            "b.test. A NOERROR NOERROR+ad a reason\n",
+            "NOERROR NOERROR",
+            2,
+            "expects one outcome of both",
+        ),
+    ] {
+        let (got, said) = judged(names, known, &answer(pair));
+        assert_eq!(got, Some(status), "{known}{pair}: {said}");
+        assert!(said.contains(says), "{known}{pair}: {said}");
+    }
+    let (got, said) = judged(names, good, "1 b.test. A NOERROR NOERROR\n");
+    assert_eq!(got, Some(2), "a question with no saved answer: {said}");
+    assert!(said.contains("holds no answer to a.test. A"), "{said}");
+}
+
+/// `root-anchors.txt` holds the keys that this server has built in. A scratch run marks these as
+/// removed, so a key that is missing there would stay trusted beside the key of the scratch root.
+/// `anchors.py` prints the tags, and writes each key in its state.
+#[test]
+fn the_root_keys_of_the_runs_are_the_built_in_keys() {
+    let text = std::fs::read_to_string(fixture().join("unbound/root-anchors.txt"))
+        .expect("root-anchors.txt");
+    let held: Vec<String> = text
+        .lines()
+        .map(|line| line.split(';').next().unwrap_or_default().trim())
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    let built_in: Vec<String> = resolver::anchors::ROOT_ANCHORS
+        .iter()
+        .map(|key| {
+            format!(
+                ". IN DNSKEY {} 3 {} {}",
+                key.flags.value(),
+                key.algorithm.value(),
+                key.public_key
+            )
+        })
+        .collect();
+    assert_eq!(held, built_in);
+
+    let directory =
+        std::env::temp_dir().join(format!("tadoru-unbound-anchors-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a scratch directory");
+    let scratch = directory.join("anchor.key");
+    // The Ed25519 key of RFC 8080 section 6.1, whose tag is 3613.
+    std::fs::write(
+        &scratch,
+        ".\tIN\tDNSKEY\t257 3 15 l02Woi0iS8Aa25FQkUd9RMzZHJpBoRQwAQEX1SxZJA4= ;{id = 3613 (ksk)}\n",
+    )
+    .expect("a key");
+    let out = directory.join("trust-anchors.toml");
+    let output = Command::new("python3")
+        .arg("-I")
+        .arg(fixture().join("unbound/anchors.py"))
+        .arg("--keys")
+        .arg(&scratch)
+        .arg("--removed")
+        .arg(fixture().join("unbound/root-anchors.txt"))
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .expect("python3 runs");
+    let wrote = std::fs::read_to_string(&out).unwrap_or_default();
+    std::fs::remove_dir_all(&directory).expect("the scratch is removed");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "3613\n");
+    let states: Vec<&str> = wrote
+        .lines()
+        .filter(|line| line.starts_with("tag") || line.starts_with("state"))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            "tag = 3613",
+            "state = \"valid\"",
+            "tag = 20326",
+            "state = \"removed\"",
+            "tag = 38696",
+            "state = \"removed\"",
+        ]
+    );
+}
+
+/// The two forms with Unbound are parsed, written up in the README and run by the workflow. Their
+/// scripts are valid shell. The image names its base by digest and its packages by one time of the
+/// snapshot archive. The control names the two zones that its lines are about.
+#[test]
+fn the_unbound_forms_are_wired_and_their_files_read() {
+    let tools = fixture();
+    let read = |file: &str| std::fs::read_to_string(tools.join(file)).expect(file);
+    let (run, readme) = (read("run.sh"), read("README.md"));
+    let workflow = std::fs::read_to_string(workspace().join(".github/workflows/scheduled.yml"))
+        .expect("scheduled.yml");
+    for form in ["scratch", "control"] {
+        assert!(
+            run.contains(&format!(
+                "--unbound-{form}) form \"$1\"; UNBOUND_RUN={form}; shift ;;"
+            )),
+            "run.sh does not parse --unbound-{form} as a form"
+        );
+        let command = format!("tools/differential/run.sh --unbound-{form}\n");
+        assert!(readme.contains(&command), "the README has no {command}");
+        assert!(
+            workflow.contains(&format!("run: ./{command}")),
+            "scheduled.yml does not run {command}"
+        );
+    }
+    for script in ["unbound.sh", "unbound/zones.sh"] {
+        let checked = Command::new("bash")
+            .arg("-n")
+            .arg(tools.join(script))
+            .output()
+            .expect("bash runs");
+        assert!(checked.status.success(), "{script}: {checked:?}");
+    }
+    let image = read("unbound/Dockerfile");
+    let base = image
+        .lines()
+        .find(|line| line.starts_with("FROM "))
+        .expect("a base image");
+    let digest = base.split("@sha256:").nth(1).expect("a base by digest");
+    assert!(
+        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "{base}"
+    );
+    assert!(
+        image.contains("snapshot.debian.org/archive/$1/$SNAPSHOT"),
+        "the packages come from no fixed time"
+    );
+    let script = read("unbound.sh");
+    let zones: Vec<&str> = script
+        .lines()
+        .find_map(|line| line.strip_prefix("UNVALIDATED=(")?.strip_suffix(')'))
+        .expect("the zones of the control")
+        .split(' ')
+        .collect();
+    let control = read("unbound/control.txt");
+    let lines: Vec<&str> = control
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    for zone in &zones {
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains(&format!(".{zone}. "))),
+            "control.txt has no line of {zone}"
+        );
+    }
+    assert!(
+        lines.iter().all(|line| line.starts_with("DIFFER  ")
+            && zones
+                .iter()
+                .any(|zone| line.contains(&format!(".{zone}. ")))),
+        "control.txt has a line of another zone"
+    );
 }

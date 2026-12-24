@@ -1068,7 +1068,7 @@ jobs:
 
   differential:
     if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'differential') }}
-    name: the answers agree with BIND
+    name: the answers agree with BIND and with Unbound
     runs-on: ubuntu-24.04
     # The forms with BIND as the primary add about 12 minutes of runs to the earlier forms. The local
     # root adds a run of about 2 minutes, and the dev build of its reply tool, 92 seconds on the 32
@@ -1077,8 +1077,10 @@ jobs:
     # NOTIFY, and about 5 with BIND as the producer, where each change of a catalog waits 61 seconds
     # for the gap between two syncs. The forms of IXFR over TCP and of ZONEMD add less than a minute.
     # The first form of ZONEMD builds the image of the tools, which the form of TSIG uses again. The
-    # form of TSIG adds about 2 minutes, and the form of XoT about 20 seconds. No log of a run gave
-    # the margin with all of them, so the limit is 85.
+    # form of TSIG adds about 2 minutes, and the form of XoT about 20 seconds. The two forms with Unbound
+    # took 12 seconds each on that machine, and the first one builds the image of Unbound from the
+    # snapshot archive of Debian, which can be slow. No log of a run gave the margin with all of them,
+    # so the limit is 85.
     timeout-minutes: 85
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1171,6 +1173,12 @@ jobs:
 
       - name: Carry zone transfers between this server and BIND over TLS
         run: ./tools/differential/run.sh --xot
+
+      - name: Validate a signed scratch tree beside Unbound
+        run: ./tools/differential/run.sh --unbound-scratch
+
+      - name: Check that the comparison fails where Unbound does not validate two zones
+        run: ./tools/differential/run.sh --unbound-control
 
   bounds:
     if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bounds') }}

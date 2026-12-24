@@ -1,0 +1,87 @@
+# The questions of `run.sh --unbound-scratch`, to the tree that zones.sh makes: a name, a type, and the
+# outcome that both servers must give. A line with no outcome has its pair in scratch-known.txt.
+
+# The apexes, and the denials of the root, of com with NSEC and of org with NSEC3 and opt-out.
+.                         NS     NOERROR+ad
+.                         DNSKEY NOERROR+ad
+com.                      DS     NOERROR+ad
+com.                      SOA    NOERROR+ad
+org.                      SOA    NOERROR+ad
+no-such-tld.              A      NXDOMAIN+ad
+no-such-zone.com.         A      NXDOMAIN+ad
+no-such-zone.org.         A      NXDOMAIN
+
+# RSA/SHA-256 with NSEC: a positive answer, each kind of denial, a wildcard and an alias.
+www.rsa.com.              A      NOERROR+ad
+www.rsa.com.              AAAA   NOERROR+ad
+rsa.com.                  DS     NOERROR+ad
+rsa.com.                  DNSKEY NOERROR+ad
+nothing.rsa.com.          A      NXDOMAIN+ad
+mail.rsa.com.             MX     NOERROR+ad
+alias.rsa.com.            A      NOERROR+ad
+one.wild.rsa.com.         A      NOERROR+ad
+one.wild.rsa.com.         AAAA   NOERROR+ad
+wild.rsa.com.             A      NOERROR+ad
+
+# Aliases out of that zone: to a Secure zone, an Insecure one, a Bogus one, and a denial.
+far.rsa.com.              A      NOERROR+ad
+tounsigned.rsa.com.       A      NOERROR
+tochanged.rsa.com.        A      SERVFAIL
+tonothing.rsa.com.        A      NXDOMAIN+ad
+
+# ECDSA P-256 with NSEC3.
+www.p256.com.             A      NOERROR+ad
+www.p256.com.             AAAA   NOERROR+ad
+nothing.p256.com.         A      NXDOMAIN+ad
+one.wild.p256.com.        A      NOERROR+ad
+one.wild.p256.com.        AAAA   NOERROR+ad
+
+# Ed25519 with NSEC, under the NSEC3 of org. The control takes this zone out of validation.
+www.ed25519.org.          A      NOERROR+ad
+www.ed25519.org.          AAAA   NOERROR+ad
+nothing.ed25519.org.      A      NXDOMAIN+ad
+
+# Ed25519 with NSEC3.
+www.plain3.org.           A      NOERROR+ad
+nothing.plain3.org.       A      NXDOMAIN+ad
+one.wild.plain3.org.      A      NOERROR+ad
+
+# NSEC3 with 150 iterations is checked. With 151 a denial is Insecure, and a positive answer is not.
+www.iter150.com.          A      NOERROR+ad
+nothing.iter150.com.      A      NXDOMAIN+ad
+www.iter150.com.          AAAA   NOERROR+ad
+www.iter151.com.          A      NOERROR+ad
+nothing.iter151.com.      A      NXDOMAIN
+www.iter151.com.          AAAA   NOERROR
+
+# Insecure: a TLD with no DS, no DS under NSEC, no DS under opt-out, and a DS of an algorithm that nobody knows.
+net.                      DS     NOERROR+ad
+a.root-servers.net.       A      NOERROR
+nothing.net.              A      NXDOMAIN
+www.unsigned.com.         A      NOERROR
+nothing.unsigned.com.     A      NXDOMAIN
+unsigned.com.             DS     NOERROR+ad
+www.optout.org.           A      NOERROR
+nothing.optout.org.       A      NXDOMAIN
+optout.org.               DS     NOERROR
+www.newalg.com.           A      NOERROR
+nothing.newalg.com.       A      NXDOMAIN
+
+# Bogus: signatures past their time and before it, a DS of another key, and a changed address. The
+# other names of the last zone are Secure. The control takes expired.com out of validation.
+www.expired.com.          A      SERVFAIL
+nothing.expired.com.      A      SERVFAIL
+www.early.com.            A      SERVFAIL
+www.wrongds.com.          A      SERVFAIL
+nothing.wrongds.com.      A      SERVFAIL
+www.changed.com.          A      SERVFAIL
+alias.changed.com.        A      SERVFAIL
+one.wild.changed.com.     A      NOERROR+ad
+
+# The pairs of scratch-known.txt: two algorithms that this server treats as unsigned, and the key set
+# of a zone that no other line asks about, so neither server has checked it before.
+www.ed448.com.            A
+nothing.ed448.com.        A
+www.sha1.com.             A
+nothing.sha1.com.         A
+keys.com.                 DNSKEY

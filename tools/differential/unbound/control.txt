@@ -1,0 +1,12 @@
+# The lines of the comparison that must fail in `run.sh --unbound-control`, and no other: the secure zone
+# loses its AD bit in Unbound alone, and the zone with old signatures gets an answer there.
+DIFFER  1 www.ed25519.org. A: this server NOERROR+ad, Unbound NOERROR
+DIFFER  1 www.ed25519.org. AAAA: this server NOERROR+ad, Unbound NOERROR
+DIFFER  1 nothing.ed25519.org. A: this server NXDOMAIN+ad, Unbound NXDOMAIN
+DIFFER  1 www.expired.com. A: this server SERVFAIL, Unbound NOERROR
+DIFFER  1 nothing.expired.com. A: this server SERVFAIL, Unbound NXDOMAIN
+DIFFER  2 www.ed25519.org. A: this server NOERROR+ad, Unbound NOERROR
+DIFFER  2 www.ed25519.org. AAAA: this server NOERROR+ad, Unbound NOERROR
+DIFFER  2 nothing.ed25519.org. A: this server NXDOMAIN+ad, Unbound NXDOMAIN
+DIFFER  2 www.expired.com. A: this server SERVFAIL, Unbound NOERROR
+DIFFER  2 nothing.expired.com. A: this server SERVFAIL, Unbound NXDOMAIN
