@@ -222,6 +222,7 @@ fn a_backup_with_the_share_of_its_caller_keeps_it() {
             .is_none()
     );
     drop(held);
+    crate::free_lock::await_free(&what.state_root.join(crate::prune_lock::FILE));
     assert!(
         crate::prune_lock::PruneLock::try_take(&what.state_root)
             .unwrap()

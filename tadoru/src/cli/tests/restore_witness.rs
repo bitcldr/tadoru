@@ -101,6 +101,7 @@ fn the_dry_run_runs_under_the_claim_of_the_state_root() {
     previewed.unwrap();
     let taken = taken.borrow().clone().expect("the dry run ran");
     assert_ne!(taken, "taken", "a writer took the claim during the dry run");
+    crate::free_locks::await_free_locks(&roots.state.path);
     assert!(
         Owner::take(&roots.state.path).is_ok(),
         "the claim stays held"

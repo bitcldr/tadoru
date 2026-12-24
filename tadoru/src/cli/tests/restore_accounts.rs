@@ -52,15 +52,19 @@ fn role_of_alice(roots: &Roots) -> tadoru_core::Role {
 fn a_start_reads_the_mark_again_under_its_claim() {
     for in_between in [false, true] {
         let (_dir, roots, archive) = archived();
-        if in_between {
+        {
             let (roots, archive) = (roots.clone(), archive.clone());
             crate::BEFORE_THE_CLAIM.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(move || {
-                    super::super::restore::RESTORE_STOPS_AT
-                        .with(|at| at.set(Some("after the accounts")));
-                    let stopped = restore(&roots, &archive, None, true, "0.1.0");
-                    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
-                    assert!(stopped.is_err(), "the restore stopped");
+                    if in_between {
+                        super::super::restore::RESTORE_STOPS_AT
+                            .with(|at| at.set(Some("after the accounts")));
+                        let stopped = restore(&roots, &archive, None, true, "0.1.0");
+                        super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
+                        assert!(stopped.is_err(), "the restore stopped");
+                    }
+                    // The start takes the claim with no wait, right after this.
+                    crate::free_locks::await_free_locks(&roots.state.path);
                 }));
             });
         }
@@ -477,6 +481,19 @@ fn a_restore_waits_for_an_account_command_to_end() {
     pause
         .recv_timeout(std::time::Duration::from_secs(10))
         .expect("the command reached its end");
+    // The command let the gate go once it held the lock. A child of another test can keep a copy of
+    // the gate until it runs its program, and the restore would then say that it waits for the gate,
+    // before it holds it. So the restore starts once the gate is free.
+    let gate = std::fs::File::open(roots.state.path.join(state::auth_lock::GATE)).unwrap();
+    let (freed, is_free) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        gate.lock().unwrap();
+        gate.unlock().unwrap();
+        freed.send(()).unwrap();
+    });
+    is_free
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the command let the gate go");
     let auth_before = std::fs::read(roots.state.path.join(state::publish::FILE)).unwrap();
     let (waits, waited) = std::sync::mpsc::channel();
     let restoring = {

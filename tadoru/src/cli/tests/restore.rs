@@ -1610,6 +1610,7 @@ fn a_restore_holds_the_lock_of_the_prune_until_its_mark_goes() {
         std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&lock).unwrap()),
         inode
     );
+    crate::free_locks::await_free_locks(&roots.state.path);
     assert!(
         state::prune_lock::PruneLock::try_take(&roots.state.path)
             .unwrap()

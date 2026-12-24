@@ -98,6 +98,7 @@ fn the_lock_is_held_from_the_listing_to_the_last_read_and_no_archive_holds_it() 
     files.sort();
     expected.extend(files.iter().map(|file| (file.clone(), true)));
     assert_eq!(points, expected);
+    crate::free_lock::await_free(&lock);
     assert!(!held(&lock), "the backup let the lock go");
     assert_eq!(carried(&backed), files);
 }

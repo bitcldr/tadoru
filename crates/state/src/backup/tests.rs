@@ -2554,6 +2554,7 @@ fn a_backup_holds_the_lock_of_the_prune_while_it_copies() {
         Some(true),
         "the prune took the lock while the backup copied"
     );
+    crate::free_lock::await_free(&what.state_root.join(crate::prune_lock::FILE));
     assert!(
         crate::prune_lock::PruneLock::try_take(&what.state_root)
             .unwrap()
@@ -2672,6 +2673,14 @@ fn a_start_that_replaces_the_state_file_waits_for_a_backup() {
     });
     is_paused.recv_timeout(hang).unwrap();
 
+    // A start says that it waits for the accounts too, so each start here finds their locks free
+    // of the start before it.
+    let accounts_free = || {
+        for name in [crate::auth_lock::GATE, crate::auth_lock::FILE] {
+            crate::free_lock::await_free(&root.join(name));
+        }
+    };
+    accounts_free();
     let mut waits = Vec::new();
     let mut opened =
         crate::state_file::open_at_start(&root, &mut |waiting| waits.push(waiting)).unwrap();
@@ -2684,6 +2693,7 @@ fn a_start_that_replaces_the_state_file_waits_for_a_backup() {
 
     crate::record_times::tests::unchecked(&root, "UPDATE times SET off = 2");
     let inode = std::fs::metadata(&file).unwrap().ino();
+    accounts_free();
     let (waits, waited) = std::sync::mpsc::channel();
     let starting_root = root.clone();
     let starting = std::thread::spawn(move || {

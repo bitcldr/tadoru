@@ -749,6 +749,8 @@ fn a_host_with_no_proc_removes_the_staging_folder_of_a_backup_that_stopped() {
     hooks::PUBLISHING.with(|hook| *hook.borrow_mut() = None);
     hooks::REMOVING.with(|hook| *hook.borrow_mut() = None);
 
+    // A claim that is still locked is one of a backup that runs, and its folder stays.
+    crate::free_lock::await_free(&left.join(CLAIM));
     let mut heard = Heard::default();
     write_with(&what, &archive, &mut heard).unwrap();
     assert!(

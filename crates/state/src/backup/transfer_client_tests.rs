@@ -26,18 +26,26 @@ fn a_store(what: &What, directory: &str) -> PathBuf {
 /// Whether a shared hold, as the backup's, holds the flock of `lock`, and no exclusive one.
 fn held(lock: &Path) -> bool {
     use rustix::fs::FlockOperation;
-    let exclusive = std::fs::File::open(lock).unwrap();
     let shared = std::fs::File::open(lock).unwrap();
-    rustix::fs::flock(&exclusive, FlockOperation::NonBlockingLockExclusive)
-        == Err(rustix::io::Errno::WOULDBLOCK)
-        && rustix::fs::flock(&shared, FlockOperation::NonBlockingLockShared).is_ok()
+    !free(lock) && rustix::fs::flock(&shared, FlockOperation::NonBlockingLockShared).is_ok()
 }
 
 /// Whether no hold at all holds the flock of `lock`: an exclusive try of a new descriptor passes.
+/// It lets the lock go with an unlock, so no copy of the descriptor in a child of another test keeps
+/// it for the next look.
 fn free(lock: &Path) -> bool {
     use rustix::fs::FlockOperation;
     let exclusive = std::fs::File::open(lock).unwrap();
-    rustix::fs::flock(&exclusive, FlockOperation::NonBlockingLockExclusive).is_ok()
+    match rustix::fs::flock(&exclusive, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => {
+            rustix::fs::flock(&exclusive, FlockOperation::Unlock).unwrap();
+            true
+        }
+        Err(error) => {
+            assert_eq!(error, rustix::io::Errno::WOULDBLOCK);
+            false
+        }
+    }
 }
 
 /// The paths of the archive under `pki/`.
@@ -88,6 +96,7 @@ fn the_lock_of_the_identity_is_held_from_its_listing_to_its_last_read() {
     let mut expected = vec![(String::from("listing"), true)];
     expected.extend(files.iter().map(|file| (file.clone(), true)));
     assert_eq!(points, expected);
+    crate::free_lock::await_free(&lock);
     assert!(!held(&lock), "the backup let the lock go");
     assert_eq!(carried(&backed), files);
 }
@@ -216,6 +225,10 @@ fn the_two_holds_come_one_after_the_other() {
             return;
         };
         let store = path.components().nth(1).unwrap().as_os_str().to_owned();
+        if store == TRANSFER_CLIENT {
+            // The backup let this one go right before it took the other.
+            crate::free_lock::await_free(&probe_signed);
+        }
         told.send((
             store.into_string().unwrap(),
             held(&probe_signed),
@@ -241,5 +254,7 @@ fn the_two_holds_come_one_after_the_other() {
         3
     ]);
     assert_eq!(points, expected);
+    crate::free_lock::await_free(&signed);
+    crate::free_lock::await_free(&client);
     assert!(free(&signed) && free(&client), "the backup let both go");
 }
