@@ -36,18 +36,11 @@ pub const FILES: [&str; 4] = [AUTH, CONTROL, SERIALS, RECORD_TIMES];
 pub fn layout_left(
     root: &crate::backup::PinnedRoot,
 ) -> Result<Option<&'static str>, crate::error::StoreError> {
-    use rustix::fs::{AtFlags, FileType};
-    let looked = |name: &str| -> Result<Option<FileType>, crate::error::StoreError> {
-        match rustix::fs::statat(root.descriptor(), name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(found) => Ok(Some(FileType::from_raw_mode(found.st_mode))),
-            Err(rustix::io::Errno::NOENT) => Ok(None),
-            Err(error) => Err(crate::error::StoreError::failed(
-                "reading the state root",
-                &std::io::Error::from(error),
-            )),
-        }
+    use rustix::fs::AtFlags;
+    let failed = |error: rustix::io::Errno| {
+        crate::error::StoreError::failed("reading the state root", &std::io::Error::from(error))
     };
-    if looked(sqlite_base::part::FILE)? == Some(FileType::RegularFile) {
+    if crate::state_file::is_a_file_in(root.descriptor()).map_err(failed)? {
         return Ok(None);
     }
     let marker = crate::publish::pending_in(root.descriptor(), root.path()).map_err(|error| {
@@ -57,8 +50,10 @@ pub fn layout_left(
         return Ok(None);
     }
     for name in FILES {
-        if looked(name)?.is_some() {
-            return Ok(Some(name));
+        match rustix::fs::statat(root.descriptor(), name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => return Ok(Some(name)),
+            Err(rustix::io::Errno::NOENT) => {}
+            Err(error) => return Err(failed(error)),
         }
     }
     Ok(None)

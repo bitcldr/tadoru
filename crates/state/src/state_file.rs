@@ -119,6 +119,17 @@ pub(crate) fn file_in(state_root: &Path) -> std::path::PathBuf {
     state_root.join(part::FILE)
 }
 
+/// Whether a regular file stands at the name of the state file in the open directory `root`, and not
+/// a link or another kind.
+pub(crate) fn is_a_file_in(root: std::os::fd::BorrowedFd<'_>) -> rustix::io::Result<bool> {
+    use rustix::fs::{AtFlags, FileType, statat};
+    match statat(root, part::FILE, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(found) => Ok(FileType::from_raw_mode(found.st_mode) == FileType::RegularFile),
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// The count of the opens of the state file with a writer, for the tests of this crate that hold a
 /// refusal to come before them.
 #[cfg(test)]

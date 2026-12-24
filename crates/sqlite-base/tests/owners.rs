@@ -261,6 +261,11 @@ const SITES: &[(&str, &str, Role)] = &[
         "file_in",
         Role::Administrator,
     ),
+    (
+        "crates/state/src/state_file.rs",
+        "is_a_file_in",
+        Role::Administrator,
+    ),
     // The part `query_log` in a new file: its steps, in a salvage and in the build of a restore,
     // and the name of the file of the part of an earlier build in the tree of the log, which a
     // start warns of and never opens.
