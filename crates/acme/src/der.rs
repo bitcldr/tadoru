@@ -412,6 +412,16 @@ pub struct Leaf {
     pub other_names: usize,
 }
 
+/// Whether `der` is one X.509 certificate and no byte more, as `x509-parser` reads it. This is the
+/// one rule for each certificate of a chain that the server sends: the judge of the listeners asks
+/// it, and so does the store, so a stored chain that the listeners refuse never puts off an order.
+///
+/// The parser does not look at bytes inside the outer SEQUENCE after the signature. No wrong label
+/// makes such a file, and a stricter reader can refuse a real certificate.
+pub fn is_certificate(der: &[u8]) -> bool {
+    x509_parser::parse_x509_certificate(der).is_ok_and(|(rest, _)| rest.is_empty())
+}
+
 /// Read the fields of a certificate that the client needs (RFC 5280 section 4.1): the four of the
 /// renewal, and the key and the names that the store checks against the order.
 pub fn read_leaf(certificate: &[u8]) -> Result<Leaf, DerError> {

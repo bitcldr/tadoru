@@ -209,12 +209,31 @@ async fn a_new_file_at_the_path_serves_within_one_period() {
     task.abort();
 }
 
-/// The key file changes to one that does not read, and the warning of the reload says why in fixed
-/// words, with no byte of the file in any form: a line of the file can hold the key. So does the health
-/// report. Break: the words of the PEM parser in `Named::not_pem`.
+/// The key file changes to one that does not read, or the certificate file to one with a key under the
+/// label of a certificate. The warning of the reload says why in fixed words, with no byte of the file
+/// in any form: a line of the file can hold the key. So does the health report. Breaks: the words of
+/// the PEM parser in `Named::not_pem`, the bytes of the section in the refusal of the chain.
 #[test]
-fn the_warning_of_a_damaged_key_holds_no_byte_of_the_file() {
-    for (damaged, words) in crate::certificates::tests::damaged() {
+fn the_warning_of_a_damaged_file_holds_no_byte_of_it() {
+    let body = crate::certificates::tests::BODY.as_bytes();
+    let section = crate::certificates::tests::as_certificate(body);
+    let chain = made(0).chain.clone() + &String::from_utf8(section).unwrap();
+    let keys = crate::certificates::tests::damaged();
+    let keys = keys.map(|(text, words)| {
+        let words = format!("which is not PEM: {words}");
+        ("tls_private_key_file", "key.pem", 0o600, text, words)
+    });
+    let chain = (
+        "tls_certificate_file",
+        "chain.pem",
+        0o644,
+        chain,
+        String::from(
+            "whose certificate 2 does not read as an X.509 certificate. The server sends each \
+             certificate of the chain to every client, so nothing else can be there",
+        ),
+    );
+    for (setting, name, mode, damaged, words) in keys.into_iter().chain([chain]) {
         let mut said = None;
         let log = crate::outbound_ways::tests::logged(|| {
             crate::outbound_ways::tests::inheriting().block_on(async {
@@ -228,7 +247,8 @@ fn the_warning_of_a_damaged_key_holds_no_byte_of_the_file() {
                     Arc::clone(&serving.listeners),
                     Arc::clone(&serving.live),
                 );
-                replace(&key, damaged.as_bytes(), 0o600);
+                let file = dir.path().join(name);
+                replace(&file, damaged.as_bytes(), mode);
                 serving.listeners.read_now.notify_one();
                 let report = || {
                     serving.listeners.certificate_report().load()[0]
@@ -236,10 +256,7 @@ fn the_warning_of_a_damaged_key_holds_no_byte_of_the_file() {
                         .clone()
                 };
                 until(|| report().is_some()).await;
-                let refusal = format!(
-                    "node.toml: tls_private_key_file names {}, which is not PEM: {words}",
-                    key.display()
-                );
+                let refusal = format!("node.toml: {setting} names {}, {words}", file.display());
                 said = Some((report().unwrap(), refusal));
                 // The task logs a refusal before it reads again, so the line is there once the next
                 // pair serves.

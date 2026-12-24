@@ -52,7 +52,9 @@ encrypted_allow_recursion = ["0.0.0.0/0", "::/0"]
 forwards to. A TLS address cannot use port 53, which carries plain DNS. If you leave the port out, it is 853.
 
 The two files are read where they are. The server never copies the key, so a backup of the server
-does not hold it. Each path must be absolute.
+does not hold it. Each path must be absolute. The server sends each certificate of
+`tls_certificate_file` to every client, so it refuses a file where a section with the label
+`CERTIFICATE` is not an X.509 certificate.
 
 `encrypted_allow_recursion` says which clients over TLS the server resolves names for. A phone away from home arrives from an address that nobody knows in advance, so the list has
 to hold everybody. That list does not touch plain DNS on port 53, which keeps reading

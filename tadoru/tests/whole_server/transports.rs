@@ -109,6 +109,50 @@ fn every_transport_reaches_the_same_cache_and_the_same_rules() {
     server.stop();
 }
 
+/// `PATCH /api/node` that names a chain with a section that is no certificate answers 422 with the
+/// setting and the number of the section, and no part of the section. The same change with the good
+/// chain is taken. Break: the check of the certificates after the leaf.
+#[test]
+fn a_change_to_a_chain_with_another_section_is_refused_by_the_route() {
+    use base64::Engine as _;
+
+    let root = Root::new("", &[]);
+    let dir = tempfile::tempdir().expect("a directory");
+    let (chain, key) = Authority::new("The authority of the test").files(dir.path());
+    let marker = "Qx7-SYNTH-Zk9-NOKEY-Vw3-BODY-Jp5";
+    let body = base64::engine::general_purpose::STANDARD.encode(marker);
+    let good = std::fs::read_to_string(&chain).expect("the chain");
+    let bad = dir.path().join("bad.pem");
+    let section = format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
+    std::fs::write(&bad, format!("{good}{section}")).expect("the bad chain");
+    let change = |chain: &std::path::Path| {
+        serde_json::json!({ "tls_certificate_file": chain, "tls_private_key_file": key })
+            .to_string()
+    };
+
+    let server = root.start();
+    let (status, answer) = server.request("PATCH", "/api/node", &change(&bad));
+    assert_eq!(status, 422, "{answer}");
+    let problem: serde_json::Value = serde_json::from_str(&answer).expect("JSON");
+    assert_eq!(problem["setting"], "tls_certificate_file", "{answer}");
+    let words = format!(
+        "node.toml: tls_certificate_file names {}, whose certificate 2 does not read as an X.509 \
+         certificate. The server sends each certificate of the chain to every client, so nothing \
+         else can be there",
+        bad.display()
+    );
+    let detail = problem["detail"].as_str().expect("the detail");
+    assert!(detail.contains(&words), "{answer}");
+    // Without the known words, neither the marker nor its base64 is there, whole or in part.
+    let rest = answer.replace(&words, "");
+    for part in marker.as_bytes().chunks(8).chain(body.as_bytes().chunks(8)) {
+        let part = String::from_utf8_lossy(part);
+        assert!(!rest.contains(&*part), "{part} is in {answer}");
+    }
+    server.api("PATCH", "/api/node", &change(&chain));
+    server.stop();
+}
+
 /// A door of the console answers a request over HTTP/3 where `console_http3` is on. A build with no
 /// console refuses such a door, so this test is in a build with the console alone. Break: a start
 /// that does not read `console_http3`.

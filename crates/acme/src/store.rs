@@ -47,6 +47,9 @@ pub enum StoreError {
     /// The leaf does not read.
     #[error("the leaf does not read: {0}")]
     Leaf(der::DerError),
+    /// The certificate at this place of the chain, the leaf as 1, is not one.
+    #[error("certificate {place} of the chain does not read as an X.509 certificate")]
+    NotACertificate { place: usize },
     /// The leaf was issued for another key than the key of the order.
     #[error("the leaf names another key than the key of the order")]
     OtherKey,
@@ -684,8 +687,11 @@ fn checked_chain(
         .map_err(|_| StoreError::NoCertificate)?;
     let leaf = certificates.first().ok_or(StoreError::NoCertificate)?;
     let read = der::read_leaf(leaf.as_ref()).map_err(StoreError::Leaf)?;
-    for certificate in &certificates[1..] {
-        der::read_leaf(certificate.as_ref()).map_err(StoreError::Leaf)?;
+    if let Some(index) = certificates
+        .iter()
+        .position(|der| !der::is_certificate(der))
+    {
+        return Err(StoreError::NotACertificate { place: index + 1 });
     }
     let certificate_key = CertificateKey::from_pkcs8(key).map_err(|_| StoreError::OtherKey)?;
     if read.public_key != certificate_key.public_key() {
@@ -776,7 +782,7 @@ fn read_toml<T: for<'de> Deserialize<'de>>(path: &Path, text: &str) -> Result<T,
 }
 
 /// `der` as a PEM block of `label`, 64 characters to a line (RFC 7468 section 2).
-fn pem_encode(der: &[u8], label: &str) -> String {
+pub(crate) fn pem_encode(der: &[u8], label: &str) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut text = String::with_capacity(der.len() * 4 / 3 + 4);
     for chunk in der.chunks(3) {
@@ -1266,7 +1272,7 @@ mod tests {
         );
         assert!(matches!(
             store.write_certificate(&not_der, &key, &order(&names)),
-            Err(StoreError::Leaf(_))
+            Err(StoreError::NotACertificate { place: 2 })
         ));
         let mut wrapped = b"text before\n".to_vec();
         wrapped.extend_from_slice(&good);

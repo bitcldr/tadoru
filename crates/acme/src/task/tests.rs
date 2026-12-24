@@ -344,6 +344,49 @@ async fn a_restart_inside_the_renewal_time_sends_nothing() {
     assert!(authority.seen().is_empty(), "{:?}", authority.seen());
 }
 
+/// A stored chain with a good leaf and a second certificate that is not one never serves, because the
+/// listeners refuse it. So its renewal time, which is far away, puts off no order: the first turn after
+/// a start orders, and what it stores serves. Break: the rule of each certificate left out of the store.
+#[tokio::test]
+async fn a_stored_chain_that_cannot_serve_puts_off_no_order() {
+    let authority = Authority::start(Vec::new()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let now = JANUARY + DAY;
+    let wall = Arc::new(AtomicI64::new(now));
+    let (task, _fixture) = task(&authority, dir.path(), &wall);
+    let current = serve_certificate(&task.store, &authority.url("/dir"));
+    let renewal = Renewal {
+        window: None,
+        ask_again: now + 30 * DAY,
+    };
+    task.store.save_renewal(&current.serial, &renewal).unwrap();
+    // Control: the good chain sends nothing.
+    task.turn(&mut State::default()).await;
+    assert!(authority.seen().is_empty(), "{:?}", authority.seen());
+
+    let file = dir
+        .path()
+        .join("pki/acme/certificates")
+        .join(&current.serial)
+        .join("chain.pem");
+    let chain = [
+        current.chain.as_slice(),
+        crate::testing::without_version().as_bytes(),
+    ]
+    .concat();
+    std::fs::write(file, chain).unwrap();
+    let refused = task.store.current().unwrap_err().to_string();
+    assert!(
+        refused.ends_with("certificate 2 of the chain does not read as an X.509 certificate"),
+        "{refused}"
+    );
+    *authority.answers.lock().unwrap() = answers(&authority, "http-01");
+    hook(&authority, |_| {});
+    task.turn(&mut State::default()).await;
+    let ordered = task.store.current().unwrap().expect("a new certificate");
+    assert_ne!(ordered.serial, current.serial);
+}
+
 /// A directory or renewal information that is not JSON is logged by its line and column through
 /// the real warning, in the text form and the JSON form, and no text of the answer shows. The
 /// line is there, so the capture reads it. Break: the message of the parser kept.

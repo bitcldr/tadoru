@@ -389,6 +389,46 @@ fn a_start_with_a_damaged_key_shows_no_byte_of_it() {
     );
 }
 
+/// A start whose chain file holds a private key under the label of a certificate refuses, because each
+/// client would get the key, and it names the place of the section and writes no byte of it. Control:
+/// the same file without the section starts. Break: the check of the certificates after the leaf.
+#[test]
+fn a_start_with_a_key_labeled_as_a_certificate_refuses() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (chain, key) = made(dir.path());
+    let node = format!(
+        "{}tls_listen = [\"127.0.0.1:{}\"]\ntls_certificate_file = {:?}\n\
+         tls_private_key_file = {:?}\n",
+        listening(),
+        common::port(),
+        chain.display().to_string(),
+        key.display().to_string(),
+    );
+    let good = std::fs::read_to_string(&chain).expect("the chain");
+    let section = std::fs::read_to_string(&key)
+        .expect("the key")
+        .replace("PRIVATE KEY", "CERTIFICATE");
+    std::fs::write(&chain, format!("{good}{section}")).expect("a chain with the key in it");
+    let data = dir.path().join("data");
+    let Start::Refused(stderr) = start(&node, &data) else {
+        panic!("a start with a private key in the chain published");
+    };
+    assert_eq!(
+        stderr,
+        format!(
+            "tadoru: the configuration files were not adopted, so nothing was started: \
+             {}/config/node.toml, setting tls_certificate_file: node.toml: tls_certificate_file names \
+             {}, whose certificate 3 does not read as an X.509 certificate. The server sends each \
+             certificate of the chain to every client, so nothing else can be there. Put it right and \
+             start again. Each start judges the files again\n",
+            data.display(),
+            chain.display()
+        )
+    );
+    std::fs::write(&chain, good).expect("the chain without the key");
+    assert!(matches!(start(&node, &data), Start::Published));
+}
+
 /// `tadoru zone tlsa` of a file that is no PEM names the file and the kind of the fault, and writes
 /// nothing else, so no byte of the file. A good section before the damaged one changes no word. Breaks:
 /// the words of the PEM parser in `tlsa::certificate`, the path left out.

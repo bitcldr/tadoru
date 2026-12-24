@@ -3179,6 +3179,7 @@ change of a file. It also reads them every hour, for a file system that does not
 | `with mode ...`                                    | The mode. Run `chmod` without the bits that the line names             |
 | `which is larger than 1 MiB` or `which is not PEM` | The path. It names a file that is not the certificate or the key       |
 | `whose first certificate does not parse`           | The certificate path. It names a file that holds no X.509 certificate  |
+| `whose certificate ... does not read`              | The section with that number in the certificate file. Only the sections with the label `CERTIFICATE` count, and the leaf is 1. If it is a damaged certificate, put the good one in its place, or get the whole chain again. If it is something else, take it out. If it is a private key, replace that key too, because an older version sent it to every client |
 | `which holds no certificate`                       | The certificate path. It names the key, or a file with no chain        |
 | `which holds no private key`                       | The key path. It names the certificate, or a file with no key          |
 | `private keys. It must hold one`                   | The key file. Keep the key of the leaf alone                           |
@@ -3188,6 +3189,24 @@ change of a file. It also reads them every hour, for a file system that does not
 
 certbot names the pair `fullchain.pem` and `privkey.pem`. `cert.pem` holds the leaf alone and
 works too. `chain.pem` holds no leaf, and its key never matches.
+
+A version before 0.1.0-alpha.5 could write a part of a private key to the log, where the key file was
+damaged. Search the old logs for `illegal section start`. The numbers in brackets after these words
+are the bytes of one line of the file, so they do not look like a key. If you find such a line,
+replace the private key, unless the line names a file that never held a key.
+
+```bash
+# The systemd unit.
+sudo journalctl -u tadoru --no-pager | grep -F 'illegal section start'
+
+# The compose file.
+docker compose logs tadoru 2>&1 | grep -F 'illegal section start'
+
+# A container of another name.
+docker logs tadoru 2>&1 | grep -F 'illegal section start'
+```
+
+If `log_file_days` was set, search the files in `STATE/logs/` for the same words too.
 
 ## A PKCS #12 file the server will not take
 
@@ -3248,6 +3267,7 @@ those of the table above.
 | `it holds no key`, `keys, and a PKCS #12 file of a certificate holds one` | Export the certificate with its one key                                            |
 | `two leaves`, `does not order`, `comes back to certificate` | Export the leaf with its own chain alone                                                          |
 | `a bag of type`, `a certificate of type`                 | Export the file again with certificates and a key alone                                              |
+| `whose certificate ... does not read`                    | The certificate with that number in the file. Export the leaf again with a good chain                |
 | `whose key is not a kind the server signs with`          | The key. Use ECDSA P-256 or RSA of 2048 bits or more                                                 |
 | `whose key is RSA of ... bits`                           | The key. RSA needs 2048 bits or more                                                                 |
 | `whose key is not the key of its leaf`                   | The file holds the key of another certificate. Export the leaf with its own key                      |

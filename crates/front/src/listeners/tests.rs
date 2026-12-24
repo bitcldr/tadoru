@@ -5,6 +5,7 @@ use super::*;
 use settings::{Node, Server, Snapshot};
 use tadoru_core::Revision;
 
+mod chain;
 mod console_http3;
 mod free_port;
 pub(in crate::listeners) mod offer;

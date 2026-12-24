@@ -149,6 +149,15 @@ pub(crate) enum Refusal {
     )]
     BadLeaf { path: PathBuf, reason: String },
     #[error(
+        "node.toml: tls_certificate_file names {}, whose certificate {place} {NOT_X509}",
+        path.display()
+    )]
+    NotACertificate {
+        path: PathBuf,
+        /// The place of the section among the certificates of the file, from 1.
+        place: usize,
+    },
+    #[error(
         "node.toml: the key in {} is not the key of the first certificate in {}. The first \
          certificate must be the leaf",
         key.display(),
@@ -179,7 +188,8 @@ pub(crate) enum Refusal {
     )]
     Pkcs12Judged {
         path: PathBuf,
-        /// The place of the leaf among the certificates of the file, from 1.
+        /// The place of the leaf among the certificates of the file, from 1. The place in
+        /// [`Judgment::NotACertificate`] counts the same way here, not along the chain.
         leaf: usize,
         judgment: Judgment,
     },
@@ -209,9 +219,10 @@ impl Refusal {
             | Self::Mode { setting, .. }
             | Self::TooLarge { setting, .. }
             | Self::NotPem { setting, .. } => setting,
-            Self::NoCertificate { .. } | Self::BadLeaf { .. } | Self::Mismatch { .. } => {
-                "tls_certificate_file"
-            }
+            Self::NoCertificate { .. }
+            | Self::BadLeaf { .. }
+            | Self::NotACertificate { .. }
+            | Self::Mismatch { .. } => "tls_certificate_file",
             Self::NoKey { .. }
             | Self::ManyKeys { .. }
             | Self::Unsupported { .. }
@@ -250,6 +261,8 @@ pub(crate) enum Judgment {
     Mismatch,
     /// The leaf does not parse.
     BadLeaf { reason: String },
+    /// The certificate at this place of the chain, from 1, is not one.
+    NotACertificate { place: usize },
 }
 
 impl Judgment {
@@ -269,6 +282,7 @@ impl Judgment {
             Self::BadLeaf { reason } => {
                 format!("whose leaf, certificate {leaf} of the file, does not parse: {reason}")
             }
+            Self::NotACertificate { place } => format!("whose certificate {place} {NOT_X509}"),
         }
     }
 }
@@ -910,6 +924,10 @@ fn load_noting(files: &TlsFiles, observed: &mut Observed) -> Result<Loaded, Refu
             path: certificate.path.to_owned(),
             reason,
         },
+        Judgment::NotACertificate { place } => Refusal::NotACertificate {
+            path: certificate.path.to_owned(),
+            place,
+        },
     })?;
     // The length of the chain first, so the same octets split another way between the two
     // files are another content.
@@ -955,6 +973,9 @@ pub(crate) fn issued(chain_text: &[u8], key_der: &[u8]) -> Result<Loaded, String
         }
         Judgment::Mismatch => String::from("the issued key is not the key of the leaf"),
         Judgment::BadLeaf { .. } => String::from(LEAF_UNPARSED),
+        Judgment::NotACertificate { place } => {
+            format!("certificate {place} of the issued chain {NOT_X509}")
+        }
     })?;
     // The same digest as the files, over the chain and the key, so two issuances compare as the
     // files do.
@@ -978,6 +999,10 @@ pub(crate) const LEAF_UNPARSED: &str = "the leaf does not parse as a certificate
 /// The fixed words of a leaf that holds a certificate whose fields do not read, with no word of the
 /// parser.
 const LEAF_FIELDS: &str = "a field of it does not read";
+
+/// The end of a refusal of a certificate of the chain that is not one, with no word of the parser.
+const NOT_X509: &str = "does not read as an X.509 certificate. The server sends each certificate of \
+                        the chain to every client, so nothing else can be there";
 
 /// The kind of a fault of the PEM parser, in fixed words: no part of the error, whose words can
 /// hold a line or a label of the file. A line can be the body of a private key, and a refusal of the
@@ -1099,7 +1124,17 @@ fn pkcs12_built(path: &Path, bytes: &[u8], password: &Secret) -> Result<Loaded, 
     } = judge(chain, &key).map_err(|judgment| Refusal::Pkcs12Judged {
         path: path.to_owned(),
         leaf,
-        judgment,
+        judgment: match judgment {
+            // The chain has an order of its own, and the operator counts along the file.
+            Judgment::NotACertificate { place } => Judgment::NotACertificate {
+                place: place
+                    .checked_sub(1)
+                    .and_then(|index| opened.places().get(index))
+                    .copied()
+                    .unwrap_or(place),
+            },
+            other => other,
+        },
     })?;
     let content = Sha256::new()
         .chain_update(PKCS12_TAG)
@@ -1201,6 +1236,9 @@ impl Drop for FileBuffer {
 /// 2. An RSA key has at least 2048 bits, counted at the bit (RFC 9325 section 4.5).
 /// 3. The key is the key of the leaf, as rustls checks it.
 /// 4. The dates of the leaf read.
+/// 5. Each certificate of the chain is one. A handshake sends the whole chain, and rustls reads the
+///    leaf alone, so a private key under the label of a certificate would go to every client. The
+///    store of ACME asks the same rule.
 fn judge(chain: Vec<CertificateDer<'static>>, key: &PrivateKeyDer<'_>) -> Result<Judged, Judgment> {
     let signing =
         rustls::crypto::ring::sign::any_supported_type(key).map_err(|_| Judgment::Unsupported)?;
@@ -1220,6 +1258,13 @@ fn judge(chain: Vec<CertificateDer<'static>>, key: &PrivateKeyDer<'_>) -> Result
         },
     })?;
     let validity = validity(&certified).map_err(|reason| Judgment::BadLeaf { reason })?;
+    if let Some(index) = certified
+        .cert
+        .iter()
+        .position(|der| !acme::der::is_certificate(der))
+    {
+        return Err(Judgment::NotACertificate { place: index + 1 });
+    }
     Ok(Judged {
         key: certified,
         validity,

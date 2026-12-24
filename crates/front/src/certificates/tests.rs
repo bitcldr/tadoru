@@ -321,6 +321,81 @@ fn a_key_that_is_not_the_leaf_key_is_refused() {
     ));
 }
 
+/// `der` as a section with the label of a certificate.
+pub(crate) fn as_certificate(der: &[u8]) -> Vec<u8> {
+    use base64::Engine as _;
+    let body = base64::engine::general_purpose::STANDARD.encode(der);
+    format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n").into_bytes()
+}
+
+/// Each certificate of the file goes to every client, so a file with a good leaf and its key is
+/// refused where another section with that label is no certificate: a private key, a certificate that
+/// was cut, or one with more bytes behind it. The refusal gives the place of the section and no word
+/// of the parser. An issuance of ACME, whose chain the store of the self-signed certificate reads the
+/// same way, is refused with the same place. Breaks: a look at the first two certificates alone, the
+/// bytes behind a certificate taken, the words of the parser in the refusal.
+#[test]
+fn a_chain_with_a_section_that_is_no_certificate_is_refused() {
+    let (leaf, ca) = (fixture("p256.crt"), fixture("ca.crt"));
+    let leaf = leaf.strip_suffix(ca.as_slice()).unwrap();
+    let ca_der = CertificateDer::from_pem_slice(&ca).unwrap();
+    let key = PrivateKeyDer::from_pem_slice(&fixture("p256.key")).unwrap();
+    let more = [ca_der.as_ref(), b"\0"].concat();
+    let dir = tempfile::tempdir().unwrap();
+    let key_file = placed(dir.path(), "key.pem", &fixture("p256.key"), 0o600);
+    for section in [
+        as_certificate(key.secret_der()),
+        as_certificate(&ca_der[..ca_der.len() - 1]),
+        as_certificate(&more),
+        as_certificate(b""),
+    ] {
+        for (chain, place) in [
+            ([leaf, &section, &ca].concat(), 2),
+            ([leaf, &ca, &section].concat(), 3),
+        ] {
+            let file = placed(dir.path(), "chain.pem", &chain, 0o644);
+            let words = "does not read as an X.509 certificate. The server sends each certificate of \
+                         the chain to every client, so nothing else can be there";
+            let refused = load(&files(&file, &key_file)).unwrap_err();
+            assert_eq!(refused.setting(), "tls_certificate_file");
+            assert_eq!(
+                refused.to_string(),
+                format!(
+                    "node.toml: tls_certificate_file names {}, whose certificate {place} {words}",
+                    file.display()
+                )
+            );
+            assert_eq!(
+                issued(&chain, key.secret_der()).unwrap_err(),
+                format!("certificate {place} of the issued chain {words}")
+            );
+        }
+    }
+    // The key in the place of the leaf is a leaf that does not parse, as before.
+    let first = [&as_certificate(key.secret_der()), leaf].concat();
+    assert!(matches!(
+        loaded(&first, &fixture("p256.key")),
+        Err(Refusal::BadLeaf { .. })
+    ));
+    // The same sections with nothing between them but certificates serve, in their order.
+    let whole = [leaf, &ca, &fixture("rsa-2048.crt")].concat();
+    let certified = loaded(&whole, &fixture("p256.key")).unwrap();
+    assert_eq!(certified.cert.len(), 4);
+    assert_eq!(certified.cert[1], ca_der);
+}
+
+/// No start of a certificate is a certificate, whatever its length. Break: a certificate judged by its
+/// first bytes.
+#[test]
+fn no_part_of_a_certificate_is_a_certificate() {
+    use acme::der::is_certificate;
+    let whole = CertificateDer::from_pem_slice(&fixture("ca.crt")).unwrap();
+    assert!(is_certificate(&whole));
+    for length in 0..whole.len() {
+        assert!(!is_certificate(&whole[..length]), "{length} bytes");
+    }
+}
+
 /// The mode rule, with group read of the key allowed.
 #[test]
 fn a_file_with_a_loose_mode_is_refused() {
@@ -406,6 +481,13 @@ fn each_refusal_names_the_setting_of_its_file() {
             Refusal::BadLeaf {
                 path: path(),
                 reason: String::new(),
+            },
+            "tls_certificate_file",
+        ),
+        (
+            Refusal::NotACertificate {
+                path: path(),
+                place: 2,
             },
             "tls_certificate_file",
         ),
@@ -778,6 +860,32 @@ fn the_judge_refuses_a_pkcs12_pair_as_it_refuses_pem() {
     assert!(
         message
             .ends_with("cert.p12, whose key is not the key of its leaf, certificate 2 of the file"),
+        "{message}"
+    );
+}
+
+/// The reader of PKCS #12 looks at the two names of a certificate alone, so a CA certificate with a
+/// damaged date reaches the judge, which refuses it. `bad-ca.p12` holds it as certificate 1 and the
+/// leaf as certificate 2, and the refusal counts along the file. Break: the place along the chain.
+#[test]
+fn a_pkcs12_chain_with_a_damaged_certificate_is_refused_by_its_place_in_the_file() {
+    let refused = opened_p12("bad-ca.p12", Password::Set(&secret())).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            Refusal::Pkcs12Judged {
+                leaf: 2,
+                judgment: Judgment::NotACertificate { place: 1 },
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused.setting(), "tls_pkcs12_file");
+    assert!(!refused.by_password());
+    let message = refused.to_string();
+    assert!(
+        message.contains("cert.p12, whose certificate 1 does not read as an X.509 certificate."),
         "{message}"
     );
 }

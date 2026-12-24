@@ -60,3 +60,10 @@ p12 rsa-2047.p12 -inkey rsa-2047.key -in rsa-2047.crt -passout pass:secret
 p12 mismatch.p12 -inkey ca.key -in p256.crt -passout pass:secret
 # The same in the clear: a key bag and safes of type data, so the key is in the file as it is.
 p12 mismatch-keybag.p12 -inkey ca.key -in p256.crt -keypbe NONE -certpbe NONE -passout pass:secret
+# The same with the P-256 key, and with a CA certificate whose names read and whose dates do not. It
+# is the first certificate of the file and the second of the chain.
+openssl x509 -in ca.crt -outform DER -out ca.der
+openssl pkcs8 -topk8 -nocrypt -in ca.key -outform DER -out ca-key.der
+openssl pkcs8 -topk8 -nocrypt -in p256.key -outform DER -out p256-key.der
+python3 "$here/pkcs12-bad-ca.py" mismatch-keybag.p12 ca.der ca-key.der p256-key.der > bad-ca.p12
+rm ca.der ca-key.der p256-key.der

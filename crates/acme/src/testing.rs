@@ -242,6 +242,23 @@ pub(crate) fn header<'a>(seen: &'a Seen, name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
+/// A certificate whose names, dates and key read and whose version is no number, in PEM: the tag of
+/// the version is that of an OCTET STRING. So the reader of the leaf takes it, and the rule for each
+/// certificate of a chain does not.
+pub(crate) fn without_version() -> String {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let params = rcgen::CertificateParams::new(vec!["issuer.test".to_owned()]).unwrap();
+    let mut der = params.self_signed(&key).unwrap().der().to_vec();
+    let version = b"\xa0\x03\x02\x01\x02";
+    let at = der
+        .windows(version.len())
+        .position(|octets| octets == version)
+        .unwrap();
+    der[at + 2] = 0x04;
+    assert!(crate::der::read_leaf(&der).is_ok());
+    crate::store::pem_encode(&der, "CERTIFICATE")
+}
+
 /// The P-256 point a CSR carries, as rcgen takes a key it does not hold.
 pub(crate) struct Point(pub(crate) Vec<u8>);
 
