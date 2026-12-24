@@ -71,42 +71,100 @@ impl Bench {
     /// The response code of an A question for `name`, asked with recursion desired from the
     /// loopback.
     fn rcode(&self, name: &str) -> dns_proto::Rcode {
-        self.runtime.block_on(async {
-            let question = dns_proto::Question {
-                name: dns_proto::Name::from_text(name).unwrap(),
-                qtype: dns_proto::RecordType::A,
-                qclass: dns_proto::Class::IN,
-            };
-            let mut query = dns_proto::Message::query(0x4321, dns_proto::Opcode::QUERY, question);
-            query.flags = query.flags.with_recursion_desired(true);
-            let mut bytes = Vec::new();
-            query.write(&mut bytes).unwrap();
-            let context = pipeline::QueryContext::new(
-                pipeline::PeerAddress::new(SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 5353)))
-                    .expect("not mapped"),
-                SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 53)),
-                pipeline::Transport::Udp,
-                1232,
-                pipeline::Relays::Ip {
-                    proxy_header: false,
-                    http: None,
-                },
-            );
-            let mut out = Vec::new();
-            tokio::time::timeout(
-                Duration::from_secs(20),
-                self.reload.service.handle(&bytes, context, &mut out),
-            )
-            .await
-            .expect("the service answers within 20 s");
-            dns_proto::Message::parse(&out).unwrap().rcode()
-        })
+        self.runtime.block_on(self.answer(name))
     }
 
-    /// Wait for the datagrams of a loser of a race to leave, which is dropped at the win.
-    fn settle(&self) {
-        self.runtime
-            .block_on(async { tokio::time::sleep(Duration::from_millis(150)).await });
+    /// [`Self::rcode`], for a caller that does more while the question is out.
+    async fn answer(&self, name: &str) -> dns_proto::Rcode {
+        let question = dns_proto::Question {
+            name: dns_proto::Name::from_text(name).unwrap(),
+            qtype: dns_proto::RecordType::A,
+            qclass: dns_proto::Class::IN,
+        };
+        let mut query = dns_proto::Message::query(0x4321, dns_proto::Opcode::QUERY, question);
+        query.flags = query.flags.with_recursion_desired(true);
+        let mut bytes = Vec::new();
+        query.write(&mut bytes).unwrap();
+        let context = pipeline::QueryContext::new(
+            pipeline::PeerAddress::new(SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 5353)))
+                .expect("not mapped"),
+            SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 53)),
+            pipeline::Transport::Udp,
+            1232,
+            pipeline::Relays::Ip {
+                proxy_header: false,
+                http: None,
+            },
+        );
+        let mut out = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            self.reload.service.handle(&bytes, context, &mut out),
+        )
+        .await
+        .expect("the service answers within 20 s");
+        dns_proto::Message::parse(&out).unwrap().rcode()
+    }
+}
+
+/// Wait until `holds` answers true, for 10 seconds at the most. The caller then asserts the fact.
+async fn until(holds: impl Fn() -> bool) {
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        while !holds() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+/// An upstream on loopback that answers every question with no data, once the gate is open. So a
+/// test can look at the queries that are out before any of them has its answer.
+struct Gated {
+    socket: SocketAddr,
+    heard: Arc<AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Gated {
+    async fn bind(gate: tokio::sync::watch::Receiver<bool>) -> Self {
+        let udp = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let socket = udp.local_addr().unwrap();
+        let heard = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&heard);
+        let task = tokio::spawn(async move {
+            let mut buffer = [0u8; 4096];
+            while let Ok((len, from)) = udp.recv_from(&mut buffer).await {
+                let Ok(query) = dns_proto::Message::parse(&buffer[..len]) else {
+                    continue;
+                };
+                counted.fetch_add(1, Ordering::SeqCst);
+                let mut out = Vec::new();
+                dns_proto::Message::response_to(&query, 512)
+                    .write(&mut out)
+                    .unwrap();
+                let (udp, mut gate) = (Arc::clone(&udp), gate.clone());
+                tokio::spawn(async move {
+                    if gate.wait_for(|open| *open).await.is_ok() {
+                        let _ = udp.send_to(&out, from).await;
+                    }
+                });
+            }
+        });
+        Self {
+            socket,
+            heard,
+            task,
+        }
+    }
+
+    fn heard(&self) -> usize {
+        self.heard.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Gated {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 
@@ -263,6 +321,10 @@ impl Drop for Listening {
 /// goes out, and a short deadline.
 const BASE: &str = "dnssec_validation = false\nresolution_deadline_ms = 5000\n";
 
+/// A timeout as long as the deadline of [`BASE`], for a test that counts the queries of an upstream
+/// that answers: a slow host then cannot turn one query into two.
+const ONE_ATTEMPT: &str = "forwarder_timeout_ms = 5000\n";
+
 /// A revision of `forwarder_timeout_ms` reaches the next request: an upstream that answers after
 /// 700 ms is too slow at 200 ms, and is heard at 3000 ms. Break: build the forwarding of a
 /// revision with `upstream_timeout_ms` alone (the second request fails too).
@@ -285,19 +347,22 @@ fn a_revision_of_the_forwarder_timeout_shows_on_the_next_request() {
     assert_eq!(bench.rcode("b.timeout.test"), dns_proto::Rcode::NOERROR);
     bench.commit(3, &text(200));
     assert_eq!(bench.rcode("c.timeout.test"), dns_proto::Rcode::SERVFAIL);
+    // This request ends at its own timeout, and not with a reply, so the upstream can hear it later.
+    bench.runtime.block_on(until(|| slow.heard() == 3));
     assert_eq!(slow.heard(), 3);
 }
 
 /// A revision of `forwarder_retries` reaches the next request: a forwarder that fails is asked
-/// once at 0, and four times at 2 and 3 attempts more, then once again at 0. Break: build the
-/// forwarding of a revision with `max_retries`.
+/// once at 0, and four times at 2 and 3 attempts more, then once again at 0. Each attempt ends with
+/// the reply of the forwarder, so the timeout is long: on a slow host a short one ends an attempt
+/// before its query leaves. Break: build the forwarding of a revision with `max_retries`.
 #[test]
 fn a_revision_of_the_forwarder_retries_shows_on_the_next_request() {
     let bench = Bench::new();
     let failing = bench.runtime.block_on(Failing::bind());
     let text = |retries: u8| {
         format!(
-            "forwarders = [\"{}\"]\nforwarder_retries = {retries}\nforwarder_timeout_ms = 200\n\
+            "forwarders = [\"{}\"]\nforwarder_retries = {retries}\nforwarder_timeout_ms = 4000\n\
              max_retries = 5\n{BASE}",
             failing.socket
         )
@@ -314,34 +379,55 @@ fn a_revision_of_the_forwarder_retries_shows_on_the_next_request() {
 }
 
 /// A revision of `forwarder_concurrency` reaches the next request: one query a question at 1, two
-/// at 2 once each forwarder has a sample, and one again at 1. Break: keep the concurrency of the
-/// first forwarding across the revisions.
+/// at 2 once each forwarder has a sample, and one again at 1.
+///
+/// The forwarders hold their answers while the test counts. With no hold, the first query can have its
+/// answer before the second one leaves, and the race then drops the second one unsent. The timeout is
+/// the deadline of the question, so a held query is never asked again elsewhere.
+///
+/// Break: keep the concurrency of the first forwarding across the revisions.
 #[test]
 fn a_revision_of_the_forwarder_concurrency_shows_on_the_next_request() {
     let bench = Bench::new();
+    let (gate, closed) = tokio::sync::watch::channel(true);
     let (one, two) = bench
         .runtime
-        .block_on(async { (Offered::bind(false).await, Offered::bind(false).await) });
+        .block_on(async { (Gated::bind(closed.clone()).await, Gated::bind(closed).await) });
     let text = |concurrency: u8| {
         format!(
-            "forwarders = [\"{}\", \"{}\"]\nforwarder_concurrency = {concurrency}\n{BASE}",
+            "forwarders = [\"{}\", \"{}\"]\nforwarder_concurrency = {concurrency}\n\
+             {ONE_ATTEMPT}{BASE}",
             one.socket, two.socket
         )
     };
-    let heard = || one.seen().len() + two.seen().len();
+    let heard = || one.heard() + two.heard();
     bench.commit(1, &text(1));
     for name in ["a.race.test", "b.race.test", "c.race.test"] {
         assert_eq!(bench.rcode(name), dns_proto::Rcode::NOERROR);
     }
     assert_eq!(heard(), 3, "one at a time");
     bench.commit(2, &text(2));
-    assert_eq!(bench.rcode("d.race.test"), dns_proto::Rcode::NOERROR);
-    bench.settle();
+    gate.send_replace(false);
+    let (code, ()) = bench.runtime.block_on(async {
+        tokio::join!(bench.answer("d.race.test"), async {
+            until(|| heard() == 5).await;
+            gate.send_replace(true);
+        })
+    });
     assert_eq!(heard(), 5, "two at once");
+    assert_eq!(code, dns_proto::Rcode::NOERROR);
     bench.commit(3, &text(1));
-    assert_eq!(bench.rcode("e.race.test"), dns_proto::Rcode::NOERROR);
-    bench.settle();
+    gate.send_replace(false);
+    let (code, ()) = bench.runtime.block_on(async {
+        tokio::join!(bench.answer("e.race.test"), async {
+            until(|| heard() == 6).await;
+            // Time for a second query to arrive, which must not come.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            gate.send_replace(true);
+        })
+    });
     assert_eq!(heard(), 6, "one at a time again");
+    assert_eq!(code, dns_proto::Rcode::NOERROR);
 }
 
 /// A revision of `denial_without_soa_ttl` reaches the next request. The upstream answers with no
@@ -363,7 +449,8 @@ fn a_revision_of_the_denial_ttl_shows_on_the_next_request() {
             bench.commit(
                 number,
                 &format!(
-                    "forwarders = [\"{}\"]\ndenial_without_soa_ttl = {ttl}\n{BASE}",
+                    "forwarders = [\"{}\"]\ndenial_without_soa_ttl = {ttl}\n\
+                     {ONE_ATTEMPT}{BASE}",
                     upstream.socket
                 ),
             );
@@ -385,8 +472,11 @@ fn a_revision_to_a_tcp_forwarder_shows_on_the_next_request() {
     let (udp, tcp) = bench
         .runtime
         .block_on(async { (Offered::bind(false).await, Streaming::bind().await) });
-    let plain = format!("forwarders = [\"{}\"]\n{BASE}", udp.socket);
-    let stream = format!("forwarders = [\"tcp://{}\"]\n{BASE}", tcp.socket);
+    let plain = format!("forwarders = [\"{}\"]\n{ONE_ATTEMPT}{BASE}", udp.socket);
+    let stream = format!(
+        "forwarders = [\"tcp://{}\"]\n{ONE_ATTEMPT}{BASE}",
+        tcp.socket
+    );
     bench.commit(1, &plain);
     assert_eq!(bench.rcode("a.tcp.test"), dns_proto::Rcode::NOERROR);
     assert_eq!((udp.seen().len(), tcp.heard()), (1, 0));
@@ -415,7 +505,8 @@ fn a_revision_to_an_h3_forwarder_shows_on_the_next_request() {
         )),
         ..Walking::default()
     };
-    let short = "forwarder_timeout_ms = 300\nforwarder_retries = 0\n";
+    // The h3 request ends at its timeout, which must leave a slow host the time to send the Initial.
+    let short = "forwarder_timeout_ms = 1500\nforwarder_retries = 0\n";
     let plain = format!("forwarders = [\"{}\"]\n{short}{BASE}", udp.socket);
     let h3 = format!(
         "forwarders = [\"h3://dns.example.net:{}/dns-query (127.0.0.1)\"]\n{short}{BASE}",
@@ -427,6 +518,10 @@ fn a_revision_to_an_h3_forwarder_shows_on_the_next_request() {
     bench.commit(2, &h3);
     // The handshake gets no answer, so the request fails.
     assert_eq!(bench.rcode("b.h3.test"), dns_proto::Rcode::SERVFAIL);
+    // Nothing answered, so the socket can read the datagrams after the request ended.
+    bench
+        .runtime
+        .block_on(until(|| !quic.datagrams().is_empty()));
     let datagrams = quic.datagrams();
     assert!(!datagrams.is_empty(), "no datagram reached the h3 address");
     for (first, size) in &datagrams {
