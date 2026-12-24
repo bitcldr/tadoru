@@ -4,15 +4,15 @@
 //! goes through a pipe to a thread that keeps every line, and a wait ends at the line that it needs.
 
 use std::io::{BufRead as _, BufReader, ErrorKind, PipeReader, PipeWriter, Read as _, Write as _};
-use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use dns_proto::{Class, Message, MessageKind, Name, Opcode, Question, RecordType};
+use dns_proto::{Class, Message, MessageKind, Name, Opcode, Question, RData, Rcode, RecordType};
 
 use crate::common;
-use crate::lists::{NEW, Node};
+use crate::lists::{self, NEW, Node};
 
 /// The most time of one run of a server, from its start. Each wait on that server ends by then.
 const WHOLE_TEST: Duration = Duration::from_secs(60);
@@ -132,6 +132,14 @@ pub enum Over {
     Tcp,
 }
 
+/// A response code, and the data of the records of an answer.
+pub type Given = (Rcode, Vec<RData<'static>>);
+
+pub fn given(answer: &Message<'static>) -> Given {
+    let data = answer.answers.iter().map(|record| record.rdata.clone());
+    (answer.rcode(), data.collect())
+}
+
 /// The roots of a server, on a port of their own. They outlive each server that runs on them, so a
 /// test can add an account before a start, and can start again on what the last run left.
 pub struct Root {
@@ -235,6 +243,23 @@ impl Whole<'_> {
     /// The answer to a question with RD set for `name` and `qtype`. It fails the test where no
     /// answer to that question comes in time.
     pub fn ask(&self, over: Over, name: &str, qtype: RecordType) -> Message<'static> {
+        self.answer(Ipv4Addr::LOCALHOST, over, name, qtype)
+    }
+
+    /// [`Whole::ask`] over UDP from the address `client`, which is how the server tells clients
+    /// apart.
+    pub fn ask_from(&self, client: Ipv4Addr, name: &str, qtype: RecordType) -> Message<'static> {
+        self.answer(client, Over::Udp, name, qtype)
+    }
+
+    /// The answer to `client`, whose address only a question over UDP has.
+    fn answer(
+        &self,
+        client: Ipv4Addr,
+        over: Over,
+        name: &str,
+        qtype: RecordType,
+    ) -> Message<'static> {
         let question = Question {
             name: Name::from_text(name).expect("a name of the test"),
             qtype,
@@ -246,12 +271,26 @@ impl Whole<'_> {
         query.write(&mut wire).expect("the query writes");
         let deadline = self.within(ANSWER);
         match over {
-            Over::Udp => ask_udp(&self.root.node.listen, &wire, deadline),
+            Over::Udp => ask_udp(client, &self.root.node.listen, &wire, deadline),
             Over::Tcp => ask_tcp(&self.root.node.listen, &wire, deadline),
         }
         .map_err(|error| error.to_string())
         .and_then(|answer| answer_to(&query, &answer))
-        .unwrap_or_else(|problem| panic!("{name} {qtype} over {over:?}: {problem}"))
+        .unwrap_or_else(|problem| panic!("{name} {qtype} over {over:?} to {client}: {problem}"))
+    }
+
+    /// Send `body` as JSON to `path` over the socket of the API. The server must answer 200. It
+    /// needs no log-in, because it trusts the user that it runs as on that socket.
+    pub fn api(&self, method: &str, path: &str, body: &str) {
+        let json = [("Content-Type", "application/json")];
+        let (status, head, answer) = lists::request(
+            &self.root.node.socket(),
+            method,
+            path,
+            &json,
+            body.as_bytes(),
+        );
+        assert_eq!(status, 200, "{method} {path} {body}: {head}\n{answer}");
     }
 
     /// Stop the server the way a supervisor does, with SIGTERM. It must end in time and with
@@ -318,8 +357,13 @@ fn left(deadline: Instant) -> std::io::Result<Duration> {
     }
 }
 
-fn ask_udp(listen: &str, query: &[u8], deadline: Instant) -> std::io::Result<Vec<u8>> {
-    let socket = UdpSocket::bind("127.0.0.1:0")?;
+fn ask_udp(
+    client: Ipv4Addr,
+    listen: &str,
+    query: &[u8],
+    deadline: Instant,
+) -> std::io::Result<Vec<u8>> {
+    let socket = UdpSocket::bind((client, 0))?;
     socket.set_read_timeout(Some(left(deadline)?))?;
     // Connected, so a datagram from another address is not read.
     socket.connect(listen)?;

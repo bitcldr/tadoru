@@ -12,6 +12,8 @@
 mod common;
 mod lists;
 
+#[path = "whole_server/blocking.rs"]
+mod blocking;
 #[path = "whole_server/forward.rs"]
 mod forward;
 #[path = "whole_server/server.rs"]

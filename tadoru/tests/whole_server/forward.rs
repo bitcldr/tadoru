@@ -1,32 +1,11 @@
 //! The forward mode against a plain upstream.
 
-use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use dns_proto::{Class, Message, Name, RData, Rcode, Record, RecordType, Ttl};
+use dns_proto::{Record, RecordType};
 
-use crate::server::{Over, Root};
-use crate::upstream::Upstream;
-
-fn name(text: &str) -> Name<'static> {
-    Name::from_text(text).expect("a name of the test")
-}
-
-/// The address `last` of 192.0.2.0/24 at `owner`, for an hour.
-fn address(owner: &str, last: u8) -> Record<'static> {
-    Record::new(
-        name(owner),
-        Class::IN,
-        Ttl::new(3_600).expect("a lifetime"),
-        RData::A(Ipv4Addr::new(192, 0, 2, last)),
-    )
-}
-
-/// The response code of `answer`, and the data of its records.
-fn given(answer: &Message<'static>) -> (Rcode, Vec<RData<'static>>) {
-    let data = answer.answers.iter().map(|record| record.rdata.clone());
-    (answer.rcode(), data.collect())
-}
+use crate::server::{Over, Root, given};
+use crate::upstream::{Upstream, address, at, name};
 
 /// A forwarded name is answered over UDP and over TCP, the second answer comes from the cache, a
 /// question over TCP reaches the upstream too, and SIGTERM stops the server with success. Breaks:
@@ -59,12 +38,6 @@ fn answered_and_cached(upstream: &Upstream) {
     let server = root.start();
     let www = (name("www.example.com."), RecordType::A);
     let mail = (name("mail.example.com."), RecordType::A);
-    let at = |last| {
-        (
-            Rcode::NOERROR,
-            vec![RData::A(Ipv4Addr::new(192, 0, 2, last))],
-        )
-    };
 
     let first = server.ask(Over::Udp, "www.example.com.", RecordType::A);
     assert_eq!(given(&first), at(7), "over UDP");

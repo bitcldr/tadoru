@@ -1,12 +1,34 @@
 //! A fake upstream resolver on loopback, over UDP, that answers from a table.
 
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use dns_proto::{Message, Name, Rcode, Record, RecordType};
+use dns_proto::{Class, Message, Name, RData, Rcode, Record, RecordType, Ttl};
 
-use crate::server::{Over, Root};
+use crate::server::{Given, Over, Root};
+
+pub fn name(text: &str) -> Name<'static> {
+    Name::from_text(text).expect("a name of the test")
+}
+
+/// The address `last` of 192.0.2.0/24 at `owner`, for an hour.
+pub fn address(owner: &str, last: u8) -> Record<'static> {
+    Record::new(
+        name(owner),
+        Class::IN,
+        Ttl::new(3_600).expect("a lifetime"),
+        RData::A(Ipv4Addr::new(192, 0, 2, last)),
+    )
+}
+
+/// What a client is given for a name whose [`address`] is `last`.
+pub fn at(last: u8) -> Given {
+    (
+        Rcode::NOERROR,
+        vec![RData::A(Ipv4Addr::new(192, 0, 2, last))],
+    )
+}
 
 /// A name and a type that the upstream was asked for.
 pub type Asked = (Name<'static>, RecordType);
