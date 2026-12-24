@@ -1083,12 +1083,28 @@ tadoru_install() {
 		fi
 	fi
 	statp "$unit_file" && have_unit=1
-	if [ "$have_binary" = 1 ] && [ "$existing_ok" = 1 ] && command -v dpkg-query >/dev/null 2>&1 &&
-		owner_said=$(dpkg-query -S "$binary_dir/tadoru" 2>/dev/null); then
-		shown "${owner_said%%:*}"
-		existing_ok=0
-		soft_fail 1 "$binary_dir/tadoru belongs to the package $shown_text." \
-			"this script never replaces a file of a package. Remove the package first, or keep it and do not run this script."
+	# dpkg-query exits 0 where a package owns the binary, 1 where none does, and 2 where it cannot tell.
+	if [ "$have_binary" = 1 ] && [ "$existing_ok" = 1 ] && command -v dpkg-query >/dev/null 2>&1; then
+		owner_code=0
+		owner_said=$(dpkg-query -S "$binary_dir/tadoru" 2>/dev/null) || owner_code=$?
+		case $owner_code in
+		0)
+			shown "${owner_said%%:*}"
+			existing_ok=0
+			soft_fail 1 "$binary_dir/tadoru belongs to the package $shown_text." \
+				"this script never replaces a file of a package. Remove the package first, or keep it and do not run this script."
+			;;
+		1) ;;
+		*)
+			owner_said=$(dpkg-query -S "$binary_dir/tadoru" 2>&1 >/dev/null) || :
+			# The first line alone: a text of more lines has a newline, which shown does not print.
+			owner_said=${owner_said%%"$nl"*}
+			shown "${owner_said:-no error text}"
+			existing_ok=0
+			soft_fail 1 "this script cannot tell whether a package owns $binary_dir/tadoru: dpkg-query -S exited $owner_code: $shown_text" \
+				"a file of a package must stay. Repair the package database until dpkg-query -S $binary_dir/tadoru names a package or finds none, then run this again."
+			;;
+		esac
 	fi
 	if [ "$have_binary" = 1 ] && [ "$existing_ok" = 1 ]; then
 		# An empty environment, so no variable of the user changes what the binary prints. The

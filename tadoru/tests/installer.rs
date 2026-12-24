@@ -406,6 +406,8 @@ struct Installed {
     unit: bool,
     /// The package that owns the binary, as `dpkg-query -S` names it.
     package: Option<&'static str>,
+    /// `dpkg-query -S /usr/bin/tadoru` exits 2, as where it cannot read its database.
+    query_fails: bool,
     /// The exit code of `dpkg-query -S /usr/bin/tadoru.new`: 0 where a package owns it, 1 where none
     /// does, and 2 where the query fails.
     query_of_copy: i32,
@@ -425,6 +427,7 @@ impl Installed {
             binary: None,
             unit: false,
             package: None,
+            query_fails: false,
             query_of_copy: 1,
             active: "inactive",
             enabled: "disabled",
@@ -1139,6 +1142,10 @@ impl Machine {
                 Some(package) => format!(
                     "if [ \"$*\" = '-S /usr/bin/tadoru' ]; then echo '{package}: /usr/bin/tadoru'; exit 0; fi\nexit 64\n"
                 ),
+                None if self.installed.query_fails => {
+                    "echo 'dpkg-query: error: the database cannot be read' >&2\necho 'a second line' >&2\nexit 2\n"
+                        .to_string()
+                }
                 None if self.installed.query_of_copy != 1 => {
                     format!(
                         "if [ \"$*\" = '-S /usr/bin/tadoru.new' ]; then exit {}; fi\nexit 1\n",
@@ -4640,6 +4647,42 @@ fn a_binary_of_a_package_is_refused() {
         assert!(run.calls_of("dpkg-query").is_empty(), "{shell}");
         assert!(run.calls_of("env").is_empty(), "{shell}");
     });
+}
+
+/// Where `dpkg-query` cannot tell whether a package owns the binary, the install and the removal
+/// refuse it with the reason, before anything is downloaded and before any command as root. Break:
+/// take each failure of `dpkg-query` for no owner.
+#[test]
+fn a_binary_whose_package_cannot_be_read_is_refused() {
+    let machine = Machine::new()
+        .installed("0.1.4")
+        .having(|installed| installed.query_fails = true);
+    for args in [
+        &["--upgrade"][..],
+        &["--upgrade", "--start"],
+        &["--uninstall"],
+        &["--uninstall", "--check-only"],
+    ] {
+        each_shell(&machine, args, |shell, run| {
+            two_lines(
+                shell,
+                run,
+                1,
+                "this script cannot tell whether a package owns /usr/bin/tadoru: dpkg-query -S exited 2: dpkg-query: error: the database cannot be read",
+            );
+            assert!(
+                run.errors()[1].contains("Repair the package database"),
+                "{shell}: {:?}",
+                run.errors()
+            );
+            for command in ["curl", "sudo", "rm"] {
+                assert!(
+                    run.calls_of(command).is_empty(),
+                    "{shell}: {args:?}: {command}"
+                );
+            }
+        });
+    }
 }
 
 /// A unit with no binary, or a binary of the same version with no unit, installs, and the run says
