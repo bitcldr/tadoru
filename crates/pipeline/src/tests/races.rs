@@ -2100,6 +2100,49 @@ async fn a_race_logs_each_refused_candidate_once() {
     }
 }
 
+/// Rebinding protection reads no candidate whose judgement failed, until one goes out. The first
+/// reply is a Bogus private address. Where the second is a Secure public one, no line is logged for
+/// the first. Where the second is Bogus too, the first goes out, and its one line is of that read.
+/// Break: read each candidate for rebinding as its judgement ends (one line and three lines).
+#[tokio::test]
+async fn a_race_reads_no_failed_judgement_for_rebinding() {
+    let root = resolver::testing::Signed::around_now(".");
+    let example = resolver::testing::Signed::around_now("example");
+    let public = || RData::A([203, 0, 113, 1].into());
+    let private = || RData::A([192, 168, 1, 10].into());
+    let bogus = || {
+        let mut www = signed_behind(&example, "www.example", 300, public(), 0, true);
+        www[0].rdata = private();
+        www
+    };
+    let secure = signed_behind(&example, "www.example", 300, public(), 0, true);
+    for (second, lines, bogus_out) in [(secure, 0, false), (bogus(), 1, true)] {
+        let table = |www| chain_table(&root, &example, www);
+        let (fast, _) = scripted_after(table(bogus()), Duration::ZERO, None).await;
+        let (slow, _) = scripted_after(table(second), Duration::from_millis(150), None).await;
+        let upstreams = vec![fast, slow];
+        let service = racing_with(
+            &upstreams,
+            &[true, true],
+            Settings {
+                rebinding: tadoru_core::Rebinding::new(true, Vec::new(), Vec::new(), Vec::new()),
+                ..traced_race(&upstreams, Some(validating(root.anchor())))
+            },
+        );
+        let service = slowed(service, &upstreams, 1);
+        let (kept, _logging) = crate::capture::logging(tracing::Level::WARN);
+        let answer = fetch_www(&service, None).await;
+        let text = kept.text();
+        assert_eq!(answer.rcode == Rcode::SERVFAIL, bogus_out, "{answer:?}");
+        assert_eq!(
+            text.matches("refused an answer that points at a private address")
+                .count(),
+            lines,
+            "{text}"
+        );
+    }
+}
+
 /// The steps of a race in the path of the question. The reply of a candidate that did not go out
 /// comes first, as a lost step, then the steps of its chase, then the reply that goes out and the
 /// steps of its chase. The first candidate is Bogus and asks for the keys of `example`. The second
