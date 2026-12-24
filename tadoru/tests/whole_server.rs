@@ -16,6 +16,8 @@ mod lists;
 mod authority;
 #[path = "whole_server/blocking.rs"]
 mod blocking;
+#[path = "whole_server/encrypted.rs"]
+mod encrypted;
 #[path = "whole_server/forward.rs"]
 mod forward;
 #[path = "whole_server/lists_by_url.rs"]
@@ -24,5 +26,7 @@ mod lists_by_url;
 mod publisher;
 #[path = "whole_server/server.rs"]
 mod server;
+#[path = "whole_server/transports.rs"]
+mod transports;
 #[path = "whole_server/upstream.rs"]
 mod upstream;

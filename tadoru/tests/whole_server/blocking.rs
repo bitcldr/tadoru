@@ -106,7 +106,7 @@ fn each_client_gets_the_blocked_answer_of_its_group_in_every_mode() {
         if let Some(change) = change {
             server.api("PATCH", "/api/blocking", change);
         }
-        let ask = |client, name, qtype| given(&server.ask_from(client, name, qtype));
+        let ask = |client, name, qtype| given(&server.ask_from(client, Over::Udp, name, qtype));
         // Every address of 127.0.0.0/8 binds on Linux alone, so the other clients are there alone.
         if cfg!(target_os = "linux") {
             for (client, expected) in [(BYPASSED, at(7)), (OPEN, at(7)), (GUEST, at(99))] {

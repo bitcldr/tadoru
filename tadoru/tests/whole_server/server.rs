@@ -3,7 +3,7 @@
 //! No wait for the server looks again and again at a socket or a file. The output of the server
 //! goes through a pipe to a thread that keeps every line, and a wait ends at the line that it needs.
 
-use std::io::{BufRead as _, BufReader, ErrorKind, PipeReader, PipeWriter, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, ErrorKind, PipeReader, PipeWriter, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use dns_proto::{Class, Message, MessageKind, Name, Opcode, Question, RData, Rcode, RecordType};
 
+use crate::authority::Authority;
 use crate::common;
+use crate::encrypted::Client;
 use crate::lists::{self, NEW, Node};
 
 /// The most time of one run of a server, from its start. Each wait on that server ends by then.
@@ -129,10 +131,18 @@ fn listens(lines: &[String], address: &str, transport: &str) -> bool {
 }
 
 /// How a question goes to the server.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Over {
     Udp,
     Tcp,
+    /// DNS over TLS.
+    Tls,
+    /// DNS over HTTPS on HTTP/1.1.
+    Https,
+    /// DNS over QUIC.
+    Quic,
+    /// DNS over HTTPS on HTTP/3.
+    Http3,
 }
 
 /// A response code, and the data of the records of an answer.
@@ -147,6 +157,11 @@ pub fn given(answer: &Message<'static>) -> Given {
 /// test can add an account before a start, and can start again on what the last run left.
 pub struct Root {
     pub node: Node,
+    /// The address and the transport of each `listening` line that a start waits for. The first one
+    /// is the plain address.
+    listening: Vec<(SocketAddr, &'static str)>,
+    /// The addresses of the encrypted transports, and a client that trusts their certificate.
+    encrypted: Option<(Vec<(Over, SocketAddr)>, Client)>,
     dir: tempfile::TempDir,
 }
 
@@ -177,7 +192,13 @@ impl Root {
         for (name, text) in files {
             node.write(name, text);
         }
-        let root = Self { node, dir };
+        let listen = node.listen.parse().expect("an address");
+        let root = Self {
+            node,
+            listening: vec![(listen, "UDP"), (listen, "TCP")],
+            encrypted: None,
+            dir,
+        };
         // An empty trust store, so no test trusts what this machine trusts.
         root.trust("");
         root
@@ -188,7 +209,44 @@ impl Root {
         std::fs::write(self.dir.path().join(TRUST), pem).expect("the trust store can be written");
     }
 
-    /// A server on these roots. It is back once the plain listeners and the socket of the API are
+    /// Add `lines` to `node.toml`.
+    fn add(&self, lines: &str) {
+        let path = self.node.config().join("node.toml");
+        let text = std::fs::read_to_string(path).expect("node.toml");
+        self.node.write("node.toml", &format!("{text}{lines}\n"));
+    }
+
+    /// Give the setting `setting` of `node.toml` one address on a port of its own. A start waits
+    /// until each of `transports` listens there.
+    pub fn door(&mut self, setting: &str, transports: &[&'static str]) -> SocketAddr {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, common::port()));
+        self.add(&format!("{setting} = [\"{address}\"]"));
+        let lines = transports.iter().map(|&transport| (address, transport));
+        self.listening.extend(lines);
+        address
+    }
+
+    /// Name a new certificate of `authority` in `node.toml`.
+    pub fn certify(&self, authority: &Authority) {
+        let (chain, key) = authority.files(self.dir.path());
+        self.add(&format!(
+            "tls_certificate_file = {chain:?}\ntls_private_key_file = {key:?}"
+        ));
+    }
+
+    /// Listen on every encrypted transport too, with a certificate of `authority`.
+    pub fn encrypt(&mut self, authority: &Authority) {
+        self.certify(authority);
+        let doors = vec![
+            (Over::Tls, self.door("tls_listen", &["TLS"])),
+            (Over::Https, self.door("https_listen", &["HTTPS"])),
+            (Over::Quic, self.door("quic_listen", &["doq"])),
+            (Over::Http3, self.door("http3_listen", &["h3"])),
+        ];
+        self.encrypted = Some((doors, Client::new(authority)));
+    }
+
+    /// A server on these roots. It is back once its listeners and the socket of the API are
     /// bound, so the kernel keeps a question that comes before the first read.
     pub fn start(&self) -> Whole<'_> {
         let (output, input) = std::io::pipe().expect("a pipe");
@@ -224,10 +282,10 @@ impl Root {
             log: Log::of(output),
             end,
         };
-        let listen = &self.node.listen;
         let waited = server.log.wait(server.within(START), |lines| {
-            listens(lines, listen, "UDP")
-                && listens(lines, listen, "TCP")
+            self.listening
+                .iter()
+                .all(|(address, transport)| listens(lines, &address.to_string(), transport))
                 && lines.iter().any(|line| line.contains(API))
         });
         match waited {
@@ -252,17 +310,11 @@ impl Whole<'_> {
     /// The answer to a question with RD set for `name` and `qtype`. It fails the test where no
     /// answer to that question comes in time.
     pub fn ask(&self, over: Over, name: &str, qtype: RecordType) -> Message<'static> {
-        self.answer(Ipv4Addr::LOCALHOST, over, name, qtype)
+        self.ask_from(Ipv4Addr::LOCALHOST, over, name, qtype)
     }
 
-    /// [`Whole::ask`] over UDP from the address `client`, which is how the server tells clients
-    /// apart.
-    pub fn ask_from(&self, client: Ipv4Addr, name: &str, qtype: RecordType) -> Message<'static> {
-        self.answer(client, Over::Udp, name, qtype)
-    }
-
-    /// The answer to `client`, whose address only a question over UDP has.
-    fn answer(
+    /// [`Whole::ask`] from the address `client`, which is how the server tells clients apart.
+    pub fn ask_from(
         &self,
         client: Ipv4Addr,
         over: Over,
@@ -274,14 +326,26 @@ impl Whole<'_> {
             qtype,
             qclass: Class::IN,
         };
-        let mut query = Message::query(0x5748, Opcode::QUERY, question);
+        // A query over QUIC must have the ID 0 (RFC 9250 section 4.2.1), and one over HTTPS has it
+        // (RFC 8484 section 4.1).
+        let id = match over {
+            Over::Udp | Over::Tcp | Over::Tls => 0x5748,
+            Over::Https | Over::Quic | Over::Http3 => 0,
+        };
+        let mut query = Message::query(id, Opcode::QUERY, question);
         query.flags = query.flags.with_recursion_desired(true);
         let mut wire = Vec::new();
         query.write(&mut wire).expect("the query writes");
         let deadline = self.within(ANSWER);
+        let plain = self.root.listening[0].0;
         match over {
-            Over::Udp => ask_udp(client, &self.root.node.listen, &wire, deadline),
-            Over::Tcp => ask_tcp(&self.root.node.listen, &wire, deadline),
+            Over::Udp => ask_udp(client, plain, &wire, deadline),
+            Over::Tcp => ask_tcp(client, plain, &wire, deadline),
+            encrypted => {
+                let (doors, asker) = self.root.encrypted.as_ref().expect("Root::encrypt");
+                let door = doors.iter().find(|(door, _)| *door == encrypted);
+                asker.ask(over, client, door.expect("a door").1, &wire, deadline)
+            }
         }
         .map_err(|error| error.to_string())
         .and_then(|answer| answer_to(&query, &answer))
@@ -390,14 +454,14 @@ fn left(deadline: Instant) -> std::io::Result<Duration> {
 
 fn ask_udp(
     client: Ipv4Addr,
-    listen: &str,
+    server: SocketAddr,
     query: &[u8],
     deadline: Instant,
 ) -> std::io::Result<Vec<u8>> {
     let socket = UdpSocket::bind((client, 0))?;
     socket.set_read_timeout(Some(left(deadline)?))?;
     // Connected, so a datagram from another address is not read.
-    socket.connect(listen)?;
+    socket.connect(server)?;
     socket.send(query)?;
     let mut answer = vec![0u8; 65_535];
     let read = socket.recv(&mut answer)?;
@@ -405,31 +469,85 @@ fn ask_udp(
     Ok(answer)
 }
 
-/// Each message has its length before it (RFC 1035 section 4.2.2).
-fn ask_tcp(listen: &str, query: &[u8], deadline: Instant) -> std::io::Result<Vec<u8>> {
-    let listen: SocketAddr = listen.parse().map_err(std::io::Error::other)?;
-    let mut stream = TcpStream::connect_timeout(&listen, left(deadline)?)?;
-    stream.set_write_timeout(Some(left(deadline)?))?;
-    let length = u16::try_from(query.len()).map_err(std::io::Error::other)?;
-    stream.write_all(&[&length.to_be_bytes()[..], query].concat())?;
+fn ask_tcp(
+    client: Ipv4Addr,
+    server: SocketAddr,
+    query: &[u8],
+    deadline: Instant,
+) -> std::io::Result<Vec<u8>> {
+    exchange(&mut Timed::connect(client, server, deadline)?, query)
+}
+
+/// Send `query` on `stream` and read one answer, as DNS goes over TCP and over TLS.
+pub fn exchange(stream: &mut (impl Read + Write), query: &[u8]) -> std::io::Result<Vec<u8>> {
+    stream.write_all(&framed(query)?)?;
+    stream.flush()?;
     let mut length = [0u8; 2];
-    fill(&mut stream, &mut length, deadline)?;
+    stream.read_exact(&mut length)?;
     let mut answer = vec![0u8; usize::from(u16::from_be_bytes(length))];
-    fill(&mut stream, &mut answer, deadline)?;
+    stream.read_exact(&mut answer)?;
     Ok(answer)
 }
 
-/// Fill `bytes` from `stream` by `deadline`. The limit of a socket is for one read, so each read
-/// gets the time that is left.
-fn fill(stream: &mut TcpStream, mut bytes: &mut [u8], deadline: Instant) -> std::io::Result<()> {
-    while !bytes.is_empty() {
-        stream.set_read_timeout(Some(left(deadline)?))?;
-        match stream.read(bytes)? {
-            0 => return Err(ErrorKind::UnexpectedEof.into()),
-            read => bytes = &mut bytes[read..],
-        }
+/// `message` with its length before it (RFC 1035 section 4.2.2).
+pub fn framed(message: &[u8]) -> std::io::Result<Vec<u8>> {
+    let length = u16::try_from(message.len()).map_err(std::io::Error::other)?;
+    Ok([&length.to_be_bytes()[..], message].concat())
+}
+
+/// A TCP connection that ends at a deadline. The limit of a socket is for one read or write, so
+/// each one gets the time that is left.
+pub struct Timed {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl Timed {
+    /// A connection from the address `client`.
+    pub fn connect(
+        client: Ipv4Addr,
+        server: SocketAddr,
+        deadline: Instant,
+    ) -> std::io::Result<Self> {
+        // The standard library binds no address before it connects.
+        let stream = in_time(deadline, async {
+            let socket = tokio::net::TcpSocket::new_v4()?;
+            socket.bind((client, 0).into())?;
+            socket.connect(server).await?.into_std()
+        })?;
+        stream.set_nonblocking(false)?;
+        Ok(Self { stream, deadline })
     }
-    Ok(())
+}
+
+impl Read for Timed {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(Some(left(self.deadline)?))?;
+        self.stream.read(bytes)
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(Some(left(self.deadline)?))?;
+        self.stream.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+/// Run `work` to its end or to `deadline`, on a runtime of its own.
+pub fn in_time<T>(
+    deadline: Instant,
+    work: impl Future<Output = std::io::Result<T>>,
+) -> std::io::Result<T> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async { tokio::time::timeout_at(deadline.into(), work).await })
+        .unwrap_or_else(|_| Err(ErrorKind::TimedOut.into()))
 }
 
 /// A server that ends in its start fails the test at its end, not at the limit of a start, and the
@@ -534,7 +652,7 @@ fn an_echo_and_a_cut_answer_are_no_answers() {
 #[test]
 fn a_slow_answer_over_tcp_ends_at_the_limit() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
-    let listen = listener.local_addr().expect("its address").to_string();
+    let listen = listener.local_addr().expect("its address");
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("a connection");
         let mut answer = vec![0, 40];
@@ -547,6 +665,6 @@ fn a_slow_answer_over_tcp_ends_at_the_limit() {
         }
     });
     let deadline = Instant::now() + Duration::from_secs(1);
-    let answer = ask_tcp(&listen, b"a query", deadline);
+    let answer = ask_tcp(Ipv4Addr::LOCALHOST, listen, b"a query", deadline);
     assert!(answer.is_err(), "{answer:?}");
 }
