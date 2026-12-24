@@ -2,7 +2,7 @@
 // ZoneBody reads the records itself and gives the tag of the first
 // page that it shows to the save of the draft, so a save sends the version of the records that
 // the page shows in If-Match. The pure parts, recordsView and withShownRead, have their
-// own tests in reads.test.ts and records-save.test.ts. The panels "NS records" and "Transfers and
+// own tests in reads.test.ts and records-save.test.ts. The panels "Zone defaults" and "Transfers and
 // NOTIFY" take the limits of their drawers from the OpenAPI document, so they show gray rows while
 // it loads, show once it is in, and do not show where its read failed.
 import assert from "node:assert/strict"
@@ -32,7 +32,7 @@ import {
 const words = (key: string, values: Record<string, string> = {}) =>
   Object.entries(values).reduce((text, [name, value]) => text.replace(`{{${name}}}`, value), String(english(key)))
 
-// A primary zone with the rows of its two panels: the NS records, and the serials of the panel of
+// A primary zone with the rows of its two panels: the zone defaults, and the serials of the panel of
 // the transfers.
 const ZONE = {
   id: "home",
@@ -122,9 +122,9 @@ test("a primary zone opens on its records, and its settings are in a second tab"
     [words("zones.tabs.records"), words("zones.tabs.settings")],
   )
   assert.equal(tab("records").getAttribute("aria-selected"), "true")
-  assert.equal(screen.queryByRole("heading", { name: words("zones.nsTtl.title") }) === null, true)
+  assert.equal(screen.queryByRole("heading", { name: words("zones.defaults.title") }) === null, true)
   await user.click(tab("settings"))
-  await screen.findByRole("heading", { name: words("zones.nsTtl.title") })
+  await screen.findByRole("heading", { name: words("zones.defaults.title") })
   assert.equal(screen.queryByRole("searchbox") === null, true)
   assert.equal(router.state.location.searchStr, "?tab=settings")
   assert.equal(router.history.length, 1)
@@ -195,7 +195,7 @@ test("a search in a zone that the page holds in part reads the rest of the zone 
   assert.equal(callsTo(calls, "GET", "/api/zones/home/records").length, 3)
 })
 
-const PANELS = ["zones.nsTtl.title", "zones.transfers.title"]
+const PANELS = ["zones.defaults.title", "zones.transfers.title"]
 
 // The headings of the two panels, and their gray rows, for each read of the document.
 const SHOWN: Record<DocumentRead, { headings: number; grayRows: number }> = {
@@ -206,7 +206,7 @@ const SHOWN: Record<DocumentRead, { headings: number; grayRows: number }> = {
 
 for (const document of DOCUMENT_READS) {
   const shown = SHOWN[document]
-  test(`the panels of the NS records and of the transfers ${shown.headings > 0 ? "show" : "do not show"}, ${DOCUMENT_WORDS[document]}`, async () => {
+  test(`the panels of the zone defaults and of the transfers ${shown.headings > 0 ? "show" : "do not show"}, ${DOCUMENT_WORDS[document]}`, async () => {
     playServer(document)
     const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/?tab=settings" })
     await screen.findByRole("tabpanel", { name: words("zones.tabs.settings") })

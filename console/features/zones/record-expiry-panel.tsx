@@ -39,7 +39,7 @@ const ERROR_ID = "record-expiry-error"
 
 // The panel "Expiry times" of a primary zone: whether its records take an expiry time, as
 // `record_expiry` of its zone.toml. Other kinds of zone have no panel. An `operator` or an `admin`
-// gets "Edit", as in the panel "NS records", and a writer of a frozen zone the line "Thaw the zone
+// gets "Edit", as in the panel "Zone defaults", and a writer of a frozen zone the line "Thaw the zone
 // first."
 export function RecordExpiryPanel({ zone, tag }: { zone: ZoneRow; tag: string | undefined }) {
   const read = recordExpiryOf(zone)
@@ -112,7 +112,7 @@ function Panel({ zone, read, tag }: { zone: ZoneRow; read: boolean; tag: string 
   )
 }
 
-// What the drawer shows after a save, as in the drawer "NS records".
+// What the drawer shows after a save, as in the drawer "Zone defaults".
 type Shown =
   | { kind: "none" }
   | { kind: "moved"; revision: number | null }

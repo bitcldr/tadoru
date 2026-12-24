@@ -61,6 +61,8 @@ export type TransferRuleRow = Gen.TransferRuleRow
 // server reads as false.
 export type TransferRuleBody = Omit<TransferRuleRow, "encrypted"> & { encrypted?: boolean }
 export type NsTtlRow = Gen.NsTtlRow
+export type DefaultTtlRow = Gen.DefaultTtlRow
+export type SerialSchemeRow = Gen.SerialSchemeRow
 export type UpdateRow = Gen.UpdateRow
 export type UpdateAllowRow = Gen.UpdateAllowRow
 export type UpdateAgingRow = Gen.UpdateAgingRow
@@ -85,7 +87,7 @@ export type ZoneClockResumed = Gen.ZoneClockResumed
 
 // The body of a change of zone.toml: `enabled`, or
 // the rules of zone transfers and the notify list of a primary or a catalog
-// zone, or the lifetime of its new NS sets, or whether the records of a
+// zone, or the defaults of a primary for a new record, a new NS set and its serial, or whether the records of a
 // primary take expiry times, or the member keys of a primary that a catalog
 // zone lists, where null takes the key out of the file. The
 // schema types the body as any object, so the console names the keys that it
@@ -93,7 +95,7 @@ export type ZoneClockResumed = Gen.ZoneClockResumed
 export type ZoneChange =
   | { enabled: boolean }
   | { "transfer.allow"?: TransferRuleBody[] | null; notify?: string[] | null }
-  | { ns_ttl?: number | null }
+  | { default_ttl?: number | null; ns_ttl?: number | null; serial?: SerialScheme | null }
   | { record_expiry?: boolean }
   | { primaries?: string[] | null; primary_pins?: string[] | null; primary_client_certificate?: boolean | null }
   | MemberChange

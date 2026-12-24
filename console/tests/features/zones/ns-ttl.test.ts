@@ -1,26 +1,33 @@
+// The rules of the panel "Zone defaults" and of its drawer: the default time to live, the lifetime of
+// the NS records and the serial scheme of a primary zone.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { OpenApiDocument } from "../../../lib/api/openapi.ts"
 import type { Problem } from "../../../lib/api/problem.ts"
 import type { Applied } from "../../../lib/api/settings.ts"
-import type { NsTtlRow, ZoneRow } from "../../../lib/api/zones.ts"
+import type { ZoneRow } from "../../../lib/api/zones.ts"
 import { keyFor } from "../../../lib/drafts/key.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import {
+  DEFAULTS_HELP,
+  DEFAULTS_KEYS,
+  DEFAULTS_LABELS,
+  type DefaultsBody,
+  defaultsBody,
+  defaultsEdited,
+  defaultsErrors,
+  type DefaultsInputs,
+  defaultsInputs,
+  defaultsKeys,
+  defaultsLimits,
+  type DefaultsRead,
+  defaultsRebase,
+  defaultsReview,
+  defaultsSaveBody,
+  defaultsValue,
   inForceLine,
-  type NsTtlBody,
-  nsTtlBody,
-  nsTtlEdited,
-  nsTtlError,
-  nsTtlInput,
-  nsTtlLimits,
-  nsTtlRebase,
-  nsTtlReview,
-  nsTtlRow,
-  nsTtlSaveBody,
   nsTtlStep,
-  nsTtlValue,
 } from "../../../features/zones/ns-ttl.ts"
 import { transfersPendingAfter } from "../../../features/zones/transfers/transfers.ts"
 import { english, readFixture } from "../../helpers.ts"
@@ -31,8 +38,19 @@ function zone(parts: Partial<ZoneRow> = {}): ZoneRow {
   return { id: "home-arpa", name: "home.arpa.", kind: "primary", enabled: true, state: "static", ...parts }
 }
 
-const OWN: NsTtlRow = { set: 3600, in_force: 3600 }
-const INHERITED: NsTtlRow = { set: null, in_force: 86400 }
+// A zone that sets each default, and one that inherits each. A server gives all three.
+const OWN: DefaultsRead = {
+  default_ttl: { set: 900, in_force: 900 },
+  ns_ttl: { set: 3600, in_force: 3600 },
+  serial_scheme: { set: "date", in_force: "date" },
+}
+const INHERITED: DefaultsRead = {
+  default_ttl: { set: null, in_force: 300 },
+  ns_ttl: { set: null, in_force: 86400 },
+  serial_scheme: { set: null, in_force: "increment" },
+}
+const own = (parts: Partial<DefaultsInputs> = {}): DefaultsInputs => ({ ...defaultsInputs(OWN), ...parts })
+const inherited = (parts: Partial<DefaultsInputs> = {}): DefaultsInputs => ({ ...defaultsInputs(INHERITED), ...parts })
 
 function without(spec: OpenApiDocument, schema: string, field: string): OpenApiDocument {
   const copy = structuredClone(spec)
@@ -48,152 +66,190 @@ function problem(status: number, type: string, more: Partial<Problem> = {}): Pro
 
 const APPLIED: Applied = { revision: 45, command: "api:1", warnings: [] }
 
-test("nsTtlRow gives the row of a read that carries ns_ttl, with its value set or null", () => {
-  assert.deepEqual(nsTtlRow(zone({ ns_ttl: OWN })), OWN)
-  assert.deepEqual(nsTtlRow(zone({ ns_ttl: INHERITED })), INHERITED)
-})
-
-test("nsTtlRow gives no row for a stub, whose read has no ns_ttl", () => {
-  assert.equal(nsTtlRow(zone({ kind: "stub" })), null)
-})
-
-test("nsTtlValue gives the seconds of the zone, 0 included, or Not set", () => {
-  assert.deepEqual(nsTtlValue(3600), { key: "zones.nsTtl.seconds", values: { count: 3600 } })
-  assert.deepEqual(nsTtlValue(0), { key: "zones.nsTtl.seconds", values: { count: 0 } })
-  assert.deepEqual(nsTtlValue(null), { key: "settings.notSet", values: {} })
-})
-
-test("inForceLine says the value in force, and whether the zone sets it or inherits it", () => {
-  assert.deepEqual(inForceLine(OWN), { key: "zones.nsTtl.inForceOwn", values: { count: 3600 } })
-  assert.deepEqual(inForceLine(INHERITED), { key: "zones.nsTtl.inForceInherited", values: { count: 86400 } })
-})
-
-test("each key that the row and the steps give has a text, with a form for one", () => {
-  const keys = [nsTtlValue(1).key, inForceLine(OWN).key, inForceLine(INHERITED).key]
-  for (const key of keys) {
-    assert.equal(typeof english(key), "string", key)
-    assert.equal(typeof english(`${key}_one`), "string", `${key}_one`)
+test("a primary shows each default that its read carries, and another kind of zone shows none", () => {
+  assert.deepEqual(defaultsKeys(zone(OWN)), ["default_ttl", "ns_ttl", "serial"])
+  assert.deepEqual(defaultsKeys(zone({ ns_ttl: { set: null, in_force: 1 } })), ["ns_ttl"])
+  assert.deepEqual(defaultsKeys(zone()), [])
+  for (const kind of ["secondary", "secondary_catalog", "stub", "catalog", "local_root"] as const) {
+    assert.deepEqual(defaultsKeys(zone({ ...OWN, kind })), [], kind)
   }
-  const saved = nsTtlStep({ kind: "saved", answer: APPLIED }, "home.arpa")
-  assert.ok(saved.kind === "close")
-  assert.equal(typeof english(saved.notice.kind === "saved" ? saved.notice.phrase.key : ""), "string")
-  assert.equal(typeof english("settings.notSet"), "string")
 })
 
-test("nsTtlInput gives the seconds as text, and an empty text where the zone inherits", () => {
-  assert.equal(nsTtlInput(3600), "3600")
-  assert.equal(nsTtlInput(0), "0")
-  assert.equal(nsTtlInput(null), "")
+test("a value is the seconds of the zone, 0 included, its scheme, or Not set", () => {
+  assert.deepEqual(defaultsValue(0), { key: "zones.nsTtl.seconds", values: { count: 0 } })
+  assert.deepEqual(defaultsValue("date"), { key: "zones.defaults.scheme", values: { scheme: "date" } })
+  assert.deepEqual(defaultsValue(null), { key: "settings.notSet", values: {} })
 })
 
-test("nsTtlLimits reads the range of zones.ns_ttl of the schema", () => {
-  assert.deepEqual(nsTtlLimits(fixture), { least: 0, most: 2147483647 })
-  assert.deepEqual(nsTtlLimits(without(fixture, "ServerPatch", "zones.ns_ttl")), {})
+test("the line in force says the value and whether the zone sets it or inherits it", () => {
+  assert.deepEqual(
+    DEFAULTS_KEYS.map((key) => inForceLine(OWN, key)),
+    [
+      { key: "zones.nsTtl.inForceOwn", values: { count: 900 } },
+      { key: "zones.nsTtl.inForceOwn", values: { count: 3600 } },
+      { key: "zones.defaults.schemeOwn", values: { scheme: "date" } },
+    ],
+  )
+  assert.deepEqual(
+    DEFAULTS_KEYS.map((key) => inForceLine(INHERITED, key)),
+    [
+      { key: "zones.defaults.inForceDns", values: { count: 300 } },
+      { key: "zones.nsTtl.inForceInherited", values: { count: 86400 } },
+      { key: "zones.defaults.schemeInherited", values: { scheme: "increment" } },
+    ],
+  )
 })
 
-test("nsTtlError refuses a text that is not a whole number, and a number outside the range", () => {
-  const limits = { least: 0, most: 2147483647 }
-  assert.equal(nsTtlError("", limits), null)
-  assert.equal(nsTtlError(" 600 ", limits), null)
-  assert.equal(nsTtlError("0", limits), null)
-  assert.equal(nsTtlError("2147483647", limits), null)
-  assert.deepEqual(nsTtlError("1h", limits), { key: "settings.wholeNumber", values: {} })
-  assert.deepEqual(nsTtlError("6.5", limits), { key: "settings.wholeNumber", values: {} })
-  assert.deepEqual(nsTtlError("99999999999999999999", limits), { key: "settings.wholeTooLarge", values: {} })
+test("each key that the rows give has a text, with a form for one where it counts", () => {
+  for (const key of DEFAULTS_KEYS) {
+    assert.equal(typeof english(DEFAULTS_LABELS[key]), "string", key)
+    assert.equal(typeof english(DEFAULTS_HELP[key]), "string", key)
+    for (const line of [inForceLine(OWN, key), inForceLine(INHERITED, key)]) {
+      assert.ok(line !== null)
+      assert.equal(typeof english(line.key), "string", line.key)
+      if ("count" in line.values) assert.equal(typeof english(`${line.key}_one`), "string", `${line.key}_one`)
+    }
+  }
+})
+
+test("the inputs are the values of the zone, and empty or default where it inherits", () => {
+  assert.deepEqual(defaultsInputs(OWN), { default_ttl: "900", ns_ttl: "3600", serial: "date" })
+  assert.deepEqual(defaultsInputs(INHERITED), { default_ttl: "", ns_ttl: "", serial: "default" })
+  assert.equal(defaultsInputs({ ns_ttl: { set: 0, in_force: 0 } }).ns_ttl, "0")
+})
+
+test("the limits are those of zones.default_ttl and zones.ns_ttl of the schema", () => {
+  const range = { least: 0, most: 2147483647 }
+  assert.deepEqual(defaultsLimits(fixture), { default_ttl: range, ns_ttl: range })
+  assert.deepEqual(defaultsLimits(without(fixture, "ServerPatch", "zones.ns_ttl")), { default_ttl: range, ns_ttl: {} })
+  assert.deepEqual(defaultsLimits(without(fixture, "ServerPatch", "zones.default_ttl")), {
+    default_ttl: {},
+    ns_ttl: range,
+  })
+})
+
+test("a lifetime that is not a whole number, or is outside the range, is an error of its own field", () => {
+  const limits = { default_ttl: { least: 0, most: 2147483647 }, ns_ttl: { least: 0, most: 2147483647 } }
+  for (const text of ["", " 600 ", "0", "2147483647"]) {
+    assert.deepEqual(defaultsErrors(own({ default_ttl: text, ns_ttl: text }), limits), {}, text)
+  }
+  const whole = { key: "settings.wholeNumber", values: {} }
   const range = { key: "zones.nsTtl.range", values: { least: 0, most: 2147483647 } }
-  assert.deepEqual(nsTtlError("-1", limits), range)
-  assert.deepEqual(nsTtlError("2147483648", limits), range)
+  assert.deepEqual(defaultsErrors(own({ default_ttl: "1h", ns_ttl: "-1" }), limits), {
+    default_ttl: whole,
+    ns_ttl: range,
+  })
+  assert.deepEqual(defaultsErrors(own({ ns_ttl: "6.5" }), limits), { ns_ttl: whole })
+  assert.deepEqual(defaultsErrors(own({ default_ttl: "2147483648" }), limits), { default_ttl: range })
+  assert.deepEqual(defaultsErrors(own({ ns_ttl: "99999999999999999999" }), limits), {
+    ns_ttl: { key: "settings.wholeTooLarge", values: {} },
+  })
   // Without the limits of the schema, the server checks the range.
-  assert.equal(nsTtlError("2147483648", {}), null)
-  for (const key of ["settings.wholeNumber", "settings.wholeTooLarge", "zones.nsTtl.range"]) {
-    assert.equal(typeof english(key), "string", key)
+  assert.deepEqual(defaultsErrors(own({ ns_ttl: "2147483648" }), { default_ttl: {}, ns_ttl: {} }), {})
+})
+
+test("the body holds only what changed, and names the scheme serial, as PATCH does", () => {
+  assert.deepEqual(defaultsBody(OWN, own()), {})
+  assert.deepEqual(defaultsBody(INHERITED, inherited()), {})
+  assert.deepEqual(defaultsBody(OWN, own({ default_ttl: "600" })), { default_ttl: 600 })
+  assert.deepEqual(defaultsBody(OWN, own({ ns_ttl: "0" })), { ns_ttl: 0 })
+  assert.deepEqual(defaultsBody(OWN, own({ serial: "unixtime" })), { serial: "unixtime" })
+  // A scheme equal to the one in force is still a value of the zone.
+  assert.deepEqual(defaultsBody(INHERITED, inherited({ serial: "increment" })), { serial: "increment" })
+  // A text that does not read sends nothing.
+  assert.deepEqual(defaultsBody(OWN, own({ default_ttl: "x" })), {})
+})
+
+test("the inherited value sends null for each setting, and never the value in force", () => {
+  assert.deepEqual(defaultsBody(OWN, { default_ttl: "", ns_ttl: "  ", serial: "default" }), {
+    default_ttl: null,
+    ns_ttl: null,
+    serial: null,
+  })
+})
+
+test("a new value or a text that does not read is a change, and a value that the user takes back is none", () => {
+  for (const text of ["3600", " 3600 ", "03600"]) assert.equal(defaultsEdited(OWN, own({ ns_ttl: text })), false, text)
+  assert.equal(defaultsEdited(OWN, own({ ns_ttl: "" })), true)
+  assert.equal(defaultsEdited(OWN, own({ default_ttl: "600" })), true)
+  assert.equal(defaultsEdited(OWN, own({ serial: "default" })), true)
+  assert.equal(defaultsEdited(INHERITED, inherited()), false)
+  assert.equal(defaultsEdited(INHERITED, inherited({ default_ttl: "x" })), true)
+})
+
+test("the review gives the old value of the read and the new value of the body, one line for each change", () => {
+  const seconds = (count: number) => ({ key: "zones.nsTtl.seconds", values: { count } })
+  const notSet = { key: "settings.notSet", values: {} }
+  assert.deepEqual(defaultsReview(OWN, { default_ttl: 600, ns_ttl: null, serial: null }), [
+    { key: "default_ttl", old: seconds(900), new: seconds(600) },
+    { key: "ns_ttl", old: seconds(3600), new: notSet },
+    { key: "serial", old: { key: "zones.defaults.scheme", values: { scheme: "date" } }, new: notSet },
+  ])
+  assert.deepEqual(defaultsReview(OWN, {}), [])
+  // After an unknown outcome, the body that went can hold the value of the new read. The review
+  // then gives no line, and the save sends it again.
+  assert.deepEqual(defaultsReview(OWN, { ns_ttl: 3600, serial: "date" }), [])
+})
+
+test("a new read moves each field that the user did not change, and keeps the others", () => {
+  const moved: DefaultsRead = {
+    default_ttl: { set: 1800, in_force: 1800 },
+    ns_ttl: { set: 7200, in_force: 7200 },
+    serial_scheme: { set: "unixtime", in_force: "unixtime" },
   }
-})
-
-test("nsTtlBody sends a new value, null to clear the value of the zone, and nothing where the value stays", () => {
-  assert.deepEqual(nsTtlBody(INHERITED, "600"), { ns_ttl: 600 })
-  assert.deepEqual(nsTtlBody(OWN, "600"), { ns_ttl: 600 })
-  assert.deepEqual(nsTtlBody(OWN, "0"), { ns_ttl: 0 })
-  // "Use the inherited value" empties the field, and the save sends null.
-  assert.deepEqual(nsTtlBody(OWN, ""), { ns_ttl: null })
-  assert.deepEqual(nsTtlBody(OWN, "  "), { ns_ttl: null })
-  assert.deepEqual(nsTtlBody(INHERITED, ""), {})
-  assert.deepEqual(nsTtlBody(OWN, "3600"), {})
-  assert.deepEqual(nsTtlBody(OWN, "03600"), {})
-  assert.deepEqual(nsTtlBody(OWN, "x"), {})
-})
-
-test("nsTtlEdited: a new value is a change, and a value that the user takes back is none", () => {
-  assert.equal(nsTtlEdited(OWN, "3600"), false)
-  assert.equal(nsTtlEdited(OWN, " 3600 "), false)
-  // The same value in another text is no change, so Review stays off.
-  assert.equal(nsTtlEdited(OWN, "03600"), false)
-  assert.equal(nsTtlEdited(OWN, "600"), true)
-  assert.equal(nsTtlEdited(OWN, ""), true)
-  assert.equal(nsTtlEdited(INHERITED, ""), false)
-  assert.equal(nsTtlEdited(INHERITED, "x"), true)
-})
-
-test("nsTtlReview gives the old value of the read and the new value of the body", () => {
-  assert.deepEqual(nsTtlReview(OWN, { ns_ttl: null }), { old: 3600, new: null })
-  assert.deepEqual(nsTtlReview(INHERITED, { ns_ttl: 600 }), { old: null, new: 600 })
-  assert.equal(nsTtlReview(OWN, {}), null)
-  // After an unknown outcome, the body that went can hold the value of the
-  // new read. The review then gives no line, and the save sends it again.
-  assert.equal(nsTtlReview(OWN, { ns_ttl: 3600 }), null)
-  assert.equal(nsTtlReview(INHERITED, { ns_ttl: null }), null)
-})
-
-test("nsTtlRebase: a field that the user did not change takes the new read, and a changed field keeps its text", () => {
-  const moved: NsTtlRow = { set: 7200, in_force: 7200 }
-  assert.equal(nsTtlRebase(OWN, moved, "3600"), "7200")
-  assert.equal(nsTtlRebase(OWN, { set: null, in_force: 86400 }, "3600"), "")
-  assert.equal(nsTtlRebase(OWN, moved, "600"), "600")
-  assert.equal(nsTtlRebase(OWN, moved, ""), "")
-  // The value of the read in another text is no change, so it takes the new
-  // read and never sends 3600 back over the other change.
-  assert.equal(nsTtlRebase(OWN, moved, "03600"), "7200")
+  assert.deepEqual(defaultsRebase(OWN, moved, own()), defaultsInputs(moved))
+  assert.deepEqual(defaultsRebase(OWN, moved, own({ default_ttl: "600" })), {
+    ...defaultsInputs(moved),
+    default_ttl: "600",
+  })
+  assert.deepEqual(defaultsRebase(OWN, moved, own({ serial: "default" })), {
+    ...defaultsInputs(moved),
+    serial: "default",
+  })
+  // The value of the read in another text is no change, so it never goes back over the other change.
+  assert.equal(defaultsRebase(OWN, moved, own({ ns_ttl: "03600" })).ns_ttl, "7200")
   // A text that does not read stays, so the check can name it.
-  assert.equal(nsTtlRebase(OWN, moved, "x"), "x")
+  assert.equal(defaultsRebase(OWN, moved, own({ ns_ttl: "x" })).ns_ttl, "x")
 })
 
-test("nsTtlSaveBody: after an unknown outcome the same body goes again, also to a read that holds it", () => {
-  assert.deepEqual(nsTtlSaveBody(OWN, "", null), { ns_ttl: null })
-  const sent: NsTtlBody = { ns_ttl: null }
-  assert.deepEqual(nsTtlSaveBody(INHERITED, "", sent), sent)
+test("after an unknown outcome the same body goes again, also to a read that holds it", () => {
+  assert.deepEqual(defaultsSaveBody(OWN, own({ ns_ttl: "" }), null), { ns_ttl: null })
+  const sent: DefaultsBody = { ns_ttl: null }
+  assert.deepEqual(defaultsSaveBody(INHERITED, inherited(), sent), sent)
 })
 
-test("nsTtlStep: a save closes the drawer with its own toast, which links to the revision", () => {
+test("a save closes the drawer with its own toast, which links to the revision", () => {
+  const phrase = { key: "zones.defaults.saved", values: { name: "home.arpa", revision: 45 } }
   assert.deepEqual(nsTtlStep({ kind: "saved", answer: APPLIED }, "home.arpa"), {
     kind: "close",
-    notice: {
-      kind: "saved",
-      phrase: { key: "zones.nsTtl.saved", values: { name: "home.arpa", revision: 45 } },
-      revision: 45,
-    },
+    notice: { kind: "saved", phrase, revision: 45 },
     leave: false,
   })
 })
 
-test("nsTtlStep: a refusal of ns_ttl shows under the field, and any other refusal above it", () => {
-  const range = problem(422, "/problems/invalid-configuration", { setting: "ns_ttl" })
-  assert.deepEqual(nsTtlStep({ kind: "refused", problem: range, replay: false }, "home.arpa"), {
-    kind: "form",
-    problem: range,
-    onField: true,
-  })
-  const bare = problem(422, "/problems/invalid-configuration")
-  assert.deepEqual(nsTtlStep({ kind: "refused", problem: bare, replay: false }, "home.arpa"), {
-    kind: "form",
-    problem: bare,
-    onField: false,
-  })
-  // A replay holds the first refusal in its detail, so it shows above the field.
-  assert.deepEqual(nsTtlStep({ kind: "refused", problem: range, replay: true }, "home.arpa"), {
-    kind: "form",
-    problem: range,
-    onField: false,
-  })
+test("a refusal of a setting shows under its field, and any other refusal above the fields", () => {
+  for (const setting of DEFAULTS_KEYS) {
+    const refused = problem(422, "/problems/invalid-configuration", { setting })
+    const form = { kind: "form", problem: refused }
+    assert.deepEqual(nsTtlStep({ kind: "refused", problem: refused, replay: false }, "home.arpa"), {
+      ...form,
+      onField: true,
+      field: setting,
+    })
+    // A replay holds the first refusal in its detail, so it shows above the fields.
+    assert.deepEqual(nsTtlStep({ kind: "refused", problem: refused, replay: true }, "home.arpa"), {
+      ...form,
+      onField: false,
+    })
+  }
+  const above = [problem(422, "/problems/invalid-configuration"), problem(422, "x", { setting: "serial_scheme" })]
+  for (const bare of above) {
+    assert.deepEqual(nsTtlStep({ kind: "refused", problem: bare, replay: false }, "home.arpa"), {
+      kind: "form",
+      problem: bare,
+      onField: false,
+    })
+  }
   const denied = problem(403, "/problems/forbidden")
   assert.deepEqual(nsTtlStep({ kind: "failed", problem: denied }, "home.arpa"), {
     kind: "form",
@@ -202,7 +258,7 @@ test("nsTtlStep: a refusal of ns_ttl shows under the field, and any other refusa
   })
 })
 
-test("nsTtlStep: a move, a frozen zone, a zone that is gone, an unknown outcome and an abort act as in the transfers", () => {
+test("a move, a frozen zone, a zone that is gone, an unknown outcome and an abort act as in the transfers", () => {
   const stale = problem(409, "/problems/stale-revision", { current_revision: 46 })
   assert.deepEqual(nsTtlStep({ kind: "conflict", problem: stale }, "home.arpa"), { kind: "moved", revision: 46 })
   const frozen = problem(409, "/problems/zone-frozen")
@@ -219,8 +275,8 @@ test("nsTtlStep: a move, a frozen zone, a zone that is gone, an unknown outcome 
   assert.deepEqual(nsTtlStep({ kind: "aborted" }, "home.arpa"), { kind: "aborted" })
 })
 
-test("the key of a save of ns_ttl stays after an unknown outcome, and goes after a refusal", () => {
-  const body: NsTtlBody = { ns_ttl: 600 }
+test("the key of a save stays after an unknown outcome, and goes after a refusal", () => {
+  const body: DefaultsBody = { ns_ttl: 600 }
   const sent = { key: keyFor(null, body), body }
   const unknown: SentOutcome<Applied> = { kind: "unknown", problem: problem(0, "console/network") }
   assert.equal(keyFor(transfersPendingAfter(unknown, sent), body), sent.key)

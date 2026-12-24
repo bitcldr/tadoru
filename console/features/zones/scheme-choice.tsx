@@ -4,11 +4,14 @@ import { WordChoice } from "@/features/zones/word-choice"
 type SchemeChoiceProps = {
   value: SerialChoice
   onChange: (value: SerialChoice) => void
+  // The words of the server under the choices, with an id that a refusal can move the focus to.
+  error?: string | null
+  errorId?: string
 }
 
-// The serial scheme of a new primary. The first choice sends no `serial`, so
-// the zone takes the scheme of the DNS settings.
-export function SchemeChoice({ value, onChange }: SchemeChoiceProps) {
+// The serial scheme of a primary. With the first choice, zone.toml names no
+// `serial`, so the zone takes the scheme of the DNS settings.
+export function SchemeChoice({ value, onChange, error, errorId }: SchemeChoiceProps) {
   return (
     <WordChoice
       legend="zones.serialScheme"
@@ -18,6 +21,8 @@ export function SchemeChoice({ value, onChange }: SchemeChoiceProps) {
       choices={SERIAL_CHOICES}
       value={value}
       onChange={onChange}
+      error={error}
+      errorId={errorId}
     />
   )
 }

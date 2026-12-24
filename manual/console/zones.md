@@ -401,8 +401,8 @@ The page of a primary zone has two tabs under the header:
 
 - "Records" shows the records, with a search and "Add record" ([The records](#the-records)). The page
   opens on this tab.
-- "Settings" has the panels "Transfers and NOTIFY", "Dynamic updates", "NS records" and "Expiry
-  times".
+- "Settings" has the panels "Transfers and NOTIFY", "Dynamic updates", "Zone defaults" and
+  "Expiry times".
 
 The address keeps the open tab and the search, so you can send a link or keep a bookmark.
 
@@ -1176,46 +1176,59 @@ show, as the file writes them, such as `36h`, or "7 days, the default of the ser
 
 This version of the server keeps these times, and removes no record by them yet.
 
-## NS records
+## Zone defaults
 
-An NS record names a name server of a zone: a server that answers for the names of the zone. The
-panel "NS records" shows "Lifetime of the NS records", the lifetime that this zone gives to a new
-set of NS records. The lifetime, or time to live, is how long other servers keep a copy of a
-record. On the server, the setting is `ns_ttl` in the file `zones/<zone-id>/zone.toml`. A stub
-zone has no such panel.
+The panel "Zone defaults" of a primary zone shows what the server does where a record or a change does
+not say it. On the server, the settings are in the file `zones/<zone-id>/zone.toml`. Other kinds of
+zone have no such panel. The panel has three rows:
 
-The setting acts on the NS records that you add without a lifetime at a name that has no NS
-records yet, such as a delegation to a child zone. A new NS record beside the NS records of its
-name takes their lifetime. That is true for the name of the zone itself too. The NS records that
+- "Default time to live" is the time to live of a record that somebody adds without one. The time to
+  live, or lifetime, is how long other servers keep a copy of a record. The setting is `default_ttl`.
+  The records that the zone already has keep theirs.
+- "Lifetime of the NS records" is the lifetime of a new set of NS records. An NS record names a name
+  server of a zone: a server that answers for the names of the zone. The setting is `ns_ttl`.
+- "Serial number scheme" is how the server changes the serial number of the zone at each change:
+  `increment`, `unixtime` or `date` ([Add a zone](#add-a-zone) says what each one does). The setting
+  is `serial`.
+
+The lifetime of the NS records acts on the NS records that you add without a lifetime at a name that
+has no NS records yet, such as a delegation to a child zone. A new NS record beside the NS records of
+its name takes their lifetime. That is true for the name of the zone itself too. The NS records that
 the zone already has keep their lifetimes.
 
-- The value is the number of seconds of the zone, such as "3600 seconds", or "Not set".
-- "In force" under it is the lifetime that a new set of NS records gets now: the NS records that
-  you add without a lifetime at a name that has none. "From this zone" means that the zone sets
-  it. "From the DNS settings or the default time to live of the zone" means that the zone inherits
-  it. The server then takes "Lifetime of the NS records" of the DNS page. If that is not set, it
-  takes the default time to live of the zone, or else "Default time to live" of the DNS page. The link "DNS settings" opens the "Zones" tab of the DNS page.
-- Click the label to read what the setting does, and the title to read what an NS record is.
+Each row has two lines:
 
-### Change the lifetime of the NS records
+- The value of the zone, such as "3600 seconds" or `date`, or "Not set".
+- "In force" is the value that the server uses now. "From this zone" means that the zone sets it.
+  "From the DNS settings" means that the zone inherits it from "Zone defaults" of the DNS page. For
+  the NS records, "from the DNS settings or the default time to live of the zone" names two places:
+  the server takes "Lifetime of the NS records" of the DNS page. If that is not set, it takes the
+  default time to live of the zone, or else "Default time to live" of the DNS page.
 
-An operator and an admin click "Edit" beside the title of the panel. The panel "Lifetime of the NS
-records of home.arpa" opens. A frozen zone has no "Edit". The panel says "Thaw the zone first." in
-its place. A viewer gets neither.
+While the zone inherits a value, the link "DNS settings" opens the "Zones" tab of the DNS page. Click
+a label to read what the setting does.
 
-1. Type the lifetime in seconds in "Lifetime of the NS records", such as `86400` for one day. The
-   range of the server shows under the help.
-2. To let the zone inherit the value again, click "Use the inherited value". The field then says
+### Change the zone defaults
+
+An operator and an admin click "Edit" beside the title of the panel. The panel "Zone defaults of
+home.arpa" opens. A frozen zone has no "Edit". The panel says "Thaw the zone first." in its place. A
+viewer gets neither.
+
+1. Type a lifetime in seconds, such as `86400` for one day. The range of the server shows under the
+   help.
+2. To let the zone inherit a lifetime again, click "Use the inherited value". The field then says
    "Not set", and the line "The save takes this setting out, so the zone inherits the value."
    shows.
-3. Click "Review". If the text is not a whole number, or is outside the range, the problem shows
-   under the field.
-4. The review shows the "Old value" and the "New value". Click "Save changes".
+3. Pick a "Serial number scheme". "The scheme of the DNS settings" lets the zone inherit it again.
+4. Click "Review". If a text is not a whole number, or is outside the range, the problem shows
+   under its field.
+5. The review shows the "Old value" and the "New value" of each setting that you changed. Click "Save
+   changes".
 
 The answers of the save are those of
 [Change the transfers of a zone](#change-the-transfers-of-a-zone). The toast of a save that works is
-"Lifetime of the NS records of home.arpa saved as revision 45". If the server refuses the value, its
-words show under the field, or above it.
+"Zone defaults of home.arpa saved as revision 45". If the server refuses a value, its words show
+under the field of the setting, or above the fields.
 
 ## Expiry times
 

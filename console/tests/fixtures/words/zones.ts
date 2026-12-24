@@ -314,11 +314,6 @@ export const ZONES_WORDS: readonly (readonly [string, string])[] = [
     "zones.serialBumpHelp",
     "Turn this on when you changed the records in the files and not the serial of the SOA record. A secondary server, a server that keeps a copy of the zone, copies the zone again only when the serial is higher. With this on, the server moves the serial by the scheme of the zone, such as from 7 to 8 with increment. It keeps the rest of the file as you wrote it.",
   ],
-  ["zones.nsTtl.title", "NS records"],
-  [
-    "zones.nsTtl.titleInfo",
-    "An NS record names a name server of the zone: a server that answers for the names of the zone. Other servers find those name servers through the NS records.",
-  ],
   ["zones.nsTtl.label", "Lifetime of the NS records"],
   [
     "zones.nsTtl.help",
@@ -337,8 +332,23 @@ export const ZONES_WORDS: readonly (readonly [string, string])[] = [
     "In force: {{count}} seconds, from the DNS settings or the default time to live of the zone",
   ],
   ["zones.nsTtl.range", "Enter a whole number from {{least}} to {{most}}."],
-  ["zones.nsTtl.saved", "Lifetime of the NS records of {{name}} saved as revision {{revision}}"],
-  ["zones.nsTtl.titleOf", "Lifetime of the NS records of {{name}}"],
   ["zones.nsTtl.useInherited", "Use the inherited value"],
   ["zones.nsTtl.goesToInherited", "The save takes this setting out, so the zone inherits the value."],
+  ["zones.defaults.title", "Zone defaults"],
+  [
+    "zones.defaults.titleInfo",
+    'What the server gives to a record that somebody adds without a time to live, and how it changes the serial number of the zone. A setting that this zone does not set comes from "Zone defaults" of the DNS settings.',
+  ],
+  ["zones.defaults.titleOf", "Zone defaults of {{name}}"],
+  ["zones.defaults.saved", "Zone defaults of {{name}} saved as revision {{revision}}"],
+  ["zones.defaults.defaultTtl", "Default time to live"],
+  [
+    "zones.defaults.defaultTtlHelp",
+    'The time to live of a record that somebody adds to this zone without one. The records that the zone already has keep theirs. A new set of NS records takes "Lifetime of the NS records" instead, where the zone or the DNS settings set it. If this setting is not set, the zone uses "Default time to live" of the DNS settings.',
+  ],
+  ["zones.defaults.inForceDns_one", "In force: {{count}} second, from the DNS settings"],
+  ["zones.defaults.inForceDns", "In force: {{count}} seconds, from the DNS settings"],
+  ["zones.defaults.scheme", "{{scheme}}"],
+  ["zones.defaults.schemeOwn", "In force: {{scheme}}, from this zone"],
+  ["zones.defaults.schemeInherited", "In force: {{scheme}}, from the DNS settings"],
 ]
