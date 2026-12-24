@@ -4,7 +4,7 @@
 //! No IO, no lock, and no clock: the time comes in as an argument. So every rule is a unit test
 //! with hand-written records.
 
-use dns_proto::{Algorithm, Dnskey, Name, ProtoError, Rrsig, Ttl};
+use dns_proto::{Algorithm, CanonicalSet, Dnskey, Name, ProtoError, Rrsig, Ttl};
 use tadoru_core::{CryptoLimit, RecordSet};
 
 use metrics::counter;
@@ -405,7 +405,7 @@ fn check(
         return Err(Unverified::NoKey);
     }
     let owner_labels = set.name().rrsig_label_count();
-    let mut payloads: Option<Payloads> = None;
+    let mut payloads: Option<CanonicalSet<'_>> = None;
     let mut data = Vec::new();
     let mut made = 0;
     let mut outcome = Unverified::NoSignature;
@@ -451,7 +451,7 @@ fn check(
         // The canonical payloads wait for the first signature that gets this far, so a set
         // whose signatures all fail the cheap steps costs no canonical form.
         if payloads.is_none() {
-            match Payloads::of(set) {
+            match canonical(set) {
                 Ok(built) => payloads = Some(built),
                 Err(_) => return Err(Unverified::Malformed),
             }
@@ -480,7 +480,10 @@ fn check(
             made += 1;
             if !signed {
                 data.clear();
-                signed_data(rrsig, set, built, &mut data);
+                // The steps above refused each signature that the writer refuses.
+                if built.write_signed_data(rrsig, &mut data).is_err() {
+                    return Err(Unverified::Malformed);
+                }
                 signed = true;
             }
             let algorithm = rrsig.algorithm().mnemonic().unwrap_or("other");
@@ -525,65 +528,9 @@ fn verified(set: &RecordSet, rrsig: &Rrsig<'_>, expiration: SerialTime, left: u3
     }
 }
 
-/// The payloads of one set in canonical form, sorted as byte strings, with exact duplicates dropped
-/// (RFC 4034 section 6.3). Built once per set, however many signatures reach the crypto call.
-#[derive(Debug)]
-struct Payloads(Vec<Vec<u8>>);
-
-impl Payloads {
-    fn of(set: &RecordSet) -> Result<Self, ProtoError> {
-        let mut payloads = set
-            .rdata()
-            .iter()
-            .map(|rdata| {
-                let mut payload = Vec::new();
-                rdata.write_canonical(&mut payload)?;
-                // Names written in full can make a payload longer than the 65535 bytes a length
-                // field holds. Such a payload has no signed form.
-                match payload.len() > usize::from(u16::MAX) {
-                    true => Err(ProtoError::RdataTooLong { len: payload.len() }),
-                    false => Ok(payload),
-                }
-            })
-            .collect::<Result<Vec<Vec<u8>>, ProtoError>>()?;
-        payloads.sort();
-        payloads.dedup();
-        Ok(Self(payloads))
-    }
-}
-
-/// The signed data of one signature over one set (RFC 4035 section 5.3.2, RFC 4034 section
-/// 3.1.8.1): the RRSIG fields without the signature, then each payload with the owner, the type, the
-/// class, the original TTL of this RRSIG and the length.
-///
-/// The owner is in canonical form. Where the label count is smaller than the owner's, the owner is
-/// `*.` and the rightmost labels, as many as the label count. That is the name the signer signed
-/// before a wildcard made this owner.
-fn signed_data(rrsig: &Rrsig<'_>, set: &RecordSet, payloads: &Payloads, out: &mut Vec<u8>) {
-    rrsig.write_signed_fields(out);
-    let mut owner = Vec::new();
-    if usize::from(rrsig.labels()) < set.name().rrsig_label_count() {
-        owner.extend_from_slice(b"\x01*");
-        set.name()
-            .rightmost(usize::from(rrsig.labels()))
-            .write_canonical(&mut owner);
-    } else {
-        set.name().write_canonical(&mut owner);
-    }
-    let fixed = [
-        set.rtype().value().to_be_bytes(),
-        set.class().value().to_be_bytes(),
-    ];
-    for payload in &payloads.0 {
-        out.extend_from_slice(&owner);
-        out.extend_from_slice(&fixed[0]);
-        out.extend_from_slice(&fixed[1]);
-        out.extend_from_slice(&rrsig.original_ttl().to_be_bytes());
-        // `Payloads::of` refused a payload past 65535 bytes.
-        let length = u16::try_from(payload.len()).unwrap_or(u16::MAX);
-        out.extend_from_slice(&length.to_be_bytes());
-        out.extend_from_slice(payload);
-    }
+/// The records of `set` in canonical form, for the signatures over it.
+fn canonical(set: &RecordSet) -> Result<CanonicalSet<'_>, ProtoError> {
+    CanonicalSet::new(set.name(), set.class(), set.rtype(), set.rdata())
 }
 
 /// `set` signed by `signer` under `tag`, for the tests of the other files. The signature starts
@@ -628,8 +575,18 @@ pub(crate) fn signature_for_test(
             signature,
         )
     };
+    // The writer refuses a signer that does not hold the owner, and a test signs with one. The root holds
+    // every owner, so it writes the records, and the fields of the real signature go in front.
+    let by_the_root = rrsig(vec![]).with_signer_name(Name::root());
+    let (mut fields, mut root_fields) = (Vec::new(), Vec::new());
+    rrsig(vec![]).write_signed_fields(&mut fields);
+    by_the_root.write_signed_fields(&mut root_fields);
     let mut data = Vec::new();
-    signed_data(&rrsig(vec![]), set, &Payloads::of(set).unwrap(), &mut data);
+    canonical(set)
+        .unwrap()
+        .write_signed_data(&by_the_root, &mut data)
+        .unwrap();
+    data.splice(..root_fields.len(), fields);
     dns_proto::Record::new(
         set.name().clone(),
         set.class(),
@@ -644,7 +601,7 @@ mod tests {
     use super::*;
     use crate::crypto::testing::Signer;
     use crate::keys::Support;
-    use dns_proto::{Class, Dnskey, DnskeyFlags, RData, Record, RecordType};
+    use dns_proto::{Class, Dnskey, DnskeyFlags, RData, Record, RecordType, UnknownRdata};
 
     fn name(text: &str) -> Name<'static> {
         Name::from_text(text).unwrap()
@@ -667,55 +624,6 @@ mod tests {
             })
             .collect();
         RecordSet::new(records).unwrap()
-    }
-
-    /// The signed data of a set of two addresses, given in the wrong order, against the bytes RFC
-    /// 4034 section 3.1.8.1 lays out, written by hand.
-    #[test]
-    fn the_signed_data_of_two_records() {
-        let set = addresses("Example.COM", &[2, 1], 300);
-        let rrsig = Rrsig::new(
-            RecordType::A,
-            Algorithm::ED25519,
-            2,
-            3600,
-            100,
-            50,
-            0x1234,
-            name("Example.COM"),
-            vec![0xEE; 4],
-        );
-        let payloads = Payloads::of(&set).unwrap();
-        let mut data = Vec::new();
-        signed_data(&rrsig, &set, &payloads, &mut data);
-        let expected: &[u8] = b"\
-            \x00\x01\x0f\x02\x00\x00\x0e\x10\x00\x00\x00\x64\x00\x00\x00\x32\x12\x34\
-            \x07example\x03com\x00\
-            \x07example\x03com\x00\x00\x01\x00\x01\x00\x00\x0e\x10\x00\x04\xc0\x00\x02\x01\
-            \x07example\x03com\x00\x00\x01\x00\x01\x00\x00\x0e\x10\x00\x04\xc0\x00\x02\x02";
-        assert_eq!(data, expected);
-    }
-
-    /// A label count smaller than the owner's signs `*.` and the rightmost labels.
-    #[test]
-    fn a_wildcard_owner_signs_the_star() {
-        let set = addresses("a.b.example.com", &[1], 300);
-        let rrsig = Rrsig::new(
-            RecordType::A,
-            Algorithm::ED25519,
-            2,
-            3600,
-            100,
-            50,
-            1,
-            name("example.com"),
-            vec![],
-        );
-        let mut data = Vec::new();
-        signed_data(&rrsig, &set, &Payloads::of(&set).unwrap(), &mut data);
-        let mut fields = Vec::new();
-        rrsig.write_signed_fields(&mut fields);
-        assert!(data[fields.len()..].starts_with(b"\x01*\x07example\x03com\x00\x00\x01"));
     }
 
     /// A literal `*` owner is not a wildcard expansion: the label count leaves the `*` out.
@@ -800,7 +708,18 @@ mod tests {
             )
         };
         let mut data = Vec::new();
-        signed_data(&rrsig(vec![]), set, &Payloads::of(set).unwrap(), &mut data);
+        // The writer refuses the signer and the counts that the check refuses, so such a signature is
+        // over nothing. The check never reads it.
+        let labels = usize::from(sig.labels);
+        let signer = name(sig.signer_name);
+        let fits = set.name().is_subdomain_of(&signer)
+            && (signer.label_count()..=set.name().rrsig_label_count()).contains(&labels);
+        if fits {
+            canonical(set)
+                .unwrap()
+                .write_signed_data(&rrsig(vec![]), &mut data)
+                .unwrap();
+        }
         let mut signature = zone.signer.sign(&data);
         if sig.broken {
             signature[0] ^= 1;
@@ -1158,6 +1077,38 @@ mod tests {
         assert_eq!(budget.calls, 1);
     }
 
+    /// A label count above the owner's or below the signer's is refused before the time and before
+    /// any crypto call. So it costs nothing, and a good signature behind it still verifies.
+    #[test]
+    fn a_label_count_out_of_range_spends_nothing() {
+        let zone = zone("example.com", 257);
+        let www = addresses("www.example.com", &[1], 300);
+        let judged = |sigs: Vec<Sig>| {
+            let records = sigs.into_iter().map(|sig| signed(&zone, &www, sig));
+            let set = www.clone().with_signatures(records.collect()).unwrap();
+            let mut budget = CryptoBudget::default();
+            let outcome = zone.keys.verify(&set, SerialTime::new(NOW), &mut budget);
+            (outcome.map(|verified| verified.expansion), budget.calls)
+        };
+        for labels in [1, 4] {
+            let bad = || Sig {
+                labels,
+                ..Sig::default()
+            };
+            let expired = Sig {
+                expiration: NOW - 1,
+                ..bad()
+            };
+            assert_eq!(
+                judged(vec![bad(), Sig::default()]),
+                (Ok(Expansion::None), 1),
+                "{labels}"
+            );
+            assert_eq!(judged(vec![bad()]), (Err(Unverified::Malformed), 0));
+            assert_eq!(judged(vec![expired]), (Err(Unverified::Malformed), 0));
+        }
+    }
+
     /// The label count is at least the signer's. `example.com` cannot sign a wildcard at `*.com`.
     #[test]
     fn a_wildcard_above_the_signer_is_malformed() {
@@ -1327,6 +1278,71 @@ mod tests {
         assert!(keys.key(usable.start).usable());
     }
 
+    /// Two AFSDB records whose names differ in case alone are one record in canonical form, so a
+    /// signature over one of them verifies the set of both (RFC 4034 section 6.3).
+    #[test]
+    fn a_record_that_repeats_in_another_case_is_checked_once() {
+        let zone = zone("example.com", 257);
+        let set = |payloads: &[&'static [u8]]| {
+            let records = payloads
+                .iter()
+                .map(|data| opaque_record(RecordType::new(18), data))
+                .collect();
+            RecordSet::new(records).unwrap()
+        };
+        let one = set(&[b"\x00\x01\x02db\x00"]);
+        let both = set(&[b"\x00\x01\x02DB\x00", b"\x00\x01\x02db\x00"]);
+        assert_eq!(both.rdata().len(), 2, "the set keeps both spellings");
+        let both = both
+            .with_signatures(vec![signed(&zone, &one, Sig::default())])
+            .unwrap();
+        let verified = zone
+            .keys
+            .verify(&both, SerialTime::new(NOW), &mut CryptoBudget::default());
+        assert_eq!(verified.unwrap().expansion, Expansion::None);
+    }
+
+    /// An A6 record that claims a prefix of 129 bits has no canonical form. The time is checked
+    /// first, so the set is `Expired` outside the window and `Malformed` inside it, also where the
+    /// length of the signature is wrong.
+    #[test]
+    fn a_set_with_no_canonical_form_is_judged_after_the_time() {
+        let zone = zone("example.com", 257);
+        let a6 = RecordType::new(38);
+        let judged = |expiration: u32, length: usize| {
+            let rrsig = Rrsig::new(
+                a6,
+                Algorithm::ED25519,
+                3,
+                3600,
+                expiration,
+                NOW - 100,
+                zone.tag,
+                name("example.com"),
+                vec![0xEE; length],
+            );
+            let mut signature = opaque_record(a6, &[129]);
+            signature.rdata = RData::Rrsig(rrsig);
+            let set = RecordSet::new(vec![opaque_record(a6, &[129])])
+                .unwrap()
+                .with_signatures(vec![signature])
+                .unwrap();
+            let mut budget = CryptoBudget::default();
+            let reason = zone.keys.verify(&set, SerialTime::new(NOW), &mut budget);
+            assert_eq!(budget.calls(), 0);
+            reason.unwrap_err()
+        };
+        assert_eq!(judged(NOW - 1, 64), Unverified::Expired);
+        assert_eq!(judged(NOW + 500, 64), Unverified::Malformed);
+        assert_eq!(judged(NOW + 500, 3), Unverified::Malformed);
+    }
+
+    /// A record of an opaque type at `www.example.com`.
+    fn opaque_record(rtype: RecordType, data: &'static [u8]) -> Record<'static> {
+        let rdata = RData::Unknown(UnknownRdata::new(rtype, data).unwrap());
+        Record::new(name("www.example.com"), Class::IN, ttl(300), rdata)
+    }
+
     /// The P-256 example of RFC 6605 section 6.1, through the whole check at a time inside its
     /// window: 2010-08-20.
     #[test]
@@ -1380,6 +1396,9 @@ mod tests {
 }
 
 #[cfg(test)]
+mod rfc_4035;
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod key_set_tests {
     use super::*;
@@ -1425,12 +1444,10 @@ mod key_set_tests {
             )
         };
         let mut data = Vec::new();
-        signed_data(
-            &rrsig(vec![]),
-            &set,
-            &Payloads::of(&set).unwrap(),
-            &mut data,
-        );
+        canonical(&set)
+            .unwrap()
+            .write_signed_data(&rrsig(vec![]), &mut data)
+            .unwrap();
         let record = Record::new(
             set.name().clone(),
             Class::IN,
@@ -1713,12 +1730,10 @@ mod seeds {
             )
         };
         let mut data = Vec::new();
-        signed_data(
-            &rrsig(vec![]),
-            &set,
-            &Payloads::of(&set).unwrap(),
-            &mut data,
-        );
+        canonical(&set)
+            .unwrap()
+            .write_signed_data(&rrsig(vec![]), &mut data)
+            .unwrap();
         Record::new(
             set.name().clone(),
             Class::IN,

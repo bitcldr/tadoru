@@ -11,6 +11,7 @@
 
 mod base64;
 mod canonical;
+mod canonical_set;
 mod catalog;
 mod class;
 mod compress;
@@ -46,6 +47,7 @@ mod ttl;
 mod update;
 mod zonemd;
 
+pub use canonical_set::CanonicalSet;
 pub use catalog::{Apl, AplItem, Caa, Dhcid, Hinfo, Naptr, Rp, Sshfp, Tlsa, Uri};
 pub use class::Class;
 #[cfg(fuzzing)]

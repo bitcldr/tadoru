@@ -200,6 +200,39 @@ pub enum ProtoError {
     #[error("an A6 record claims a prefix of {prefix} bits, and an address holds 128")]
     A6PrefixTooLong { prefix: u8 },
 
+    /// A set to sign that holds no record. A signature covers one record at least (RFC 4034 section
+    /// 3.1.8.1). Only reachable for a set built in memory.
+    #[error("the {rtype} set to sign holds no record")]
+    EmptySet { rtype: crate::RecordType },
+
+    /// A set to sign that holds a payload of another type. Only reachable for a set built in memory.
+    #[error("the {rtype} set to sign holds a record of type {found}")]
+    MixedSet {
+        rtype: crate::RecordType,
+        found: crate::RecordType,
+    },
+
+    /// An RRSIG that covers another type than the set has (RFC 4034 section 3.1.1).
+    #[error("the signature covers {covered}, and the set is of type {rtype}")]
+    SignatureOfAnotherType {
+        rtype: crate::RecordType,
+        covered: crate::RecordType,
+    },
+
+    /// An RRSIG whose Labels field is above the label count of the owner (RFC 4034 section 3.1.3).
+    #[error("the signature counts {labels} labels, and the owner of the set has {owner}")]
+    SignatureLabels { labels: u8, owner: usize },
+
+    /// An RRSIG whose Signer's Name is not the owner of the set or above it. A signer is the zone that
+    /// holds the set (RFC 4034 section 3.1.7).
+    #[error("the owner of the set is outside the zone of the signer")]
+    SignatureOutsideZone,
+
+    /// An RRSIG whose Labels field is below the label count of its Signer's Name. The name that was
+    /// signed is then a wildcard above the zone.
+    #[error("the signature counts {labels} labels, and its signer has {signer}")]
+    SignatureLabelsAboveZone { labels: u8, signer: usize },
+
     /// The data of an SVCB or HTTPS record that does not read (RFC 9460 section 2.2).
     #[error("the service binding at offset {offset} does not read: {error}")]
     MalformedServiceBinding {

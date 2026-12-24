@@ -381,7 +381,7 @@ jobs:
               name_parse rdata_parse header_parse record_parse message_parse write_within
               client_subnet_parse extended_error_parse canonical_write freshness svcb_parse
               rdata_text update_parse name_offsets transfer_pack transfer_read notify_read
-              message_parse_keeping tsig_find
+              message_parse_keeping tsig_find signed_data
           - crate: pipeline
             targets: >-
               pipeline
@@ -635,6 +635,7 @@ jobs:
         crates/http3-quic:frame_read crates/http3-quic:head_read
         crates/core:presented_parse crates/blocklist-sources:redirect_beside
         crates/front:feed_page crates/core:tsig_stream crates/api:pkcs12_body
+        crates/dns-proto:signed_data
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

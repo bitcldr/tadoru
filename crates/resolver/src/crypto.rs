@@ -556,14 +556,15 @@ mod tests {
 /// The published test vectors: RFC 5702 section 6, RFC 6605 section 6 and RFC 8080 section 6.1, a
 /// root zone answer captured on 2026-09-27, and an RSA/SHA-1 set signed for this test with a key
 /// made by openssl. Each verifies, and fails with one bit flipped in the signature, in the data or
-/// in the key. The signed data is built here by hand for one set, by RFC 4034 section 3.1.8.1. The
-/// builder of `signature.rs` has its own test.
+/// in the key, but for the RSA/SHA-256 example of RFC 5702. Its key of 512 bits is refused, so its test
+/// compares the digest inside the signature. The signed data comes from `dns_proto::CanonicalSet`, as in the check, so the published
+/// signatures judge it.
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod vectors {
     use super::*;
     use crate::keys::Sha1;
-    use dns_proto::{Class, Message, Name, RData, Record, RecordType, Rrsig, Ttl};
+    use dns_proto::{CanonicalSet, Class, Message, Name, RData, Record, RecordType, Rrsig, Ttl};
 
     fn name(text: &str) -> Name<'static> {
         Name::from_text(text).unwrap()
@@ -604,28 +605,13 @@ mod vectors {
         u32::try_from(seconds).unwrap()
     }
 
-    /// The signed data of RFC 4034 section 3.1.8.1 for the records of one set, none of them a
-    /// wildcard: the RRSIG fields, then each record in canonical order with the original TTL.
+    /// The signed data of `rrsig` over the set that `records` hold.
     fn signed_data(rrsig: &Rrsig<'_>, records: &[Record<'_>]) -> Vec<u8> {
+        let first = &records[0];
+        let rdata = records.iter().map(|record| &record.rdata);
+        let set = CanonicalSet::new(&first.name, first.class, first.record_type(), rdata).unwrap();
         let mut data = Vec::new();
-        rrsig.write_signed_fields(&mut data);
-        let mut payloads: Vec<Vec<u8>> = records
-            .iter()
-            .map(|record| {
-                let mut payload = Vec::new();
-                record.rdata.write_canonical(&mut payload).unwrap();
-                payload
-            })
-            .collect();
-        payloads.sort();
-        for payload in payloads {
-            records[0].name.write_canonical(&mut data);
-            data.extend_from_slice(&records[0].record_type().value().to_be_bytes());
-            data.extend_from_slice(&records[0].class.value().to_be_bytes());
-            data.extend_from_slice(&rrsig.original_ttl().to_be_bytes());
-            data.extend_from_slice(&u16::try_from(payload.len()).unwrap().to_be_bytes());
-            data.extend_from_slice(&payload);
-        }
+        set.write_signed_data(rrsig, &mut data).unwrap();
         data
     }
 
@@ -716,6 +702,34 @@ mod vectors {
         );
         let read = PublicKey::read(Algorithm::RSASHA256, &key, Support::default());
         assert_eq!(read, Err(Unusable::KeySize(512)));
+    }
+
+    /// No verifier here takes the key of RFC 5702 section 6.1, so this holds the signed data to the
+    /// digest inside the published signature. The digest is the last 32 octets of `s^65537 mod n`,
+    /// where `s` is the signature and `n` the modulus of the key.
+    #[test]
+    fn rfc_5702_rsa_sha256_signs_this_digest() {
+        let sig = rrsig(
+            RecordType::A,
+            Algorithm::RSASHA256,
+            3,
+            "20300101000000",
+            "20000101000000",
+            9033,
+            "example.net",
+            "kRCOH6u7l0QGy9qpC9l1sLncJcOKFLJ7GhiUOibu4teYp5VE9RncriShZNz85mwlMgNEacFYK/lPtPiVYP4bwg==",
+        );
+        let data = signed_data(&sig, &[address("www.example.net", [192, 0, 2, 91])]);
+        let hex: String = digest(DigestType::SHA256, &data)
+            .unwrap()
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            hex,
+            "1f3cb0b430354865876f3a70a5d34ed10a4346fd67869aca7b824bf9218d90cc"
+        );
     }
 
     #[test]

@@ -35,7 +35,7 @@ fn root() -> PathBuf {
 const SELF: &str = "tadoru/tests/docs_pointers.rs";
 
 /// Text that stays in a file although it reads as a pointer, each with why.
-const ALLOWED: [(&str, &str, &str); 8] = [
+const ALLOWED: [(&str, &str, &str); 10] = [
     (
         "tadoru/tests/packaging.rs",
         "\"AGENTS.md\"",
@@ -75,6 +75,16 @@ const ALLOWED: [(&str, &str, &str); 8] = [
         "tadoru/src/logging/errors/tests.rs",
         "in the task 42 panicked",
         "the line that the panic hook writes, which names a task of tokio by its number",
+    ),
+    (
+        "crates/resolver/testdata/dnssec/rfc4035-appendix-a.zone",
+        "KLH-10",
+        "the name of a computer in two HINFO records of the RFC, whose signatures cover it",
+    ),
+    (
+        "crates/resolver/testdata/dnssec/rfc4035-appendix-a.zone",
+        "TOPS-20",
+        "the name of an operating system in a HINFO record of the RFC, whose signature covers it",
     ),
 ];
 

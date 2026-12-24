@@ -148,3 +148,10 @@ path = "fuzz_targets/tsig_find.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "signed_data"
+path = "fuzz_targets/signed_data.rs"
+test = false
+doc = false
+bench = false
