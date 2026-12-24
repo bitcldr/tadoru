@@ -158,7 +158,15 @@ async fn read_over_http3(
     address: SocketAddr,
     path: &str,
 ) -> Option<(u16, rustls::pki_types::CertificateDer<'static>)> {
-    let client = h3_client();
+    read_over_http3_as(&h3_client(), address, path).await
+}
+
+/// [`read_over_http3`] with a connection of `client`.
+async fn read_over_http3_as(
+    client: &quinn::Endpoint,
+    address: SocketAddr,
+    path: &str,
+) -> Option<(u16, rustls::pki_types::CertificateDer<'static>)> {
     let asked = async {
         let connection = client
             .connect(address, "dns.example.test")
@@ -295,7 +303,9 @@ async fn a_dropped_address_stops_its_udp_door() {
 }
 
 /// A revision with a new certificate serves it on the next handshake of the UDP door, as on the
-/// TCP door. Break: a door left out of `install_quic`.
+/// TCP door. The door still issues no ticket after it, and each connection of one client makes a
+/// full handshake. Break: a door left out of `install_quic`, or tickets in the configuration of
+/// the UDP doors that a reload installs.
 #[tokio::test]
 async fn a_new_certificate_serves_the_next_handshake_of_the_udp_door() {
     let (listeners, _stopping) = Listeners::new(
@@ -338,6 +348,15 @@ async fn a_new_certificate_serves_the_next_handshake_of_the_udp_door() {
         read_over_http3(door, "/api/server").await.unwrap().1,
         made(1).leaf
     );
+
+    let client = offer::Client::new(b"h3");
+    let endpoint = client.endpoint();
+    for connections in 1..=2 {
+        let read = read_over_http3_as(&endpoint, door, "/api/server").await;
+        assert_eq!(read, Some((200, made(1).leaf.clone())));
+        assert_eq!(client.checked(), connections, "a connection resumed");
+        assert_eq!(client.inserted(), 0, "the UDP door issued a ticket");
+    }
 }
 
 /// New certificate files at the same paths serve on the next handshake of the UDP door and of the
@@ -378,10 +397,9 @@ async fn new_certificate_files_serve_the_udp_door_after_one_look_of_the_watch() 
 }
 
 /// A ticket of DoH3 opens nothing on a UDP door of the same certificate, though both speak `h3`
-/// with the same name: the doors have a ticketer of their own. The control: a
-/// ticket of the door resumes on it. One store and one verifier serve both clients, because
-/// rustls offers a ticket only to a client of the verifier that stored it. Break: the doors built
-/// with the keys of DoQ and DoH3.
+/// with the same name: a door resumes nothing. The control: the ticket resumes on DoH3. One store
+/// and one verifier serve both clients, because rustls offers a ticket only to a client of the
+/// verifier that stored it. Break: the doors built with the keys of DoQ and DoH3.
 #[tokio::test]
 async fn a_ticket_of_doh3_does_not_open_on_a_udp_door() {
     let dir = tempfile::tempdir().unwrap();
@@ -423,16 +441,16 @@ async fn a_ticket_of_doh3_does_not_open_on_a_udp_door() {
     client.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
     let inserted = || store.inserted.load(std::sync::atomic::Ordering::SeqCst);
 
-    // Each connection leaves a ticket in the store, which the next one offers.
+    // Each connection to DoH3 leaves a ticket in the store, which the next connection offers.
     let mut tickets = 0;
-    for (endpoint, checked) in [(&doh3, 1), (&door, 2), (&door, 2)] {
+    for (endpoint, checked, issues) in [(&doh3, 1, true), (&doh3, 1, true), (&door, 2, false)] {
         let connection = client
             .connect(endpoint.local_addr().unwrap(), "dns.example.test")
             .unwrap()
             .await
             .unwrap();
         let start = std::time::Instant::now();
-        while inserted() <= tickets {
+        while issues && inserted() <= tickets {
             assert!(start.elapsed() < AT_MOST, "no ticket arrived");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

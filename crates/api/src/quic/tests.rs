@@ -316,8 +316,14 @@ impl Client {
         self.tickets.stored.load(Ordering::SeqCst)
     }
 
-    /// A connection to `address`, one request on it, and its close, once the client holds a
-    /// ticket of it.
+    /// A connection to `address`, one request on it, and its close.
+    async fn visit(&self, address: SocketAddr) {
+        let connection = self.connect(address).await.unwrap();
+        assert_eq!(get(&connection, "/count").await, Ok(b"counted".to_vec()));
+        connection.close(quinn::VarInt::from_u32(0), b"");
+    }
+
+    /// [`Client::visit`], with the close once the client holds a ticket of `address`.
     async fn hold_ticket(&self, address: SocketAddr) {
         let before = self.stored();
         let connection = self.connect(address).await.unwrap();
@@ -517,48 +523,54 @@ async fn a_request_over_http3_is_answered() {
     shows(&metrics, r#"dns_api_connections_open{door="console"}"#).await;
 }
 
-/// A resumed client that asks for 0-RTT sends none: the ticket of a door allows no early data, so
-/// the request waits for the handshake. The client counts the certificates that it checks, and a
-/// resumed handshake checks none, so the test knows that it resumed. The control has both
-/// protections off, a store of sessions and early data, and there 0-RTT is taken, so the refusal
-/// comes from the door. Break: both protections off in [`crate::tls::quic_tls`].
+/// A client that asks for 0-RTT sends none, and it stays off by its own setting: a door that keeps
+/// sessions and issues tickets resumes the client, and still takes no early data. The control
+/// allows early data as well, and there 0-RTT is taken, so the refusal comes from the setting. The
+/// client counts the certificates that it checks, and a resumed handshake checks none. Break:
+/// `max_early_data_size = u32::MAX` in [`crate::tls::quic_tls`].
 #[tokio::test]
-async fn a_resumed_client_sends_no_early_data() {
-    let (certified, root) = certificate();
-    let probe = Probe::default();
+async fn a_client_sends_no_early_data_even_where_it_could_resume() {
     let places = Places::default();
-    let served = door(
-        probe.router(),
-        &places,
-        crate::tls::quic_config(certified).unwrap(),
-    );
-    let client = Client::new("127.0.0.1:0", std::slice::from_ref(&root), true, None);
-    client.hold_ticket(served.address).await;
-    assert_eq!(client.checking.checked(), 1);
+    for resumes in [false, true] {
+        let (certified, root) = certificate();
+        let mut tls = crate::tls::quic_tls(certified).unwrap();
+        if resumes {
+            tls.session_storage = rustls::server::ServerSessionMemoryCache::new(32);
+            tls.send_tls13_tickets = 1;
+        }
+        let crypto = Arc::new(QuicServerConfig::try_from(Arc::new(tls)).unwrap());
+        let probe = Probe::default();
+        let served = door(probe.router(), &places, crypto);
+        let client = Client::new("127.0.0.1:0", std::slice::from_ref(&root), true, None);
+        if resumes {
+            client.hold_ticket(served.address).await;
+        } else {
+            client.visit(served.address).await;
+        }
 
-    let connecting = client.endpoint.connect(served.address, NAME).unwrap();
-    let Err(connecting) = connecting.into_0rtt() else {
-        panic!("the client could send 0-RTT data");
-    };
-    assert_eq!(probe.counted(), 1, "a request ran before the handshake");
-    let connection = tokio::time::timeout(AT_MOST, connecting)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        client.checking.checked(),
-        1,
-        "the second connection did not resume, so the test proves nothing"
-    );
-    assert_eq!(get(&connection, "/count").await, Ok(b"counted".to_vec()));
+        let connecting = client.endpoint.connect(served.address, NAME).unwrap();
+        let Err(connecting) = connecting.into_0rtt() else {
+            panic!("the client could send 0-RTT data, resumes: {resumes}");
+        };
+        assert_eq!(probe.counted(), 1, "a request ran before the handshake");
+        let connection = tokio::time::timeout(AT_MOST, connecting)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            client.checking.checked(),
+            if resumes { 1 } else { 2 },
+            "resumes: {resumes}"
+        );
+        assert_eq!(get(&connection, "/count").await, Ok(b"counted".to_vec()));
+    }
 
-    // The control: early data on, a store of sessions, and no ticket, for which rustls offers
-    // early data.
+    // The control: early data on, beside a store of sessions and a ticket.
     let (certified, root) = certificate();
     let mut tls = crate::tls::quic_tls(certified).unwrap();
     tls.max_early_data_size = u32::MAX;
     tls.session_storage = rustls::server::ServerSessionMemoryCache::new(32);
-    tls.ticketer = Arc::new(NoTickets);
+    tls.send_tls13_tickets = 1;
     let crypto = Arc::new(QuicServerConfig::try_from(Arc::new(tls)).unwrap());
     let control = Probe::default();
     let served = door(control.router(), &places, crypto);
@@ -572,63 +584,41 @@ async fn a_resumed_client_sends_no_early_data() {
     assert!(tokio::time::timeout(AT_MOST, accepted).await.unwrap());
 }
 
-/// A ticketer that never makes a ticket, for the control of 0-RTT.
-#[derive(Debug)]
-struct NoTickets;
-
-impl rustls::server::ProducesTickets for NoTickets {
-    fn enabled(&self) -> bool {
-        false
-    }
-
-    fn lifetime(&self) -> u32 {
-        0
-    }
-
-    fn encrypt(&self, _: &[u8]) -> Option<Vec<u8>> {
-        None
-    }
-
-    fn decrypt(&self, _: &[u8]) -> Option<Vec<u8>> {
-        None
-    }
-}
-
-/// A ticket of a door resumes on it and on every door of the same build, which share one
-/// ticketer, and not on a door of another build, such as one after a new certificate. Break: a
-/// ticketer per door, or one for every build.
+/// No connection to a UDP door resumes: the client takes no ticket and checks the certificate each
+/// time. The control is the door with the ring ticketer of rustls, where the second connection
+/// resumes. Break: [`crate::tls::quic_tls`] with that ticketer and tickets.
 #[tokio::test]
-async fn a_ticket_opens_on_the_doors_of_its_build_alone() {
+async fn no_connection_to_a_udp_door_resumes() {
     let (certified, root) = certificate();
     let places = Places::default();
-    let crypto = crate::tls::quic_config(certified.clone()).unwrap();
-    let first = door(Probe::default().router(), &places, Arc::clone(&crypto));
-    let second = door(Probe::default().router(), &places, crypto);
-    let other = door(
+    let served = door(
         Probe::default().router(),
         &places,
-        crate::tls::quic_config(certified).unwrap(),
+        crate::tls::quic_config(certified.clone()).unwrap(),
     );
     let client = Client::of(&root);
-    client.hold_ticket(first.address).await;
-    assert_eq!(client.checking.checked(), 1);
-    client.hold_ticket(first.address).await;
+    for connections in 1..=3 {
+        client.visit(served.address).await;
+        assert_eq!(
+            client.checking.checked(),
+            connections,
+            "a connection resumed on a UDP door"
+        );
+    }
+    assert_eq!(client.stored(), 0, "a UDP door issued a ticket");
+
+    let mut tls = crate::tls::quic_tls(certified).unwrap();
+    tls.ticketer = rustls::crypto::ring::Ticketer::new().unwrap();
+    tls.send_tls13_tickets = 1;
+    let crypto = Arc::new(QuicServerConfig::try_from(Arc::new(tls)).unwrap());
+    let control = door(Probe::default().router(), &places, crypto);
+    let client = Client::of(&root);
+    client.hold_ticket(control.address).await;
+    client.hold_ticket(control.address).await;
     assert_eq!(
         client.checking.checked(),
         1,
-        "a ticket did not resume on its door"
-    );
-    client.hold_ticket(second.address).await;
-    assert_eq!(
-        client.checking.checked(),
-        1,
-        "a ticket did not resume on another door of its build"
-    );
-    client.hold_ticket(other.address).await;
-    assert_eq!(
-        client.checking.checked(),
-        2,
-        "a ticket of another build resumed"
+        "the control: a ticket of the ring ticketer did not resume, so the test proves nothing"
     );
 }
 

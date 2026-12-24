@@ -112,6 +112,7 @@ and `POST /api/session`.
 | ---------------------------------- | ------------------------------------------------------------------------ |
 | TLS 1.3 alone                      | A client with TLS 1.2 alone fails the handshake                          |
 | ALPN `h2` or `http/1.1`, or none   | A client that offers only other protocols fails the handshake            |
+| No resumed TLS session             | Each connection makes a full handshake. The door issues no TLS ticket    |
 | 10 seconds for the handshake       | The connection closes                                                    |
 | 256 connections for one door       | A new connection closes at once                                          |
 | 16 connections for one client      | A new connection closes at once. A proxy of `api_trust` has no such cap  |
@@ -219,6 +220,11 @@ location / {
   `proxy_buffer_size` alone, `nginx -t` refuses the configuration on most machines, because the buffers that it
   derives no longer fit.
 
+A door resumes no TLS session, so each connection from the proxy to the door makes a full handshake. Where the proxy
+opens a new connection for each request, set it to keep its connections to the door open and use them again. The door
+closes a connection after 30 seconds with no request. Set the proxy to close an idle connection before that, for example
+after 20 seconds. Otherwise a request can meet a connection that the door closes at that moment, and fail.
+
 The proxy must pass every header of the answer as it is. A proxy that removes or changes `Content-Security-Policy`
 lets a page run scripts that the console did not ship.
 
@@ -237,9 +243,9 @@ which [How a browser finds HTTP/3](#how-a-browser-finds-http3) explains. A reque
 over TCP. These are the certificate, the session, the forgery token, the failed attempts, the body limits, the policy of
 the pages, and the rule of a proxy of `api_trust`. The address of a client is the address that its QUIC handshake proved.
 
-- No 0-RTT. A client that resumes a session sends no request before the handshake ends. So a write never runs twice.
+- No 0-RTT. The server takes no request before the handshake ends. So nobody can replay a write through early data.
 - A connection keeps the address of its handshake. A client whose address changes opens a new connection.
-- The tickets of a resumed session open on the UDP doors alone. A new certificate ends them.
+- No resumed session. The door issues no TLS ticket, so each connection makes a full handshake.
 - The UDP port of a door is its own, whether `console_http3` is on or off. No DNS listener can take it.
 
 | Limit                                    | What happens past it                                                         |

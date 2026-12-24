@@ -157,7 +157,8 @@ impl Client {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    fn inserted(&self) -> usize {
+    /// The tickets that the client took.
+    pub(in crate::listeners) fn inserted(&self) -> usize {
         self.tickets
             .inserted
             .load(std::sync::atomic::Ordering::SeqCst)
@@ -187,6 +188,45 @@ impl Client {
         tokio::time::timeout(BOUND, asked).await.ok().flatten()
     }
 
+    /// The leaf of a door at `address` that answered a GET of `/api/health` with 200. It reads to
+    /// the end of the connection, so it takes each ticket that the door sent.
+    pub(in crate::listeners) async fn door(
+        &self,
+        address: SocketAddr,
+    ) -> Option<rustls::pki_types::CertificateDer<'static>> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let connector = tokio_rustls::TlsConnector::from(Arc::clone(&self.tls));
+        let name = self.name.clone();
+        let asked = async {
+            let socket = tokio::net::TcpStream::connect(address).await.ok()?;
+            let mut stream = connector.connect(name, socket).await.ok()?;
+            stream
+                .write_all(
+                    b"GET /api/health HTTP/1.1\r\nhost: dns.example.test\r\n\
+                      connection: close\r\n\r\n",
+                )
+                .await
+                .ok()?;
+            let mut answer = Vec::new();
+            stream.read_to_end(&mut answer).await.ok()?;
+            if !answer.starts_with(b"HTTP/1.1 200 ") {
+                return None;
+            }
+            let leaf = stream.get_ref().1.peer_certificates()?.first()?;
+            Some(leaf.clone().into_owned())
+        };
+        tokio::time::timeout(BOUND, asked).await.ok().flatten()
+    }
+
+    /// An endpoint of QUIC whose connections share the verifier and the tickets of this client.
+    pub(in crate::listeners) fn endpoint(&self) -> quinn::Endpoint {
+        let quic =
+            quinn::crypto::rustls::QuicClientConfig::try_from(Arc::clone(&self.tls)).unwrap();
+        let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        client.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
+        client
+    }
+
     /// The leaf of a QUIC connection to `address`, once the client took a ticket of it, or `None`
     /// where the handshake fails.
     pub(in crate::listeners) async fn quic(
@@ -194,10 +234,7 @@ impl Client {
         address: SocketAddr,
     ) -> Option<rustls::pki_types::CertificateDer<'static>> {
         let before = self.inserted();
-        let quic =
-            quinn::crypto::rustls::QuicClientConfig::try_from(Arc::clone(&self.tls)).unwrap();
-        let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
-        client.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
+        let client = self.endpoint();
         let name = self.name.to_str();
         let connecting = client.connect(address, &name).unwrap();
         let connection = tokio::time::timeout(BOUND, connecting).await.ok()?.ok()?;

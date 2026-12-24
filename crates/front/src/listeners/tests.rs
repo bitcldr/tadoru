@@ -3946,7 +3946,9 @@ async fn a_dropped_door_finishes_the_request_in_flight() {
 }
 
 /// A revision with other certificate files reaches a door without a new listener: the next
-/// handshake meets the new leaf, and the slot of the doors is a configuration of its own.
+/// handshake meets the new leaf, and the slot of the doors is a configuration of its own. The door
+/// still issues no ticket after it, and each connection of one client makes a full handshake.
+/// Break: tickets in the configuration of the doors that a reload stores.
 #[tokio::test]
 async fn a_new_certificate_reaches_a_door() {
     let (listeners, _stopping) = Listeners::new(
@@ -3975,6 +3977,13 @@ async fn a_new_certificate_reaches_a_door() {
     let (status, leaf) = read_server(door).await.expect("the door answers");
     assert_eq!(status, http::StatusCode::OK);
     assert_eq!(leaf, made(1).leaf);
+
+    let client = offer::Client::new(b"http/1.1");
+    for connections in 1..=2 {
+        assert_eq!(client.door(door).await.as_ref(), Some(&made(1).leaf));
+        assert_eq!(client.checked(), connections, "a connection resumed");
+        assert_eq!(client.inserted(), 0, "the door issued a ticket");
+    }
 }
 
 /// A door of `console_listen` serves the API with a token, keeps serving across a revision that

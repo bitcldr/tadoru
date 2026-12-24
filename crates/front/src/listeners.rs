@@ -237,8 +237,9 @@ struct AcmeEntries {
 
 /// The TLS configurations of one certificate: one each for DoT, DoH, the doors of the API, DoQ and
 /// DoH3. They differ in ALPN, and the doors and the two of QUIC take TLS 1.3 alone. Each has its
-/// own store of sessions (DoT and DoH) or its own ticket keys (the doors and QUIC), so no session
-/// of one listener resumes on another.
+/// own store of sessions (DoT and DoH) or ticket keys (DoQ and DoH3), so no session of one of
+/// these resumes on another, save between DoQ and DoH3 where DoQ asks for no client certificate.
+/// The doors resume nothing.
 ///
 /// DoT and DoQ ask each client for a certificate where `offer` is on. `templates` hold DoT, DoQ
 /// and DoH3 for both offers, so a change of the offer serves them again with nothing that can fail.
@@ -253,7 +254,8 @@ struct Configurations {
 }
 
 /// The three QUIC configurations of one certificate, in the form quinn takes: DoQ and DoH3, which
-/// share their ticket keys, and the UDP doors of the console, with a ticketer of their own.
+/// share their ticket keys where DoQ asks for no client certificate, and the UDP doors of the
+/// console, which issue no ticket.
 #[derive(Clone)]
 struct Quic {
     doq: Arc<server::quic::Crypto>,

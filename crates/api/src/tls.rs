@@ -1,10 +1,10 @@
 //! The TLS of the doors.
 //!
 //! The two TCP doors share one configuration, which the certificate of the node fills: TLS 1.3
-//! alone with the `ring` provider, ALPN `h2` then `http/1.1`, tickets of their
-//! own and no cache of sessions, no early data and no client certificate. A door reads the configuration
-//! after the ClientHello arrives, so every handshake that starts after a change of certificate
-//! meets the new one.
+//! alone with the `ring` provider, ALPN `h2` then `http/1.1`, no ticket and no
+//! cache of sessions, so each connection makes a full handshake, no early data and no client
+//! certificate. A door reads the configuration after the ClientHello arrives, so every handshake
+//! that starts after a change of certificate meets the new one.
 //!
 //! This is the handshake of `server::tls` without the table of TLS-ALPN-01 challenges. `api` does
 //! not depend on `server`, because `server` depends on `pipeline` and the API must never hold the
@@ -39,12 +39,13 @@ pub type Live = Arc<ArcSwapOption<ServerConfig>>;
 ///
 /// TLS 1.3 alone. rustls ages no TLS 1.2 session and no TLS 1.2 ticket: its ticket key
 /// turns only when a ticket is used, and a renewed ticket keeps the master secret, so a TLS 1.2
-/// client could resume a session of any age, against RFC 9325 section 3.4. A TLS 1.3 ticket carries
-/// its age, and a resumed connection derives new secrets. Found by review, twice.
+/// client could resume a session of any age, against RFC 9325 section 3.4. Found by review, twice.
 ///
-/// Its ticketer is its own, so no ticket of a DNS listener resumes on a door, and no ticket of a
-/// door resumes on a DNS listener. It keeps no cache of sessions, which TLS 1.3 with tickets does
-/// not use.
+/// No ticket and no cache of sessions, so each connection makes a full handshake. rustls refuses no
+/// TLS 1.3 ticket for its age either: it reads the age for early data alone, and its ring ticketer
+/// turns its key only when a ticket is sealed or opened. So after a quiet stretch of any length, an
+/// old key would still open an old ticket. Over TCP, a full handshake costs no more round trips than
+/// a resumed one without early data.
 /// The server name of the handshake is not read, because one certificate serves every name.
 pub fn server_config(certified: CertifiedKey) -> Result<ServerConfig, rustls::Error> {
     // Named rather than taken from the process, because a provider another crate installed is not
@@ -55,7 +56,7 @@ pub fn server_config(certified: CertifiedKey) -> Result<ServerConfig, rustls::Er
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
     config.alpn_protocols = ALPN.iter().map(|name| name.to_vec()).collect();
-    config.ticketer = rustls::crypto::ring::Ticketer::new()?;
+    config.send_tls13_tickets = 0;
     config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
     Ok(config)
 }
@@ -77,12 +78,15 @@ pub enum QuicConfigError {
 /// The TLS configuration of the UDP doors of `console_listen` for `certified`, in the form quinn
 /// takes.
 ///
-/// TLS 1.3 alone, which QUIC always is, ALPN `h3` alone, and no client certificate. Its ticketer
-/// is its own, made with each build, and every UDP door of the build shares it. So a ticket of
-/// DoQ, of DoH3 or of a TCP door opens nothing here, and a new certificate voids every ticket of
-/// the old one. No store of sessions and no early data: rustls takes 0-RTT only
-/// for a session that it stored, and only with `max_early_data_size` above 0, so both hold it off.
-/// A request in 0-RTT data could run twice (RFC 9001 section 4.6).
+/// TLS 1.3 alone, which QUIC always is, ALPN `h3` alone, and no client certificate. No ticket and
+/// no store of sessions, for the reason of [`server_config`], so each connection makes a full
+/// handshake, and a ticket of DoQ, of DoH3 or of any other server opens nothing here. Over QUIC, a
+/// full handshake can cost one more round trip, where the chain is longer than the server may send
+/// before the address is proven.
+///
+/// No early data: rustls takes 0-RTT only on a session that it stored, and only with
+/// `max_early_data_size` above 0, so both hold it off. A request in 0-RTT data could run twice
+/// (RFC 9001 section 4.6).
 pub fn quic_config(
     certified: CertifiedKey,
 ) -> Result<Arc<quinn::crypto::rustls::QuicServerConfig>, QuicConfigError> {
@@ -100,7 +104,7 @@ pub(crate) fn quic_tls(certified: CertifiedKey) -> Result<ServerConfig, rustls::
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
     config.alpn_protocols = vec![QUIC_ALPN.to_vec()];
-    config.ticketer = rustls::crypto::ring::Ticketer::new()?;
+    config.send_tls13_tickets = 0;
     config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
     config.max_early_data_size = 0;
     Ok(config)
@@ -339,25 +343,124 @@ mod tests {
         kind
     }
 
-    /// A ticket resumes on the configuration that issued it, and on no other: two doors, or a door
-    /// and a DNS listener, never share the keys of their tickets.
+    /// The clock that a configuration reads for its tickets, which a test moves.
+    #[derive(Debug, Default)]
+    struct Ahead(std::sync::atomic::AtomicU64);
+
+    impl rustls::time_provider::TimeProvider for Ahead {
+        fn current_time(&self) -> Option<rustls::pki_types::UnixTime> {
+            let ahead = Duration::from_secs(self.0.load(std::sync::atomic::Ordering::SeqCst));
+            let now = rustls::pki_types::UnixTime::now().as_secs();
+            Some(rustls::pki_types::UnixTime::since_unix_epoch(
+                Duration::from_secs(now) + ahead,
+            ))
+        }
+    }
+
+    /// The slot of `config`, and the clock of its tickets.
+    fn on_a_clock(mut config: ServerConfig) -> (Live, Arc<Ahead>) {
+        let clock = Arc::new(Ahead::default());
+        config.time_provider = Arc::clone(&clock) as _;
+        (Arc::new(ArcSwapOption::from_pointee(config)), clock)
+    }
+
+    /// No connection to a door resumes: not after 30 days, not at once after that, and not with a
+    /// ticket of another configuration of the same certificate. The control is the door with the
+    /// ring ticketer of rustls. That ticketer reads the clock of the system, so on the moved clock
+    /// its key did not turn, as in a quiet stretch, and its ticket of 30 days still resumes. Break:
+    /// `server_config` with the ring ticketer and tickets.
     #[tokio::test]
-    async fn a_ticket_resumes_on_its_own_configuration_alone() {
+    async fn no_connection_resumes_however_old_its_ticket() {
+        const THIRTY_DAYS: u64 = 30 * 24 * 60 * 60;
         let (certified, root) = certificate();
-        let one = live(certified.clone());
-        let other = live(certified);
-        let client = client(&root);
-        assert_eq!(connect(&one, &client).await, rustls::HandshakeKind::Full);
+        let (door, clock) = on_a_clock(server_config(certified.clone()).unwrap());
+        let resumes = client(&root);
+        for after in [0, THIRTY_DAYS, THIRTY_DAYS] {
+            clock.0.store(after, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(
+                connect(&door, &resumes).await,
+                rustls::HandshakeKind::Full,
+                "a connection resumed on a door after {after} seconds"
+            );
+        }
+
+        let mut config = server_config(certified).unwrap();
+        config.ticketer = rustls::crypto::ring::Ticketer::new().unwrap();
+        config.send_tls13_tickets = 1;
+        let (control, clock) = on_a_clock(config);
+        let resumes = client(&root);
         assert_eq!(
-            connect(&one, &client).await,
+            connect(&control, &resumes).await,
+            rustls::HandshakeKind::Full
+        );
+        clock
+            .0
+            .store(THIRTY_DAYS, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            connect(&control, &resumes).await,
             rustls::HandshakeKind::Resumed,
-            "the control: the issuer resumes its own ticket"
+            "the control: the ring ticketer opened no ticket of 30 days, so the test proves nothing"
         );
+        // The control left the client a new ticket, which the door does not open.
         assert_eq!(
-            connect(&other, &client).await,
+            connect(&door, &resumes).await,
             rustls::HandshakeKind::Full,
-            "a ticket of one configuration resumed on another"
+            "a ticket of another configuration resumed on a door"
         );
+    }
+
+    /// The handshake data that the server of `config` still has to send once a handshake of QUIC in
+    /// memory ended on both sides: its tickets, or nothing.
+    fn after_a_quic_handshake(config: ServerConfig, root: &CertificateDer<'static>) -> Vec<u8> {
+        use rustls::quic::{ClientConnection, Connection, ServerConnection, Version};
+        /// Hand all that `from` has to send to `to`, one call for each level of keys, because
+        /// rustls takes no message of the next level in the octets of this one.
+        fn hand_over(from: &mut Connection, to: &mut Connection) {
+            loop {
+                let mut out = Vec::new();
+                let change = from.write_hs(&mut out);
+                to.read_hs(&out).unwrap();
+                if change.is_none() {
+                    return;
+                }
+            }
+        }
+        let mut offering = (*client(root)).clone();
+        offering.alpn_protocols = vec![QUIC_ALPN.to_vec()];
+        let name = ServerName::try_from("console.example.test").unwrap();
+        let mut near = Connection::from(
+            ClientConnection::new(Arc::new(offering), Version::V1, name, vec![1]).unwrap(),
+        );
+        let mut far = Connection::from(
+            ServerConnection::new(Arc::new(config), Version::V1, vec![2]).unwrap(),
+        );
+        for _ in 0..4 {
+            hand_over(&mut near, &mut far);
+            if !far.is_handshaking() {
+                assert!(!near.is_handshaking());
+                let mut left = Vec::new();
+                while far.write_hs(&mut left).is_some() {}
+                return left;
+            }
+            hand_over(&mut far, &mut near);
+        }
+        panic!("the handshake did not end");
+    }
+
+    /// The server of a UDP door has nothing to send after a handshake, so it issued no ticket. It
+    /// reads what the server wrote, so no ticket on its way can hide. The control is the door with
+    /// the ring ticketer of rustls and one ticket, which is a NewSessionTicket, type 4 (RFC 8446
+    /// section 4). Break: [`quic_tls`] with that ticketer and tickets.
+    #[test]
+    fn a_udp_door_sends_no_ticket_after_a_handshake() {
+        let (certified, root) = certificate();
+        let door = quic_tls(certified.clone()).unwrap();
+        assert_eq!(after_a_quic_handshake(door, &root), Vec::<u8>::new());
+
+        let mut control = quic_tls(certified).unwrap();
+        control.ticketer = rustls::crypto::ring::Ticketer::new().unwrap();
+        control.send_tls13_tickets = 1;
+        assert_eq!(after_a_quic_handshake(control, &root).first(), Some(&4));
     }
 
     /// A client that speaks TLS 1.2 alone fails the handshake.
@@ -386,25 +489,28 @@ mod tests {
         assert!(connected.is_err());
     }
 
-    /// No early data, and no cache of sessions to resume by id.
+    /// No early data by its own setting, no ticket, and no cache of sessions to resume by id.
     #[test]
     fn a_door_takes_no_early_data_and_keeps_no_sessions() {
         let (certified, _) = certificate();
         let config = server_config(certified).unwrap();
         assert_eq!(config.max_early_data_size, 0);
+        assert_eq!(config.send_tls13_tickets, 0);
+        assert!(!config.ticketer.enabled());
         assert!(!config.session_storage.can_cache());
     }
 
-    /// The configuration of the UDP doors keeps both protections of 0-RTT: no early data, and no
-    /// store of sessions, for which alone rustls takes early data. TLS 1.3 alone and `h3` alone.
-    /// Break: `max_early_data_size = u32::MAX`, or a store that caches, each fails this alone.
+    /// The configuration of the UDP doors takes no early data by its own setting, issues no ticket
+    /// and stores no session. TLS 1.3 alone and `h3` alone. Break: `max_early_data_size =
+    /// u32::MAX`, a ticketer, a count of tickets, or a store that caches, each fails this alone.
     #[test]
     fn a_udp_door_takes_no_early_data_and_keeps_no_sessions() {
         let (certified, _) = certificate();
         let config = quic_tls(certified.clone()).unwrap();
         assert_eq!(config.max_early_data_size, 0);
         assert!(!config.session_storage.can_cache());
-        assert!(config.ticketer.enabled());
+        assert_eq!(config.send_tls13_tickets, 0);
+        assert!(!config.ticketer.enabled());
         assert_eq!(config.alpn_protocols, vec![b"h3".to_vec()]);
         assert!(quic_config(certified).is_ok());
     }
