@@ -1275,6 +1275,30 @@ async fn a_first_question_for_the_keys_of_the_root_keeps_the_tag_of_the_copy() {
     assert!(root.is_none());
 }
 
+/// The walk holds no reply of the copy. Where the copy leaves force inside a walk, a second ask of
+/// the same question goes to the root server, and its reply has no tag. Break: hold the reply of
+/// the copy.
+#[tokio::test]
+async fn a_reply_of_the_copy_is_not_held() {
+    let scratch = Scratch::new().await;
+    let (slot, deadline) = scratch.slot(true);
+    let anchors = validator(scratch.root_zone.anchor());
+    let namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+    let mut walk = Walk::new(Limits::default());
+    let until = Instant::now() + Duration::from_secs(3);
+    let ds = chain_question("com", RecordType::DS);
+    for (copy, queries) in [(Some(GENERATION), 0), (None, 1)] {
+        let reply = namespace
+            .iteration
+            .chain_reply(&mut walk, &anchors, &ds, None, until)
+            .await
+            .expect("a reply");
+        assert_eq!(reply.copy(), copy);
+        assert_eq!(scratch.root.queries(), queries);
+        deadline.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// The control: the copy of the true zone answers the same walk, Secure, with nothing sent to a
 /// root address, and stays in force with no move of its watch. Break: withdraw the copy on a
 /// Secure verdict.

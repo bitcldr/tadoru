@@ -737,7 +737,7 @@ impl<'z> Round<'z> {
         self.silence.heard();
         let (judged, outcome) = self.judged_reply(it, walk, reply, address, socket, arrived);
         step.record(walk, zone.apex(), asking, outcome);
-        if let Some(step) = judged? {
+        if let Some((step, followed)) = judged? {
             it.sample(address, fetched.took);
             it.delegations.answered(zone.apex());
             return Ok(Then::Answered(Heard {
@@ -745,6 +745,7 @@ impl<'z> Round<'z> {
                 from: address,
                 arrived,
                 copy: None,
+                followed,
             }));
         }
         // A reply that says nothing useful is worth what silence is worth. A server that
@@ -768,7 +769,7 @@ impl<'z> Round<'z> {
         address: IpAddr,
         socket: SocketAddr,
         arrived: StdInstant,
-    ) -> (Result<Option<Step>, IterationError>, Outcome) {
+    ) -> (Result<Option<(Step, usize)>, IterationError>, Outcome) {
         match unwalkable_reply(reply, self.asked, &it.forwarded, socket) {
             true => {
                 self.unwalkable = true;
@@ -789,7 +790,9 @@ impl<'z> Round<'z> {
                 // A reply that ends the walk, such as one past the bound of aliases, is
                 // a reply the walk could not use.
                 let outcome = match &judged {
-                    Ok(judged) => read_outcome(reply, self.asked, judged.as_ref()),
+                    Ok(judged) => {
+                        read_outcome(reply, self.asked, judged.as_ref().map(|(step, _)| step))
+                    }
                     Err(_) => Outcome::Unusable,
                 };
                 (judged, outcome)
@@ -879,12 +882,13 @@ impl<'z> Round<'z> {
             if let Some(step) = step {
                 step.record(walk, zone.apex(), asking, outcome);
             }
-            if let Some(step) = judged? {
+            if let Some((step, followed)) = judged? {
                 return Ok(Some(Heard {
                     step,
                     from: address,
                     arrived,
                     copy: None,
+                    followed,
                 }));
             }
             walk.refuse().map_err(IterationError::Spent)?;

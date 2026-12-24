@@ -50,9 +50,11 @@ mod chases;
 mod copy;
 mod forwarded;
 mod group;
+mod held;
 mod resolved;
 mod withdraw;
 
+pub(crate) use held::HeldReplies;
 pub use withdraw::{Withdraw, WithdrawFlush};
 
 use ask::{Entry, Fetched, Next, Round, Start, Then};
@@ -1209,7 +1211,7 @@ impl Iteration {
         if unwalkable_reply(&reply, asked, &self.forwarded, socket) {
             return None;
         }
-        let step = self
+        let (step, _) = self
             .judge(
                 &mut walk,
                 &reply,
@@ -1409,6 +1411,7 @@ impl Iteration {
                         from,
                         arrived,
                         mut copy,
+                        ..
                     } = self
                         .ask(walk, &zone, &asking, Query::Whole, None, deadline)
                         .await?;
@@ -1611,6 +1614,7 @@ impl Iteration {
                 from,
                 arrived,
                 copy,
+                ..
             }) => (step, from, arrived, copy),
             // A zone whose servers all failed the short name, and nothing else. A bound spent on
             // the way ends the resolution, as it does everywhere. Found by review.
@@ -1910,10 +1914,12 @@ impl Iteration {
         else {
             return Ok(Some((step, None, copy)));
         };
-        match self
+        HeldReplies::doubt_before(walk, Some(arrived));
+        let judged = self
             .validate(walk, judging, chase, step_records(&step), deadline)
-            .await
-        {
+            .await;
+        HeldReplies::doubt_before(walk, None);
+        match judged {
             Ok(verdict) => Ok(Some((step, Some(verdict), copy))),
             Err(error) if ends_the_walk(&error) => Err(error),
             Err(_) => Ok(None),
@@ -1930,7 +1936,7 @@ impl Iteration {
     /// of that server is passed over, because a reply is what the server holds. Where it is set,
     /// the local copy of the root is passed over too, and the root servers get the question. A
     /// root that the walk took from the copy goes to the root servers of the store or of priming.
-    async fn ask(
+    async fn ask_servers(
         &self,
         walk: &mut Walk,
         zone: &Delegation,
@@ -2846,7 +2852,8 @@ impl Iteration {
     }
 
     /// Read one reply of `zone`'s server at `socket`, and answer with the step the walk takes, or
-    /// `None` where the server said nothing useful and the next one gets the question.
+    /// `None` where the server said nothing useful and the next one gets the question. With the step
+    /// comes the count of aliases that the walk was charged for it.
     #[allow(clippy::too_many_arguments)]
     fn judge(
         &self,
@@ -2859,7 +2866,7 @@ impl Iteration {
         address: IpAddr,
         socket: SocketAddr,
         arrived: StdInstant,
-    ) -> Result<Option<Step>, IterationError> {
+    ) -> Result<Option<(Step, usize)>, IterationError> {
         let Reading { step, followed } =
             Step::read_with(reply, asked, arrived, self.stray, &self.forwarded);
         // A zone that answered can name its own servers beside the answer. That set outranks the
@@ -2875,7 +2882,7 @@ impl Iteration {
         }
         match step {
             Step::Referred(child) if follows(&child, &asking.question) => {
-                return Ok(Some(Step::Referred(child)));
+                return Ok(Some((Step::Referred(child), 0)));
             }
             Step::Referred(child) => {
                 tracing::debug!(%socket, apex = %child.apex(), "referral refused");
@@ -2897,13 +2904,13 @@ impl Iteration {
             }
             // Only a shortened query gets this, and for one it is an answer.
             Step::StopShortening(said) if query == Query::Shortened => {
-                return Ok(Some(Step::StopShortening(said)));
+                return Ok(Some((Step::StopShortening(said), 0)));
             }
             Step::StopShortening(_) => {}
             // The aliases this reply led through spend from the same bound as a restart.
             step => {
                 walk.follow(followed).map_err(IterationError::Spent)?;
-                return Ok(Some(step));
+                return Ok(Some((step, followed)));
             }
         }
         Ok(None)
@@ -3138,17 +3145,14 @@ impl Iteration {
         seen: Option<tadoru_core::Seen>,
         deadline: Instant,
     ) -> Result<Flight, IterationError> {
-        // The reply keeps the copy of the root that gave it, and every waiter
-        // of the flight hears it with that tag.
-        let shared = |(message, copy), epoch| {
-            let reply = crate::chain::ChainReply::new(message, StdInstant::now(), seen, epoch);
-            Arc::new(reply.with_copy(copy))
-        };
         for _ in 0..3 {
             match validator.chain.ask(question) {
                 crate::inflight::Joined::Leader(leader) => {
-                    let epoch = validator.chain.epoch();
-                    let reply = shared(self.chain_reply(walk, question, deadline).await?, epoch);
+                    // The reply keeps the copy of the root that gave it, and every waiter of the
+                    // flight hears it with that tag.
+                    let reply = self
+                        .chain_reply(walk, validator, question, seen, deadline)
+                        .await?;
                     return Ok(Flight::Led(leader, reply));
                 }
                 crate::inflight::Joined::Waiter(mut waiting) => {
@@ -3178,36 +3182,10 @@ impl Iteration {
                 crate::inflight::Joined::Refused => break,
             }
         }
-        let epoch = validator.chain.epoch();
-        let reply = self.chain_reply(walk, question, deadline).await?;
-        Ok(Flight::Heard(shared(reply, epoch)))
-    }
-
-    /// The reply to one chain question, from a nested walk with DO and CD set. The walk judges
-    /// nothing of it, because the chase checks the sets it asked for itself. With it comes the
-    /// local copy of the root that gave records of its answer, where one did. A
-    /// referral of the copy gives no tag, and neither does the walk that asks the chain question.
-    async fn chain_reply(
-        &self,
-        walk: &mut Walk,
-        question: &Question<'static>,
-        deadline: Instant,
-    ) -> Result<(Message<'static>, Option<Arc<Installed>>), IterationError> {
-        let request = Request {
-            dnssec_ok: true,
-            checking_disabled: true,
-            ..Request::new(question.clone())
-        };
-        // The chase judges the sets of this reply, and the answer does not hold them. Its
-        // exchanges are chain questions of the path, a lookup inside it a lookup.
-        let held = walk.arrived();
-        let copied = walk.replace_copy(None);
-        let asking = walk.replace_purpose(Purpose::Chain);
-        let resolved = self.walk(walk, &request, deadline, None).await;
-        walk.replace_purpose(asking);
-        walk.restore_arrived(held);
-        let copy = walk.replace_copy(copied);
-        Ok((reply_of(&request, resolved?), copy))
+        let reply = self
+            .chain_reply(walk, validator, question, seen, deadline)
+            .await?;
+        Ok(Flight::Heard(reply))
     }
 
     /// The addresses of the name server `server`, by the family rule of [`Iteration::families`].
@@ -3630,11 +3608,14 @@ struct Hedge {
 
 /// The step one server's reply gave, the address that server answered at, when the reply
 /// arrived, and the local copy of the root that gave it, where one did.
+#[derive(Debug, Clone)]
 struct Heard {
     step: Step,
     from: IpAddr,
     arrived: StdInstant,
     copy: Option<Arc<Installed>>,
+    /// The aliases that the walk was charged for the step.
+    followed: usize,
 }
 
 /// The steps of one exchange of `ask` that wait for its reply to be read: the exchange, and each

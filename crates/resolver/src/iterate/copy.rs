@@ -234,6 +234,7 @@ impl Iteration {
             from: COPY,
             arrived,
             copy: Some(Arc::clone(copy)),
+            followed: 0,
         }))
     }
 

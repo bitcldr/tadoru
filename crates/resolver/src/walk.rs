@@ -147,6 +147,9 @@ pub struct Walk {
     /// Whether this resolution is a chain question that another driver sent to the walk, whose
     /// first entry has not come yet ([`Walk::fetching_chain`]).
     chain_fetch: bool,
+    /// The replies to the questions of the types that a chase asks, for a second ask of one, or
+    /// `None` where the walk got none. Boxed, because a walk is part of a large future.
+    pub(crate) held: Option<Box<crate::iterate::HeldReplies>>,
 }
 
 impl Walk {
@@ -168,6 +171,7 @@ impl Walk {
             purpose: Purpose::Answer,
             wall: None,
             chain_fetch: false,
+            held: None,
         }
     }
 
@@ -246,6 +250,11 @@ impl Walk {
         self.subnet_scope = Some(self.subnet_scope.map_or(scope, |held| held.max(scope)));
     }
 
+    /// Put `held` in place of the widest SCOPE, and answer that one.
+    pub(crate) fn replace_subnet_scope(&mut self, held: Option<u8>) -> Option<u8> {
+        std::mem::replace(&mut self.subnet_scope, held)
+    }
+
     /// The widest SCOPE a reply to this resolution returned, or `None` where none came back.
     pub const fn subnet_scope(&self) -> Option<u8> {
         self.subnet_scope
@@ -299,6 +308,7 @@ impl Walk {
         self.arrived = None;
         self.copy = None;
         self.sent.clear();
+        self.held = None;
         self.allowances.clear();
     }
 

@@ -423,3 +423,19 @@ async fn the_first_question_for_a_ds_set_is_secure() {
         assert_eq!(keys.heard(), [0]);
     }
 }
+
+/// Where the referral holds no DS set, the first chase asks the root for it. The chase of the reply
+/// of the next server reads the same reply, and the root hears the question once. Break: read no
+/// held reply.
+#[tokio::test]
+async fn the_ds_set_that_the_first_chase_asked_for_serves_the_second_one() {
+    let example = Signed::around_now("example");
+    let sets = vec![unsigned(example.key_set()), example.key_set()];
+    let keys = Keys::with_root(example.ds(), sets, false, true).await;
+    let walked = keys.ask("example", RecordType::DNSKEY, false).await;
+    assert_eq!(state(&walked), Validation::Secure);
+    assert_eq!(keys.heard(), [1, 1]);
+    let heard = keys.root_heard.lock().unwrap();
+    let ds = ("example".to_owned(), RecordType::DS);
+    assert_eq!(heard.iter().filter(|asked| **asked == ds).count(), 1);
+}

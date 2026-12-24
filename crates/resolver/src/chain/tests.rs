@@ -1055,6 +1055,33 @@ fn a_chain_reply_serves_another_chase_within_its_ttl_and_its_flushes() {
     let padded = ChainReply::new(padded, received, None, chain.epoch());
     assert_eq!(padded.expires_at(), received + Duration::from_secs(300));
 
+    // A signature that a chase reads shortens it to its Original TTL, however long the TTL of the
+    // records says, in the answer and in a denial. One over a set that no chase reads does not.
+    // Break: read the TTL of the signature alone.
+    let example = crate::chase::testing::Signed::around_now("example");
+    let set = |rdata, original| {
+        let ttl = Ttl::new(original).unwrap();
+        let mut records = example.sign(vec![Record::new(name("example"), Class::IN, ttl, rdata)]);
+        for record in &mut records {
+            record.ttl = Ttl::new(300).unwrap();
+        }
+        records
+    };
+    let nsec = RData::Nsec(dns_proto::Nsec {
+        next_domain_name: name("z.example"),
+        type_bit_maps: dns_proto::TypeBitmap::from_types(&[RecordType::NS]),
+    });
+    let mut answered = reply_with(&[]);
+    answered.answers = set(RData::Dnskey(example.dnskey.clone()), 60);
+    let mut denied = reply_with(&[]);
+    denied.authorities = set(nsec, 60);
+    let mut unread = reply_with(&[300]);
+    unread.authorities = set(RData::Ns(name("ns.example")), 60);
+    for (reply, lives) in [(answered, 60), (denied, 60), (unread, 300)] {
+        let reply = ChainReply::new(reply, received, None, chain.epoch());
+        assert_eq!(reply.expires_at(), received + Duration::from_secs(lives));
+    }
+
     let uncounted = ChainReply::new(reply_with(&[60]), received, None, chain.epoch());
     assert!(uncounted.for_chase(None, received).is_some());
     assert!(uncounted.for_chase(Some(before), received).is_none());

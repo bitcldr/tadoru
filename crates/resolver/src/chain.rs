@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
-use dns_proto::{Message, Name, Question, RData, RecordType};
+use dns_proto::{Message, Name, Question, RData, RecordType, Ttl};
 use tadoru_core::cached::Running;
 use tadoru_core::{Fault, Flushes, RecordSet, Seen, Unsigned};
 
@@ -280,7 +280,8 @@ impl ChainReply {
     /// `message`, received at `received`, by a leader whose resolution started under `seen` and
     /// that began to ask in `epoch` of its store. It expires at its receipt plus the least TTL of
     /// the records a chase reads in it: the answers at the name asked, with their signatures, and
-    /// the SOA, NSEC and NSEC3 records of the authority section, with theirs. A record that no
+    /// the SOA, NSEC and NSEC3 records of the authority section, with theirs. A signature counts for
+    /// no more than its Original TTL, which its set may not outlive. A record that no
     /// chase reads, such as an NS set that a server adds, does not shorten it. Where it holds none
     /// that a chase reads, it expires at its receipt, as one of TTL 0 does: it serves the chase
     /// that asked it alone.
@@ -312,7 +313,15 @@ impl ChainReply {
                     _ => record.record_type(),
                 })
             }));
-        let least = read.map(|record| record.ttl.seconds()).min().unwrap_or(0);
+        let least = read
+            .map(|record| match &record.rdata {
+                RData::Rrsig(rrsig) => (record.ttl)
+                    .min(Ttl::new(rrsig.original_ttl()).unwrap_or(Ttl::ZERO))
+                    .seconds(),
+                _ => record.ttl.seconds(),
+            })
+            .min()
+            .unwrap_or(0);
         Self {
             bound: ReplyBound {
                 expires_at: received + Duration::from_secs(u64::from(least)),
