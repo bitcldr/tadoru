@@ -1,0 +1,31 @@
+[package]
+name = "signer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Holds the private keys that sign the zones of this server. It makes a key, reads one from PKCS #8, signs octets with algorithm 8, 13 or 15, and gives the DNSKEY and DS data of the key. Pure: no filesystem, no async and no log."
+
+# Rule: `dns-proto` is the only crate of the workspace here, and no crate of the query path names this
+# one. `tests/boundary.rs` holds both.
+[dependencies]
+dns-proto.workspace = true
+# The keys, the signatures, the digest of a DS and the random numbers. `src/crypto.rs` alone names it.
+ring.workspace = true
+thiserror.workspace = true
+# Wipes the PKCS #8 form of a key at its drop.
+zeroize.workspace = true
+
+[dev-dependencies]
+# The manifests that `tests/boundary.rs` reads.
+toml.workspace = true
+# The benchmark of the cost of a signature per algorithm.
+criterion.workspace = true
+
+[lints]
+workspace = true
+
+# `harness = false` because criterion runs the cases itself.
+[[bench]]
+name = "sign"
+harness = false

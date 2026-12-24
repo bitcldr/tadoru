@@ -2835,6 +2835,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "signer"
+version = "0.1.0-alpha.5"
+dependencies = [
+ "criterion",
+ "dns-proto",
+ "ring",
+ "thiserror",
+ "toml",
+ "zeroize",
+]
+
+[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"

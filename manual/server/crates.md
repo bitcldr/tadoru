@@ -1,6 +1,6 @@
 # The crates
 
-The Tadoru workspace has 24 crates and one binary, and each one has one job. The binary, `tadoru`, wires the crates
+The Tadoru workspace has 25 crates and one binary, and each one has one job. The binary, `tadoru`, wires the crates
 together. One more crate, `xtask`, holds the release tasks and is not part of the server. This page says what
 each crate holds.
 
@@ -20,6 +20,7 @@ plain bytes.
 | `crates/blocklist`         | Compiles lists, entries and pattern rules into what a query is tested against. Pure      |
 | `crates/blocklist-sources` | Fetches a source and keeps the sets current: HTTPS, files and the timer                  |
 | `crates/zone`              | The authoritative engine. It compiles a master file, then answers from it. Pure          |
+| `crates/signer`            | The private keys that sign zones: it makes and reads them, signs, and gives the DNSKEY and DS data. Pure. The server does not use it yet |
 | `crates/resolver`          | The upstream client, retries and failover, the walk from the root, and DNSSEC validation |
 | `crates/config`            | The configuration manager: the config root, [revision](glossary.md#revision)s, the generations, the watcher and the write path |
 | `crates/settings`          | What the configuration files say: their types, their checks, the edit of one setting and the snapshot. It writes nothing |

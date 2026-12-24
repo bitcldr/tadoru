@@ -183,9 +183,10 @@ h3 = "0.0.8"
 h3-quinn = { version = "0.0.10", default-features = false }
 # The DNSSEC signature check and the DS digest. The version `rustls` locks, so the build holds one
 # ring. In `resolver`, `crates/resolver/src/crypto.rs` is the only file that names it. `acme` signs
-# its requests with it and hashes with it. `alloc` is what RSA needs, and nothing else is asked for.
+# its requests with it and hashes with it. `signer` makes the keys of zones and signs with it, in
+# `crates/signer/src/crypto.rs` alone. `alloc` is what RSA needs, and nothing else is asked for.
 # `rustls` turns on the defaults of the same ring, so the build holds them anyway. This line says
-# what the check needs.
+# what these uses need.
 ring = { version = "0.17", default-features = false, features = ["alloc"] }
 # The expiry date of the DoT certificate, for the health report and its gauge. The server parses no
 # DER itself, and rcgen already brings this reader into the lock. No feature: the server reads a
