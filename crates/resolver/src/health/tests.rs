@@ -1126,3 +1126,46 @@ async fn an_attempt_leaves_the_hour() {
     health.record(0, 0, &address(0), "udp", Duration::from_millis(15));
     assert_eq!(answered(), (1, minutes(5)));
 }
+
+/// A new health takes over the hour of each upstream that is equal, wherever it stands now. It
+/// takes no average and no rest. An hour goes to one upstream, so of two equal ones the second
+/// starts anew, and an attempt that still counts in the old health counts in the new one.
+/// Breaks: match by the place; match by the address alone; give one hour to both equal upstreams;
+/// copy the counts in place of sharing them.
+#[test]
+fn a_new_health_takes_over_the_hour_of_an_equal_upstream() {
+    let before = upstreams(3);
+    let old = UpstreamHealth::new(&before);
+    for (n, count) in [(0, 1), (1, 2), (2, 3)] {
+        for _ in 0..count {
+            old.record(
+                usize::from(n),
+                0,
+                &address(n),
+                "udp",
+                Duration::from_millis(15),
+            );
+        }
+    }
+    for _ in 0..3 {
+        old.heard(2, &address(2), "udp", Heard::Silence(None), at(&old, 0));
+    }
+    assert!(old.suspect(2));
+    let list = [
+        before[2].clone(),
+        before[2].clone(),
+        Upstream::tcp([socket(1)]),
+        before[0].clone(),
+    ];
+    let new = UpstreamHealth::new(&list).with_last_hours(&list, (&old, &before));
+    let answered = || {
+        let now = Instant::now();
+        [0, 1, 2, 3].map(|n| new.last_hour(n, now).unwrap().answered)
+    };
+    assert_eq!(answered(), [3, 0, 0, 1]);
+    assert_eq!(new.smoothed(0), None);
+    assert!(!new.suspect(0));
+
+    old.record(2, 0, &address(2), "udp", Duration::from_millis(15));
+    assert_eq!(answered(), [4, 0, 0, 1]);
+}

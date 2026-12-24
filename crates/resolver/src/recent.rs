@@ -53,6 +53,9 @@ const SLOT_SECONDS: u64 = 300;
 /// How many slots there are: the open one, and an hour of full ones.
 const SLOTS: usize = 13;
 
+/// How long the full slots of a read are together, which every read past the first hour covers.
+pub const LAST_HOUR: Duration = Duration::from_secs((SLOTS as u64 - 1) * SLOT_SECONDS);
+
 /// How many counts one slot has: one for each band of time, then the two of [`FAILED`] and
 /// [`DROPPED`].
 const COUNTS: usize = BANDS + 2;

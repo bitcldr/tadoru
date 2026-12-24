@@ -5280,12 +5280,12 @@ How the attempts of the last hour ended, and how long the usable replies took.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `answered` | integer | yes | The attempts with a usable reply. The percentiles count these alone. |
-| `asked` | integer | yes | Every attempt: the sum of `answered`, `failed` and `dropped`. |
+| `asked` | integer | yes | The attempts that count: the sum of `answered`, `failed` and `dropped`. A probe of the server does not count, and an attempt that ends because this machine has no socket or no room left does not count. An attempt with a known result counts, also where a bound on the queries stops the retry after it. |
 | `dropped` | integer | yes | The attempts that the server dropped because another upstream answered first. Where this is high, the percentiles look better than the upstream is. |
-| `failed` | integer | yes | The attempts with no usable reply, such as a timeout, a failure code or a broken connection. |
+| `failed` | integer | yes | The attempts with no usable reply: a timeout, a failure code, a reply that the rules refuse, such as a referral, a broken connection or certificate, or a route that the transport does not take. |
 | `p50` | [`LatencyBand`](#schema-latencyband) | no | The band of time that holds the median of the usable replies. Absent where `answered` is 0. |
 | `p95` | [`LatencyBand`](#schema-latencyband) | no | The band that holds the 95th percentile, the same way. |
-| `since` | integer | yes | The start of what the counts cover, in milliseconds since the Unix epoch. It is less than an hour ago after a start of the server, because a start empties the counts. |
+| `since` | integer | yes | The start of what the counts cover, in milliseconds since the Unix epoch. It is less than an hour ago after a start of the server, because a start empties the counts. A reload keeps the counts of an upstream that stays in its route with nothing about it changed. A new address, protocol, server name, path or proxy starts its counts again. |
 
 <a id="schema-belowentry"></a>
 
@@ -9994,16 +9994,16 @@ One upstream of one route.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `answered` | integer | yes | The attempts with a usable reply. The percentiles count these alone. |
-| `asked` | integer | yes | Every attempt: the sum of `answered`, `failed` and `dropped`. |
+| `asked` | integer | yes | The attempts that count: the sum of `answered`, `failed` and `dropped`. A probe of the server does not count, and an attempt that ends because this machine has no socket or no room left does not count. An attempt with a known result counts, also where a bound on the queries stops the retry after it. |
 | `dropped` | integer | yes | The attempts that the server dropped because another upstream answered first. Where this is high, the percentiles look better than the upstream is. |
-| `failed` | integer | yes | The attempts with no usable reply, such as a timeout, a failure code or a broken connection. |
+| `failed` | integer | yes | The attempts with no usable reply: a timeout, a failure code, a reply that the rules refuse, such as a referral, a broken connection or certificate, or a route that the transport does not take. |
 | `p50` | [`LatencyBand`](#schema-latencyband) | no | The band of time that holds the median of the usable replies. Absent where `answered` is 0. |
 | `p95` | [`LatencyBand`](#schema-latencyband) | no | The band that holds the 95th percentile, the same way. |
-| `since` | integer | yes | The start of what the counts cover, in milliseconds since the Unix epoch. It is less than an hour ago after a start of the server, because a start empties the counts. |
+| `since` | integer | yes | The start of what the counts cover, in milliseconds since the Unix epoch. It is less than an hour ago after a start of the server, because a start empties the counts. A reload keeps the counts of an upstream that stays in its route with nothing about it changed. A new address, protocol, server name, path or proxy starts its counts again. |
 | `protocol` | [`QueryStepProtocol`](#schema-querystepprotocol) | yes | How the server asks it. |
-| `route` | string | yes | The route of the upstream: `ordinary`, or the suffix of a `[[forward]]`. It is the label `route` of the metrics. |
+| `route` | string | yes | The route of the upstream: `ordinary`, or the suffix of a `[[forward]]`. `upstream` and `protocol` are labels of the metrics. `route` is a label of `dns_upstream_rests_total` and `dns_upstream_suspects_total` alone. `dns_upstream_chosen_total` and `dns_upstream_duration_seconds` have no `route`, so they add up an upstream that is in two routes. |
 | `state` | [`UpstreamUse`](#schema-upstreamuse) | yes | Whether the server asks it in its turn. |
-| `upstream` | string | yes | The address and port of the upstream, such as `192.0.2.1:53` or `[2001:db8::1]:853`, or its name and port, such as `dns.example:853`, for a forwarder with no addresses that a SOCKS5 proxy reaches by its name. It is the label `upstream` of the metrics. |
+| `upstream` | string | yes | The address and port of the upstream, such as `192.0.2.1:53` or `[2001:db8::1]:853`, or its name and port, such as `dns.example:853`, for a forwarder with no addresses that a SOCKS5 proxy reaches by its name. |
 
 <a id="schema-upstreamuse"></a>
 

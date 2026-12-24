@@ -78,6 +78,17 @@ pub enum Concurrency {
     Two,
 }
 
+/// The forwarder that is in force for the route that a build makes one for.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Running<'a> {
+    /// It, where its latency history is still about the same upstreams under the same rules. Its
+    /// whole health is then kept.
+    pub(crate) keep: Option<&'a Forwarder>,
+    /// It, whatever its upstreams and its rules are. A new health takes over the last hour of each
+    /// upstream that is in both lists.
+    pub(crate) same_route: Option<&'a Forwarder>,
+}
+
 /// What answers a name nothing else covers: the walk from the root, the upstream list, or nothing.
 ///
 /// The walk travels as a [`Forwarder`] because everything after the answer arrives is the same for
@@ -89,7 +100,7 @@ pub enum Concurrency {
 /// which carry no address and no alias.
 pub(crate) fn build_ordinary(
     settings: &Settings,
-    keep: Option<&Forwarder>,
+    running: Running<'_>,
     (cache, generation): (&Arc<Cache>, Generation),
     flushes: &Arc<tadoru_core::Flushes>,
 ) -> Option<Arc<Forwarder>> {
@@ -114,10 +125,10 @@ pub(crate) fn build_ordinary(
             Some(Arc::new(Forwarder {
                 walk: Some(RouteWalk::Root(walk)),
                 validator: settings.dnssec.clone(),
-                ..forwarder_of(&settings.forwarding, None)
+                ..forwarder_of(&settings.forwarding, Running::default())
             }))
         }
-        None => build_forwarder(&settings.forwarding, keep).map(|forwarder| {
+        None => build_forwarder(&settings.forwarding, running).map(|forwarder| {
             match (&settings.dnssec, Arc::try_unwrap(forwarder)) {
                 (Some(validator), Ok(forwarder)) => Arc::new(Forwarder {
                     validator: Some(Arc::clone(validator)),
@@ -133,15 +144,14 @@ pub(crate) fn build_ordinary(
 
 /// Build the forwarder a forwarding configuration asks for.
 ///
-/// `keep` is the forwarder in force when its latency history is still about the
-/// same upstreams under the same rules, and `None` when it is not.
-fn build_forwarder(forwarding: &Forwarding, keep: Option<&Forwarder>) -> Option<Arc<Forwarder>> {
+/// `running` is the forwarder in force for the ordinary list.
+fn build_forwarder(forwarding: &Forwarding, running: Running<'_>) -> Option<Arc<Forwarder>> {
     if forwarding.upstreams.is_empty() {
         // Nowhere to forward to, so no recursion is offered. Not the same as an
         // unchanged list: dropping the forwarder is the change.
         return None;
     }
-    Some(Arc::new(forwarder_of(forwarding, keep)))
+    Some(Arc::new(forwarder_of(forwarding, running)))
 }
 
 /// The forwarder itself, for a caller that already knows there is something to forward to.
@@ -151,8 +161,8 @@ fn build_forwarder(forwarding: &Forwarding, keep: Option<&Forwarder>) -> Option<
 /// give it no upstream, such as for an entry of the named form on a direct route.
 /// Such a forward stays in place with an empty list and
 /// answers SERVFAIL for its names. It never falls through to the walk or to the ordinary list.
-pub(crate) fn forwarder_of(forwarding: &Forwarding, keep: Option<&Forwarder>) -> Forwarder {
-    forwarder_on(forwarding, keep, "ordinary")
+pub(crate) fn forwarder_of(forwarding: &Forwarding, running: Running<'_>) -> Forwarder {
+    forwarder_on(forwarding, running, "ordinary")
 }
 
 /// [`forwarder_of`] for the route that `route` names in the log lines and the counter of a rest
@@ -160,16 +170,22 @@ pub(crate) fn forwarder_of(forwarding: &Forwarding, keep: Option<&Forwarder>) ->
 /// rests on each apart, and a line that named no route sent an operator to the wrong one.
 pub(crate) fn forwarder_on(
     forwarding: &Forwarding,
-    keep: Option<&Forwarder>,
+    running: Running<'_>,
     route: &str,
 ) -> Forwarder {
-    let health = match keep {
+    let health = match running.keep {
         Some(old) => Arc::clone(&old.health),
-        None => Arc::new(
-            UpstreamHealth::new(&forwarding.upstreams)
+        None => {
+            let health = UpstreamHealth::new(&forwarding.upstreams)
                 .with_alpha(forwarding.latency_alpha)
-                .with_route(route),
-        ),
+                .with_route(route);
+            Arc::new(match running.same_route {
+                Some(old) => {
+                    health.with_last_hours(&forwarding.upstreams, (&old.health, &old.upstreams))
+                }
+                None => health,
+            })
+        }
     };
     Forwarder {
         suffix: None,

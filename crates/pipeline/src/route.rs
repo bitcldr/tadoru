@@ -7,7 +7,7 @@ use crate::chase::{
     dname_rewrites, held_within, joined_chain, joined_path, joined_upstream, kept_before,
     rewrites_name,
 };
-use crate::forward::{Concurrency, Forwarder, Forwarding, forwarder_on};
+use crate::forward::{Concurrency, Forwarder, Forwarding, Running, forwarder_on};
 use crate::policy::Policy;
 use crate::stop::{self, Clock};
 use crate::{
@@ -149,13 +149,13 @@ pub(crate) fn build_suffix_forwarders(
                 concurrency: settings.forwarding.concurrency,
                 routes: settings.forwarding.routes.clone(),
             };
-            let keep = running.and_then(|running| {
-                // The entry with this exact suffix, rather than the one a lookup would answer with.
-                // A shorter suffix covering this one is a different entry with its own destinations.
-                let (same, held) = running
-                    .by_suffix
-                    .iter()
-                    .find(|(same, _)| same.suffix() == forward.suffix())?;
+            // The entry with this exact suffix, rather than the one a lookup would answer with. A
+            // shorter suffix covering this one is a different entry with its own destinations.
+            let in_force = running.and_then(|running| {
+                let mut held = running.by_suffix.iter();
+                held.find(|(same, _)| same.suffix() == forward.suffix())
+            });
+            let keep = running.zip(in_force).and_then(|(running, (same, held))| {
                 // The same entries, and the same upstreams built from them. An upstream holds the
                 // route of its entry and its protocol, so a change of route, such as from one proxy
                 // to another, or of a plain entry from UDP to TCP through a proxy, keeps no
@@ -202,7 +202,14 @@ pub(crate) fn build_suffix_forwarders(
                     })
                 });
             // A validating route sets DO and CD on every query it sends.
-            let base = forwarder_on(&forwarding, keep, &forward.suffix().to_string());
+            let base = forwarder_on(
+                &forwarding,
+                Running {
+                    keep,
+                    same_route: in_force.map(|(_, held)| held.as_ref()),
+                },
+                &forward.suffix().to_string(),
+            );
             let resolution = base.resolution.clone().with_dnssec(validator.is_some());
             let epoch = forward_epoch(running, forward.suffix(), validator.as_deref(), epochs);
             let client = Arc::new(Forwarder {

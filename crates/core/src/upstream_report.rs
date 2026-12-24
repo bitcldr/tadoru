@@ -25,7 +25,8 @@ pub struct UpstreamReport {
 /// One upstream of one route.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpstreamFigures {
-    /// The label `route` of the metrics: `ordinary`, or the suffix of a `[[forward]]`.
+    /// `ordinary`, or the suffix of a `[[forward]]`: the label `route` of the metrics of the rests
+    /// and the suspects. The other metrics have no route.
     pub route: String,
     /// The label `upstream` of the metrics: the address and the port, or the name and the port for a
     /// forwarder with no addresses that a SOCKS5 proxy reaches by its name.
@@ -54,7 +55,8 @@ pub struct AttemptCounts {
     pub since: UnixMillis,
     /// The attempts with a usable reply.
     pub answered: u64,
-    /// The attempts with none.
+    /// The attempts with none: a timeout, a failure code, a reply that the rules refuse, such as a
+    /// referral, a broken connection or certificate, or a route that the transport does not take.
     pub failed: u64,
     /// The attempts that a race dropped before a reply.
     pub dropped: u64,
@@ -63,7 +65,7 @@ pub struct AttemptCounts {
 }
 
 impl AttemptCounts {
-    /// Every attempt: the answered, the failed and the dropped ones.
+    /// The attempts that count: the answered, the failed and the dropped ones.
     pub fn asked(&self) -> u64 {
         self.answered
             .saturating_add(self.failed)

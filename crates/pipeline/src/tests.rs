@@ -2731,6 +2731,9 @@ mod rating;
 #[cfg(debug_assertions)]
 mod unwalkable;
 
+/// What each upstream did in the last hour, and what a reload keeps of it.
+mod upstream_report;
+
 // Its tests route the queries of a walk to servers on loopback, through a hook that a build
 // without debug assertions does not hold.
 #[cfg(debug_assertions)]

@@ -9,6 +9,7 @@
 //! handles the commoner case, where an upstream still answers but is now the slowest way to an
 //! answer.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -16,8 +17,8 @@ use metrics::{counter, histogram};
 use tadoru_core::Destination;
 use tokio::time::Instant;
 
-pub use crate::recent::Figures;
 use crate::recent::{Attempt, Recent};
+pub use crate::recent::{Figures, LAST_HOUR};
 pub use crate::rest::{Heard, Probe};
 use crate::rest::{Lease, Rest};
 use crate::telemetry;
@@ -82,7 +83,10 @@ pub struct UpstreamHealth {
     /// another, and no count has the minutes of another. A read can miss an attempt that is done,
     /// unless a join, a channel or a lock puts it after the write, and it is no picture of one
     /// moment ([`crate::recent`]).
-    recent: Vec<Recent>,
+    ///
+    /// Behind an `Arc`, so the health that a reload makes counts on where this one stands, and an
+    /// attempt that was out at the reload still counts ([`Self::with_last_hours`]).
+    recent: Vec<Arc<Recent>>,
     /// Until when, in seconds from `base`, the one probe of a route whose every upstream rests is
     /// out. Claimed with a compare-and-swap before the probe's upstream is, so such a route sends
     /// one probe at a time, not one per upstream.
@@ -160,7 +164,10 @@ impl UpstreamHealth {
             explores: AtomicU64::new(0),
             alpha: DEFAULT_ALPHA_PERCENT,
             rests: (0..upstreams.len()).map(|_| AtomicU64::new(0)).collect(),
-            recent: upstreams.iter().map(|_| Recent::new(now)).collect(),
+            recent: upstreams
+                .iter()
+                .map(|_| Arc::new(Recent::new(now)))
+                .collect(),
             probe_lease: AtomicU32::new(0),
             base: now,
             route: std::sync::Arc::from("ordinary"),
@@ -205,6 +212,32 @@ impl UpstreamHealth {
     #[must_use]
     pub fn with_alpha(mut self, hundredths: u32) -> Self {
         self.alpha = u64::from(hundredths.clamp(1, 100));
+        self
+    }
+
+    /// The same, built for `upstreams`, with the last hour of each upstream that `old` counted for
+    /// an equal one of `before`, the list that `old` was built for. The two are of one route. The
+    /// averages and the rests start anew, because they depend on the timeout and the deadline. How
+    /// often an upstream answered, and how fast, does not.
+    ///
+    /// Equal is the whole [`Upstream`]: an address over another protocol, or through a proxy, is
+    /// another upstream. Each hour of `old` goes to one upstream at most.
+    #[must_use]
+    pub fn with_last_hours(
+        mut self,
+        upstreams: &[Upstream],
+        (old, before): (&Self, &[Upstream]),
+    ) -> Self {
+        let mut left: Vec<_> = before.iter().zip(&old.recent).map(Some).collect();
+        for (recent, upstream) in self.recent.iter_mut().zip(upstreams) {
+            let held = left
+                .iter_mut()
+                .find(|held| held.is_some_and(|(same, _)| same == upstream))
+                .and_then(Option::take);
+            if let Some((_, held)) = held {
+                *recent = Arc::clone(held);
+            }
+        }
         self
     }
 
@@ -646,6 +679,12 @@ impl UpstreamHealth {
     /// Whether `upstream` rests at `now`, the lease of a probe included.
     pub fn resting(&self, upstream: usize, now: Instant) -> bool {
         self.rest(upstream).resting(self.seconds(now))
+    }
+
+    /// Whether the order puts `upstream` after the healthy ones: from the start of a rest until a
+    /// reply, so also between the end of a rest and the next probe.
+    pub fn asked_last(&self, upstream: usize) -> bool {
+        self.rest(upstream).level() > 0
     }
 
     /// Whether every one of `upstreams` rests at `now`, for a health built for that list. A route

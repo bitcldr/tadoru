@@ -80,13 +80,17 @@ pub struct Upstreams {
 /// One upstream of one route.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct UpstreamRow {
-    /// The route of the upstream: `ordinary`, or the suffix of a `[[forward]]`. It is the label
-    /// `route` of the metrics.
+    /// The route of the upstream: `ordinary`, or the suffix of a `[[forward]]`.
+    ///
+    /// `upstream` and `protocol` are labels of the metrics. `route` is a label of
+    /// `dns_upstream_rests_total` and `dns_upstream_suspects_total` alone. `dns_upstream_chosen_total`
+    /// and `dns_upstream_duration_seconds` have no `route`, so they add up an upstream that is in two
+    /// routes.
     #[schema(example = "ordinary")]
     pub route: String,
     /// The address and port of the upstream, such as `192.0.2.1:53` or `[2001:db8::1]:853`, or its
     /// name and port, such as `dns.example:853`, for a forwarder with no addresses that a SOCKS5
-    /// proxy reaches by its name. It is the label `upstream` of the metrics.
+    /// proxy reaches by its name.
     #[schema(example = "192.0.2.1:853")]
     pub upstream: String,
     /// How the server asks it.
@@ -113,15 +117,21 @@ pub enum UpstreamUse {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Attempts {
     /// The start of what the counts cover, in milliseconds since the Unix epoch. It is less than
-    /// an hour ago after a start of the server, because a start empties the counts.
+    /// an hour ago after a start of the server, because a start empties the counts. A reload keeps the
+    /// counts of an upstream that stays in its route with nothing about it changed. A new address,
+    /// protocol, server name, path or proxy starts its counts again.
     #[schema(value_type = i64, example = 1789134000000_i64)]
     pub since: UnixMillis,
-    /// Every attempt: the sum of `answered`, `failed` and `dropped`.
+    /// The attempts that count: the sum of `answered`, `failed` and `dropped`. A probe of the server
+    /// does not count, and an attempt that ends because this machine has no socket or no room left
+    /// does not count. An attempt with a known result counts, also where a bound on the queries stops
+    /// the retry after it.
     pub asked: u64,
     /// The attempts with a usable reply. The percentiles count these alone.
     pub answered: u64,
-    /// The attempts with no usable reply, such as a timeout, a failure code or a broken
-    /// connection.
+    /// The attempts with no usable reply: a timeout, a failure code, a reply that the rules refuse,
+    /// such as a referral, a broken connection or certificate, or a route that the transport does
+    /// not take.
     pub failed: u64,
     /// The attempts that the server dropped because another upstream answered first. Where this is
     /// high, the percentiles look better than the upstream is.

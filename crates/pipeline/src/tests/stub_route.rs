@@ -208,7 +208,7 @@ fn the_part_and_the_route_of_a_forwarder_borrow_its_name() {
     let forward = Forwarder {
         suffix: Some(name("home.lan")),
         epoch: 3,
-        ..forwarder_of(&upstream(), None)
+        ..forwarder_of(&upstream(), crate::forward::Running::default())
     };
     let suffix = forward.suffix.as_ref().expect("a suffix");
     let part = forward.partition(generation);
@@ -226,7 +226,7 @@ fn the_part_and_the_route_of_a_forwarder_borrow_its_name() {
     };
     assert!(std::ptr::eq(borrowed.wire(), suffix.wire()));
 
-    let ordinary = forwarder_of(&upstream(), None);
+    let ordinary = forwarder_of(&upstream(), crate::forward::Running::default());
     assert_eq!(
         ordinary.partition(generation),
         tadoru_core::Partition::from(generation)
@@ -3449,7 +3449,10 @@ mod dnssec {
         let policy = service.inner.policy.load_full();
         let forwarder = Forwarder {
             validator: policy.settings.dnssec.clone(),
-            ..forwarder_of(&policy.settings.forwarding, None)
+            ..forwarder_of(
+                &policy.settings.forwarding,
+                crate::forward::Running::default(),
+            )
         };
         let wire = query_with_dnssec_ok(b"\x03www\x03lab\x04corp\x00", RecordType::A);
         let query = Message::parse(&wire).unwrap();

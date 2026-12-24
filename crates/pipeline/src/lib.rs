@@ -79,6 +79,7 @@ pub mod telemetry;
 mod transfer;
 mod tsig;
 mod update;
+mod upstream_report;
 
 pub use notify::{MAX_SLOTS, Notified, Notifies, NotifyWake, WakeGone};
 pub use update::{
@@ -89,7 +90,7 @@ use answer::{Answer, Cost};
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 use chase::upstream_of;
 use chase::{ChainFlush, ChaseHolds, chain_exit_outside};
-use forward::{Forwarder, build_ordinary};
+use forward::{Forwarder, Running, build_ordinary};
 use policy::{Blocked, BuiltIn, Hit, Judged, Policy, built_in, judged};
 use relayed::admit_under;
 pub use relayed::{HttpClaim, Relays};
@@ -1597,7 +1598,7 @@ impl DnsService {
             let epochs = Epochs::of(&self.inner.cache, apart);
             let forwarder = build_ordinary(
                 &settings,
-                None,
+                Running::default(),
                 (&self.inner.cache, cache_generation),
                 &self.inner.flushes,
             );
@@ -1728,7 +1729,10 @@ impl DnsService {
             let epochs = Epochs::of(&self.inner.cache, apart);
             let forwarder = build_ordinary(
                 &settings,
-                unchanged.map(Arc::as_ref),
+                Running {
+                    keep: unchanged.map(Arc::as_ref),
+                    same_route: running.forwarder.as_deref(),
+                },
                 (&self.inner.cache, cache_generation),
                 &self.inner.flushes,
             );

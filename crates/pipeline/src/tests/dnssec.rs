@@ -834,7 +834,10 @@ fn an_entry_the_clock_gate_made_is_a_miss_once_it_trusts_the_clock() {
     assert!(
         service
             .tailored(
-                &forwarder_of(&policy.settings.forwarding, None),
+                &forwarder_of(
+                    &policy.settings.forwarding,
+                    crate::forward::Running::default()
+                ),
                 &request,
                 &policy,
                 asker(),
@@ -853,7 +856,10 @@ fn an_entry_the_clock_gate_made_is_a_miss_once_it_trusts_the_clock() {
     assert!(
         service
             .tailored(
-                &forwarder_of(&policy.settings.forwarding, None),
+                &forwarder_of(
+                    &policy.settings.forwarding,
+                    crate::forward::Running::default()
+                ),
                 &request,
                 &policy,
                 asker(),
