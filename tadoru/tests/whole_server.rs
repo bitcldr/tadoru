@@ -12,10 +12,16 @@
 mod common;
 mod lists;
 
+#[path = "whole_server/authority.rs"]
+mod authority;
 #[path = "whole_server/blocking.rs"]
 mod blocking;
 #[path = "whole_server/forward.rs"]
 mod forward;
+#[path = "whole_server/lists_by_url.rs"]
+mod lists_by_url;
+#[path = "whole_server/publisher.rs"]
+mod publisher;
 #[path = "whole_server/server.rs"]
 mod server;
 #[path = "whole_server/upstream.rs"]

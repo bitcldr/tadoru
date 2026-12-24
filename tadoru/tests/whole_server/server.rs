@@ -26,6 +26,9 @@ const STOP: Duration = Duration::from_secs(15);
 /// The most time of one answer.
 const ANSWER: Duration = Duration::from_secs(10);
 
+/// The most time that a pass over the blocklist sources holds up another one.
+const PASS: Duration = Duration::from_secs(30);
+
 /// The most time that the last lines of a server take to arrive once it ended.
 const TAIL: Duration = Duration::from_secs(2);
 
@@ -174,9 +177,15 @@ impl Root {
         for (name, text) in files {
             node.write(name, text);
         }
+        let root = Self { node, dir };
         // An empty trust store, so no test trusts what this machine trusts.
-        std::fs::write(dir.path().join(TRUST), "").expect("the trust store can be written");
-        Self { node, dir }
+        root.trust("");
+        root
+    }
+
+    /// Make the authority of the certificate `pem` the one that a server on these roots trusts.
+    pub fn trust(&self, pem: &str) {
+        std::fs::write(self.dir.path().join(TRUST), pem).expect("the trust store can be written");
     }
 
     /// A server on these roots. It is back once the plain listeners and the socket of the API are
@@ -279,18 +288,40 @@ impl Whole<'_> {
         .unwrap_or_else(|problem| panic!("{name} {qtype} over {over:?} to {client}: {problem}"))
     }
 
-    /// Send `body` as JSON to `path` over the socket of the API. The server must answer 200. It
-    /// needs no log-in, because it trusts the user that it runs as on that socket.
-    pub fn api(&self, method: &str, path: &str, body: &str) {
+    /// Send `body` as JSON to `path` over the socket of the API, and give the JSON of the answer. The
+    /// server must answer 200.
+    pub fn api(&self, method: &str, path: &str, body: &str) -> serde_json::Value {
+        let (status, answer) = self.request(method, path, body);
+        assert_eq!(status, 200, "{method} {path} {body}: {answer}");
+        lists::json(&answer)
+    }
+
+    /// The status and the body of the answer to a request to the API. It needs no log-in, because
+    /// the server trusts the user that it runs as on that socket.
+    fn request(&self, method: &str, path: &str, body: &str) -> (u16, String) {
         let json = [("Content-Type", "application/json")];
-        let (status, head, answer) = lists::request(
-            &self.root.node.socket(),
-            method,
-            path,
-            &json,
-            body.as_bytes(),
-        );
-        assert_eq!(status, 200, "{method} {path} {body}: {head}\n{answer}");
+        let socket = self.root.node.socket();
+        let (status, _, answer) = lists::request(&socket, method, path, &json, body.as_bytes());
+        (status, answer)
+    }
+
+    /// Read the blocklist source `id` now, and give its row after that. One pass over the sources
+    /// runs at a time, and the server starts one at its start, so this asks again while another
+    /// pass runs.
+    pub fn refresh(&self, id: &str) -> serde_json::Value {
+        let path = format!("/api/blocking/sources/{id}/refresh");
+        let deadline = self.within(PASS);
+        loop {
+            let (status, answer) = self.request("POST", &path, "");
+            match status {
+                200 => return lists::json(&answer),
+                // Another pass runs, or this one takes longer than the request waits.
+                202 | 409 if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => panic!("{path}: {status} {answer}"),
+            }
+        }
     }
 
     /// Stop the server the way a supervisor does, with SIGTERM. It must end in time and with
