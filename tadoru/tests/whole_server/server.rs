@@ -394,11 +394,43 @@ impl Whole<'_> {
 
     /// The status and the body of the answer to a request to the API. It needs no log-in, because
     /// the server trusts the user that it runs as on that socket.
-    fn request(&self, method: &str, path: &str, body: &str) -> (u16, String) {
+    pub fn request(&self, method: &str, path: &str, body: &str) -> (u16, String) {
         let json = [("Content-Type", "application/json")];
         let socket = self.root.node.socket();
         let (status, _, answer) = lists::request(&socket, method, path, &json, body.as_bytes());
         (status, answer)
+    }
+
+    /// Make the first administrator of this server and log in. The answer is the header that a read
+    /// of a route sends that the user of the socket alone does not open.
+    pub fn administrator(&self) -> (&'static str, String) {
+        let token = std::fs::read_to_string(self.root.node.state().join("setup-token"))
+            .expect("the setup token of a first start");
+        let mut body = serde_json::json!({"user": "alice", "password": "a long enough passphrase"});
+        let login = body.to_string();
+        body["token"] = token.trim().into();
+        self.api("POST", "/api/setup", &body.to_string());
+        let json = [("Content-Type", "application/json")];
+        let socket = self.root.node.socket();
+        let (status, headers, answer) =
+            lists::request(&socket, "POST", "/api/session", &json, login.as_bytes());
+        assert_eq!(status, 200, "{answer}");
+        let cookie = headers
+            .lines()
+            .filter_map(|line| line.split_once(": "))
+            .find(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+            .and_then(|(_, cookie)| cookie.split(';').next())
+            .expect("a cookie");
+        ("Cookie", cookie.to_owned())
+    }
+
+    /// The JSON of the answer to a GET of `path` with the header `credential`.
+    pub fn read(&self, path: &str, credential: &(&str, String)) -> serde_json::Value {
+        let header = [(credential.0, credential.1.as_str())];
+        let socket = self.root.node.socket();
+        let (status, _, answer) = lists::request(&socket, "GET", path, &header, b"");
+        assert_eq!(status, 200, "{path}: {answer}");
+        lists::json(&answer)
     }
 
     /// Read the blocklist source `id` now, and give its row after that. One pass over the sources

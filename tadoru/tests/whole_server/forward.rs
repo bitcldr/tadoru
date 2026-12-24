@@ -61,6 +61,63 @@ fn answered_and_cached(upstream: &Upstream) {
     server.stop();
 }
 
+/// The report of the upstreams gives each forwarder a row with its own counts, with the query log
+/// off and with no address for the metrics. The first read comes before any question, and counts nothing. A caller with no login gets 401.
+/// Breaks: a report of the first upstream in each row; a server whose API has no end of the channel
+/// (503).
+#[test]
+fn each_forwarder_has_its_own_row() {
+    let names: Vec<String> = (0..8).map(|n| format!("n{n}.example.com.")).collect();
+    let table = || names.iter().map(|name| address(name, 7)).collect();
+    let first = Upstream::start(table());
+    let second = Upstream::start(table());
+    let entries = format!("{}\", \"{}", first.entry(), second.entry());
+    // A room of 64 MiB in memory is too small, so the start turns the query log off.
+    let root = Root::new(
+        "telemetry_storage = \"memory\"\ntelemetry_memory_mib = 64\n",
+        &[("server.toml", &forwarding(&entries, false))],
+    );
+    let server = root.start();
+    let (status, body) = server.request("GET", "/api/stats/upstreams", "");
+    assert_eq!(status, 401, "a caller with no login: {body}");
+    let admin = server.administrator();
+    let health = server.read("/api/health", &admin);
+    assert_eq!(health["query_log"], "off", "{health}");
+    let read = || {
+        let report = server.read("/api/stats/upstreams", &admin);
+        assert_eq!(report.get("walk"), None, "a server that forwards: {report}");
+        let rows = report["upstreams"].as_array().expect("the rows").clone();
+        assert_eq!(rows.len(), 2, "{report}");
+        for (row, upstream) in rows.iter().zip([&first, &second]) {
+            assert_eq!(row["route"], "ordinary", "{report}");
+            assert_eq!(row["upstream"], upstream.entry(), "{report}");
+            assert_eq!(row["protocol"], "udp", "{report}");
+            assert_eq!(row["state"], "in-use", "{report}");
+        }
+        (rows[0].clone(), rows[1].clone())
+    };
+    let (before, _) = read();
+    assert_eq!(before["asked"], 0, "{before}");
+    assert_eq!(before.get("p95"), None, "{before}");
+
+    // The server picks the forwarder of each question, so this asks until both had one.
+    for name in &names {
+        if !first.asked().is_empty() && !second.asked().is_empty() {
+            break;
+        }
+        let answer = server.ask(Over::Udp, name, RecordType::A);
+        assert_eq!(given(&answer), at(7), "{name}");
+    }
+    let (first_row, second_row) = read();
+    for (row, upstream) in [(&first_row, &first), (&second_row, &second)] {
+        assert_eq!(row["answered"], upstream.asked().len(), "{row}");
+        assert_eq!(row["asked"], row["answered"], "{row}");
+        assert_ne!(row["answered"], 0, "a forwarder that nobody asked: {row}");
+        assert!(row["p95"]["from_us"].is_u64(), "{row}");
+    }
+    server.stop();
+}
+
 /// A server that forwards over TLS answers from an upstream whose certificate it trusts. Where the
 /// certificate is of an unknown authority or names another host, the client gets SERVFAIL, and the
 /// upstream gets no question at all, neither over TLS nor over UDP or plain TCP. Breaks: a plain

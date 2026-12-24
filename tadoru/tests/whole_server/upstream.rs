@@ -149,6 +149,12 @@ impl Upstream {
         )
     }
 
+    /// The entry of `forwarders` that asks this upstream over UDP, which is also how a report names
+    /// it.
+    pub fn entry(&self) -> String {
+        self.address.to_string()
+    }
+
     /// A `server.toml` that forwards every question here and validates nothing.
     pub fn forwarding(&self) -> String {
         forwarding(&self.address.to_string(), false)

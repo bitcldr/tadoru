@@ -50,6 +50,7 @@ mod transfer_rules;
 mod trust_store;
 use tasks::updates;
 use tasks::zone_clock;
+mod upstream_routes;
 mod walk_base;
 mod zone_handles;
 mod zone_reach;
@@ -1929,6 +1930,7 @@ fn serve_and_stop(
                 switch: &path.switch,
                 loaded,
                 cache: routes.cache_control,
+                upstreams: routes.upstreams_control,
                 search: routes.search_control,
                 dns_client: routes.dns_client_control,
                 signatures: &reloading.signatures,
@@ -2170,7 +2172,8 @@ fn notify_client_of(
     clients(walking.sockets.clone(), Arc::clone(&walking.case_marks))
 }
 
-/// The three routes that the query path answers: the cache, the blocking search and the DNS client.
+/// The routes that the query path answers: the cache, the figures of the upstreams, the blocking
+/// search and the DNS client.
 fn spawn_routes(
     runtime: &tokio::runtime::Runtime,
     service: &DnsService,
@@ -2185,6 +2188,8 @@ fn spawn_routes(
         snapshots.deleter(),
         cache_asks,
     ));
+    let (upstreams_control, upstreams_asks) = api::upstreams::UpstreamsControl::channel();
+    runtime.spawn(upstream_routes::answer(service.clone(), upstreams_asks));
     // Each failure of a copy of the local root that the slot counts flushes the cache and tries to
     // delete the file the same way.
     let withdraws = local_root::watch_withdraws(runtime.handle(), &reloading.reload, snapshots);
@@ -2222,11 +2227,12 @@ fn spawn_routes(
         dns_client_control,
         search_control,
         withdraws,
+        upstreams_control,
         cache_control,
     }
 }
 
-/// What [`spawn_routes`] made: the ends of the three routes that `run` gives the API.
+/// What [`spawn_routes`] made: the ends of the routes that `run` gives the API.
 ///
 /// The fields are in the reverse order of their making, for the drop order: a struct drops its
 /// fields in the order of their declaration, and the start dropped these values, as its locals,
@@ -2240,6 +2246,8 @@ struct Routes {
     /// The failures of a copy of the local root that the slot counts, and the last one whose file
     /// the loop deleted.
     withdraws: local_root::Withdraws,
+    /// The end of the route of the upstreams.
+    upstreams_control: api::upstreams::UpstreamsControl,
     /// The end of the two cache routes.
     cache_control: api::cache::CacheControl,
 }
@@ -3666,6 +3674,8 @@ struct Parts<'a> {
     loaded: blocklist_sources::ArrivedAt,
     /// The API's end of the channel the cache routes travel over.
     cache: api::cache::CacheControl,
+    /// The API's end of the channel the reads of the upstreams travel over.
+    upstreams: api::upstreams::UpstreamsControl,
     /// The API's end of the channel the blocking search travels over.
     search: api::search::SearchControl,
     /// The API's end of the channel of the DNS client.
@@ -3728,6 +3738,7 @@ async fn run(
         switch,
         loaded,
         cache,
+        upstreams,
         search,
         dns_client,
         signatures,
@@ -3829,8 +3840,7 @@ async fn run(
         }),
         switch: Arc::clone(switch),
         cache: Some(cache),
-        // No task answers the figures of the upstreams yet, so the route answers 503.
-        upstreams: None,
+        upstreams: Some(upstreams),
         search: Some(search),
         dns_client: Some(dns_client),
         signatures: Some(Arc::clone(signatures)),

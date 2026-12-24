@@ -660,6 +660,37 @@ These alerts catch what goes wrong most often:
 [Reading a list now, and taking one this server refused](blocking.md#reading-a-list-now-and-taking-one-this-server-refused) says more about the blocklist numbers.
 [Encrypted DNS](encrypted-dns.md) says more about the numbers of the encrypted transports.
 
+## How each upstream does now
+
+`GET /api/stats/upstreams` shows how each upstream did in the last hour. It needs no Prometheus, no
+`metrics_listen` and no query log. Every role reads it:
+
+```bash
+curl -s --unix-socket $S -H "$A" http://localhost/api/stats/upstreams
+```
+
+[Management API](api.md) sets `$S` and `$A`. The answer has one row for each upstream of
+`forwarders` and of each `[[forward]]`. `upstream` and `protocol` are labels of the metrics. `route`
+is a label of `dns_upstream_rests_total` and `dns_upstream_suspects_total` alone.
+`dns_upstream_chosen_total` and `dns_upstream_duration_seconds` have no `route`, so they add up an
+upstream that is in two routes.
+
+- `asked` counts the attempts, and it is the sum of `answered`, `failed` and `dropped`. An attempt
+  with a known result counts, also where a bound on the queries stops the retry after it.
+- `p50` and `p95` are bands of time. Half of the usable replies took no longer than `p50`, and 95 in
+  100 took no longer than `p95`. A failed attempt has no time, so read `failed` beside them.
+- `state` is `in-use`, `suspect` or `resting`. The server asks a resting upstream after the others,
+  so `failed` can stay at 0 while that upstream is down.
+- `since` is where the counts start. The server keeps them in memory, so a restart empties them. A
+  reload keeps the counts of an upstream that stays in its route with nothing about it changed. A
+  new address, protocol, server name, path or proxy starts its counts again.
+
+With `forwarder_concurrency = 2`, the server asks two upstreams at once and drops the slower one
+where the first answer is good. A dropped attempt has no time. So where `dropped` is high,
+the upstream is slower than its `p50` and `p95` say.
+
+A few answers make both bands jump. `answered` says how many answers they stand for.
+
 ## Every metric
 
 A counter only goes up, and its name ends in `_total`. A gauge says a value now. A histogram counts
