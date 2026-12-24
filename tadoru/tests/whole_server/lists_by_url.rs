@@ -75,7 +75,10 @@ fn a_list_by_url_blocks_and_outlives_a_failed_fetch() {
 
     publisher.publish("/ads.txt", "\"two\"", "kept.example.org\nnew.example.org\n");
     let row = server.refresh("ads");
-    assert_eq!(ended(&row), ("read", None), "{row}");
+    // The first pass of the server can also start after the refresh above and read this text first.
+    // This refresh then ends in `unchanged`, and the names below say which text the server holds.
+    let end = ended(&row);
+    assert!(matches!(end, ("read" | "unchanged", None)), "{row}");
     assert_eq!(ask("kept.example.org."), blocked, "the second text");
     assert_eq!(ask("new.example.org."), blocked, "the second text");
     assert_eq!(ask("gone.example.org."), at(7), "not in the second text");
