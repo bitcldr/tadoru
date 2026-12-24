@@ -211,6 +211,28 @@ impl Image {
         }
     }
 
+    /// What a start of the log can tell of this image: each path, its bytes, and its inode, so each
+    /// name of one file. No start reads a `.new` of a segment: it takes the name and the blocks of
+    /// the file, then deletes it, leaves it to a backup, or cuts it to nothing before a write. So a
+    /// `.new` counts by its blocks alone.
+    pub(crate) fn as_a_start_reads(&self) -> Vec<(String, Entry, Option<Id>)> {
+        let page = usize::try_from(SECTOR).unwrap();
+        self.tree
+            .iter()
+            .map(|(path, entry)| {
+                let entry = match entry {
+                    Entry::File(bytes)
+                        if path.starts_with("telemetry/log/") && path.ends_with(".seg.new") =>
+                    {
+                        Entry::File(vec![0; bytes.len().div_ceil(page)])
+                    }
+                    entry => entry.clone(),
+                };
+                (path.clone(), entry, self.inodes.get(path).copied())
+            })
+            .collect()
+    }
+
     /// The commits of the part before the cut. Each one, and none, is a state of the part that
     /// can stand beside the files.
     pub(crate) fn commits(&self) -> &[String] {

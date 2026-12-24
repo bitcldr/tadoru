@@ -342,7 +342,8 @@ fn images_of_a_start(
 
 /// The crash images of the start `first` on the files that `setup` writes, each followed by the
 /// starts `then` in their order, with the same seal. `check` runs after each of them, with its
-/// place in `then`. The count of images.
+/// place in `then`. An image that a start cannot tell from one before it counts, and runs no start.
+/// The count of images.
 fn images_of_starts(
     setup: impl FnOnce(&std::path::Path, &Tree),
     covered: Option<crate::frame::Position>,
@@ -360,7 +361,12 @@ fn images_of_starts(
     let from = recorder.mark();
     drop(begin(&tree, first.now, covered));
     let mut count = 0;
+    let mut seen = BTreeSet::new();
     recorder.each_image(from, &mut |image: &Image| {
+        count += 1;
+        if !seen.insert(image.as_a_start_reads()) {
+            return;
+        }
         let copy = tempfile::tempdir().unwrap();
         image.write_to(copy.path()).unwrap();
         for (n, run) in then.iter().enumerate() {
@@ -368,7 +374,6 @@ fn images_of_starts(
             let log = begin(&tree, run.now, covered);
             check(image, &tree, &log, n);
         }
-        count += 1;
     });
     count
 }
