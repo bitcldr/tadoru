@@ -118,7 +118,9 @@ pub use ports::PortSet;
 pub use priming::{DEFAULT_RETRY_FLOOR, PrimingError, ROOT_HINTS, Refused, primed};
 pub use proxy::ProxyPassword;
 pub use request::{Recursion, Request, Sending};
-pub use resolution::{Candidate, Entrant, Race, Resolution, RetryPolicy, is_failure_code};
+pub use resolution::{
+    Candidate, Entrant, Race, RaceFailure, Resolution, RetryPolicy, fallback, is_failure_code,
+};
 pub use selection::{Family, ServerHealth};
 pub use serial_time::{SerialTime, Window};
 pub use signature::{CryptoBudget, CryptoLimits, Expansion, Unverified, Verified};

@@ -11,9 +11,11 @@
 //! apply. A deadline states the worst case directly.
 
 mod race;
+mod rank;
 mod schedule;
 
 pub use race::{Candidate, Entrant, Race};
+pub use rank::{RaceFailure, fallback};
 
 use std::time::Duration;
 

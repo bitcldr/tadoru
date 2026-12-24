@@ -7,7 +7,6 @@ use crate::chase::{
     upstream_of_walk, without_unread_bindings, without_volunteered,
 };
 use crate::policy::Policy;
-use crate::rank::{RaceFailure, fallback};
 use crate::route::{RouteKind, RouteWalk};
 use crate::stop::Clock;
 use crate::{
@@ -18,7 +17,10 @@ use cache::Cache;
 use dns_proto::{Message, Name, Question, Rcode, RecordType, Ttl};
 use metrics::counter;
 use query_log::Source;
-use resolver::{Request, Resolution, Spend, Upstream, UpstreamHealth, cacheable, offer_of};
+use resolver::{
+    RaceFailure, Request, Resolution, Spend, Upstream, UpstreamHealth, cacheable, fallback,
+    offer_of,
+};
 use std::sync::Arc;
 use std::time::Instant;
 use tadoru_core::{Generation, RecordSet, Via};

@@ -3,7 +3,7 @@
 /// Why a judged reply fails, so the rank of a race where no candidate passes reads the cause and
 /// not the code of the answer, which is SERVFAIL for most of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RaceFailure<U> {
+pub enum RaceFailure<U> {
     /// A share of the budget that an earlier half or candidate reduced ran out: `spent()`.
     Spent,
     /// Validation found the reply Bogus.
@@ -48,7 +48,7 @@ impl<U> RaceFailure<U> {
 ///
 /// Two of one rank go to the earlier. The rank reads the cause and not the code, so two SERVFAIL
 /// answers of different causes rank apart.
-pub(crate) fn fallback<U>(failed: &[RaceFailure<U>]) -> Option<usize> {
+pub fn fallback<U>(failed: &[RaceFailure<U>]) -> Option<usize> {
     failed
         .iter()
         .enumerate()
