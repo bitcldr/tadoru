@@ -4139,6 +4139,8 @@ mod publish_job {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
+    use sha2::Digest as _;
+
     use super::{block_after, jobs, release_workflow, root, steps};
 
     /// The text of the job `publish`.
@@ -4226,8 +4228,8 @@ mod publish_job {
             .expect("a number of minutes")
     }
 
-    /// `publish` needs the tests, runs on a hosted runner, holds two write permissions and no more,
-    /// and is the one writer of its job group.
+    /// `publish` needs the tests, runs on a hosted runner, holds the two write permissions and the
+    /// two of the attestations and no more, and is the one writer of its job group.
     #[test]
     fn publish_runs_after_the_tests_as_the_one_writer() {
         let job = job();
@@ -4245,7 +4247,7 @@ mod publish_job {
         let text = format!("  publish:\n{job}");
         assert_eq!(
             block_after(&text, "    permissions:", 4),
-            "contents: write packages: write"
+            "contents: write packages: write id-token: write attestations: write"
         );
         assert_eq!(
             block_after(&text, "    concurrency:", 4),
@@ -4280,8 +4282,8 @@ mod publish_job {
             .collect();
         assert_eq!(
             uses.len(),
-            3,
-            "publish downloads the plan, the helper and the payload"
+            5,
+            "publish downloads the plan, the helper and the payload, and makes two statements"
         );
         // The actions of `plan` and `build` make the helper and the payload that publish runs,
         // so every action of the workflow is pinned, not only those of publish.
@@ -4337,8 +4339,12 @@ mod publish_job {
                 "Download the helper",
                 "Download the payload",
                 "Check the helper",
+                "Check the commit",
                 "Log in to the registry",
                 "Publish the draft",
+                "Attest the files",
+                "Attest the image",
+                "Check the statements",
                 "Publish the release",
                 "Remove the login",
             ]
@@ -4470,19 +4476,19 @@ mod publish_job {
         let payload = 15 * 60;
         let assets = assets();
         // The first read, and per write its guard read, its wait, the write and the read after it.
+        // The draft stage writes the draft and its assets, and the final stage the image.
         let start = first;
         let draft = start
             + (settle + first + settle + json + settle)
             + assets * (3 * settle + json)
-            + assets * (3 * settle + upload)
-            + (2 * settle + push);
-        let said = format!("(120 + 1200 + 120): {draft} s, and 15 minutes");
+            + assets * (3 * settle + upload);
+        let said = format!("SHA256SUMS: {draft} s,");
         assert!(
             release_workflow().contains(&said),
             "the comment beside Publish the draft does not give the sum {draft} s"
         );
-        // The publication, and the check after it.
-        let release = start + (3 * settle + json) + settle;
+        // The image, the publication, and the check after it.
+        let release = start + (2 * settle + push) + (3 * settle + json) + settle;
         let said = format!("the check 120 s: {release} s, and 15 minutes");
         assert!(
             release_workflow().contains(&said),
@@ -4511,7 +4517,6 @@ mod publish_job {
         );
     }
 
-    const SUMS: &str = "1111111111111111111111111111111111111111111111111111111111111111";
     const DIGEST: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
     const GH_NEW: &str =
         "gh version 2.104.0 (2026-11-10)\nhttps://github.com/cli/cli/releases/tag/v2.104.0";
@@ -4573,7 +4578,31 @@ esac
     const FAKE_CURL: &str = "#!/bin/sh\necho \"curl $*\" >> \"$FAKE/log\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\ncp \"$FAKE_TARBALL\" \"$out\"\n";
     /// GNU `stat` for the check of skopeo: its owner and its mode come from `FAKE_STAT`.
     const FAKE_STAT: &str = "#!/bin/sh\ncase \"$1\" in\n--version) echo 'stat (GNU coreutils) 9.4' ;;\n*) echo \"$FAKE_STAT\" ;;\nesac\n";
-    const FAKE_HELPER: &str = "#!/bin/sh\necho \"helper $*\" >> \"$FAKE/log\"\necho \"sees-helper SEES tmp=$TMPDIR\" >> \"$FAKE/log\"\ncase \"$4\" in\ndraft) echo next=publish ;;\nfinal) echo \"$FAKE_VERIFIED\"; exit \"${FAKE_FINAL_EXIT:-0}\" ;;\nesac\n";
+    const FAKE_HELPER: &str = "#!/bin/sh\necho \"helper $*\" >> \"$FAKE/log\"\necho \"sees-helper SEES tmp=$TMPDIR\" >> \"$FAKE/log\"\n[ \"$2\" = check-statements ] && exit \"${FAKE_STATEMENTS_EXIT:-0}\"\ncase \"$4\" in\ndraft) echo next=publish ;;\nfinal) echo \"$FAKE_VERIFIED\"; exit \"${FAKE_FINAL_EXIT:-0}\" ;;\nesac\n";
+    /// The commit of the run and of the plan.
+    const COMMIT: &str = "3333333333333333333333333333333333333333";
+    /// The version of the plan of the fake run.
+    const VERSION: &str = "0.1.0-alpha.7";
+    /// The files of the payload that the statements name, with their bytes.
+    const PAYLOAD_FILES: [(&str, &str); 3] = [
+        ("tadoru-0.1.0-alpha.7-linux-amd64.tar.gz", "amd64"),
+        ("tadoru-0.1.0-alpha.7-linux-arm64.tar.gz", "arm64"),
+        ("tadoru-install.sh", "#!/bin/sh\n"),
+    ];
+    /// The macOS archive of the payload, where the plan names one.
+    const MACOS_FILE: (&str, &str) = ("tadoru-0.1.0-alpha.7-macos-arm64.tar.gz", "macos");
+
+    /// Writes `files` and their `SHA256SUMS` into `dir`, and gives the SHA-256 of that list.
+    fn write_payload(dir: &Path, files: &[(&str, &str)]) -> String {
+        let mut sums = String::new();
+        for (name, text) in files {
+            write(&dir.join(name), text, 0o644);
+            let digest = format!("{:x}", sha2::Sha256::digest(text.as_bytes()));
+            sums.push_str(&format!("{digest}  {name}\n"));
+        }
+        write(&dir.join("SHA256SUMS"), &sums, 0o644);
+        format!("{:x}", sha2::Sha256::digest(sums.as_bytes()))
+    }
 
     impl Runner {
         /// A runner where every gate passes, or None where a host other than Linux lacks a GNU
@@ -4618,6 +4647,7 @@ esac
             write(&fake.join("log"), "", 0o644);
             write(&fake.join("helper"), &sees(FAKE_HELPER), 0o644);
             std::fs::create_dir(dir.path().join("temp")).expect("the runner's temp");
+            let sums_digest = write_payload(&fake.join("payload"), &PAYLOAD_FILES);
             // The release of gh that the step installs, with a fake gh of the wanted version.
             let tree = dir.path().join("tree");
             write(
@@ -4660,8 +4690,14 @@ esac
                 ("REGISTRY_USER", "owner".to_owned()),
                 ("REGISTRY_PASSWORD", "the-token".to_owned()),
                 ("GH_TOKEN", "the-token".to_owned()),
-                ("SUMS", SUMS.to_owned()),
+                ("SUMS", sums_digest),
                 ("IMAGE_DIGEST", DIGEST.to_owned()),
+                ("INHERIT_GITHUB_SHA", COMMIT.to_owned()),
+                ("PLANNED", COMMIT.to_owned()),
+                ("VERSION", VERSION.to_owned()),
+                ("MACOS", "false".to_owned()),
+                ("FILES_BUNDLE", format!("{temp}/files.bundle")),
+                ("IMAGE_BUNDLE", format!("{temp}/image.bundle")),
             ] {
                 runner.vars.insert(name.to_owned(), value);
             }
@@ -4671,6 +4707,15 @@ esac
         fn set(&mut self, name: &str, value: &str) -> &mut Self {
             self.vars.insert(name.to_owned(), value.to_owned());
             self
+        }
+
+        /// Adds the macOS archive to the payload that the build job hands on, and to its sums. The
+        /// plan of the run stays as it is.
+        fn with_macos_archive(&mut self) {
+            let mut files = PAYLOAD_FILES.to_vec();
+            files.insert(2, MACOS_FILE);
+            let sums = write_payload(&self.path("fake/payload"), &files);
+            self.set("SUMS", &sums);
         }
 
         fn path(&self, name: &str) -> PathBuf {
@@ -4709,7 +4754,7 @@ esac
                 "Download the plan" => {
                     let plan = format!(
                         "{{\n  \"sha\": \"{}\",\n  \"helper_sha256\": \"{}\"\n}}\n",
-                        "3".repeat(40),
+                        self.vars.get("PLAN_SHA").map_or(COMMIT, String::as_str),
                         self.sha256(&self.path("fake/helper"))
                     );
                     write(&temp.join("release-plan/plan.json"), &plan, 0o644);
@@ -4719,7 +4764,20 @@ esac
                     write(&temp.join("release-helper/xtask"), &helper, 0o644);
                 }
                 "Download the payload" => {
-                    std::fs::create_dir_all(temp.join("release-payload")).expect("the payload");
+                    let payload = temp.join("release-payload");
+                    std::fs::create_dir_all(&payload).expect("the payload");
+                    for entry in std::fs::read_dir(self.path("fake/payload")).expect("the fake") {
+                        let entry = entry.expect("an entry");
+                        std::fs::copy(entry.path(), payload.join(entry.file_name()))
+                            .expect("a copy");
+                    }
+                }
+                // The attestation steps are actions of GitHub. The fake logs where they run.
+                "Attest the files" | "Attest the image" => {
+                    let log = self.path("fake/log");
+                    let mut text = std::fs::read_to_string(&log).expect("the log");
+                    text.push_str(&format!("attest {name}\n"));
+                    std::fs::write(&log, text).expect("the log");
                 }
                 other => panic!("no fake of the action of {other}"),
             }
@@ -4821,10 +4879,20 @@ esac
         }
     }
 
-    fn stage(stage: &str, temp: &Path) -> String {
+    fn stage(stage: &str, runner: &Runner) -> String {
         format!(
-            "release publish --stage {stage} --plan {t}/release-plan/plan.json --payload {t}/release-payload --sums {SUMS} --image-digest {DIGEST}",
-            t = temp.display()
+            "release publish --stage {stage} --plan {t}/release-plan/plan.json --payload {t}/release-payload --sums {sums} --image-digest {DIGEST}",
+            t = runner.temp().display(),
+            sums = runner.vars["SUMS"],
+        )
+    }
+
+    /// The call of the helper that checks the two statements.
+    fn statements(runner: &Runner) -> String {
+        format!(
+            "release check-statements --plan {t}/release-plan/plan.json --payload {t}/release-payload --sums {sums} --image-digest {DIGEST} --files {t}/files.bundle --image {t}/image.bundle",
+            t = runner.temp().display(),
+            sums = runner.vars["SUMS"],
         )
     }
 
@@ -4835,7 +4903,11 @@ esac
         let temp = runner.temp();
         assert_eq!(
             runner.helper(),
-            [stage("draft", &temp), stage("final", &temp)]
+            [
+                stage("draft", &runner),
+                statements(&runner),
+                stage("final", &runner)
+            ]
         );
         let log = runner.log();
         assert_eq!(log.matches("curl ").count(), 1, "{log}");
@@ -4873,6 +4945,395 @@ esac
         };
         runner.set("FAKE_FINAL_EXIT", "1");
         assert_eq!(runner.job().as_deref(), Some("Publish the release"));
+    }
+
+    /// The text of a workflow outside its jobs, and each job with its body, by the indent of the
+    /// YAML: a job is a key at the indent of the first key under `jobs:`, whatever its width, with
+    /// its quotes taken away.
+    fn workflow_jobs(text: &str) -> (String, Vec<(String, String)>) {
+        let mut top = String::new();
+        let mut jobs: Vec<(String, String)> = Vec::new();
+        let mut inside = false;
+        let mut indent = None;
+        for line in text.lines() {
+            let trimmed = line.trim_start();
+            let width = line.len() - trimmed.len();
+            let blank = trimmed.is_empty() || trimmed.starts_with('#');
+            if !blank && width == 0 {
+                inside = trimmed.trim_end() == "jobs:";
+                indent = None;
+                top.push_str(line);
+                top.push('\n');
+                continue;
+            }
+            if !inside || blank {
+                if !inside {
+                    top.push_str(line);
+                    top.push('\n');
+                }
+                continue;
+            }
+            let at = *indent.get_or_insert(width);
+            if width == at {
+                // A job may stand on its line in full, as `name: { permissions: ... }`: what
+                // follows its colon is its body.
+                let (key, rest) = trimmed.split_once(':').unwrap_or((trimmed, ""));
+                let mut body = rest.trim().to_owned();
+                if !body.is_empty() {
+                    body.push('\n');
+                }
+                jobs.push((key.trim().trim_matches(['"', '\'']).to_owned(), body));
+            } else if let Some((_, body)) = jobs.last_mut() {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        (top, jobs)
+    }
+
+    /// The faults of the permissions of the OIDC token and of the attestations in the workflows of
+    /// `dir`: each file `.yml` or `.yaml`, a permission `write-all` anywhere, and either key outside
+    /// the job `publish` of `release.yml`.
+    fn token_faults(dir: &Path) -> Vec<String> {
+        let mut faults = Vec::new();
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .expect("the workflows")
+            .map(|entry| entry.expect("an entry").path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|ext| ext == "yml" || ext == "yaml")
+            })
+            .collect();
+        files.sort();
+        assert!(!files.is_empty(), "no workflow in {}", dir.display());
+        for path in files {
+            let name = path
+                .file_name()
+                .expect("a name")
+                .to_string_lossy()
+                .into_owned();
+            let text = std::fs::read_to_string(&path).expect("a workflow");
+            if text.contains("write-all") {
+                faults.push(format!("{name} gives write-all"));
+            }
+            // A key counts wherever it stands on a line that is not a comment: in a block of
+            // permissions, or in an inline map such as `permissions: { id-token: write }`.
+            // The key is read with its quotes taken away and no space before its colon, so
+            // `"id-token": write` and `'attestations' : write` count as the plain keys.
+            let names = |text: &str, key: &str| {
+                text.lines()
+                    .map(str::trim)
+                    .filter(|line| !line.starts_with('#'))
+                    .map(|line| {
+                        let bare: String =
+                            line.chars().filter(|c| *c != '"' && *c != '\'').collect();
+                        let mut plain = bare.replace(" :", ":");
+                        while plain.contains(" :") {
+                            plain = plain.replace(" :", ":");
+                        }
+                        plain
+                    })
+                    .any(|line| line.contains(key))
+            };
+            let (top, jobs) = workflow_jobs(&text);
+            for permission in ["id-token:", "attestations:"] {
+                if names(&top, permission) {
+                    faults.push(format!("{name} gives {permission} to every job"));
+                }
+                for (job, body) in &jobs {
+                    let holds = names(body, permission);
+                    if holds != (name == "release.yml" && job == "publish") {
+                        faults.push(format!("{name}: the job {job} and {permission}"));
+                    }
+                }
+            }
+        }
+        faults
+    }
+
+    /// Only `publish` may ask for an OIDC token or write an attestation: a token of the wider
+    /// workflow would let a job of the build or the tests make a statement. Every workflow file
+    /// counts, a new one too.
+    #[test]
+    fn only_publish_mints_a_token_and_writes_attestations() {
+        let dir = root().join(".github/workflows");
+        assert_eq!(token_faults(&dir), Vec::<String>::new());
+        // A new workflow that gives the token to a job of its own, or write-all, is caught.
+        let copy = tempfile::tempdir().expect("a directory");
+        for entry in std::fs::read_dir(&dir).expect("the workflows") {
+            let entry = entry.expect("an entry");
+            std::fs::copy(entry.path(), copy.path().join(entry.file_name())).expect("a copy");
+        }
+        std::fs::write(
+            copy.path().join("extra.yaml"),
+            "name: Extra\non: push\npermissions: write-all\njobs:\n  sneak:\n    runs-on: ubuntu-24.04\n    permissions:\n      id-token: write\n    steps:\n      - run: true\n  inline:\n    runs-on: ubuntu-24.04\n    permissions: { contents: read, attestations: write }\n    steps:\n      - run: true\n  quoted:\n    runs-on: ubuntu-24.04\n    permissions:\n      \"id-token\" : write\n    steps:\n      - run: true\n  single:\n    runs-on: ubuntu-24.04\n    permissions: { 'attestations': write }\n    steps:\n      - run: true\n",
+        )
+        .expect("a workflow");
+        // The same faults in a workflow whose jobs stand four spaces in.
+        std::fs::write(
+            copy.path().join("deep.yml"),
+            "name: Deep\non: push\njobs:\n    deep:\n        runs-on: ubuntu-24.04\n        permissions:\n            id-token: write\n        steps:\n            - run: true\n    \"flat\":\n        runs-on: ubuntu-24.04\n        permissions: { attestations: write }\n        steps:\n            - run: true\n    whole: { runs-on: ubuntu-24.04, permissions: { id-token: write }, steps: [{ run: true }] }\n",
+        )
+        .expect("a workflow");
+        let faults = token_faults(copy.path());
+        assert!(
+            faults.contains(&"extra.yaml gives write-all".to_owned()),
+            "{faults:?}"
+        );
+        assert!(
+            faults.contains(&"extra.yaml: the job sneak and id-token:".to_owned()),
+            "{faults:?}"
+        );
+        assert!(
+            faults.contains(&"extra.yaml: the job inline and attestations:".to_owned()),
+            "{faults:?}"
+        );
+        assert!(
+            faults.contains(&"extra.yaml: the job quoted and id-token:".to_owned()),
+            "{faults:?}"
+        );
+        assert!(
+            faults.contains(&"extra.yaml: the job single and attestations:".to_owned()),
+            "{faults:?}"
+        );
+        for fault in [
+            "deep.yml: the job deep and id-token:",
+            "deep.yml: the job flat and attestations:",
+            "deep.yml: the job whole and id-token:",
+        ] {
+            assert!(faults.contains(&fault.to_owned()), "{fault}: {faults:?}");
+        }
+    }
+
+    /// The order of the steps around the statements: the check of the commit before the login and
+    /// any write, the draft, the two statements and their check, and only then the final stage,
+    /// which pushes the image and publishes. None of these steps runs on a condition or goes on
+    /// after a failure, so a step that fails stops the final stage.
+    #[test]
+    fn the_attestations_come_before_the_final_stage() {
+        let job = job();
+        let names = names(&job);
+        let at = |name: &str| {
+            names
+                .iter()
+                .position(|found| found == name)
+                .unwrap_or_else(|| panic!("publish has no step {name}"))
+        };
+        let order = [
+            "Check the helper",
+            "Check the commit",
+            "Log in to the registry",
+            "Publish the draft",
+            "Attest the files",
+            "Attest the image",
+            "Check the statements",
+            "Publish the release",
+        ];
+        for pair in order.windows(2) {
+            assert!(
+                at(pair[0]) < at(pair[1]),
+                "{} does not come before {}",
+                pair[0],
+                pair[1]
+            );
+        }
+        for name in &order[1..] {
+            let found = step(&job, name);
+            for word in ["if:", "continue-on-error:"] {
+                assert!(
+                    !found.lines().any(|line| line.trim().starts_with(word)),
+                    "{name} has {word}"
+                );
+            }
+        }
+    }
+
+    /// The `with` block of the action step `name`, its lines as the file writes them, trimmed.
+    fn with(job: &str, name: &str) -> Vec<String> {
+        let step = step(job, name);
+        let lines: Vec<&str> = step.lines().collect();
+        let at = lines
+            .iter()
+            .position(|line| line.trim() == "with:")
+            .unwrap_or_else(|| panic!("{name} has no with"));
+        lines[at + 1..]
+            .iter()
+            .take_while(|line| line.starts_with("          "))
+            .map(|line| line.trim().to_owned())
+            .collect()
+    }
+
+    /// The line of the macOS archive in the statement of the files: empty where the plan names none.
+    const MACOS_SUBJECT: &str = "${{ needs.plan.outputs.macos == 'true' && format('{0}/release-payload/tadoru-{1}-macos-arm64.tar.gz', runner.temp, needs.plan.outputs.version) || '' }}";
+
+    /// The statement of the files names each asset of the helper and nothing else, and the
+    /// statement of the image names the image of the plan by the digest of the build, and stays
+    /// out of the registry. The check of the statements reads both.
+    #[test]
+    fn the_attestations_name_each_asset() {
+        let job = job();
+        let build = std::fs::read_to_string(root().join("xtask/src/build.rs")).expect("build.rs");
+        assert!(build.contains("pub const SCRIPT: &str = \"tadoru-install.sh\";"));
+        let payload = "${{ runner.temp }}/release-payload/";
+        let version = "${{ needs.plan.outputs.version }}";
+        let files = with(&job, "Attest the files");
+        assert_eq!(
+            files,
+            [
+                "subject-path: |".to_owned(),
+                format!("{payload}tadoru-{version}-linux-amd64.tar.gz"),
+                format!("{payload}tadoru-{version}-linux-arm64.tar.gz"),
+                MACOS_SUBJECT.to_owned(),
+                format!("{payload}tadoru-install.sh"),
+                format!("{payload}SHA256SUMS"),
+            ]
+        );
+        assert_eq!(
+            with(&job, "Attest the image"),
+            [
+                "subject-name: ${{ needs.plan.outputs.image }}",
+                "subject-digest: ${{ needs.build.outputs.image-digest }}",
+                "push-to-registry: false",
+            ]
+        );
+        for (name, id) in [
+            ("Attest the files", "attest-files"),
+            ("Attest the image", "attest-image"),
+        ] {
+            let found = step(&job, name);
+            assert!(
+                found.lines().any(|line| line.trim() == format!("id: {id}")),
+                "{name} has no id {id}"
+            );
+            assert!(
+                found.contains("uses: actions/attest-build-provenance@"),
+                "{name} runs another action"
+            );
+        }
+        let env = step_env(&step(&job, "Check the statements"));
+        for (variable, value) in [
+            (
+                "FILES_BUNDLE",
+                "${{ steps.attest-files.outputs.bundle-path }}",
+            ),
+            (
+                "IMAGE_BUNDLE",
+                "${{ steps.attest-image.outputs.bundle-path }}",
+            ),
+            ("SUMS", "${{ needs.build.outputs.sums }}"),
+            ("IMAGE_DIGEST", "${{ needs.build.outputs.image-digest }}"),
+        ] {
+            assert!(
+                env.contains(&(variable.to_owned(), value.to_owned())),
+                "Check the statements lacks {variable}"
+            );
+        }
+        let script = script(&step(&job, "Check the statements"));
+        assert!(script.contains("--files \"$FILES_BUNDLE\" --image \"$IMAGE_BUNDLE\""));
+    }
+
+    /// No action is pinned to a placeholder of zeros, so the workflow never lands with an action
+    /// that GitHub cannot find.
+    #[test]
+    fn no_action_waits_for_its_pin() {
+        let placeholder = format!("@{} #", "0".repeat(40));
+        for line in release_workflow().lines() {
+            assert!(
+                !line.contains(&placeholder),
+                "release.yml still pins a placeholder: {}",
+                line.trim()
+            );
+        }
+    }
+
+    /// "Check the commit" stops the job before any write where the commit of the run, of the plan
+    /// job or of plan.json differs, where SHA256SUMS is not the one of the build, or where a file
+    /// of the payload is not the one that SHA256SUMS lists.
+    #[test]
+    fn a_run_of_another_commit_stops_before_any_write() {
+        let other = "4444444444444444444444444444444444444444";
+        type Change = dyn Fn(&mut Runner);
+        let cases: [(&str, &Change); 9] = [
+            ("another GITHUB_SHA", &|runner| {
+                runner.set("INHERIT_GITHUB_SHA", other);
+            }),
+            ("another planned commit", &|runner| {
+                runner.set("PLANNED", other);
+            }),
+            ("another sha in plan.json", &|runner| {
+                runner.set("PLAN_SHA", other);
+            }),
+            ("another SHA256SUMS", &|runner| {
+                runner.set("SUMS", &"5".repeat(64));
+            }),
+            ("a changed archive", &|runner| {
+                let file = runner.path("fake/payload/tadoru-0.1.0-alpha.7-linux-arm64.tar.gz");
+                std::fs::write(file, "other bytes").expect("write");
+            }),
+            ("another version", &|runner| {
+                runner.set("VERSION", "0.1.0-alpha.8");
+            }),
+            ("a macOS archive of the plan alone", &|runner| {
+                runner.set("MACOS", "true");
+            }),
+            ("a macOS archive that the plan does not name", &|runner| {
+                runner.with_macos_archive();
+            }),
+            ("a plan job with no word on macOS", &|runner| {
+                runner.set("MACOS", "");
+            }),
+        ];
+        for (case, change) in cases {
+            let Some(mut runner) = Runner::new() else {
+                return;
+            };
+            change(&mut runner);
+            assert_eq!(runner.job().as_deref(), Some("Check the commit"), "{case}");
+            assert!(runner.helper().is_empty(), "{case}: the helper ran");
+            assert!(!runner.log().contains("attest "), "{case}: a statement");
+            assert!(
+                !runner.log().contains("skopeo login"),
+                "{case}: the login ran"
+            );
+        }
+    }
+
+    /// A payload with the macOS archive passes where the plan names it.
+    #[test]
+    fn a_payload_with_the_macos_archive_of_the_plan_is_published() {
+        let Some(mut runner) = Runner::new() else {
+            return;
+        };
+        runner.with_macos_archive();
+        runner.set("MACOS", "true");
+        assert_eq!(runner.job(), None);
+        assert_eq!(runner.helper().len(), 3);
+    }
+
+    /// A check of the statements that fails stops the job before the final stage: no image and
+    /// no publication.
+    #[test]
+    fn a_failed_check_of_the_statements_publishes_nothing() {
+        let Some(mut runner) = Runner::new() else {
+            return;
+        };
+        runner.set("FAKE_STATEMENTS_EXIT", "1");
+        assert_eq!(runner.job().as_deref(), Some("Check the statements"));
+        assert_eq!(
+            runner.helper(),
+            [stage("draft", &runner), statements(&runner)]
+        );
+        let log = runner.log();
+        let first = log
+            .find("attest Attest the files")
+            .expect("the statement of the files");
+        let second = log
+            .find("attest Attest the image")
+            .expect("the statement of the image");
+        let draft = log
+            .find("helper release publish --stage draft")
+            .expect("the draft");
+        assert!(draft < first && first < second, "{log}");
     }
 
     #[test]
@@ -4917,7 +5378,11 @@ esac
                 .filter(|line| line.starts_with("sees-helper "))
                 .map(str::to_owned)
                 .collect();
-            assert_eq!(seen.len(), 2, "{answer}");
+            assert_eq!(
+                seen.len(),
+                3,
+                "two stages and the check of the statements: {answer}"
+            );
             assert!(seen.iter().all(|line| line.contains(&gh)), "{seen:?}");
         }
     }
@@ -5016,6 +5481,7 @@ esac
             step(&plan, "Plan the release"),
             step(&publish, "Log in to the registry"),
             step(&publish, "Publish the draft"),
+            step(&publish, "Check the statements"),
             step(&publish, "Publish the release"),
         ];
         let unset = |step: &str| {
@@ -5155,7 +5621,11 @@ esac
             .filter(|(who, _)| *who == "sees-skopeo" || *who == "sees-helper")
             .map(|(_, rest)| rest.to_owned())
             .collect();
-        assert_eq!(seen.len(), 3, "the login and two stages");
+        assert_eq!(
+            seen.len(),
+            4,
+            "the login, two stages and the check of the statements"
+        );
         for line in seen {
             assert!(line.starts_with(&want), "{line}");
         }

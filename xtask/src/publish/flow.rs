@@ -12,13 +12,13 @@ use crate::plan::Plan;
 use crate::publication::{Expected, ImageTag, On, Step, UPLOADED, decide, verify};
 use crate::publish::write::{self, Sent};
 
-/// The two stages of `release publish`. Between them, once the repository is public, the
-/// attestation steps of the workflow run.
+/// The two stages of `release publish`. Between them, the attestation steps of the workflow run, so
+/// nothing is public before its statements exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Stage {
-    /// The draft, its assets and the image. Never a publication.
+    /// The draft and its assets, which no person sees yet. Never the image, never a publication.
     Draft,
-    /// The publication alone, then the check.
+    /// The image to the registry and the publication, then the check.
     Final,
 }
 
@@ -55,9 +55,11 @@ pub fn publish(reader: &mut Reader<'_, '_>, job: &Job<'_>) -> Result<Done, Error
         let Some(step) = steps.first() else {
             break;
         };
+        // The image is public once it is in the registry, so it goes there in the final stage, after the
+        // attestation steps of the workflow, beside the publication.
         match (job.stage, step) {
-            (Stage::Draft, Step::Publish { .. }) => break,
-            (Stage::Final, Step::Publish { .. }) | (Stage::Draft, _) => {}
+            (Stage::Draft, Step::PushImage | Step::Publish { .. }) => break,
+            (Stage::Final, Step::PushImage | Step::Publish { .. }) | (Stage::Draft, _) => {}
             (Stage::Final, _) => {
                 let steps: Vec<String> = steps.iter().map(Step::describe).collect();
                 return Err(Error::StageIncomplete {
@@ -483,6 +485,10 @@ mod tests {
             matches!(found, Some(Ok(Done::Drafted { next: "publish" }))),
             "{found:?}"
         );
+        // The draft stage ends with the last upload: the image is public once it is in the
+        // registry, so the final stage pushes it, after the attestations of the workflow.
+        assert_eq!(counts(&hub), [1, 0, 4, 0, 0]);
+        assert!(hub.image.is_none());
         let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Final);
         verified(found);
         let d = dir.path().display();
@@ -898,7 +904,7 @@ mod tests {
             matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail.contains("already holds")),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 4, 1, 0]);
+        assert_eq!(counts(&hub), [1, 0, 4, 0, 0]);
         // A draft whose list shows an unfinished asset that the read by its ID shows uploaded.
         let mut hub = drafted(&dir, &expected);
         let mut assets = hub.assets.clone();
@@ -909,7 +915,7 @@ mod tests {
             matches!(&found, Some(Err(Error::StaleDraft { detail, .. })) if detail.contains("no longer an unfinished")),
             "{found:?}"
         );
-        assert_eq!(counts(&hub), [1, 0, 4, 1, 0]);
+        assert_eq!(counts(&hub), [1, 0, 4, 0, 0]);
     }
 
     #[test]
@@ -1110,17 +1116,19 @@ mod tests {
             matches!(&found, Some(Err(Error::TagElsewhere { .. }))),
             "{found:?}"
         );
-        // The image deleted by hand: the draft stage pushes it, and the final stage checks.
+        // The image deleted by hand: the draft stage writes nothing, and the final stage pushes it
+        // again and checks.
         let (dir, expected) = payload(VERSION);
         let (found, hub) = both(tagged(), &plan(), &dir, &expected);
         verified(found);
         let hub = Hub { image: None, ..hub };
-        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Final);
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft);
         assert!(
-            matches!(&found, Some(Err(Error::StageIncomplete { .. }))),
+            matches!(&found, Some(Ok(Done::Drafted { next: "check" }))),
             "{found:?}"
         );
-        let (found, hub) = both(hub, &plan(), &dir, &expected);
+        assert_eq!(counts(&hub), [1, 0, 4, 1, 1]);
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Final);
         verified(found);
         assert_eq!(counts(&hub), [1, 0, 4, 2, 1]);
     }
@@ -1129,12 +1137,13 @@ mod tests {
     fn the_check_reads_again_a_release_not_yet_complete_and_never_writes() {
         let (dir, expected) = payload(VERSION);
         // A tag that drops out of the lists right after the publication: its witness waits for
-        // it, and passes once it is back, or stops where it never comes back.
+        // it, and passes once it is back, or stops where it never comes back. The final stage
+        // reads the tags before the push of the image and after it, so the flap skips two reads.
         for (hide, passes) in [(2, true), (1000, false)] {
             let (found, hub) = stage(tagged(), &plan(), &dir, &expected, Stage::Draft);
             assert!(found.is_some_and(|found| found.is_ok()));
             let hub = Hub {
-                tag_flap: Some((format!("v{VERSION}"), 1, hide)),
+                tag_flap: Some((format!("v{VERSION}"), 2, hide)),
                 ..hub
             };
             let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Final);
@@ -1154,7 +1163,7 @@ mod tests {
             let (found, hub) = stage(tagged(), &plan(), &dir, &expected, Stage::Draft);
             assert!(found.is_some_and(|found| found.is_ok()));
             let hub = Hub {
-                tag_flap: Some((format!("v{VERSION}"), 2, hide)),
+                tag_flap: Some((format!("v{VERSION}"), 3, hide)),
                 ..hub
             };
             let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Final);
@@ -1237,22 +1246,25 @@ mod tests {
             matches!(&found, Some(Err(Error::WriteFailed { hint, .. })) if hint.contains("workflows permission")),
             "{found:?}"
         );
-        // A push that failed while the tag holds other bytes is a conflict, not a success.
+        // A push that failed while the tag holds other bytes is a conflict, not a success. The
+        // final stage pushes the image.
+        let (found, hub) = stage(tagged(), &plan(), &dir, &expected, Stage::Draft);
+        assert!(found.is_some_and(|found| found.is_ok()));
         let hub = Hub {
             faults: [("copy", Fault::Refuse)].into(),
-            image: None,
-            ..tagged()
+            ..hub
         };
-        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Draft);
+        let (found, hub) = stage(hub, &plan(), &dir, &expected, Stage::Final);
         assert!(
             matches!(&found, Some(Err(Error::WriteFailed { .. }))),
             "{found:?}"
         );
+        assert_eq!(counts(&hub)[4], 0, "a failed push publishes nothing");
         let hub = Hub {
             faults: [("copy", Fault::Other(b"other bytes"))].into(),
             ..hub
         };
-        let (found, _) = stage(hub, &plan(), &dir, &expected, Stage::Draft);
+        let (found, _) = stage(hub, &plan(), &dir, &expected, Stage::Final);
         assert!(
             matches!(&found, Some(Err(Error::WriteConflict { .. }))),
             "{found:?}"

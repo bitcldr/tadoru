@@ -19,7 +19,7 @@ use crate::plan::{self, PAYLOAD_COPY};
 use crate::publication::{Digest as Digest256, Expected, ExpectedAsset};
 
 /// The name of the file of the sums.
-const SUMS: &str = "SHA256SUMS";
+pub const SUMS: &str = "SHA256SUMS";
 
 /// The most bytes of one file of the payload, far above the image archive of a release.
 const MAX_FILE: u64 = 4 << 30;

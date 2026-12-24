@@ -1578,10 +1578,7 @@ jobs:
             exit 1
           }
 
-  # "Publication": the draft, its assets and the image, then the publication and the check, from the
-  # bytes that the tests passed. It checks out nothing and compiles nothing: it runs the helper of
-  # `plan` once its digest matches. Its group is the one writer: one publication at a time across
-  # every ref, up to 100 waiting in order.
+  # The formula of the macOS archive, installed, started and asked on a Mac, before any publication.
   macos:
     name: the formula of the payload installs, starts and serves on macOS
     needs: [plan, build]
@@ -1654,6 +1651,10 @@ jobs:
         if: failure() && needs.plan.outputs.macos == 'true'
         run: tail -n 100 "$(brew --prefix)/var/log/tadoru.log" || true
 
+  # "Publication": the draft and its assets, the provenance statements of GitHub, then the image,
+  # the publication and the check, from the bytes that the tests passed. It checks out nothing and
+  # compiles nothing: it runs the helper of `plan` once its digest matches. Its group is the one
+  # writer: one publication at a time across every ref, up to 100 waiting in order.
   publish:
     name: publish
     needs: [plan, build, image, unit, installer, oldest-libc, macos]
@@ -1662,14 +1663,16 @@ jobs:
     if: github.event_name == 'push'
     # A hosted runner, with the write token there.
     runs-on: ubuntu-24.04
-    # Above the sum of the step limits below (268), so each step, and the cleanup last, has its
+    # Above the sum of the step limits below (295), so each step, and the cleanup last, has its
     # time.
-    timeout-minutes: 275
-    # The release, its assets and its tag, and the image. No OIDC token: the attestation steps
-    # stay off while the repository is private.
+    timeout-minutes: 302
+    # The release, its assets and its tag, and the image. The OIDC token and the attestations are
+    # for the provenance statements alone, and no other job holds them.
     permissions:
       contents: write
       packages: write
+      id-token: write
+      attestations: write
     concurrency:
       group: release-publish
       queue: max
@@ -1819,6 +1822,46 @@ jobs:
           echo "$want  $HELPER" | sha256sum --check --strict
           chmod 0755 "$HELPER"
 
+      # Before any write: the commit of this run is the planned commit, which the statements name,
+      # and the files of the payload are the bytes of SHA256SUMS of the build job. Nothing writes the
+      # payload after this step, so the attestations read these bytes.
+      - name: Check the commit
+        timeout-minutes: 2
+        env:
+          PLANNED: ${{ needs.plan.outputs.sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          MACOS: ${{ needs.plan.outputs.macos }}
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          set -euo pipefail
+          sha=$(sed -n 's/^  "sha": "\([0-9a-f]\{40\}\)",\{0,1\}$/\1/p' "$PLAN")
+          [ "$(printf '%s\n' "$sha" | grep -c .)" = 1 ] \
+            || { echo "::error::plan.json holds no single sha"; exit 1; }
+          if [ "$GITHUB_SHA" != "$PLANNED" ] || [ "$PLANNED" != "$sha" ]; then
+            echo "::error::this run is of $GITHUB_SHA, the plan job planned ${PLANNED:-nothing}, and plan.json names $sha; they must be one commit"
+            exit 1
+          fi
+          found=$(sha256sum < "$PAYLOAD/SHA256SUMS")
+          found=${found%% *}
+          if [ "$found" != "$SUMS" ]; then
+            echo "::error::SHA256SUMS of the payload has the SHA-256 $found, and the build job gave ${SUMS:-nothing}"
+            exit 1
+          fi
+          # The helper writes the lines in the order of the names.
+          listed=$(sed 's/^[0-9a-f]\{64\}  //' "$PAYLOAD/SHA256SUMS")
+          names=("tadoru-$VERSION-linux-amd64.tar.gz" "tadoru-$VERSION-linux-arm64.tar.gz")
+          case "$MACOS" in
+            true) names+=("tadoru-$VERSION-macos-arm64.tar.gz") ;;
+            false) ;;
+            *) echo "::error::the plan says '$MACOS' for the macOS archive"; exit 1 ;;
+          esac
+          want=$(printf '%s\n' "${names[@]}" tadoru-install.sh)
+          if [ "$listed" != "$want" ]; then
+            echo "::error::SHA256SUMS lists other files than the archives of the plan and the install script"
+            exit 1
+          fi
+          (cd "$PAYLOAD" && sha256sum --check --strict --quiet SHA256SUMS)
+
       # The token goes on stdin, never on a command line. skopeo asks the registry, so a refused
       # login stops the job here, before any read. The file is the owner's alone.
       - name: Log in to the registry
@@ -1845,15 +1888,15 @@ jobs:
             exit 1
           fi
 
-      # The draft, its missing assets and the image. The limit is the sum of the phases of the
-      # helper (xtask/src/publish.rs BUDGET, xtask/src/publish/write.rs): the first read 300 s,
-      # the draft (a read by tag 120, the notes 300, a wait 120, the write 60, a read 120), five
-      # deletions (120 + 120 + 60 + 120 each), five uploads (120 + 120 + 600 + 120 each), one for
-      # each asset of the three archives, the install script and SHA256SUMS, and the push
-      # (120 + 1200 + 120): 9360 s, and 15 minutes for the copy and the check of the payload.
-      # tadoru/tests/packaging.rs holds this sum.
+      # The draft and its missing assets, which no person sees yet. The limit is the sum of the
+      # phases of the helper (xtask/src/publish.rs BUDGET, xtask/src/publish/write.rs): the first
+      # read 300 s, the draft (a read by tag 120, the notes 300, a wait 120, the write 60, a read
+      # 120), five deletions (120 + 120 + 60 + 120 each), and five uploads (120 + 120 + 600 + 120
+      # each), one for each asset of the three archives, the install script and SHA256SUMS: 7920 s,
+      # and 15 minutes for the copy and the check of the payload. tadoru/tests/packaging.rs holds
+      # this sum.
       - name: Publish the draft
-        timeout-minutes: 171
+        timeout-minutes: 147
         env:
           HOME: ${{ runner.temp }}/release-home
           GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
@@ -1871,14 +1914,60 @@ jobs:
           "$HELPER" release publish --stage draft --plan "$PLAN" --payload "$PAYLOAD" \
             --sums "$SUMS" --image-digest "$IMAGE_DIGEST"
 
-      # The attestation steps go here once the repository is public. Their provenance must name the
-      # planned commit as its source, and their subjects must be the archives and the image digest. `publish --stage final` then
-      # runs only where those steps succeeded.
+      # The provenance statements of GitHub, of the files that "Check the commit" held to SHA256SUMS
+      # and of the image by the digest of its index. GitHub keeps them, and nothing goes to the
+      # registry, so the image tags stay versions alone. The statement names the commit of the run.
+      # The line of the macOS archive is empty where the plan names none, and the action skips an
+      # empty line. "Check the statements" refuses a statement that lacks an archive of the plan.
+      - name: Attest the files
+        id: attest-files
+        timeout-minutes: 10
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/release-payload/tadoru-${{ needs.plan.outputs.version }}-linux-amd64.tar.gz
+            ${{ runner.temp }}/release-payload/tadoru-${{ needs.plan.outputs.version }}-linux-arm64.tar.gz
+            ${{ needs.plan.outputs.macos == 'true' && format('{0}/release-payload/tadoru-{1}-macos-arm64.tar.gz', runner.temp, needs.plan.outputs.version) || '' }}
+            ${{ runner.temp }}/release-payload/tadoru-install.sh
+            ${{ runner.temp }}/release-payload/SHA256SUMS
 
-      # The publication and the check after it. The limit: the first read 300 s, the publication
-      # (120 + 120 + 60 + 120) and the check 120 s: 840 s, and 15 minutes for the payload.
+      - name: Attest the image
+        id: attest-image
+        timeout-minutes: 10
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.plan.outputs.image }}
+          subject-digest: ${{ needs.build.outputs.image-digest }}
+          push-to-registry: false
+
+      # Each statement names exactly the subjects of this release, by name and SHA-256, and the
+      # planned commit, the tag and this workflow. The helper prints them, so the log of each run
+      # records the commit of its statements.
+      - name: Check the statements
+        timeout-minutes: 5
+        env:
+          HOME: ${{ runner.temp }}/release-home
+          GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
+          GH_HOST: github.com
+          SUMS: ${{ needs.build.outputs.sums }}
+          IMAGE_DIGEST: ${{ needs.build.outputs.image-digest }}
+          FILES_BUNDLE: ${{ steps.attest-files.outputs.bundle-path }}
+          IMAGE_BUNDLE: ${{ steps.attest-image.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          # The variables of the runner that name another configuration, login or host of gh or of
+          # the containers go, so only the new home and the explicit login count.
+          unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR DOCKER_CONFIG CONTAINERS_CONF \
+            CONTAINERS_REGISTRIES_CONF CONTAINERS_STORAGE_CONF REGISTRIES_CONFIG_PATH \
+            GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_REPO
+          "$HELPER" release check-statements --plan "$PLAN" --payload "$PAYLOAD" --sums "$SUMS" \
+            --image-digest "$IMAGE_DIGEST" --files "$FILES_BUNDLE" --image "$IMAGE_BUNDLE"
+
+      # The image, the publication and the check after it, only where every step above passed. The
+      # limit: the first read 300 s, the push (120 + 1200 + 120), the publication (120 + 120 + 60 +
+      # 120) and the check 120 s: 2280 s, and 15 minutes for the payload.
       - name: Publish the release
-        timeout-minutes: 29
+        timeout-minutes: 53
         env:
           HOME: ${{ runner.temp }}/release-home
           GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh

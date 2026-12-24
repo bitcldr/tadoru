@@ -9,6 +9,8 @@ description = "The builds and checks of the repository, run as `cargo xtask <com
 
 # Rule: no server crate of the workspace but `tadoru-core`, for the version rules.
 [dependencies]
+# The payload of the provenance statements of a release, which `release check-statements` reads.
+base64.workspace = true
 clap.workspace = true
 flate2.workspace = true
 serde.workspace = true

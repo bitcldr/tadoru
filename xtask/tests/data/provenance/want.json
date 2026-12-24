@@ -1,0 +1,20 @@
+{
+  "action": "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
+  "subjects": [
+    {
+      "name": "one.tar.gz",
+      "sha256": "2c8b08da5ce60398e1f19af0e5dccc744df274b826abe585eaba68c525434806"
+    },
+    {
+      "name": "two.tar.gz",
+      "sha256": "27dd8ed44a83ff94d557f9fd0412ed5a8cbca69ea04922d88c01184a07300a5a"
+    },
+    {
+      "name": "SHA256SUMS",
+      "sha256": "b7b0823e5fd7f96a90f067fb4e5954b969174f95d512d637d156a0b3babdf50e"
+    }
+  ],
+  "commit": "e2432574cc3bfb7e2b074d68c1ede1171f304adc",
+  "git_ref": "refs/tags/v0.0.1",
+  "repository": "https://github.com/bitcldr/provenance-scratch"
+}

@@ -21,6 +21,7 @@ mod registry;
 mod run;
 #[cfg(test)]
 mod runnable;
+mod statement;
 mod tools;
 
 use std::path::{Path, PathBuf};
@@ -183,10 +184,11 @@ enum Release {
     /// publishes. It copies the payload into a new private directory under RUNNER_TEMP, and runs
     /// check-plan and the full check-payload, with --sums and --image-digest, on that copy before
     /// any read of GitHub. Then it reads GitHub and the registry, decides, and writes one step at
-    /// a time: the draft stage makes the draft, its assets and the image, and the final stage
-    /// publishes and checks the release. It reads GITHUB_REPOSITORY, GITHUB_EVENT_NAME,
-    /// GITHUB_RUN_ID, GITHUB_RUN_NUMBER and GITHUB_REF. gh reads GH_TOKEN, and skopeo the login in
-    /// its auth file. The final stage prints `verified=<tag>` after the check.
+    /// a time: the draft stage makes the draft and its assets, and the final stage pushes the
+    /// image, publishes and checks the release. The attestation steps of the workflow run between
+    /// the two stages, so nothing is public before its statements exist. It reads
+    /// GITHUB_REPOSITORY, GITHUB_EVENT_NAME, GITHUB_RUN_ID, GITHUB_RUN_NUMBER and GITHUB_REF. gh
+    /// reads GH_TOKEN, and skopeo the login in its auth file. The final stage prints `verified=<tag>` after the check.
     Publish {
         #[arg(long, value_enum)]
         stage: publish::flow::Stage,
@@ -202,6 +204,34 @@ enum Release {
         /// The digest of the image, `sha256:<hex>`, that the build job gave as a job output.
         #[arg(long)]
         image_digest: String,
+    },
+    /// Check the two provenance statements of a release before the final stage of publish. Each
+    /// bundle, as the attestation step wrote it, must hold one in-toto statement of SLSA
+    /// provenance v1 whose subjects are exactly the expected names and SHA-256 digests, and that
+    /// names the planned commit, the tag of the run and .github/workflows/release.yml of
+    /// GITHUB_REPOSITORY. The files are the archives of the plan, tadoru-install.sh and
+    /// SHA256SUMS, with the sums that SHA256SUMS of the payload gives, held to --sums. The image is the image of
+    /// the plan by --image-digest. It reads the same variables as check-plan, checks no signature
+    /// and makes no request. It prints each statement with its commit and its subjects.
+    CheckStatements {
+        /// The plan.json of the plan job.
+        #[arg(long)]
+        plan: PathBuf,
+        /// The downloaded payload.
+        #[arg(long)]
+        payload: PathBuf,
+        /// The SHA-256 of SHA256SUMS that the build job gave as a job output.
+        #[arg(long)]
+        sums: String,
+        /// The digest of the image, `sha256:<hex>`, that the build job gave as a job output.
+        #[arg(long)]
+        image_digest: String,
+        /// The bundle of the statement of the files.
+        #[arg(long)]
+        files: PathBuf,
+        /// The bundle of the statement of the image.
+        #[arg(long)]
+        image: PathBuf,
     },
 }
 
@@ -264,6 +294,14 @@ fn main() -> ExitCode {
             sums,
             image_digest,
         }) => release_publish(stage, &plan, &payload, &sums, &image_digest),
+        Command::Release(Release::CheckStatements {
+            plan,
+            payload,
+            sums,
+            image_digest,
+            files,
+            image,
+        }) => check_statements(&plan, &payload, &sums, &image_digest, &files, &image),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -515,6 +553,39 @@ fn release_publish(
     match flow::publish(&mut reader, &job)? {
         Done::Drafted { next } => println!("next={next}"),
         Done::Verified { tag } => println!("verified={tag}"),
+    }
+    Ok(())
+}
+
+/// `release check-statements`: the plan of this tag run, the subjects of the release from its
+/// payload, and each bundle held to them.
+fn check_statements(
+    path: &Path,
+    payload_dir: &Path,
+    sums: &str,
+    image_digest: &str,
+    files: &Path,
+    image: &Path,
+) -> Result<(), Error> {
+    let (planned, _) = check_plan(path, None, Some(payload_dir))?;
+    let repository = variable("GITHUB_REPOSITORY")?;
+    let bundles = statement::Bundles { files, image };
+    let checked = statement::check_release(
+        &planned,
+        payload_dir,
+        sums,
+        image_digest,
+        &repository,
+        &bundles,
+    )?;
+    for (label, (want, found)) in ["files", "image"].into_iter().zip(checked) {
+        println!(
+            "statement={label} commit={} ref={}",
+            want.commit, want.git_ref
+        );
+        for subject in found {
+            println!("subject={} sha256:{}", subject.name, subject.sha256);
+        }
     }
     Ok(())
 }

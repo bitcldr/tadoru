@@ -794,6 +794,20 @@ pub enum Error {
     #[error("publication met a state it should never reach: {detail}")]
     Internal { detail: String },
 
+    #[error(
+        "the attestation bundle {path} is not the statement of this release: {detail}; this attempt stopped before its final stage. Check the step that made the bundle, then re-run the failed jobs"
+    )]
+    Statement { path: PathBuf, detail: String },
+
+    #[error("the attestation bundle {path} is not a regular file of at most 4 MiB")]
+    StatementNotFile { path: PathBuf },
+
+    #[error("cannot read the attestation bundle {path}: {source}")]
+    StatementFile {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,

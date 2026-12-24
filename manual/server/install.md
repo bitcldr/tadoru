@@ -281,6 +281,36 @@ pipe runs what arrives, so you cannot read it first, and nothing of it stays to 
 `SHA256SUMS`. With a file, `sh` starts only after `curl` has the whole script. The file stays, so you can
 read it, compare it, and use it again for the removal.
 
+### Where a release was built
+
+`SHA256SUMS` proves that a download is whole, not who made it. GitHub also keeps build provenance
+statements for each release, with the attestations of the repository: one for the archives,
+`tadoru-install.sh` and `SHA256SUMS`, and one for the image. They are not files of the release. A
+statement says that the release workflow of this repository built those bytes, from the commit that
+it names. A release made before the statements has none, and the check fails for it.
+
+Check a file of the release with `gh`, the command line of GitHub, after `gh auth login`. The check
+names the tag of the release and its commit:
+
+```bash
+commit=$(gh api repos/bitcldr/tadoru/commits/v0.2.0 --jq .sha)
+gh attestation verify tadoru-0.2.0-linux-amd64.tar.gz -R bitcldr/tadoru \
+  --signer-workflow bitcldr/tadoru/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.2.0 --source-digest "$commit"
+```
+
+The image takes the same check, by its name in the registry:
+
+```bash
+gh attestation verify oci://ghcr.io/bitcldr/tadoru:0.2.0 -R bitcldr/tadoru \
+  --signer-workflow bitcldr/tadoru/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.2.0 --source-digest "$commit"
+```
+
+Each command must end with exit code 0. If one fails, do not install the file. A statement proves
+which workflow and commit built the bytes. It does not prove that the maintainer approved the
+release, because a workflow that a pushed tag changed makes statements too.
+
 ### Make a release
 
 Only the maintainer makes a release. The release workflow publishes nothing until the maintainer
