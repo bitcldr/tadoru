@@ -1938,3 +1938,325 @@ async fn a_bogus_answer_fails_a_lookup_of_the_flattening_task() {
         "{looked:?}"
     );
 }
+
+/// The answer of `www.example A` through `fetch`, as a client that waits asks it, with `spend`
+/// as the budget of the caller.
+async fn fetch_www(service: &DnsService, spend: Option<&Spend>) -> Answer<'static> {
+    let policy = service.inner.policy.load_full();
+    let forwarder = policy.forwarder.clone().unwrap();
+    service
+        .fetch(
+            &forwarder,
+            &www_request(),
+            false,
+            policy,
+            Trigger::Query {
+                client: std::net::IpAddr::from([192, 0, 2, 1]),
+            },
+            spend,
+            &crate::stop::Clock::new(),
+        )
+        .await
+}
+
+/// The settings of a race over `upstreams` that keeps the path of each question.
+fn traced_race(upstreams: &[Upstream], dnssec: Option<Arc<resolver::Validator>>) -> Settings {
+    Settings {
+        forwarding: patient(
+            upstreams.to_vec(),
+            Duration::from_secs(5),
+            Duration::from_secs(8),
+            0,
+        ),
+        dnssec,
+        privacy: query_log::Privacy {
+            store_names: true,
+            ..query_log::Privacy::STORE_ALL
+        },
+        ..settings()
+    }
+}
+
+/// A race that cannot start is no race. Both upstreams rest, and the rest of neither is over, so
+/// the schedule gives the error before anything goes out: the answer is SERVFAIL, nobody is
+/// asked, and `dns_forward_races_total` counts nothing under any outcome. Break: count `none`
+/// where the race did not start.
+#[tokio::test]
+async fn a_race_that_cannot_start_counts_nothing() {
+    let tally = browsing::Tally::default();
+    let _recorder = metrics::set_default_local_recorder(&tally);
+    let table = || {
+        std::collections::HashMap::from([(
+            ("www.example.".to_string(), RecordType::A),
+            vec![a_record("www.example")],
+        )])
+    };
+    let (one, one_asked) = scripted_after(table(), Duration::ZERO, None).await;
+    let (two, two_asked) = scripted_after(table(), Duration::ZERO, None).await;
+    let upstreams = vec![one, two];
+    let service = racing(upstreams.clone(), Concurrency::Two, None);
+    let forwarder = service.inner.policy.load().forwarder.clone().unwrap();
+    let now = tokio::time::Instant::now();
+    for (n, upstream) in upstreams.iter().enumerate() {
+        let peer = tadoru_core::Destination::Address(socket_at(&upstream.addresses()[0]));
+        let silent = |probe| {
+            let heard = resolver::health::Heard::Silence(probe);
+            forwarder.health.heard(n, &peer, "udp", heard, now);
+        };
+        for _ in 0..3 {
+            silent(None);
+        }
+        let probe = forwarder.health.claim(n, now, Duration::from_secs(1));
+        silent(Some(probe.expect("a suspect upstream is probed")));
+        assert!(forwarder.health.resting(n, now));
+    }
+
+    let answer = fetch_www(&service, None).await;
+    assert_eq!(answer.rcode, Rcode::SERVFAIL);
+    assert_eq!(
+        (
+            one_asked.lock().unwrap().len(),
+            two_asked.lock().unwrap().len()
+        ),
+        (0, 0),
+        "a route at rest asks nobody"
+    );
+    assert_eq!(tally.total(telemetry::FORWARD_RACES), 0);
+}
+
+/// The first candidate of a race never fails alone for a share that somebody reduced, where the
+/// question is not a later half: only a candidate after another does. The caller's share has one
+/// question of the 24 gone. The first reply has 17 bad signatures, one more than the budget
+/// allows, so its chase runs out, and that is a failure of the name: a Bogus answer, not a spent
+/// one. The second server fails, so the first is the only candidate. Break: compute `alone` from
+/// the share for the first candidate too (the answer is spent).
+#[tokio::test]
+async fn the_first_candidate_of_a_race_does_not_fail_alone() {
+    let root = resolver::testing::Signed::around_now(".");
+    let example = resolver::testing::Signed::around_now("example");
+    let address = RData::A([192, 0, 2, 7].into());
+    let table = || {
+        let www = signed_behind(&example, "www.example", 300, address.clone(), 17, true);
+        chain_table(&root, &example, www)
+    };
+    let (first, _) = scripted_after(table(), Duration::ZERO, None).await;
+    let failure = Some(Rcode::SERVFAIL);
+    let (second, _) = scripted_after(table(), Duration::from_millis(50), failure).await;
+    let upstreams = vec![first, second];
+    let service = racing(upstreams, Concurrency::Two, Some(validating(root.anchor())));
+    let spend = Spend::until(tokio::time::Instant::now() + Duration::from_secs(3));
+    spend.give_share(resolver::Share {
+        asked: 1,
+        ..resolver::Share::default()
+    });
+    let answer = fetch_www(&service, Some(&spend)).await;
+    assert!(!answer.spent, "{answer:?}");
+    assert!(crate::bogus(answer.verdict.as_ref()), "{answer:?}");
+}
+
+/// Rebinding protection logs each candidate that it refuses once. Two private addresses: two
+/// lines, and none more for the one that goes out in the end. A private address and a public one:
+/// one line. Two public ones: no line. Breaks: read the candidate that goes out a second time
+/// (three lines for two private addresses); read no candidate while the race runs (one line).
+#[tokio::test]
+async fn a_race_logs_each_refused_candidate_once() {
+    let private = [192, 168, 1, 10];
+    let public = [203, 0, 113, 1];
+    for (fast, slow, lines, rcode) in [
+        (private, private, 2, Rcode::SERVFAIL),
+        (private, public, 1, Rcode::NOERROR),
+        (public, public, 0, Rcode::NOERROR),
+    ] {
+        let table = |address: [u8; 4]| {
+            std::collections::HashMap::from([(
+                ("www.example.".to_string(), RecordType::A),
+                vec![Record {
+                    rdata: RData::A(address.into()),
+                    ..a_record("www.example")
+                }],
+            )])
+        };
+        let (fast, _) = scripted_after(table(fast), Duration::ZERO, None).await;
+        let (slow, _) = scripted_after(table(slow), Duration::from_millis(80), None).await;
+        let upstreams = vec![fast, slow];
+        let service = racing_with(
+            &upstreams,
+            &[true, true],
+            Settings {
+                rebinding: tadoru_core::Rebinding::new(true, Vec::new(), Vec::new(), Vec::new()),
+                ..traced_race(&upstreams, None)
+            },
+        );
+        let (kept, _logging) = crate::capture::logging(tracing::Level::WARN);
+        let answer = fetch_www(&service, None).await;
+        assert_eq!(answer.rcode, rcode);
+        let text = kept.text();
+        assert_eq!(
+            text.matches("refused an answer that points at a private address")
+                .count(),
+            lines,
+            "{text}"
+        );
+    }
+}
+
+/// The steps of a race in the path of the question. The reply of a candidate that did not go out
+/// comes first, as a lost step, then the steps of its chase, then the reply that goes out and the
+/// steps of its chase. The first candidate is Bogus and asks for the keys of `example`. The second
+/// is an alias into `other`, so its own chase asks for the keys of that zone. Where the second is
+/// Secure, it goes out and is last. Where it is Bogus too, the first goes out and is last. The five
+/// questions of the two chases are in the share of the caller afterwards. Breaks: keep the path of
+/// a judgement under the entrant of the other candidate; select no entrant.
+#[tokio::test]
+async fn the_path_of_a_race_ends_with_the_reply_that_goes_out() {
+    use resolver::path::{Outcome, Purpose};
+    let root = resolver::testing::Signed::around_now(".");
+    let example = resolver::testing::Signed::around_now("example");
+    let other = resolver::testing::Signed::around_now("other");
+    let table = |www: Vec<Record<'static>>| {
+        let mut table = chain_table(&root, &example, www);
+        let ds = root.sign(vec![other.ds()]);
+        table.insert(("other.".to_string(), RecordType::DS), ds);
+        table.insert(("other.".to_string(), RecordType::DNSKEY), other.key_set());
+        table
+    };
+    let forged = || RData::A([192, 0, 2, 99].into());
+    let bogus = || {
+        let mut www = example.sign(vec![a_record("www.example")]);
+        www[0].rdata = forged();
+        www
+    };
+    let aliased = |bogus: bool| {
+        let mut target = other.sign(vec![a_record("www.other")]);
+        if bogus {
+            target[0].rdata = forged();
+        }
+        let mut www = example.sign(vec![alias("www.example", "www.other")]);
+        www.extend(target);
+        www
+    };
+    let chain = |name: &str, qtype| (0, name.to_string(), qtype, Outcome::Answer, Purpose::Chain);
+    let of_first = [
+        chain("example.", RecordType::DS),
+        chain(".", RecordType::DNSKEY),
+        chain("example.", RecordType::DNSKEY),
+    ];
+    let of_second = [
+        chain("other.", RecordType::DS),
+        chain("other.", RecordType::DNSKEY),
+    ];
+    let reply = |server: usize, outcome| {
+        let name = "www.example.".to_string();
+        (server, name, RecordType::A, outcome, Purpose::Answer)
+    };
+    let mut won = vec![reply(0, Outcome::Lost)];
+    won.extend(of_first.clone());
+    won.push(reply(1, Outcome::Answer));
+    won.extend(of_second.clone());
+    let mut fell_back = vec![reply(1, Outcome::Lost)];
+    fell_back.extend(of_second);
+    fell_back.push(reply(0, Outcome::Answer));
+    fell_back.extend(of_first);
+
+    for (second_bogus, goes_out, expected) in [(false, 1, won), (true, 0, fell_back)] {
+        let (first, _) = scripted_after(table(bogus()), Duration::ZERO, None).await;
+        let (second, _) = scripted_after(
+            table(aliased(second_bogus)),
+            Duration::from_millis(150),
+            None,
+        )
+        .await;
+        let upstreams = vec![first, second];
+        let sockets: Vec<_> = upstreams
+            .iter()
+            .map(|upstream| socket_at(&upstream.addresses()[0]))
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = racing_with(
+            &upstreams,
+            &[true, true],
+            traced_race(&upstreams, Some(validating(root.anchor()))),
+        )
+        .with_query_log(telemetry.log.clone());
+        let service = slowed(service, &upstreams, 1);
+        let spend = Spend::until(tokio::time::Instant::now() + Duration::from_secs(8));
+        let answer = fetch_www(&service, Some(&spend)).await;
+        assert_eq!(
+            answer.upstream,
+            Some(tadoru_core::Destination::Address(sockets[goes_out]))
+        );
+        let steps: Vec<_> = answer
+            .path
+            .as_deref()
+            .expect("a path")
+            .steps()
+            .iter()
+            .map(|step| {
+                let server = sockets
+                    .iter()
+                    .position(|socket| *socket == socket_of(step))
+                    .expect("an upstream of the race");
+                (
+                    server,
+                    step.name.to_string(),
+                    step.qtype,
+                    step.outcome,
+                    step.purpose,
+                )
+            })
+            .collect();
+        assert_eq!(steps, expected);
+        assert_eq!(spend.take().asked, 5, "the questions of the two chases");
+    }
+}
+
+/// A race that is dropped while it judges a candidate settles nothing. The first server holds the
+/// DS question of the chase, and the second never replies, so the drop finds a judgement and an
+/// exchange out. No race is counted, the exchange that was out counts for no upstream, and the
+/// share that the judgement held is lost: the budget of the question reads as spent. Breaks:
+/// `settle` as the first candidate arrives (the second upstream counts one choice); a judgement
+/// that puts the share back where it is dropped.
+#[tokio::test]
+async fn a_race_dropped_while_it_judges_settles_nothing() {
+    let root = resolver::testing::Signed::around_now(".");
+    let example = resolver::testing::Signed::around_now("example");
+    let table = || chain_table(&root, &example, example.sign(vec![a_record("www.example")]));
+    let ds = ("example.".to_string(), RecordType::DS);
+    let (first, _, came, _release) = held_upstream(Arc::new(Mutex::new(table())), ds, 1).await;
+    let (second, second_asked, silent) =
+        staged(Arc::new(Mutex::new(table())), Duration::ZERO, None).await;
+    silent.store(true, std::sync::atomic::Ordering::SeqCst);
+    let second_at = socket_at(&second.addresses()[0]).to_string();
+    let upstreams = vec![first, second];
+    let service = racing_with(
+        &upstreams,
+        &[true, true],
+        traced_race(&upstreams, Some(validating(root.anchor()))),
+    );
+    let service = slowed(service, &upstreams, 1);
+    // After the samples above, which count as choices too.
+    let tally = browsing::Tally::default();
+    let _recorder = metrics::set_default_local_recorder(&tally);
+
+    let spend = Spend::until(tokio::time::Instant::now() + Duration::from_secs(8));
+    tokio::select! {
+        _ = fetch_www(&service, Some(&spend)) => panic!("the chase waits for its DS set"),
+        held = tokio::time::timeout(Duration::from_secs(5), came.notified()) => {
+            assert!(held.is_ok(), "the chase asked for the DS set");
+        }
+    }
+    assert_eq!(heard(&second_asked, "www.example.", RecordType::A), 1);
+    assert_eq!(tally.total(telemetry::FORWARD_RACES), 0);
+    assert_eq!(
+        tally.labelled(
+            "dns_upstream_chosen_total",
+            &[("upstream", &second_at), ("protocol", "udp")]
+        ),
+        0,
+        "the exchange that was out"
+    );
+    // The reply of the first server to the question of the client.
+    assert_eq!(tally.total("dns_upstream_queries_total"), 1);
+    assert_eq!(spend.take().asked, 24, "a share that was lost is spent");
+}
