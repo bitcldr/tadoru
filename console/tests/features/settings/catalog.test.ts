@@ -140,6 +140,7 @@ test("the transports come in the order of the console, each with its words and i
       about: { key: "settings.catalog.transports.tls.about", values: {} },
       entries: ["tls://dns.quad9.net (9.9.9.9, 149.112.112.112)"],
       inUse: true,
+      refused: null,
     },
     {
       transport: "https",
@@ -147,6 +148,7 @@ test("the transports come in the order of the console, each with its words and i
       about: { key: "settings.catalog.transports.https.about", values: {} },
       entries: ["https://dns.quad9.net/dns-query (9.9.9.9, 149.112.112.112)"],
       inUse: false,
+      refused: null,
     },
     {
       transport: "udp",
@@ -154,6 +156,7 @@ test("the transports come in the order of the console, each with its words and i
       about: { key: "settings.catalog.transports.udp.about", values: {} },
       entries: ["9.9.9.9:53", "149.112.112.112:53", "[2620:fe::fe]:53"],
       inUse: false,
+      refused: null,
     },
   ])
 })
@@ -181,6 +184,7 @@ test("a transport that the console does not know comes last, as the server write
       { transport: "doh3", entries: ["doh3://b"] },
     ],
     in_use: ["socks"],
+    usable: ["socks"],
   })
   const choices = transportsOf(odd)
   assert.deepEqual(
@@ -193,8 +197,28 @@ test("a transport that the console does not know comes last, as the server write
     about: { key: "settings.catalog.transports.other", values: {} },
     entries: ["socks://a"],
     inUse: true,
+    refused: null,
   })
   assert.equal(english("settings.catalog.transports.other"), "A transport that this console does not know.")
+})
+
+// The server says which transports it takes. The reason names QUIC where that is why, and the text of
+// any other transport stays general, because only the server knows its rule.
+test("a transport that the server does not take gives its reason, and the others give none", () => {
+  const behindProxy = newer(QUAD9, {
+    entries: ["udp", "h3", "quic", "tls", "doh3"].map((transport) => ({ transport, entries: [transport] })),
+    usable: ["tls"],
+  })
+  assert.deepEqual(
+    transportsOf(behindProxy).map((choice) => [choice.transport, choice.refused?.key ?? null]),
+    [
+      ["tls", null],
+      ["quic", "settings.catalog.refused.quic"],
+      ["h3", "settings.catalog.refused.quic"],
+      ["udp", "settings.catalog.refused.other"],
+      ["doh3", "settings.catalog.refused.other"],
+    ],
+  )
 })
 
 test("each transport of the schema has a place in the order of the console and its words", () => {
@@ -499,6 +523,19 @@ test("the transport shown picked is the pick of the user where the service offer
   // A transport of the service picked before: the next service starts at its own first.
   assert.equal(chosenTransport(transportsOf(PLAIN), "tls")?.transport, "udp")
   assert.equal(chosenTransport([], null), undefined)
+})
+
+test("a transport that the server does not take is never picked, and with none left there is no pick", () => {
+  const plainAlone = newer(QUAD9, { usable: ["udp"] })
+  assert.equal(chosenTransport(transportsOf(plainAlone), null)?.transport, "udp")
+  assert.equal(chosenTransport(transportsOf(plainAlone), "tls")?.transport, "udp")
+  assert.deepEqual(outcomeOfUse("forwarders", { list: "" }, plainAlone, "tls", "replace"), {
+    kind: "use",
+    changes: [{ key: "forwarders", input: "9.9.9.9:53\n149.112.112.112:53\n[2620:fe::fe]:53" }],
+  })
+  const none = newer(QUAD9, { usable: [] })
+  assert.equal(chosenTransport(transportsOf(none), "tls"), undefined)
+  assert.deepEqual(outcomeOfUse("forwarders", { list: "" }, none, "tls", "replace"), { kind: "missing" })
 })
 
 test("Use this forwarder puts in the entries of the picked transport, not of the first", () => {

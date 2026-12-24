@@ -392,6 +392,12 @@ entry has one of these forms:
   server, then its addresses in parentheses, such as tls://dns.example.net (192.0.2.1). These are
   DNS over TLS, DNS over HTTPS, DNS over QUIC, and DNS over HTTPS on HTTP/3.
 
+An encrypted entry can leave out its addresses, such as tls://dns.example.net, only where the
+forwarders go through a SOCKS5 proxy. The proxy then looks up the name. A name under onion, a
+service of the Tor network, takes this form alone. Without such a proxy, the server refuses an entry
+with no addresses. On the This node page, "Proxy address" sets the proxy, and "Requests through the
+proxy" sends the forwarders through it.
+
 An https:// or an h3:// entry also needs a path, such as h3://dns.example.net/dns-query
 (192.0.2.1). An h3:// entry asks over HTTP/3 alone, on UDP, and an https:// entry asks over HTTP/2
 alone. So a resolver that answers both is two entries. If a network blocks UDP to port 443, an h3://
@@ -415,7 +421,10 @@ right of the page, or at the bottom on a phone.
    policy" and "Home page" open the pages of the operator in a new tab.
 3. Pick a transport under "Transport". The first transport is encrypted where the service offers
    one. "In use" beside a transport says that the running configuration holds its entries already,
-   in "Forwarders" or in a forward by name.
+   in "Forwarders" or in a forward by name. A gray transport is one that the server refuses now, and
+   the line under it says why. For example, while the forwarders go through a proxy, DNS over QUIC and
+   DNS over HTTPS on HTTP/3 are gray, because a proxy cannot carry them. If the server refuses every
+   transport of a service, "Use this forwarder" is off.
 4. Where "Forwarders" holds entries, pick under "What to do with the forwarders there now".
    "Replace the forwarders" is picked first. "Add to the forwarders" keeps the lines there and adds
    each entry that the field does not hold yet. The add compares the text of each line. The list

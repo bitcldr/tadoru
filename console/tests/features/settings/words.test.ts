@@ -848,6 +848,10 @@ test("the help of Forwarders and of Servers names tcp:// and h3://", () => {
     forwarders[encrypted + 1],
     "An h3:// entry asks DNS over HTTPS on HTTP/3, which runs on UDP, and needs a path, as https:// does, such as h3://dns.example.net/dns-query (192.0.2.1).",
   )
+  assert.equal(
+    forwarders[encrypted + 2],
+    "If the forwarders go through a SOCKS5 proxy, such an entry can leave out its addresses, because the proxy looks up the name.",
+  )
   const servers = sentences("settingsTableMembers.forward.to.help")
   assert.ok(servers.includes("A tcp:// server, such as tcp://192.168.1.1, gets its questions over TCP alone."))
   assert.ok(servers.includes("A tls://, https://, quic:// or h3:// server works too."))

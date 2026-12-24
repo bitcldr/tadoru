@@ -61,10 +61,16 @@ export type TransportChoice = {
   about: Phrase
   entries: readonly string[]
   inUse: boolean
+  // Why the user cannot pick it now, or null where a save takes its entries.
+  refused: Phrase | null
 }
+
+// The transports over QUIC. No proxy carries them, so the reason names the proxy.
+const OVER_QUIC: ReadonlySet<string> = new Set(["quic", "h3"])
 
 export function transportsOf(profile: ForwarderProfile): TransportChoice[] {
   const inUse: ReadonlySet<string> = new Set(profile.in_use)
+  const usable: ReadonlySet<string> = new Set(profile.usable)
   const rank = (transport: string) => {
     const index = TRANSPORTS.indexOf(transport)
     return index === -1 ? TRANSPORTS.length : index
@@ -78,6 +84,9 @@ export function transportsOf(profile: ForwarderProfile): TransportChoice[] {
       about: { key: known ? `${words}.about` : "settings.catalog.transports.other", values: {} },
       entries,
       inUse: inUse.has(transport),
+      refused: usable.has(transport)
+        ? null
+        : { key: `settings.catalog.refused.${OVER_QUIC.has(transport) ? "quic" : "other"}`, values: {} },
     }
   })
   return choices.sort((a, b) => rank(a.transport) - rank(b.transport))
@@ -199,19 +208,20 @@ export function pickChanges(target: PickerTarget, inputs: PickerInputs, pick: Pi
   return setsForward(target, inputs.resolution) ? [list, { key: "resolution", input: "forward" }] : [list]
 }
 
-// The transport that "Transport" shows picked: the pick of the user where the service offers it,
-// or else the first in the order of the console, so the first pick is encrypted where the service
-// offers that. A service with no transport gives none.
+// The transport that "Transport" shows picked: the pick of the user where the server takes it, or
+// else the first that the server takes in the order of the console, so the first pick is encrypted
+// where it can be. A service with no transport that the server takes gives none.
 export function chosenTransport(
   choices: readonly TransportChoice[],
   transport: string | null,
 ): TransportChoice | undefined {
-  return choices.find((choice) => choice.transport === transport) ?? choices[0]
+  const usable = choices.filter((choice) => choice.refused === null)
+  return usable.find((choice) => choice.transport === transport) ?? usable[0]
 }
 
 // What a click on "Use this forwarder" does. "use" gives the inputs that change, and the drawer
 // closes. "missing" shows "Pick a service." and keeps the drawer open: no service that the search
-// shows is picked, or the picked one offers no transport.
+// shows is picked, or the picked one offers no transport that the server takes.
 export type UseOutcome = { kind: "use"; changes: PickChange[] } | { kind: "missing" }
 
 export function outcomeOfUse(

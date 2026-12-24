@@ -29,12 +29,13 @@ const QUAD9 = {
   homepage: "https://quad9.net/",
   as_of: "2026-11-01",
   in_use: [],
+  usable: ["tls"],
 }
 const PLAIN = { ...QUAD9, id: "another", operator: "Another Ltd.", service: "1.1.1.1", privacy: null, homepage: null }
 
-function renderPicker(uses: PickChange[][]) {
+function renderPicker(uses: PickChange[][], catalog: unknown[] = [QUAD9, PLAIN]) {
   const calls = serve(({ url }) =>
-    url.endsWith("/api/forwarders/catalog") ? json([QUAD9, PLAIN]) : new Response(null, { status: 404 }),
+    url.endsWith("/api/forwarders/catalog") ? json(catalog) : new Response(null, { status: 404 }),
   )
   render(
     <QueryClientProvider client={makeQueryClient()}>
@@ -86,4 +87,44 @@ test("a picked service has no form, and each of its links that opens a new tab h
     tabs.map((link) => `${link.textContent}: ${link.getAttribute("rel")}`),
     ["Privacy policy (opens in a new tab): noopener noreferrer", "Home page (opens in a new tab): noopener noreferrer"],
   )
+})
+
+// Behind a proxy, the server takes no transport over QUIC. The radio is off with its reason, and the
+// first transport that the server takes is picked.
+const QUIC = { transport: "quic", entries: ["quic://dns.quad9.net (9.9.9.9)"] }
+
+test("a transport that the server does not take is off with its reason, and the next one is picked", async () => {
+  const user = userEvent.setup()
+  const uses: PickChange[][] = []
+  renderPicker(uses, [{ ...QUAD9, entries: [QUIC, { transport: "udp", entries: ["9.9.9.9:53"] }], usable: ["udp"] }])
+  const drawer = await screen.findByRole("dialog", { name: "Add a public forwarder" })
+  await user.click(await within(drawer).findByRole("radio", { name: "Quad9 Secure" }))
+  const quic = await within(drawer).findByRole("radio", { name: "DNS over QUIC (DoQ)" })
+  assert.equal(quic.getAttribute("aria-disabled"), "true")
+  assert.equal(
+    (quic.getAttribute("aria-describedby") ?? "")
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent)
+      .join(" "),
+    'Encrypted, on port 853, over QUIC. Not available now. The forwarders of this node go through the proxy of "Proxy address" in This node, and a proxy cannot carry QUIC.',
+  )
+  await user.click(quic)
+  await user.click(within(drawer).getByRole("button", { name: "Use this forwarder" }))
+  assert.deepEqual(uses, [[{ key: "forwarders", input: "9.9.9.9:53" }]])
+})
+
+test("a service with no transport that the server takes shows its facts, and cannot be used", async () => {
+  const user = userEvent.setup()
+  const uses: PickChange[][] = []
+  renderPicker(uses, [{ ...QUAD9, entries: [QUIC], usable: [] }, PLAIN])
+  const drawer = await screen.findByRole("dialog", { name: "Add a public forwarder" })
+  await user.click(await within(drawer).findByRole("radio", { name: "Quad9 Secure" }))
+  await within(drawer).findByRole("radio", { name: "DNS over QUIC (DoQ)" })
+  const use = within(drawer).getByRole("button", { name: "Use this forwarder" })
+  assert.equal(use.hasAttribute("disabled"), true)
+  assert.equal(within(drawer).queryByText("These entries go into Forwarders:") === null, true)
+  await user.click(use)
+  assert.deepEqual(uses, [])
+  await user.click(within(drawer).getByRole("radio", { name: "1.1.1.1" }))
+  assert.equal(use.hasAttribute("disabled"), false)
 })

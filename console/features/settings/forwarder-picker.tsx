@@ -271,7 +271,7 @@ export function ForwarderPicker({ open, target, list, resolution, onUse, back }:
       )}
       <FormDrawerBody>
         {body}
-        {profile && choice ? (
+        {profile && choices.length > 0 ? (
           <Picked
             profile={profile}
             target={target}
@@ -289,7 +289,8 @@ export function ForwarderPicker({ open, target, list, resolution, onUse, back }:
         {failed || empty ? null : (
           <Button
             type="button"
-            disabled={catalog === undefined}
+            // Each transport of the picked service says why the server does not take it.
+            disabled={catalog === undefined || (choices.length > 0 && choice === undefined)}
             onClick={() => {
               const outcome = outcomeOfUse(target, { list, resolution }, profile, transport, mode)
               if (outcome.kind === "use") onUse(outcome.changes)
@@ -311,7 +312,8 @@ type PickedProps = {
   profile: ForwarderProfile
   target: PickerTarget
   choices: readonly TransportChoice[]
-  choice: TransportChoice
+  // Undefined where the server takes no transport of the service.
+  choice: TransportChoice | undefined
   onTransport: (transport: string) => void
   // The pick of "What to do with the forwarders there now", or null where the field holds no entry.
   mode: ListMode | null
@@ -374,16 +376,17 @@ function Picked({ profile, target, choices, choice, onTransport, mode, onMode, s
         </FieldLegend>
         <RadioGroup
           aria-labelledby={`${id}-transport`}
-          value={choice.transport}
+          value={choice?.transport ?? ""}
           onValueChange={(value) => onTransport(String(value))}
           className="gap-3"
         >
           {choices.map((entry) => (
-            <Field key={entry.transport} orientation="horizontal">
+            <Field key={entry.transport} orientation="horizontal" data-disabled={entry.refused ? true : undefined}>
               <RadioGroupItem
                 value={entry.transport}
                 id={`${id}-${entry.transport}`}
-                aria-describedby={`${id}-${entry.transport}-about`}
+                disabled={entry.refused !== null}
+                aria-describedby={`${id}-${entry.transport}-about${entry.refused ? ` ${id}-${entry.transport}-refused` : ""}`}
                 className="mt-0.5"
               />
               <FieldContent>
@@ -396,20 +399,25 @@ function Picked({ profile, target, choices, choice, onTransport, mode, onMode, s
                   ) : null}
                 </div>
                 <FieldDescription id={`${id}-${entry.transport}-about`}>{say(entry.about)}</FieldDescription>
+                {entry.refused ? (
+                  <FieldDescription id={`${id}-${entry.transport}-refused`}>{say(entry.refused)}</FieldDescription>
+                ) : null}
               </FieldContent>
             </Field>
           ))}
         </RadioGroup>
       </FieldSet>
-      <div className="flex flex-col gap-1 text-sm">
-        <p>{t(`settings.catalog.entries.${target}`)}</p>
-        <ul className="font-mono [overflow-wrap:anywhere]">
-          {choice.entries.map((entry) => (
-            <li key={entry}>{entry}</li>
-          ))}
-        </ul>
-      </div>
-      {mode === null ? null : (
+      {choice === undefined ? null : (
+        <div className="flex flex-col gap-1 text-sm">
+          <p>{t(`settings.catalog.entries.${target}`)}</p>
+          <ul className="font-mono [overflow-wrap:anywhere]">
+            {choice.entries.map((entry) => (
+              <li key={entry}>{entry}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {choice === undefined || mode === null ? null : (
         <FieldSet>
           <FieldLegend id={`${id}-mode`} variant="label">
             {t(`settings.catalog.mode.${target}`)}
@@ -439,7 +447,7 @@ function Picked({ profile, target, choices, choice, onTransport, mode, onMode, s
           </RadioGroup>
         </FieldSet>
       )}
-      {setsForward ? (
+      {choice !== undefined && setsForward ? (
         <p className="text-ochre flex gap-2 text-sm">
           <RiErrorWarningLine aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
           {t("settings.catalog.recurse")}
