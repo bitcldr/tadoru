@@ -796,6 +796,7 @@ fn a_preview_says_that_the_room_before_the_mark_would_refuse() {
     let (ran, said) = restored(&roots, &archive, false);
     state::backup::staging::free_room::set(None);
     ran.unwrap();
+    assert!(!said.contains("Run it again with --yes"), "{said}");
     assert!(
         said.contains("with --yes, this restore is refused: ")
             && said.contains(

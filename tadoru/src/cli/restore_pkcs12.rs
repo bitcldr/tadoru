@@ -1404,10 +1404,15 @@ pub(super) fn checked_early(
     if yes {
         return said.map(drop);
     }
-    let said = said.unwrap_or_else(|stop| vec![stop]);
-    for line in said {
-        writeln!(report, "with --yes, {line}")
-            .map_err(|error| format!("the preview failed: {error}"))?;
+    let lines = match said {
+        Ok(said) => said
+            .into_iter()
+            .map(|line| format!("with --yes, {line}"))
+            .collect(),
+        Err(stop) => vec![super::restore::refusal_with_yes(&stop)],
+    };
+    for line in lines {
+        writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))?;
     }
     Ok(())
 }

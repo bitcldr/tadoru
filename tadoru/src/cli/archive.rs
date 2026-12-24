@@ -1,7 +1,6 @@
 //! `tadoru backup`, which writes an archive of the state root, and the dispatch of the commands
 //! of an archive, whose restore is in `restore.rs`.
 
-use super::restore::restore_checking;
 use super::{ConfigManager, Outcome, Path, PathBuf, Roots, answering, open};
 use state::backup::RunHold;
 use state::root_watch::{Moved, RootWatch, Unwatched};
@@ -59,6 +58,11 @@ pub enum ArchiveCommand {
         /// `tadoru secret set tls_pkcs12_password`, before it starts: the start stops until then.
         #[arg(long)]
         restore_needs_pkcs12_password: bool,
+        /// Replace the restore of another archive that started here and cannot finish, with this
+        /// archive. It refuses where no such restore stands, and where the restore here is of this
+        /// archive. Run it first without --yes, to see what it does.
+        #[arg(long)]
+        replace_unfinished: bool,
     },
 }
 
@@ -87,12 +91,12 @@ pub fn archive(command: ArchiveCommand, roots: &Roots) -> std::process::ExitCode
             leave_out_clashing_revisions,
             replace_pkcs12_password,
             restore_needs_pkcs12_password,
-        } => restore_checking(
+            replace_unfinished,
+        } => super::restore::restore_with(
             roots,
             &archive,
             passphrase_file.as_deref(),
-            yes,
-            version,
+            (yes, version),
             (
                 match without_mac {
                     true => state::backup::WithoutMac::Accept,
@@ -107,6 +111,7 @@ pub fn archive(command: ArchiveCommand, roots: &Roots) -> std::process::ExitCode
                     restore_needs_pkcs12_password,
                 ),
             ),
+            replace_unfinished,
             &mut std::io::stdout(),
         )
         .into(),
@@ -348,7 +353,8 @@ fn archived(
         return Err(format!(
             "a restore of this state root started and did not finish, so an archive of \
              it would carry part of one installation and part of another. Finish the \
-             restore first. The mark is {}",
+             restore first, or, where it cannot finish, replace it with another archive: tadoru \
+             restore <archive> --replace-unfinished, first without --yes. The mark is {}",
             state::backup::unfinished_path(&roots.state.path).display()
         ));
     }

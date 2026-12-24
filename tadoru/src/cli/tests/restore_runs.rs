@@ -399,6 +399,13 @@ fn a_union_past_the_limit_refuses_before_the_mark_and_keeps_the_octets() {
                         && line.contains("20001 over its limit of 100000")),
                     "{previewed:#?}"
                 );
+                // A preview that said a refusal of --yes does not ask for that run.
+                assert!(
+                    !previewed
+                        .iter()
+                        .any(|line| line.contains("Run it again with --yes")),
+                    "{previewed:#?}"
+                );
                 let error = run.unwrap_err();
                 assert!(error.contains("20001 over its limit of 100000"), "{error}");
                 assert!(

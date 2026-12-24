@@ -97,9 +97,10 @@ lock too. `acme rotate-account-key` writes the account key, which the
 running server writes too. `zone journal
 remake`, `zone journal cut` and `zone journal settle-freeze` write the journal of a zone and
 `state.sqlite`, which the server holds. The four commands of `zone witness` read or write the
-[serial witness](glossary.md#serial-witness), the part `serials` of `state.sqlite`, which the server writes at each change of a zone. Each of those
-five also refuses while the mark of a restore that did not finish stands, as `zone export` does,
-and writes nothing. `zone checkpoint`, `zone freeze` and `zone thaw` write them too. While the server runs, they
+[serial witness](glossary.md#serial-witness), the part `serials` of `state.sqlite`, which the server writes at each change of a zone. Those four
+and `zone journal settle-freeze` also refuse while the mark of a restore that did not finish
+stands, as `zone export` does, and write nothing. `zone journal cut` and `zone journal remake` do
+not look at the mark. `zone checkpoint`, `zone freeze` and `zone thaw` write them too. While the server runs, they
 go to it over the socket, which does the checkpoint, the freeze or the thaw itself.
 
 A `config` command asks the socket first. A configuration change writes files and flips
@@ -117,7 +118,8 @@ command holds `auth.lock` in the state root shared, `list` included. A restore h
 behind `auth.gate`. That gate keeps a new command out while the restore waits for one that runs. A
 `tadoru rewrite` of `state.sqlite` holds them the same way. A command that finds a restore or a
 rewrite there refuses at once and reads and changes no account. Run it again when that has finished.
-After a restore that stopped half-way, the commands refuse until the same archive runs again.
+After a restore that stopped half-way, the commands refuse until the same archive runs again, or
+until a run with `--replace-unfinished` replaces that restore with another archive.
 
 What proves the command to a running server is the kernel. The uid on the other end of the
 socket arrives with the connection, and a server accepts its own uid and root. There is no
@@ -2433,7 +2435,7 @@ tadoru restore tadoru-backup.tar.gz --data-dir ./data --runtime-dir ./data/run \
 | Command             | Argument   | Options                                                                                                           |
 | ------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------- |
 | `backup`            |            | `--output PATH`, `--include-telemetry`, `--passphrase-file PATH`                                                  |
-| `restore <archive>` | An archive | `--passphrase-file PATH`, `--yes`, `--without-mac`, `--leave-out-clashing-revisions`, `--replace-pkcs12-password`, `--restore-needs-pkcs12-password` |
+| `restore <archive>` | An archive | `--passphrase-file PATH`, `--yes`, `--without-mac`, `--leave-out-clashing-revisions`, `--replace-pkcs12-password`, `--restore-needs-pkcs12-password`, `--replace-unfinished` |
 
 `backup` without `--output` writes a name with the date in the current directory. It works with the
 server running and says so in its output. It refuses a state root with no `state.sqlite` until the
@@ -2475,6 +2477,12 @@ password that it leaves is proven not to open that file: `--restore-needs-pkcs12
 and then the next start stops until the password is set with `tadoru secret set
 tls_pkcs12_password`. [The PKCS #12 file and its password](backup.md#the-pkcs-12-file-and-its-password)
 says what the restore checks and what to do after a run with either flag.
+
+`--replace-unfinished` replaces a restore of another archive that started here and cannot finish,
+with this archive. It refuses where no restore stands unfinished, and where the restore that
+stands is of this archive: run that one again without the flag. Run it first without `--yes`, to
+see what it replaces. [Replace a restore that cannot finish](backup.md#replace-a-restore-that-cannot-finish)
+says what it checks.
 
 `restore` refuses a setup that it does not support before it changes anything: a root that another
 user owns or can write, a mount point below the state root or the config root, two roots that

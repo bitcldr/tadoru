@@ -242,12 +242,19 @@ fn a_run_with_no_tree_replaces_only_a_restore_that_placed_none() {
     backup(&roots, Some(plain.clone()), false, None, "0.1.0").unwrap();
     cut_at(&roots, &a, &Cut::Files);
     let of_a = mark_bytes(&roots);
+    let (ran, said) = taken_over(&roots, &plain, false);
+    ran.unwrap();
+    assert!(
+        said.contains("with --yes, this restore is refused: a restore of another archive")
+            && !said.contains("Run it again with --yes"),
+        "{said}"
+    );
     let (ran, _) = taken_over(&roots, &plain, true);
     let refused = ran.unwrap_err();
     assert!(
         refused.contains("it may have started to replace the query log")
             && refused.contains("tadoru backup --include-telemetry")
-            && refused.contains("make an empty one, and restore this archive into it")
+            && refused.contains("--state-dir <that directory>")
             && refused.contains("Nothing was replaced")
             && !refused.contains("empty file"),
         "{refused}"
@@ -338,7 +345,7 @@ fn each_case_that_a_run_may_not_replace_refuses_with_a_way_on() {
     let refused = ran.unwrap_err();
     assert!(
         refused.contains("no restore stands unfinished here")
-            && refused.contains("Restore this archive as a first run")
+            && refused.contains("find out whether the restore that you meant to replace finished")
             && refused.contains("Nothing was changed"),
         "{refused}"
     );
@@ -349,7 +356,7 @@ fn each_case_that_a_run_may_not_replace_refuses_with_a_way_on() {
     let refused = ran.unwrap_err();
     assert!(
         refused.contains("the unfinished restore here is of this archive")
-            && refused.contains("Run the restore of this archive again to finish it")
+            && refused.contains("Run it again without --replace-unfinished to finish it")
             && refused.contains("Nothing was changed"),
         "{refused}"
     );
@@ -503,7 +510,7 @@ fn a_staged_password_under_a_mark_names_a_way_that_works() {
     let refused = ran.unwrap_err();
     assert!(
         refused.contains("a restore here did not finish, so no start runs")
-            && refused.contains("move the state root aside and keep it, make an empty one")
+            && refused.contains("--state-dir <that directory>")
             && !refused.contains("Start the server once"),
         "{refused}"
     );
@@ -552,7 +559,7 @@ fn the_rule_of_the_query_log_names_the_cause_of_the_plan() {
         refused.contains("this run leaves the query log out")
             && !refused.contains("in memory")
             && refused.contains("mend it and run this again")
-            && refused.contains("make an empty one, and restore this archive into it"),
+            && refused.contains("--state-dir <that directory>"),
         "{refused}"
     );
 }
@@ -572,6 +579,7 @@ fn a_refused_archive_of_a_takeover_is_not_sent_back_to_the_restore_it_replaces()
     let refused = ran.unwrap_err();
     assert!(
         refused.contains("This run replaces the unfinished restore of another archive")
+            && refused.contains("with --state-dir and --config-dir that name other directories")
             && refused.contains(super::super::restore_takeover::TAKEOVER_STAYS)
             && !refused.contains("Finish that restore first"),
         "{refused}"
@@ -701,11 +709,15 @@ fn a_preview_over_an_older_list_that_does_not_read_goes_on() {
                 && said.contains("does not read"),
             "{publication}: {said}"
         );
+        // A preview that said a refusal of --yes asks for no run, over the marker too.
+        assert!(!said.contains("again with --yes"), "{publication}: {said}");
         if publication {
             assert!(said.contains(&marker.display().to_string()), "{said}");
         } else {
             assert!(
-                said.contains("nothing was replaced. Run it again with --yes"),
+                said.contains(
+                    "nothing was replaced. The run with --yes is refused, as the lines above say"
+                ),
                 "{said}"
             );
         }
@@ -961,7 +973,7 @@ fn each_refusal_of_a_takeover_after_its_claim_says_what_to_do() {
     let refused = ran.unwrap_err();
     assert!(
         refused.contains("is between its steps")
-            && refused.contains("move the state root aside and keep it")
+            && refused.contains("--state-dir <that directory>")
             && refused.contains("Nothing was replaced"),
         "{refused}"
     );
@@ -980,7 +992,7 @@ fn each_refusal_of_a_takeover_after_its_claim_says_what_to_do() {
     let refused = ran.unwrap_err();
     assert!(
         refused.contains("a store of a build before the state file")
-            && refused.contains("make an empty one, and restore this archive into it")
+            && refused.contains("--state-dir <that directory>")
             && refused.contains("Nothing was changed"),
         "{refused}"
     );

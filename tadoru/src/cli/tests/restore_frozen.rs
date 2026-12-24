@@ -148,6 +148,12 @@ fn each_kind_of_frozen_journal_past_the_reach_of_a_thaw_refuses_the_restore() {
                 past,
                 "{kind:?} {past}: {previewed}"
             );
+            // A preview that says a refusal of --yes does not ask for that run.
+            assert_eq!(
+                previewed.contains("Run it again with --yes"),
+                !previewed.contains("with --yes, this restore is refused"),
+                "{kind:?} {past}: {previewed}"
+            );
             if kind == Kind::Orphan {
                 super::super::restore_witness::NO_MANAGER.with(|no| no.set(true));
             }
@@ -789,6 +795,7 @@ fn a_thaw_that_no_journal_here_holds_refuses_the_restore_before_its_mark() {
     );
     assert!(said.contains(start_first), "{said}");
     assert!(!said.contains("The restore goes on"), "{said}");
+    assert!(!said.contains("Run it again with --yes"), "{said}");
     let before = kept(&roots);
     let error = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
     assert!(
@@ -1235,4 +1242,172 @@ fn an_offline_rollback_makes_a_zone_again_over_its_frozen_journal() {
         "published frozen: {served:?}"
     );
     assert_eq!(std::fs::read(&journal).unwrap(), bytes);
+}
+
+/// A zone frozen here under the mark of a restore that stopped after its files: a run that replaces
+/// that restore is refused with the thaw with the server stopped as its first way, that thaw runs
+/// under the mark, and the run then goes to its end. Where that restore stopped in its publication,
+/// no freeze comes by a command while its marker stands, and a takeover finishes the publication
+/// before its check of the journals, so it goes to its end. Break: the
+/// words that send a node with a mark to an empty state root first.
+#[cfg(debug_assertions)]
+#[test]
+fn the_thaw_with_the_server_stopped_works_under_a_mark() {
+    use crate::cli::restore::{RESTORE_STOPS_AT, restore_taking_over};
+    for publication in [false, true] {
+        let (dir, roots) = adopted();
+        let file = zone_file(&dir, "home.zone", ZONE);
+        import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        super::witness_commands::a_start(&roots);
+        let a = dir.path().join("a.tar.gz");
+        crate::cli::tests::retried(|| backup(&roots, Some(a.clone()), false, None, "0.1.0"))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1_100));
+        let b = dir.path().join("b.tar.gz");
+        crate::cli::tests::retried(|| backup(&roots, Some(b.clone()), false, None, "0.1.0"))
+            .unwrap();
+        match publication {
+            true => state::publish::stop_after_the_marker(),
+            false => RESTORE_STOPS_AT.with(|at| at.set(Some("before the publication"))),
+        }
+        assert!(restore(&roots, &a, None, true, "0.1.0").is_err());
+        RESTORE_STOPS_AT.with(|at| at.set(None));
+        assert!(marked(&roots), "{publication}");
+        if publication {
+            // While the marker of a publication stands, no freeze can come by a command, so no
+            // held freeze meets the check of a takeover there, which finishes that publication
+            // first. The takeover goes to its end.
+            assert!(freeze_zone(&roots, "home-arpa").is_err());
+            let mut report = Vec::new();
+            restore_taking_over(&roots, &b, None, true, &mut report)
+                .unwrap_or_else(|error| panic!("{publication}: {error}"));
+            assert!(!marked(&roots), "{publication}");
+            continue;
+        }
+        freeze_zone(&roots, "home-arpa").unwrap();
+        let mut report = Vec::new();
+        let refused = restore_taking_over(&roots, &b, None, true, &mut report).unwrap_err();
+        assert!(
+            refused.contains(
+                "thaw it first with tadoru zone thaw home-arpa, which runs under the mark"
+            ),
+            "{publication}: {refused}"
+        );
+        thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten)
+            .unwrap_or_else(|error| panic!("{publication}: {error}"));
+        let mut report = Vec::new();
+        restore_taking_over(&roots, &b, None, true, &mut report)
+            .unwrap_or_else(|error| panic!("{publication}: {error}"));
+        assert!(!marked(&roots), "{publication}");
+    }
+}
+
+/// A run that replaces the restore of another archive, with an archive whose revision records a
+/// thaw that the journal here does not hold: the preview and the run with --yes give the words of
+/// a run under a mark, with the flag and no start, and the preview does not ask for the run with
+/// --yes. Break: pass the run of a first run to the check of the thaws.
+#[cfg(debug_assertions)]
+#[test]
+fn a_takeover_by_an_archive_of_an_unheld_thaw_names_no_start() {
+    use crate::cli::restore::restore_taking_over;
+    let (dir, roots, archive) = orphan_or_waiting(Kind::Waiting, ArchiveAt::Last);
+    let other = dir.path().join("other.tar.gz");
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    crate::cli::tests::retried(|| backup(&roots, Some(other.clone()), false, None, "0.1.0"))
+        .unwrap();
+    let pinned = state::backup::PinnedRoot::open(&roots.state.path).unwrap();
+    let manifest = state::backup::manifest_of(&other).unwrap();
+    state::backup::mark_unfinished(&pinned, &other, &manifest, &[], state::NodeMark::Unknown)
+        .unwrap();
+    let mut report = Vec::new();
+    restore_taking_over(&roots, &archive, None, false, &mut report).unwrap();
+    let said = String::from_utf8(report).unwrap();
+    assert!(
+        said.contains("thaws the zone")
+            && said.contains("with --replace-unfinished")
+            && !said.contains("Start the server first")
+            && !said.contains("Run it again with --yes"),
+        "{said}"
+    );
+    let mut report = Vec::new();
+    let refused = restore_taking_over(&roots, &archive, None, true, &mut report).unwrap_err();
+    assert!(
+        refused.contains("with --replace-unfinished")
+            && !refused.contains("Start the server first"),
+        "{refused}"
+    );
+}
+
+/// A restore stopped in its publication over a zone whose thaw waits: the frozen journal stays.
+/// A preview of a takeover over that marker names no thaw. The run with --yes finishes that
+/// publication first, and only then judges the journal; where it refuses, the thaw with the server
+/// stopped works, since no publication waits any more, and the takeover then goes to its end.
+/// Break: a thaw named in the preview over the marker.
+#[cfg(debug_assertions)]
+#[test]
+fn a_takeover_over_a_publication_names_the_thaw_only_after_it_finished_it() {
+    use crate::cli::restore::restore_taking_over;
+    let (dir, roots, a) = orphan_or_waiting(Kind::Waiting, ArchiveAt::AfterFreeze);
+    // B holds the same revision as A, with another fingerprint, so its revision needs no thaw that
+    // the journal here lacks.
+    let b = dir.path().join("b.tar.gz");
+    state::backup::older_archive::rewritten(&a, &b, None, |_, manifest| {
+        manifest.created = UnixSeconds::new(manifest.created.value() + 1);
+    });
+    let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
+    state::publish::stop_after_the_marker();
+    assert!(restore(&roots, &a, None, true, "0.1.0").is_err());
+    let marker = roots.state.path.join(state::publish::MARKER);
+    assert!(marked(&roots) && marker.exists() && journal.exists());
+    let mut report = Vec::new();
+    restore_taking_over(&roots, &b, None, false, &mut report).unwrap();
+    let said = String::from_utf8(report).unwrap();
+    assert!(!said.contains("tadoru zone thaw"), "{said}");
+    assert!(marker.exists());
+    let mut report = Vec::new();
+    match restore_taking_over(&roots, &b, None, true, &mut report) {
+        Ok(()) => assert!(!marked(&roots)),
+        Err(refused) => {
+            assert!(!marker.exists(), "{refused}");
+            thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten)
+                .unwrap_or_else(|error| panic!("{refused}\n{error}"));
+            let mut report = Vec::new();
+            restore_taking_over(&roots, &b, None, true, &mut report)
+                .unwrap_or_else(|error| panic!("{refused}\n{error}"));
+            assert!(!marked(&roots));
+        }
+    }
+}
+
+/// A whole frozen journal of a zone that the running revision does not hold, past the reach of a
+/// thaw, under the mark of another archive: the refusal of a takeover names no thaw, since none
+/// takes such a zone, and names another archive or the separate empty state root. Break: the thaw
+/// for every whole journal.
+#[cfg(debug_assertions)]
+#[test]
+fn a_frozen_journal_of_no_zone_here_under_a_mark_names_no_thaw() {
+    use crate::cli::restore::restore_taking_over;
+    let (dir, roots, archive) = frozen(Kind::Orphan, 1 + (1 << 31) - 1);
+    let other = dir.path().join("other.tar.gz");
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    crate::cli::tests::retried(|| backup(&roots, Some(other.clone()), false, None, "0.1.0"))
+        .unwrap();
+    let pinned = state::backup::PinnedRoot::open(&roots.state.path).unwrap();
+    let manifest = state::backup::manifest_of(&other).unwrap();
+    state::backup::mark_unfinished(&pinned, &other, &manifest, &[], state::NodeMark::Unknown)
+        .unwrap();
+    for yes in [false, true] {
+        let mut report = Vec::new();
+        let ran = restore_taking_over(&roots, &archive, None, yes, &mut report);
+        let said = match ran {
+            Ok(()) => String::from_utf8(report).unwrap(),
+            Err(refused) => refused,
+        };
+        assert!(
+            said.contains("zone home-arpa is frozen")
+                && !said.contains("tadoru zone thaw home-arpa")
+                && (said.contains("--replace-unfinished") || said.contains("--state-dir")),
+            "{yes}: {said}"
+        );
+    }
 }

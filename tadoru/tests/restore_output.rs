@@ -178,7 +178,7 @@ const BLOCKED: &[&str] = &[
     "1 of the rows of the copy change nothing here",
     "a new state file with the accounts of the archive, the serial witness of \
      <dir>/state/state.sqlite and no time in it takes its place, and the old one goes aside",
-    "nothing was replaced. Run it again with --yes to do it",
+    "nothing was replaced. The run with --yes is refused, as the lines above say",
 ];
 
 /// What the run with `--yes` over that link prints on standard output.
@@ -267,7 +267,7 @@ const TWO_BLOCKED: &[&str] = &[
      side files with no link followed, and moves nothing at their names. Move it away by hand, \
      then run the same archive again",
     "and it writes <dir>/config from the restored configuration",
-    "nothing was replaced. Run it again with --yes to do it",
+    "nothing was replaced. The run with --yes is refused, as the lines above say",
 ];
 
 /// The dry run over a link that stops the sweep and a directory at a name of the times of records,

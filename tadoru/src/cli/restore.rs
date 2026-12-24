@@ -76,6 +76,8 @@ pub(super) fn restore_reporting(
 ///
 /// It runs its steps in order, each named for what it leaves done. A dry run stops at the dry run
 /// of the serial witness, and a run with `--yes` goes on to the mark, the files and the revision.
+// The tests call it. `tadoru restore` calls [`restore_with`], with its flag.
+#[cfg(test)]
 pub(super) fn restore_checking(
     roots: &Roots,
     archive: &Path,
@@ -98,8 +100,32 @@ pub(super) fn restore_checking(
     )
 }
 
+/// [`restore_checking`], where `replace_unfinished`, `tadoru restore --replace-unfinished`, says that
+/// the run replaces the unfinished restore of another archive with `archive`.
+pub(super) fn restore_with(
+    roots: &Roots,
+    archive: &Path,
+    passphrase_file: Option<&Path>,
+    (yes, version): (bool, &str),
+    choices: (
+        state::backup::WithoutMac,
+        state::backup::names::Leave,
+        Pkcs12Password,
+    ),
+    replace_unfinished: bool,
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    restore_run(
+        (roots, archive, passphrase_file),
+        (yes, replace_unfinished),
+        version,
+        choices,
+        report,
+    )
+}
+
 /// [`restore_reporting`] of a run that replaces the unfinished restore of another archive with
-/// `archive`. Only the tests reach it so far.
+/// `archive`, as `tadoru restore --replace-unfinished` runs it.
 #[cfg(test)]
 pub(super) fn restore_taking_over(
     roots: &Roots,
@@ -113,11 +139,13 @@ pub(super) fn restore_taking_over(
         state::backup::names::Leave::Refuse,
         Pkcs12Password::Keep,
     );
-    restore_run(
-        (roots, archive, passphrase_file),
-        (yes, true),
-        "0.1.0",
+    restore_with(
+        roots,
+        archive,
+        passphrase_file,
+        (yes, "0.1.0"),
         choices,
+        true,
         report,
     )
 }
@@ -137,6 +165,8 @@ fn restore_run(
 ) -> Result<(), String> {
     let (without_mac, leave, pkcs12) = choices;
     let choices = (without_mac, leave);
+    let mut previewed = Previewed::of(report);
+    let report: &mut dyn std::io::Write = &mut previewed;
     // The archive and the passphrase file, opened once, before anything is read of the roots, and
     // held open to the return. Every read of them goes through these files.
     let mut inputs = Inputs::opened(archive, passphrase_file)
@@ -258,7 +288,7 @@ fn restore_run(
             match (checked, yes) {
                 (Ok(()), _) => {}
                 (Err(refusal), true) => return Err(refusal),
-                (Err(refusal), false) => reported(report, &format!("with --yes, {refusal}"))?,
+                (Err(refusal), false) => reported(report, &refusal_with_yes(&refusal))?,
             }
         }
     }
@@ -582,12 +612,11 @@ fn publication(
         reported(
             report,
             &format!(
-                "{}: the publication of a new state file of {whose} is between its steps. Run this \
-                 again with --yes: it finishes that publication first, then replaces that restore",
+                "{}: the publication of a new state file of {whose} is between its steps",
                 root.join(state::publish::MARKER).display()
             ),
         )?;
-        reported(report, "nothing was replaced")?;
+        reported(report, END_OF_A_TAKEOVER_OVER_A_MARKER)?;
         return Ok(Publication::Reported);
     }
     if !yes {
@@ -595,7 +624,7 @@ fn publication(
         return match pending {
             Some(pending) => {
                 reported(report, &pending.to_string())?;
-                reported(report, "nothing was replaced")?;
+                reported(report, END_OVER_A_MARKER)?;
                 Ok(Publication::Reported)
             }
             None => Ok(Publication::Build { finished: false }),
@@ -740,6 +769,91 @@ impl Run {
     }
 }
 
+/// The mark at the start of each line of a preview that says a refusal of the run with --yes.
+/// Only [`refusal_line`] writes it. [`Previewed`] notes it and takes it off, so no operator reads
+/// it.
+const REFUSES: &str = "\u{2}";
+
+/// The words that start a refusal which does not say what it refuses.
+const REFUSED: &str = "this restore is refused: ";
+
+/// The line of a preview that says that the run with --yes refuses this restore for `why`.
+pub(super) fn refused_with_yes(why: &str) -> String {
+    let why = why.strip_prefix(REFUSED).unwrap_or(why);
+    refusal_line(&format!("{REFUSED}{why}"))
+}
+
+/// The line of a preview that gives `refusal` of the run with --yes, whose own words say what the
+/// run refuses.
+pub(super) fn refusal_with_yes(refusal: &str) -> String {
+    refusal_line(refusal)
+}
+
+/// The one writer of a line of a preview that says a refusal of the run with --yes.
+fn refusal_line(words: &str) -> String {
+    format!("{REFUSES}with --yes, {words}")
+}
+
+/// The ends of a preview, which [`Previewed`] writes as the lines above them allow: the end of a
+/// dry run, and the end over the marker of a publication, of a restore and of a run that replaces
+/// one.
+pub(super) const END_OF_DRY_RUN: &str = "\u{1}the end of a dry run";
+pub(super) const END_OVER_A_MARKER: &str = "\u{1}the end over a marker";
+pub(super) const END_OF_A_TAKEOVER_OVER_A_MARKER: &str = "\u{1}the end of a takeover over a marker";
+
+/// The report of a run, which holds whether a line of it said a refusal of the run with --yes,
+/// and writes each end of a preview by it: a preview that said one does not ask for that run.
+pub(super) struct Previewed<'a> {
+    report: &'a mut dyn std::io::Write,
+    refused: bool,
+}
+
+impl<'a> Previewed<'a> {
+    pub(super) fn of(report: &'a mut dyn std::io::Write) -> Self {
+        Self {
+            report,
+            refused: false,
+        }
+    }
+}
+
+impl std::io::Write for Previewed<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if let Some(line) = bytes.strip_prefix(REFUSES.as_bytes()) {
+            self.refused = true;
+            self.report.write_all(line)?;
+            return Ok(bytes.len());
+        }
+        let refused = "nothing was replaced. The run with --yes is refused, as the lines above say";
+        let end = match bytes {
+            end if end == END_OF_DRY_RUN.as_bytes() => {
+                Some("nothing was replaced. Run it again with --yes to do it")
+            }
+            end if end == END_OVER_A_MARKER.as_bytes() => Some("nothing was replaced"),
+            end if end == END_OF_A_TAKEOVER_OVER_A_MARKER.as_bytes() => Some(
+                "nothing was replaced. Run this again with --yes: it finishes that publication \
+                 first, then replaces that restore",
+            ),
+            _ => None,
+        };
+        match end {
+            Some(open) => {
+                let line = match self.refused {
+                    true => refused,
+                    false => open,
+                };
+                self.report.write_all(line.as_bytes())?;
+                Ok(bytes.len())
+            }
+            None => self.report.write(bytes),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.report.flush()
+    }
+}
+
 /// The words of a refusal under a mark: [`MARK_STAYS`] where it is the mark of the archive of
 /// `staged`, or where no archive is staged yet, and [`super::restore_takeover::TAKEOVER_STAYS`]
 /// where it is the mark of another archive, which only a run that replaces that restore reaches.
@@ -798,9 +912,8 @@ fn stage_checked(pinned: &state::backup::PinnedRoot) -> Result<(), String> {
         Ok(Some(file)) if state::backup::unfinished(pinned.path()) => Err(format!(
             "this restore is refused: {file} is a staged password of a change of the PKCS #12 \
              file that waits for its settle, and a restore here did not finish, so no start runs \
-             and tadoru secret set refuses until it does. Keep the server stopped, move the state \
-             root aside and keep it, make an empty one, and restore this archive into it. \
-             {ROOTS_STAY}"
+             and tadoru secret set refuses until it does. Instead, {}. {ROOTS_STAY}",
+            super::restore_takeover::EMPTY_ROOT
         )),
         Ok(Some(file)) => Err(format!(
             "this restore is refused: {file} is a staged password of a change of the PKCS #12 \
@@ -1022,7 +1135,10 @@ fn under_a_mark(
         return format!(
             "{refusal}. This run replaces the unfinished restore of another archive, and this \
              build refuses this archive for what it holds. Mend the archive or take another one, \
-             and run this again. {}",
+             and run this again. Where the words above send you to the build that wrote this \
+             archive, do that with roots of its own, with --state-dir and --config-dir that name \
+             other directories, since that build refuses the mark here. Then take the backup that \
+             it writes for this run, here. {}",
             super::restore_takeover::TAKEOVER_STAYS
         );
     }
@@ -1045,21 +1161,25 @@ fn under_a_mark(
         (true, true) => format!(
             "{refusal}. A restore of this archive started here and did not finish. {named}. \
              Where the build of before an upgrade began it, finish it with that build, with the \
-             roots and the passphrase file of its first run, on a volume that tells case apart. \
-             Else this build has no way to finish it yet. {keep}"
+             roots, the passphrase file and the flags of its first run, without \
+             --replace-unfinished, on a volume that tells case apart. Else replace it with another archive that this build takes: tadoru restore \
+             <archive> --replace-unfinished, first without --yes. {keep}"
         ),
         (true, false) => format!(
             "{refusal}. A restore of this archive started here and did not finish. {named}. Run \
-             it again with the flags of its first run, as the words above say. Where the build of \
-             before an upgrade began it, finish it with that build, with the roots and the \
-             passphrase file of its first run. {keep}"
+             it again with the flags of its first run, as the words above say, without \
+             --replace-unfinished. Where the build of before an upgrade began it, finish it with that build, with the roots and the \
+             passphrase file of its first run. Where it cannot finish, replace it with another \
+             archive: tadoru restore <archive> --replace-unfinished, first without --yes. {keep}"
         ),
         (false, _) => format!(
             "A restore of another archive started here and did not finish, so this one cannot \
              run. Finish that restore first: {named}. Run its archive again with the roots, the \
              passphrase file and the flags of its first run, with this build, or with the build \
-             of before an upgrade where that build began it. {keep}. This archive is refused as \
-             well, for what it holds: {refusal}"
+             of before an upgrade where that build began it. Where it cannot finish, replace it \
+             with an archive that this build takes: tadoru restore <archive> \
+             --replace-unfinished, first without --yes. {keep}. This archive is refused as well, \
+             for what it holds: {refusal}"
         ),
     }
 }
@@ -1127,7 +1247,7 @@ fn query_log_planned(
         Ok(plan) => Some(plan),
         Err(refusal) if yes => return Err(refusal),
         Err(refusal) => {
-            writeln!(report, "with --yes, {refusal}")
+            writeln!(report, "{}", refusal_with_yes(&refusal))
                 .map_err(|error| format!("the preview failed: {error}"))?;
             staged.hold_back_query_log();
             None
@@ -1225,15 +1345,12 @@ fn sweep_listed(
             return Err(refusal);
         }
         print_lines(&blocker_lines(&blockers));
-        println!("with --yes, {refusal}");
+        reported(report, &refusal_with_yes(&refusal))?;
     }
     // The room of the state root for the files that the restore puts in place: a preview says
     // what --yes would refuse. A run checks it after its build, right before its mark.
     if !yes && let Err(refusal) = state::backup::room_before_mark(staged, pinned) {
-        reported(
-            report,
-            &format!("with --yes, this restore is refused: {refusal}"),
-        )?;
+        reported(report, &refused_with_yes(&refusal.to_string()))?;
     }
     Ok(blockers)
 }
@@ -1346,7 +1463,7 @@ fn refusals_named(
         if yes {
             return Err(refusal.clone());
         }
-        reported(report, &format!("with --yes, {refusal}"))?;
+        reported(report, &refusal_with_yes(refusal))?;
     }
     // A name of the state file that stands as no regular file: it refuses the restore before the
     // mark, and the preview names it.
@@ -1435,7 +1552,7 @@ fn refused_or_named(
         for line in lines {
             reported(report, line)?;
         }
-        reported(report, &format!("with --yes, {refusal}"))?;
+        reported(report, &refusal_with_yes(&refusal))?;
     }
     Ok(())
 }
@@ -1478,14 +1595,8 @@ fn dry_run(
     // A place of a journal that does not read stops the run with `--yes` before every check below,
     // so the dry run names that refusal alone, and none that `--yes` does not give.
     if let Err(refusal) = places_readable(roots) {
-        reported(
-            report,
-            &format!("with --yes, this restore is refused: {refusal}"),
-        )?;
-        return reported(
-            report,
-            "nothing was replaced. Run it again with --yes to do it",
-        );
+        reported(report, &refused_with_yes(&refusal))?;
+        return reported(report, END_OF_DRY_RUN);
     }
     let witness = here.as_ref().map(|here| {
         restore_witness::kept_or_lost(
@@ -1497,7 +1608,7 @@ fn dry_run(
     // The ledger that the build of the dry run takes: the copy of the one that the restore puts in
     // place, which the dry run settles.
     let ledger = dry.ledger_file();
-    let preview = restore_witness::preview(roots, staged, copy, at, dry, here)?;
+    let preview = restore_witness::preview(roots, staged, copy, at, (dry, checked.run), here)?;
     // The stub zones first, as the run with `--yes` judges them before the serial witness and
     // the frozen journals: over the copy of the ledger that the dry run settled, or not at all.
     let stub_refuses = match &preview.settled {
@@ -1525,7 +1636,13 @@ fn dry_run(
         restore_witness::DryLedger::Refused => Judged::StoppedAbove,
         restore_witness::DryLedger::Unwritten => Judged::Unwritten,
     };
-    frozen_preview(roots, judged, &preview.refused, staged, report)?;
+    frozen_preview(
+        roots,
+        judged,
+        &preview.refused,
+        (staged, checked.run),
+        report,
+    )?;
     // The build of the state file, in the staging directory, as the run makes it in the state root:
     // a part of the node that the build cannot take refuses the run.
     if let Some(witness) = witness {
@@ -1545,13 +1662,12 @@ fn dry_run(
                     reported(report, line)?;
                 }
             }
-            Err(error) => reported(
-                report,
-                &format!(
-                    "with --yes, this restore is refused: {}",
-                    unread_refusal(&error)
-                ),
-            )?,
+            Err(error) => {
+                reported(
+                    report,
+                    &refused_with_yes(&unread_refusal_under(&error, *run)),
+                )?;
+            }
         }
     } else {
         for line in *plan {
@@ -1561,10 +1677,7 @@ fn dry_run(
     // Replaced, rather than written. The roots and the lock file are there by now,
     // which review was right to call a write. Nothing of the installation was
     // touched, and that is what an operator is reading this line for.
-    reported(
-        report,
-        "nothing was replaced. Run it again with --yes to do it",
-    )?;
+    reported(report, END_OF_DRY_RUN)?;
     Ok(())
 }
 
@@ -1621,7 +1734,7 @@ fn preflighted(
     for line in preflown.restored.lines() {
         reported(report, &line)?;
     }
-    frozen_at_restore(roots, (staged, &preflown.node_at), report)?;
+    frozen_at_restore(roots, (staged, &preflown.node_at, run), report)?;
     restore_step("after the preflight")?;
     Ok(preflown)
 }
@@ -1870,14 +1983,15 @@ fn revision_recorded(
                         &zone,
                         staged.manifest.revision.value(),
                         false,
-                        true,
+                        Run::Again,
                         &roots.state.path,
                     )
                 ));
             }
             return Err(format!(
                 "the files are restored and the revision could not be recorded: {error}. \
-                 Roll back to a revision that verifies, or run an older archive"
+                 Roll back to a revision that verifies, or replace this restore with an older \
+                 archive: tadoru restore <archive> --replace-unfinished, first without --yes"
             ));
         }
     };
@@ -2201,6 +2315,19 @@ fn times_refusal(blockers: &[PathBuf]) -> Option<String> {
          and moves nothing at their names. Move it away by hand, then run the same archive again",
         first.display()
     ))
+}
+
+/// [`unread_refusal`], with the way out that is open under the mark of a restore where `run` stands
+/// under one ([`super::restore_takeover::state_file_under_a_mark`]).
+pub(super) fn unread_refusal_under(error: &state::state_file::StateFileError, run: Run) -> String {
+    match run
+        .marked()
+        .then(|| super::restore_takeover::state_file_under_a_mark(error))
+        .flatten()
+    {
+        Some(words) => format!("the restore cannot replace the state file, because {words}"),
+        None => unread_refusal(error),
+    }
 }
 
 /// The refusal of a restore that cannot replace the state file, for the reason of `error`, with the

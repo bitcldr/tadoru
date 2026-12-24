@@ -20,7 +20,11 @@ pub(super) struct FrozenLine {
 /// warning, and the restore goes on. The run and its dry run take their lines from here, so the dry
 /// run says what `--yes` does with each journal. `classified` holds the running revision too.
 /// `restored` is the revision that the restore puts back, which the start after it serves.
-fn frozen_lines(classified: Result<Classified, String>, restored: &Restored) -> Vec<FrozenLine> {
+fn frozen_lines(
+    classified: Result<Classified, String>,
+    restored: &Restored,
+    run: super::restore::Run,
+) -> Vec<FrozenLine> {
     use zone_store::journal::FrozenAtRestore;
     let (running, journals) = match classified {
         Ok(classified) => classified,
@@ -40,6 +44,19 @@ fn frozen_lines(classified: Result<Classified, String>, restored: &Restored) -> 
         .into_iter()
         .map(|(zone, at)| {
             let (refuses, line) = match at {
+                // Under the mark of a restore, the thaw with the server stopped stays open, so it
+                // comes first, and the empty state root is the last way.
+                FrozenAtRestore::Held(freeze) if run.marked() => (
+                    true,
+                    format!(
+                        "zone {zone} is frozen at serial {}, and a restore would leave its files \
+                         apart from the revision it puts back. With the server stopped, thaw it \
+                         first with tadoru zone thaw {zone}, which runs under the mark of a \
+                         restore, then run this again. Where that thaw is refused, {}",
+                        freeze.serial,
+                        super::restore_takeover::EMPTY_ROOT
+                    ),
+                ),
                 FrozenAtRestore::Held(freeze) => (
                     true,
                     format!(
@@ -140,7 +157,7 @@ pub(super) fn frozen_preview(
     roots: &Roots,
     judged: Judged<'_>,
     refused: &std::collections::BTreeSet<zone::ZoneId>,
-    staged: &state::backup::Staged,
+    (staged, run): (&state::backup::Staged, super::restore::Run),
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     let say = |report: &mut dyn std::io::Write, line: &str| {
@@ -151,10 +168,7 @@ pub(super) fn frozen_preview(
         Err(unread) => {
             return say(
                 report,
-                &format!(
-                    "with --yes, this restore is refused: {}",
-                    unread_refusal(&unread, unread.way_out())
-                ),
+                &super::restore::refused_with_yes(&unread_refusal(&unread, unread.way_out())),
             );
         }
     };
@@ -211,7 +225,7 @@ pub(super) fn frozen_preview(
     let classified = ConfigManager::open_beside_ledger_at(roots, ledger)
         .and_then(|manager| classify(&manager, journals))
         .map_err(|error| here(error.to_string()));
-    let lines: Vec<FrozenLine> = frozen_lines(classified, &restored_of(staged))
+    let lines: Vec<FrozenLine> = frozen_lines(classified, &restored_of(staged), run)
         .into_iter()
         .filter(|frozen| {
             frozen
@@ -227,10 +241,7 @@ pub(super) fn frozen_preview(
         return Ok(());
     }
     for frozen in lines.iter().filter(|frozen| frozen.refuses) {
-        say(
-            report,
-            &format!("with --yes, this restore is refused: {}", frozen.line),
-        )?;
+        say(report, &super::restore::refused_with_yes(&frozen.line))?;
     }
     for (zone, serial) in &serials {
         let refuses = lines
@@ -349,8 +360,8 @@ pub(super) fn stub_lines(
                      and did not finish, so no start runs until a restore here finishes. Delete \
                      the stub first: with the server stopped, roll back with tadoru config \
                      rollback to a revision that does not hold it. Then run this again. Where no \
-                     revision here lacks it, keep the server stopped, move the state root aside \
-                     and keep it, make an empty one, and restore this archive into it"
+                     revision here lacks it, {}",
+                    super::restore_takeover::EMPTY_ROOT
                 ),
             };
             Some(FrozenLine {
@@ -418,7 +429,7 @@ pub(super) fn stubs_preview(
     for line in stub_lines(stubs, run) {
         refuses |= line.refuses;
         let line = match line.refuses {
-            true => format!("with --yes, this restore is refused: {}", line.line),
+            true => super::restore::refused_with_yes(&line.line),
             false => line.line,
         };
         writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))?;
@@ -618,7 +629,7 @@ pub(super) fn restored_zones(
 /// restore ([`unread_refusal`]).
 pub(super) fn frozen_at_restore(
     roots: &Roots,
-    (staged, ledger): (&state::backup::Staged, &Path),
+    (staged, ledger, run): (&state::backup::Staged, &Path, super::restore::Run),
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     let journals = zone_store::journal::frozen_zones(&roots.state.path)
@@ -629,7 +640,7 @@ pub(super) fn frozen_at_restore(
     let classified = ConfigManager::open_beside_ledger_at(roots, ledger)
         .and_then(|manager| classify(&manager, journals))
         .map_err(|error| shown_here(roots, ledger, &error.to_string()));
-    let lines = frozen_lines(classified, &restored_of(staged));
+    let lines = frozen_lines(classified, &restored_of(staged), run);
     if let Some(refusal) = lines.iter().find(|frozen| frozen.refuses) {
         return Err(refusal.line.clone());
     }

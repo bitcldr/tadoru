@@ -14,6 +14,124 @@ pub(super) const TAKEOVER_STAYS: &str = "Nothing was replaced. The mark of the u
                                          and `tadoru secret set` refuses, until a restore here \
                                          finishes.";
 
+/// The way of a separate empty state root, which works where no other does: the roots here stay as
+/// they are, also a state root that is a mount point and cannot be renamed.
+pub(super) const EMPTY_ROOT: &str = "keep the server stopped and the state root here as it is, \
+                                     make a separate empty directory, and restore an archive into \
+                                     it with tadoru restore <archive> --state-dir <that directory>, \
+                                     without --replace-unfinished and first without --yes. That \
+                                     run writes the config root that it is given, so give it its \
+                                     own --config-dir where the config root here must stay";
+
+/// The refusal of the merge of the serial witness under the mark of a restore, chosen by the type of
+/// its error: the witness past its limit of apexes, and a row of it past its bound. Their way out
+/// with no mark is a reset of the serial witness, which refuses under the mark, so the words name
+/// another archive with the flag, or the separate empty state root. `None` for any other error.
+pub(super) fn witness_under_a_mark(error: &config::WitnessRestoreError) -> Option<String> {
+    use state::StoreError;
+    let config::WitnessRestoreError::Merge(error) = error else {
+        return None;
+    };
+    match error {
+        StoreError::WitnessFull { rows, limit } => Some(format!(
+            "the serial witness would hold {rows} apexes after the restore, {} over its limit of \
+             {limit}, so the restore merges nothing. Its reset refuses under the mark of a \
+             restore, so replace that restore with an archive whose serial witness holds fewer \
+             apexes, with --replace-unfinished. Where none is at hand, {EMPTY_ROOT}",
+            rows.saturating_sub(*limit)
+        )),
+        StoreError::WitnessPastBound { apex, .. } => Some(format!(
+            "the serial witness here holds a row of {apex} past its bound, which the merge of this \
+             archive meets. Its reset refuses under the mark of a restore, so replace that restore \
+             with an archive whose serial witness holds no row of {apex}, with \
+             --replace-unfinished. Where none is at hand, {EMPTY_ROOT}"
+        )),
+        _ => None,
+    }
+}
+
+/// The refusal of a state file that a restore cannot replace under the mark of a restore, chosen
+/// by the type of its error: a part of the query log of this node that does not read and that a
+/// start would salvage. No start runs under the mark, so the words name an archive that places the
+/// query log, with the flag, or the separate empty state root. `None` for any other error.
+pub(super) fn state_file_under_a_mark(error: &state::state_file::StateFileError) -> Option<String> {
+    match error {
+        state::state_file::StateFileError::KeptQueryLogDamaged {
+            path,
+            problem,
+            salvaged: true,
+        } => Some(format!(
+            "{}: the part query_log does not read: {problem}. A restore keeps the part query_log \
+             of this node and never makes it empty, and no start runs under the mark of a \
+             restore to salvage it, so replace that restore with an archive that places the query \
+             log, with --replace-unfinished. Where none is at hand, {EMPTY_ROOT}",
+            path.display()
+        )),
+        _ => None,
+    }
+}
+
+/// The refusal of a journal here that a restore cannot hold to the serial witness after it, under
+/// the mark of a restore: the ways of a node with no such mark go through a start, a statement of
+/// the freeze, or a primary made with the server running, and none of them runs under the mark. The
+/// thaw with the server stopped does, where the zone is frozen whole.
+pub(super) fn frozen_under_a_mark(
+    refusal: &config::FrozenPastRestore,
+    manager: Option<&config::ConfigManager>,
+) -> String {
+    use config::FrozenPastRestore;
+    let zone = refusal.zone();
+    // A zone that runs as a stub, or that no revision here holds, takes no thaw: the words of the
+    // refusal for it are its own, not those of a primary.
+    let thawed = refusal.line_for(manager) == refusal.to_string();
+    let other = format!(
+        "replace that restore with an archive that does not hold zone {zone}, with \
+         --replace-unfinished. Where none is at hand, {EMPTY_ROOT}"
+    );
+    match refusal {
+        FrozenPastRestore::PastReach {
+            apex,
+            head,
+            serial,
+            damaged: false,
+            ..
+        } if thawed => format!(
+            "zone {zone} is frozen at serial {head} by its journal here, and the serial witness \
+             holds serial {serial} for {apex} after this restore, too far past it for a thaw to \
+             move past it in one step. With the server stopped, thaw the zone first with tadoru \
+             zone thaw {zone}, which runs under the mark of a restore, then run this again. Else \
+             {other}"
+        ),
+        FrozenPastRestore::PastReach {
+            apex,
+            head,
+            serial,
+            damaged: false,
+            ..
+        } => format!(
+            "zone {zone} is frozen at serial {head} by its journal here, and the serial witness \
+             holds serial {serial} for {apex} after this restore, too far past it for a thaw to \
+             move past it in one step. Zone {zone} is no primary zone of the running revision, so \
+             no thaw takes it here: {other}"
+        ),
+        FrozenPastRestore::PastReach {
+            apex, head, serial, ..
+        } => format!(
+            "zone {zone} is frozen at serial {head} by its journal here, before a damaged frame, \
+             and the serial witness holds serial {serial} for {apex} after this restore, too far \
+             past it for a thaw to move past it in one step. The way out of that frame needs a \
+             statement of the freeze and a run of the server, which do not run under the mark of \
+             a restore, so {other}"
+        ),
+        FrozenPastRestore::Unread { apex, why, .. } => format!(
+            "the journal of zone {zone} here does not say whether the zone is frozen ({why}), so \
+             this restore cannot hold it to the serial that the serial witness holds for {apex} \
+             after it. The way out needs a statement of the freeze, which does not run under the \
+             mark of a restore, so {other}"
+        ),
+    }
+}
+
 /// The mark of the restore that the run replaces, as the run read it before its claim.
 pub(super) struct Over {
     mark: Mark,
@@ -54,7 +172,10 @@ fn refused(why: &str) -> String {
 /// the search of the roots refuses each copy of it that lies there.
 pub(super) fn before_the_claim(roots: &Roots, inputs: &mut Inputs) -> Result<Over, String> {
     let none = "no restore stands unfinished here, so there is none for this run to replace. \
-                Restore this archive as a first run";
+                Look at the roots that this command names, and find out whether the restore that \
+                you meant to replace finished. Only where you mean to replace the installation \
+                here, preview a restore with tadoru restore <archive>, without \
+                --replace-unfinished and without --yes";
     match std::fs::symlink_metadata(&roots.state.path) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(refused(none)),
@@ -80,7 +201,7 @@ pub(super) fn before_the_claim(roots: &Roots, inputs: &mut Inputs) -> Result<Ove
     if mark.fingerprint() == this {
         return Err(refused(
             "the unfinished restore here is of this archive, so there is no restore of another \
-             archive to replace. Run the restore of this archive again to finish it",
+             archive to replace. Run it again without --replace-unfinished to finish it",
         ));
     }
     if let Some(name) =
@@ -88,14 +209,12 @@ pub(super) fn before_the_claim(roots: &Roots, inputs: &mut Inputs) -> Result<Ove
     {
         return Err(refused(&format!(
             "this state root holds {name}, a store of a build before the state file, so a run \
-             cannot replace its restore. Move the state root aside with the server stopped, keep \
-             it, make an empty one, and restore this archive into it"
+             cannot replace its restore. Instead, {EMPTY_ROOT}"
         )));
     }
     inputs.with_the_archive_of(&mark).map_err(|error| {
         refused(&format!(
-            "{error}. Put back a copy of the mark if you have one, else move the state root aside \
-             with the server stopped, make an empty one, and restore this archive into it"
+            "{error}. Put back a copy of the mark if you have one. Else {EMPTY_ROOT}"
         ))
     })?;
     Ok(Over { mark, bytes, this })
@@ -205,8 +324,7 @@ pub(super) fn unfinished_refusal(error: &state::publish::PublishError) -> String
         ),
         PublishError::ThirdArchive { .. } => format!(
             "this restore is refused: {error}. The state root may hold parts of three restores, so \
-             keep the server stopped, move the state root aside and keep it, make an empty one, \
-             and restore this archive into it."
+             {EMPTY_ROOT}."
         ),
         _ => format!(
             "this restore is refused: {error}. Nothing of this archive was placed. The mark of the \

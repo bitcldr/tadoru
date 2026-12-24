@@ -405,6 +405,11 @@ enum Command {
         /// `tadoru secret set tls_pkcs12_password`, before it starts: the start stops until then.
         #[arg(long)]
         restore_needs_pkcs12_password: bool,
+        /// Replace the restore of another archive that started here and cannot finish, with this
+        /// archive. It refuses where no such restore stands, and where the restore here is of this
+        /// archive. Run it first without --yes, to see what it does.
+        #[arg(long)]
+        replace_unfinished: bool,
     },
     /// Rewrite the state file whole, with the server stopped, so the old copies of deleted and
     /// cleared values that the file still holds go. Every row stays.
@@ -446,8 +451,9 @@ fn owned_and_whole(roots: &config::Roots) -> Result<config::Owner, String> {
     let half_way = || {
         format!(
             "a restore of this state root started and did not finish, so what is here is part \
-             one installation and part another. Run the same archive again to finish it. The \
-             mark is {}",
+             one installation and part another. Run the same archive again to finish it, or, where \
+             it cannot finish, replace it with another archive: tadoru restore <archive> \
+             --replace-unfinished, first without --yes. The mark is {}",
             state::backup::unfinished_path(&roots.state.path).display()
         )
     };
@@ -809,6 +815,7 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
             leave_out_clashing_revisions,
             replace_pkcs12_password,
             restore_needs_pkcs12_password,
+            replace_unfinished,
         } => Some(cli::ArchiveCommand::Restore {
             archive,
             passphrase_file,
@@ -817,6 +824,7 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
             leave_out_clashing_revisions,
             replace_pkcs12_password,
             restore_needs_pkcs12_password,
+            replace_unfinished,
         }),
     }
 }

@@ -252,6 +252,9 @@ mod restore_query_log;
 /// A restore takes the query log only into the state root.
 #[cfg(target_os = "linux")]
 mod restore_query_log_place;
+#[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
+mod restore_replace;
 /// The serial witness of a restore after the call: the dry run, the limit, and a stop at each
 /// step.
 #[cfg(target_os = "linux")]

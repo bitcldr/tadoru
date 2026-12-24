@@ -882,10 +882,18 @@ pub(super) fn previewed(roots: &Roots, archive: &Path) -> String {
     let mut report = Vec::new();
     restore_reporting(roots, archive, None, false, "0.1.0", &mut report).unwrap();
     let report = String::from_utf8(report).unwrap();
+    // A preview ends with one of its two ends. One that says a refusal of --yes ends with that
+    // refusal, and asks for no run: the tests of the end of a preview hold which one, so here only
+    // the words of a refusal that names itself pick it.
+    let refused = "nothing was replaced. The run with --yes is refused, as the lines above say\n";
+    let open = "nothing was replaced. Run it again with --yes to do it\n";
     assert!(
-        report.ends_with("nothing was replaced. Run it again with --yes to do it\n"),
+        report.ends_with(refused) || report.ends_with(open),
         "{report}"
     );
+    if report.contains("with --yes, this restore is refused") {
+        assert!(report.ends_with(refused), "{report}");
+    }
     assert!(report.contains("and it writes "), "{report}");
     report
 }

@@ -2200,7 +2200,7 @@ way out.
 | `the first start of the serial witness did not finish`        | Start the server, which finishes it, then stop it and run the command again                                                                 |
 | `the serial witness is lost: ...` | Start the server once, which makes it again with the mark of a lost history, then stop it and run the command again. Every zone then stops until `accept` or `raise` names it |
 | `this needs the state root to itself`                         | Stop the server, run the command again, and start the server afterwards                                                                     |
-| `a restore of this state root started and did not finish`     | Run the same archive again with `tadoru restore --yes`, which finishes it                                                                   |
+| `a restore of this state root started and did not finish`     | Run the same archive again with `tadoru restore --yes`, which finishes it. Where it cannot finish, replace it with another archive with `--replace-unfinished`, first without `--yes` |
 | `at or past 2^31 from its first serial`                       | `raise` refuses a row past the bound. Run `tadoru zone witness reset <apex>` first                                                         |
 | A serial that is not ahead of the row, or has no room after it | Give `raise` a serial ahead of the row, which leaves one more serial inside 2^31 from the first serial                                     |
 | A refusal that names the thaw                                 | The zone is frozen or `freeze-uncertain`, and the serial lies too far from the head of its journal. Thaw the zone first, as the refusal says |
@@ -3463,7 +3463,7 @@ of that account, it refuses, because a file of root stops the next start again.
 | `the socket could not be asked`                                                                                                 | Something holds the state root, and the socket did not answer. Stop the server, or wait    |
 | `there is no state root at`, `holds no owner.lock`                                                                              | Start the server once. A start that fails makes both too                                   |
 | `belongs to user`                                                                                                               | Run it as that user, as in `sudo -u tadoru`                                                |
-| `a restore of this state root started and did not finish`                                                                       | Finish the restore with the same archive first                                             |
+| `a restore of this state root started and did not finish`                                                                       | Finish the restore with the same archive first, or, where it cannot finish, replace it with another archive with `--replace-unfinished` |
 | `the state root moved while this ran`                                                                                           | Something replaced the state root while the command ran. The command wrote no secret and sent no request. Run it again. The check comes after the databases open, so a swap away and back while they open goes unseen, and those opens can change the other directory. Keep every other program off the state root while a command runs |
 | `a directory stands at`                                                                                                         | Move the directory away with the server stopped, as the command says, then run it again    |
 | `Nothing here changes the owner or the mode of a directory`                                                                     | Fix `secrets/` or `secrets/node/` as "A secret of the node that is unreadable" says        |
@@ -4662,12 +4662,12 @@ that a refusal wrote comes first.
 | `... the staged archive of the restore needs N bytes there`           | The state root has too little free room to unpack the archive, with 64 MiB to spare. Free space on the disk of the state root, and run the restore again. Nothing was replaced |
 | `... the restore, with the files that it puts in place, needs N bytes there ... Nothing was replaced` | The state root has too little free room for the files that the restore puts in place, after the build of the new state file. The restore refused before its mark. Free space on the disk of the state root, and run the same archive again |
 | `... does not read: ... write an empty file at P and run the same archive again` | A restore of this archive by an older build stopped after its mark, and the list of the redactions that it kept at P is missing or damaged. Find the list in the output of the first run, and keep it. Then write an empty file at P, and run the same archive again. The run warns that values of unknown redactions can come back |
-| `reading the mark a restore left: P does not read: ... Nothing was replaced. Keep the server stopped. Put back a copy of the mark if you have one, else move the state root aside and restore into an empty one.` | The mark of a restore of this build is damaged, or was edited by hand. It holds the list of the redactions of this node, so the restore does not guess. Keep the server stopped. Put back a copy of the mark if you have one. Else move the state root aside, keep it, make an empty one, and restore into it. An empty file at `restore-unfinished.redactions` does not help with a mark of this build |
+| `reading the mark a restore left: P does not read: ... Nothing was replaced. Keep the server stopped. Put back a copy of the mark if you have one. Else keep the state root as it is, make a separate empty directory, and restore an archive into it` | The mark of a restore of this build is damaged, or was edited by hand. It holds the list of the redactions of this node, so the restore does not guess. Keep the server stopped. Put back a copy of the mark if you have one. Else keep the state root as it is, and restore an archive into a separate empty directory with `--state-dir`, first without `--yes`, with its own `--config-dir` where the config root here must stay. An empty file at `restore-unfinished.redactions` does not help with a mark of this build |
 | `the list of the redactions of this node is longer than N bytes, which a restore keeps`, with `Nothing was replaced` | The query log here holds more records of redactions than a restore keeps in its mark. No real query log meets this. Restore an archive that leaves the query log out, and report the case |
 | `zone Z is frozen at serial H by its journal here, and the serial witness holds serial S ... too far past it` | Thaw the zone first with `tadoru zone thaw Z`, then restore. Where its journal holds a damaged frame after the freeze, the refusal names the cut, the statement of the freeze, a start and the thaw. Where `Z` runs here as a stub zone, or is not a zone of this server, no thaw, cut or statement takes its journal, and the refusal says so: restore an archive that does not hold `Z`, or start the server and make `Z` here as a primary zone first, after the deletion of the stub, which takes the journal back. Then stop the server and restore again: the refusal then names the way out of a primary |
 | `zone Z: revision N of this archive thaws the zone, and its journal here does not hold that thaw yet` | Start the server first, so that it appends the thaw, then restore |
 | `zone Z: revision N of this archive thaws the zone, and the journal of the zone here does not hold that thaw, and a start here cannot append it` | Restore an archive of a revision made after that thaw, or of one from before it. A machine that holds no journal of the zone, such as a new one, takes this archive |
-| `zone Z: revision N, which this restore puts back, thaws the zone`    | A restore of an older build stopped after its files. Keep the server stopped, and do not delete `restore-unfinished` by hand: a start would take the configuration files from before the restore as edits. This build has no way to finish such a restore |
+| `zone Z: revision N, which this restore puts back, thaws the zone`    | A restore of an older build stopped after its files. Keep the server stopped, and do not delete `restore-unfinished` by hand: a start would take the configuration files from before the restore as edits. Replace that restore with an archive whose active revision does not need that thaw, with `--replace-unfinished`. For a state root of the layout of a build before the state file, restore into a separate empty state root, as [Replace a restore that cannot finish](backup.md#replace-a-restore-that-cannot-finish) says |
 | `... in two cases, and a volume that ignores case takes them for one` | Two names of the archive differ in ASCII case alone. In an older revision, restore with `--leave-out-clashing-revisions`, which leaves that revision out. In the revision that the archive restores, the refusal names its way out: another archive, or a build of the version that wrote it on a volume that tells case apart. At a backup, rename one of the two in the config root, and back up again |
 | `the journal of zone Z here does not say whether the zone is frozen`   | With the server stopped, cut or remake the journal where it does not read, state its freeze state with `tadoru zone journal settle-freeze Z`, and restore |
 
@@ -4850,6 +4850,17 @@ tadoru: checking the mark a restore left: a restore of this archive started here
 
 Run it again with the same passphrase file.
 
+Where the restore cannot finish, replace it with another archive, with `tadoru restore <archive>
+--replace-unfinished`, first without `--yes`. [Replace a restore that cannot finish](backup.md#replace-a-restore-that-cannot-finish)
+says what that run checks.
+
+| The message says | Way out |
+| --- | --- |
+| `zone Z: revision N, which this restore puts back, thaws the zone, and the journal here does not hold that thaw` | No start runs under the mark, so no start appends the thaw. Replace the restore with an archive whose active revision does not need that thaw, with `--replace-unfinished`. Where none is at hand, and in a state root of the layout of a build before the state file, restore into a separate empty state root with `--state-dir`, as [Replace a restore that cannot finish](backup.md#replace-a-restore-that-cannot-finish) says |
+| `no restore stands unfinished here, so there is none for this run to replace` | Look at the roots that the command names, and find out whether the restore that you meant to replace finished. Only where you mean to replace this installation, preview a restore without `--replace-unfinished` and without `--yes` |
+| `the unfinished restore here is of this archive` | Run it again without `--replace-unfinished`, to finish it |
+| `is the archive of the restore that this run replaces` | Move that copy out of both roots, and run it again |
+
 A mark that an older build left does not say which files its run opened. Then the message says
 `The mark comes from an older build, which did not note which files its run restored, so only a
 run that opens them all finishes it`, and only a run with the passphrase file of the archive
@@ -4882,7 +4893,7 @@ tadoru accounts: a restore, a rewrite or a start of the server that opens the st
 ```
 
 ```
-tadoru accounts: a restore of this state root started and did not finish, so ./data/state/state.sqlite can belong to either installation, and the next run of that restore can replace it. This command neither read nor changed an account. Run the same archive again with tadoru restore --yes, with the passphrase file of the first run where it had one, then this command. The mark is ./data/state/restore-unfinished
+tadoru accounts: a restore of this state root started and did not finish, so ./data/state/state.sqlite can belong to either installation, and the next run of that restore can replace it. This command neither read nor changed an account. Run the same archive again with tadoru restore --yes, with the passphrase file of the first run where it had one, then this command. Where that restore cannot finish, replace it with another archive: tadoru restore <archive> --replace-unfinished, first without --yes. The mark is ./data/state/restore-unfinished
 ```
 
 Wait for the restore, or finish it, and run the command again. A restore that finds an account
@@ -4934,8 +4945,8 @@ The same refusal can name another reason in place of the first part:
 
 The roots and the lock file can be there by now, but nothing was replaced. Where no restore mark
 stands in the state root, restore another archive. Where the mark of an earlier run of the same
-archive stands, the restore takes no other archive, and this build refuses that one. Finish that
-restore with the build that started it, and then restore another archive with this build.
+archive stands, and this build refuses that archive, finish that restore with the build that
+started it, or replace it with another archive with `--replace-unfinished`.
 
 An archive that carries no ledger, `parts/control.sqlite`, keeps the ledger here, the part
 `control` of the state file, and the restore closes the stored answers of that one in the new
@@ -4975,8 +4986,8 @@ tadoru: /var/lib/tadoru/state.sqlite has 2 names, and a restore would change the
 
 Each message names the file that it found, which can be the `-wal`, the `-shm` or the `-journal`
 file. Do what the message says, and run the restore again. The preview ends with code 0, and
-prints the same message after `with --yes, `, before its last line, `nothing was replaced. Run it
-again with --yes to do it`.
+prints the same message after `with --yes, `, before its last line, `nothing was replaced. The run
+with --yes is refused, as the lines above say`.
 
 A restore can stop after it put the files in place, with one of these messages:
 

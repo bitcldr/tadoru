@@ -323,10 +323,9 @@ pub(super) fn preview(
     staged: &state::backup::Staged,
     copy: Option<&state::SerialWitness>,
     now: i64,
-    dry: DryStart,
+    (dry, run): (DryStart, super::restore::Run),
     here: Option<state::WitnessHere>,
 ) -> Result<Preview, String> {
-    let rerun = state::backup::unfinished(&roots.state.path);
     let unknown = dry.unknown();
     let DryStart {
         scratch, copies, ..
@@ -348,10 +347,13 @@ pub(super) fn preview(
         && !super::restore::carries_ledger(&staged.manifest)
         && let Err(refusal) = kept_ledger_checked(copies.node())
     {
-        preview.lines.push(format!(
-            "with --yes, this restore is refused: {}",
-            refusal.replacen(". Nothing was replaced", "", 1)
-        ));
+        preview
+            .lines
+            .push(super::restore::refused_with_yes(&refusal.replacen(
+                ". Nothing was replaced",
+                "",
+                1,
+            )));
         return Ok(preview);
     }
     let preflight = match copies.and_then(|copies| {
@@ -385,8 +387,16 @@ pub(super) fn preview(
             }
             let mut lines = refused.lines();
             let refusal = lines.pop().unwrap_or_default();
+            let refusal = match run.marked() {
+                true => {
+                    super::restore_takeover::witness_under_a_mark(&refused.error).unwrap_or(refusal)
+                }
+                false => refusal,
+            };
             preview.lines = lines;
-            preview.lines.push(format!("with --yes, {refusal}"));
+            preview
+                .lines
+                .push(super::restore::refusal_with_yes(&refusal));
             return Ok(preview);
         }
     };
@@ -403,14 +413,14 @@ pub(super) fn preview(
         &put_back_copy,
         &scratch.join("here"),
         staged.manifest.revision.value(),
-        rerun,
+        run,
     );
     if !unheld.is_empty() {
         for (zone, refusal) in unheld {
             preview.refused.extend(zone);
             preview
                 .lines
-                .push(format!("with --yes, this restore is refused: {refusal}"));
+                .push(super::restore::refused_with_yes(&refusal));
         }
         // Every refusal stops the judgment of the frozen journals, one with no zone too.
         preview.ledger = DryLedger::Refused;
@@ -444,10 +454,11 @@ pub(super) fn preview(
         config::frozen_past_restore(&roots.state.path, &restored, &preflight, manager.as_ref())
     {
         preview.refused.insert(refusal.zone().clone());
-        preview.lines.push(format!(
-            "with --yes, this restore is refused: {}",
-            refusal.line_for(here.as_ref())
-        ));
+        let line = match run.marked() {
+            true => super::restore_takeover::frozen_under_a_mark(&refusal, here.as_ref()),
+            false => refusal.line_for(here.as_ref()),
+        };
+        preview.lines.push(super::restore::refused_with_yes(&line));
     }
     Ok(preview)
 }
@@ -487,7 +498,6 @@ pub(super) fn preflight(
     report: &mut dyn std::io::Write,
 ) -> Result<Preflown, String> {
     let state_root = &roots.state.path;
-    let rerun = state::backup::unfinished(state_root);
     let carries = super::restore::carries_ledger(&staged.manifest);
     let node_at = match carries {
         true => scratch(staged, "ledger-node")?,
@@ -525,7 +535,7 @@ pub(super) fn preflight(
     .map_err(|error| {
         format!(
             "{}. Nothing was replaced",
-            super::restore::unread_refusal(&error)
+            super::restore::unread_refusal_under(&error, run)
         )
     })?;
     let absent = matches!(here, state::WitnessHere::Absent);
@@ -554,8 +564,8 @@ pub(super) fn preflight(
             unknown,
             &scratch(staged, "witness-preflight")?,
         )
-        .map_err(refused_with_lines)?;
-    judged(roots, staged, (&node_at, rerun), &preflight)?;
+        .map_err(|refused| refused_with_lines(refused, run))?;
+    judged(roots, staged, (&node_at, run), &preflight)?;
     let witness = kept_or_lost(preflight.decision(UnixSeconds::new(now)), unknown, now);
     let accounts = staged.accounts();
     let query_log_part = staged.query_log_part();
@@ -571,7 +581,7 @@ pub(super) fn preflight(
         state::state_file::restore_build(state_root, state_root, &sources).map_err(|error| {
             format!(
                 "{}. Nothing was replaced",
-                super::restore::unread_refusal(&error)
+                super::restore::unread_refusal_under(&error, run)
             )
         })?;
     ledger.advance_record_change_era().map_err(|error| {
@@ -585,7 +595,7 @@ pub(super) fn preflight(
     };
     let mut restored = merging
         .merge_built(&node.store)
-        .map_err(refused_with_lines)?;
+        .map_err(|refused| refused_with_lines(refused, run))?;
     if absent && let Some(state::WitnessFound::Lost { moved }) = &restored.found {
         restored.found = Some(state::WitnessFound::Unowned {
             moved: moved.clone(),
@@ -639,12 +649,15 @@ pub(super) fn kept_or_lost(
 }
 
 /// The refusal of the witness as the restore says it: each settle that stands first, then the
-/// refusal with its way out.
-fn refused_with_lines(refused: config::WitnessRestoreRefused) -> String {
+/// refusal with its way out, the one that is open under a mark where `run` stands under one.
+fn refused_with_lines(refused: config::WitnessRestoreRefused, run: super::restore::Run) -> String {
     let mut lines = refused.lines();
     let refusal = lines.pop().unwrap_or_default();
     super::print_lines(&lines);
-    refusal
+    match run.marked() {
+        true => super::restore_takeover::witness_under_a_mark(&refused.error).unwrap_or(refusal),
+        false => refusal,
+    }
 }
 
 /// The ledger here, which a restore of an archive with no ledger keeps, from its copy `node`: it
@@ -672,7 +685,7 @@ fn kept_ledger_checked(node: &state::NodeCopy) -> Result<(), String> {
 fn judged(
     roots: &Roots,
     staged: &state::backup::Staged,
-    (node_at, rerun): (&Path, bool),
+    (node_at, run): (&Path, super::restore::Run),
     preflight: &config::WitnessPreflight,
 ) -> Result<(), String> {
     let put_back = match super::restore::carries_ledger(&staged.manifest) {
@@ -684,7 +697,7 @@ fn judged(
         &put_back,
         node_at,
         staged.manifest.revision.value(),
-        rerun,
+        run,
     );
     super::print_lines(&preflight.lines());
     if !unheld.is_empty() {
@@ -710,7 +723,10 @@ fn judged(
         let refused: Vec<String> =
             config::frozen_past_restore(&roots.state.path, &restored, preflight, manager.as_ref())
                 .iter()
-                .map(|refusal| refusal.line_for(manager.as_ref()))
+                .map(|refusal| match run.marked() {
+                    true => super::restore_takeover::frozen_under_a_mark(refusal, manager.as_ref()),
+                    false => refusal.line_for(manager.as_ref()),
+                })
                 .collect();
         if !refused.is_empty() {
             return Err(refused.join("\n"));
@@ -728,14 +744,14 @@ fn judged(
 /// hold refuses the revision of the restore ([`config::StoppedHandle::unheld_thaws_of`]). A zone with no
 /// journal here, as on a new machine, passes. Where a start here appends this very thaw,
 /// the way out is a start first. Else the journal here cannot take it, and the way out is an
-/// archive of another revision, or a machine with no journal of the zone. While the mark of an
-/// earlier run stands, `rerun`, no start runs: the words say what not to do.
+/// archive of another revision, or a machine with no journal of the zone. While the mark of a
+/// restore stands no start runs, and the words follow `run` ([`thaw_refusal`]).
 pub(super) fn unheld_thaws(
     roots: &Roots,
     put_back: &Path,
     here: &Path,
     revision: u64,
-    rerun: bool,
+    run: super::restore::Run,
 ) -> Vec<(Option<zone::ZoneId>, String)> {
     #[cfg(all(test, debug_assertions))]
     if BEFORE_THE_CHECK.with(|before| before.replace(false)) {
@@ -775,39 +791,70 @@ pub(super) fn unheld_thaws(
         .into_iter()
         .map(|(zone, appends)| {
             let start_first = appends.is_some();
-            let refusal = thaw_refusal(&zone, revision, start_first, rerun, &roots.state.path);
+            let refusal = thaw_refusal(&zone, revision, start_first, run, &roots.state.path);
             (Some(zone), refusal)
         })
         .collect()
 }
 
 /// The refusal of a restore whose revision `revision` thaws `zone` and no journal here holds the
-/// thaw, with its way out: a start first where `start_first`, an archive of a later revision else,
-/// and while the mark of an earlier run stands, `rerun`, what not to do. The same words serve the
+/// thaw, with its way out, by the run: a first run starts first where `start_first`, else restores
+/// an archive of another revision. Under the mark of its own earlier run no start runs, so a run
+/// again says what not to do and to replace that restore with an archive of another revision, or,
+/// in a state root of the layout of a build before the state file, which no run here replaces, to
+/// restore into an empty state root. A run that replaces the restore of another archive takes an
+/// archive of another revision, since no start runs under that mark. The same words serve the
 /// revision of the restore that a waiting thaw refuses after the files, which a build before this
 /// check could reach.
 pub(super) fn thaw_refusal(
     zone: &zone::ZoneId,
     revision: u64,
     start_first: bool,
-    rerun: bool,
+    run: super::restore::Run,
     state_root: &Path,
 ) -> String {
-    match (rerun, start_first) {
-        (true, _) => format!(
-            "zone {zone}: revision {revision}, which this restore puts back, thaws the zone, and the \
-             journal here does not hold that thaw, so the restore cannot record its revision, and no start \
-             runs while the restore is unfinished. Keep the server stopped, and do not delete {} \
-             by hand: a start would then take the configuration files from before the restore as \
-             edits. This build has no way to finish such a restore",
-            state::backup::unfinished_path(state_root).display()
+    use super::restore::Run;
+    let older = || {
+        state::backup::PinnedRoot::open(state_root)
+            .ok()
+            .and_then(|root| state::older_build::layout_left(&root).ok().flatten())
+            .is_some()
+    };
+    let unheld = format!(
+        "zone {zone}: revision {revision}, which this restore puts back, thaws the zone, and the \
+         journal here does not hold that thaw, so the restore cannot record its revision, and no \
+         start runs while the restore is unfinished"
+    );
+    match (run, start_first) {
+        (Run::Again, _) if older() => format!(
+            "{unheld}. This state root is of the layout of a build before the state file, so no \
+             run here can replace that restore. Instead, {}",
+            super::restore_takeover::EMPTY_ROOT
         ),
-        (false, true) => format!(
+        (Run::Again, _) => format!(
+            "{unheld}. Keep the server stopped, and do not delete {} by hand: a start would then \
+             take the configuration files from before the restore as edits. Replace that restore \
+             with an archive whose active revision does not need that thaw: tadoru restore \
+             <archive> --replace-unfinished, first without --yes. Where no such archive is at \
+             hand, {}",
+            state::backup::unfinished_path(state_root).display(),
+            super::restore_takeover::EMPTY_ROOT
+        ),
+        (Run::Takeover, _) => format!(
+            "zone {zone}: revision {revision} of this archive thaws the zone, and the journal of \
+             the zone here does not hold that thaw, and no start runs under the mark of the \
+             unfinished restore here to append it, so the restore could not record its revision. \
+             Replace that restore with an archive whose active revision does not need that thaw, \
+             with --replace-unfinished. Where no such archive is at hand, {}. {}",
+            super::restore_takeover::EMPTY_ROOT,
+            super::restore_takeover::TAKEOVER_STAYS
+        ),
+        (Run::First, true) => format!(
             "zone {zone}: revision {revision} of this archive thaws the zone, and its journal here \
              does not hold that thaw yet, so the restore could not record its revision. Start the \
              server first, so that it appends the thaw, then restore. Nothing was replaced"
         ),
-        (false, false) => format!(
+        (Run::First, false) => format!(
             "zone {zone}: revision {revision} of this archive thaws the zone, and the journal of \
              the zone here does not hold that thaw, and a start here cannot append it, so the \
              restore could not record its revision. Restore an archive of a revision made after \

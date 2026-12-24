@@ -400,12 +400,9 @@ fn a_restore_names_its_refusals_in_their_order() {
         .copied()
         .filter(|line| line.starts_with("with --yes, "))
         .collect();
-    let named: Vec<Obstacle> = OBSTACLES
-        .into_iter()
-        .filter(|obstacle| *obstacle != Obstacle::Sweep)
-        .collect();
-    assert_eq!(refusals.len(), named.len(), "{said}");
-    for (line, obstacle) in refusals.iter().zip(&named) {
+    // The refusal of the sweep goes to the report too, so the report of the run sees each one.
+    assert_eq!(refusals.len(), OBSTACLES.len(), "{said}");
+    for (line, obstacle) in refusals.iter().zip(&OBSTACLES) {
         // The line of the times names the first name of the state file that is no regular file:
         // with every obstacle in place, that is the link of the ledger at `state.sqlite`.
         let named_at = match obstacle {

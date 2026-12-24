@@ -213,7 +213,7 @@ fn the_preview_says_what_a_run_refuses() {
     assert!(
         report.contains(
             "with --yes, this restore is refused: the restored revision names the PKCS #12 file"
-        ),
+        ) && !report.contains("Run it again with --yes"),
         "{report}"
     );
     assert_eq!(here(&node.roots).as_deref(), Some("secret"));

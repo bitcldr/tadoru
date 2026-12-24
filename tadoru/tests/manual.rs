@@ -215,6 +215,65 @@ fn the_backup_page_names_the_refusal_of_a_frozen_journal() {
     }
 }
 
+/// The pages name the flag that replaces a restore that cannot finish: `backup.md` in its section,
+/// with the preview and the run each, the mark that decides the next run, the build to stay on and
+/// a Raspberry Pi, and the separate empty state root; `cli.md` with the flag in the table of the
+/// restore; `troubleshooting.md` with each row of its words. No page says that a restore has no
+/// way to finish, or takes no other archive. Breaks: drop the preview line; drop the Pi; drop a
+/// row.
+#[test]
+fn the_pages_name_the_replace_of_a_restore_that_cannot_finish() {
+    let folded = |name: &str| {
+        let page = std::fs::read_to_string(server().join(name)).expect("the page reads");
+        page.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let page = std::fs::read_to_string(server().join("backup.md")).expect("backup.md reads");
+    let section = part_of(
+        &page,
+        "### Replace a restore that cannot finish",
+        "### Where to keep the archive",
+    )
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ");
+    for words in [
+        "tadoru restore other.tar.gz --replace-unfinished # Do it.",
+        "tadoru restore other.tar.gz --replace-unfinished --yes",
+        "the mark that stands decides the next run",
+        "Stay on a build that has the flag until the restore finishes, on a node like a Raspberry Pi",
+        "--state-dir <that directory>`, without `--replace-unfinished`",
+    ] {
+        assert!(
+            section.contains(words),
+            "the section of backup.md does not say {words:?}"
+        );
+    }
+    let cli = folded("cli.md");
+    assert!(
+        cli.contains("`--restore-needs-pkcs12-password`, `--replace-unfinished` |")
+            && cli.contains("`--replace-unfinished` replaces a restore of another archive"),
+        "manual/server/cli.md does not name --replace-unfinished"
+    );
+    let troubleshooting = folded("troubleshooting.md");
+    for row in [
+        "| `zone Z: revision N, which this restore puts back, thaws the zone, and the journal here does not hold that thaw` |",
+        "| `no restore stands unfinished here, so there is none for this run to replace` |",
+        "| `the unfinished restore here is of this archive` |",
+        "| `is the archive of the restore that this run replaces` |",
+    ] {
+        assert!(
+            troubleshooting.contains(row),
+            "manual/server/troubleshooting.md has no row {row:?}"
+        );
+    }
+    for (name, page) in pages() {
+        let page = page.split_whitespace().collect::<Vec<_>>().join(" ");
+        for words in ["no way to finish", "takes no other archive"] {
+            assert!(!page.contains(words), "{name} says {words:?}");
+        }
+    }
+}
+
 /// `manual/server/zones.md` on a hand edit of a zone with no update rule. Once the serial witness
 /// is open, a crash after the row of a change and before the change leaves the zone a journal entry
 /// at the next start, so a hand edit waits for its checkpoint: the page names that exception beside

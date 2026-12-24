@@ -954,7 +954,9 @@ pub(super) fn restore_finished(roots: &Roots) -> Result<(), String> {
         false => Ok(()),
         true => Err(format!(
             "a restore of this state root started and did not finish, so it holds part of one \
-             installation and part of another. Finish the restore first. The mark is {}",
+             installation and part of another. Finish the restore first, or, where it cannot \
+             finish, replace it with another archive: tadoru restore <archive> \
+             --replace-unfinished, first without --yes. The mark is {}",
             state::backup::unfinished_path(&roots.state.path).display()
         )),
     }

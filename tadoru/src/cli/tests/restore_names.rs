@@ -238,7 +238,10 @@ fn a_refusal_under_a_mark_names_the_archive_of_the_mark() {
             "{refused}"
         );
         assert!(refused.contains("Finish that restore first"), "{refused}");
-        assert!(!refused.contains("no way to finish"), "{refused}");
+        assert!(
+            !refused.contains("Else replace it with another archive"),
+            "{refused}"
+        );
         assert!(refused.contains(&mark.display().to_string()), "{refused}");
         assert!(
             !refused.contains(&crafted.display().to_string()),
@@ -408,7 +411,11 @@ fn a_restore_of_before_an_upgrade_names_the_build_that_began_it() {
         refused.contains("A restore of this archive started here"),
         "{refused}"
     );
-    assert!(refused.contains("no way to finish it yet"), "{refused}");
+    assert!(
+        refused.contains("Else replace it with another archive that this build takes")
+            && refused.contains("--replace-unfinished"),
+        "{refused}"
+    );
     assert!(
         refused.contains(&format!("names the archive {}", crafted.display())),
         "{refused}"
@@ -443,10 +450,14 @@ fn a_run_again_without_the_flag_of_its_first_run_names_the_flag() {
         "{refused}"
     );
     assert!(
-        refused.contains("Run it again with the flags of its first run"),
+        refused.contains("Run it again with the flags of its first run")
+            && refused.contains("as the words above say, without --replace-unfinished"),
         "{refused}"
     );
-    assert!(!refused.contains("no way to finish"), "{refused}");
+    assert!(
+        !refused.contains("Else replace it with another archive"),
+        "{refused}"
+    );
     let (ran, _) = restored_with(&roots, &crafted, true, Leave::Clashing);
     ran.unwrap();
     assert!(!state::backup::unfinished(&roots.state.path));

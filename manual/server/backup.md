@@ -752,17 +752,21 @@ Where a restore that did not finish left its mark, each of these refusals also n
 that mark. The mark holds the path as its first run showed it, so check that it is that archive:
 
 - Where the refused archive is another one, finish the restore of the mark first. Run its archive
-  again with the roots, the passphrase file and the flags of its first run.
+  again with the roots, the passphrase file and the flags of its first run. Where it cannot finish,
+  replace it with an archive that this build takes, with `--replace-unfinished`.
 - Where it is the archive of the mark, run it again with the flags of its first run, such as
-  `--leave-out-clashing-revisions`.
+  `--leave-out-clashing-revisions`, without `--replace-unfinished`.
 - Where the pair is in the revision that the archive of the mark restores, a build of before an
   upgrade can have begun that restore on a volume that tells case apart. Finish it with that build,
-  with the roots and the passphrase file of its first run. This build has no way to finish it yet.
-  So finish every restore before an upgrade.
+  with the roots and the passphrase file of its first run. Else replace it with another archive
+  that this build takes, with `--replace-unfinished`, as
+  [Replace a restore that cannot finish](#replace-a-restore-that-cannot-finish) says.
 
 A zone frozen on this machine refuses the restore with the name of the zone and
 `tadoru zone thaw`. The archive carries no journal, so the freeze would stay over the restore while
-the restored revision serves other files. Thaw the zone, then restore. The preview shows its plan,
+the restored revision serves other files. Thaw the zone, then restore. `tadoru zone thaw` with the
+server stopped runs under the mark of a restore too, so the same way works for a restore that
+did not finish. The preview shows its plan,
 then names each frozen zone and when `--yes` refuses the restore for it.
 
 The preview judges the serial witness and each frozen zone over scratch copies of the stores. The
@@ -856,7 +860,11 @@ An older build did not check this. Its restore stopped after its files, with its
 `the files are restored and the revision could not be recorded`. Keep that server stopped, and do
 not delete `restore-unfinished` by hand: a start would then take the configuration files from
 before the restore as edits. This build does not take the state root of such a build, which holds
-`owner.sqlite` and the files of the stores of that build. It has no way to finish such a restore.
+`owner.sqlite` and the files of the stores of that build, and no run replaces its restore. For such
+a node, keep the server stopped and the state root as it is, make a separate empty directory, and
+restore an archive into it with `tadoru restore <archive> --state-dir <that directory>`, without
+`--replace-unfinished` and first without `--yes`. That run writes the config root that it is given,
+so give it its own `--config-dir` where the config root here must stay.
 
 A restore also compares the files of one generation against each other. A group that names a source
 that `blocking.toml` does not define is refused here too, and nothing in your state root is
@@ -1048,6 +1056,54 @@ hour. It stamps the commands that have no stamp, up to 1,000 a batch from its fi
 command then waits 7 days and 1 hour from its own stamp. The start brings each stamp that is ahead
 of its own clock back to that clock. So a repeat of an id still gets its first answer for at least 7
 days. An archive with no ledger keeps the ledger here, with its stamps.
+
+### Replace a restore that cannot finish
+
+A restore that stops leaves its mark, and only a run of the same archive finishes it. Where that
+run cannot finish, because the archive is lost, damaged, or refused by this build, restore another
+archive over it with `--replace-unfinished`:
+
+```bash
+# Say what the run replaces, and replace nothing.
+tadoru restore other.tar.gz --replace-unfinished
+# Do it.
+tadoru restore other.tar.gz --replace-unfinished --yes
+```
+
+The run reads the mark before it changes anything, and again under its lock. It refuses with
+nothing changed where no restore stands unfinished, where the restore that stands is of this
+archive, and where a copy of the archive of that mark lies in the state root or the config root,
+since the run could delete it. Move such a copy out of both roots first. Under the lock it refuses,
+with nothing replaced, where it would leave a file of this archive sealed, where the archive carries
+no accounts or no ledger, and where a directory of the secrets holds a file that the other restore
+may have put there and that this archive does not replace. Each refusal says what to do next.
+
+A publication of a new state file that the other restore left between its steps is finished
+first, and with `--yes` the list of the redactions comes after it. Where the archive places the
+query log, a preview over such a publication says no list, and says that the list comes once that
+publication is finished. The thaw of a frozen zone with the server stopped works only once no
+publication waits, and a run with `--yes` finishes that publication before it checks the frozen
+zones, so it names the thaw only then. The list is the one of the first run of the
+restore that stopped. Where that run judged it against another archive, the run says it stripped,
+with each record whose value can come back. Where that restore placed no tree of the query log,
+the run reads the node as a first run does. A run that places no tree refuses where the other
+restore may have started to replace the query log: use an archive with the query log, from
+`tadoru backup --include-telemetry` with the query log on disk.
+
+After a stop, the mark that stands decides the next run. Where it still names the archive of the
+restore that this run replaces, preview the takeover again with `--replace-unfinished`. Where it
+names this archive, run this archive again without the flag, which finishes it.
+
+Stay on a build that has the flag until the restore finishes, on a node like a Raspberry Pi that
+follows the releases too. A build before the fourth form of the mark refuses this mark as the
+mark of another archive. A build that reads the fourth form and has no flag can run the same archive
+again, but cannot replace the restore.
+
+Where nothing else works, and always for a state root of the layout of a build before the state
+file, keep the server stopped and the state root as it is, make a separate empty directory, and
+restore an archive into it with `tadoru restore <archive> --state-dir <that directory>`, without
+`--replace-unfinished` and first without `--yes`. That run writes the config root that it is given,
+so give it its own `--config-dir` where the config root here must stay.
 
 ### Where to keep the archive
 

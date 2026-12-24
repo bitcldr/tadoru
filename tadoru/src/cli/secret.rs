@@ -511,7 +511,9 @@ impl Bound {
                 return Err(Stop::failed(format!(
                     "a restore of this state root started and did not finish, or its mark cannot \
                      be read, so it holds part of one installation and part of another. Finish \
-                     the restore first. The mark is {}",
+                     the restore first, or, where it cannot finish, replace it with another \
+                     archive: tadoru restore <archive> --replace-unfinished, first without \
+                     --yes. The mark is {}",
                     path.join(&mark).display()
                 )));
             }

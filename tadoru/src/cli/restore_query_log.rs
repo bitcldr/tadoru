@@ -415,8 +415,8 @@ pub(super) fn takeover_checked(
          query log can replace that restore: where the words above name a cause that you can \
          mend, mend it and run this again, or use an archive of tadoru backup \
          --include-telemetry whose configuration keeps the query log on disk. Where neither \
-         works, move the state root aside with the server stopped, keep it, make an empty one, \
-         and restore this archive into it. {}",
+         works, {}. {}",
+        super::restore_takeover::EMPTY_ROOT,
         super::restore_takeover::TAKEOVER_STAYS
     ))
 }
@@ -571,7 +571,7 @@ fn legacy(
         false => said(
             report,
             None,
-            std::iter::once(format!("with --yes, {refusal}").as_str()),
+            std::iter::once(super::restore::refusal_with_yes(&refusal).as_str()),
         )
         .map(|()| Keep::Legacy),
     }

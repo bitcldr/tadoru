@@ -125,7 +125,9 @@ fn a_run_without_the_passphrase_does_not_finish_a_run_with_it() {
 
     let refused = restore(&roots, &archive, None, true, "0.1.0").expect_err("without it");
     assert!(
-        refused.contains("passphrase file of the first run"),
+        refused.contains("passphrase file of the first run")
+            && refused.contains("Where that passphrase is lost, replace this restore")
+            && refused.contains("--replace-unfinished"),
         "{refused}"
     );
     assert!(state::backup::unfinished(&roots.state.path));

@@ -270,7 +270,9 @@ fn restore_unfinished(roots: &Roots) -> String {
         "a restore of this state root started and did not finish, so {} can belong to either \
          installation, and the next run of that restore can replace it. This command neither read \
          nor changed an account. Run the same archive again with tadoru restore --yes, with the \
-         passphrase file of the first run where it had one, then this command. The mark is {}",
+         passphrase file of the first run where it had one, then this command. Where that \
+         restore cannot finish, replace it with another archive: tadoru restore <archive> \
+         --replace-unfinished, first without --yes. The mark is {}",
         roots.state.path.join(state::STATE_FILE).display(),
         state::backup::unfinished_path(&roots.state.path).display()
     )

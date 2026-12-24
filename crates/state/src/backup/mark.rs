@@ -276,12 +276,16 @@ impl Mark {
 pub(super) const ADVICE: &str = "Run the same archive again to finish it, with the passphrase file of the first \
                       run where it had one. This server will not serve until it is gone. A build \
                       older than the one that wrote this mark refuses it: finish it with this \
-                      build or a later one.";
+                      build or a later one. Where it cannot finish, replace it with another \
+                      archive: tadoru restore <archive> --replace-unfinished, first without --yes.";
 
 /// What a refusal says of a mark of the fourth form that does not read, with the way on.
 pub(super) const DAMAGED: &str = "Nothing was replaced. Keep the server stopped. Put back a copy of \
-                                  the mark if you have one, else move the state root aside and \
-                                  restore into an empty one.";
+                                  the mark if you have one. Else keep the state root as it is, \
+                                  make a separate empty directory, and restore an archive into it \
+                                  with tadoru restore <archive> --state-dir <that directory>, \
+                                  first without --yes, with its own --config-dir where the config \
+                                  root here must stay.";
 
 /// The refusal of a mark of the fourth form at `shown` that does not read for `why`.
 fn damaged(shown: &Path, why: &str) -> StoreError {
@@ -656,6 +660,10 @@ impl Mark {
                  passphrase file of the archive"
                 }
             };
+            let way_out = format!(
+                "{way_out}. Where that passphrase is lost, replace this restore with another \
+                 archive: tadoru restore <archive> --replace-unfinished, first without --yes"
+            );
             return Err(StoreError::failed(
                 "checking the mark a restore left",
                 &Message(format!(
@@ -674,7 +682,8 @@ impl Mark {
             &Message(format!(
                 "a restore of another archive started here and did not finish, so this \
              state root is part one installation and part another. Finish that one \
-             first, with the archive it names in {}",
+             first, with the archive it names in {}, or, where it cannot finish, replace it with \
+             this archive: run this again with --replace-unfinished, first without --yes",
                 shown.display()
             )),
         ))
