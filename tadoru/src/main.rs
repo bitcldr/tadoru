@@ -140,7 +140,7 @@ async fn wait_for<T>(
 }
 
 /// The commit of this build, which `build.rs` checked, where `TADORU_COMMIT` named one.
-const BUILD: Option<&str> = match env!("TADORU_BUILD").as_bytes() {
+pub(crate) const BUILD: Option<&str> = match env!("TADORU_BUILD").as_bytes() {
     [] => None,
     _ => Some(env!("TADORU_BUILD")),
 };
@@ -366,6 +366,15 @@ enum Command {
         /// Print what the endpoint said, for a script to read.
         #[arg(long)]
         json: bool,
+    },
+    /// Write a small archive for a report of a bug, with stand-ins for your names and addresses.
+    ///
+    /// It works with the server running or stopped, sends nothing, and holds no secret. Read it
+    /// before you share it.
+    DebugBundle {
+        /// The new file. Without it, `tadoru-debug-<time>.tar.gz` in the current directory.
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
     },
     /// Put an archive back, replacing what is there.
     Restore {
@@ -691,6 +700,11 @@ fn main() -> std::process::ExitCode {
         return cli::health(&roots, json);
     }
 
+    // A report of a bug. It reads `bootstrap.toml` itself, because a damaged one can be the bug.
+    if let Some(Command::DebugBundle { output }) = args.command.clone() {
+        return cli::debug_bundle(output, &args.roots());
+    }
+
     // One question to one DNS server, from this process. It reads no `bootstrap.toml`, which never
     // moves the config root, so the flags and the built-in default name the `node.toml` of a query
     // with no server.
@@ -772,6 +786,7 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
         | Command::RegexTest { .. }
         | Command::Zone { .. }
         | Command::Health { .. }
+        | Command::DebugBundle { .. }
         | Command::Dig(_)
         | Command::Rewrite { .. } => None,
         Command::Backup {

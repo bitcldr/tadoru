@@ -1,0 +1,226 @@
+//! `tadoru debug-bundle`: one small archive that a person can attach to a report of a bug.
+//!
+//! Each value in it is a constant of this program, a number, a word of a closed list or a stand-in,
+//! such as `zone-1`. The command opens no network socket and no file of a secret, takes no lock and
+//! makes no root. It asks the socket of the server only whether one answers, and writes one new
+//! file.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use config::{Bootstrap, RootArgs, Roots};
+use serde::Serialize;
+
+use super::{answering, say};
+
+mod configuration;
+mod versions;
+
+/// The number of the form of the archive, for a reader of it.
+const FORMAT: u32 = 1;
+
+/// What the archive says to the person who shares it and to the one who reads it.
+const README: &str = "\
+This archive describes a Tadoru server for a report of a bug.
+
+READ IT BEFORE YOU SHARE IT. Each file is text. Nothing was sent anywhere.
+
+manifest.json   What is here, and each part that is missing, with the reason.
+versions.json   The version of the command, the system, the memory and the free room.
+config.json     The settings that run, and what the check says of each file of the
+                config root.
+
+A stand-in, such as zone-1 or private4-2, replaces each name and each address of
+yours. One name has one stand-in in the whole archive. The label says what it is:
+private4 is a private IPv4 address, and public6 is a public IPv6 address. The
+numbers have no meaning outside this archive. Passwords, keys, notes, paths and
+the names in your block and allow lists are not here. A text that this program
+does not know shows as \"other\", and a setting that the file leaves out as null.
+
+In config.json, \"settings\" holds the configuration that runs. Where no revision
+runs, it holds the files of the config root. \"config_root\" holds the check of each
+file as it is on the disk now. The check reads one file at a time, so it misses a
+conflict between two files. The log of the server names such a conflict.
+";
+
+/// A part that the archive lacks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Missing {
+    part: &'static str,
+    why: &'static str,
+    /// How many entries of the part did not fit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_out: Option<usize>,
+}
+
+impl Missing {
+    const fn new(part: &'static str, why: &'static str) -> Self {
+        Self {
+            part,
+            why,
+            left_out: None,
+        }
+    }
+}
+
+/// The parts that a running server holds. This version of the command does not ask for them.
+const LIVE: [&str; 5] = [
+    "server version",
+    "health",
+    "counters",
+    "log places",
+    "revisions",
+];
+
+/// Why the parts of [`LIVE`] are missing, with a server running or stopped.
+const NOT_COLLECTED: &str = "not_in_this_version";
+
+#[derive(Serialize)]
+struct Manifest<'a> {
+    format: u32,
+    made_at: i64,
+    /// `running`, `stopped`, or `unknown` where the socket does not say.
+    server: &'static str,
+    /// Whether the archive holds text of the log.
+    log_text: bool,
+    files: Vec<Held<'a>>,
+    missing: &'a [Missing],
+}
+
+#[derive(Serialize)]
+struct Held<'a> {
+    name: &'a str,
+    bytes: usize,
+}
+
+/// Write the archive to `output`, or to a name with the time in the current directory.
+pub fn debug_bundle(output: Option<PathBuf>, args: &RootArgs) -> std::process::ExitCode {
+    match written(output, args) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(problem) => {
+            eprintln!("tadoru debug-bundle: {problem}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn written(output: Option<PathBuf>, args: &RootArgs) -> Result<(), String> {
+    // A damaged `bootstrap.toml` can be the bug, so it does not stop the report.
+    let read = Bootstrap::read(&Roots::bootstrap_path(args));
+    let damaged = read.as_ref().err().map(ToString::to_string);
+    let roots = Roots::resolve(args, &read.unwrap_or_default());
+    if let Some(error) = damaged {
+        eprintln!("tadoru debug-bundle: {error}");
+        eprintln!(
+            "tadoru debug-bundle: using the state root {} and the runtime directory {} instead, \
+             which the flags and the compiled-in defaults give",
+            roots.state.path.display(),
+            roots.runtime.path.display()
+        );
+    }
+    reachable(&roots)?;
+
+    let at = state::backup::now();
+    let folder = format!("tadoru-debug-{}", state::backup::stamp(at));
+    let output = output.unwrap_or_else(|| PathBuf::from(format!("{folder}.tar.gz")));
+    let (files, missing) = parts(&roots, at.value())?;
+    state::debug_archive::write(
+        &output,
+        &[&roots.config.path, &roots.state.path],
+        &folder,
+        &files,
+        at,
+    )
+    .map_err(|error| error.to_string())?;
+
+    say(format_args!("wrote {}", output.display()));
+    for (name, bytes) in &files {
+        say(format_args!("  {name}, {} bytes", bytes.len()));
+    }
+    if rustix::process::geteuid().is_root() {
+        say(format_args!(
+            "root owns the file, and nobody else can read it"
+        ));
+    }
+    say(format_args!("read it before you share it"));
+    let mut err = std::io::stderr().lock();
+    for Missing { part, why, .. } in &missing {
+        let _ = writeln!(err, "missing: {part} ({why})");
+    }
+    Ok(())
+}
+
+/// Refuse an account that cannot read the state root, and roots that are not there.
+fn reachable(roots: &Roots) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let state = &roots.state.path;
+    let there = |path: &Path| match std::fs::metadata(path) {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    };
+    let me = rustix::process::geteuid();
+    match there(state)? {
+        Some(found) if !me.is_root() && found.uid() != me.as_raw() => Err(format!(
+            "the state root {} belongs to the user {}, and this command reads it. Run it as that \
+             user or as root",
+            state.display(),
+            found.uid()
+        )),
+        None if there(&roots.config.path)?.is_none() => Err(format!(
+            "there is no config root at {} and no state root at {}. Name them with --data-dir, or \
+             with --config-dir and --state-dir",
+            roots.config.path.display(),
+            state.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The files of the archive, each by its name and its bytes.
+type Files = Vec<(&'static str, Vec<u8>)>;
+
+/// The files of the archive in their order, and what is missing.
+fn parts(roots: &Roots, made_at: i64) -> Result<(Files, Vec<Missing>), String> {
+    let server = match answering(roots) {
+        Ok(Some(_)) => "running",
+        Ok(None) => "stopped",
+        Err(_) => "unknown",
+    };
+    let (configuration, mut missing) = configuration::read(roots);
+    missing.extend(LIVE.map(|part| Missing::new(part, NOT_COLLECTED)));
+    let mut files = vec![
+        ("README.txt", README.as_bytes().to_vec()),
+        ("versions.json", json(&versions::Versions::read(roots))?),
+        ("config.json", json(&configuration)?),
+    ];
+    let manifest = Manifest {
+        format: FORMAT,
+        made_at,
+        server,
+        log_text: false,
+        files: files
+            .iter()
+            .map(|(name, bytes)| Held {
+                name,
+                bytes: bytes.len(),
+            })
+            .collect(),
+        missing: &missing,
+    };
+    let manifest = json(&manifest)?;
+    files.insert(1, ("manifest.json", manifest));
+    Ok((files, missing))
+}
+
+/// `value` as lines, because a person reads the file.
+fn json(value: &impl Serialize) -> Result<Vec<u8>, String> {
+    let mut bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

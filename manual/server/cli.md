@@ -15,7 +15,7 @@ the server is reading.
 
 ```
 tadoru [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
-        [config|accounts|blocklist|blocking|cache|acme|secret|tsig|transfer|regex-test|zone|health|dig|backup|restore|rewrite] ...
+        [config|accounts|blocklist|blocking|cache|acme|secret|tsig|transfer|regex-test|zone|health|debug-bundle|dig|backup|restore|rewrite] ...
 ```
 
 ## The flags every command takes
@@ -84,6 +84,7 @@ one command's own.
 | `tsig list`, `tsig add`, `tsig remove` | Works. The server lists, adds or removes the TSIG key, sent over its socket |
 | `transfer identity` | Works. It asks the server over its socket, or reads the files with the server stopped. `--make` and `--replace` need the server running |
 | `health`            | Needs it. It reads the running server over the socket           |
+| `debug-bundle`      | Works. It reads the files of the configuration and takes no lock |
 | `dig`               | Works. It asks from its own process, and needs no server        |
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
@@ -2179,6 +2180,67 @@ back from a fetch rather than from a restart.
 
 It needs no credential, because the health endpoint needs none. It is also what a container
 health check runs, since there is no `curl` in the image.
+
+## `tadoru debug-bundle`
+
+Write one small archive for a report of a bug. It says what the server runs and what it is
+configured to do, and it names nothing of yours.
+
+```bash
+# In the current directory, under a name with the time.
+sudo -u tadoru tadoru debug-bundle
+
+# At a path that you choose.
+sudo -u tadoru tadoru debug-bundle --output /tmp/report.tar.gz
+```
+
+```
+wrote /tmp/report.tar.gz
+  README.txt, 1398 bytes
+  manifest.json, 1013 bytes
+  versions.json, 311 bytes
+  config.json, 9120 bytes
+read it before you share it
+```
+
+Read the archive before you share it. Each file in it is text. The command sends nothing
+anywhere, and it opens no network socket.
+
+| File            | Holds                                                                     |
+| --------------- | ------------------------------------------------------------------------- |
+| `README.txt`    | What each file is, and how to read it                                     |
+| `manifest.json` | The files, whether the server runs, and each missing part with the reason |
+| `versions.json` | The version of the command, the system, the kernel, the memory and the free room of each root |
+| `config.json`   | The settings that run, and the check of each file of the config root      |
+
+A stand-in, such as `zone-1` or `private4-2`, replaces each name and each address. One name has one
+stand-in in the whole archive, so a reader sees that two settings name the same zone. The label
+says what it is: `private4` is a private IPv4 address. Passwords, keys, notes, paths and the names
+of your own block and allow entries are not in the archive. A text that the command does not know
+shows as `other`.
+
+`config.json` holds the configuration that runs, and says for each file of the config root whether
+it holds the same bytes and what the check refuses in it. The check reads one file at a time, so it
+misses a conflict between two files. The log of the server names such a conflict.
+The entries of the settings take at most 384 KiB and those of the checks at most 128 KiB. The
+manifest counts the entries that did not fit.
+
+The command works with the server running or stopped, and takes no lock. It reads the files of the
+configuration and opens no file of a secret. It opens no file of the config root that is not
+configuration, and says how many it left. Run it as the user of the server or as root. Another user
+is refused.
+
+The archive does not hold the health, the counters, the revisions or the places of the log of a
+running server. The manifest names each of these parts as missing.
+
+The output is a new file that its owner alone can read. The command refuses a path that exists, a
+link too, and a path in the config root or the state root. A write that fails leaves no file. A
+command that is killed in the middle of the write leaves a part of the archive at the path.
+
+A `bootstrap.toml` that does not read does not stop the command, because it can be the bug. The
+command then prints the roots that it uses instead.
+
+The exit code is zero where the archive is written, and 1 where it is not.
 
 ## `tadoru dig`
 

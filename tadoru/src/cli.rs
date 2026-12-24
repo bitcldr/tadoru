@@ -21,6 +21,7 @@ pub use blocking::{BlockingCommand, blocking};
 pub use blocklist_command::{BlocklistCommand, blocklist};
 pub use cache_command::{CacheCommand, cache};
 pub use config_command::{ConfigCommand, run};
+pub use debug_bundle::debug_bundle;
 pub use dig::{DigArgs, dig};
 pub use health::health;
 pub use regex_test::{regex_pattern, regex_running};
@@ -43,6 +44,7 @@ mod cache_command;
 #[path = "cli/config.rs"]
 mod config_command;
 mod config_validate;
+mod debug_bundle;
 mod dig;
 mod health;
 mod regex_test;
