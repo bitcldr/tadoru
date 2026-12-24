@@ -22,7 +22,9 @@
 //!
 //! The fetch reads a fixture release that the test builds in its scratch tree: a real archive, made
 //! by `tar`, with a fake binary that logs its call and prints the line of the test, and its
-//! `SHA256SUMS`. A fake `curl` answers each address of the release from it, so no test touches the
+//! `SHA256SUMS` with a signature. The keys of the tests live in memory alone, and the copy of the
+//! script that a rig runs holds their public halves. A fake `openssl` says yes for the exact keys, bytes
+//! and signatures that the rig knows, and no for all others. A fake `curl` answers each address of the release from it, so no test touches the
 //! network. `tar`, `gzip`, `sha256sum`, `mktemp` and `rm` are shims that log their call and run the
 //! real tool, so the checks of the archive run on real bytes.
 //!
@@ -42,9 +44,12 @@ use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{LazyLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use ring::rand::{SecureRandom as _, SystemRandom};
+use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use sha2::{Digest, Sha256};
 
 /// The lock between the writes of the shims and the start of a process. A thread that writes a
@@ -184,6 +189,7 @@ const COMMANDS: &[&str] = &[
     "true",
     "userdel",
     "groupdel",
+    "openssl",
 ];
 
 /// The commands whose shim runs the real tool, after it logs the call. The shim of `rm` runs the
@@ -221,6 +227,7 @@ const ACTING: &[&str] = &[
     "sleep",
     "userdel",
     "groupdel",
+    "openssl",
 ];
 
 /// The commands of the install, which only the install step calls, and the installer of the
@@ -343,8 +350,94 @@ enum Fetch {
     Interrupts,
     /// Writes the file, and sends PIPE to the script, as a reader of its output that goes does.
     BreaksPipe,
+    /// Answers 503, as a broken server does.
+    Unavailable,
+    /// Writes the file, and exits 0 after 302, as a redirect that names no address does.
+    LeadsNowhere,
+    /// Answers 404, and exits 18, as a connection that closes in the page of the error does.
+    MissingCutShort,
+    /// Exits 0 after 200 and leaves no file, as where another program took it away.
+    TakenAway,
     /// Fails with an error line that holds an escape sequence of the terminal.
     FailsOddly,
+}
+
+/// Who signed the `SHA256SUMS` of a fixture release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Signer {
+    Release,
+    Standby,
+    /// A key that the script does not hold.
+    Other,
+    /// The key of the fixed signature in the script, whose private half RFC 8032 prints.
+    Rfc,
+    /// 64 bytes that no key made.
+    Nobody,
+    /// A file of 63 bytes.
+    Short,
+    /// A file of 65 bytes.
+    Long,
+    /// A file that is far larger than a signature.
+    Huge,
+}
+
+/// The keys of this run of the tests, made in memory, and the one of TEST 2 of RFC 8032, whose
+/// private half the RFC prints.
+struct Keys {
+    release: Ed25519KeyPair,
+    standby: Ed25519KeyPair,
+    other: Ed25519KeyPair,
+    rfc: Ed25519KeyPair,
+}
+
+static KEYS: LazyLock<Keys> = LazyLock::new(|| {
+    let made = || {
+        let mut seed = [0; 32];
+        SystemRandom::new().fill(&mut seed).expect("random bytes");
+        Ed25519KeyPair::from_seed_unchecked(&seed).expect("a key")
+    };
+    let rfc = "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb";
+    let seed: Vec<u8> = (0..32)
+        .map(|at| u8::from_str_radix(&rfc[at * 2..at * 2 + 2], 16).expect("hex"))
+        .collect();
+    Keys {
+        release: made(),
+        standby: made(),
+        other: made(),
+        rfc: Ed25519KeyPair::from_seed_unchecked(&seed).expect("the key of the RFC"),
+    }
+});
+
+/// The base64 line of the PEM of a public key, as `openssl pkey -pubout` writes it.
+fn key_line(pair: &Ed25519KeyPair) -> String {
+    let mut der = vec![
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+    der.extend_from_slice(pair.public_key().as_ref());
+    base64::engine::general_purpose::STANDARD.encode(der)
+}
+
+/// What `openssl` is on a machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Openssl {
+    /// The fake that knows the signatures of the rig.
+    Good,
+    /// The real one of this machine.
+    Real,
+    /// OpenSSL 1.1.1: its help names no `-rawin`.
+    Old,
+    /// A program that cannot load its library.
+    Broken,
+    /// OpenSSL 3 with no Ed25519: each check fails.
+    NoEd25519,
+    /// A program that says yes to everything.
+    SaysYes,
+    /// The good one, which ends with this exit code in its help, before it names `-rawin`.
+    HelpStops(i32),
+    /// The good one, which ends with this exit code where it checks the file of this name.
+    StopsAt(&'static str, i32),
+    /// The good one, which leaves a directory at the second name where it checks the file of the first.
+    Takes(&'static str, &'static str),
 }
 
 /// The release that the fake curl and `--from` serve.
@@ -366,6 +459,8 @@ struct Release {
     /// Where the address of the latest release leads, or None where curl fails to read it.
     latest: Option<String>,
     sums_fetch: Fetch,
+    signer: Signer,
+    signature_fetch: Fetch,
     archive_fetch: Fetch,
     /// The exit code of the installer of the archive.
     install_exit: i32,
@@ -389,6 +484,8 @@ impl Release {
             sums: None,
             latest: Some(format!("{RELEASES}/tag/v0.2.0")),
             sums_fetch: Fetch::Whole,
+            signer: Signer::Release,
+            signature_fetch: Fetch::Whole,
             archive_fetch: Fetch::Whole,
             install_exit: 0,
             real_installer: false,
@@ -539,11 +636,17 @@ struct Machine {
     /// Commands whose shim is in the directory of the programs of root alone, which is not on
     /// the path of the user, as `useradd` is in `/usr/sbin` on Debian 12.
     in_sbin: Vec<&'static str>,
+    openssl: Openssl,
+    /// The cutoff in the copy of the script, or None for the one that ships. Then whether the copy holds
+    /// the release key and the standby key.
+    cutoff: Option<&'static str>,
+    keys: (bool, bool),
 }
 
 /// A scratch tree with the shims, the script and the fixture release of one machine, which can run
 /// the script many times.
 struct Rig {
+    signer: Signer,
     _dir: tempfile::TempDir,
     bin: PathBuf,
     work: PathBuf,
@@ -591,6 +694,9 @@ impl Machine {
             rm_fails: None,
             rm_keeps: false,
             in_sbin: Vec::new(),
+            openssl: Openssl::Good,
+            cutoff: Some("0.1.0-alpha.3"),
+            keys: (true, true),
         }
     }
 
@@ -756,6 +862,7 @@ impl Machine {
         }
         for (name, fetch) in [
             ("SHA256SUMS", self.release.sums_fetch),
+            ("SHA256SUMS.sig", self.release.signature_fetch),
             (archive.as_str(), self.release.archive_fetch),
         ] {
             let action = match fetch {
@@ -768,9 +875,14 @@ impl Machine {
                 Fetch::Interrupts => "int",
                 Fetch::BreaksPipe => "pipe",
                 Fetch::FailsOddly => "odd",
+                Fetch::Unavailable => "503",
+                Fetch::LeadsNowhere => "302",
+                Fetch::MissingCutShort => "404",
+                Fetch::TakenAway => "taken",
             };
             let file = release.join(name);
-            let half = std::fs::metadata(&file).map_or(0, |meta| meta.len() / 2);
+            // The signature is made last, so its half is the half of 64 bytes.
+            let half = std::fs::metadata(&file).map_or(32, |meta| meta.len() / 2);
             writeln!(
                 curl_table,
                 "{RELEASES}/download/v{version}/{name}|{action}|{}|{half}",
@@ -807,17 +919,27 @@ impl Machine {
             .unwrap_or_else(|error| panic!("{}: {error}", source.display()));
         let line = format!("\t{ROOT_PATH}\n");
         assert_eq!(text.matches(&line).count(), 1, "the line {ROOT_PATH}");
-        std::fs::write(
-            &script,
-            text.replace(&line, &format!("\troot_path=\"{}\"\n", sbin.display())),
-        )
-        .expect("the copy of the script");
+        let mut text = text.replace(&line, &format!("\troot_path=\"{}\"\n", sbin.display()));
+        let held = |there: bool, pair| {
+            if there { key_line(pair) } else { String::new() }
+        };
+        for (name, value) in [
+            ("release_key", held(self.keys.0, &KEYS.release)),
+            ("standby_key", held(self.keys.1, &KEYS.standby)),
+        ] {
+            text = with_value(&text, name, &value);
+        }
+        if let Some(cutoff) = self.cutoff {
+            text = with_value(&text, "unsigned_up_to", cutoff);
+        }
+        std::fs::write(&script, text).expect("the copy of the script");
         let stdin = self.stdin.map(|text| {
             let file = root.join("stdin");
             std::fs::write(&file, text).expect("the input");
             file
         });
-        Rig {
+        let rig = Rig {
+            signer: self.release.signer,
             stdin,
             service_state: (self.installed.active, self.installed.enabled),
             _dir: dir,
@@ -828,7 +950,9 @@ impl Machine {
             release,
             archive,
             sum,
-        }
+        };
+        rig.sign();
+        rig
     }
 
     /// Writes the archive of the release and its `SHA256SUMS` into `release`, from the files of
@@ -1048,16 +1172,26 @@ impl Machine {
             // The address is the last argument. The table names what to answer for it, and any
             // other address is 404.
             "curl" => format!(
-                "out=''\nurl=''\n\
+                "out=''\nurl=''\nformat=''\n\
+                 code() {{ if [ \"$format\" = '%{{http_code}}' ]; then printf '%s' \"$1\"; fi; }}\n\
                  while [ $# -gt 0 ]; do\n\
                  \tcase $1 in\n\
                  \t-o) out=$2; shift 2 ;;\n\
-                 \t-w | --retry | --max-time | --proto) shift 2 ;;\n\
+                 \t-w) format=$2; shift 2 ;;\n\
+                 \t--retry | --max-time | --max-filesize | --proto) shift 2 ;;\n\
                  \t*) url=$1; shift ;;\n\
                  \tesac\n\
                  done\n\
                  while IFS='|' read -r address action file half; do\n\
                  \t[ \"$address\" = \"$url\" ] || continue\n\
+                 \tcase $action in\n\
+                 \t503) code 503; echo 'curl: (22) The requested URL returned error: 503' >&2; exit 22 ;;\n\
+                 \t302) code 302; '{cp}' \"$file\" \"$out\"; exit 0 ;;\n\
+                 \t404) code 404; echo 'curl: (18) end of response with data missing' >&2; exit 18 ;;\n\
+                 \ttaken) code 200; '{mv}' \"$out\" \"$out.taken\"; exit 0 ;;\n\
+                 \todd) code 000 ;;\n\
+                 \t*) code 200 ;;\n\
+                 \tesac\n\
                  \tcase $action in\n\
                  \tredirect) printf '%s' \"$file\"; exit 0 ;;\n\
                  \twhole) '{cp}' \"$file\" \"$out\"; exit 0 ;;\n\
@@ -1071,11 +1205,13 @@ impl Machine {
                  \todd) printf 'curl: (7) \\033[2J\\n' >&2; exit 7 ;;\n\
                  \tesac\n\
                  done < '{}'\n\
+                 code 404\n\
                  echo 'curl: (22) The requested URL returned error: 404' >&2\n\
                  exit 22\n",
                 root.join("curl.table").display(),
                 cp = real("cp"),
                 head = real("head"),
+                mv = real("mv"),
             ),
             "sudo" if self.sudo_fails => {
                 "echo 'sudo: 3 incorrect password attempts' >&2\nexit 1\n".to_string()
@@ -1321,14 +1457,106 @@ impl Machine {
                 fails = root.join("rm.fails").display(),
                 keeps = if self.rm_keeps { "continue" } else { ":" },
             ),
+            "openssl" => self.openssl_shim(root),
             tool if PASSED_ON.contains(&tool) => format!("exec '{}' \"$@\"\n", real(tool)),
             _ => String::new(),
         };
         format!("{head}{body}")
     }
+
+    /// The body of the shim of `openssl`. The good one says yes where the key, the bytes and the
+    /// signature are one of the triples in the directory `good`, and the other arguments are the ones of a
+    /// check of raw bytes.
+    fn openssl_shim(&self, root: &Path) -> String {
+        let help = |options: &str| {
+            format!(
+                "if [ \"$*\" = 'pkeyutl -help' ]; then printf '%s\\n' 'Usage: pkeyutl [options]' {options} >&2; exit 0; fi\n"
+            )
+        };
+        let new = help("' -sigfile infile Signature file' ' -rawin Not yet hashed'");
+        match self.openssl {
+            Openssl::Real => format!("exec '{}' \"$@\"\n", real("openssl")),
+            Openssl::Old => {
+                help("' -sigfile infile Signature file'")
+                    + "echo 'pkeyutl: Unrecognized flag rawin' >&2; exit 1\n"
+            }
+            Openssl::Broken => {
+                "echo 'openssl: error while loading shared libraries: libcrypto.so.3' >&2; exit 127\n"
+                    .to_string()
+            }
+            Openssl::NoEd25519 => new + "echo 'Error initializing context' >&2; exit 1\n",
+            Openssl::SaysYes => new + "exit 0\n",
+            Openssl::HelpStops(code) => format!(
+                "printf '%s\\n' 'Usage: pkeyutl [options]' ' -sigfile infile Signature file' >&2; exit {code}\n"
+            ),
+            Openssl::Good | Openssl::StopsAt(..) | Openssl::Takes(..) => format!(
+                "[ -z \"${{OPENSSL_CONF+x}}${{OPENSSL_MODULES+x}}${{OPENSSL_ENGINES+x}}\" ] || exit 65\n\
+                 {new}{first}[ $# = 10 ] && [ \"$1 $2 $3 $4 $6 $7 $9\" = 'pkeyutl -verify -pubin -inkey -rawin -in -sigfile' ] || exit 64\n\
+                 for good in '{good}'/*; do\n\
+                 \tif '{cmp}' -s \"$5\" \"$good/key\" && '{cmp}' -s \"$8\" \"$good/bytes\" && '{cmp}' -s \"${{10}}\" \"$good/signature\"; then\n\
+                 \t\techo 'Signature Verified Successfully'; exit 0\n\
+                 \tfi\n\
+                 done\n\
+                 echo 'Signature Verification Failure' >&2; exit 1\n",
+                first = match self.openssl {
+                    Openssl::StopsAt(name, code) =>
+                        format!("case $8 in */{name}) exit {code} ;; esac\n"),
+                    Openssl::Takes(at, file) => format!(
+                        "case $8 in */{at}) '{mv}' \"${{8%/*}}/{file}\" \"${{8%/*}}/taken\"; '{mkdir}' \"${{8%/*}}/{file}\" ;; esac\n",
+                        mv = real("mv"),
+                        mkdir = real("mkdir"),
+                    ),
+                    _ => String::new(),
+                },
+                good = root.join("good").display(),
+                cmp = real("cmp"),
+            ),
+        }
+    }
+}
+
+/// `text` with `value` in the one line that sets `name` in the script.
+fn with_value(text: &str, name: &str, value: &str) -> String {
+    let start = format!("\n\t{name}=\"");
+    assert_eq!(text.matches(&start).count(), 1, "one line sets {name}");
+    let (before, after) = text.split_once(&start).expect("the line");
+    let (_, rest) = after.split_once("\"\n").expect("the end of the line");
+    format!("{before}{start}{value}\"\n{rest}")
 }
 
 impl Rig {
+    /// Signs `SHA256SUMS` of the fixture release as it is now, and tells the fake `openssl` each
+    /// signature that is good. A test that writes the list again calls this again.
+    fn sign(&self) {
+        let list = std::fs::read(self.release.join("SHA256SUMS")).expect("SHA256SUMS");
+        let good = self.log.with_file_name("good");
+        let known = |name: &str, pair: &Ed25519KeyPair, bytes: &[u8]| -> Vec<u8> {
+            let signature = pair.sign(bytes).as_ref().to_vec();
+            let dir = good.join(name);
+            std::fs::create_dir_all(&dir).expect("a directory");
+            let pem = format!(
+                "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+                key_line(pair)
+            );
+            std::fs::write(dir.join("key"), pem).expect("a key");
+            std::fs::write(dir.join("bytes"), bytes).expect("the bytes");
+            std::fs::write(dir.join("signature"), &signature).expect("a signature");
+            signature
+        };
+        known("fixed", &KEYS.rfc, b"r");
+        let signature = match self.signer {
+            Signer::Release => known("release", &KEYS.release, &list),
+            Signer::Standby => known("standby", &KEYS.standby, &list),
+            Signer::Other => known("other", &KEYS.other, &list),
+            Signer::Rfc => known("rfc", &KEYS.rfc, &list),
+            Signer::Nobody => vec![7; 64],
+            Signer::Short => vec![7; 63],
+            Signer::Long => vec![7; 65],
+            Signer::Huge => vec![7; 300_000],
+        };
+        std::fs::write(self.release.join("SHA256SUMS.sig"), signature).expect("the signature");
+    }
+
     /// Runs the script. `@release` in the arguments is the directory of the fixture release.
     fn run(
         &self,
@@ -1841,7 +2069,7 @@ fn a_machine_that_passes_every_check_is_the_control() {
             "version: 0.2.0, the latest release",
             "SHA256SUMS: one line names tadoru-0.2.0-linux-amd64.tar.gz",
             "checksum: tadoru-0.2.0-linux-amd64.tar.gz matches SHA256SUMS",
-            "signature: none checked. SHA256SUMS proves that the download is whole, not who made it",
+            "signature: the release key signed SHA256SUMS",
             "archive: the four files of a release",
             &format!("binary: tadoru 0.2.0 ({COMMIT}) runs on this machine"),
             "every check passed. The installer of the archive runs as root next",
@@ -1889,6 +2117,11 @@ fn the_arguments_are_read() {
             "{shell}"
         );
         assert!(run.calls.is_empty(), "{shell}: --help reads no machine");
+        assert!(
+            run.stdout
+                .contains("Take SHA256SUMS, SHA256SUMS.sig and the archive from DIR."),
+            "{shell}"
+        );
     });
     each_shell(&Machine::new(), &["-h"], |shell, run| {
         assert_eq!(run.code, 0, "{shell}")
@@ -2470,6 +2703,7 @@ fn the_latest_release_comes_from_its_redirect_and_sha256sums_comes_first() {
             [
                 format!("{RELEASES}/latest"),
                 download("0.2.0", "SHA256SUMS"),
+                download("0.2.0", "SHA256SUMS.sig"),
                 download("0.2.0", "tadoru-0.2.0-linux-amd64.tar.gz"),
             ],
             "{shell}"
@@ -2494,6 +2728,7 @@ fn the_latest_release_comes_from_its_redirect_and_sha256sums_comes_first() {
             addresses(run),
             [
                 download("0.2.0-alpha.1", "SHA256SUMS"),
+                download("0.2.0-alpha.1", "SHA256SUMS.sig"),
                 download("0.2.0-alpha.1", "tadoru-0.2.0-alpha.1-linux-amd64.tar.gz"),
             ],
             "{shell}"
@@ -2686,7 +2921,7 @@ fn sha256sums_must_name_the_archive_on_exactly_one_line_of_its_form() {
     each_shell(&only_arm, &[], |shell, run| {
         assert_eq!(
             addresses(run).len(),
-            2,
+            3,
             "{shell}: the archive is never asked for"
         );
     });
@@ -2904,6 +3139,7 @@ fn the_archive_holds_the_four_files_of_a_release_and_nothing_else() {
             format!("{sum}  {}\n", rig.archive),
         )
         .unwrap();
+        rig.sign();
         let run = rig.run(
             &shell,
             &["--from", "@release", "--version", "0.2.0"],
@@ -3127,6 +3363,7 @@ fn from_takes_the_files_of_a_directory_and_fetches_nothing() {
             format!("{}  tadoru-0.2.1-linux-amd64.tar.gz\n", rig.sum),
         )
         .unwrap();
+        rig.sign();
         let absent = rig.run(
             &shell,
             &["--from", "@release", "--version", "0.2.1"],
@@ -3253,6 +3490,7 @@ fn from_reads_only_the_copies_of_its_files() {
             run.calls_of("head"),
             [
                 format!("head -c 1048577 -- {}/SHA256SUMS", rig.release.display()),
+                format!("head -c 65 -- {}/SHA256SUMS.sig", rig.release.display()),
                 format!(
                     "head -c 536870913 -- {}/{}",
                     rig.release.display(),
@@ -3652,23 +3890,716 @@ fn from_copies_only_a_regular_file_of_a_bounded_size() {
     }
 }
 
-#[test]
-fn require_signature_fails_where_no_signature_can_be_checked() {
-    let args = ["--require-signature"];
-    fetch_refused(
-        &Machine::new(),
-        &args,
-        4,
-        "--require-signature is set, and this script cannot check a signature of tadoru-0.2.0-linux-amd64.tar.gz yet.",
-    );
-    each_shell(&Machine::new(), &args, |shell, run| {
-        // After the checksum, and before the archive is read.
-        assert!(
-            run.said("checksum: tadoru-0.2.0-linux-amd64.tar.gz matches SHA256SUMS"),
-            "{shell}"
-        );
+/// A release of the fixture with this version and signer.
+fn signed(version: &'static str, signer: Signer) -> Machine {
+    Machine::new().with(|release| {
+        release.version = version;
+        release.says = format!("tadoru {version} ({COMMIT})");
+        release.latest = Some(format!("{RELEASES}/tag/v{version}"));
+        release.signer = signer;
+    })
+}
+
+/// The same with no signature: 404 on the network. For `--from`, a test removes the
+/// file from the directory itself.
+fn unsigned(version: &'static str) -> Machine {
+    signed(version, Signer::Nobody).with(|release| release.signature_fetch = Fetch::Missing)
+}
+
+/// The script refused the signature with exit 4: nothing of the archive was fetched or read, no line of
+/// the list was used, and the second line says what to do.
+fn signature_refused(machine: &Machine, args: &[&str], what: &str, next: &str) {
+    fetch_refused(machine, args, 4, what);
+    each_shell(machine, args, |shell, run| {
+        assert!(run.errors()[1].contains(next), "{shell}: {:?}", run.stderr);
+        assert!(!run.stdout.contains("SHA256SUMS: one line"), "{shell}");
         assert!(run.calls_of("tar").is_empty(), "{shell}");
+        assert!(run.leftover.is_empty(), "{shell}: {:?}", run.leftover);
+        assert!(
+            !addresses(run).iter().any(|url| url.ends_with(".tar.gz")),
+            "{shell}: {:?}",
+            run.calls
+        );
     });
+}
+
+const NOT_SIGNED_BY_US: &str = "is not a signature of SHA256SUMS by a release key of this script.";
+const DNS_RECORD: &str = "the DNS record _release-key.tadorudns.com.";
+
+/// A signature by either key of the script passes, and the line names the key. Each other signature is
+/// exit 4 before a line of the list is read. Break: leave out the standby key, or go on after a bad
+/// signature.
+#[test]
+fn a_signature_by_either_key_passes_and_another_one_does_not() {
+    for (signer, says) in [
+        (
+            Signer::Release,
+            "signature: the release key signed SHA256SUMS",
+        ),
+        (
+            Signer::Standby,
+            "signature: the standby release key signed SHA256SUMS",
+        ),
+    ] {
+        for args in [
+            &[][..],
+            &["--require-signature"],
+            &["--version", "0.2.0"],
+            &[
+                "--from",
+                "@release",
+                "--version",
+                "0.2.0",
+                "--require-signature",
+            ],
+        ] {
+            let machine = signed("0.2.0", signer);
+            passes(&machine, args);
+            each_shell(&machine, args, |shell, run| {
+                assert!(run.said(says), "{shell}: {signer:?}: {:?}", run.stdout);
+                assert_eq!(run.stderr, "", "{shell}");
+            });
+        }
+    }
+    for signer in [Signer::Other, Signer::Rfc, Signer::Nobody] {
+        for args in [&[][..], &["--from", "@release", "--version", "0.2.0"]] {
+            let machine = signed("0.2.0", signer);
+            signature_refused(&machine, args, NOT_SIGNED_BY_US, DNS_RECORD);
+        }
+    }
+    // A bad signature of an old release is as bad: the cutoff only lets a missing one pass.
+    signature_refused(
+        &signed("0.1.0-alpha.1", Signer::Other),
+        &["--version", "0.1.0-alpha.1"],
+        NOT_SIGNED_BY_US,
+        DNS_RECORD,
+    );
+    for args in [&[][..], &["--from", "@release", "--version", "0.2.0"]] {
+        signature_refused(
+            &signed("0.2.0", Signer::Short),
+            args,
+            "SHA256SUMS.sig of v0.2.0 has 63 bytes, and a signature has 64.",
+            "do not install this release where it stays so.",
+        );
+        for signer in [Signer::Long, Signer::Huge] {
+            let machine = signed("0.2.0", signer);
+            signature_refused(
+                &machine,
+                args,
+                "SHA256SUMS.sig of v0.2.0 has more than 64 bytes, and a signature has 64.",
+                "do not install this release where it stays so.",
+            );
+            // The bound of each way in: 65 bytes of a file, and the largest size for curl.
+            each_shell(&machine, args, |shell, run| {
+                let bounded = if args.is_empty() {
+                    run.calls_of("curl").iter().any(|call| {
+                        call.contains(" --max-filesize 1048576 ")
+                            && call.ends_with("/SHA256SUMS.sig")
+                    })
+                } else {
+                    run.calls_of("head")
+                        .iter()
+                        .any(|call| call.contains(" -c 65 ") && call.ends_with("/SHA256SUMS.sig"))
+                };
+                assert!(bounded, "{shell}: {args:?}: {:?}", run.calls);
+            });
+        }
+    }
+}
+
+/// A list that changed after it was signed is exit 4, also where the archive matches the new list.
+/// Break: check the signature over other bytes than the list that the script reads.
+#[test]
+fn a_list_that_changed_after_the_signature_is_refused() {
+    for shell in shells().unwrap_or_default() {
+        for openssl in capable() {
+            let mut machine = Machine::new();
+            machine.openssl = openssl;
+            let rig = machine.rig();
+            let list = rig.release.join("SHA256SUMS");
+            let mut text = std::fs::read_to_string(&list).unwrap();
+            text.push_str(&format!("{}  more\n", "e".repeat(64)));
+            std::fs::write(&list, text).unwrap();
+            let run = from_run(&rig, &shell, None);
+            two_lines(shell.name, &run, 4, NOT_SIGNED_BY_US);
+            assert_installed_not(shell.name, &run);
+            // The control: signed again, the same list passes.
+            rig.sign();
+            let run = from_run(&rig, &shell, None);
+            assert_eq!(run.code, 0, "{}: {:?}", shell.name, run.stderr);
+        }
+    }
+}
+
+/// A release after the cutoff with no signature is exit 4 however it is named, so nobody can take the
+/// signature away. A release at the cutoff or below passes only where the user names it. Break: compare
+/// with `lt`, or let the version that the script picked pass.
+#[test]
+fn a_missing_signature_passes_only_up_to_the_cutoff_and_by_name() {
+    let gone = "somebody can have removed the signature or changed the release.";
+    for version in [
+        "0.1.0-alpha.4",
+        "0.1.0-alpha.10",
+        "0.1.0-beta.1",
+        "0.1.0",
+        "0.2.0",
+    ] {
+        for args in [&[][..], &["--version", version]] {
+            signature_refused(
+                &unsigned(version),
+                args,
+                &format!(
+                    "the release v{version} has no SHA256SUMS.sig, and each release after 0.1.0-alpha.3 must have one."
+                ),
+                gone,
+            );
+        }
+    }
+    for version in ["0.1.0-alpha.3", "0.1.0-alpha.2", "0.1.0-alpha.1", "0.0.9"] {
+        let machine = unsigned(version);
+        passes(&machine, &["--version", version]);
+        each_shell(&machine, &["--version", version], |shell, run| {
+            assert!(
+                run.said(&format!("signature: none. The release v{version} is from before the signatures. SHA256SUMS proves that the download is whole, not who made it")),
+                "{shell}: {:?}",
+                run.stdout
+            );
+        });
+        signature_refused(
+            &machine,
+            &[],
+            &format!(
+                "the latest release v{version} has no SHA256SUMS.sig, and this script picks only a signed release by itself."
+            ),
+            &format!("name it: --version {version}."),
+        );
+        signature_refused(
+            &machine,
+            &["--version", version, "--require-signature"],
+            &format!(
+                "--require-signature is set, and the release v{version} is from before the signatures: it has no SHA256SUMS.sig."
+            ),
+            "install a version after 0.1.0-alpha.3 with --version.",
+        );
+    }
+}
+
+/// The same for the files of a directory, where a missing file is the answer, and a file that cannot be
+/// copied is not.
+#[test]
+fn a_directory_without_a_signature_follows_the_cutoff_too() {
+    for shell in shells().unwrap_or_default() {
+        for (version, code) in [("0.1.0-alpha.3", 0), ("0.1.0-alpha.4", 4)] {
+            let rig = signed(version, Signer::Release).rig();
+            let file = rig.release.join("SHA256SUMS.sig");
+            std::fs::remove_file(&file).unwrap();
+            let args = ["--from", "@release", "--version", version];
+            let run = rig.run(&shell, &args, None, Duration::from_secs(120));
+            assert_eq!(run.code, code, "{}: {:?}", shell.name, run.stderr);
+            if code != 0 {
+                // The release can be good: the directory lacks the file.
+                two_lines(
+                    shell.name,
+                    &run,
+                    4,
+                    "has no file SHA256SUMS.sig, and each release after 0.1.0-alpha.3 has one.",
+                );
+                assert!(
+                    run.errors()[1].contains(
+                        "download SHA256SUMS.sig of the release v0.1.0-alpha.4 into it, then run this again. If the release page has none, do not install it."
+                    ),
+                    "{}: {:?}",
+                    shell.name,
+                    run.stderr
+                );
+            }
+            // A directory, and a link that leads nowhere, at the name of the signature.
+            std::fs::create_dir(&file).unwrap();
+            let run = rig.run(&shell, &args, None, Duration::from_secs(120));
+            two_lines(shell.name, &run, 3, "SHA256SUMS.sig cannot be copied");
+            std::fs::remove_dir(&file).unwrap();
+            std::os::unix::fs::symlink("nowhere", &file).unwrap();
+            let run = rig.run(&shell, &args, None, Duration::from_secs(120));
+            two_lines(shell.name, &run, 3, "SHA256SUMS.sig cannot be copied");
+            assert_installed_not(shell.name, &run);
+        }
+    }
+}
+
+/// Only the answer 404 says that a release has no signature. Another failure is a failed download, also
+/// for a release that can lack one, and only 200 says that the file is there. Break: take each failure of
+/// curl for a missing file, or look at the status alone, or at the exit code alone.
+#[test]
+fn a_failed_download_of_the_signature_is_no_missing_signature() {
+    for (fetch, says) in [
+        (
+            Fetch::Unavailable,
+            "503: curl: (22) The requested URL returned error: 503",
+        ),
+        (Fetch::CutShort, "200: curl: (18)"),
+        (Fetch::FailsOddly, "000: (a text with characters"),
+        (Fetch::LeadsNowhere, "302: no error text"),
+        (Fetch::MissingCutShort, "404: curl: (18)"),
+    ] {
+        for version in ["0.1.0-alpha.3", "0.2.0"] {
+            let machine =
+                signed(version, Signer::Release).with(|release| release.signature_fetch = fetch);
+            fetch_refused(
+                &machine,
+                &["--version", version],
+                3,
+                &format!(
+                    "the download of {} failed with the HTTP status {says}",
+                    download(version, "SHA256SUMS.sig")
+                ),
+            );
+        }
+    }
+    // Half a file with a good answer is a bad signature.
+    let half = Machine::new().with(|release| release.signature_fetch = Fetch::HalfQuietly);
+    signature_refused(
+        &half,
+        &[],
+        "has 32 bytes, and a signature has 64.",
+        "do not install",
+    );
+}
+
+/// A script with a placeholder in place of a key trusts no signature, and one with no cutoff takes no
+/// release without one. Neither is a skip, also on a machine with no openssl. Break: look for openssl
+/// before the keys, or read an empty cutoff as the highest version.
+#[test]
+fn a_placeholder_key_or_cutoff_fails_closed() {
+    for keys in [(false, true), (true, false), (false, false)] {
+        for no_openssl in [false, true] {
+            for signer in [Signer::Release, Signer::Standby] {
+                let mut machine = signed("0.2.0", signer);
+                machine.keys = keys;
+                if no_openssl {
+                    machine = machine.without("openssl");
+                }
+                signature_refused(
+                    &machine,
+                    &["--version", "0.2.0"],
+                    "this copy of the script lacks a release key, so it cannot check the signature of v0.2.0.",
+                    "Download tadoru-install.sh of a release from",
+                );
+            }
+        }
+        // A release from before the signatures needs no key.
+        let mut old = unsigned("0.1.0-alpha.3");
+        old.keys = keys;
+        passes(&old, &["--version", "0.1.0-alpha.3"]);
+    }
+    for cutoff in ["", "v0.1.0-alpha.3", "latest"] {
+        let mut machine = unsigned("0.1.0-alpha.1");
+        machine.cutoff = Some(cutoff);
+        signature_refused(
+            &machine,
+            &["--version", "0.1.0-alpha.1"],
+            "the release v0.1.0-alpha.1 has no SHA256SUMS.sig",
+            "Do not install this release.",
+        );
+        // A signed release still passes.
+        let mut machine = Machine::new();
+        machine.cutoff = Some(cutoff);
+        passes(&machine, &[]);
+    }
+}
+
+/// No openssl, and one from before 3.0: the script says that it checked nothing and goes on, and
+/// `--require-signature` makes that exit 4. The release must have its signature all the same. Break: say
+/// nothing, or go on without the file.
+#[test]
+fn an_openssl_that_cannot_check_is_said_and_can_be_refused() {
+    let mut old = Machine::new();
+    old.openssl = Openssl::Old;
+    for (machine, why) in [
+        (
+            Machine::new().without("openssl"),
+            "openssl is not installed",
+        ),
+        (
+            old,
+            "the openssl of this machine has no -rawin, as OpenSSL before 3.0 and LibreSSL",
+        ),
+    ] {
+        passes(&machine, &[]);
+        each_shell(&machine, &[], |shell, run| {
+            assert!(
+                run.said(&format!("signature: not checked, because {why}. SHA256SUMS proves that the download is whole, not who made it. To check it, install OpenSSL 3.0 or later, then run this again with --check-only --require-signature")),
+                "{shell}: {:?}",
+                run.stdout
+            );
+        });
+        signature_refused(
+            &machine,
+            &["--require-signature"],
+            &format!(
+                "--require-signature is set, and {why}, so the signature of v0.2.0 cannot be checked."
+            ),
+            "install OpenSSL 3.0 or later",
+        );
+        let missing = machine.with(|release| release.signature_fetch = Fetch::Missing);
+        signature_refused(
+            &missing,
+            &["--version", "0.2.0"],
+            "the release v0.2.0 has no SHA256SUMS.sig",
+            "Nothing was installed.",
+        );
+    }
+}
+
+/// An openssl that is broken, that has no Ed25519, or that says yes to everything is exit 4, and the
+/// text blames the tool and not the release. So is one that ends before its answer. Break: read an unknown
+/// help or a part of one as an old openssl, drop either half of the check of the fixed signature, or take
+/// each failure for a no.
+#[test]
+fn a_broken_openssl_is_no_skip_and_no_yes() {
+    // A usage that ends with exit code 1 is a whole answer, as of a version that knows no -help.
+    let mut usage = Machine::new();
+    usage.openssl = Openssl::HelpStops(1);
+    passes(&usage, &[]);
+    for (openssl, what) in [
+        (
+            Openssl::Broken,
+            "openssl does not work here: openssl pkeyutl -help did not print its options to the end (exit code 127).",
+        ),
+        (
+            Openssl::HelpStops(124),
+            "openssl does not work here: openssl pkeyutl -help did not print its options to the end (exit code 124).",
+        ),
+        (
+            Openssl::StopsAt("test", 124),
+            "openssl gave no answer about a signature: openssl pkeyutl -verify ended with exit code 124.",
+        ),
+        (
+            Openssl::StopsAt("test.other", 124),
+            "openssl gave no answer about a signature: openssl pkeyutl -verify ended with exit code 124.",
+        ),
+        (
+            Openssl::StopsAt("test.other", 127),
+            "openssl gave no answer about a signature: openssl pkeyutl -verify ended with exit code 127.",
+        ),
+        (
+            Openssl::StopsAt("SHA256SUMS", 124),
+            "openssl gave no answer about a signature: openssl pkeyutl -verify ended with exit code 124.",
+        ),
+        (
+            Openssl::NoEd25519,
+            "openssl cannot check an Ed25519 signature here: it gives a wrong answer for a known one.",
+        ),
+        (
+            Openssl::SaysYes,
+            "openssl cannot check an Ed25519 signature here: it gives a wrong answer for a known one.",
+        ),
+    ] {
+        for signer in [Signer::Release, Signer::Nobody] {
+            let mut machine = signed("0.2.0", signer);
+            machine.openssl = openssl;
+            for args in [&[][..], &["--require-signature"]] {
+                signature_refused(&machine, args, what, "epair the package openssl");
+            }
+        }
+    }
+}
+
+/// The fake `openssl`, and the real one of this machine where its help names `-rawin`. A machine that
+/// requires both shells, as CI does, must have such an openssl.
+fn capable() -> Vec<Openssl> {
+    let real = find("openssl").is_some_and(|path| {
+        let child = spawned(
+            Command::new(path)
+                .args(["pkeyutl", "-help"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        );
+        let help = child.wait_with_output().expect("openssl runs");
+        [help.stdout, help.stderr]
+            .iter()
+            .any(|text| String::from_utf8_lossy(text).contains("-rawin"))
+    });
+    if real {
+        return vec![Openssl::Good, Openssl::Real];
+    }
+    assert!(
+        std::env::var_os(REQUIRE_SHELLS).is_none(),
+        "{REQUIRE_SHELLS} is set, and this machine has no OpenSSL 3.0 or later"
+    );
+    eprintln!("skipped: no OpenSSL 3.0 or later on this machine");
+    vec![Openssl::Good]
+}
+
+/// The real openssl gives the answers of the fake one: each key, a key that the script does not hold,
+/// the public key of the RFC, and bytes that are no signature. Break: drop `-rawin`, or change a byte of
+/// the fixed signature in the script.
+#[test]
+fn the_real_openssl_agrees_with_the_fake_one() {
+    for openssl in capable() {
+        for (signer, good) in [
+            (Signer::Release, true),
+            (Signer::Standby, true),
+            (Signer::Other, false),
+            (Signer::Rfc, false),
+            (Signer::Nobody, false),
+        ] {
+            let mut machine = signed("0.2.0", signer);
+            machine.openssl = openssl;
+            if good {
+                passes(&machine, &["--require-signature"]);
+            } else {
+                signature_refused(&machine, &[], NOT_SIGNED_BY_US, DNS_RECORD);
+            }
+        }
+    }
+}
+
+/// The value of the one line that sets `name` in the script of the checkout.
+fn value_of(name: &str) -> String {
+    let start = format!("\t{name}=\"");
+    let lines: Vec<String> = script_code()
+        .into_iter()
+        .filter(|line| has_word(line, name) && line.contains(&format!("{name}=")))
+        .collect();
+    let [line] = &lines[..] else {
+        panic!("one line of the script sets {name}: {lines:?}");
+    };
+    line.strip_prefix(&start)
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or_else(|| panic!("the form of the line that sets {name}: {line}"))
+        .to_string()
+}
+
+/// The script never ships with a placeholder. Both keys are the public keys of the repository, they are
+/// two keys, and neither is the key of the RFC, whose private half is public. The cutoff is a version.
+/// Break: empty one of the three values, or change a character of a key.
+#[test]
+fn the_script_ships_with_real_keys_and_a_cutoff() {
+    let mut keys = Vec::new();
+    for (name, file) in [
+        ("release_key", "release-key.pem"),
+        ("standby_key", "release-key-standby.pem"),
+    ] {
+        let value = value_of(name);
+        assert!(
+            !value.is_empty(),
+            "{name} of tadoru-install.sh is a placeholder"
+        );
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../packaging")
+            .join(file);
+        let pem = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        assert_eq!(
+            pem,
+            format!("-----BEGIN PUBLIC KEY-----\n{value}\n-----END PUBLIC KEY-----\n"),
+            "{name} of tadoru-install.sh is not packaging/{file}"
+        );
+        assert_ne!(value, key_line(&KEYS.rfc), "{name} is the key of the RFC");
+        keys.push(value);
+    }
+    assert_ne!(keys[0], keys[1], "the two keys are one");
+    let cutoff = value_of("unsigned_up_to");
+    tadoru_core::Version::parse_tag(&format!("v{cutoff}"))
+        .unwrap_or_else(|_| panic!("the cutoff {cutoff:?} of tadoru-install.sh is not a version"));
+    // The last release that was published with no signature. It never changes.
+    assert_eq!(cutoff, "0.1.0-alpha.4", "the cutoff of tadoru-install.sh");
+}
+
+/// The cutoff that ships, in the script as it is: the last release with no signature passes by name, and
+/// the next versions do not. Break: change the cutoff to another version.
+#[test]
+fn the_cutoff_that_ships_lets_no_later_release_pass() {
+    let shipped = |version| {
+        let mut machine = unsigned(version);
+        machine.cutoff = None;
+        machine
+    };
+    passes(&shipped("0.1.0-alpha.4"), &["--version", "0.1.0-alpha.4"]);
+    for version in ["0.1.0-alpha.4.0", "0.1.0-alpha.5", "0.1.0"] {
+        signature_refused(
+            &shipped(version),
+            &["--version", version],
+            "has no SHA256SUMS.sig, and each release after 0.1.0-alpha.4 must have one.",
+            "Do not install this release.",
+        );
+    }
+}
+
+/// The signature comes before the form of the list: a list that does not parse is refused for its
+/// signature, and with a good signature for its form. Break: check the signature after the list is read.
+#[test]
+fn a_list_that_does_not_parse_is_refused_for_its_signature_first() {
+    let broken =
+        |signer| signed("0.2.0", signer).with(|release| release.sums = Some("no list\n".into()));
+    signature_refused(
+        &broken(Signer::Other),
+        &["--version", "0.2.0"],
+        NOT_SIGNED_BY_US,
+        DNS_RECORD,
+    );
+    fetch_refused(
+        &broken(Signer::Release),
+        &["--version", "0.2.0"],
+        4,
+        "line 1 of SHA256SUMS is not 64",
+    );
+}
+
+/// A file of the check that cannot be read or written is a fault of the machine, with its own text and
+/// exit 1, never a bad release. Break: count the bytes of a missing file as 0, let the write of the key be
+/// a no, or call openssl without a read of its files.
+#[test]
+fn a_file_of_the_check_that_fails_is_no_bad_release() {
+    let gone = Machine::new().with(|release| release.signature_fetch = Fetch::TakenAway);
+    let mut machines = vec![gone];
+    // The key, the other bytes of the fixed signature, and the two files of the release, before the check
+    // of the first key and before the one of the second.
+    for (at, file, signer) in [
+        ("test.other", "key.pem", Signer::Release),
+        ("test", "test.other", Signer::Release),
+        ("test.other", "SHA256SUMS", Signer::Release),
+        ("test.other", "SHA256SUMS.sig", Signer::Release),
+        ("SHA256SUMS", "SHA256SUMS", Signer::Standby),
+        ("SHA256SUMS", "SHA256SUMS.sig", Signer::Standby),
+    ] {
+        let mut machine = signed("0.2.0", signer);
+        machine.openssl = Openssl::Takes(at, file);
+        machines.push(machine);
+    }
+    for machine in machines {
+        for args in [&[][..], &["--require-signature"]] {
+            let machine = machine.clone();
+            each_shell(&machine, args, |shell, run| {
+                two_lines(shell, run, 1, "cannot be written or read.");
+                assert!(
+                    run.errors()[1].contains("this says nothing about the release."),
+                    "{shell}: {:?}",
+                    run.stderr
+                );
+                assert!(!run.stdout.contains("SHA256SUMS: one line"), "{shell}");
+                assert_installed_not(shell, run);
+            });
+        }
+    }
+}
+
+/// The advice after a skipped check works once the release is installed: `--check-only` checks the files
+/// of the release, where a run without it ends before the download. Break: end the run of the same version
+/// with `--check-only` too.
+#[test]
+fn check_only_checks_the_signature_of_the_version_that_is_installed() {
+    let args = ["--check-only", "--require-signature"];
+    let good = signed("0.2.0", Signer::Release).installed("0.2.0");
+    passes(&good, &args);
+    each_shell(&good, &args, |shell, run| {
+        assert!(
+            run.said("signature: the release key signed SHA256SUMS"),
+            "{shell}: {:?}",
+            run.stdout
+        );
+    });
+    signature_refused(
+        &signed("0.2.0", Signer::Other).installed("0.2.0"),
+        &args,
+        NOT_SIGNED_BY_US,
+        DNS_RECORD,
+    );
+}
+
+/// The variables that point openssl at another configuration change nothing: each call runs without
+/// them. The configuration here turns every algorithm off. Break: call openssl with the environment as it is.
+#[test]
+fn the_openssl_variables_of_the_caller_change_nothing() {
+    for shell in shells().unwrap_or_default() {
+        for openssl in capable() {
+            let mut machine = Machine::new();
+            machine.openssl = openssl;
+            let rig = machine.rig();
+            let file = rig.work.join("openssl.cnf");
+            std::fs::write(
+                &file,
+                "openssl_conf = all\n[all]\nproviders = some\n[some]\nnull = one\n[one]\nactivate = 1\n",
+            )
+            .unwrap();
+            let file = file.display().to_string();
+            if openssl == Openssl::Real {
+                // The control: the configuration breaks a call that gets it.
+                let child = spawned(
+                    Command::new(real("openssl"))
+                        .args(["dgst", "-sha256"])
+                        .env("OPENSSL_CONF", &file)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null()),
+                );
+                let done = child.wait_with_output().expect("openssl runs");
+                assert!(!done.status.success(), "the configuration has no effect");
+            }
+            let run = rig.run_file(
+                &shell,
+                &rig.work.join("tadoru-install.sh"),
+                &["--require-signature".to_string()],
+                &[
+                    ("OPENSSL_CONF", file.as_str()),
+                    ("OPENSSL_MODULES", "/nowhere"),
+                    ("OPENSSL_ENGINES", "/nowhere"),
+                ],
+                None,
+                Duration::from_secs(120),
+            );
+            assert_eq!(run.code, 0, "{}: {openssl:?}: {:?}", shell.name, run.stderr);
+            assert!(
+                run.said("signature: the release key signed SHA256SUMS"),
+                "{}: {:?}",
+                shell.name,
+                run.stdout
+            );
+        }
+    }
+}
+
+/// The steps of the manual that compare the keys of a script with the fingerprints print the two
+/// fingerprints of the manual for the script of the checkout. Break: leave the steps out, or change a key.
+#[test]
+fn the_steps_of_the_manual_print_the_fingerprints_of_the_keys() {
+    const STEPS: &str = r#"for key in release_key standby_key; do
+  sed -n "s/^[[:space:]]*$key=\"\(.*\)\"\$/\1/p" tadoru-install.sh | base64 -d | sha256sum
+done
+"#;
+    let page = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../manual/server/install.md"),
+    )
+    .expect("the manual");
+    assert!(
+        page.contains(&format!("```bash\n{STEPS}```\n")),
+        "install.md lacks the steps"
+    );
+    let printed: Vec<String> = page
+        .lines()
+        .filter(|line| line.contains("`packaging/release-key"))
+        .filter_map(|line| line.split('`').nth(3))
+        .map(|hash| format!("{hash}  -"))
+        .collect();
+    assert_eq!(printed.len(), 2, "the table of the two keys");
+    let child = spawned(
+        Command::new("sh")
+            .args(["-c", STEPS])
+            .current_dir(script_path().parent().expect("packaging"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
+    let done = child.wait_with_output().expect("sh runs");
+    assert_eq!(
+        String::from_utf8_lossy(&done.stdout)
+            .lines()
+            .collect::<Vec<_>>(),
+        printed,
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
 }
 
 #[test]
@@ -3802,7 +4733,7 @@ fn curl_appears_only_in_fetch_with_the_flags_of_tls() {
     // The check of the tools names it, and calls nothing.
     assert_eq!(
         outside,
-        ["need_tools fail \"of the fetch\" curl tar gzip sha256sum mktemp rm"],
+        ["need_tools fail \"of the fetch\" curl tar gzip sha256sum mktemp rm wc"],
         "curl outside fetch"
     );
     assert!(has_word("a curl b", "curl"));
@@ -4031,6 +4962,7 @@ fn the_script_picks_the_sum_of_the_list_as_the_model_does() {
         for case in 0..160 {
             let text = draw_sums(&mut draws, &rig.archive, &rig.sum);
             std::fs::write(rig.release.join("SHA256SUMS"), &text).unwrap();
+            rig.sign();
             let run = rig.run(
                 &shell,
                 &["--from", "@release", "--version", "0.2.0"],
@@ -4330,13 +5262,21 @@ fn stopped_at_the_install(machine: &Machine, args: &[&str], what: &str) {
     });
 }
 
+/// What a run for the version that is installed says about the signature.
+const NOTHING_CHECKED: &str = "no file was downloaded, and no signature was checked";
+
 /// The same version, as the binary prints it, with its unit: nothing changes and the run exits 0
 /// before any download, also with `--upgrade`. Break: drop the exit of the same version, and the
 /// install step runs.
 #[test]
 fn the_same_version_installed_changes_nothing() {
     let same = Machine::new().installed("0.2.0");
-    for args in [&[][..], &["--upgrade"], &["--version", "0.2.0"]] {
+    for args in [
+        &[][..],
+        &["--upgrade"],
+        &["--version", "0.2.0"],
+        &["--require-signature"],
+    ] {
         each_shell(&same, args, |shell, run| {
             assert_eq!(run.code, 0, "{shell}: {args:?}: {:?}", run.stderr);
             assert_eq!(run.stderr, "", "{shell}");
@@ -4350,6 +5290,7 @@ fn the_same_version_installed_changes_nothing() {
                 "{shell}: {:?}",
                 run.stdout
             );
+            assert!(run.said(NOTHING_CHECKED), "{shell}: {:?}", run.stdout);
             assert!(
                 addresses(run)
                     .iter()
@@ -6269,8 +7210,21 @@ fn start_with_the_same_version_starts_only_a_service_that_is_stopped() {
         } else {
             &["systemctl enable --now tadoru"]
         };
+        // A rule for an install, so the flag changes nothing here, and the release has no signature.
+        let unsigned = machine
+            .clone()
+            .with(|release| release.signature_fetch = Fetch::Missing);
+        each_shell(
+            &unsigned,
+            &["--start", "--require-signature"],
+            |shell, run| {
+                assert_started(shell, run, writes, false);
+                assert!(run.said(NOTHING_CHECKED), "{shell}: {:?}", run.stdout);
+            },
+        );
         each_shell(&machine, &["--start"], |shell, run| {
             assert_started(shell, run, writes, false);
+            assert!(run.said(NOTHING_CHECKED), "{shell}: {:?}", run.stdout);
             assert!(
                 run.said("tadoru 0.2.0 is installed, so this run installs nothing"),
                 "{shell}: {:?}",

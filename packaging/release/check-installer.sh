@@ -144,7 +144,7 @@ case "$help" in
 esac') || fail "the shell of the image failed"
 	case "$state" in
 	new) signature="signature: the release key signed SHA256SUMS" ;;
-	old) signature="signature: not checked, because the openssl of this machine is older than 3.0" ;;
+	old) signature="signature: not checked, because the openssl of this machine has no -rawin, as OpenSSL before 3.0 and LibreSSL" ;;
 	missing) signature="signature: not checked, because openssl is not installed" ;;
 	broken) fail "the openssl of the image does not work: its help for pkeyutl does not name -sigfile" ;;
 	*) fail "the image says '$state' for its openssl" ;;

@@ -2460,8 +2460,7 @@ exit "$(cat "$ANSWERS/$run.code")"
     fn a_missing_an_old_and_a_broken_openssl_are_three_states() {
         const CHECKED: &str = "signature: the release key signed SHA256SUMS";
         const MISSING: &str = "signature: not checked, because openssl is not installed";
-        const OLD: &str =
-            "signature: not checked, because the openssl of this machine is older than 3.0";
+        const OLD: &str = "signature: not checked, because the openssl of this machine has no -rawin, as OpenSSL before 3.0 and LibreSSL";
         for (openssl, takes) in [
             (Openssl::New, Some(CHECKED)),
             (Openssl::Missing, Some(MISSING)),
@@ -3101,7 +3100,7 @@ mod signed_copy {
             "say \"signature: the release key signed SHA256SUMS\"",
             "say \"signature: not checked, because $1.",
             "signature_unchecked \"openssl is not installed\"",
-            "signature_unchecked \"the openssl of this machine is older than 3.0\"",
+            "signature_unchecked \"the openssl of this machine has no -rawin, as OpenSSL before 3.0 and LibreSSL\"",
             "fail 4 \"SHA256SUMS.sig of $tag is not a signature of SHA256SUMS by a release key of this script.\"",
         ] {
             assert!(script.contains(words), "the install script lacks `{words}`");

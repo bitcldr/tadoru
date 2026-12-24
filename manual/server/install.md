@@ -62,10 +62,49 @@ curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitc
 
 ### What the checks prove
 
-The check of `SHA256SUMS` proves that the archive is whole and matches the list. It does not prove who
-made the archive, because the list comes from the same place. Without `--from`, that place is GitHub, over
-HTTPS, and nothing else vouches for the files. With `--from`, both files come from your directory, so
-the check says nothing about where they came from.
+The check of `SHA256SUMS` proves that the archive is whole and matches the list. The signature
+`SHA256SUMS.sig` proves that the project signed the list. The script holds two public keys of the
+project, and a signature by either one passes. It checks the signature before it reads the list.
+
+The signature does not prove that the script itself is the right one: a changed script can hold other
+keys. [The signature of `SHA256SUMS`](#the-signature-of-sha256sums) says how to compare the keys. The
+signature also does not prove that a release is the newest one.
+
+The script of 0.1.0-alpha.4 and of each earlier release checks no signature. With `--require-signature`,
+that script always fails.
+
+The check needs OpenSSL 3.0 or later, as Debian 12 and Ubuntu 22.04 have. LibreSSL cannot do it.
+`openssl version` prints yours. These are the results:
+
+| What the script finds                                                            | What it does                                          |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| The check ran, and a key of the project signed                                   | Says which key signed, and goes on                    |
+| The check ran, and no key of the project signed                                  | Stops with exit code 4                                |
+| A signature file that does not have 64 bytes                                     | Stops with exit code 4                                |
+| No `openssl`, or one with no `-rawin`, as OpenSSL before 3.0 and LibreSSL        | Says that it did not check the signature, and goes on |
+| An `openssl` that is broken                                                      | Stops with exit code 4                                |
+| No signature, and you named 0.1.0-alpha.4 or an earlier release with `--version` | Says that the release has none, and goes on           |
+| No signature in any other case                                                   | Stops with exit code 4                                |
+
+Where the check did not run, the script also accepts a false signature of 64 bytes. To have it checked,
+install OpenSSL 3.0 or later, then run the script again with `--check-only --require-signature`. That run
+checks the files of the release. It does not compare the installed program with them.
+
+0.1.0-alpha.4 is the last release with no signature, and each later release must have one. A release that
+the script picks by itself must have one too.
+
+With `--require-signature`, an install goes on only after a good signature. Use it where a skipped check
+is not enough for you. Where the same version is installed already, the script downloads no file and
+checks no signature, also with this argument, and says so. Only `--check-only` downloads the release then.
+
+With `--check-only`, some earlier problems do not stop the run. The exit code is then the one of the
+first problem.
+
+If the script refuses a signature, do not install the release. If it refuses `openssl`, repair the
+package `openssl` first, because the message then says nothing about the release.
+
+With `--from`, put `SHA256SUMS.sig` into the directory, next to `SHA256SUMS`. Without a checked
+signature, nothing but the source of your files vouches for them.
 
 `SHA256SUMS` also lists the script. To compare the script with it, download the list of the same release
 next to the script:
@@ -86,9 +125,9 @@ sha256sum --check --ignore-missing SHA256SUMS
 | `--start`             | Enables the service, starts or restarts it, and waits until the server answers         |
 | `--upgrade`           | Replaces an older version. Take a backup first, as [Upgrade](#upgrade) says            |
 | `--uninstall`         | Removes the service and the binary. Keeps the configuration, the state and the account |
-| `--from DIR`          | Takes `SHA256SUMS` and the archive from `DIR`, not from GitHub. Needs `--version`      |
+| `--from DIR`          | Takes the files of the release from `DIR`, not from GitHub. Needs `--version`          |
 | `--check-only`        | Makes every check, and installs nothing                                                |
-| `--require-signature` | Fails where the script cannot check a signature. No release has one, so it fails now   |
+| `--require-signature` | Fails where the release has no signature, or where the script cannot check it          |
 | `-h`, `--help`        | Prints the arguments                                                                   |
 
 [The install script and its temporary directory](#the-install-script-and-its-temporary-directory)
@@ -388,6 +427,17 @@ openssl pkeyutl -verify -rawin -pubin -inkey release-key.pem -in SHA256SUMS -sig
 
 It must print `Signature Verified Successfully`.
 
+The install script holds the same two keys. To compare them, run this in the directory of the script:
+
+```bash
+for key in release_key standby_key; do
+  sed -n "s/^[[:space:]]*$key=\"\(.*\)\"\$/\1/p" tadoru-install.sh | base64 -d | sha256sum
+done
+```
+
+It must print two lines: the fingerprint of the release key, then the one of the standby key. Compare both
+with the table and with the TXT record. Equal keys do not prove that the rest of the script is unchanged.
+
 Only the maintainer has the private key. To sign a list by hand, use the same command as the workflow, with
 the encrypted file of the key. It asks for the password, and no file holds the key in clear text:
 
@@ -414,7 +464,7 @@ not, it exits with status 1. The script reads each part of the walk without foll
 part that is not a directory ends the run. After a walk that passes, only root and you can change a
 directory on the path. Root can still change it, so this is no defence against root.
 
-With `--from DIR`, the script copies `SHA256SUMS` and the archive from `DIR` into its work
+With `--from DIR`, the script copies `SHA256SUMS`, its signature and the archive from `DIR` into its work
 directory, and reads only the copies. Each must be a regular file (a link to one is followed, and a
 pipe is refused). The
 list may hold up to 1 MiB, and the archive 1 byte to 512 MiB. A file that is not regular,

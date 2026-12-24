@@ -10,8 +10,8 @@
 # It checks the machine in a fixed order, and each check runs before anything is fetched and
 # needs no root. The last check reads what is installed already. Then it fetches the release as
 # the user who runs it, into a temporary directory that it deletes on every way out, and checks
-# it: SHA256SUMS first, the archive against its one line there, the files of the archive, and the
-# version line of the binary. Only then does it ask for root, to run the installer that the
+# it: the signature of SHA256SUMS, then SHA256SUMS, the archive against its one line there, the files
+# of the archive, and the version line of the binary. Only then does it ask for root, to run the installer that the
 # archive holds. It starts the service only with --start: then, as root, it enables the service,
 # starts or restarts it, waits for its health, and checks the binary that the process runs. sudo
 # asks for the password at most for the install and for the commands of the service: the wait
@@ -27,7 +27,7 @@
 # no part of the script.
 #
 # The script uses no tool outside the ones that its checks name, so it needs no `cat`, `sed` or
-# `awk`. It never changes the resolver of the machine.
+# `awk`. It uses `openssl` where the machine has it, for the signature alone. It never changes the resolver of the machine.
 
 set -eu
 
@@ -41,6 +41,15 @@ tadoru_install() {
 	# environment changes them.
 	repository="bitcldr/tadoru"
 	releases="https://github.com/$repository/releases"
+	# The two public keys that can sign SHA256SUMS of a release: the base64 line of each PEM file, an
+	# Ed25519 key in its SPKI form. A signature by either one passes. Only the release key signs, and the
+	# standby key takes its place after a loss or a leak. An empty key is a placeholder, and then no
+	# signature passes.
+	release_key="MCowBQYDK2VwAyEACtfcatVYgwjDZHkCjmbb34IDQ9xSfKGTGYID/WY6NYo="
+	standby_key="MCowBQYDK2VwAyEA6I3348oTdaGJVWVTor6PmzrxluxsIxzqAX22lQUt9Co="
+	# The cutoff: the highest release that has no signature, without its `v`. Each later one has the file
+	# SHA256SUMS.sig. Empty means that it is not set, and then each release needs a signature.
+	unsigned_up_to="0.1.0-alpha.4"
 	binary_dir="/usr/bin"
 	unit_file="/etc/systemd/system/tadoru.service"
 	unit_name="tadoru"
@@ -117,9 +126,9 @@ tadoru_install() {
 			'  --start              After the install, enable the service, start or restart it, and wait for it' \
 			'  --upgrade            Replace an install of an older version, after a backup' \
 			'  --uninstall          Remove the service and the binary. Keeps the roots and the account' \
-			'  --from DIR           Take SHA256SUMS and the archive from DIR. Needs --version' \
+			'  --from DIR           Take SHA256SUMS, SHA256SUMS.sig and the archive from DIR. Needs --version' \
 			'  --check-only         Make every check, then stop before root' \
-			'  --require-signature  Fail where the signature of the archive cannot be checked' \
+			'  --require-signature  Fail where the signature of the release is missing or cannot be checked' \
 			'  -h, --help           Print this text'
 	}
 
@@ -388,8 +397,9 @@ tadoru_install() {
 	# copy_in SRC DST MIN MAX: copy the regular file SRC (a link is followed) into DST, at most MAX bytes. A
 	# file that is not a regular file, is smaller than MIN, or is larger than MAX is refused. head stops at MAX plus
 	# one byte, so /dev/zero cannot fill the disk, and head opens the file under timeout, so a pipe that
-	# never ends cannot block the shell.
+	# never ends cannot block the shell. copy_size is the number of bytes in DST, or empty.
 	copy_in() {
+		copy_size=""
 		[ -f "$1" ] || return 1
 		timeout 120 head -c $(($4 + 1)) -- "$1" >"$2" 2>/dev/null || return 1
 		[ -f "$2" ] && [ ! -L "$2" ] || return 1
@@ -463,8 +473,8 @@ tadoru_install() {
 		curl -q --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 600 "$@" 2>"$work/fetch.err"
 	}
 
-	# fetch_failed URL [TODO]: the refusal of a download that failed, with the last line of its
-	# errors. TODO is the second line, and a default says what to check.
+	# fetch_failed URL [TODO [STATUS]]: the refusal of a download that failed, with the last line of its
+	# errors. TODO is the second line, and an empty one says what to check. STATUS is the last HTTP status.
 	fetch_failed() {
 		fetch_said=""
 		fetch_line=""
@@ -473,13 +483,144 @@ tadoru_install() {
 			fetch_line=""
 		done <"$work/fetch.err"
 		shown "${fetch_said:-no error text}"
-		fail 3 "the download of $1 failed: $shown_text" \
+		fail 3 "the download of $1 failed${3:+ with the HTTP status $3}: $shown_text" \
 			"${2:-check the network, and that the release exists, then run this again.} This script reads no ~/.curlrc: give a proxy as https_proxy=... sh tadoru-install.sh."
 	}
 
 	# sums_refused WHAT: the refusal of a SHA256SUMS that this script does not trust.
 	sums_refused() {
 		fail 4 "$1" "the list is damaged or was changed. Nothing was installed. Run the line again."
+	}
+
+	# is_key TEXT: the base64 line of an Ed25519 public key in its SPKI form: 60 characters, and the first
+	# 16 name the algorithm.
+	is_key() {
+		case $1 in
+		*[!0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+/=]*) return 1 ;;
+		MCowBQYDK2VwAyEA*=) [ ${#1} = 60 ] ;;
+		*) return 1 ;;
+		esac
+	}
+
+	# run_openssl ARG...: openssl with a time limit, and with its own configuration, not one that a
+	# variable of the caller names.
+	run_openssl() (
+		unset OPENSSL_CONF OPENSSL_MODULES OPENSSL_ENGINES
+		exec timeout 30 openssl "$@" </dev/null
+	)
+
+	# work_failed: a file of the check cannot be written or read. That is a fault of this machine.
+	work_failed() {
+		fail 1 "a file in the temporary directory $work cannot be written or read." \
+			"this says nothing about the release. Free some room there, then run this again."
+	}
+
+	# signed_by KEY FILE SIG: whether SIG is a signature of the bytes of FILE by KEY. Exit code 1 of
+	# openssl is a no. Any other one, such as 124 of the time limit, is no answer and ends the run. openssl
+	# also ends with 1 where it cannot read a file, so each file is read to its end first.
+	signed_by() {
+		{ printf '%s\n' '-----BEGIN PUBLIC KEY-----' "$1" '-----END PUBLIC KEY-----' >"$work/key.pem"; } 2>/dev/null ||
+			work_failed
+		for sig_input in "$work/key.pem" "$2" "$3"; do
+			{ sha256sum <"$sig_input" >/dev/null; } 2>/dev/null || work_failed
+		done
+		sig_exit=0
+		run_openssl pkeyutl -verify -pubin -inkey "$work/key.pem" -rawin -in "$2" -sigfile "$3" >/dev/null 2>&1 || sig_exit=$?
+		case $sig_exit in
+		0) return 0 ;;
+		1) return 1 ;;
+		esac
+		fail 4 "openssl gave no answer about a signature: openssl pkeyutl -verify ended with exit code $sig_exit." \
+			"this says nothing about the release. Run this again. If it stays so, repair the package openssl."
+	}
+
+	# signature_missing: the release has no SHA256SUMS.sig. It passes only where the user named a version
+	# at the cutoff or below, and did not ask for a signature.
+	signature_missing() {
+		sig_old=0
+		if is_version "$unsigned_up_to"; then
+			version_order "$version" "$unsigned_up_to"
+			[ "$order" = gt ] || sig_old=1
+		fi
+		if [ "$sig_old" = 0 ] && [ -n "$from" ]; then
+			fail 4 "the directory $from has no file SHA256SUMS.sig, and each release after ${unsigned_up_to:-the first ones} has one." \
+				"download SHA256SUMS.sig of the release $tag into it, then run this again. If the release page has none, do not install it."
+		fi
+		if [ "$sig_old" = 0 ]; then
+			fail 4 "the release $tag has no SHA256SUMS.sig, and each release after ${unsigned_up_to:-the first ones} must have one." \
+				"somebody can have removed the signature or changed the release. Nothing was installed. Do not install this release. Look for a note on $releases, or install another version with --version."
+		fi
+		if [ "$require_signature" = 1 ]; then
+			fail 4 "--require-signature is set, and the release $tag is from before the signatures: it has no SHA256SUMS.sig." \
+				"install a version after $unsigned_up_to with --version. Or run this again without --require-signature, where the checksum alone is enough for you."
+		fi
+		if [ "$picked" = 1 ]; then
+			fail 4 "the latest release $tag has no SHA256SUMS.sig, and this script picks only a signed release by itself." \
+				"$tag is from before the signatures. Where the checksum alone is enough for you, name it: --version $version. Or install a version after $unsigned_up_to."
+		fi
+		say "signature: none. The release $tag is from before the signatures. SHA256SUMS proves that the download is whole, not who made it"
+	}
+
+	# signature_unchecked WHY: this machine has no openssl that can check an Ed25519 signature.
+	signature_unchecked() {
+		if [ "$require_signature" = 1 ]; then
+			fail 4 "--require-signature is set, and $1, so the signature of $tag cannot be checked." \
+				"install OpenSSL 3.0 or later, as the Debian package openssl of Debian 12 has, then run this again. Or run it without --require-signature, and the checksum alone is checked."
+		fi
+		say "signature: not checked, because $1. SHA256SUMS proves that the download is whole, not who made it. To check it, install OpenSSL 3.0 or later, then run this again with --check-only --require-signature"
+	}
+
+	# check_signature: the signature of SHA256SUMS, before any line of it is read. sig_file is a file of 64
+	# bytes in the temporary directory. A fixed signature that is good, TEST 2 of RFC 8032, must pass
+	# first, and must fail for other bytes. So an openssl that cannot do Ed25519, or that says yes to
+	# everything, is found before it judges the release. The private half of that key is public, so
+	# nothing else here may trust it.
+	check_signature() {
+		if ! is_key "$release_key" || ! is_key "$standby_key"; then
+			fail 4 "this copy of the script lacks a release key, so it cannot check the signature of $tag." \
+				"it is not the script of a release. Download tadoru-install.sh of a release from $releases, then run that one."
+		fi
+		if ! command -v openssl >/dev/null 2>&1; then
+			signature_unchecked "openssl is not installed"
+			return 0
+		fi
+		# OpenSSL before 3.0 has no -rawin, and LibreSSL has none. Only a help that came to its end says so:
+		# exit code 0, or 1 where a version knows no -help and prints its usage. A help that does not name
+		# -sigfile is no help at all, such as the error of a missing library.
+		sig_exit=0
+		sig_help=$(run_openssl pkeyutl -help 2>&1) || sig_exit=$?
+		case $sig_exit in 0 | 1) ;; *) sig_help="" ;; esac
+		case $sig_help in
+		*-sigfile*) ;;
+		*)
+			fail 4 "openssl does not work here: openssl pkeyutl -help did not print its options to the end (exit code $sig_exit)." \
+				"run openssl version to see the error, and repair the package openssl. Then run this again."
+			;;
+		esac
+		case $sig_help in
+		*-rawin*) ;;
+		*)
+			signature_unchecked "the openssl of this machine has no -rawin, as OpenSSL before 3.0 and LibreSSL"
+			return 0
+			;;
+		esac
+		test_key="MCowBQYDK2VwAyEAPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw="
+		{
+			printf 'r' >"$work/test" && printf 'x' >"$work/test.other" &&
+				printf '\222\240\011\251\360\324\312\270\162\016\202\013\137\144\045\100\242\262\173\124\026\120\077\217\263\166\042\043\353\333\151\332\010\132\301\344\076\025\231\156\105\217\066\023\320\361\035\214\070\173\056\256\264\060\052\356\260\015\051\026\022\273\014\000' >"$work/test.sig"
+		} 2>/dev/null || work_failed
+		if ! signed_by "$test_key" "$work/test" "$work/test.sig" || signed_by "$test_key" "$work/test.other" "$work/test.sig"; then
+			fail 4 "openssl cannot check an Ed25519 signature here: it gives a wrong answer for a known one." \
+				"this says nothing about the release. Repair the package openssl or its configuration, then run this again."
+		fi
+		if signed_by "$release_key" "$sums_file" "$sig_file"; then
+			say "signature: the release key signed SHA256SUMS"
+		elif signed_by "$standby_key" "$sums_file" "$sig_file"; then
+			say "signature: the standby release key signed SHA256SUMS"
+		else
+			fail 4 "SHA256SUMS.sig of $tag is not a signature of SHA256SUMS by a release key of this script." \
+				"one of the two files is damaged or was changed, or a newer key signed the list. Nothing was installed. Do not install this release before you know why: compare the keys of the manual with the DNS record _release-key.tadorudns.com."
+		fi
 	}
 
 	# archive_refused WHAT: the refusal of an archive that does not have the form of a release.
@@ -912,7 +1053,7 @@ tadoru_install() {
 	[ -z "$from" ] || [ -n "$version" ] ||
 		fail 2 "--from needs --version." "name the version of the files in the directory, such as --version 0.2.0."
 	[ -z "$from" ] || [ -d "$from" ] ||
-		fail 2 "--from $from is not a directory." "name the directory that holds SHA256SUMS and the archive."
+		fail 2 "--from $from is not a directory." "name the directory that holds SHA256SUMS, SHA256SUMS.sig and the archive."
 	# An absolute path, so that tar never reads a name with a `:` as the archive of another host.
 	if [ -n "$from" ]; then
 		from=$(CDPATH='' cd -- "$from" 2>/dev/null && pwd -P) ||
@@ -1001,7 +1142,7 @@ tadoru_install() {
 		if [ -n "$from" ]; then
 			need_tools fail "of the fetch" tar gzip sha256sum mktemp rm head wc
 		else
-			need_tools fail "of the fetch" curl tar gzip sha256sum mktemp rm
+			need_tools fail "of the fetch" curl tar gzip sha256sum mktemp rm wc
 		fi
 		if [ "$start" = 1 ]; then
 			need_tools soft_fail "of the install and the start" systemctl journalctl sleep --root install useradd
@@ -1275,10 +1416,12 @@ tadoru_install() {
 			"another user may have made it. Set TMPDIR to a directory that you own, then run this again."
 	fi
 
-	# Fetch 1: the version. Without --version, the redirect of the latest release names it.
+	# Fetch 1: the version. Without --version, the redirect of the latest release names it, and picked is 1.
+	picked=0
 	if [ -n "$version" ]; then
 		say "version: $version"
 	else
+		picked=1
 		latest=$(fetch -I -o /dev/null -w '%{url_effective}' "$releases/latest") ||
 			fetch_failed "$releases/latest" \
 				"no release may be marked latest yet, or the repository is not public: pass --version V, or --from DIR with the files of a release."
@@ -1305,6 +1448,7 @@ tadoru_install() {
 			if [ "$have_unit" = 1 ] && [ "$check_only" = 0 ]; then
 				if [ "$start" = 1 ]; then
 					say "tadoru $version is installed, so this run installs nothing"
+					say "no file was downloaded, and no signature was checked"
 					start_step same
 					say "tadoru $version runs, and it answers"
 					if [ "$start_started" = 1 ]; then
@@ -1314,6 +1458,7 @@ tadoru_install() {
 					exit 0
 				fi
 				say "tadoru $version is installed. Nothing changed."
+				say "no file was downloaded, and no signature was checked"
 				exit 0
 			fi
 			;;
@@ -1342,7 +1487,7 @@ tadoru_install() {
 		esac
 	fi
 
-	# Fetch 2 and 3: the name of the archive of this machine, and SHA256SUMS first.
+	# Fetch 2: the name of the archive of this machine, and SHA256SUMS first.
 	archive="tadoru-$version-linux-$arch.tar.gz"
 	if [ -n "$from" ]; then
 		# The files are copied first, and every later step reads the copies, so another user who can
@@ -1359,6 +1504,45 @@ tadoru_install() {
 		archive_file="$work/$archive"
 		fetch -o "$sums_file" "$releases/download/$tag/SHA256SUMS" ||
 			fetch_failed "$releases/download/$tag/SHA256SUMS"
+	fi
+
+	# Fetch 3: the signature of SHA256SUMS. The file is there only with the last HTTP status 200, and the
+	# release has none only with 404. Anything else is a failed download, so a broken network never passes
+	# for a release without a signature. The largest size is far above 64 bytes, because curl also holds the
+	# page of a 404 to it.
+	sig_url="$releases/download/$tag/SHA256SUMS.sig"
+	sig_file="$work/SHA256SUMS.sig"
+	sig_there=1
+	if [ -z "$from" ]; then
+		# An older curl makes no file for an empty answer.
+		{ printf '' >"$sig_file"; } 2>/dev/null || work_failed
+		sig_exit=0
+		sig_code=$(fetch --max-filesize 1048576 -o "$sig_file" -w '%{http_code}' "$sig_url") || sig_exit=$?
+		case $sig_exit/$sig_code in
+		0/200) ;;
+		22/404) sig_there=0 ;;
+		*) fetch_failed "$sig_url" "" "$sig_code" ;;
+		esac
+	elif [ ! -e "$from/SHA256SUMS.sig" ] && [ ! -L "$from/SHA256SUMS.sig" ]; then
+		sig_there=0
+	elif ! copy_in "$from/SHA256SUMS.sig" "$sig_file" 0 64 && [ "$((${copy_size:-0}))" != 65 ]; then
+		# A 65th byte is a file that is too large, which the size below refuses.
+		fail 3 "$from/SHA256SUMS.sig cannot be copied into the temporary directory $work: it must be a regular file of 64 bytes." \
+			"check the file and that the temporary directory has room, then run this again."
+	fi
+	if [ "$sig_there" = 0 ]; then
+		signature_missing
+	else
+		if [ ! -r "$sums_file" ] || [ ! -r "$sig_file" ] || ! sig_size=$(wc -c <"$sig_file" 2>/dev/null); then
+			work_failed
+		fi
+		sig_size=$((sig_size))
+		if [ "$sig_size" != 64 ]; then
+			[ "$sig_size" -lt 64 ] || sig_size="more than 64"
+			fail 4 "SHA256SUMS.sig of $tag has $sig_size bytes, and a signature has 64." \
+				"the file is damaged or was changed. Nothing was installed. Run the line again, and do not install this release where it stays so."
+		fi
+		check_signature
 	fi
 
 	# Each line is 64 lower-case hex digits, two spaces and a name with no control character. A
@@ -1418,14 +1602,7 @@ tadoru_install() {
 	fi
 	say "checksum: $archive matches SHA256SUMS"
 
-	# Fetch 5: the signature. No release has one that this script can check yet.
-	if [ "$require_signature" = 1 ]; then
-		fail 4 "--require-signature is set, and this script cannot check a signature of $archive yet." \
-			"run it again without --require-signature, or check the release by hand."
-	fi
-	say "signature: none checked. SHA256SUMS proves that the download is whole, not who made it"
-
-	# Fetch 6: the form of the archive, before anything is unpacked. It holds exactly the four
+	# Fetch 5: the form of the archive, before anything is unpacked. It holds exactly the four
 	# files of a release, in the order of their names, each a regular file with no path part and
 	# the mode of its file in a release: 0644 for the texts, 0755 for the programs.
 	names=$(tar -tzf "$archive_file" 2>/dev/null) ||
@@ -1461,7 +1638,7 @@ tadoru_install() {
 		archive_refused "tar cannot unpack $archive."
 	say "archive: the four files of a release"
 
-	# Fetch 7: the binary runs here and prints the version line of the release, before anything
+	# Fetch 6: the binary runs here and prints the version line of the release, before anything
 	# is written outside the temporary directory. A shell that cannot run a program exits 126,
 	# which a temporary directory on a file system mounted noexec gives, or bash for a binary of
 	# another machine. A code above 128 is a signal that stopped it: 128 and the signal in dash
