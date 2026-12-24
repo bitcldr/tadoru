@@ -21,6 +21,7 @@ use super::split_tests::{
 };
 use crate::Column;
 use crate::durable::Tree;
+use crate::flow::FLUSH_EVERY;
 use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, send, taken};
 use crate::frame::{self, Body, GapCause, Kind};
 use crate::segment::Place;
@@ -119,9 +120,27 @@ fn two_splits_keep_their_deadlines_across_a_step_of_the_clock_back() {
     until_done(&run, ticket);
 }
 
-/// The write of the cursor after the first part fails, and a prune by size runs before the next
-/// try: the split holds its segment and its parts, so the prune stops at the segment, and each row
-/// of it stays. A start with the same target takes the segment only after the job wrote its cursor.
+/// Whether the recorder of `run` saw an unlink of the segment `number` of the first day.
+fn unlinked(run: &Run, number: u32) -> bool {
+    let path = Place::of_day(DAY, number).unwrap().path();
+    run.recorder
+        .lines(0)
+        .iter()
+        .any(|line| line.starts_with("unlink") && line.contains(path.as_str()))
+}
+
+/// Step the clock by the time between two flushes in one go, and wait for the end of the turn of
+/// the writer: a flush comes with its prune, and an operation of the job that fails is tried once
+/// at most, so the count of its tries does not hang on the speed of the machine.
+fn one_flush(run: &Run) {
+    run.clock.step(FLUSH_EVERY);
+    settled(run);
+}
+
+/// The write of the cursor after the first part fails, and prunes by size run between the next
+/// tries: the split holds its segment and its parts, so each prune takes segment 1 and stops at the
+/// segment of the split, and each row of it stays. The job does not stall in that time. A start with
+/// the same target takes the segment only after the job wrote its cursor.
 /// Break: the job holds no split against the prune.
 #[test]
 fn a_failed_cursor_write_and_a_prune_leave_a_split_whole() {
@@ -139,11 +158,7 @@ fn a_failed_cursor_write_and_a_prune_leave_a_split_whole() {
     let (_, _) = reserved(&run, Column::Name, false);
     let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
     run.flow().shared().redaction_hooks.after_first.set({
-        let (recorder, account, fired) = (
-            Arc::clone(&run.recorder),
-            Arc::clone(&account),
-            Arc::clone(&fired),
-        );
+        let (recorder, fired) = (Arc::clone(&run.recorder), Arc::clone(&fired));
         move || {
             // Each write of the job file fails from now on in this run.
             for _ in 0..10_000 {
@@ -153,17 +168,19 @@ fn a_failed_cursor_write_and_a_prune_leave_a_split_whole() {
                     rustix::io::Errno::IO,
                 );
             }
-            account.set_policy(low);
             fired.store(true, Ordering::Release);
         }
     });
-    for hour in 0..8u64 {
+    // The steps end at the first failed try, so the job is far from its stall.
+    for minute in 0..8 * 60u64 {
         if fired.load(Ordering::Acquire) {
             break;
         }
-        send(&run, 12_000 + hour, 1, run.clock.wall_ms());
-        taken(&run);
-        idle(&run, 1);
+        if minute % 60 == 0 {
+            send(&run, 12_000 + minute / 60, 1, run.clock.wall_ms());
+            taken(&run);
+        }
+        one_flush(&run);
     }
     assert!(
         fired.load(Ordering::Acquire),
@@ -173,11 +190,14 @@ fn a_failed_cursor_write_and_a_prune_leave_a_split_whole() {
         let ids: BTreeSet<u64> = walk(run, Column::Name, 0).ids.keys().copied().collect();
         before.iter().all(|id| ids.contains(id))
     };
+    assert!(!unlinked(&run, 1), "a prune ran before the wait");
+    account.set_policy(low);
     // Turns of the writer, each with a prune by size and a try of the cursor that fails.
     for _ in 0..5 {
-        run.step(Duration::from_secs(2));
-        settled(&run);
+        one_flush(&run);
     }
+    assert!(unlinked(&run, 1), "no prune by size ran in the wait");
+    assert_eq!(run.flow().health().redaction_stopped, None);
     assert!(
         job_file(&run).is_some_and(|job| !job.split.is_empty()),
         "the cursor was written"
