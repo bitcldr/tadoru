@@ -430,3 +430,28 @@ fn a_takeover_syncs_the_marker_that_it_finishes_before_a_move() {
     assert!(refused.is_err());
     assert_eq!(bytes_of(root.path()), before);
 }
+
+/// A run again of a restore, and a start, from a marker that its run placed and did not sync, sync
+/// the directory before their first move: where that sync fails, nothing moved. Break: no sync
+/// before the steps of a finish.
+#[test]
+fn a_finish_syncs_the_marker_that_it_finishes_before_a_move() {
+    let (root, held) = stopped_restore(Event::PlacedMarker);
+    let before = bytes_of(root.path());
+    hooks::set(Some(Event::SyncedPlaced), None);
+    let refused = finish_restore(root.path(), &held, &first());
+    hooks::set(None, None);
+    assert!(refused.is_err());
+    assert_eq!(bytes_of(root.path()), before);
+
+    let root = salvage_root();
+    let held = lock(root.path());
+    hooks::set(None, Some(Event::PlacedMarker));
+    publish(root.path(), Kind::Salvage, &held).unwrap_err();
+    let before = bytes_of(root.path());
+    hooks::set(Some(Event::SyncedPlaced), None);
+    let refused = super::super::at_start(root.path(), &held);
+    hooks::set(None, None);
+    assert!(refused.is_err());
+    assert_eq!(bytes_of(root.path()), before);
+}

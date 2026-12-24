@@ -73,7 +73,8 @@ pub fn finishes(root: &Path, marker: &Marker) -> Result<PathBuf, PublishError> {
 }
 
 /// Finish the publication of `marker`, which a stop cut short: where its new file stands, run the
-/// steps from 4 again, whatever stands under the name. Where it does not and the file stands, the
+/// steps from 4 again, whatever stands under the name, after a sync of the directory that makes the
+/// marker durable. Where it does not and the file stands, the
 /// rename of step 5 happened: sync the directory, then delete the marker as step 6 does. `held` is
 /// the hold of the accounts that the start or the restore took, as for [`publish`]. The checks are
 /// those of [`finishes`].
@@ -86,6 +87,9 @@ pub fn finish(root: &Path, marker: &Marker, held: &AuthLock) -> Result<Finished,
     let found = finishes(root, marker)?;
     if found != root.join(FILE) {
         closed(root, &found)?;
+        // The run that placed the marker may have stopped before the sync of the directory after
+        // it, so one sync comes before the first move that the marker names.
+        sync(root, Event::SyncedPlaced, true)?;
         return steps(root, marker).map(Finished::Published);
     }
     sync(root, Event::SyncedRename, true)?;

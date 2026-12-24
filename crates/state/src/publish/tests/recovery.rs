@@ -109,7 +109,8 @@ fn an_open_connection_refuses_the_moves_of_a_recovery() {
 }
 
 /// A stop after the moves of step 4 and before their sync, then a start: the start runs step 4
-/// again, which finds nothing more to move, and syncs the directory before its rename. Break: a
+/// again, after a sync of the directory that makes its marker durable, finds nothing more to move,
+/// and syncs the directory before its rename. Break: a
 /// recovery that renames first, and the rename comes before any sync of the process.
 #[test]
 fn a_recovery_syncs_the_moves_before_its_rename() {
@@ -125,6 +126,7 @@ fn a_recovery_syncs_the_moves_before_its_rename() {
     assert_eq!(
         hooks::acts(),
         [
+            Event::SyncedPlaced,
             Event::SyncedMoves,
             Event::Renamed,
             Event::SyncedRename,
