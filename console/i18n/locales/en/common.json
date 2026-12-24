@@ -3965,6 +3965,7 @@
       "agingInfo": "Aging is for the removal of old records that updates added. The two times below say how long such a record stays when nobody refreshes it. This version of the server checks these times and does not use them yet: it gives no record a time and removes none.",
       "agingOn": "On",
       "agingOff": "Off. A record that an update adds stays until something removes it.",
+      "agingUnknown": "The console cannot tell. The server gave no aging that the console knows.",
       "noRefresh": "No-refresh interval",
       "refresh": "Refresh interval",
       "agingWritten": "{{time}}",
@@ -3973,6 +3974,7 @@
       "saved": "Dynamic updates of {{name}} saved as revision {{revision}}",
       "noEdit": "The console cannot change these rules: the server did not read them, or they have parts that the console does not know. Change zone.toml of the zone on the server.",
       "moved": "Another change of these rules or of the aging came first. Your change cannot go, because it can bring back a rule that the other change took out. Your text stays here until you start from the current rules.",
+      "movedUnsure": "These rules changed since you opened the form, by your own save or by another change. Your text cannot go over them. It stays here until you start from the current rules.",
       "startAgain": "Start from the current rules",
       "addRule": "Add a rule",
       "removeRule": "Remove rule",
@@ -4019,10 +4021,19 @@
         "removed": "Removed"
       },
       "note": {
-        "comments": "The save writes all rules of this zone again. Comments inside a rule in zone.toml are lost.",
+        "comments": "If the server writes the rules of this zone again, comments inside a rule in zone.toml are lost.",
         "firstRule": "This is the first rule of the zone. From then on, the server refuses an edit of records.zone by hand until you freeze the zone.",
         "closed": "The save removes the last rule, so the zone takes no updates.",
         "closedWithAging": "The save removes the last rule and the aging with it, so the zone takes no updates."
+      },
+      "added": {
+        "title": "New in this rule:",
+        "network": "Network",
+        "key": "Key",
+        "name": "Name",
+        "type": "Type",
+        "everyType": "Every type",
+        "udp": "Updates over UDP"
       },
       "warn": {
         "anyAddress": "The key alone is enough: an update signed with it can come from any address that query_from lets in.",

@@ -10,7 +10,7 @@ import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { sameValue } from "../../../lib/drafts/values.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
 import { linesOf, transfersStep, type TransfersStep } from "../transfers/transfers.ts"
-import { isObject, isRuleList } from "./updates.ts"
+import { isAging, isObject, isRuleList } from "./updates.ts"
 
 // Who sends the updates of a rule. A rule asks for exactly what its choice names, so a cleared field
 // is an error and never a wider rule.
@@ -38,11 +38,13 @@ export type RuleFields = {
 // One rule of the form. `id` stays the same while other rules come and go, so an error and a refusal
 // find their rule. `read` is the rule as it came, and null for a new one. `at` is its place in the
 // read. `fields` is null for a rule that the form cannot show whole: the user keeps it or removes it.
+// `tookUdp` is true while UDP is off because the rule lost its keys, and not by a choice of the user.
 export type RuleForm = {
   id: string
   at: number | null
   read: UpdateAllowRow | null
   fields: RuleFields | null
+  tookUdp: boolean
 }
 
 export type AgingFields = { on: boolean; noRefresh: string; refresh: string }
@@ -56,26 +58,22 @@ const DEFAULT_INTERVAL = "7d"
 // read them, and where the read holds a part outside the rules, or a kind of value, that the console
 // does not know. A save of the whole list can then drop what the console did not see.
 export function canEditUpdates(update: UpdateRow | undefined): update is UpdateRow {
-  if (update === undefined) return false
+  if (!isObject(update)) return false
   const { allow, aging, ...others } = update
   if (Object.keys(others).length > 0) return false
   if (allow !== null && !isRuleList(allow)) return false
-  return aging === null || isAging(aging)
-}
-
-function isAging(aging: unknown): boolean {
-  if (!isObject(aging)) return false
-  const { no_refresh_interval: noRefresh, refresh_interval: refresh, ...others } = aging
-  return [noRefresh, refresh].every(isTime) && Object.keys(others).length === 0
-}
-
-function isTime(time: unknown): boolean {
-  return time === null || typeof time === "string"
+  return aging === null || (isAging(aging) && Object.keys(aging).length === 2)
 }
 
 // The inputs from the read.
 export function updatesInputs(update: UpdateRow): UpdatesInputs {
-  const rules = (update.allow ?? []).map((read, at) => ({ id: `rule-${at}`, at, read, fields: fieldsOf(read) }))
+  const rules = (update.allow ?? []).map((read, at) => ({
+    id: `rule-${at}`,
+    at,
+    read,
+    fields: fieldsOf(read),
+    tookUdp: false,
+  }))
   const { aging } = update
   return {
     rules,
@@ -112,7 +110,7 @@ export function withNewRule(rules: readonly RuleForm[]): RuleForm[] {
   let count = 0
   while (taken.has(`new-${count}`)) count += 1
   const fields = { sender: null, networks: "", keys: "", names: "", types: null, typeList: "", udp: false }
-  return [...rules, { id: `new-${count}`, at: null, read: null, fields }]
+  return [...rules, { id: `new-${count}`, at: null, read: null, fields, tookUdp: false }]
 }
 
 export function withoutRule(rules: readonly RuleForm[], id: string): RuleForm[] {
@@ -120,25 +118,21 @@ export function withoutRule(rules: readonly RuleForm[], id: string): RuleForm[] 
 }
 
 // The rules with a change of the fields of one. A rule that loses its keys takes no UDP, because an
-// address over UDP proves nothing. The user can turn it on again.
+// address over UDP proves nothing. The user can turn it on again. If the rule gets keys again first,
+// it takes UDP again, so a look at another sender changes nothing.
 export function withFields(rules: readonly RuleForm[], id: string, change: Partial<RuleFields>): RuleForm[] {
   return rules.map((rule) => {
     if (rule.id !== id || rule.fields === null) return rule
     const fields = { ...rule.fields, ...change }
-    if (isKeyed(rule.fields.sender) && !isKeyed(fields.sender)) fields.udp = false
-    return { ...rule, fields }
+    const [was, is] = [isKeyed(rule.fields.sender), isKeyed(fields.sender)]
+    if (was && !is) return { ...rule, fields: { ...fields, udp: false }, tookUdp: fields.udp }
+    if (!was && is && rule.tookUdp) return { ...rule, fields: { ...fields, udp: true }, tookUdp: false }
+    return { ...rule, fields, tookUdp: rule.tookUdp && change.udp === undefined }
   })
 }
 
 function isKeyed(sender: SenderChoice | null): boolean {
   return sender === "keys" || sender === "both"
-}
-
-// True where the change of the sender took UDP from a rule of the read, so the form says it.
-export function lostUdp({ read, fields }: RuleForm): boolean {
-  if (read === null || fields === null) return false
-  const before = fieldsOf(read)
-  return before !== null && isKeyed(before.sender) && before.udp && fields.sender === "networks" && !fields.udp
 }
 
 // The checks before the review, by the id of a rule and its field, such as "rule-0.networks", and by

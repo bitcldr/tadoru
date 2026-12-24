@@ -7,7 +7,6 @@ import { test } from "node:test"
 import type { UpdateAllowRow, UpdateRow } from "../../../../lib/api/zones.ts"
 import {
   canEditUpdates,
-  lostUdp,
   overNewRead,
   type RuleFields,
   type RuleForm,
@@ -76,12 +75,29 @@ test("a rule that loses its keys takes no UDP, whatever the file said", () => {
   const unsigned = { from: BOTH.from, names: BOTH.names, types: BOTH.types }
   assert.deepEqual(sent(BOTH, { sender: "networks" }), unsigned)
   const lost = changed(read([BOTH]), 0, { sender: "networks" })
-  assert.equal(lostUdp(lost.rules[0]!), true)
-  assert.equal(lostUdp(changed(read([BOTH]), 0, { names: "b.home.arpa" }).rules[0]!), false)
+  assert.equal(lost.rules[0]?.tookUdp, true)
+  assert.equal(changed(read([BOTH]), 0, { names: "b.home.arpa" }).rules[0]?.tookUdp, false)
   // The user can turn it on again, and the body then says so.
   const again = { ...lost, rules: withFields(lost.rules, "rule-0", { udp: true }) }
   assert.deepEqual(updatesBody(read([BOTH]), again)["update.allow"], [{ ...unsigned, udp: true }])
-  assert.equal(lostUdp(again.rules[0]!), false)
+  assert.equal(again.rules[0]?.tookUdp, false)
+})
+
+test("a rule that gets its keys again takes UDP as before, so a look at another sender is no change", () => {
+  const pick = (inputs: UpdatesInputs, change: Partial<RuleFields>) => ({
+    ...inputs,
+    rules: withFields(inputs.rules, "rule-0", change),
+  })
+  for (const rule of [SIGNED, BOTH, { ...SIGNED, udp: false }]) {
+    const update = read([rule])
+    const back = pick(changed(update, 0, { sender: "networks" }), {
+      sender: updatesInputs(update).rules[0]!.fields!.sender,
+    })
+    assert.deepEqual(updatesBody(update, back), {})
+  }
+  // A choice of the user in between stays.
+  const chosen = pick(pick(changed(read([BOTH]), 0, { sender: "networks" }), { udp: true }), { udp: false })
+  assert.equal(pick(chosen, { sender: "both" }).rules[0]?.fields?.udp, false)
 })
 
 test("a switch that did not move goes as it came, and one that moved names each value that is not the default", () => {
@@ -188,6 +204,15 @@ test("only a read that the console knows whole can change, and a rule with an un
   // A line of a text field cannot hold this name.
   assert.equal(fields({ ...LAPTOPS, names: ["a.home.arpa "] }), null)
   assert.notEqual(fields(LAPTOPS), null)
+})
+
+test("a read with no aging, or with one of another shape, cannot change", () => {
+  const times = { no_refresh_interval: null, refresh_interval: null }
+  for (const aging of [undefined, "on", 7, {}, { ...times, later: "1h" }, { ...times, refresh_interval: 5 }]) {
+    assert.equal(canEditUpdates({ allow: [SIGNED], aging } as UpdateRow), false, JSON.stringify(aging))
+  }
+  assert.equal(canEditUpdates(null as unknown as UpdateRow), false)
+  assert.equal(canEditUpdates(read([SIGNED], times)), true)
 })
 
 test("a new read with other rules or another aging stops a form that changed them", () => {

@@ -6,13 +6,14 @@ import type { UpdateAllowRow, UpdateRow } from "../../../lib/api/zones.ts"
 import { sameValue } from "../../../lib/drafts/values.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
 import type { UpdatesBody, UpdatesInputs } from "./updates-edit.ts"
-import { type UpdateLine, updatesView, type UpdatesView } from "./updates.ts"
+import { type AgingView, plainName, type UpdateLine, updatesView } from "./updates.ts"
 
 export type BlockWord = "new" | "changed" | "same" | "removed"
 
 // One rule of the review. `was` is its number in the read, and null for a new one. `number` is its
 // number in the list that goes out, and null for a removed one. `old` is null for a rule that is new
 // or the same. `warns` names each thing that the save lets the rule do and that it did not do before.
+// `added` holds each value of a changed rule that the old rule did not have, one entry for each.
 export type UpdatesBlock = {
   id: string
   word: BlockWord
@@ -21,9 +22,11 @@ export type UpdatesBlock = {
   old: UpdateLine | null
   new: UpdateLine | null
   warns: readonly Phrase[]
+  added: readonly AddedValue[]
 }
 
-export type AgingView = Extract<UpdatesView, { kind: "read" }>["aging"]
+// `label` is a key of common.json that says what the value is. A label with no value says it alone.
+export type AddedValue = { label: string; value: string | null }
 
 export type UpdatesReview = {
   blocks: readonly UpdatesBlock[]
@@ -55,6 +58,7 @@ export function updatesReview(zone: Zone, inputs: UpdatesInputs, body: UpdatesBo
       old: same ? null : (oldLine ?? null),
       new: newLine ?? null,
       warns: warnsOf(oldLine, oldRule, newLine, newRule),
+      added: oldRule === undefined || newRule === undefined ? [] : addedTo(oldRule, newRule),
     }
   })
   return {
@@ -101,7 +105,7 @@ function notesOf(oldCount: number, body: UpdatesBody): Phrase[] {
   const allow = body["update.allow"]
   if (allow === undefined) return []
   const keys: string[] = []
-  // The server writes each rule again, and it keeps no comment inside one.
+  // Where the server writes the rules again, it keeps no comment inside one.
   if (oldCount > 0) keys.push("comments")
   if (oldCount === 0) keys.push("firstRule")
   if (allow.length === 0) keys.push(body["update.aging"] === null ? "closedWithAging" : "closed")
@@ -132,4 +136,27 @@ function warnsOf(
     const before = oldLine !== undefined && oldRule !== undefined && holds(oldLine, oldRule)
     return holds(line, rule) && !before
   }).map(([name]) => ({ key: `zones.updates.warn.${name}`, values: {} }))
+}
+
+const lower = (text: string) => text.toLowerCase()
+
+// Each value of the new rule that the old one did not have, also where another value of the old rule
+// covers it: the reader compares the ranges, and this file does not. The compare goes as the server
+// reads a name and a type, so another way to write a value is no new one.
+function addedTo(old: UpdateAllowRow, next: UpdateAllowRow): AddedValue[] {
+  const more = (label: string, before: readonly string[] = [], after: readonly string[] = [], plain = lower) => {
+    const had = new Set(before.map(plain))
+    return after.filter((value) => !had.has(plain(value))).map((value) => ({ label, value }))
+  }
+  const takesUdp = (rule: UpdateAllowRow) => rule.udp ?? keyed(rule)
+  const values: AddedValue[] = [
+    ...more("network", old.from, next.from),
+    ...more("key", old.key, next.key, plainName),
+    ...more("name", old.names, next.names, plainName),
+    ...more("type", old.types, next.types).map((type) =>
+      type.value === "*" ? { label: "everyType", value: null } : type,
+    ),
+    ...(takesUdp(next) && !takesUdp(old) ? [{ label: "udp", value: null }] : []),
+  ]
+  return values.map(({ label, value }) => ({ label: `zones.updates.added.${label}`, value }))
 }

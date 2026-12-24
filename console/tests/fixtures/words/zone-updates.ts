@@ -44,6 +44,7 @@ export const ZONE_UPDATES_WORDS: readonly (readonly [string, string])[] = [
   ],
   ["zones.updates.agingOn", "On"],
   ["zones.updates.agingOff", "Off. A record that an update adds stays until something removes it."],
+  ["zones.updates.agingUnknown", "The console cannot tell. The server gave no aging that the console knows."],
   ["zones.updates.noRefresh", "No-refresh interval"],
   ["zones.updates.refresh", "Refresh interval"],
   ["zones.updates.agingWritten", "{{time}}"],
@@ -57,6 +58,10 @@ export const ZONE_UPDATES_WORDS: readonly (readonly [string, string])[] = [
   [
     "zones.updates.moved",
     "Another change of these rules or of the aging came first. Your change cannot go, because it can bring back a rule that the other change took out. Your text stays here until you start from the current rules.",
+  ],
+  [
+    "zones.updates.movedUnsure",
+    "These rules changed since you opened the form, by your own save or by another change. Your text cannot go over them. It stays here until you start from the current rules.",
   ],
   ["zones.updates.startAgain", "Start from the current rules"],
   ["zones.updates.addRule", "Add a rule"],
@@ -127,7 +132,7 @@ export const ZONE_UPDATES_WORDS: readonly (readonly [string, string])[] = [
   ["zones.updates.word.removed", "Removed"],
   [
     "zones.updates.note.comments",
-    "The save writes all rules of this zone again. Comments inside a rule in zone.toml are lost.",
+    "If the server writes the rules of this zone again, comments inside a rule in zone.toml are lost.",
   ],
   [
     "zones.updates.note.firstRule",
@@ -138,6 +143,13 @@ export const ZONE_UPDATES_WORDS: readonly (readonly [string, string])[] = [
     "zones.updates.note.closedWithAging",
     "The save removes the last rule and the aging with it, so the zone takes no updates.",
   ],
+  ["zones.updates.added.title", "New in this rule:"],
+  ["zones.updates.added.network", "Network"],
+  ["zones.updates.added.key", "Key"],
+  ["zones.updates.added.name", "Name"],
+  ["zones.updates.added.type", "Type"],
+  ["zones.updates.added.everyType", "Every type"],
+  ["zones.updates.added.udp", "Updates over UDP"],
   [
     "zones.updates.warn.anyAddress",
     "The key alone is enough: an update signed with it can come from any address that query_from lets in.",

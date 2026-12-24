@@ -89,6 +89,7 @@ function Panel({ zone, tag, view }: { zone: ZoneRow; tag: string | undefined; vi
               first={first}
               read={update}
               tag={tag}
+              frozen={edit === "thawFirst"}
               saving={save.saving}
               requests={save.requests}
               onSave={save.save}

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict"
 
 import { QueryClientProvider } from "@tanstack/react-query"
-import { render, screen, within } from "@testing-library/react"
+import { act, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { test } from "vitest"
 
@@ -34,11 +34,12 @@ const PROBLEM = { type: "/problems/invalid-configuration", title: "Invalid", sta
 
 // The form over the read `first`, where `step` answers each save. `again` draws it over a new read. The
 // server has no dry run here, so the review shows no line about one.
-function open(first: UpdateRow, step: UpdatesStep = { kind: "aborted" }) {
+function open(first: UpdateRow, step: UpdatesStep | Promise<UpdatesStep> = { kind: "aborted" }) {
   serve(() => undefined)
   const client = makeQueryClient()
   const saves: UpdatesBody[] = []
-  const form = (now: UpdateRow | undefined, tag: string) => (
+  let answer = step
+  const form = (now: UpdateRow | undefined, tag: string, { frozen = false, saving = false } = {}) => (
     <QueryClientProvider client={client}>
       <FormDrawer open title="Rules" onClose={() => undefined}>
         <UpdatesForm
@@ -53,10 +54,11 @@ function open(first: UpdateRow, step: UpdatesStep = { kind: "aborted" }) {
           first={{ update: first, tag: '"7.zone"' }}
           read={now}
           tag={tag}
-          saving={false}
+          frozen={frozen}
+          saving={saving}
           onSave={(body) => {
             saves.push(body)
-            return Promise.resolve(step)
+            return Promise.resolve(answer)
           }}
         />
       </FormDrawer>
@@ -68,14 +70,20 @@ function open(first: UpdateRow, step: UpdatesStep = { kind: "aborted" }) {
   const button = (name: string) => screen.getByRole("button", { name })
   return {
     saves,
+    answerNext: (next: UpdatesStep) => {
+      answer = next
+    },
     user,
     rule,
-    again: (now: UpdateRow | undefined) => rerender(form(now, '"8.zone"')),
+    again: (now: UpdateRow | undefined, state?: { frozen?: boolean; saving?: boolean }) =>
+      rerender(form(now, '"8.zone"', state)),
     pick: (number: number, key: string) => user.click(rule(number).getByRole("radio", { name: update(key) })),
     box: (number: number, key: string) => rule(number).getByRole("textbox", { name: update(key) }),
     review: () => user.click(button(words("zones.transfers.review"))),
     save: () => user.click(button(words("settings.save"))),
     reviewOff: () => button(words("zones.transfers.review")).hasAttribute("disabled"),
+    back: () => user.click(button(words("feedback.back"))),
+    saveOff: () => button(words("settings.save")).hasAttribute("disabled"),
     canSave: () => screen.queryAllByRole("button", { name: words("settings.save") }).length,
     focused: () => document.activeElement?.textContent ?? "",
   }
@@ -225,4 +233,121 @@ test("aging needs one time at least, and it goes alone with the time that the us
   assert.equal(screen.queryAllByText(update("note.comments")).length, 0)
   await form.save()
   assert.deepEqual(form.saves, [{ "update.aging.refresh_interval": "36h" }])
+})
+
+test("a look at another sender leaves the rule as it was, so there is nothing to review", async () => {
+  const form = open(read([SIGNED]))
+  await form.pick(1, "sender.networks")
+  assert.equal(form.rule(1).getByRole("status").textContent, update("udpLost"))
+  await form.pick(1, "sender.keys")
+  assert.equal(form.rule(1).queryAllByRole("status").length, 0)
+  assert.equal(form.rule(1).getByRole("switch").getAttribute("aria-checked"), "true")
+  assert.equal(form.reviewOff(), true)
+})
+
+test("the review names each value that is new in a changed rule, one item for each", async () => {
+  const form = open(read([LAPTOPS]))
+  await form.user.type(form.box(1, "names"), "{Enter}a, c.home.arpa")
+  await form.user.type(form.box(1, "networks"), "{Enter}192.0.2.0/24")
+  await form.review()
+  const list = screen.getByText(update("added.title")).nextElementSibling
+  assert.deepEqual(
+    [...(list?.children ?? [])].map((item) => item.textContent),
+    ["Network 192.0.2.0/24", "Name a, c.home.arpa"],
+  )
+  const names = screen.getAllByText(update("names")).at(-1)?.closest("dt")?.nextElementSibling
+  assert.deepEqual(
+    [...(names?.querySelectorAll("li") ?? [])].map((item) => item.textContent),
+    ["*.dhcp.home.arpa", "a, c.home.arpa"],
+  )
+})
+
+test("a new read that takes the last rule from new aging takes the review back to its error", async () => {
+  const form = open(read([LAPTOPS]))
+  await form.user.click(screen.getByRole("switch", { name: update("agingField") }))
+  await form.review()
+  assert.equal(form.saveOff(), false)
+  form.again(read(null))
+  assert.equal(form.canSave(), 0)
+  assert.equal(form.focused(), update("error.agingNoRule"))
+  assert.equal(form.saves.length, 0)
+})
+
+test("a zone that another change froze takes no save and no review until it thaws", async () => {
+  const form = open(read([LAPTOPS]))
+  await form.user.type(form.box(1, "names"), "{Enter}c.home.arpa")
+  await form.review()
+  form.again(read([LAPTOPS]), { frozen: true })
+  assert.equal(form.saveOff(), true)
+  assert.equal(form.focused(), words("zones.thawFirst"))
+  await form.back()
+  assert.equal(form.reviewOff(), true)
+  assert.equal(screen.getAllByText(words("zones.thawFirst")).length, 1)
+  form.again(read([LAPTOPS]))
+  assert.equal(screen.queryAllByText(words("zones.thawFirst")).length, 0)
+  await form.review()
+  assert.equal(form.saveOff(), false)
+})
+
+test("the words of a refusal above the form go with the next review", async () => {
+  const form = open(read([LAPTOPS]), { kind: "form", problem: { ...PROBLEM, status: 429 }, setting: undefined })
+  await form.user.type(form.box(1, "names"), "{Enter}c.home.arpa")
+  await form.review()
+  await form.save()
+  assert.equal(form.focused().includes(PROBLEM.detail), true)
+  await form.review()
+  await form.back()
+  assert.equal(screen.queryAllByText(PROBLEM.detail).length, 0)
+})
+
+test("after an unknown outcome, the form says so, and it never blames another person for the change", async () => {
+  const form = open(read([LAPTOPS]), { kind: "unknown", problem: { ...PROBLEM, status: 0 } })
+  await form.user.type(form.box(1, "names"), "{Enter}c.home.arpa")
+  await form.review()
+  await form.save()
+  form.again(read(form.saves[0]?.["update.allow"] ?? null))
+  await form.back()
+  assert.equal(screen.getAllByText(words("zones.edit.unknownShort")).length, 1)
+  await form.user.type(form.box(1, "names"), "{Enter}d.home.arpa")
+  assert.equal(screen.getAllByText(update("movedUnsure")).length, 1)
+  assert.equal(screen.queryAllByText(update("moved")).length, 0)
+  await form.user.click(screen.getByRole("button", { name: update("startAgain") }))
+  assert.equal((form.box(1, "names") as HTMLTextAreaElement).value, "*.dhcp.home.arpa\nc.home.arpa")
+  // From here on, the outcome of that save is no longer open.
+  await form.user.type(form.box(1, "names"), "{Enter}d.home.arpa")
+  form.again(read([PLAIN]))
+  assert.equal(screen.getAllByText(update("moved")).length, 1)
+})
+
+test("a read that arrives during a save waits for its answer, and an unknown outcome shows in the review", async () => {
+  const answer = Promise.withResolvers<UpdatesStep>()
+  const form = open(read([LAPTOPS]), answer.promise)
+  await form.user.type(form.box(1, "names"), "{Enter}c.home.arpa")
+  await form.review()
+  await form.save()
+  form.again(read([PLAIN]), { saving: true })
+  assert.equal(screen.queryAllByText(update("moved")).length, 0)
+  // The hook ends the save before the form gets its answer.
+  form.again(read([PLAIN]))
+  await act(async () => {
+    answer.resolve({ kind: "unknown", problem: { ...PROBLEM, status: 0 } })
+    await answer.promise
+  })
+  assert.equal(form.focused(), words("zones.edit.unknown"))
+  assert.equal(form.canSave(), 1)
+  assert.equal(screen.queryAllByText(update("moved")).length, 0)
+})
+
+test("a 409 of a later change says nothing of an earlier unknown outcome, so the line still names both", async () => {
+  const form = open(read([LAPTOPS]), { kind: "unknown", problem: { ...PROBLEM, status: 0 } })
+  await form.user.type(form.box(1, "names"), "{Enter}c.home.arpa")
+  await form.review()
+  await form.save()
+  await form.back()
+  await form.user.type(form.box(1, "names"), "{Enter}d.home.arpa")
+  form.answerNext({ kind: "moved", revision: 8 })
+  await form.review()
+  await form.save()
+  form.again(read(form.saves[0]?.["update.allow"] ?? null))
+  assert.equal(screen.getAllByText(update("movedUnsure")).length, 1)
 })

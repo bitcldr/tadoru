@@ -108,6 +108,14 @@ test("a rule with no sender that the console knows never says nobody where it ha
   assert.deepEqual(lineOf(rule).who, [{ key: "zones.updates.whoUnknown", values: {} }])
 })
 
+test("a read with no aging, or with one of another shape, is unknown and never off", () => {
+  for (const update of [{ allow: null }, { allow: null, aging: "on" }, { allow: null, aging: {} }, null, "x"]) {
+    const view = viewOf(update as unknown as UpdateRow)
+    assert.ok(view.kind === "read")
+    assert.deepEqual([view.aging, view.more], ["unknown", true])
+  }
+})
+
 test("a part of the updates or of the aging that the console does not know gives the view its mark", () => {
   const more = (update: object) => {
     const view = viewOf(update as UpdateRow)

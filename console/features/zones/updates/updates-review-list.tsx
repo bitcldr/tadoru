@@ -2,20 +2,12 @@ import { useTranslation } from "react-i18next"
 
 import { type Phrase, textOf } from "@/lib/phrase"
 import { AgingDetails, RuleDetails } from "@/features/zones/updates/updates-parts"
-import type { UpdatesBlock, UpdatesReview } from "@/features/zones/updates/updates-review"
+import type { AddedValue, UpdatesBlock, UpdatesReview } from "@/features/zones/updates/updates-review"
 
 // The review of a change of who can update the zone: what the save does to the file, then every rule
-// that the zone has after it, and each one that goes. `refused` gives the words of the server for a
-// rule by its id, and for the aging by "aging". The first element takes the focus as the review opens.
-export function UpdatesReviewList({
-  id,
-  review,
-  refused,
-}: {
-  id: string
-  review: UpdatesReview
-  refused: (part: string) => string | null
-}) {
+// that the zone has after it, and each one that goes. The first element takes the focus as the review
+// opens.
+export function UpdatesReviewList({ id, review }: { id: string; review: UpdatesReview }) {
   const { t } = useTranslation()
   const { blocks, aging, notes } = review
   return (
@@ -24,7 +16,7 @@ export function UpdatesReviewList({
       {blocks.length > 0 ? (
         <ul className="divide-y rounded-lg border">
           {blocks.map((block) => (
-            <Block key={block.id} block={block} refused={refused(block.id)} />
+            <Block key={block.id} block={block} />
           ))}
         </ul>
       ) : null}
@@ -37,16 +29,15 @@ export function UpdatesReviewList({
           <Side word="settings.reviewNew">
             <AgingDetails aging={aging.new} />
           </Side>
-          <Refused words={refused("aging")} />
         </section>
       )}
     </div>
   )
 }
 
-function Block({ block, refused }: { block: UpdatesBlock; refused: string | null }) {
+function Block({ block }: { block: UpdatesBlock }) {
   const { t } = useTranslation()
-  const { word, was, number, old, warns } = block
+  const { word, was, number, old, warns, added } = block
   const title =
     number !== null && was !== null && number !== was
       ? t("zones.updates.wasRule", { number, was })
@@ -72,13 +63,33 @@ function Block({ block, refused }: { block: UpdatesBlock; refused: string | null
         <RuleDetails rule={block.new} />
       )}
       <Lines lines={warns} />
-      <Refused words={refused} />
+      <Added values={added} />
     </li>
   )
 }
 
-function Refused({ words }: { words: string | null }) {
-  return words === null ? null : <p className="text-crimson break-words">{words}</p>
+// What a changed rule has and the old one did not have, one item for each value.
+function Added({ values }: { values: readonly AddedValue[] }) {
+  const { t } = useTranslation()
+  if (values.length === 0) return null
+  return (
+    <div className="text-ochre flex flex-col gap-1">
+      <p>{t("zones.updates.added.title")}</p>
+      <ul className="flex flex-col gap-1 pl-4">
+        {values.map(({ label, value }, index) => (
+          <li key={index}>
+            {t(label)}
+            {value === null ? null : (
+              <>
+                {" "}
+                <span className="font-mono wrap-anywhere tabular-nums">{value}</span>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
 }
 
 // The old or the new side of a change, under its word.

@@ -84,6 +84,30 @@ test("each warning shows for its own cause alone, and only where the save turns 
   assert.deepEqual(warns(LAPTOPS, { names: "x.home.arpa" }), [])
 })
 
+test("a changed rule names each value that the old rule did not have, and nothing that it had", () => {
+  const added = (rule: UpdateAllowRow, change: Partial<RuleFields>) => {
+    const update = read([rule])
+    const inputs = updatesInputs(update)
+    const { blocks } = review(update, { ...inputs, rules: withFields(inputs.rules, "rule-0", change) })
+    return blocks[0]?.added.map(({ label, value }) => [short(label), value])
+  }
+  assert.deepEqual(added(PLAIN, { networks: "10.0.0.0/8" }), [["network", "10.0.0.0/8"]])
+  assert.deepEqual(added(SIGNED, { keys: "Admin.\nlaptop" }), [["key", "laptop"]])
+  assert.deepEqual(added(PLAIN, { names: "B.home.arpa.\n*.home.arpa\na, c.home.arpa" }), [
+    ["name", "*.home.arpa"],
+    ["name", "a, c.home.arpa"],
+  ])
+  assert.deepEqual(added(PLAIN, { typeList: "a\nTXT" }), [["type", "TXT"]])
+  assert.deepEqual(added(PLAIN, { types: "every" }), [["everyType", null]])
+  assert.deepEqual(added(LAPTOPS, { udp: true }), [["udp", null]])
+  assert.deepEqual(added({ ...SIGNED, udp: false }, { udp: true }), [["udp", null]])
+  // Less of a rule adds nothing, and a new rule has its own word.
+  assert.deepEqual(added({ ...PLAIN, types: ["A", "TXT"] }, { typeList: "A" }), [])
+  const none = read(null)
+  const rules = withFields(withNewRule([]), "new-0", { sender: "networks", networks: "10.0.0.3", names: "d.home.arpa" })
+  assert.deepEqual(review(none, { ...updatesInputs(none), rules }).blocks[0]?.added, [])
+})
+
 test("a new rule warns of each thing that it lets a sender do", () => {
   const update = read(null)
   const rules = withFields(withNewRule([]), "new-0", {

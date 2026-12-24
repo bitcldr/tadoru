@@ -1212,8 +1212,9 @@ A zone with no rule says "This zone takes no updates." If the server did not rea
 panel says so in red. It does not mean that the zone takes no updates. Click "Read again", and read
 the log of the server if the line stays. A rule that says "This rule has more parts, which the
 console does not show." comes from a server that is newer than the console, and so does a panel that
-says "The update settings of this zone have more parts". Where such a rule names no network and no key,
-"Who can update" says that the console cannot tell. Read the file on the server then.
+says "The update settings of this zone have more parts". Where such a rule
+names no network and no key, "Who can update" says that the console cannot tell. "Aging" says the same
+if the server gave no aging that the console knows. Read the file on the server then.
 
 "Aging" is for the removal of old records that updates added. It is "On" where the file of the zone
 has the table `[update.aging]`. Two times then show, as the file writes them, such as `36h`, or
@@ -1241,7 +1242,8 @@ rule has no choice made, so it lets nobody in until you pick. Each rule has:
 - "Names": one name on each line, such as `laptop.home.arpa` or `*.dhcp.home.arpa`.
 - "Types": "Only these types", with one type on each line, or "Every type".
 - "Take updates over UDP". If you take the keys out of a rule, the switch goes off and a line says so,
-  because a sender can forge its address over UDP.
+  because a sender can forge its address over UDP. If you pick keys again, the switch goes back to what
+  it was.
 
 If a rule has a part that the console does not know, its group has no fields. Keep the rule as it is,
 or remove it. The save changes no part of a rule that you keep.
@@ -1255,21 +1257,30 @@ rule that the zone has after the save, each with "New", "Changed", "Not changed"
 see who can change the zone. If a rule gets another number, its title says both, such as "Rule 1, was
 rule 2". Read the lines in yellow-brown before you save:
 
-- The save writes all rules of the zone again, so comments inside a rule in `zone.toml` are lost. A
-  change of the aging alone keeps them.
+- If the server writes the rules of the zone again, comments inside a rule in `zone.toml` are lost. It
+  does so where a rule changes what it lets in. A change of the aging alone keeps them.
 - After the first rule of a zone, the server refuses an edit of `records.zone` by hand until you
   freeze the zone.
 - A new or changed rule can let more senders in, or let them change more. The line says what: the key
   alone or the address alone is enough, a sender can forge its address, or the sender can change every
   type, the SOA record or the name servers of the zone.
+- "New in this rule" lists each value that a changed rule has and the old rule did not have: each
+  network, key, name and type, and updates over UDP. The console does not compare ranges. For example, it
+  lists `10.0.0.0/8` in place of `10.0.0.2`, and it does not say that the new network is wider. Compare
+  the old and the new rule.
 
 The server checks the change at once, as in
 [Change the transfers of a zone](#change-the-transfers-of-a-zone). It warns, for example, of a key that
-it does not hold. Such a key lets nobody in. Click "Save changes". The toast of a save that works is
+it does not hold. Such a key lets nobody in. "Save changes" is off until the server answers the check, or
+until the check fails or takes too long. If the server refuses the change, the form comes back with the
+words of the server at the field. Click "Save changes". The toast of a save that works is
 "Dynamic updates of home.arpa saved as revision 45". The other answers are those of the transfers,
-with one difference. If another change of these rules or of the aging came first, your change cannot
+with these differences. If another change of these rules or of the aging came first, your change cannot
 go, because it can bring back a rule that somebody took out. Your text stays on the page, so you can
-copy it. Click "Start from the current rules" to go on.
+copy it. Click "Start from the current rules" to go on. If the server did not say whether it saved an
+earlier try, the other change can be your own, and the form says so. If another change freezes the zone
+while the panel is open, the panel says "Thaw the zone first.", and nothing can go. Your text stays until
+you close the panel.
 
 ## Zone defaults
 

@@ -121,39 +121,60 @@ test("the check of the review sends the body, the tag and the key that the save 
   assert.equal(screen.getAllByText(update("saved", { name: "home.arpa", revision: "8" })).length >= 1, true)
 })
 
-test("a refusal of the check shows at its rule in the review, and Back takes it to its field", async () => {
+test("a refusal of the check goes to its field at once, and no save can go before the next review", async () => {
   const detail = "is no name of this zone"
   const shown = await page({ check: () => refusal("update.allow[0].names[1]", detail) })
-  const { drawer, review, press, saveIsOff } = await drawerOf(shown)
+  const { drawer, review } = await drawerOf(shown)
   await review()
-  await within(drawer).findByText(words("settings.check.refused_one"))
-  const blocks = within(drawer).getAllByRole("listitem")
-  assert.deepEqual(
-    blocks.map((block) => block.textContent?.includes(detail)),
-    [true, false],
-  )
-  assert.equal(within(drawer).queryAllByRole("alert").length, 0)
-  assert.equal(saveIsOff(), false)
-  await press("feedback.back")
+  await within(drawer).findByText(detail)
   assert.equal(document.activeElement?.closest("[data-slot=field]")?.textContent?.includes(detail), true)
+  assert.equal(within(drawer).queryAllByRole("button", { name: words("settings.save") }).length, 0)
   assert.equal(shown.saves().length, 0)
 })
 
-test("a refusal of a time of the aging shows at the aging, and one with no place above the list", async () => {
+test("a refusal of a time of the aging goes to its field, and one with no place shows above the list", async () => {
   const detail = "is no time"
   const setting = (count: number) => (count === 1 ? "update.aging.refresh_interval" : "update")
   const shown = await page({ check: (count) => refusal(setting(count), detail) })
-  const { drawer, press } = await drawerOf(shown)
+  const { drawer, press, saveIsOff } = await drawerOf(shown)
   await shown.user.click(within(drawer).getByRole("switch", { name: update("agingField") }))
   await press("zones.transfers.review")
   await within(drawer).findByText(detail)
-  assert.equal(within(drawer).queryAllByRole("alert").length, 0)
-  assert.equal(within(drawer).getByText(detail).closest("section") === null, false)
-  await press("feedback.back")
   assert.equal(document.activeElement === within(drawer).getByRole("textbox", { name: update("refresh") }), true)
   await press("zones.transfers.review")
   const alert = await within(drawer).findByRole("alert")
   assert.equal(alert.textContent?.includes(detail), true)
+  assert.equal(saveIsOff(), false)
+})
+
+test("Save changes waits for the answer of the check", async () => {
+  const held = Promise.withResolvers<Response>()
+  const shown = await page({ check: () => held.promise })
+  const { drawer, review, press, saveIsOff } = await drawerOf(shown)
+  await review()
+  await within(drawer).findByText(words("settings.check.checking_one"))
+  assert.equal(saveIsOff(), true)
+  await press("settings.save")
+  assert.equal(shown.saves().length, 0)
+  held.resolve(accepted())
+  await within(drawer).findByText(PASSES)
+  assert.equal(saveIsOff(), false)
+})
+
+test("a zone that freezes while the drawer is open keeps the text and takes no save", async () => {
+  const more = { state: "dynamic" }
+  const shown = await page({}, more)
+  shown.server.check = () => {
+    more.state = "frozen"
+    shown.server.revision = 9
+    return stale()
+  }
+  const { drawer, review } = await drawerOf(shown)
+  await review()
+  await within(drawer).findByText(words("zones.thawFirst"))
+  const button = within(drawer).getByRole("button", { name: words("zones.transfers.review") })
+  assert.equal(button.hasAttribute("disabled"), true)
+  assert.equal(shown.saves().length, 0)
 })
 
 test("a check that failed shows its words and never that the change passes, and the save stays on", async () => {
@@ -255,6 +276,7 @@ test("the same change in a drawer that opens again over a later read is a new sa
   }
   const { drawer, review, press } = await drawerOf(shown)
   await review()
+  await within(drawer).findByText(PASSES)
   await press("settings.save")
   await within(drawer).findByText(words("zones.edit.unknown"))
   await waitFor(() => assert.equal(shown.reads() >= 2, true))
@@ -262,6 +284,7 @@ test("the same change in a drawer that opens again over a later read is a new sa
   await waitFor(() => assert.equal(screen.queryAllByRole("dialog").length, 0))
   const again = await drawerOf(shown)
   await again.review()
+  await within(again.drawer).findByText(PASSES)
   await again.press("settings.save")
   await waitFor(() => assert.equal(shown.saves().length, 2))
   const [first, second] = shown.saves()
@@ -274,7 +297,12 @@ const edits = (section: HTMLElement) =>
   within(section).queryAllByRole("button", { name: words("zones.edit.edit") }).length
 
 test("a writer gets no Edit over rules that the console cannot read whole, and a line says why", async () => {
-  for (const strange of [undefined, { allow: "all", aging: null }, { allow: [LAPTOPS], aging: null, later: {} }]) {
+  for (const strange of [
+    undefined,
+    { allow: "all", aging: null },
+    { allow: [LAPTOPS] },
+    { allow: [LAPTOPS], aging: null, later: {} },
+  ]) {
     const { section } = await page({ update: strange })
     assert.equal(edits(section), 0)
     assert.equal(within(section).getAllByText(update("noEdit")).length, 1)

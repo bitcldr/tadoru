@@ -35,6 +35,12 @@ async function panel(update?: Record<string, unknown>) {
 const rowsOf = (list: HTMLElement) =>
   [...list.querySelectorAll("dt")].map((label) => [label.textContent, label.nextElementSibling?.textContent])
 
+// The blocks of the rules. The names of a rule are a list inside its block.
+const blocksOf = (section: HTMLElement) =>
+  within(section)
+    .getAllByRole<HTMLElement>("listitem")
+    .filter((item) => item.querySelector("h3") !== null)
+
 test("each rule shows who, the names, the types and UDP, and the aging stands under the rules", async () => {
   const shown = await panel({
     allow: [
@@ -43,7 +49,7 @@ test("each rule shows who, the names, the types and UDP, and the aging stands un
     ],
     aging: { no_refresh_interval: "36h", refresh_interval: null },
   })
-  const rules = within(shown).getAllByRole("listitem")
+  const rules = blocksOf(shown)
   assert.equal(rules.length, 2)
   assert.deepEqual(rowsOf(rules[0]!), [
     [words("who"), "From 192.168.1.2/32"],
@@ -86,7 +92,7 @@ test("a rule with a part that the console does not show says so in its block", a
     ],
     aging: null,
   })
-  const [known, unknown] = within(shown).getAllByRole("listitem")
+  const [known, unknown] = blocksOf(shown)
   assert.equal(within(known!).queryAllByText(words("more")).length, 0)
   assert.equal(within(unknown!).getAllByText(words("more")).length, 1)
   assert.equal(within(unknown!).getAllByText(words("whoUnknown")).length, 1)
@@ -96,4 +102,11 @@ test("updates with a part that the console does not show say so, and never that 
   const shown = await panel({ allow: null, aging: null, later: {} })
   assert.equal(within(shown).getAllByText(words("moreParts")).length, 1)
   assert.equal(within(shown).queryAllByText(words("noRule")).length, 0)
+})
+
+test("a zone whose read has no aging says that the console cannot tell, and never off", async () => {
+  const shown = await panel({ allow: null })
+  assert.equal(within(shown).getAllByText(words("agingUnknown")).length, 1)
+  assert.equal(within(shown).queryAllByText(words("agingOff")).length, 0)
+  assert.equal(within(shown).getAllByText(words("moreParts")).length, 1)
 })

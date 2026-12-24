@@ -5,8 +5,8 @@ import { CodeTip } from "@/components/feedback/code-tip"
 import { RuleWords } from "@/components/forms/rule-words"
 import { textOf } from "@/lib/phrase"
 import { lineTypeInfoKey } from "@/lib/record-line"
-import { PanelItem } from "@/features/zones/panel-parts"
-import type { UpdateLine, UpdatesView } from "@/features/zones/updates/updates"
+import { PanelItem, PanelList } from "@/features/zones/panel-parts"
+import type { AgingView, UpdateLine } from "@/features/zones/updates/updates"
 
 // The parts that the panel "Dynamic updates", its form and its review share, so a rule reads the same
 // before, during and after a change.
@@ -26,7 +26,9 @@ export function RuleDetails({ rule }: { rule: UpdateLine }) {
         <dt className="text-muted-foreground">
           <CodeTip info={t("zones.updates.namesInfo")}>{t("zones.updates.names")}</CodeTip>
         </dt>
-        <dd className="min-w-0 font-mono wrap-anywhere">{rule.names.join(", ")}</dd>
+        <dd className="min-w-0">
+          <PanelList items={rule.names} />
+        </dd>
         <PanelItem label={t("zones.updates.types")} note={rule.apex ? t("zones.updates.apex") : undefined}>
           {rule.everyType ? t("zones.updates.everyType") : <Types types={rule.types} />}
         </PanelItem>
@@ -37,16 +39,18 @@ export function RuleDetails({ rule }: { rule: UpdateLine }) {
   )
 }
 
-// The aging: on or off, and its two times where it is on.
-export function AgingDetails({ aging }: { aging: Extract<UpdatesView, { kind: "read" }>["aging"] }) {
+// The aging: on or off, and its two times where it is on. An aging that the console does not know says
+// so, and never that it is off.
+export function AgingDetails({ aging }: { aging: AgingView }) {
   const { t } = useTranslation()
+  const word = aging === null ? "agingOff" : aging === "unknown" ? "agingUnknown" : "agingOn"
   return (
     <dl className={ROWS}>
       <dt className="text-muted-foreground">
         <CodeTip info={t("zones.updates.agingInfo")}>{t("zones.updates.aging")}</CodeTip>
       </dt>
-      <dd>{t(aging === null ? "zones.updates.agingOff" : "zones.updates.agingOn")}</dd>
-      {aging === null ? null : (
+      <dd>{t(`zones.updates.${word}`)}</dd>
+      {aging === null || aging === "unknown" ? null : (
         <>
           <PanelItem label={t("zones.updates.noRefresh")}>{textOf(aging.noRefresh, t)}</PanelItem>
           <PanelItem label={t("zones.updates.refresh")}>{textOf(aging.refresh, t)}</PanelItem>

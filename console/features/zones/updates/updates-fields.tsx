@@ -12,7 +12,6 @@ import { ListField } from "@/features/zones/list-field"
 import type { UpdateLine } from "@/features/zones/updates/updates"
 import {
   type AgingFields,
-  lostUdp,
   type RuleField,
   type RuleFields,
   type RuleForm,
@@ -211,7 +210,7 @@ function Fields({ rule, fields, onChange, error }: FieldsProps) {
           onCheckedChange={(udp) => onChange({ udp })}
           {...(udpError === null ? {} : { errorId: udpErrorId })}
         />
-        {lostUdp(rule) ? (
+        {rule.tookUdp ? (
           <p role="status" className="text-ochre text-sm">
             {t("zones.updates.udpLost")}
           </p>
