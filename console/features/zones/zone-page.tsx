@@ -428,7 +428,13 @@ function ZoneBody({ id }: { id: string }) {
       <>
         {zone.data.kind === "catalog" ? <MembersPanel zone={zone.data} tag={zone.etag} /> : null}
         {consumer === null ? null : (
-          <MadeMembersPanel id={id} name={header.name} made={madeMembers(consumer, zone.data.enabled)} />
+          <MadeMembersPanel
+            id={id}
+            name={header.name}
+            made={madeMembers(consumer, zone.data.enabled)}
+            tag={zone.etag}
+            primaries={copyRow?.primaries ?? []}
+          />
         )}
         <TransfersPanel zone={zone.data} tag={zone.etag} />
       </>

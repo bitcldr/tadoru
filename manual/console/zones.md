@@ -836,7 +836,8 @@ for [a secondary zone](#a-secondary-zone). Under it are the tabs "Members" and "
 
 Each role sees the panel "Members", with the count of the members beside its title. No role
 can change a member here, because the primary decides the list. To add or remove a member, change the catalog on
-its primary. An operator and an admin can release a change that waits. The panel starts with these
+its primary. An operator and an admin can release a change that waits, and change "Member names" and
+"Most members" with "Edit". The panel starts with these
 rows:
 
 - "State of the catalog": where the catalog stands. The words of the server show under it in gray
@@ -872,7 +873,7 @@ rows:
 - "Next sync from": the time from which the next sync can run, while the syncs of the day are used
   up.
 - "Member names" and "Most members": the names and the limit of the `zone.toml` of the catalog. To
-  change them, edit the file on the server.
+  change them, see [Change the member names or the limit](#change-the-member-names-or-the-limit).
 - "Last sync": the date and time of the last sync, and what came of it. A sync that changed the
   members gives how many it added, removed and changed. A later check of the list that finds nothing
   to change keeps this row as it is. The server forgets the last sync when it stops, so after a
@@ -911,6 +912,31 @@ names. The server gives the first 100, and a line counts the rest. The reasons a
 
 The menu of the page has "Turn off" or "Turn on", and "Remove zone". [Change a zone](#change-a-zone)
 says what each one does to the members.
+
+### Change the member names or the limit
+
+1. Click "Edit" beside the title "Members". The panel "Member names and limit of
+   catalog.partner.example" opens.
+2. Change "Member names", one name on each line, or "Most members". The fields take the same values as
+   in [Add a zone](#add-a-zone). If you leave "Most members" empty, the limit is 50.
+3. Click "Review". The panel shows the old and the new value of each setting that changes, and the
+   answer of the server to a check of the change, as in [Transfers and NOTIFY](#transfers-and-notify).
+4. Click "Save changes".
+
+The review also says in yellow-brown what the change does to the members of now:
+
+- The new names leave out some members. The next sync deletes them: the server stops answering for
+  each one and deletes its files. The line gives their count.
+- The new names leave out at least 3 members, and more than half of them. The sync then waits until
+  somebody releases it ([Release a change that waits](#release-a-change-that-waits)).
+- The limit is lower than the count of the members that stay. The limit deletes no member. While the
+  catalog is over the limit, a sync that would give it more members than it has changes nothing.
+- One line of the names is a dot. The catalog then takes every name that no zone and no forward of
+  this server covers.
+
+If this server answers for a private address range itself, such as `10.in-addr.arpa`, a member there
+needs a name of its own in "Member names". A dot, or a name above the range, does not cover it. The
+review does not count such a member.
 
 ### Release a change that waits
 

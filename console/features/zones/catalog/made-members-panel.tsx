@@ -10,6 +10,7 @@ import { useSession } from "@/contexts/session"
 import { FoundRows } from "@/features/zones/catalog/found-rows"
 import type { MadeMembers, RefusedMember } from "@/features/zones/catalog/made-members"
 import { MembersTable } from "@/features/zones/catalog/members-table"
+import { EditScope } from "@/features/zones/catalog/scope-edit"
 import { releaseWords } from "@/features/zones/catalog/release"
 import { useRelease } from "@/features/zones/catalog/use-release"
 import { PanelItem, PanelList, PanelWord } from "@/features/zones/panel-parts"
@@ -19,9 +20,18 @@ import { canWrite } from "@/lib/session/store"
 
 // The panel "Members" of a secondary catalog: where the catalog stands and what holds its sync
 // back, then the members that it made, then the zones of its list that it refused. Its primary
-// decides the list, so no role changes a member here. The one action is "Release change" of a
-// writing role, on a change that waits. `name` is the name of the catalog, with no final dot.
-export function MadeMembersPanel({ id, name, made }: { id: string; name: string; made: MadeMembers }) {
+// decides the list, so no role changes a member here. A writing role has "Release change" on a change
+// that waits, and "Edit" for the names and the limit. `name` is the name of the catalog, with no final
+// dot, `tag` the tag of its read, and `primaries` the servers that it copies its list from.
+type MadeMembersPanelProps = {
+  id: string
+  name: string
+  made: MadeMembers
+  tag: string | undefined
+  primaries: readonly string[]
+}
+
+export function MadeMembersPanel({ id, name, made, tag, primaries }: MadeMembersPanelProps) {
   const { t } = useTranslation()
   const role = useSession()?.identity.role ?? null
   const writer = role !== null && canWrite(role)
@@ -42,6 +52,7 @@ export function MadeMembersPanel({ id, name, made }: { id: string; name: string;
           <span className="text-muted-foreground font-normal tabular-nums">{made.rows.length}</span>
         </span>
       }
+      aside={writer ? <EditScope id={id} name={name} made={made} tag={tag} primaries={primaries} /> : null}
       className="gap-4 text-sm"
     >
       <p className="text-muted-foreground">{t("zones.made.line")}</p>

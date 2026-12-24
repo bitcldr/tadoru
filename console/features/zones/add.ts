@@ -261,8 +261,12 @@ export function missingAddress(rows: readonly ServerRow[], apex: string): number
 // True where the most members of a new secondary catalog are no whole number, so the body cannot
 // hold them. The server checks the bounds of a number.
 export function badMaxMembers(draft: AddDraft): boolean {
-  const text = draft.maxMembers.trim()
-  return draft.kind === "secondary_catalog" && text !== "" && !/^\d{1,9}$/.test(text)
+  return draft.kind === "secondary_catalog" && !wholeOrEmpty(draft.maxMembers)
+}
+
+// True for a number that a body can hold, and for an empty field, which leaves it to the server.
+export function wholeOrEmpty(text: string): boolean {
+  return /^(\d{1,9})?$/.test(text.trim())
 }
 
 // The body of the add. A choice keeps the text of the fields that it hides,

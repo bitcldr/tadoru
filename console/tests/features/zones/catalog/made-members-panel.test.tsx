@@ -140,9 +140,12 @@ test("a change that waits says why and its counts, and a viewer gets no button",
   assert.equal(holds(panel, words("zones.made.heldHelp")), true)
   assert.equal(holds(panel, words("zones.made.empty")), true)
   const release = () => within(panel).queryAllByRole("button", { name: words("zones.made.release") }).length
+  const edit = () => within(panel).queryAllByRole("button", { name: words("zones.edit.edit") }).length
   assert.equal(release(), 1)
+  assert.equal(edit(), 1)
   act(() => session.set({ identity: { id: "2", user: "vi", role: "viewer" }, csrf: "token-2" }))
   assert.equal(release(), 0)
+  assert.equal(edit(), 0)
   assert.equal(holds(panel, words("zones.made.heldWhy.removals")), true)
 })
 

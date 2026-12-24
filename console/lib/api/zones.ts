@@ -98,6 +98,7 @@ export type ZoneChange =
   | { default_ttl?: number | null; ns_ttl?: number | null; serial?: SerialScheme | null }
   | { record_expiry?: boolean }
   | { primaries?: string[] | null; primary_pins?: string[] | null; primary_client_certificate?: boolean | null }
+  | { member_names?: string[]; max_members?: number | null }
   | MemberChange
 
 // The member keys of a primary: the id of the catalog zone that lists it, its

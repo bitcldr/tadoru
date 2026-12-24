@@ -1,0 +1,138 @@
+// The rules of "Edit" of the panel "Members" of a secondary catalog: the names at or below which the
+// catalog makes its members, and the most members that it makes. The body of the save, the review
+// with what the save does to the members of now, the step after each answer, and the inputs over a
+// new read. The component calls `t`, so this file gives keys of common.json and no English.
+import type { Problem } from "../../../lib/api/problem.ts"
+import type { Applied } from "../../../lib/api/settings.ts"
+import type { SentOutcome } from "../../../lib/drafts/save.ts"
+import { sameValue } from "../../../lib/drafts/values.ts"
+import type { Phrase } from "../../../lib/phrase.ts"
+import { wholeOrEmpty } from "../add.ts"
+import { linesOf, type TransfersStep, transfersStep } from "../transfers/transfers.ts"
+import { insideZone } from "../view.ts"
+import type { MadeMembers } from "./made-members.ts"
+
+// The two settings, and the names of the members of now.
+export type ScopeRead = { names: string[]; limit: number; members: string[] }
+
+export function scopeRead({ names, limit, rows }: Pick<MadeMembers, "names" | "limit" | "rows">): ScopeRead {
+  return { names, limit, members: rows.map((row) => row.name) }
+}
+
+// What the server takes where zone.toml has no max_members. The help of the field names it.
+const DEFAULT_LIMIT = 50
+
+export type ScopeInputs = { names: string; limit: string }
+
+export function scopeInputs({ names, limit }: ScopeRead): ScopeInputs {
+  return { names: names.join("\n"), limit: String(limit) }
+}
+
+// The body of PATCH /api/zones/{id}, with the settings that changed alone. A null takes the limit out
+// of zone.toml. An empty list of names goes as it is, and the server refuses it.
+export type ScopeBody = { member_names?: string[]; max_members?: number | null }
+
+export function scopeBody(read: ScopeRead, inputs: ScopeInputs): ScopeBody {
+  const names = linesOf(inputs.names)
+  const text = inputs.limit.trim()
+  const limit = text === "" ? null : Number(text)
+  return {
+    ...(sameValue(names, read.names) ? {} : { member_names: names }),
+    ...((limit ?? DEFAULT_LIMIT) === read.limit ? {} : { max_members: limit }),
+  }
+}
+
+export type ScopeField = "names" | "limit"
+
+// The one check before the review: the body cannot hold a limit that is no whole number. The server
+// checks the rest as the review opens.
+export function limitError(inputs: ScopeInputs): Phrase | null {
+  return wholeOrEmpty(inputs.limit) ? null : { key: "zones.newSecondaryCatalog.maxMembersNumber", values: {} }
+}
+
+export function scopeEdited(read: ScopeRead, inputs: ScopeInputs): boolean {
+  return limitError(inputs) !== null || Object.keys(scopeBody(read, inputs)).length > 0
+}
+
+export type ScopeLine = { row: "names"; names: readonly string[] } | { row: "limit"; limit: number }
+export type ScopeChange = { old: ScopeLine; new: ScopeLine }
+
+// The settings that the body changes. After a 409 the old value is that of the other change.
+export function scopeReview(read: ScopeRead, body: ScopeBody): ScopeChange[] {
+  const { member_names: names, max_members: limit } = body
+  return [
+    ...(names === undefined || sameValue(names, read.names)
+      ? []
+      : [{ old: { row: "names", names: read.names }, new: { row: "names", names } } satisfies ScopeChange]),
+    ...(limit === undefined || (limit ?? DEFAULT_LIMIT) === read.limit
+      ? []
+      : [
+          {
+            old: { row: "limit", limit: read.limit },
+            new: { row: "limit", limit: limit ?? DEFAULT_LIMIT },
+          } satisfies ScopeChange,
+        ]),
+  ]
+}
+
+const EVERY_NAME = "."
+
+// The ochre lines of the review: what the save does to the members of now.
+// - The next sync deletes each member that is at or below none of the names, also where the list of
+//   the primary still has it.
+// - A sync that deletes at least 3 members, and more than half of them, waits for a release.
+// - A lower limit deletes no member. A sync that would end past the limit with more members than
+//   before changes nothing.
+// - A dot takes every name. The server says so in its log alone, not in the answer to the check.
+export function scopeLines(read: ScopeRead, body: ScopeBody): Phrase[] {
+  const names = body.member_names ?? read.names
+  const every = names.includes(EVERY_NAME)
+  const lost = every ? 0 : read.members.filter((member) => !names.some((name) => insideZone(member, name))).length
+  const deletes = body.member_names === undefined ? 0 : lost
+  const left = read.members.length - deletes
+  const limit = body.max_members === undefined ? null : (body.max_members ?? DEFAULT_LIMIT)
+  return [
+    ...(every && !read.names.includes(EVERY_NAME) ? [{ key: "zones.made.everyName", values: {} }] : []),
+    ...(deletes > 0 ? [{ key: "zones.made.scope.deletes", values: { count: deletes } }] : []),
+    ...(deletes >= 3 && deletes * 2 > read.members.length ? [{ key: "zones.made.scope.waits", values: {} }] : []),
+    ...(limit !== null && left > limit ? [{ key: "zones.made.scope.overLimit", values: { count: left } }] : []),
+  ]
+}
+
+// The inputs over a new read, such as the read after a 409. A setting that the user did not change
+// takes the new value, so a save never sends an old value over the change of another user.
+export function scopeRebase(opened: ScopeRead, read: ScopeRead, inputs: ScopeInputs): ScopeInputs {
+  const before = scopeInputs(opened)
+  const fresh = scopeInputs(read)
+  return {
+    names: sameValue(linesOf(inputs.names), opened.names) ? fresh.names : inputs.names,
+    limit: inputs.limit.trim() === before.limit ? fresh.limit : inputs.limit,
+  }
+}
+
+export type ScopePlace = ScopeField | "above"
+
+export type ScopeStep = Exclude<TransfersStep, { kind: "form" }> | { kind: "form"; problem: Problem; place: ScopePlace }
+
+// What the drawer does with an answer: the steps of the transfers, with its own toast, and a refusal
+// under the field that its setting names. A replay holds the first refusal in its detail, so it
+// shows above the fields.
+export function scopeStep(outcome: SentOutcome<Applied>, name: string): ScopeStep {
+  if (outcome.kind === "saved") {
+    const { revision } = outcome.answer
+    const phrase = { key: "zones.made.scope.saved", values: { name, revision } }
+    return { kind: "close", notice: { kind: "saved", phrase, revision }, leave: false }
+  }
+  if (outcome.kind === "refused") {
+    return { kind: "form", problem: outcome.problem, place: outcome.replay ? "above" : scopePlace(outcome.problem) }
+  }
+  const step = transfersStep(outcome, name)
+  return step.kind === "form" ? { kind: "form", problem: step.problem, place: "above" } : step
+}
+
+// `member_names` and one entry of it, such as `member_names[1]`, and `max_members` have a field.
+export function scopePlace({ status, setting }: Problem): ScopePlace {
+  if (status !== 422) return "above"
+  if (/^member_names(\[\d+\])?$/.test(setting ?? "")) return "names"
+  return setting === "max_members" ? "limit" : "above"
+}
