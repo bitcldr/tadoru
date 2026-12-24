@@ -1052,3 +1052,77 @@ fn each_named_peer_is_a_series_of_its_own() {
     expected.sort_unstable();
     assert_eq!(series, expected);
 }
+
+/// One attempt of each end counts once in the last hour of its upstream and once in
+/// `dns_upstream_chosen_total`, and no other upstream moves. Only the answered one is a time, and
+/// it is the time that the caller gave. A reply that ends a silence, as of a probe, counts nothing.
+/// Breaks: count in the metric alone; count in the hour alone; count a dropped attempt as failed;
+/// count a failure as answered at the time it is worth; count for the first upstream whichever one
+/// it was.
+#[test]
+fn each_attempt_counts_once_in_the_hour_and_in_the_metric() {
+    let list = upstreams(3);
+    let health = UpstreamHealth::new(&list);
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let chosen = || {
+        let line = "dns_upstream_chosen_total{upstream=\"192.0.2.2:53\",protocol=\"udp\"} ";
+        handle
+            .render()
+            .lines()
+            .find_map(|held| held.strip_prefix(line)?.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let hour = |upstream| health.last_hour(upstream, Instant::now()).unwrap();
+    let ends = |upstream| {
+        let hour = hour(upstream);
+        (hour.answered, hour.failed, hour.dropped)
+    };
+    let peer = address(1);
+    let timeout = Duration::from_secs(2);
+    metrics::with_local_recorder(&recorder, || {
+        assert_eq!((chosen(), hour(1).asked()), (0, 0));
+        health.record(1, 0, &peer, "udp", Duration::from_millis(15));
+        assert_eq!((chosen(), hour(1).asked()), (1, 1));
+        assert_eq!(ends(1), (1, 0, 0));
+        health.record_unanswered(1, 0, &peer, "udp", timeout);
+        assert_eq!((chosen(), hour(1).asked()), (2, 2));
+        assert_eq!(ends(1), (1, 1, 0));
+        health.record_failed(1, &peer, "udp");
+        assert_eq!((chosen(), hour(1).asked()), (3, 3));
+        assert_eq!(ends(1), (1, 2, 0));
+        health.record_dropped(1, &peer, "udp");
+        assert_eq!((chosen(), hour(1).asked()), (4, 4));
+        assert_eq!(ends(1), (1, 2, 1));
+        health.heard(1, &peer, "udp", Heard::Reply, Instant::now());
+        health.heard(1, &peer, "udp", Heard::Silence(None), Instant::now());
+        assert_eq!((chosen(), hour(1).asked()), (4, 4));
+    });
+    assert_eq!(hour(1).times.total(), 1);
+    let band = hour(1).times.percentile(95).unwrap();
+    assert_eq!((band.from_us, band.to_us), (13_300, Some(17_800)));
+    assert_eq!((ends(0), ends(2)), ((0, 0, 0), (0, 0, 0)));
+    assert!(health.last_hour(3, Instant::now()).is_none());
+}
+
+/// The hour of an upstream moves on: 65 minutes after an attempt, a read holds it no more, and the
+/// next attempt counts from 1.
+#[tokio::test(start_paused = true)]
+async fn an_attempt_leaves_the_hour() {
+    let health = UpstreamHealth::new(&upstreams(1));
+    let start = Instant::now();
+    let answered = || {
+        let hour = health.last_hour(0, Instant::now()).unwrap();
+        (hour.answered, hour.since - start)
+    };
+    let minutes = |count: u64| Duration::from_secs(count * 60);
+    for _ in 0..2 {
+        health.record(0, 0, &address(0), "udp", Duration::from_millis(15));
+    }
+    tokio::time::advance(minutes(60)).await;
+    assert_eq!(answered(), (2, Duration::ZERO));
+    tokio::time::advance(minutes(5)).await;
+    assert_eq!(answered(), (0, minutes(5)));
+    health.record(0, 0, &address(0), "udp", Duration::from_millis(15));
+    assert_eq!(answered(), (1, minutes(5)));
+}

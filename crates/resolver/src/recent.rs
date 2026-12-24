@@ -68,8 +68,8 @@ const DROPPED: usize = BANDS + 1;
 pub(crate) enum Attempt {
     /// A usable reply came after this time.
     Answered(Duration),
-    /// No usable reply came: silence for the whole timeout, a failure code, a broken connection or
-    /// certificate, or a route that the transport does not take.
+    /// No usable reply came: silence for the whole timeout, a failure code, a reply that the rules
+    /// refuse, a broken connection or certificate, or a route that the transport does not take.
     Failed,
     /// Another upstream won the race, and this attempt was dropped before its reply.
     Dropped,
@@ -83,24 +83,29 @@ pub(crate) struct Recent {
     slots: [[AtomicU64; COUNTS]; SLOTS],
 }
 
-/// What [`Recent::read`] found.
+/// What one upstream did in the hour before a read, from [`crate::UpstreamHealth::last_hour`].
+///
+/// Some attempts are in no count: one that a shortage of this machine stopped, one whose connection
+/// broke or was refused before the question left on a plain socket, and one that the caller
+/// cancelled. The probes of the server are no attempts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Figures {
+pub struct Figures {
     /// The start of the time that the counts cover.
-    pub(crate) since: Instant,
+    pub since: Instant,
     /// The attempts with a usable reply.
-    pub(crate) answered: u64,
-    /// The attempts with none.
-    pub(crate) failed: u64,
+    pub answered: u64,
+    /// The attempts with none: a timeout, a failure code, a reply that the rules refuse, such as a
+    /// referral, a broken connection or certificate, or a route that the transport does not take.
+    pub failed: u64,
     /// The attempts that a race dropped.
-    pub(crate) dropped: u64,
+    pub dropped: u64,
     /// The times of the usable replies alone, by band.
-    pub(crate) times: Sums,
+    pub times: Sums,
 }
 
 impl Figures {
-    /// Every attempt: the answered, the failed and the dropped ones.
-    pub(crate) fn asked(&self) -> u64 {
+    /// The attempts that count: the answered, the failed and the dropped ones.
+    pub fn asked(&self) -> u64 {
         self.answered + self.failed + self.dropped
     }
 }

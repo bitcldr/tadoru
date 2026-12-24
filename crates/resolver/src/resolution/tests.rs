@@ -16,6 +16,8 @@ enum Reply {
     /// The same, after a wait, so a test can make one upstream slower than
     /// another without either of them failing.
     Slow { address: [u8; 4], delay: Duration },
+    /// Answer with the servers of `com.` and no answer, as a server that holds the delegation does.
+    Referral,
     /// Answer with this response code and nothing else.
     Code(Rcode),
     /// Say nothing, so the attempt times out.
@@ -108,6 +110,12 @@ impl Counting {
                 match answer {
                     Reply::Silence => continue,
                     Reply::SilentUnderBlackhole(_) if blackholed => continue,
+                    Reply::Referral => reply.authorities.push(Record::new(
+                        Name::from_text("com.").unwrap(),
+                        Class::IN,
+                        Ttl::new(300).unwrap(),
+                        RData::Ns(Name::from_text("ns.example.").unwrap()),
+                    )),
                     Reply::Code(code) => reply.set_rcode(code),
                     Reply::Broken(shape) => {
                         reply.set_rcode(Rcode::NOERROR);
@@ -517,6 +525,12 @@ async fn a_silent_upstream_stops_being_chosen() {
     );
 }
 
+/// Every attempt against the first upstream in the last hour, and the ones that failed.
+fn failed_in_the_hour(health: &UpstreamHealth) -> (u64, u64) {
+    let hour = health.last_hour(0, Instant::now()).unwrap();
+    (hour.asked(), hour.failed)
+}
+
 /// A port that nothing listens on answers a datagram with an ICMP port unreachable, which the
 /// connected socket reports as an error after the query left. That is a sample at the timeout,
 /// as silence is (RFC 9520 section 2.3). A socket that could not even be bound sent nothing,
@@ -530,7 +544,14 @@ async fn a_refused_port_lowers_the_average_and_a_failed_bind_records_nothing() {
     let upstreams = [Upstream::udp([closed])];
 
     let health = UpstreamHealth::new(&upstreams);
-    let error = quick()
+    let once = Resolution::new(
+        UpstreamClient::new().with_timeout(Duration::from_millis(60)),
+        RetryPolicy {
+            max_retries: 0,
+            ..RetryPolicy::default()
+        },
+    );
+    let error = once
         .resolve(&Request::new(question()), &upstreams, &health)
         .await
         .expect_err("nothing listens");
@@ -540,6 +561,7 @@ async fn a_refused_port_lowers_the_average_and_a_failed_bind_records_nothing() {
         Some(Duration::from_millis(60)),
         "a sample at the timeout"
     );
+    assert_eq!(failed_in_the_hour(&health), (1, 1));
 
     // Every port excluded, so no socket can be bound and no query leaves.
     let every_port = vec![0..=u16::MAX / 2, u16::MAX / 2 + 1..=u16::MAX];
@@ -556,6 +578,7 @@ async fn a_refused_port_lowers_the_average_and_a_failed_bind_records_nothing() {
         .expect_err("no socket");
     assert_eq!(error.label(), "socket", "got {error}");
     assert_eq!(health.smoothed(0), None, "this machine's own failure");
+    assert_eq!(failed_in_the_hour(&health), (0, 0), "it counts nothing");
 }
 
 /// What an attempt says about whether its upstream is there, read from the exchange: a reply
@@ -756,6 +779,8 @@ async fn a_route_at_rest_fails_at_once_and_its_probe_ends_the_rest() {
         (1, 2),
         "one probe, one question"
     );
+    let hour = due.last_hour(0, Instant::now()).unwrap();
+    assert_eq!((hour.asked(), hour.answered), (1, 1), "the question alone");
     assert!(!due.resting(0, Instant::now()));
 }
 
@@ -830,6 +855,7 @@ async fn only_a_probe_that_was_sent_and_heard_nothing_lengthens_the_rest() {
     assert_eq!(error.label(), "resting", "got {error}");
     assert_eq!(failed.rest(0).level(), 2, "a failed probe");
     assert_eq!((silent.probed(), silent.asked()), (1, 1), "the probe alone");
+    assert_eq!(failed_in_the_hour(&failed), (0, 0), "a probe is no attempt");
 
     let cancelled = rest_over(&upstreams, 0);
     let request = Request::new(question());
@@ -1264,6 +1290,59 @@ async fn a_failure_code_is_not_a_fast_sample() {
         sample, timeout,
         "a refusal answered at once was recorded as {sample:?}"
     );
+    assert_eq!(
+        failed_in_the_hour(&health),
+        (1, 1),
+        "it is no time of an answer"
+    );
+}
+
+/// A reply that the rules refuse is a failed attempt, in the last hour and in
+/// `dns_upstream_chosen_total`, once for each attempt. It is no sample, so the average stays empty,
+/// and it is no silence. A referral, and a stream that is truncated after a truncated datagram.
+/// Breaks: let `Referral` count nothing, as a shortage of this machine does; record it as
+/// unanswered, which takes a sample.
+#[tokio::test]
+async fn a_refused_reply_is_a_failed_attempt_with_no_sample() {
+    let twice = Resolution::new(
+        UpstreamClient::new().with_timeout(Duration::from_secs(20)),
+        RetryPolicy {
+            deadline: Duration::from_secs(60),
+            max_retries: 1,
+            backoff: Duration::from_millis(1),
+        },
+    );
+    let referring = Counting::bind(Reply::Referral).await;
+    let truncating =
+        crate::scripted::Scripted::serve(Box::new(|_, _, _| crate::scripted::Act::Truncate)).await;
+    for (label, upstream) in [
+        ("referral", referring.upstream()),
+        ("truncated_over_stream", Upstream::udp([truncating.address])),
+    ] {
+        let peer = upstream.addresses()[0].peer().to_string();
+        let upstreams = [upstream];
+        let health = UpstreamHealth::new(&upstreams);
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let recording = metrics::set_default_local_recorder(&recorder);
+        let error = twice
+            .resolve(&Request::new(question()), &upstreams, &health)
+            .await
+            .expect_err("no usable reply");
+        drop(recording);
+        assert_eq!(error.label(), label, "got {error}");
+        assert_eq!(
+            failed_in_the_hour(&health),
+            (2, 2),
+            "{label}: the first attempt and a retry"
+        );
+        let line = format!("dns_upstream_chosen_total{{upstream=\"{peer}\",protocol=\"udp\"}} 2");
+        let rendered = handle.render();
+        assert!(rendered.lines().any(|held| held == line), "{rendered}");
+        assert_eq!(health.smoothed(0), None, "{label}: a sample");
+        assert!(!health.suspect(0), "{label}: a silence");
+    }
+    assert_eq!(referring.asked(), 2);
 }
 
 /// The count bounds it too, when the deadline is generous. RFC 9520

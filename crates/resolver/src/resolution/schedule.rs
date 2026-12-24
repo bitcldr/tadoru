@@ -646,9 +646,34 @@ impl<'a> Schedule<'a> {
             // through a proxy for UDP, the TCP of one query, DoQ or HTTP/3. Nothing was sent, so
             // there is no sample and no rest, but the attempt is counted against its upstream, so
             // the refusal shows in `dns_upstream_chosen_total`.
-            Err(UpstreamError::Unrouted { .. }) => health.count(target, protocol.label()),
-            // Everything else says nothing about how fast this upstream is.
-            Err(_) => {}
+            Err(UpstreamError::Unrouted { .. }) => {
+                health.record_failed(chosen, target, protocol.label());
+            }
+            // A reply that the rules refuse. The upstream did not answer the question, so the
+            // attempt failed. The reply came, and nobody knows what a usable one takes, so there is
+            // no sample.
+            Err(
+                UpstreamError::Referral { .. }
+                | UpstreamError::TruncatedOverStream { .. }
+                | UpstreamError::CaseMismatch { .. }
+                | UpstreamError::SubnetMismatch { .. }
+                | UpstreamError::Unparsable { .. }
+                | UpstreamError::Bounded { replied: true, .. },
+            ) => health.record_failed(chosen, target, protocol.label()),
+            // A shortage of this machine, a bound of this server, or a plain socket that failed
+            // before the question left. It says nothing of the upstream, so it counts nowhere. Each
+            // error has its name here, so a new one makes its author choose.
+            Err(
+                UpstreamError::Socket { .. }
+                | UpstreamError::Bounded { replied: false, .. }
+                | UpstreamError::Busy { .. }
+                | UpstreamError::NoSocketsLeft { .. }
+                | UpstreamError::NoTransport { .. }
+                | UpstreamError::NoAddresses
+                | UpstreamError::NoSource { .. }
+                | UpstreamError::Resting
+                | UpstreamError::DeadlineSpent { .. },
+            ) => {}
         }
 
         // What the attempt says about whether the upstream is there, for its rest.
@@ -741,7 +766,7 @@ impl<'a> Schedule<'a> {
     /// charged to the allowance of the address, and they are a step of `path`, lost, where any
     /// left. A query that was taken and had not left yet never leaves, because the drop of the
     /// exchange gives it back. The exchange said nothing of its upstream, so it records no sample,
-    /// no rest and no failure. It never reaches the end of `UpstreamClient::resolve_within`, which
+    /// no rest and no failure, but a dropped attempt. It never reaches the end of `UpstreamClient::resolve_within`, which
     /// counts each exchange, so it is counted here, once: one question in
     /// `dns_upstream_queries_total` under its protocol, and one choice of its upstream in
     /// `dns_upstream_chosen_total`.
@@ -760,7 +785,8 @@ impl<'a> Schedule<'a> {
         drop(exchange);
         let label = attempt.rotated.protocol().label();
         counter!(UPSTREAM_QUERIES, "protocol" => label).increment(1);
-        self.health.count(&attempt.target, label);
+        self.health
+            .record_dropped(attempt.chosen, &attempt.target, label);
         let used = attempt.sends.left();
         self.charge(attempt.target.clone(), attempt.allowance.after(used));
         if used.total() == 0 {
@@ -1773,12 +1799,14 @@ mod tests {
     /// `dns_upstream_chosen_total`, with no sample of its speed and no change of its rest, and
     /// writes no step. The resolution goes on to the next upstream, and four such attempts make no
     /// suspect. Breaks: leave `Unrouted` to the arm that records nothing (no count); record it as
-    /// unanswered (a sample in the average); read it as a silence in `heard_from` (a suspect).
+    /// unanswered (a sample in the average); read it as a silence in `heard_from` (a suspect); count
+    /// it for upstream 0.
     #[tokio::test]
     async fn an_unrouted_attempt_is_counted_and_samples_nothing() {
+        let other: std::net::SocketAddr = "192.0.2.1:53".parse().unwrap();
         let upstreams = [
+            Upstream::udp([other]),
             Upstream::named(UpstreamProtocol::Tls, "a.invalid", 853),
-            Upstream::udp(["192.0.2.1:53".parse().unwrap()]),
         ];
         let resolution = Resolution::new(
             UpstreamClient::new().with_timeout(Duration::from_millis(200)),
@@ -1786,6 +1814,9 @@ mod tests {
         );
         let request = Request::new(question());
         let health = UpstreamHealth::new(&upstreams);
+        // The other one has a sample, so the named one, which never gets one, goes first.
+        let peer = tadoru_core::Destination::Address(other);
+        health.record(0, 0, &peer, "udp", Duration::from_millis(10));
         let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
         let handle = recorder.handle();
         let _recorder = metrics::set_default_local_recorder(&recorder);
@@ -1804,7 +1835,7 @@ mod tests {
         let Begin::Send(attempt) = schedule.begin(Turn::First).await else {
             panic!("the named upstream goes first");
         };
-        assert_eq!(attempt.chosen, 0);
+        assert_eq!(attempt.chosen, 1);
         let exchange = attempt.send().await;
         assert!(
             matches!(exchange.reply, Err(UpstreamError::Unrouted { .. })),
@@ -1825,16 +1856,19 @@ mod tests {
             lines,
             ["dns_upstream_chosen_total{upstream=\"a.invalid:853\",protocol=\"tls\"} 1"]
         );
+        use crate::resolution::race::tests::racing::hour;
+        assert_eq!(hour(&health, 0), (1, 0, 0));
+        assert_eq!(hour(&health, 1), (0, 1, 0));
         let order = health.order(&upstreams, Instant::now(), None).unwrap();
         assert_eq!(
             order.upstreams,
-            [0, 1],
+            [1, 0],
             "no sample moved the named one: {order:?}"
         );
         let Begin::Send(next) = schedule.begin(Turn::Retry).await else {
             panic!("the resolution goes on");
         };
-        assert_eq!(next.chosen, 1);
+        assert_eq!(next.chosen, 0);
         drop(next);
         drop(schedule);
         // Three more resolutions, each with one attempt that sent nothing: three silences would
@@ -1855,14 +1889,14 @@ mod tests {
             let Begin::Send(attempt) = schedule.begin(Turn::First).await else {
                 panic!("the named upstream goes first again");
             };
-            assert_eq!(attempt.chosen, 0);
+            assert_eq!(attempt.chosen, 1);
             let exchange = attempt.send().await;
             schedule.end(&attempt, exchange, &[], &mut path);
         }
         assert!(
-            !health.suspect(0),
+            !health.suspect(1),
             "four attempts that sent nothing made it suspect"
         );
-        assert!(!health.resting(0, Instant::now()));
+        assert!(!health.resting(1, Instant::now()));
     }
 }

@@ -44,8 +44,6 @@ pub mod ports;
 pub mod priming;
 mod proxy;
 mod quic;
-// Only the tests build it until `health` writes to it.
-#[cfg(test)]
 mod recent;
 pub mod request;
 pub mod resolution;

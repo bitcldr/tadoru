@@ -16,6 +16,8 @@ use metrics::{counter, histogram};
 use tadoru_core::Destination;
 use tokio::time::Instant;
 
+pub use crate::recent::Figures;
+use crate::recent::{Attempt, Recent};
 pub use crate::rest::{Heard, Probe};
 use crate::rest::{Lease, Rest};
 use crate::telemetry;
@@ -74,6 +76,13 @@ pub struct UpstreamHealth {
     /// compare-and-swap that retries until it wins, because a lost update here loses a rest or the
     /// answer that ended one.
     rests: Vec<AtomicU64>,
+    /// What each upstream did in the last hour, in the order the upstreams were given. A writer and
+    /// a reader share no lock and no order: every access is `Relaxed`, and each count is one word
+    /// that a compare-and-swap moves with the 5 minutes it is of. So no writer loses the attempt of
+    /// another, and no count has the minutes of another. A read can miss an attempt that is done,
+    /// unless a join, a channel or a lock puts it after the write, and it is no picture of one
+    /// moment ([`crate::recent`]).
+    recent: Vec<Recent>,
     /// Until when, in seconds from `base`, the one probe of a route whose every upstream rests is
     /// out. Claimed with a compare-and-swap before the probe's upstream is, so such a route sends
     /// one probe at a time, not one per upstream.
@@ -142,6 +151,7 @@ impl UpstreamHealth {
             total += upstream.addresses().len();
         }
         starts.push(total);
+        let now = Instant::now();
 
         Self {
             latency: (0..total).map(|_| AtomicU32::new(0)).collect(),
@@ -150,8 +160,9 @@ impl UpstreamHealth {
             explores: AtomicU64::new(0),
             alpha: DEFAULT_ALPHA_PERCENT,
             rests: (0..upstreams.len()).map(|_| AtomicU64::new(0)).collect(),
+            recent: upstreams.iter().map(|_| Recent::new(now)).collect(),
             probe_lease: AtomicU32::new(0),
-            base: Instant::now(),
+            base: now,
             route: std::sync::Arc::from("ordinary"),
         }
     }
@@ -453,7 +464,7 @@ impl UpstreamHealth {
             "protocol" => protocol,
         )
         .record(rtt.as_secs_f64());
-        self.count(peer, protocol);
+        self.count(upstream, Attempt::Answered(rtt), peer, protocol);
     }
 
     /// Record an attempt that produced no answer, at the value it is worth.
@@ -476,7 +487,30 @@ impl UpstreamHealth {
         rtt: Duration,
     ) {
         self.blend_in(upstream, address, rtt);
-        self.count(peer, protocol);
+        self.count(upstream, Attempt::Failed, peer, protocol);
+    }
+
+    /// Record an attempt that failed and takes no sample: a reply that the rules refuse, or a route
+    /// that the transport does not take. Neither says how fast the upstream is, so the average takes
+    /// no sample. Whether the upstream is there is read apart, by [`Self::heard`].
+    pub(crate) fn record_failed(
+        &self,
+        upstream: usize,
+        peer: &Destination,
+        protocol: &'static str,
+    ) {
+        self.count(upstream, Attempt::Failed, peer, protocol);
+    }
+
+    /// Record an attempt that was dropped before its reply, because another one won the race. It
+    /// did not fail, and nobody knows how long its reply takes, so the average takes no sample.
+    pub(crate) fn record_dropped(
+        &self,
+        upstream: usize,
+        peer: &Destination,
+        protocol: &'static str,
+    ) {
+        self.count(upstream, Attempt::Dropped, peer, protocol);
     }
 
     /// One sample into one upstream's average.
@@ -491,14 +525,25 @@ impl UpstreamHealth {
         });
     }
 
-    /// One attempt against one upstream, answered or not.
-    pub(crate) fn count(&self, peer: &Destination, protocol: &'static str) {
+    /// One attempt against one upstream, by how it ended. The one place that counts an attempt, in
+    /// the last hour and in the metric. They are two updates, so a reader can see an attempt in one
+    /// before it is in the other.
+    fn count(&self, upstream: usize, attempt: Attempt, peer: &Destination, protocol: &'static str) {
+        if let Some(recent) = self.recent.get(upstream) {
+            recent.record(attempt, Instant::now());
+        }
         counter!(
             telemetry::UPSTREAM_CHOSEN,
             "upstream" => peer.to_string(),
             "protocol" => protocol,
         )
         .increment(1);
+    }
+
+    /// What `upstream` did in the hour before `now`, or `None` where it is out of range. The probes
+    /// of the server are not in it.
+    pub fn last_hour(&self, upstream: usize, now: Instant) -> Option<Figures> {
+        Some(self.recent.get(upstream)?.read(now))
     }
 
     /// Record what one attempt against `upstream`, at `peer` over `protocol`, heard, for its

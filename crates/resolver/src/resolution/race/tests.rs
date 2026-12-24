@@ -272,6 +272,14 @@ pub(in crate::resolution) mod racing {
         health
     }
 
+    /// The answered, failed and dropped attempts of `upstream` in the last hour.
+    pub(in crate::resolution) fn hour(health: &UpstreamHealth, upstream: usize) -> (u64, u64, u64) {
+        let hour = health
+            .last_hour(upstream, tokio::time::Instant::now())
+            .unwrap();
+        (hour.answered, hour.failed, hour.dropped)
+    }
+
     pub(in crate::resolution) fn recorder() -> (PrometheusRecorder, PrometheusHandle) {
         let recorder = PrometheusBuilder::new().build_recorder();
         let handle = recorder.handle();
@@ -314,80 +322,89 @@ pub(in crate::resolution) mod racing {
     /// retry is counted). Both servers hold their replies until they heard one query each.
     /// Only the winner's gate opens before the settle, so the clock cannot make the loser
     /// answer first. Its reply leaves after the settle and before the counts are checked.
+    /// The loser is each place of the list in turn. Break: count it for upstream 0.
     #[tokio::test]
     async fn candidates_come_in_their_order_and_settle_drops_the_rest() {
-        let slow = gated(answer(1)).await;
-        let fast = gated(answer(2)).await;
-        let upstreams = [Upstream::udp([slow.address]), Upstream::udp([fast.address])];
-        let health = sampled(&upstreams);
-        // After the samples of `sampled`, which count as choices too.
-        let (recorder, handle) = recorder();
-        let _recorder = metrics::set_default_local_recorder(&recorder);
-        let before = health.smoothed(0);
-        // A thread that stalls past the client timeout times the loser out while the winner's
-        // reply waits, and the race then sends the loser a retry. The fixture's waits end
-        // within 10 s each, so the timeout is far past them.
-        let resolution = Resolution::new(
-            UpstreamClient::new().with_timeout(Duration::from_secs(60)),
-            RetryPolicy {
-                deadline: Duration::from_secs(120),
-                max_retries: 2,
-                backoff: Duration::from_millis(10),
-            },
-        );
-        let request = Request::new(question());
-        let mut path = Path::new();
-        let mut race = resolution
-            .race(
-                &request,
-                &upstreams,
-                &health,
-                None,
-                &Offer::default(),
-                &mut path,
-            )
-            .await
-            .unwrap();
-        let heard = async {
-            slow.until(|seen| seen.udp == 1).await;
-            fast.until(|seen| seen.udp == 1).await;
-            fast.open();
-        };
-        let (first, ()) = within(async { tokio::join!(race.next(), heard) }).await;
-        let first = first.expect("the fast one answers");
-        assert_eq!(answered_by(&first), 2);
-        assert!(race.raced());
-        race.settle();
-        race.settle();
-        slow.open();
-        slow.until(|seen| seen.replied == 1).await;
-        assert!(race.next().await.is_none(), "nothing after settle");
-        assert_eq!((slow.counts(), fast.counts()), ((1, 0), (1, 0)));
-        assert_eq!(
-            health.smoothed(0),
-            before,
-            "a dropped loser takes no sample"
-        );
-        assert_eq!(count(&handle, UPSTREAM_QUERIES), 2);
-        assert_eq!(count(&handle, UPSTREAM_CHOSEN), 2);
-        assert_eq!(count(&handle, UPSTREAM_RETRIES), 0);
-        race.join(Some(first.entrant), Vec::new(), &mut path);
-        let steps: Vec<(SocketAddr, Outcome)> = path
-            .steps()
-            .iter()
-            .map(|step| (step.socket(), step.outcome))
-            .collect();
-        assert_eq!(
-            steps,
-            [
-                (slow.address, Outcome::Lost),
-                (fast.address, Outcome::Answer)
-            ]
-        );
-        assert_eq!(
-            path.answered().map(|step| step.socket()),
-            Some(fast.address)
-        );
+        for lost in [0, 1] {
+            let slow = gated(answer(1)).await;
+            let fast = gated(answer(2)).await;
+            let mut upstreams = [Upstream::udp([slow.address]), Upstream::udp([fast.address])];
+            if lost == 1 {
+                upstreams.reverse();
+            }
+            let health = sampled(&upstreams);
+            // After the samples of `sampled`, which count as choices too.
+            let (recorder, handle) = recorder();
+            let _recorder = metrics::set_default_local_recorder(&recorder);
+            let before = health.smoothed(lost);
+            // A thread that stalls past the client timeout times the loser out while the winner's
+            // reply waits, and the race then sends the loser a retry. The fixture's waits end
+            // within 10 s each, so the timeout is far past them.
+            let resolution = Resolution::new(
+                UpstreamClient::new().with_timeout(Duration::from_secs(60)),
+                RetryPolicy {
+                    deadline: Duration::from_secs(120),
+                    max_retries: 2,
+                    backoff: Duration::from_millis(10),
+                },
+            );
+            let request = Request::new(question());
+            let mut path = Path::new();
+            let mut race = resolution
+                .race(
+                    &request,
+                    &upstreams,
+                    &health,
+                    None,
+                    &Offer::default(),
+                    &mut path,
+                )
+                .await
+                .unwrap();
+            let heard = async {
+                slow.until(|seen| seen.udp == 1).await;
+                fast.until(|seen| seen.udp == 1).await;
+                fast.open();
+            };
+            let (first, ()) = within(async { tokio::join!(race.next(), heard) }).await;
+            let first = first.expect("the fast one answers");
+            assert_eq!(answered_by(&first), 2);
+            assert!(race.raced());
+            race.settle();
+            race.settle();
+            slow.open();
+            slow.until(|seen| seen.replied == 1).await;
+            assert!(race.next().await.is_none(), "nothing after settle");
+            assert_eq!((slow.counts(), fast.counts()), ((1, 0), (1, 0)));
+            assert_eq!(
+                health.smoothed(lost),
+                before,
+                "a dropped loser takes no sample"
+            );
+            assert_eq!(count(&handle, UPSTREAM_QUERIES), 2);
+            assert_eq!(count(&handle, UPSTREAM_CHOSEN), 2);
+            // Each has its one sample of `sampled` too. The loser is dropped, and did not fail.
+            assert_eq!(hour(&health, lost), (1, 0, 1));
+            assert_eq!(hour(&health, 1 - lost), (2, 0, 0));
+            assert_eq!(count(&handle, UPSTREAM_RETRIES), 0);
+            race.join(Some(first.entrant), Vec::new(), &mut path);
+            let steps: Vec<(SocketAddr, Outcome)> = path
+                .steps()
+                .iter()
+                .map(|step| (step.socket(), step.outcome))
+                .collect();
+            assert_eq!(
+                steps,
+                [
+                    (slow.address, Outcome::Lost),
+                    (fast.address, Outcome::Answer)
+                ]
+            );
+            assert_eq!(
+                path.answered().map(|step| step.socket()),
+                Some(fast.address)
+            );
+        }
     }
 
     /// After `settle`, no query of the loser leaves: no stream after a truncated datagram, and
@@ -838,7 +855,7 @@ pub(in crate::resolution) mod racing {
     /// cancelled resolution does.
     #[tokio::test]
     async fn a_race_dropped_from_outside_counts_what_ended() {
-        let fast = server(answer(1), 10).await;
+        let fast = gated(answer(1)).await;
         let silent = server(Act::Silent, 0).await;
         let upstreams = [
             Upstream::udp([fast.address]),
@@ -848,7 +865,15 @@ pub(in crate::resolution) mod racing {
         // After the samples of `sampled`, which count as choices too.
         let (recorder, handle) = recorder();
         let _recorder = metrics::set_default_local_recorder(&recorder);
-        let resolution = resolving(UpstreamClient::new(), 1, 10);
+        // A timeout far past the waits of the fixture, so no stall ends the exchange that is out.
+        let resolution = Resolution::new(
+            UpstreamClient::new().with_timeout(Duration::from_secs(60)),
+            RetryPolicy {
+                deadline: Duration::from_secs(120),
+                max_retries: 1,
+                backoff: Duration::from_millis(10),
+            },
+        );
         let request = Request::new(question());
         let mut path = Path::off();
         let mut race = resolution
@@ -862,10 +887,21 @@ pub(in crate::resolution) mod racing {
             )
             .await
             .unwrap();
-        assert!(race.next().await.is_some());
+        // The fast one answers only once both have a query, so one is out at the drop.
+        let heard = async {
+            silent.until(|seen| seen.udp == 1).await;
+            fast.until(|seen| seen.udp == 1).await;
+            fast.open();
+        };
+        let (first, ()) = within(async { tokio::join!(race.next(), heard) }).await;
+        assert!(first.is_some());
+        assert_eq!((fast.counts(), silent.counts()), ((1, 0), (1, 0)));
         drop(race);
         assert_eq!(count(&handle, UPSTREAM_QUERIES), 1);
         assert_eq!(count(&handle, UPSTREAM_CHOSEN), 1);
+        // Each has its one sample of `sampled` too.
+        assert_eq!(hour(&health, 0), (2, 0, 0));
+        assert_eq!(hour(&health, 1), (1, 0, 0));
     }
 
     /// What one upstream of a case of the property does with each datagram.
