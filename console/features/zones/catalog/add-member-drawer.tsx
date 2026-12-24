@@ -179,7 +179,7 @@ function AddMemberForm(props: FormProps) {
       shown.kind === "moved"
         ? { phrase: { key: "zones.catalog.moved", values: {} } }
         : shown.kind === "unknown"
-          ? { phrase: { key: "zones.catalog.unknown", values: {} } }
+          ? { phrase: { key: "zones.catalog.unknown", values: {} }, first: true }
           : null
     return (
       <WriteReview

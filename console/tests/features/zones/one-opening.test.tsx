@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import type { ReactNode } from "react"
 
-import { QueryClientProvider } from "@tanstack/react-query"
+import { QueryClientProvider, useQuery } from "@tanstack/react-query"
 import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { test } from "vitest"
@@ -11,6 +11,7 @@ import { test } from "vitest"
 import { transfersStep } from "@/features/zones/transfers/transfers"
 import { useZoneCheck } from "@/features/zones/use-zone-check"
 import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
+import { keys } from "@/lib/api/keys"
 import { makeQueryClient } from "@/lib/api/query-client"
 
 import { headersOf, json, problem } from "../../helpers.ts"
@@ -18,9 +19,9 @@ import { callsTo, serve } from "../../render-page.tsx"
 
 const BODY = { "update.allow": [] }
 
-function wrapper() {
+function wrapper(history = createMemoryHistory()) {
   const client = makeQueryClient()
-  const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() })
+  const router = createRouter({ routeTree: createRootRoute(), history })
   return function Wrapper({ children }: { children: ReactNode }) {
     return (
       <RouterContextProvider router={router}>
@@ -61,6 +62,36 @@ test("a save that ends unknown after its opening closed gives no step, and the n
   const keys = callsTo(calls, "PATCH", "/api/zones/home").map((call) => headersOf(call).get("idempotency-key"))
   assert.equal(keys.length, 2)
   assert.notEqual(keys[0], keys[1])
+})
+
+test("a zone that is gone after the opening closed keeps the page and its new drawer, and the list reads again", async () => {
+  const held = Promise.withResolvers<Response>()
+  const { calls } = serve((request) => (request.method === "PATCH" ? held.promise : undefined))
+  let reads = 0
+  const list = { queryKey: keys.zones, queryFn: () => Promise.resolve((reads += 1)) }
+  const history = createMemoryHistory({ initialEntries: ["/zones/home/"] })
+  const { result, rerender } = renderHook(
+    ({ open }) => {
+      useQuery(list)
+      return useZoneSettingsSave({ id: "home", name: "home.arpa", open, step: transfersStep })
+    },
+    { wrapper: wrapper(history), initialProps: { open: true } },
+  )
+  let late: ReturnType<typeof result.current.save> | undefined
+  act(() => {
+    late = result.current.save(BODY, '"7.zone"')
+  })
+  await waitFor(() => assert.equal(callsTo(calls, "PATCH", "/api/zones/home").length, 1))
+  rerender({ open: false })
+  rerender({ open: true })
+  assert.equal(reads, 1)
+  await act(async () => {
+    held.resolve(problem(404, { type: "/problems/not-found", title: "Not Found" }))
+    // No step comes, so nothing closes the drawer that is open now.
+    assert.equal(await late, null)
+  })
+  await waitFor(() => assert.equal(reads, 2))
+  assert.equal(history.location.pathname, "/zones/home/")
 })
 
 test("no render shows the answer of a check for another request", async () => {

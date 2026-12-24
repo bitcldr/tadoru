@@ -660,6 +660,10 @@ test("an add with an unknown outcome shows the refusal of the right beside its l
   await within(drawer).findByText(words("zones.catalog.unknown"))
   await add()
   await waitFor(() => assert.equal(drawer.textContent?.includes(detail), true))
+  // The line comes first and has the focus, and the refusal follows it.
+  const text = drawer.textContent ?? ""
+  assert.equal(text.indexOf(words("zones.catalog.unknown")) < text.indexOf(detail), true)
+  assert.equal(document.activeElement?.textContent, words("zones.catalog.unknown"))
   assert.equal(within(drawer).getAllByText(words("zones.catalog.unknown")).length, 1)
   const [one, two] = patches(calls, "example-org").map((call) => headersOf(call).get("idempotency-key"))
   assert.equal(one, two)

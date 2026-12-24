@@ -33,12 +33,17 @@ type Options<Body extends ZoneChange> = {
 
 // The dry run of the review of a drawer of zone.toml: it asks as the review opens, and again where
 // the body or the tag changes under it. The answer stays with the request that it checked, and shows
-// only while the save sends that one. The answer never locks the save.
+// only while the save sends that one. An answer for an older request does nothing. The answer never
+// locks the save.
 export function useZoneCheck<Body extends ZoneChange>(options: Options<Body>): Check | null {
   const { id, active, body, tag, requests, primaries, onMoved, readsFrozen = false } = options
   const { t } = useTranslation()
   const client = useQueryClient()
   const [answer, setAnswer] = useState<{ request: ZoneRequest; check: CheckedState | null } | null>(null)
+
+  // The body as text, so a render with an equal body asks nothing.
+  const sent = JSON.stringify(body)
+  const asks = active && tag !== undefined && sent !== "{}"
 
   const ask = useEffectEvent(async (tagOf: string, signal: AbortSignal) => {
     const request = requests.requestOf(body, tagOf)
@@ -46,6 +51,11 @@ export function useZoneCheck<Body extends ZoneChange>(options: Options<Body>): C
     const guard = { ifMatch, idempotencyKey: key, signal: checkSignal([signal]) }
     return { request, result: await checkZoneChange(id, sent, guard) }
   })
+  // Whether the answer is for the request of the review that shows now. The end of the effect stops an
+  // older request too, but only after the render that made it old.
+  const isCurrent = useEffectEvent(
+    (request: ZoneRequest) => asks && tag !== undefined && requests.isPresent(request, body, tag),
+  )
   // The state after an answer, or null for the 409 of another change, which the save meets too.
   const read = useEffectEvent((result: Result<CheckedChange>): { check: CheckedState | null } | null => {
     const check = checkAnswer(result, {
@@ -62,14 +72,11 @@ export function useZoneCheck<Body extends ZoneChange>(options: Options<Body>): C
     return null
   })
 
-  // The body as text, so a render with an equal body asks nothing.
-  const sent = JSON.stringify(body)
-  const asks = active && tag !== undefined && sent !== "{}"
   useEffect(() => {
     if (!asks || tag === undefined) return
     const controller = new AbortController()
     void ask(tag, controller.signal).then(({ request, result }) => {
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || !isCurrent(request)) return
       const state = read(result)
       setAnswer(state === null ? null : { request, ...state })
     })

@@ -41,8 +41,10 @@ export type WriteRefusal = {
 // line of an unknown outcome. The focus moves to the line when its key
 // changes (errorKey), not at each render.
 // `busy` holds "Read again" off while the read that it asked for runs. The
-// button keeps the focus then.
-export type WriteNotice = { phrase: Phrase; onReadAgain?: () => void; busy?: boolean }
+// button keeps the focus then. `first` puts the line above a refusal that
+// shows with it, and gives the line the focus: the outcome is still unknown,
+// and the refusal only says what stops the next try.
+export type WriteNotice = { phrase: Phrase; onReadAgain?: () => void; busy?: boolean; first?: boolean }
 
 // Where the review sits. After a form, it takes the place of the form in the
 // drawer of the form. The page gives that drawer the title "Review your
@@ -162,17 +164,42 @@ function ReviewView({ review, onBack }: ViewProps) {
   // A page builds the refusal and the notice at each render.
   const problem = refusal?.problem ?? null
   const noticeKey = errorKey(notice?.phrase ?? null)
+  const noticeFirst = notice?.first === true
   useEffect(() => {
-    const target = problem !== null ? ids.refusal : noticeKey !== null ? ids.notice : null
+    const target = problem !== null && !noticeFirst ? ids.refusal : noticeKey !== null ? ids.notice : null
     if (target !== null) document.getElementById(target)?.focus()
-  }, [problem, noticeKey, ids.refusal, ids.notice])
+  }, [problem, noticeKey, noticeFirst, ids.refusal, ids.notice])
 
   const above = refusal !== null && !refusal.field ? refusal : null
   const under = refusal !== null && refusal.field ? refusal : null
+  const noticeLine = notice ? (
+    <div className="flex flex-col items-start gap-2">
+      <p id={ids.notice} tabIndex={-1} className="text-ochre text-sm outline-none">
+        {t(notice.phrase.key, notice.phrase.values)}
+      </p>
+      {notice.onReadAgain ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="aria-disabled:opacity-50"
+          disabled={sending}
+          // A busy button keeps the focus, so it is marked off and takes
+          // no click, and is not disabled, which would drop the focus.
+          aria-disabled={notice.busy === true ? true : undefined}
+          aria-busy={notice.busy === true ? true : undefined}
+          onClick={notice.busy === true ? undefined : notice.onReadAgain}
+        >
+          {t("settings.readAgain")}
+        </Button>
+      ) : null}
+    </div>
+  ) : null
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <FormDrawerBody className="gap-3">
         <CheckLines lines={check} />
+        {noticeFirst ? noticeLine : null}
         {above ? (
           <div id={ids.refusal} tabIndex={-1} className="outline-none">
             {above.phrase === null && !above.lines?.length && !above.places?.length ? (
@@ -185,29 +212,7 @@ function ReviewView({ review, onBack }: ViewProps) {
             )}
           </div>
         ) : null}
-        {notice ? (
-          <div className="flex flex-col items-start gap-2">
-            <p id={ids.notice} tabIndex={-1} className="text-ochre text-sm outline-none">
-              {t(notice.phrase.key, notice.phrase.values)}
-            </p>
-            {notice.onReadAgain ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="aria-disabled:opacity-50"
-                disabled={sending}
-                // A busy button keeps the focus, so it is marked off and takes
-                // no click, and is not disabled, which would drop the focus.
-                aria-disabled={notice.busy === true ? true : undefined}
-                aria-busy={notice.busy === true ? true : undefined}
-                onClick={notice.busy === true ? undefined : notice.onReadAgain}
-              >
-                {t("settings.readAgain")}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
+        {noticeFirst ? null : noticeLine}
         {/* Why the write waits, above the change, so it is in view. A line
             that comes after the user acts is a status, so a screen reader
             reads it, and it describes the button that it holds off. */}

@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { test } from "vitest"
+import { test, vi } from "vitest"
 
 import { ZonePage } from "@/features/zones/zone-page"
 import * as session from "@/lib/session/store"
@@ -71,6 +71,7 @@ async function page(parts: Partial<Server> = {}, more: object = {}) {
     server,
     section,
     user: userEvent.setup(),
+    refresh: () => queryClient.invalidateQueries(),
     reads: () => callsTo(calls, "GET", "/api/zones/home").length,
     checks: () => sent("POST", "/api/zones/home/check"),
     saves: () => sent("PATCH", "/api/zones/home"),
@@ -232,6 +233,33 @@ test("a late answer for an older body never shows", async () => {
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.equal(shows("the late words"), false)
   assert.equal(shows(PASSES), true)
+})
+
+test("a late 409 for the older tag leaves the review and its newer check alone", async () => {
+  // The end of the effect stops no request here, so only the request itself says that the answer is old.
+  const abort = vi.spyOn(AbortController.prototype, "abort").mockImplementation(() => undefined)
+  try {
+    const [older, newer] = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()]
+    const shown = await page({ check: (count) => (count === 1 ? older : newer).promise })
+    const { drawer, review, saveIsOff } = await drawerOf(shown)
+    await review()
+    await waitFor(() => assert.equal(shown.checks().length, 1))
+    // A change of something else moves the tag, and the rules stay as they are.
+    shown.server.revision = 8
+    await shown.refresh()
+    await waitFor(() => assert.equal(shown.checks().length, 2))
+    const reads = shown.reads()
+    older.resolve(stale())
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal(saveIsOff(), true)
+    assert.equal(within(drawer).getAllByText(words("settings.check.checking_one")).length, 1)
+    assert.equal(shown.reads(), reads)
+    newer.resolve(accepted())
+    await within(drawer).findByText(PASSES)
+    assert.equal(saveIsOff(), false)
+  } finally {
+    abort.mockRestore()
+  }
 })
 
 test("a key that the server does not hold gives a warning below the rules", async () => {

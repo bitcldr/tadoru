@@ -1,10 +1,10 @@
-import { useMutation } from "@tanstack/react-query"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import type { Change } from "@/lib/api/keys"
+import { type Change, startChange } from "@/lib/api/keys"
 import type { Applied } from "@/lib/api/settings"
 import { changeZone, type ZoneChange } from "@/lib/api/zones"
 import { historyHref } from "@/lib/drafts/form"
@@ -74,7 +74,8 @@ export type ZoneRequests = {
 // A request lives for one opening of the form. The next opening makes a new
 // one from the read that it shows. A save that ends after its opening closed,
 // as after the back gesture of Android, changes no form and keeps no request.
-// It shows its toast, and the page reads again.
+// It shows its toast, and the page reads again. It never takes the page to
+// the list, where a new opening can hold the text of the user.
 //
 // The mutation reads what `change` names after each outcome but `aborted`
 // (readsAfter). A step that closes the drawer shows its toast here, and a
@@ -92,6 +93,7 @@ export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({
   const { t } = useTranslation()
   const navigate = useNavigate()
   const alive = useUnmountSignal()
+  const client = useQueryClient()
   const { mutateAsync, reset } = useMutation(zoneChange())
   const request = useRef<ZoneRequest | null>(null)
   // The present opening. Each close makes a new one.
@@ -123,7 +125,8 @@ export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({
   }
 
   // Gives what the drawer does next, or null for a click while a save is in
-  // flight and for a save whose opening closed. A read with no tag cannot save, and says so above the fields.
+  // flight and for a save whose opening closed. A read with no tag cannot
+  // save, and says so above the fields.
   async function save(body: Body, tag: string | undefined, at?: SaveAt): Promise<S | null> {
     const to = at ?? { target, name, change }
     if (inFlight.current) return null
@@ -131,6 +134,7 @@ export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({
     inFlight.current = true
     setSaving(true)
     const sentFrom = opening.current
+    const apply = startChange(client)
     try {
       const sent = requestAt(to.target, body, tag)
       const send = () =>
@@ -147,7 +151,9 @@ export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({
           label: t("settings.showInHistory"),
           onClick: () => void navigate(historyHref(revision)),
         }))
-        if (shown.leave) void navigate({ to: "/zones/", ignoreBlocker: true })
+        if (shown.leave && !closed) void navigate({ to: "/zones/", ignoreBlocker: true })
+        // The page stays, so it does not read the list by going there (readsAfter).
+        if (shown.leave && closed) void apply({ kind: "zone-list" })
       }
       return closed ? null : next
     } finally {
