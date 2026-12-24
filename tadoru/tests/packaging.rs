@@ -1064,15 +1064,17 @@ fn every_job_runs_on_a_hosted_runner_by_version() {
     );
 }
 
-/// `unit` installs, starts and removes through the install script of the payload, with the
-/// payload as its release. The step that checks and unpacks the payload holds the script to the
-/// file of the checkout with `cmp`, before any run of it. The install and the start name the
-/// payload with `--from` and the version of the plan, the start adds `--start` and checks the line
-/// of the served binary, and `--uninstall` runs last, before the journal. The removal step asserts
-/// that the binary and the unit are gone, and that the roots, what the server wrote in them, and
-/// the account stay. It removes nothing itself: the hosted runner is gone after the job. Break:
-/// start the service with `systemctl start` again, drop the check of the account after the
-/// removal, run the script of the checkout, or drop the `cmp`.
+/// `unit` installs and starts through the signed copy of the install script, with the signed copy
+/// of the payload as its release, and removes through the script of the payload itself. The step
+/// that checks and unpacks the payload holds the script to the file of the checkout with `cmp`,
+/// before `signed-copy.sh` copies it and before any run of it. The script of the payload first
+/// refuses the signature of the copy. The install must say that it checked the signature. The
+/// install and the start name the copy with `--from` and the version of the plan, the start adds
+/// `--start` and checks the line of the served binary, and `--uninstall` runs last, before the
+/// journal. The removal step asserts that the binary and the unit are gone, and that the roots,
+/// what the server wrote in them, and the account stay. It removes nothing itself: the hosted
+/// runner is gone after the job. Break: start the service with `systemctl start` again, drop the
+/// check of the account after the removal, run the script of the checkout, or drop the `cmp`.
 #[test]
 fn unit_installs_starts_and_removes_through_the_install_script() {
     let (_, unit) = test_jobs()
@@ -1088,7 +1090,10 @@ fn unit_installs_starts_and_removes_through_the_install_script() {
     };
     let lines_of = |at: usize| -> Vec<&str> { steps[at].lines().map(str::trim).collect() };
     let script = "TMPDIR=\"$RUNNER_TEMP\" sh \"$RUNNER_TEMP/release-payload/tadoru-install.sh\"";
-    let from = "--from \"$RUNNER_TEMP/release-payload\" --version \"$VERSION\"";
+    let signed = "TMPDIR=\"$RUNNER_TEMP\" sh \"$RUNNER_TEMP/release-signed/tadoru-install.sh\"";
+    let from = "--from \"$RUNNER_TEMP/release-signed/release\" --version \"$VERSION\"";
+    let copy = named("Sign a copy of the payload");
+    let refuses = named("The published script refuses the key of this job");
     let install = named("Install it");
     let start = named("Start the service");
     let remove = named("The script removes the service and keeps the roots");
@@ -1102,21 +1107,28 @@ fn unit_installs_starts_and_removes_through_the_install_script() {
         (journal, steps.len() - 1),
         "the removal is the last step before the journal"
     );
-    // The first line of any step that runs an installer is the install of "Install it", and it is
-    // the script with `--from`. A comparison with `cmp` runs nothing. "Running it twice is safe"
-    // comes after, so no `install.sh` runs before the script.
+    assert_eq!(
+        (copy + 1, refuses + 1),
+        (refuses, install),
+        "the copy, the refusal and the install come in this order"
+    );
+    // The first line of any step after the refusal that runs an installer is the install of
+    // "Install it", and it is the signed copy with `--from`. A comparison with `cmp` runs nothing.
+    // "Running it twice is safe" comes after, so no `install.sh` runs before the script.
     let first = steps
         .iter()
         .enumerate()
         .flat_map(|(at, step)| step.lines().map(str::trim).map(move |line| (at, line)))
-        .find(|(_, line)| line.contains("install.sh") && !line.starts_with("cmp "))
+        .find(|(at, line)| {
+            *at != refuses && line.contains("install.sh") && !line.starts_with("cmp ")
+        })
         .expect("unit runs an installer");
     assert_eq!(
         first.0, install,
         "an installer runs before the install step: {first:?}"
     );
     assert!(
-        first.1.starts_with(&format!("{script} {from}")),
+        first.1.starts_with(&format!("{signed} {from}")),
         "the first installer is not the script with --from: {}",
         first.1
     );
@@ -1125,13 +1137,24 @@ fn unit_installs_starts_and_removes_through_the_install_script() {
         "the second run of install.sh comes before the install step"
     );
     assert!(
-        lines_of(install).contains(&format!("{script} {from}").as_str()),
+        lines_of(install).contains(&format!("{signed} {from} \\").as_str())
+            && lines_of(install).contains(&"| tee \"$RUNNER_TEMP/install.out\"")
+            && lines_of(install).contains(&"grep -qx 'tadoru-install: signature: the release key signed SHA256SUMS' \"$RUNNER_TEMP/install.out\" || {"),
         "the install step: {:?}",
         lines_of(install)
     );
+    let refusal = lines_of(refuses);
+    for line in [
+        format!("{script} {from} \\").as_str(),
+        "> \"$RUNNER_TEMP/refused.out\" 2>&1 || code=$?",
+        "[ \"$code\" = 4 ] || {",
+        "grep -qE '^tadoru-install: SHA256SUMS\\.sig of .* is not a signature of SHA256SUMS by a release key of this script\\.$' \"$RUNNER_TEMP/refused.out\" || {",
+    ] {
+        assert!(refusal.contains(&line), "the refusal lacks `{line}`");
+    }
     let start_lines = lines_of(start);
     assert!(
-        start_lines.contains(&format!("{script} {from} --start \\").as_str())
+        start_lines.contains(&format!("{signed} {from} --start \\").as_str())
             && start_lines.contains(&"| tee \"$RUNNER_TEMP/start.out\""),
         "the start step: {start_lines:?}"
     );
@@ -1198,11 +1221,11 @@ fn unit_installs_starts_and_removes_through_the_install_script() {
         .position(|line| line.starts_with("packaging/release/unpack-payload.sh "));
     assert!(
         matches!((unpacked, compared), (Some(unpacked), Some(compared)) if unpacked < compared)
-            && unpack < install,
+            && unpack < copy,
         "unit does not hold the script of the payload to the checkout before it runs it: {unpack_lines:?}"
     );
-    // Three runs of the script, all of the payload, and the one comparison. No step runs the
-    // script of the checkout.
+    // Two runs of the script of the payload, two of the signed copy, and the one comparison. No step
+    // runs the script of the checkout.
     let named_lines: Vec<&str> = steps
         .iter()
         .flat_map(|step| step.lines().map(str::trim))
@@ -1218,9 +1241,11 @@ fn unit_installs_starts_and_removes_through_the_install_script() {
         runs.len() + 1,
         "unit compares the script once: {named_lines:?}"
     );
-    assert_eq!(runs.len(), 3, "unit runs the script three times: {runs:?}");
+    let kinds: Vec<bool> = runs.iter().map(|line| line.starts_with(signed)).collect();
+    assert_eq!(kinds, [false, true, true, false], "the runs: {runs:?}");
     assert!(
-        runs.iter().all(|line| line.starts_with(script)),
+        runs.iter()
+            .all(|line| line.starts_with(script) || line.starts_with(signed)),
         "a run of another script: {runs:?}"
     );
 }
@@ -2132,7 +2157,7 @@ fn a_failed_row_of_the_installer_job_stops_no_other_row() {
         let check = scripts.join("check-installer.sh");
         std::fs::write(
             &check,
-            "#!/bin/sh\ncat >/dev/null\necho \"$*\" >>calls\ncase \"$4\" in \"$FAILS\"@*) exit 1 ;; esac\n",
+            "#!/bin/sh\ncat >/dev/null\necho \"$*\" >>calls\ncase \"$5\" in \"$FAILS\"@*) exit 1 ;; esac\n",
         )
         .expect("a check");
         std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o755))
@@ -2158,7 +2183,7 @@ fn a_failed_row_of_the_installer_job_stops_no_other_row() {
         images
             .lines()
             .filter_map(|row| row.strip_prefix(&format!("{arch} ")))
-            .map(|row| format!("/runner/release-payload 1.2.3 {arch} {row}"))
+            .map(|row| format!("/runner/release-signed/release /runner/release-signed/tadoru-install.sh 1.2.3 {arch} {row}"))
             .collect()
     };
     assert_eq!(expected("amd64").len(), 7);
@@ -2188,6 +2213,35 @@ mod check_installer {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    /// The openssl of an image, which answers the question of the check itself.
+    #[derive(Clone, Copy, Debug)]
+    enum Openssl {
+        New,
+        /// One before 3.0.
+        Old,
+        /// The program is there and does not start.
+        Broken,
+        Missing,
+    }
+
+    impl Openssl {
+        /// What `openssl pkeyutl -help` prints, with lines of the real help.
+        fn help(self) -> Option<&'static str> {
+            match self {
+                Self::New => Some(
+                    "Usage: pkeyutl [options]\n -rawin              Indicate the input data is in raw form\n -sigfile infile     Signature file (verify operation only)",
+                ),
+                Self::Old => Some(
+                    "Usage: pkeyutl [options]\n -sigfile infile     Signature file (verify operation only)",
+                ),
+                Self::Broken => Some(
+                    "openssl: error while loading shared libraries: libssl.so.3: cannot open shared object file: No such file or directory",
+                ),
+                Self::Missing => None,
+            }
+        }
+    }
+
     /// What the two runs of the script in an image answer, and the tools that the image lacks.
     #[derive(Clone)]
     struct Image {
@@ -2196,6 +2250,8 @@ mod check_installer {
         missing: String,
         /// Standard output, standard error and the exit code, with `--check-only` and without.
         runs: [(String, String, u8); 2],
+        /// The openssl of the image.
+        openssl: Openssl,
         /// How many pulls fail before one passes.
         failed_pulls: u32,
     }
@@ -2208,12 +2264,13 @@ mod check_installer {
         "tadoru-install: warning: the directory /payload of --from belongs to uid 1001.\n";
     /// The lines of a run that passed every check of the fetch, after the three that a run without
     /// `--check-only` prints too.
-    const PASSED: [&str; 9] = [
+    const PASSED: [&str; 10] = [
         "user: root, so no sudo",
         "disk: enough room",
         "paths: owned by root",
         "existing install: none",
         "version: 1.2.3",
+        "signature: the release key signed SHA256SUMS",
         "SHA256SUMS: one line names tadoru-1.2.3-linux-amd64.tar.gz",
         "checksum: tadoru-1.2.3-linux-amd64.tar.gz matches SHA256SUMS",
         "archive: the four files of a release",
@@ -2244,6 +2301,7 @@ mod check_installer {
                 (out(&all), format!("{SYSTEMD}{SYSTEMCTL}{WARNING}"), 1),
                 (out(&start), SYSTEMD.to_owned(), 1),
             ],
+            openssl: Openssl::New,
             failed_pulls: 0,
         }
     }
@@ -2259,6 +2317,7 @@ mod check_installer {
             lacks: "-",
             missing: String::new(),
             runs: [run.clone(), run],
+            openssl: Openssl::New,
             failed_pulls: 0,
         }
     }
@@ -2296,6 +2355,9 @@ if [ "$1" = pull ]; then
 	exit
 fi
 case "$*" in
+*'pkeyutl -help'*)
+    for text; do :; done
+    exec env PATH="$ANSWERS/image-bin" /bin/sh -c "$text" ;;
 *'command -v'*) cat "$ANSWERS/missing"; exit 0 ;;
 *--check-only*) run=0 ;;
 *) run=1 ;;
@@ -2315,6 +2377,17 @@ exit "$(cat "$ANSWERS/$run.code")"
             std::fs::write(dir.path().join(name), text).expect("an answer");
         };
         put("missing".to_owned(), &image.missing);
+        let own = dir.path().join("image-bin");
+        std::fs::create_dir(&own).expect("the programs of the image");
+        if let Some(help) = image.openssl.help() {
+            let text = format!(
+                "#!/bin/sh\n[ \"$*\" = 'pkeyutl -help' ] || exit 9\necho '{help}' >&2\nexit 1\n"
+            );
+            let program = own.join("openssl");
+            std::fs::write(&program, text).expect("an openssl");
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+                .expect("its mode");
+        }
         put("failed_pulls".to_owned(), &image.failed_pulls.to_string());
         for (run, (out, err, code)) in image.runs.iter().enumerate() {
             put(format!("{run}.out"), out);
@@ -2326,6 +2399,7 @@ exit "$(cat "$ANSWERS/$run.code")"
             .arg(root().join("packaging/release/check-installer.sh"))
             .args([
                 "/a payload",
+                "/a script",
                 "1.2.3",
                 "amd64",
                 name,
@@ -2355,20 +2429,61 @@ exit "$(cat "$ANSWERS/$run.code")"
         ] {
             let (code, err, calls) = check(&image, NAME);
             assert_eq!(code, Some(0), "{}: {err}", image.expect);
-            assert_eq!(calls.len(), 4, "a pull, the tools and two runs: {calls:?}");
+            // Only a row that reaches the signature asks for the openssl of the image.
+            let asks = usize::from(image.expect.starts_with("glibc-"));
+            assert_eq!(
+                calls.len(),
+                4 + asks,
+                "a pull, the tools, the openssl and two runs: {calls:?}"
+            );
+            let runs = &calls[2 + asks..];
             assert_eq!(
                 calls[0].trim_end(),
                 format!("pull --quiet --platform {platform} {NAME}")
             );
             let start = format!(
-                "run --rm --network none --platform {platform} -v /a payload:/payload:ro {NAME} sh -c "
+                "run --rm --network none --platform {platform} -v /a payload:/payload:ro -v /a script:/tadoru-install.sh:ro {NAME} sh -c "
             );
             for call in &calls[1..] {
                 assert!(call.starts_with(&start), "{call}");
             }
-            assert!(calls[2].contains("sh --from /payload --version 1.2.3 --check-only"));
-            assert!(calls[3].contains("sh --from /payload --version 1.2.3 "));
-            assert!(!calls[3].contains("--check-only"));
+            assert!(runs[0].contains("sh /tadoru-install.sh "), "{}", runs[0]);
+            assert!(runs[0].contains("sh --from /payload --version 1.2.3 --check-only"));
+            assert!(runs[1].contains("sh --from /payload --version 1.2.3 "));
+            assert!(!runs[1].contains("--check-only"));
+        }
+    }
+
+    /// Each state of the openssl of an image takes the one line that names it, and no other. An
+    /// openssl that does not work takes none, so the row fails whatever the script says.
+    #[test]
+    fn a_missing_an_old_and_a_broken_openssl_are_three_states() {
+        const CHECKED: &str = "signature: the release key signed SHA256SUMS";
+        const MISSING: &str = "signature: not checked, because openssl is not installed";
+        const OLD: &str =
+            "signature: not checked, because the openssl of this machine is older than 3.0";
+        for (openssl, takes) in [
+            (Openssl::New, Some(CHECKED)),
+            (Openssl::Missing, Some(MISSING)),
+            (Openssl::Old, Some(OLD)),
+            (Openssl::Broken, None),
+        ] {
+            for said in [CHECKED, MISSING, OLD] {
+                let mut image = glibc();
+                image.openssl = openssl;
+                image.runs[0].0 = image.runs[0].0.replace(CHECKED, &format!("{said}. More"));
+                let (code, err, _) = check(&image, NAME);
+                let passes = takes == Some(said);
+                let expected = if passes { 0 } else { 1 };
+                assert_eq!(code, Some(expected), "{openssl:?} with '{said}': {err}");
+                if !passes {
+                    let why = takes.map_or_else(
+                        || "the openssl of the image does not work".to_owned(),
+                        |line| format!("no line '{line}'"),
+                    );
+                    assert!(err.contains(&why), "{openssl:?} with '{said}': {err}");
+                }
+            }
         }
     }
 
@@ -2456,6 +2571,17 @@ exit "$(cat "$ANSWERS/$run.code")"
                     image.runs[1].0.push_str("tadoru-install: version: 1.2.3\n");
                 },
             ),
+            (
+                "a signature that is not checked",
+                glibc(),
+                "no line 'signature: the release key signed SHA256SUMS'",
+                |image| {
+                    image.runs[0].0 = image.runs[0].0.replace(
+                        "signature: the release key signed SHA256SUMS",
+                        "signature: not checked, because of a break",
+                    );
+                },
+            ),
             ("musl passes for glibc", musl(), "the refusal is", |image| {
                 image.expect = "32-bit";
             }),
@@ -2523,7 +2649,7 @@ exit "$(cat "$ANSWERS/$run.code")"
             let runs = calls.iter().filter(|call| call.starts_with("run ")).count();
             if passes {
                 assert_eq!(code, Some(0), "{failed_pulls}: {err}");
-                assert_eq!((pulls, runs), (failed_pulls as usize + 1, 3));
+                assert_eq!((pulls, runs), (failed_pulls as usize + 1, 4));
             } else {
                 assert_eq!(code, Some(1), "{failed_pulls}: {err}");
                 assert!(err.contains("the pull failed"), "{err}");
@@ -2595,6 +2721,405 @@ exit "$(cat "$ANSWERS/$run.code")"
                 "tadoru-install.sh lacks `{written}`"
             );
         }
+    }
+}
+
+/// `packaging/release/signed-copy.sh`, which gives the jobs `unit` and `installer` a signed release
+/// before the job `sign` ran.
+#[cfg(unix)]
+mod signed_copy {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+
+    use super::{packaged, release_workflow, root, steps, test_jobs};
+
+    /// The public keys of TEST 1 and TEST 2 of RFC 8032, whose private halves the RFC prints.
+    const RELEASE: &str = "MCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
+    const STANDBY: &str = "MCowBQYDK2VwAyEAPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=";
+
+    /// An install script with the lines of the keys, `line` as the one of the release key.
+    fn script(line: &str) -> String {
+        format!(
+            "#!/bin/sh\ntadoru_install() {{\n{line}\n\tstandby_key=\"{STANDBY}\"\n\tunsigned_up_to=\"0.1.0\"\n\t: \"$release_key\"\n}}\ntadoru_install \"$@\"\n"
+        )
+    }
+
+    fn pinned(key: &str) -> String {
+        format!("\trelease_key=\"{key}\"")
+    }
+
+    /// Whether this host has an openssl that signs a file with Ed25519. CI runs Linux, where a skip
+    /// would hide that nothing ran.
+    fn openssl() -> bool {
+        let help = Command::new("openssl").args(["pkeyutl", "-help"]).output();
+        let can = help.is_ok_and(|out| {
+            [out.stdout, out.stderr]
+                .iter()
+                .any(|text| String::from_utf8_lossy(text).contains("-rawin"))
+        });
+        assert!(can || !cfg!(target_os = "linux"), "no openssl with -rawin");
+        if !can {
+            eprintln!("skipped: no openssl with -rawin on this host");
+        }
+        can
+    }
+
+    /// A payload with `text` as its install script, and an empty temporary directory beside it.
+    fn payload(text: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        std::fs::create_dir(dir.path().join("tmp")).expect("tmp");
+        let payload = dir.path().join("payload");
+        std::fs::create_dir(&payload).expect("a payload");
+        for (name, text) in [
+            ("tadoru-install.sh", text),
+            ("SHA256SUMS", "aaaa  tadoru-install.sh\n"),
+            ("plan.json", "{\n}\n"),
+        ] {
+            std::fs::write(payload.join(name), text).expect("a file");
+        }
+        (dir, payload)
+    }
+
+    fn command(dir: &Path) -> Command {
+        let mut command = Command::new("sh");
+        command
+            .arg(root().join("packaging/release/signed-copy.sh"))
+            .args([dir.join("payload"), dir.join("signed")])
+            .env("TMPDIR", dir.join("tmp"));
+        command
+    }
+
+    fn run(dir: &Path) -> Output {
+        command(dir).output().expect("sh runs")
+    }
+
+    /// Each file under `dir`, with its bytes.
+    fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = BTreeMap::new();
+        for entry in std::fs::read_dir(dir).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                found.extend(files(&path));
+            } else {
+                found.insert(path.clone(), std::fs::read(&path).expect("a file"));
+            }
+        }
+        found
+    }
+
+    /// Whether `openssl` takes the signature of the release in `signed` by the key of the script
+    /// there, as the install script asks it.
+    fn verifies(signed: &Path, key: &str) -> bool {
+        let pem = signed.join("public.of.the.test");
+        let text = format!("-----BEGIN PUBLIC KEY-----\n{key}\n-----END PUBLIC KEY-----\n");
+        std::fs::write(&pem, text).expect("a key");
+        let release = signed.join("release");
+        let out = Command::new("openssl")
+            .args(["pkeyutl", "-verify", "-pubin", "-rawin", "-inkey"])
+            .arg(&pem)
+            .arg("-in")
+            .arg(release.join("SHA256SUMS"))
+            .arg("-sigfile")
+            .arg(release.join("SHA256SUMS.sig"))
+            .output()
+            .expect("openssl runs");
+        std::fs::remove_file(pem).expect("the key goes");
+        out.status.success()
+    }
+
+    /// The release key of the copy in `signed` of the script `text`, whose release key is `key`. The
+    /// copy differs from the script in that key alone, the new key has the form of a public key, and
+    /// it made the signature, which the key of the script did not.
+    fn key_of_the_copy(signed: &Path, text: &str, key: &str) -> String {
+        let copy = std::fs::read_to_string(signed.join("tadoru-install.sh")).expect("a copy");
+        let start = copy.find("\trelease_key=\"").expect("a key") + "\trelease_key=\"".len();
+        let own = copy[start..start + RELEASE.len()].to_owned();
+        assert_eq!(
+            copy.replacen(&own, key, 1),
+            text,
+            "more than the key changed"
+        );
+        assert!(
+            own.starts_with("MCowBQYDK2VwAyEA")
+                && own.ends_with('=')
+                && own[..own.len() - 1]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"+/".contains(&byte)),
+            "the copy names no public key: {own}"
+        );
+        assert_ne!(own, key, "the copy names the key of the script");
+        assert!(verifies(signed, &own), "the key of the copy did not sign");
+        assert!(!verifies(signed, key), "the key of the script signed it");
+        own
+    }
+
+    /// The copy of the script differs from the script in the release key alone, and that key made the
+    /// signature. The payload keeps each byte and gets no file, so the published script is the one of
+    /// the repository. The private key is nowhere after the run.
+    #[test]
+    fn the_copy_differs_in_the_release_key_alone_and_the_payload_in_nothing() {
+        if !openssl() {
+            return;
+        }
+        let text = script(&pinned(RELEASE));
+        let mut keys = Vec::new();
+        for _ in 0..2 {
+            let (dir, payload) = payload(&text);
+            let before = files(&payload);
+            let done = run(dir.path());
+            assert!(done.status.success(), "{done:?}");
+            assert_eq!(files(&payload), before, "the payload changed");
+            let signed = dir.path().join("signed");
+            let release = files(&signed.join("release"));
+            assert_eq!(release.len(), before.len() + 1);
+            for (path, bytes) in &before {
+                let name = path.file_name().expect("a name");
+                assert_eq!(release.get(&signed.join("release").join(name)), Some(bytes));
+            }
+            assert_eq!(release[&signed.join("release/SHA256SUMS.sig")].len(), 64);
+            let key = key_of_the_copy(&signed, &text, RELEASE);
+            assert_ne!(key, STANDBY);
+            assert!(files(&dir.path().join("tmp")).is_empty(), "a file stays");
+            for (path, bytes) in files(dir.path()) {
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(
+                    !text.contains("PRIVATE KEY"),
+                    "{} has the key",
+                    path.display()
+                );
+            }
+            for said in [&done.stdout, &done.stderr] {
+                assert!(!String::from_utf8_lossy(said).contains("PRIVATE"));
+            }
+            keys.push(key);
+        }
+        assert_ne!(keys[0], keys[1], "two runs have one key");
+    }
+
+    /// A script without exactly one line of the release key in its one form is refused, before
+    /// anything is made. So is a payload with a signature, one whose script or list is a link, and
+    /// an output that is there.
+    #[test]
+    fn another_form_of_the_line_is_refused() {
+        type Change = fn(&Path);
+        let good = pinned(RELEASE);
+        let none: Change = |_| {};
+        let cases: Vec<(&str, String, Change, &str)> = vec![
+            (
+                "no line",
+                "\t:".to_owned(),
+                none,
+                "does not set release_key once",
+            ),
+            (
+                "two lines",
+                format!("{good}\n{good}"),
+                none,
+                "does not set release_key once",
+            ),
+            (
+                "a second value later",
+                format!("{good}\n  release_key=x"),
+                none,
+                "does not set release_key once",
+            ),
+            ("the placeholder", pinned(""), none, "names no release key"),
+            (
+                "a short key",
+                pinned(&RELEASE[..59]),
+                none,
+                "names no release key",
+            ),
+            (
+                "another kind of key",
+                pinned(&RELEASE.replace("MCow", "MCow0")),
+                none,
+                "names no release key",
+            ),
+            (
+                "a comment behind it",
+                format!("{good} # the key"),
+                none,
+                "names no release key",
+            ),
+            (
+                "no indent",
+                good.trim().to_owned(),
+                none,
+                "names no release key",
+            ),
+            (
+                "single quotes",
+                good.replace('"', "'"),
+                none,
+                "names no release key",
+            ),
+            (
+                "a signature in the payload",
+                good.clone(),
+                |dir| std::fs::write(dir.join("payload/SHA256SUMS.sig"), "x").expect("a file"),
+                "has a SHA256SUMS.sig already",
+            ),
+            (
+                "a linked script",
+                good.clone(),
+                |dir| {
+                    let script = dir.join("payload/tadoru-install.sh");
+                    std::fs::rename(&script, dir.join("other")).expect("a move");
+                    std::os::unix::fs::symlink(dir.join("other"), script).expect("a link");
+                },
+                "is not a regular file",
+            ),
+            (
+                "an output that is there",
+                good,
+                |dir| std::fs::create_dir(dir.join("signed")).expect("a directory"),
+                "",
+            ),
+        ];
+        for (name, line, change, why) in cases {
+            let (dir, _) = payload(&script(&line));
+            change(dir.path());
+            let done = run(dir.path());
+            let said = String::from_utf8_lossy(&done.stderr);
+            assert!(!done.status.success(), "{name} passes");
+            assert!(said.contains(why), "{name}: {said}");
+            assert!(
+                !dir.path().join("signed/tadoru-install.sh").exists(),
+                "{name}: a copy is there"
+            );
+        }
+    }
+
+    /// An openssl that prints a public key and then fails stops the script: nothing is copied, and the
+    /// private key goes.
+    #[test]
+    fn an_openssl_that_fails_after_the_public_key_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        if !openssl() {
+            return;
+        }
+        let (dir, _) = payload(&script(&pinned(RELEASE)));
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).expect("bin");
+        let fake = bin.join("openssl");
+        let text = "#!/bin/sh\nPATH=${PATH#*:}\n[ \"$1\" = pkey ] || exec openssl \"$@\"\nopenssl \"$@\"\nexit 1\n";
+        std::fs::write(&fake, text).expect("an openssl");
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("its mode");
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").expect("a PATH")
+        );
+        let done = command(dir.path())
+            .env("PATH", path)
+            .output()
+            .expect("sh runs");
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert_eq!(done.status.code(), Some(1), "{said}");
+        assert!(said.contains("openssl gave no public key"), "{said}");
+        assert!(
+            files(&dir.path().join("signed")).is_empty(),
+            "a copy is there"
+        );
+        assert!(files(&dir.path().join("tmp")).is_empty(), "a file stays");
+    }
+
+    /// The signed copy stays in the two jobs that make it: no step of a test job uploads or caches a
+    /// file or hands an output on, and no other job names the copy. The script and the payload of
+    /// `build` are what `publish` uploads.
+    #[test]
+    fn no_job_hands_the_copy_or_its_key_on() {
+        let mut makers = Vec::new();
+        for (name, job) in super::jobs(&release_workflow()) {
+            if !job.contains("signed-copy.sh") && !job.contains("release-signed") {
+                continue;
+            }
+            for word in [
+                "upload-artifact",
+                "actions/cache",
+                "GITHUB_OUTPUT",
+                "\n    outputs:",
+                "secrets.",
+            ] {
+                assert!(!job.contains(word), "the job {name} has {word}");
+            }
+            let made: Vec<String> = steps(&job)
+                .into_iter()
+                .filter(|step| step.contains("signed-copy.sh"))
+                .collect();
+            assert_eq!(
+                made,
+                [
+                    "name: Sign a copy of the payload\n        run: packaging/release/signed-copy.sh \"$RUNNER_TEMP/release-payload\" \"$RUNNER_TEMP/release-signed\"\n"
+                ],
+                "{name}"
+            );
+            makers.push(name);
+        }
+        assert_eq!(makers, ["unit", "installer"]);
+        assert!(test_jobs().iter().any(|(name, _)| name == "unit"));
+    }
+
+    /// The jobs read these words of the install script, and `signed-copy.sh` its line of the
+    /// release key: it runs here on the script of the repository, as in the two jobs, and the copy must
+    /// name a key that made the signature. A change there fails here, not at the next release.
+    #[test]
+    fn the_install_script_has_the_words_that_the_test_jobs_read() {
+        let script = packaged("tadoru-install.sh");
+        let lines = |start: &str| {
+            script
+                .lines()
+                .filter(|line| line.trim_start().starts_with(start))
+                .collect::<Vec<_>>()
+        };
+        let [line] = lines("release_key=")[..] else {
+            panic!("the install script does not set release_key once");
+        };
+        assert!(
+            line.starts_with("\trelease_key=\"")
+                && line.ends_with('"')
+                && line.matches('"').count() == 2,
+            "the line of the release key has another form: {line}"
+        );
+        // The keys of the script are the ones of the repository. The jobs replace the first one in their
+        // copy, so no job finds a script that refuses each real release.
+        for (name, file) in [
+            ("release_key", "release-key.pem"),
+            ("standby_key", "release-key-standby.pem"),
+        ] {
+            let pem = packaged(file);
+            let key = pem.lines().nth(1).expect("the key");
+            assert_eq!(
+                lines(&format!("{name}=")),
+                [format!("\t{name}=\"{key}\"")],
+                "the script does not hold the key of packaging/{file}"
+            );
+        }
+        for words in [
+            "say \"signature: the release key signed SHA256SUMS\"",
+            "say \"signature: not checked, because $1.",
+            "signature_unchecked \"openssl is not installed\"",
+            "signature_unchecked \"the openssl of this machine is older than 3.0\"",
+            "fail 4 \"SHA256SUMS.sig of $tag is not a signature of SHA256SUMS by a release key of this script.\"",
+        ] {
+            assert!(script.contains(words), "the install script lacks `{words}`");
+        }
+        if !openssl() {
+            return;
+        }
+        let (dir, _) = payload(&script);
+        let done = run(dir.path());
+        assert!(
+            done.status.success(),
+            "signed-copy.sh refuses the install script: {}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+        let key = line
+            .trim_start_matches("\trelease_key=\"")
+            .trim_end_matches('"');
+        key_of_the_copy(&dir.path().join("signed"), &script, key);
     }
 }
 

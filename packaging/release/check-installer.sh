@@ -3,14 +3,19 @@
 # Runs the install script of a release payload in one fresh image, and checks what it refuses there.
 # The job `installer` of `.github/workflows/release.yml` runs it for each row of its table.
 #
-#   packaging/release/check-installer.sh PAYLOAD VERSION ARCH IMAGE EXPECT LACKS
+#   packaging/release/check-installer.sh PAYLOAD SCRIPT VERSION ARCH IMAGE EXPECT LACKS
 #
-# PAYLOAD is the checked payload, VERSION its version, and ARCH `amd64` or `arm64`, the machine that
-# runs this. IMAGE is an image by its digest. LACKS is the tools of the script that the image lacks,
-# in the order of `tools` below, with commas, or `-` for none. EXPECT is one of these:
+# PAYLOAD is a signed copy of the checked payload, and SCRIPT the install script that carries the
+# public key of that signature, both as `signed-copy.sh` makes them. VERSION is the version of the
+# payload, and ARCH `amd64` or `arm64`, the machine that runs this. IMAGE is an image by its digest.
+# LACKS is the tools of the script that the image lacks, in the order of `tools` below, with commas,
+# or `-` for none. EXPECT is one of these:
 #
 #   glibc-N   The image has glibc N, and every check of the fetch passes. A container has no systemd,
-#             so the script still refuses the init system and a missing systemctl.
+#             so the script still refuses the init system and a missing systemctl. Where the openssl
+#             of the image can check an Ed25519 signature, the script must check it and say so. Where
+#             the image has no openssl, or one before 3.0, the script must name that reason and say
+#             that it checked nothing. An openssl that does not work fails the row.
 #   musl      The script stops at the C library.
 #   32-bit    A 32-bit arm image, under emulation: the script stops at the machine.
 #
@@ -24,13 +29,14 @@ fail() {
 	exit 1
 }
 
-image=${4:-}
-[ $# -eq 6 ] || fail "usage: check-installer.sh PAYLOAD VERSION ARCH IMAGE EXPECT LACKS"
+image=${5:-}
+[ $# -eq 7 ] || fail "usage: check-installer.sh PAYLOAD SCRIPT VERSION ARCH IMAGE EXPECT LACKS"
 payload=$1
-version=$2
-arch=$3
-expect=$5
-lacks=$6
+script=$2
+version=$3
+arch=$4
+expect=$6
+lacks=$7
 
 case "$image" in
 *@sha256:*) ;;
@@ -55,7 +61,7 @@ trap 'rm -rf -- "$out"' EXIT
 # in_image COMMAND ARG...: one command in a new container of the image.
 in_image() {
 	timeout 300 docker run --rm --network none --platform "$platform" \
-		-v "$payload:/payload:ro" "$image" "$@" </dev/null
+		-v "$payload:/payload:ro" -v "$script:/tadoru-install.sh:ro" "$image" "$@" </dev/null
 }
 
 # A registry can fail for a moment, so the pull gets three tries.
@@ -80,7 +86,7 @@ run_script() {
 	code=0
 	# The shell of the image expands the text.
 	# shellcheck disable=SC2016
-	in_image sh -c 'sh /payload/tadoru-install.sh "$@"
+	in_image sh -c 'sh /tadoru-install.sh "$@"
 code=$?
 for path in /tmp/* /usr/bin/tadoru /usr/bin/tadoru.new /etc/tadoru /var/lib/tadoru /etc/systemd/system/tadoru.service; do
 	if [ -e "$path" ]; then echo "left: $path"; fi
@@ -125,6 +131,24 @@ no_systemctl="a tool of the install is missing: systemctl (systemd)."
 
 case "$expect" in
 glibc-*)
+	# -rawin came with OpenSSL 3.0. Without it, openssl signs and checks no file with Ed25519. Each
+	# version names -sigfile, so a help without it is an error, such as the one of a missing library.
+	# The shell of the image expands the text.
+	# shellcheck disable=SC2016
+	state=$(in_image sh -c 'if ! command -v openssl >/dev/null 2>&1; then echo missing; exit 0; fi
+help=$(openssl pkeyutl -help 2>&1) || :
+case "$help" in
+*-sigfile*-rawin* | *-rawin*-sigfile*) echo new ;;
+*-sigfile*) echo old ;;
+*) echo broken ;;
+esac') || fail "the shell of the image failed"
+	case "$state" in
+	new) signature="signature: the release key signed SHA256SUMS" ;;
+	old) signature="signature: not checked, because the openssl of this machine is older than 3.0" ;;
+	missing) signature="signature: not checked, because openssl is not installed" ;;
+	broken) fail "the openssl of the image does not work: its help for pkeyutl does not name -sigfile" ;;
+	*) fail "the image says '$state' for its openssl" ;;
+	esac
 	run_script --check-only
 	refused "$no_systemd" "$no_systemctl"
 	for text in \
@@ -135,6 +159,7 @@ glibc-*)
 		"paths: owned by root" \
 		"existing install: none" \
 		"version: $version" \
+		"$signature" \
 		"SHA256SUMS: one line names $archive" \
 		"checksum: $archive matches SHA256SUMS" \
 		"archive: the four files of a release" \

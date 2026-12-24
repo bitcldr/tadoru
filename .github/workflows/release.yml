@@ -923,13 +923,42 @@ jobs:
             "$RUNNER_TEMP/release-archive" >> "$GITHUB_ENV"
           cmp -- packaging/tadoru-install.sh "$RUNNER_TEMP/release-payload/tadoru-install.sh"
 
-      # The install script of the payload, with the payload as its release: its checks, then the
-      # installer and the binary of the archive, through sudo. The temporary directory of the script
-      # is the one of the runner, which runs programs.
+      # The job `sign` did not run yet, and it needs this job. So this job signs a copy of the
+      # payload with a key that it makes and removes, and the copy of the install script names that
+      # key in place of the release key. No step uploads either copy.
+      - name: Sign a copy of the payload
+        run: packaging/release/signed-copy.sh "$RUNNER_TEMP/release-payload" "$RUNNER_TEMP/release-signed"
+
+      # The published script takes no signature but the one of its own keys: with the signed copy as
+      # its release, it stops at the signature with exit code 4, before it installs anything.
+      - name: The published script refuses the key of this job
+        run: |
+          set -euo pipefail
+          code=0
+          TMPDIR="$RUNNER_TEMP" sh "$RUNNER_TEMP/release-payload/tadoru-install.sh" --from "$RUNNER_TEMP/release-signed/release" --version "$VERSION" \
+            > "$RUNNER_TEMP/refused.out" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/refused.out"
+          [ "$code" = 4 ] || {
+            echo "the published script exited $code, not 4, for a signature by another key" >&2
+            exit 1
+          }
+          grep -qE '^tadoru-install: SHA256SUMS\.sig of .* is not a signature of SHA256SUMS by a release key of this script\.$' "$RUNNER_TEMP/refused.out" || {
+            echo "the published script did not refuse the signature" >&2
+            exit 1
+          }
+
+      # The signed copy of the script, with the signed copy of the payload as its release: its
+      # checks, then the installer and the binary of the archive, through sudo. The temporary
+      # directory of the script is the one of the runner, which runs programs.
       - name: Install it
         run: |
           set -euo pipefail
-          TMPDIR="$RUNNER_TEMP" sh "$RUNNER_TEMP/release-payload/tadoru-install.sh" --from "$RUNNER_TEMP/release-payload" --version "$VERSION"
+          TMPDIR="$RUNNER_TEMP" sh "$RUNNER_TEMP/release-signed/tadoru-install.sh" --from "$RUNNER_TEMP/release-signed/release" --version "$VERSION" \
+            | tee "$RUNNER_TEMP/install.out"
+          grep -qx 'tadoru-install: signature: the release key signed SHA256SUMS' "$RUNNER_TEMP/install.out" || {
+            echo "the script did not check the signature" >&2
+            exit 1
+          }
 
       - name: Running it twice is safe
         run: sudo "$ARCHIVE_DIR/install.sh" --binary "$ARCHIVE_DIR/tadoru"
@@ -1139,14 +1168,14 @@ jobs:
             }
           done
 
-      # The script of the payload again, with --start. The same version is installed, so it
+      # The signed copy again, with --start. The same version is installed, so it
       # installs nothing: it enables and starts the service, waits for tadoru health as root, and
       # checks that the process runs the installed binary, all on a real systemd. A failure prints
       # the log.
       - name: Start the service
         run: |
           set -euo pipefail
-          TMPDIR="$RUNNER_TEMP" sh "$RUNNER_TEMP/release-payload/tadoru-install.sh" --from "$RUNNER_TEMP/release-payload" --version "$VERSION" --start \
+          TMPDIR="$RUNNER_TEMP" sh "$RUNNER_TEMP/release-signed/tadoru-install.sh" --from "$RUNNER_TEMP/release-signed/release" --version "$VERSION" --start \
             | tee "$RUNNER_TEMP/start.out"
           served="tadoru-install: served: the process [0-9]* runs /usr/bin/tadoru, tadoru $VERSION"
           grep -qx "$served" "$RUNNER_TEMP/start.out" || {
@@ -1402,9 +1431,9 @@ jobs:
           fi
           echo "resolution works without the family, which is why the unit refuses it"
 
-      # The removal by the script: the service stops, the binary and the unit go, and the roots,
-      # what the server wrote in them, and the account stay. Nothing removes those: the runner is
-      # new for each job and gone after it.
+      # The removal by the published script, which needs no release: the service stops, the binary
+      # and the unit go, and the roots, what the server wrote in them, and the account stay. Nothing
+      # removes those: the runner is new for each job and gone after it.
       - name: The script removes the service and keeps the roots
         run: |
           set -euo pipefail
@@ -1494,6 +1523,12 @@ jobs:
           packaging/release/unpack-payload.sh "$RUNNER_TEMP/release-payload" "$SHA" "$ARCH" \
             "$RUNNER_TEMP/release-archive" >> "$GITHUB_ENV"
 
+      # The job `sign` did not run yet, and it needs this job. So this job signs a copy of the
+      # payload with a key that it makes and removes, and the copy of the install script names that
+      # key in place of the release key. No step uploads either copy.
+      - name: Sign a copy of the payload
+        run: packaging/release/signed-copy.sh "$RUNNER_TEMP/release-payload" "$RUNNER_TEMP/release-signed"
+
       # Every row runs, also after one that failed, so one run names each image that changed.
       - name: Check each image
         run: |
@@ -1503,7 +1538,8 @@ jobs:
           while read -r runner image expect lacks; do
             [ "$runner" = "$ARCH" ] || continue
             rows=$((rows + 1))
-            packaging/release/check-installer.sh "$RUNNER_TEMP/release-payload" "$VERSION" "$ARCH" \
+            packaging/release/check-installer.sh "$RUNNER_TEMP/release-signed/release" \
+              "$RUNNER_TEMP/release-signed/tadoru-install.sh" "$VERSION" "$ARCH" \
               "$image" "$expect" "$lacks" < /dev/null || {
               echo "::error::the check of $image failed, see the line above"
               failed=1
@@ -1527,7 +1563,8 @@ jobs:
             echo "::error::the kernel does not hold the emulator of 32-bit arm"
             exit 1
           }
-          packaging/release/check-installer.sh "$RUNNER_TEMP/release-payload" "$VERSION" "$ARCH" \
+          packaging/release/check-installer.sh "$RUNNER_TEMP/release-signed/release" \
+            "$RUNNER_TEMP/release-signed/tadoru-install.sh" "$VERSION" "$ARCH" \
             "$ARM_IMAGE" 32-bit systemctl || {
             echo "::error::the check of $ARM_IMAGE failed, see the line above"
             exit 1
