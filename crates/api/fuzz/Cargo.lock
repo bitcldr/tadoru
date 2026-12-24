@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "api"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "arc-swap",
  "axum",
@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "blocklist"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "blake3",
  "dns-proto",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "blocklist-sources"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "arc-swap",
  "blake3",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "cert-files"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aes",
  "cbc",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "config"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "arc-swap",
  "blake3",
@@ -596,7 +596,7 @@ dependencies = [
 
 [[package]]
 name = "dns-proto"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "thiserror",
 ]
@@ -649,7 +649,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "file-io"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "thiserror",
  "toml",
@@ -901,7 +901,7 @@ dependencies = [
 
 [[package]]
 name = "http3-quic"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "bytes",
  "h3",
@@ -1213,7 +1213,7 @@ checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
 
 [[package]]
 name = "outbound"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "base64",
  "tadoru-core",
@@ -1340,7 +1340,7 @@ dependencies = [
 
 [[package]]
 name = "query-log"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "dns-proto",
  "metrics",
@@ -1776,7 +1776,7 @@ dependencies = [
 
 [[package]]
 name = "settings"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "arc-swap",
  "blake3",
@@ -1866,7 +1866,7 @@ dependencies = [
 
 [[package]]
 name = "sqlite-base"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "rusqlite",
  "rustix",
@@ -1886,7 +1886,7 @@ dependencies = [
 
 [[package]]
 name = "state"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "argon2",
  "base64",
@@ -1947,7 +1947,7 @@ checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
 
 [[package]]
 name = "tadoru-core"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "argon2",
  "dns-proto",
@@ -2520,7 +2520,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zone"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "blake3",
  "dns-proto",
@@ -2530,7 +2530,7 @@ dependencies = [
 
 [[package]]
 name = "zone-store"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "arc-swap",
  "blake3",
