@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use super::fault_tests::{
     RAW_VALUE, attach_again, frames_under, job_file, raw_value_under, step_until_job, synced,
 };
-use super::finish_tests::{ask, dirt, open_gate, records, shut_gate, until_done, with_rows};
+use super::finish_tests::{
+    ask, ask_both, dirt, open_gate, records, shut_gate, until_done, with_rows,
+};
 use super::months_tests::{daily_days, daily_name_keys, months_done, with_daily};
 use super::rewrite_tests::{cleared, stalled, tick_until};
 use super::walk_tests::{Cleared as Gone, Needles, walk};
@@ -339,11 +341,7 @@ fn a_start_after_step_4_counts_the_next_hour_with_no_name_and_no_device() {
     drop(control);
     let mut run = with_next_hour();
     let at = run.flow().shared().clock.wall_ms();
-    let tickets = [Column::Name, Column::Client].map(|column| {
-        run.flow()
-            .redact(column, true, "admin", at, PATIENCE)
-            .unwrap()
-    });
+    let tickets = ask_both(&run, at, (Column::Name, true), (Column::Client, true));
     assert_eq!(tickets[0].job, tickets[1].job);
     let job = step_until_job(&run, "the end of step 4", cleared);
     assert_eq!(job.boundary.unwrap().due.map(|due| due.hour), Some(NOW));

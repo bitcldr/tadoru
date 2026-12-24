@@ -19,7 +19,7 @@ use super::rewrite_tests::{cleared, stalled, tick_until};
 use super::{Cleared, JOB_FILE, Outcome, Ticket, job_bytes};
 use crate::Column;
 use crate::durable::Step;
-use crate::flow::testing::{NOW, PATIENCE, Run, free, send, taken};
+use crate::flow::testing::{NOW, PATIENCE, Run, free, send, taken, until};
 use crate::frame::{Job, Request};
 use crate::part::{Redaction, hooks, read_redactions};
 
@@ -153,6 +153,42 @@ pub(super) fn ask(run: &Run, who: &str) -> Ticket {
     run.flow()
         .redact(Column::Name, false, who, NOW, PATIENCE)
         .unwrap()
+}
+
+/// The tickets of two requests of `admin` at `at` that share one job: `first`, then `second`, each
+/// a column and whether it purges. No job runs in `run` yet. A request joins a job only before the
+/// end of its step 2, which can come before the caller of the first request makes its second one.
+/// So the writer stands before the write of the first request until the second one waits. Its next
+/// turn takes the requests that wait before it takes a step of the job.
+pub(super) fn ask_both(
+    run: &Run,
+    at: i64,
+    first: (Column, bool),
+    second: (Column, bool),
+) -> [Ticket; 2] {
+    let shared = Arc::clone(run.flow().shared());
+    let stands = Arc::new(AtomicBool::new(false));
+    shared.redaction_hooks.before_write.set({
+        let (shared, stands) = (Arc::clone(&shared), Arc::clone(&stands));
+        move || {
+            stands.store(true, Ordering::Release);
+            until("the second request waits", || {
+                shared.lock().redaction.waiting()
+            });
+        }
+    });
+    let asker = std::thread::spawn(move || super::ask(&shared, first, ("admin", at), PATIENCE));
+    until("the writer stands before the first write", || {
+        stands.load(Ordering::Acquire)
+    });
+    let (column, purge) = second;
+    let second = run
+        .flow()
+        .redact(column, purge, "admin", at, PATIENCE)
+        .unwrap();
+    let first = asker.join().unwrap().unwrap();
+    assert_eq!(first.job, second.job, "the second request joins the job");
+    [first, second]
 }
 
 /// Where `ticket` stands in the board of `run`, with no wait and no look at the records.

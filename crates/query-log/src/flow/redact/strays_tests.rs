@@ -13,8 +13,8 @@ use rustix::io::Errno;
 
 use super::fault_tests::{attach_again, fired, job_file, later_frame, step_until_job, synced};
 use super::finish_tests::{
-    ask, board, capture, dirt, logged, open_gate, part_file, plant, records, stalled_in_step_5,
-    until_done, with_rows,
+    ask, ask_both, board, capture, dirt, logged, open_gate, part_file, plant, records,
+    stalled_in_step_5, until_done, with_rows,
 };
 use super::months_tests::{daily_name_keys, months_done, with_daily};
 use super::rewrite_tests::{cleared, sealed, stalled, tick_until, with_flushes};
@@ -297,11 +297,7 @@ fn step_5_deletes_a_file_that_a_start_set_aside() {
 #[test]
 fn the_names_of_300_files_go_on_one_record() {
     let mut run = with_rows();
-    let first = ask(&run, "admin");
-    let second = run
-        .flow()
-        .redact(Column::Client, false, "admin", NOW, PATIENCE)
-        .unwrap();
+    let [first, second] = ask_both(&run, NOW, (Column::Name, false), (Column::Client, false));
     step_until_job(&run, "the end of step 4", cleared);
     assert!(run.stop());
     let aside = run.telemetry().join("set-aside");
@@ -315,11 +311,7 @@ fn the_names_of_300_files_go_on_one_record() {
     run.until_started();
     open_gate(&run);
     until_done(&run, first);
-    let job = if second.job == first.job {
-        None
-    } else {
-        Some(until_done(&run, second))
-    };
+    until_done(&run, second);
     let deleted = deleted_of(&run, first.job);
     assert_eq!(files_in(&deleted), 300, "{deleted:?}");
     assert_eq!(deleted.last().unwrap(), "+46");
@@ -331,13 +323,12 @@ fn the_names_of_300_files_go_on_one_record() {
         deleted.contains(&"set-aside/\u{fffd}\u{fffd}#fffe".to_owned()),
         "{deleted:?}"
     );
-    for record in records(&run)
-        .iter()
-        .filter(|record| record.job == first.job)
-    {
+    let records = records(&run);
+    assert_eq!(records.len(), 2, "{records:?}");
+    for record in &records {
+        assert_eq!(record.job, first.job, "{record:?}");
         assert_eq!(record.deleted.is_some(), record.request == 0, "{record:?}");
     }
-    assert_eq!(job.is_some(), second.job != first.job);
     let text: String = rusqlite::Connection::open(part_file(&run))
         .unwrap()
         .query_row(
