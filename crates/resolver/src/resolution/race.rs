@@ -638,4 +638,4 @@ fn take(judged: &mut Vec<(Entrant, Path)>, entrant: Entrant) -> Option<Path> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

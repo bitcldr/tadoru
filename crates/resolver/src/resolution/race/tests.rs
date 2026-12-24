@@ -200,7 +200,7 @@ fn a_judgement_is_never_the_answer() {
 }
 
 /// The tests of the race itself, with servers on loopback that answer after a delay.
-mod racing {
+pub(in crate::resolution) mod racing {
     use dns_proto::{Class, Question};
     use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle, PrometheusRecorder};
 
@@ -210,7 +210,7 @@ mod racing {
     use crate::scripted::{Act, Over, Scripted};
     use crate::telemetry::{UPSTREAM_CHOSEN, UPSTREAM_QUERIES, UPSTREAM_RETRIES};
 
-    fn question() -> Question<'static> {
+    pub(in crate::resolution) fn question() -> Question<'static> {
         Question {
             name: Name::from_text("example.com.").unwrap(),
             qtype: RecordType::A,
@@ -227,13 +227,13 @@ mod racing {
         Scripted::serve_after(Box::new(script), Duration::from_millis(delay)).await
     }
 
-    fn answer(last: u8) -> Act {
+    pub(in crate::resolution) fn answer(last: u8) -> Act {
         Act::Answer([192, 0, 2, last])
     }
 
     /// A server that does `act` to each datagram once the test opens its gate, and answers
     /// over TCP at once.
-    async fn gated(act: Act) -> Scripted {
+    pub(in crate::resolution) async fn gated(act: Act) -> Scripted {
         let script = move |over: Over, _: usize, _: bool| match over {
             Over::Udp => act,
             Over::Tcp => Act::Answer([192, 0, 2, 99]),
@@ -242,7 +242,7 @@ mod racing {
     }
 
     /// `running`, which must end within 10 s. Past that the test fails, rather than hangs.
-    async fn within<F: Future>(running: F) -> F::Output {
+    pub(in crate::resolution) async fn within<F: Future>(running: F) -> F::Output {
         tokio::time::timeout(Duration::from_secs(10), running)
             .await
             .expect("the race moves within 10 s")
@@ -261,7 +261,7 @@ mod racing {
 
     /// A health where each upstream has a sample, the first the fastest, so a turn of the
     /// counter at 0 is a turn of the fastest and the order is the order of the list.
-    fn sampled(upstreams: &[Upstream]) -> UpstreamHealth {
+    pub(in crate::resolution) fn sampled(upstreams: &[Upstream]) -> UpstreamHealth {
         let health = UpstreamHealth::new(upstreams);
         for (n, upstream) in upstreams.iter().enumerate() {
             let millis = 10 * (u64::try_from(n).unwrap() + 1);
@@ -272,14 +272,14 @@ mod racing {
         health
     }
 
-    fn recorder() -> (PrometheusRecorder, PrometheusHandle) {
+    pub(in crate::resolution) fn recorder() -> (PrometheusRecorder, PrometheusHandle) {
         let recorder = PrometheusBuilder::new().build_recorder();
         let handle = recorder.handle();
         (recorder, handle)
     }
 
     /// The sum of every series of `name` that the recorder of the test holds.
-    fn count(handle: &PrometheusHandle, name: &str) -> u64 {
+    pub(in crate::resolution) fn count(handle: &PrometheusHandle, name: &str) -> u64 {
         handle
             .render()
             .lines()
@@ -289,7 +289,7 @@ mod racing {
     }
 
     /// The last octet of the address that a candidate answers.
-    fn answered_by(candidate: &Candidate) -> u8 {
+    pub(in crate::resolution) fn answered_by(candidate: &Candidate) -> u8 {
         match &candidate.reply.answers[0].rdata {
             dns_proto::RData::A(address) => address.octets()[3],
             other => panic!("not an address: {other:?}"),

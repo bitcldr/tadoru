@@ -4,8 +4,8 @@
 //! order between the two and no rule of its own: it does not rank a failure, holds no budget and
 //! counts nothing.
 
-use crate as resolver;
-use resolver::{Candidate, Entrant, Path, Race};
+use super::race::{Candidate, Entrant, Race};
+use crate::path::Path;
 use std::collections::VecDeque;
 use std::pin::Pin;
 
@@ -123,3 +123,6 @@ pub async fn pick_in_race<J: RaceJudge + Sync>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
