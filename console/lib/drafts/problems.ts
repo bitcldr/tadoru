@@ -1,12 +1,12 @@
 // The entry of a list of tables that a refusal of the server names, in
 // blocking.toml or in clients.toml. A place names the entry at that place of
-// the sent list, such as source[2].url or client[1].subnets. The server names
-// a place only where its parser refuses a key or a value. A group of
-// clients.toml can also go by its name, such as group.kids.sources, and the
-// name is unique in the list. A rule of the server names the member
-// alone, such as url, or the list alone, such as source. Those give null
-// here, and the screen shows them above the list with the words of the
-// server.
+// the sent list, such as source[2].url or client[1].subnets. The parser of the
+// server names each entry by its place. The rules of the server name an entry
+// of source, regex, client and group by its place or its name, such as
+// group.kids.sources, and the name is unique in the list. They name an entry of
+// block or allow by its list alone, such as block. That gives null here, and so
+// does a refusal of a whole list, such as source. The screen shows it above the
+// list with the words of the server.
 
 import type { Problem } from "../api/problem.ts"
 import type { Keyed } from "./list-changes.ts"

@@ -55,6 +55,11 @@ test("entryOfProblem gives null for a member alone, a list alone, and a place pa
   assert.equal(entryOfProblem({}, SENT, "blocking.toml"), null)
 })
 
+test("entryOfProblem gives null for a refused name of block, which the server names by its list alone", () => {
+  const sent = { block: [{ key: "b-1", entry: { name: "bad..name" } }] }
+  assert.equal(entryOfProblem({ setting: "block", file: FILE }, sent, "blocking.toml"), null)
+})
+
 test("entryOfProblem gives null for a list that the screen did not send", () => {
   assert.equal(entryOfProblem({ setting: "block[0].name", file: FILE }, SENT, "blocking.toml"), null)
 })

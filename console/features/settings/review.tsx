@@ -10,6 +10,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import { useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
+import { CheckWarnings, WarningCount } from "@/components/forms/check-warnings"
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { ValueView } from "@/features/settings/value"
@@ -68,7 +69,9 @@ const TONES: Record<CheckTone, { icon: RemixiconComponentType; color: string }> 
 // value. A setting that applies only after a restart says so in its row, and
 // the line of restartPhrase is above the list. As it opens, the review sends
 // the dry run of the server, and shows its answer above the list: a refused
-// setting shows the words of the server under its row. The answer never locks
+// setting shows the words of the server under its row. An accepted change shows
+// what the server warns of in the file below the list, and a line above the list
+// counts it. The answer never locks
 // "Save changes", which sends one PATCH. The review opens
 // from the save bar, not from a form, so "Back" closes the drawer and the
 // draft stays on the page. While the save runs, the review says "Saving",
@@ -145,6 +148,7 @@ export function Review(props: ReviewProps) {
                   {cause.detail ? <p>{cause.detail}</p> : null}
                 </div>
               ) : null}
+              {check?.kind === "accepted" ? <WarningCount warnings={check.warnings} /> : null}
             </div>
             {shown ? <ProblemLines problem={shown} /> : null}
             {/* Why "Save changes" waits, above the list, so it is in view. */}
@@ -155,6 +159,7 @@ export function Review(props: ReviewProps) {
             )}
             {restart ? <p className="text-sm">{t(restart.key, restart.values)}</p> : null}
             <ReviewTable file={file} fields={fields} changes={changes} check={check} />
+            {check?.kind === "accepted" ? <CheckWarnings warnings={check.warnings} /> : null}
           </FormDrawerBody>
           <FormDrawerFooter {...reviewFooter(saving)}>
             <FormDrawerCancel word="back" />

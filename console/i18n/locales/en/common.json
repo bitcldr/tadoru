@@ -265,6 +265,10 @@
       "stale": "Another change came first. A save reads it again and keeps your changes on top of it.",
       "waits_one": "After this save, {{count, number}} setting waits for a restart of the server.",
       "waits": "After this save, {{count, number}} settings wait for a restart of the server.",
+      "warns_one": "After this save, the server gives {{count, number}} warning. It is below the changes.",
+      "warns": "After this save, the server gives {{count, number}} warnings. They are below the changes.",
+      "warnings": "Warnings of the server",
+      "warningsCut": "The server has more warnings than it lists, so some about this page can be missing.",
       "named": "{{label}}: {{detail}}"
     },
     "savedAs": "Changes saved as revision {{revision}}",

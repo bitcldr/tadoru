@@ -34,6 +34,8 @@ const PASSED: CheckedChange = {
   warnings: [],
 }
 
+const NONE = { words: [], cut: false }
+
 function passed(extra: Partial<CheckedChange> = {}): Result<CheckedChange> {
   return { ok: true, data: { ...PASSED, ...extra }, etag: undefined }
 }
@@ -176,7 +178,10 @@ test("closeCheck turns the refused field of the check into the refusal of the fo
   const before = { field: "forwarders", problem: INVALID }
   const noField: CheckRun = { ...run, check: { kind: "refused", field: null, problem: INVALID, provisional: false } }
   assert.equal(closeCheck(noField, before).refusal, before)
-  const accepted: CheckRun = { ...run, check: { kind: "accepted", provisional: false, already: null, waits: [] } }
+  const accepted: CheckRun = {
+    ...run,
+    check: { kind: "accepted", provisional: false, already: null, waits: [], warnings: NONE },
+  }
   assert.equal(closeCheck(accepted, null).refusal, null)
 })
 
@@ -199,7 +204,13 @@ test("checkSignal has the deadline of one try of a save, and follows each signal
 })
 
 test("a passed change is accepted, with no earlier revision and no restart", () => {
-  assert.deepEqual(checkOutcome("server", passed()), { kind: "accepted", provisional: false, already: null, waits: [] })
+  assert.deepEqual(checkOutcome("server", passed()), {
+    kind: "accepted",
+    provisional: false,
+    already: null,
+    waits: [],
+    warnings: NONE,
+  })
 })
 
 test("results_owed makes an accepted check provisional", () => {
@@ -210,12 +221,52 @@ test("results_owed makes an accepted check provisional", () => {
 
 test("waits_for_restart gives the settings that wait", () => {
   const check = checkOutcome("node", passed({ waits_for_restart: ["udp_workers"] }))
-  assert.deepEqual(check, { kind: "accepted", provisional: false, already: null, waits: ["udp_workers"] })
+  assert.deepEqual(check, {
+    kind: "accepted",
+    provisional: false,
+    already: null,
+    waits: ["udp_workers"],
+    warnings: NONE,
+  })
+})
+
+const MORE =
+  "6 more warnings about zone transfers, catalog zones, NOTIFY and forwarded updates are not listed one by one. Fix the ones above first"
+const WARNINGS: CheckedChange["warnings"] = [
+  { file: "zones/home/zone.toml", code: "transfer_wide_network", detail: "a wide network" },
+  { file: "server.toml", code: "more", detail: MORE },
+  { file: "server.toml", code: "zone_reach_default", detail: "Zones take the default." },
+  { file: "node.toml", code: "exposure_private_range", detail: "allow_recursion allows 10.0.0.0/8" },
+]
+
+function warningsOf(file: "server" | "node" | "blocking") {
+  const check = checkOutcome(file, passed({ warnings: WARNINGS }))
+  return check?.kind === "accepted" ? check.warnings : null
+}
+
+test("an accepted check keeps the warnings of the file of its form, as sentences", () => {
+  assert.deepEqual(warningsOf("node")?.words, ["allow_recursion allows 10.0.0.0/8."])
+  assert.deepEqual(warningsOf("server")?.words, ["Zones take the default."])
+})
+
+test("a cut list of the server says so for server.toml and node.toml, and never for blocking.toml", () => {
+  assert.equal(warningsOf("server")?.cut, true)
+  assert.equal(warningsOf("node")?.cut, true)
+  assert.deepEqual(warningsOf("blocking"), NONE)
+  const whole = checkOutcome("node", passed({ warnings: WARNINGS.filter(({ code }) => code !== "more") }))
+  assert.equal(whole?.kind === "accepted" && whole.warnings.cut, false)
+})
+
+test("a server that sends no list of warnings gives none", () => {
+  const old: Partial<CheckedChange> = { ...PASSED }
+  delete old.warnings
+  const check = checkOutcome("node", { ok: true, data: old as CheckedChange, etag: undefined })
+  assert.deepEqual(check?.kind === "accepted" && check.warnings, NONE)
 })
 
 test("a key that names an applied change gives the revision of that save", () => {
   const check = checkOutcome("server", passed({ unchanged: true, command: "api:1", revision: 42 }))
-  assert.deepEqual(check, { kind: "accepted", provisional: false, already: 42, waits: [] })
+  assert.deepEqual(check, { kind: "accepted", provisional: false, already: 42, waits: [], warnings: NONE })
   // Unchanged with no command writes what runs, and names no earlier save.
   const same = checkOutcome("server", passed({ unchanged: true }))
   assert.equal(same?.kind === "accepted" && same.already, null)
@@ -338,14 +389,14 @@ test("checkLines gives the answer, then the line of a provisional answer", () =>
   const keys = (check: Check | null) => checkLines(check, 2).map((line) => `${line.tone} ${line.phrase.key}`)
   assert.deepEqual(keys(null), [])
   assert.deepEqual(keys({ kind: "checking" }), ["busy settings.check.checking"])
-  assert.deepEqual(keys({ kind: "accepted", provisional: false, already: null, waits: [] }), [
+  assert.deepEqual(keys({ kind: "accepted", provisional: false, already: null, waits: [], warnings: NONE }), [
     "pine settings.check.accepted",
   ])
-  assert.deepEqual(keys({ kind: "accepted", provisional: true, already: null, waits: [] }), [
+  assert.deepEqual(keys({ kind: "accepted", provisional: true, already: null, waits: [], warnings: NONE }), [
     "pine settings.check.accepted",
     "ochre settings.check.provisional",
   ])
-  assert.deepEqual(keys({ kind: "accepted", provisional: false, already: 42, waits: [] }), [
+  assert.deepEqual(keys({ kind: "accepted", provisional: false, already: 42, waits: [], warnings: NONE }), [
     "pine settings.check.already",
   ])
   assert.deepEqual(keys({ kind: "refused", field: null, problem, provisional: true }), [
@@ -358,7 +409,13 @@ test("checkLines gives the answer, then the line of a provisional answer", () =>
 
 test("restartLine and waitsForRestart take the list of an accepted check of node.toml", () => {
   const changes = [change("udp_workers", true), change("metrics_listen", true), change("log_level")]
-  const accepted: Check = { kind: "accepted", provisional: false, already: null, waits: ["udp_workers"] }
+  const accepted: Check = {
+    kind: "accepted",
+    provisional: false,
+    already: null,
+    waits: ["udp_workers"],
+    warnings: NONE,
+  }
   assert.deepEqual(restartLine("node", accepted, changes), { key: "settings.check.waits", values: { count: 1 } })
   assert.equal(waitsForRestart("node", accepted, changes[0]!), true)
   // Turning metrics_listen on applies at once, so the server leaves it out.
@@ -376,7 +433,13 @@ test("restartLine and waitsForRestart take the list of an accepted check of node
 
 test("restartLine and waitsForRestart take the list of an accepted check of server.toml", () => {
   const changes = [change("retention_days", true), change("max_retries")]
-  const accepted: Check = { kind: "accepted", provisional: false, already: null, waits: ["retention_days"] }
+  const accepted: Check = {
+    kind: "accepted",
+    provisional: false,
+    already: null,
+    waits: ["retention_days"],
+    warnings: NONE,
+  }
   assert.deepEqual(restartLine("server", accepted, changes), { key: "settings.check.waits", values: { count: 1 } })
   assert.equal(waitsForRestart("server", accepted, changes[0]!), true)
   // A value set back to the one that the query log runs waits for nothing: the server gives an empty
@@ -463,7 +526,10 @@ test("shownProblem gives a refusal with no row in the list, and a failed check",
   assert.equal(shownProblem(noField, changes), INVALID)
   const failed: Check = { kind: "failed", problem: INVALID }
   assert.equal(shownProblem(failed, changes), INVALID)
-  assert.equal(shownProblem({ kind: "accepted", provisional: false, already: null, waits: [] }, changes), null)
+  assert.equal(
+    shownProblem({ kind: "accepted", provisional: false, already: null, waits: [], warnings: NONE }, changes),
+    null,
+  )
   assert.equal(shownProblem(null, changes), null)
 })
 

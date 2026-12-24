@@ -22,7 +22,8 @@ import type { SettingsFile } from "./fields.ts"
 // - accepted: the save passes every check that binds nothing. `already` is
 //   the revision of an earlier save of the same key, which the save gives
 //   again. `waits` names the settings that wait for a restart after the
-//   save, from the list of the server.
+//   save, from the list of the server. `warnings` holds what the server
+//   warns of in the file of the form (fileWarnings). A warning is no refusal.
 // - refused: the save meets the same refusal. `field` is the key of the
 //   setting that the server named, or null for a problem with no field of
 //   this form.
@@ -39,7 +40,7 @@ import type { SettingsFile } from "./fields.ts"
 // which the save tries first. The save can then answer otherwise.
 export type Check =
   | { kind: "checking" }
-  | { kind: "accepted"; provisional: boolean; already: number | null; waits: string[] }
+  | { kind: "accepted"; provisional: boolean; already: number | null; waits: string[]; warnings: FileWarnings }
   | { kind: "refused"; field: string | null; problem: Problem; provisional: boolean }
   | { kind: "unsettled"; problem: Problem }
   | { kind: "stale"; problem: Problem }
@@ -54,11 +55,17 @@ const STALE_REVISION = "/problems/stale-revision"
 // dry run.
 export function checkOutcome(file: SettingsFile, result: Result<CheckedChange>): CheckedState | null {
   if (result.ok) {
-    const { unchanged, command, revision, waits_for_restart: waits, results_owed: owed } = result.data
+    const { unchanged, command, revision, waits_for_restart: waits, results_owed: owed, warnings } = result.data
     // With a key, unchanged and a command mean that the key names a change
     // that the server applied. The save then gives that revision again.
     const already = unchanged && typeof command === "string" && typeof revision === "number" ? revision : null
-    return { kind: "accepted", provisional: owed === true, already, waits: waits ?? [] }
+    return {
+      kind: "accepted",
+      provisional: owed === true,
+      already,
+      waits: waits ?? [],
+      warnings: fileWarnings(`${file}.toml`, warnings),
+    }
   }
   const { problem } = result
   if (problem.status === 404 || problem.status === 405) return null
@@ -67,6 +74,27 @@ export function checkOutcome(file: SettingsFile, result: Result<CheckedChange>):
   if (!refuses(problem)) return { kind: "failed", problem }
   const field = problem.status === 422 ? (fieldOfProblem(file, problem)?.key ?? null) : null
   return { kind: "refused", field, problem, provisional: problem.results_owed === true }
+}
+
+// What the server warns of in one file: `words` holds each warning as a
+// sentence, and `cut` is true where the server left warnings out of its list, so
+// some of this file can be missing.
+export type FileWarnings = { words: string[]; cut: boolean }
+
+// The warnings of one file, such as node.toml. The answer holds the warnings of
+// the whole configuration, so those of another file stay out. The entry `more`
+// counts the warnings past the cap of the server, of any file. Its words point
+// at entries that this filter takes out, so the review has its own line for it.
+// The server never warns of blocking.toml, so there the cut loses nothing. A
+// server that sends no list gives no warning.
+export function fileWarnings(path: string, warnings: CheckedChange["warnings"] | undefined): FileWarnings {
+  const list = warnings ?? []
+  return {
+    words: list
+      .filter((warning) => warning.code !== "more" && warning.file === path)
+      .map(({ detail }) => (/[.!?]$/.test(detail) ? detail : `${detail}.`)),
+    cut: path !== "blocking.toml" && list.some((warning) => warning.code === "more"),
+  }
 }
 
 // True where the problem is the answer that the save gives too: a 422, a

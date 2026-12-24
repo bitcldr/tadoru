@@ -198,6 +198,12 @@ The check runs every test of the save, and makes no revision. The answer shows a
 - "The server accepts this change." The save passes the same tests. One test is left: the server
   opens a new address only when it saves. So an address that another program uses passes the
   check, and the save refuses it.
+- "After this save, the server gives 2 warnings. They are below the changes." The server accepts the
+  change, and "Warnings of the server" under the list names what you can want to know, in its own
+  words. An example is a private range in "Who can use the resolver" on a server with a public
+  address. The list holds every warning of the file that the page edits, also one that was there
+  before your change. A server with many warnings does not list each one. A line under the list then
+  says that some about this page can be missing. A warning never stops the save.
 - "The server refuses this change." The words of the server show under the row of the setting, in
   red. Click "Back" to go to the field and change the value. The words then show under the
   field, and the tab of the field has a mark. A refusal that names no row shows its words above

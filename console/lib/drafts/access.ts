@@ -126,10 +126,10 @@ export function rowOfProblem(input: string, setting: string | undefined): number
 
 // The rows that get the mark of an error, true for each one: a row with a
 // typed !, and the rows of a refusal. A refusal that names an entry marks
-// its row (rowOfProblem). The server of today names the list alone, such as
-// allow_recursion, so such a refusal, and one whose index meets no row, marks
-// every row. `refused` is false while no refusal of the server holds the
-// field.
+// its row (rowOfProblem). The server names the place of a refused entry, such
+// as allow_recursion[1]. A refusal that names the list alone, and one whose
+// index meets no row, mark every row. `refused` is false while no refusal of
+// the server holds the field.
 export function invalidRows(input: string, refused: boolean, setting: string | undefined): boolean[] {
   const named = refused ? rowOfProblem(input, setting) : null
   return rowsOfInput(input).map((row, index) => typedBang(row) || (refused && (named === null || named === index)))
