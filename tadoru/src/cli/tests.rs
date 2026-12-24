@@ -159,6 +159,10 @@ pub(super) fn import_zone(
 #[cfg(debug_assertions)]
 #[cfg(target_os = "linux")]
 mod archive_held;
+/// The watch of the state root by a backup.
+#[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
+mod archive_moved;
 /// A backup takes the query log only from the state root.
 mod backup_query_log;
 /// A backup reports its wait for the store of the certificate that the node makes.

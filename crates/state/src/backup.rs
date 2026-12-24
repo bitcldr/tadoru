@@ -697,6 +697,7 @@ fn packed(
     // Written fresh with mode 0600 and renamed onto the final name at the end, so a backup that
     // failed halfway leaves the archive it replaces whole, and no wider mode ever exists. Inside
     // the staging folder where it stands beside the archive, else in the folder of the archive.
+    let old_log_left_out = query_log::old_log_left_out(what);
     let mut partial = staging::Partial::make((place, staging), archive, root)?;
     if !place.beside() {
         report.partial(partial.path());
@@ -705,7 +706,7 @@ fn packed(
         .take_file()
         .ok_or_else(|| StoreError::failed("writing the archive", &"its file is gone"))
         .and_then(|file| written::tarred(file, &text, mac.as_deref(), &files))
-        .and_then(|file| partial.publish(&file, (place, staging, root)));
+        .and_then(|file| partial.publish(&file, (place, staging, root), (&mut *report, &manifest)));
     if let Err(error) = tarred {
         let shown = partial.path().display().to_string();
         return Err(match partial.remove() {
@@ -726,7 +727,7 @@ fn packed(
             Carry::Everything => None,
         },
         witness_left_out,
-        old_log_left_out: query_log::old_log_left_out(what),
+        old_log_left_out,
         telemetry_left_out,
         query_log_left_out,
         self_signed_left_out,

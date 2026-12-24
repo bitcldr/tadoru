@@ -1180,3 +1180,83 @@ fn a_bind_mount_of_a_folder_of_the_state_root_gets_no_archive() {
         },
     );
 }
+
+/// The last reads get the manifest of the whole archive, and an error of the last step leaves the
+/// archive of before and no staging. Break: the rename before that step.
+#[test]
+fn an_error_of_the_last_step_leaves_the_archive_of_before() {
+    struct Refuses(Option<usize>);
+    impl Report for Refuses {
+        fn ready(&mut self, manifest: &Manifest) {
+            self.0 = Some(manifest.entries.len());
+        }
+        fn last(&mut self) -> Result<(), StoreError> {
+            Err(StoreError::failed("the last look", &"a test failed it"))
+        }
+    }
+    let (dir, what) = a_server();
+    let out = folder(&dir.path().join("out"), 0o700);
+    let archive = out.join("backup.tar.gz");
+    std::fs::write(&archive, b"the archive of before").unwrap();
+    let mut report = Refuses(None);
+    let refused = write_with(&what, &archive, &mut report).unwrap_err();
+    assert!(
+        refused.to_string().contains("a test failed it"),
+        "{refused}"
+    );
+    assert!(report.0.is_some_and(|entries| entries > 0));
+    assert_eq!(names(&out), ["backup.tar.gz"]);
+    assert_eq!(std::fs::read(&archive).unwrap(), b"the archive of before");
+}
+
+/// A report whose last reads end with `turn`, which gets the path of the partial archive.
+struct Reads<F: FnMut(&Path)> {
+    partial: Option<PathBuf>,
+    turn: F,
+}
+
+impl<F: FnMut(&Path)> Report for Reads<F> {
+    fn partial(&mut self, path: &Path) {
+        self.partial = Some(path.to_path_buf());
+    }
+    fn ready(&mut self, _: &Manifest) {
+        (self.turn)(self.partial.as_deref().unwrap());
+    }
+}
+
+/// The looks at the partial archive and at its folder come after the last reads. Another file that
+/// takes the name of the partial archive during them is not published, and a folder that moves into
+/// the state root gets no archive. Breaks: one of the two looks before the last reads.
+#[test]
+fn a_change_during_the_last_reads_publishes_nothing() {
+    for moves in [true, false] {
+        let (dir, what) = a_server();
+        let (out, temporary) = an_output(dir.path(), false);
+        let to = what.state_root.join("out");
+        let mut report = Reads {
+            partial: None,
+            turn: |partial: &Path| match moves {
+                true => std::fs::rename(&out, &to).unwrap(),
+                false => {
+                    std::fs::remove_file(partial).unwrap();
+                    std::fs::write(partial, b"another file").unwrap();
+                }
+            },
+        };
+        let refused = write_with(&what, &out.join("backup.tar.gz"), &mut report)
+            .unwrap_err()
+            .to_string();
+        let said = match moves {
+            true => "is in the state root",
+            false => "is no longer the archive that this backup wrote",
+        };
+        assert!(refused.contains(said), "{refused}");
+        let out = if moves { &to } else { &out };
+        assert_eq!(names(out), ["backup.tar.gz"]);
+        assert_eq!(
+            std::fs::read(out.join("backup.tar.gz")).unwrap(),
+            b"the archive of before"
+        );
+        assert_eq!(names(&temporary), Vec::<String>::new());
+    }
+}

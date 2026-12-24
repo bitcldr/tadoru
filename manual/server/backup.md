@@ -175,16 +175,51 @@ tadoru backup: waiting for the exclusive hold on /var/lib/tadoru/state/prune.loc
 
 Each of the two waits for 15 minutes at most. Then it refuses, with nothing written, and says to
 run it again once the lock is free. Every writer of the password `tls_pkcs12_password` holds the
-lock too, for a short time each, so a backup can wait for one of them as well. Where the path of the state root names another directory after
-the wait, or before the rename, as where somebody moved the state root, the backup refuses and
-writes no archive. The prune of old revisions of the configuration deletes none while a backup
-holds the lock, and the next change deletes them.
+lock too, for a short time each, so a backup can wait for one of them as well. The prune of old
+revisions of the configuration deletes none while a backup holds the lock, and the next change
+deletes them.
 
-Do not move or replace the state root while a backup or a restore runs. Root, and any user who can
-write the directory that holds the state root, can move it. The two checks of the backup and of
-the restore do not see the state root moved away and back between them. Then these can happen:
+Do not move or replace the state root, or a directory above it, while a backup or a restore runs.
+Root, and any user who can write the directory that holds the state root, can move it. On Linux, a
+backup watches the state root and each directory above it. The watch begins before the backup takes
+its first lock, and it ends right before the archive takes its name. Where one of them moves in that
+time, also where it comes back at once, the backup refuses with `was moved while this ran`. It
+writes no archive, and an archive that stands at the output path stays as it was. Make sure that
+the right directory is at the path, and run the backup again.
 
-- A backup carries files of two directories.
+The backup can already have worked in the other directory then. It can leave a lock file or a side
+file of a database there. With the server stopped, a journal or a write-ahead log of the other
+directory can go into a database of the state root, where the move came in the middle of an open.
+
+Some moves leave no trace for the backup to find:
+
+- A mount that is put over one of these directories and taken off again, and a mount that is moved
+  or taken off and put back.
+- A move that another machine makes on a network file system.
+- A move below an overlay file system, in one of its layers.
+- A move that a process in another mount namespace, such as one in a container, makes below the
+  place where a mount of the backup starts.
+
+The backup cannot watch a directory that its user cannot read, and the system has a limit of
+watches for each user. Then it warns on standard error, as below, and names each directory with the
+reason. A missing watch alone does not stop the backup, and every other refusal still can. It looks
+at the path of such a directory at its start and at its end, so a move of it away and back between
+the two stays unseen. The other directories keep their watch:
+
+```
+tadoru backup: warning: this backup cannot watch a part of the path of the state root for a move: /srv/private: Permission denied (os error 13). It looks only at its start and at its end that these directories are at their paths, and it watches the others. Do not move one of them while the backup runs
+```
+
+Where the backup has no watch at all, the warning says so. That is each run on macOS, and a run on
+Linux where the system gives no queue of events or `/proc` is not mounted:
+
+```
+tadoru backup: warning: this backup cannot watch the state root or any directory above it for a move: this build watches no directory on this system. It looks only at its start and at its end that they are at their paths. Do not move one of them while the backup runs
+```
+
+A restore has two checks and no watch. They do not see the state root moved away and back between
+them. Then these can happen:
+
 - A restore finishes the publication of a state file in the other directory, and that
   publication can stop partway there.
 - A run again of a restore reports success, while the mark of its first run still stands and a
@@ -231,7 +266,7 @@ moved while it copies writes nothing and says to run it again:
 No archive carries `lock`. A name in `pki/` that spells `self-signed` or `transfer-client` in another
 case, and that is not the store, is left out of the archive, with a line that names it.
 
-A backup that fails changes nothing in the state root, and removes its staging folder and its
+A backup that fails replaces no file of the state root, and removes its staging folder and its
 partial archive. Where a removal fails, the error names what stays. The archive is renamed onto its
 name only once it is whole, and the backup looks at its staging folder by its device and inode
 before it takes the checksums and before it writes the archive. A backup that is killed, as with

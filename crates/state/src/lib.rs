@@ -42,6 +42,8 @@ pub mod publish;
 pub mod record_times;
 /// The rewrite of each state store with the server stopped.
 pub mod rewrite;
+/// The watch of the state root for a move, for one run of a command.
+pub mod root_watch;
 pub use state_file::STATE_FILE;
 /// The open of the state file at a start, before any part has a connection.
 pub mod state_file;

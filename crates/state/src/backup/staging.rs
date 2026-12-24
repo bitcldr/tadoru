@@ -242,6 +242,16 @@ pub trait Report {
     fn partial(&mut self, path: &Path) {
         let _ = path;
     }
+    /// The archive of `manifest` is whole. Here the caller does its own last reads of the state
+    /// root, and the backup reads nothing of it after them.
+    fn ready(&mut self, manifest: &super::Manifest) {
+        let _ = manifest;
+    }
+    /// The last step before the archive takes its name, where the caller looks whether the state
+    /// root moved. An error leaves no archive, and the file at the output path as it was.
+    fn last(&mut self) -> Result<(), StoreError> {
+        Ok(())
+    }
 }
 
 /// The real path that the walk of a safe path gives for `path`, made absolute first, or why it
@@ -827,16 +837,23 @@ impl Partial {
         self.file.take()
     }
 
-    /// Publish the written and synced file `file`: the folder of the archive and `staging`, the
-    /// staging folder in `place`, must still be outside the state root `root`, and the name of the
-    /// file must still name it. Then come the rename onto the archive, and the sync of the folder
-    /// of the archive.
+    /// Publish the written and synced file `file`. The order holds the reads that take time before
+    /// the looks, and each look close to the rename:
+    ///
+    /// 1. The caller does its last reads ([`Report::ready`]).
+    /// 2. The folder of the archive and `staging`, the staging folder in `place`, are still outside
+    ///    the state root `root`.
+    /// 3. The name of the file still names it.
+    /// 4. The caller looks whether the state root moved ([`Report::last`]).
+    /// 5. The rename onto the archive, and the sync of the folder of the archive.
     pub fn publish(
         &mut self,
         file: &std::fs::File,
         (place, staging, root): (&Place, &Folder, &HeldRoot<'_>),
+        (report, manifest): (&mut dyn Report, &super::Manifest),
     ) -> Result<(), StoreError> {
         hooks::publishing(&self.path)?;
+        report.ready(manifest);
         root.outside(&self.archive_folder, Within::Archive(&self.archive))?;
         root.outside(staging.descriptor(), place.holds(&self.archive))?;
         let opened = rustix::fs::fstat(file)
@@ -850,6 +867,7 @@ impl Partial {
                 ),
             ));
         }
+        report.last()?;
         rustix::fs::renameat(
             &self.folder,
             self.name.as_os_str(),

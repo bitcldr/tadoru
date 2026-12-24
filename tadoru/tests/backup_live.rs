@@ -477,3 +477,48 @@ fn a_backup_beside_a_server_leaves_out_the_log_where_the_place_does_not_read() {
     assert_eq!(ask(&listen, "second.test."), 3, "the server still answers");
     drop(server);
 }
+
+/// A directory above the state root that the user can pass and not read takes no watch. The backup
+/// says so on standard error, names the directory, writes the archive and ends with 0. With every
+/// directory readable it says nothing there. As root every directory reads, so the test proves
+/// nothing there and says so.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_backup_below_a_directory_that_does_not_read_warns_and_is_written() {
+    let roots = Roots::new("backup-unwatched");
+    let (server, _) = roots.start();
+    drop(server);
+    // The folder of the archive itself reads: the backup lists it.
+    let out = roots.dir.join("out");
+    std::fs::create_dir(&out).expect("the folder of the archive");
+    let archive = out.join("backup.tar.gz");
+    let output = archive.to_str().expect("a path");
+    let passphrase = roots.dir.join("passphrase");
+    let backup = ["backup", "--output", output, "--passphrase-file"];
+    let backup = [&backup[..], &[passphrase.to_str().expect("a path")]].concat();
+    let plain = roots.command(&backup);
+    assert!(plain.status.success(), "{plain:?}");
+    assert_eq!(String::from_utf8_lossy(&plain.stderr), "");
+    if std::fs::metadata(&roots.dir).expect("the folder").uid() == 0 {
+        eprintln!("skipped: root reads every directory");
+        return;
+    }
+    std::fs::remove_file(&archive).expect("the first archive");
+    let mode = |mode| {
+        std::fs::set_permissions(&roots.dir, std::fs::Permissions::from_mode(mode))
+            .expect("the mode of the folder");
+    };
+    mode(0o311);
+    let warned = roots.command(&backup);
+    mode(0o755);
+    assert!(warned.status.success(), "{warned:?}");
+    assert!(archive.exists());
+    let said = String::from_utf8_lossy(&warned.stderr);
+    let folder = roots.dir.canonicalize().expect("a real path");
+    assert!(
+        said.starts_with("tadoru backup: warning: this backup cannot watch a part of the path of the state root for a move: ")
+            && said.contains("it watches the others")
+            && said.contains(&format!("{}: Permission denied", folder.display())),
+        "{said}"
+    );
+}

@@ -4,6 +4,7 @@
 use super::restore::restore_checking;
 use super::{ConfigManager, Outcome, Path, PathBuf, Roots, answering, open};
 use state::backup::RunHold;
+use state::root_watch::{Moved, RootWatch, Unwatched};
 use tadoru_core::Revision;
 
 /// What a backup or a restore is asked for.
@@ -144,6 +145,10 @@ pub(super) fn backup(
 }
 
 /// Everything `backup` does, with its report written to `report`, so a test reads it.
+///
+/// The watch of the state root runs from before the first lock to right before the archive takes its
+/// name. A state root that moved in between gives no archive, and an error of another step says the
+/// move too, since the step can have failed in another directory.
 pub(super) fn backup_reporting(
     roots: &Roots,
     output: Option<PathBuf>,
@@ -159,6 +164,115 @@ pub(super) fn backup_reporting(
     crate::accounts::made_by_a_start(roots)?;
     config::make_roots(roots).map_err(|error| error.to_string())?;
 
+    let watched = Watched {
+        watch: RootWatch::begin(&roots.state.path).map_err(|error| error.to_string())?,
+        passed: std::cell::Cell::new(false),
+    };
+    if let Some(unwatched) = watched.watch.unwatched() {
+        eprintln!("tadoru backup: {}", unwatched_line(unwatched));
+    }
+    // Only the real path from here on, so a link above the state root that changes while the
+    // backup runs leads it nowhere else.
+    let mut roots = roots.clone();
+    roots.state.path = watched.watch.path().to_path_buf();
+    let wanted = Wanted {
+        output,
+        telemetry,
+        passphrase_file,
+        version,
+    };
+    let made = archived(&roots, wanted, &watched, report).map_err(|error| watched.said(error))?;
+    made_said(&made, &roots, report)?;
+    // The manager closes before the share goes: a restore that takes the lock next replaces the
+    // state file, and an open connection would read it through the old side files.
+    let Made { manager, share, .. } = made;
+    drop(manager);
+    hooks::before_the_share_goes();
+    drop(share);
+    Ok(())
+}
+
+/// What a backup is asked for.
+struct Wanted<'a> {
+    output: Option<PathBuf>,
+    telemetry: bool,
+    passphrase_file: Option<&'a Path>,
+    version: &'a str,
+}
+
+/// An archive that has its name, with what the report of it needs. The fields drop in this order:
+/// the manager closes before the share of the prune goes, and the lock of the state root goes last.
+struct Made {
+    backed: state::backup::Backed,
+    /// How many revisions the backup asked for, beside a running server.
+    asked: Option<usize>,
+    /// The line of each revision in the archive that no rollback reaches, or why they do not read.
+    skipped: Result<Vec<String>, String>,
+    manager: ConfigManager,
+    share: Option<state::prune_lock::PruneLock>,
+    _claim: Option<state::Owner>,
+}
+
+/// The warning of a backup that has no watch of a directory.
+fn unwatched_line(unwatched: &Unwatched) -> String {
+    match unwatched {
+        Unwatched::Part(why) => format!(
+            "warning: this backup cannot watch a part of the path of the state root for a move: \
+             {why}. It looks only at its start and at its end that these directories are at their \
+             paths, and it watches the others. Do not move one of them while the backup runs"
+        ),
+        Unwatched::All(why) => format!(
+            "warning: this backup cannot watch the state root or any directory above it for a \
+             move: {why}. It looks only at its start and at its end that they are at their paths. \
+             Do not move one of them while the backup runs"
+        ),
+    }
+}
+
+/// The watch of the state root of a backup, which counts until its last look.
+struct Watched {
+    watch: RootWatch,
+    /// Whether the last look found no move. The archive takes its name right after it, so a later
+    /// move has no part in it, and a later error does not say one.
+    passed: std::cell::Cell<bool>,
+}
+
+impl Watched {
+    /// The last look, right before the archive takes its name.
+    fn last(&self) -> Result<(), Moved> {
+        self.watch.look()?;
+        self.passed.set(true);
+        Ok(())
+    }
+
+    /// `error` with a move that came before the last look, where it does not say it already.
+    fn said(&self, error: String) -> String {
+        if self.passed.get() {
+            return error;
+        }
+        match self.watch.look() {
+            Err(moved) if !error.contains(&moved.to_string()) => {
+                format!("{}. Also, {moved}", error.trim_end_matches('.'))
+            }
+            _ => error,
+        }
+    }
+}
+
+/// Take the locks, read the state root and write the archive.
+fn archived(
+    roots: &Roots,
+    wanted: Wanted<'_>,
+    watched: &Watched,
+    report: &mut dyn std::io::Write,
+) -> Result<Made, String> {
+    let Wanted {
+        output,
+        telemetry,
+        passphrase_file,
+        version,
+    } = wanted;
+    hooks::before_the_claim();
     // The lock when nothing holds it, and no lock when a server does. A backup does not
     // change anything, so it does not need the state root to itself: the databases are
     // copied through SQLite's own backup interface, which is consistent against a live
@@ -327,16 +441,36 @@ pub(super) fn backup_reporting(
     // The checks of the running revision, its pointer, the names and the mark come before the
     // rename, inside the write, so a refusal leaves the file at the output path as it was. No
     // backup deletes an archive that it renamed into place.
+    let mut said = Said {
+        report,
+        manager: &manager,
+        watched,
+        archive: &archive,
+        skipped: Ok(Vec::new()),
+    };
     let held = share
         .as_ref()
         .map(RunHold::Share)
         .or(claim.as_ref().map(RunHold::Owner));
     let backed = match held {
-        Some(held) => state::backup::write_with_held(&what, &archive, &mut Said(report), held),
-        None => state::backup::write_with(&what, &archive, &mut Said(report)),
+        Some(held) => state::backup::write_with_held(&what, &archive, &mut said, held),
+        None => state::backup::write_with(&what, &archive, &mut said),
     }
     .map_err(|error| error.to_string())?;
+    let skipped = said.skipped;
+    Ok(Made {
+        backed,
+        asked,
+        skipped,
+        manager,
+        share,
+        _claim: claim,
+    })
+}
 
+/// Write the report of the archive of `made` to `report`.
+fn made_said(made: &Made, roots: &Roots, report: &mut dyn std::io::Write) -> Result<(), String> {
+    let backed = &made.backed;
     let mut say = |line: String| {
         writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))
     };
@@ -369,7 +503,7 @@ pub(super) fn backup_reporting(
              configuration. One it left out is one a restore of this archive cannot roll \
              back to"
         ))?;
-        let more = asked.map_or(0, |asked| backed.more_changed(asked));
+        let more = made.asked.map_or(0, |asked| backed.more_changed(asked));
         if more > 0 {
             say(format!(
                 "{} more changed while this ran and are not in the archive. The server \
@@ -383,19 +517,8 @@ pub(super) fn backup_reporting(
     for left in &backed.clashing_left_out {
         say(left.line())?;
     }
-    // A revision in the archive whose record names a file under a name that the walk of the
-    // config root skips, which an older build could write. It verifies, so it travels with its
-    // history, and a rollback to it is refused before and after a restore, with these words.
-    for revision in archived_revisions(&backed.manifest) {
-        if let Some(refused) = manager
-            .skipped_refusal(Revision::new(revision))
-            .map_err(|error| error.to_string())?
-        {
-            say(format!(
-                "revision {revision} is in the archive with its history, and a rollback to it \
-                 is refused, after a restore too: {refused}"
-            ))?;
-        }
+    for line in made.skipped.as_ref().map_err(Clone::clone)? {
+        say(line.clone())?;
     }
     // A file at the name of the witness that a restore could not read stays out, and the archive
     // restores as one of a node with no witness.
@@ -479,17 +602,15 @@ pub(super) fn backup_reporting(
              passphrase is lost is a backup of the configuration and not of the secrets",
         ))?;
     }
-    // The manager closes before the share goes: a restore that takes the lock next replaces the
-    // state file, and an open connection would read it through the old side files.
-    drop(manager);
-    hooks::before_the_share_goes();
-    drop(share);
     Ok(())
 }
 
 /// The fallback of [`hooks`] in a build without the tests or with no debug assertions.
 #[cfg(not(all(test, debug_assertions)))]
 mod hooks {
+    #[inline(always)]
+    pub(super) fn before_the_claim() {}
+
     #[inline(always)]
     pub(super) fn before_the_share() {}
 
@@ -504,6 +625,20 @@ mod hooks {
 
     #[inline(always)]
     pub(super) fn after_the_current() {}
+
+    #[inline(always)]
+    pub(super) fn before_the_last_reads() {}
+
+    #[inline(always)]
+    pub(super) fn unread() -> Option<String> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn after_the_last_reads() {}
+
+    #[inline(always)]
+    pub(super) fn after_the_last_look() {}
 
     #[inline(always)]
     pub(super) fn before_the_share_goes() {}
@@ -522,6 +657,8 @@ pub(super) mod hooks {
     pub(crate) type Hook = std::thread::LocalKey<RefCell<Option<Box<dyn FnOnce()>>>>;
 
     thread_local! {
+        /// Right after the watch of the state root began, before its lock.
+        pub(crate) static BEFORE_THE_CLAIM: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         /// Right after the online decision, before the share.
         pub(crate) static BEFORE_THE_SHARE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         /// Where the first try of the share finds the lock held.
@@ -532,6 +669,12 @@ pub(super) mod hooks {
         pub(crate) static BEFORE_THE_MANAGER: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         /// Right after `verified_current`.
         pub(crate) static AFTER_THE_CURRENT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        /// Once the archive is packed, before the last reads.
+        pub(crate) static BEFORE_THE_LAST_READS: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        /// Right after the last reads, before the last looks.
+        pub(crate) static AFTER_THE_LAST_READS: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        /// Right after a last look that found no move, before the archive takes its name.
+        pub(crate) static AFTER_THE_LAST_LOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         /// Between the close of the manager and the drop of the share.
         pub(crate) static BEFORE_THE_SHARE_GOES: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     }
@@ -539,6 +682,13 @@ pub(super) mod hooks {
     thread_local! {
         /// How many times a backup on this thread said that it waits for the share.
         pub(crate) static WAITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Why the last reads fail, once.
+        pub(crate) static UNREAD: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    /// Why the last reads fail, where a test set it.
+    pub(crate) fn unread() -> Option<String> {
+        UNREAD.with(|why| why.borrow_mut().take())
     }
 
     /// Count one line of the wait for the share.
@@ -556,6 +706,11 @@ pub(super) mod hooks {
     /// Set the hook of `point` to `hook`.
     pub(crate) fn set(point: &'static Hook, hook: impl FnOnce() + 'static) {
         point.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    /// Run the hook of the point `BEFORE_THE_CLAIM`, where a test set one.
+    pub(crate) fn before_the_claim() {
+        run(&BEFORE_THE_CLAIM);
     }
 
     /// Run the hook of the point `BEFORE_THE_SHARE`, where a test set one.
@@ -583,6 +738,21 @@ pub(super) mod hooks {
         run(&AFTER_THE_CURRENT);
     }
 
+    /// Run the hook of the point `BEFORE_THE_LAST_READS`, where a test set one.
+    pub(crate) fn before_the_last_reads() {
+        run(&BEFORE_THE_LAST_READS);
+    }
+
+    /// Run the hook of the point `AFTER_THE_LAST_READS`, where a test set one.
+    pub(crate) fn after_the_last_reads() {
+        run(&AFTER_THE_LAST_READS);
+    }
+
+    /// Run the hook of the point `AFTER_THE_LAST_LOOK`, where a test set one.
+    pub(crate) fn after_the_last_look() {
+        run(&AFTER_THE_LAST_LOOK);
+    }
+
     /// Run the hook of the point `BEFORE_THE_SHARE_GOES`, where a test set one.
     pub(crate) fn before_the_share_goes() {
         run(&BEFORE_THE_SHARE_GOES);
@@ -590,11 +760,19 @@ pub(super) mod hooks {
 }
 
 /// What a backup says while it runs, each line written to the report and flushed at once.
-struct Said<'a>(&'a mut dyn std::io::Write);
+/// It does the last reads of the backup and its last look at the state root too.
+struct Said<'a> {
+    report: &'a mut dyn std::io::Write,
+    manager: &'a ConfigManager,
+    watched: &'a Watched,
+    archive: &'a Path,
+    /// As in [`Made`].
+    skipped: Result<Vec<String>, String>,
+}
 
 impl Said<'_> {
     fn line(&mut self, line: &str) {
-        let _ = writeln!(self.0, "{line}").and_then(|()| self.0.flush());
+        let _ = writeln!(self.report, "{line}").and_then(|()| self.report.flush());
     }
 }
 
@@ -640,6 +818,60 @@ impl state::backup::Report for Said<'_> {
             path.display()
         ));
     }
+
+    fn ready(&mut self, manifest: &state::backup::Manifest) {
+        hooks::before_the_last_reads();
+        self.skipped = match hooks::unread() {
+            Some(why) => Err(why),
+            None => skipped_lines(self.manager, manifest),
+        };
+        hooks::after_the_last_reads();
+    }
+
+    fn last(&mut self) -> Result<(), state::StoreError> {
+        let Err(moved) = self.watched.last() else {
+            hooks::after_the_last_look();
+            return Ok(());
+        };
+        // The report that says this error comes only after an archive.
+        let unread = match &self.skipped {
+            Ok(_) => String::new(),
+            Err(why) => format!(
+                ". Also, the records of the revisions in the archive did not read: {}",
+                why.trim_end_matches('.')
+            ),
+        };
+        Err(state::StoreError::failed(
+            "writing the backup",
+            &format!(
+                "{moved}. No archive was written, and {} is as it was. Make sure that the right \
+                 directory is at that path, and run the backup again{unread}",
+                self.archive.display()
+            ),
+        ))
+    }
+}
+
+/// A line for each revision in the archive of `manifest` whose record names a file under a name that
+/// the walk of the config root skips, which an older build could write. It verifies, so it travels
+/// with its history, and a rollback to it is refused before and after a restore, with these words.
+fn skipped_lines(
+    manager: &ConfigManager,
+    manifest: &state::backup::Manifest,
+) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    for revision in archived_revisions(manifest) {
+        if let Some(refused) = manager
+            .skipped_refusal(Revision::new(revision))
+            .map_err(|error| error.to_string())?
+        {
+            lines.push(format!(
+                "revision {revision} is in the archive with its history, and a rollback to it is \
+                 refused, after a restore too: {refused}"
+            ));
+        }
+    }
+    Ok(lines)
 }
 
 /// The revisions whose generations `manifest` carries, oldest first.
