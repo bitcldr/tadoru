@@ -1182,6 +1182,11 @@ puts this server to work for the whole network.
 which is what a container uses: one volume, two subdirectories. It leaves the runtime root
 alone, because a socket does not belong in a data volume.
 
+A root must be a directory and not a symbolic link. The server refuses to start on a link with
+`this root is a symbolic link`, also where the path ends in `/` or `/.`. Name the real directory
+with the flag of that root or in `bootstrap.toml`. A link higher up in the path is allowed, so
+the directory of `--data-dir` can be one.
+
 With no flag at all, the three roots on Linux are `/etc/tadoru`, `/var/lib/tadoru` and
 `/run/tadoru`. On macOS they are `/usr/local/etc/tadoru`, `/usr/local/var/lib/tadoru` and
 `/usr/local/var/run/tadoru`. On any other system they are `./data/config`, `./data/state` and

@@ -445,6 +445,14 @@ impl fmt::Display for Decided {
     }
 }
 
+/// `path` without the `/` and `/.` at its end, which name the same directory.
+///
+/// A look at `link/` or `link/.` follows the link, and one at `link` does not. A `..` stays,
+/// because the name before it can be a link.
+pub(crate) fn without_end(path: &Path) -> &Path {
+    path.components().as_path()
+}
+
 /// The three roots.
 #[derive(Debug, Clone)]
 pub struct Roots {
@@ -460,6 +468,9 @@ impl Roots {
     /// `--data-dir`, then the flag for one root. A flag beating a file is what
     /// lets somebody start a broken installation from a shell without editing
     /// anything.
+    ///
+    /// Each path is kept without a `/` or a `/.` at its end ([`without_end`]),
+    /// so every command that looks at a root sees a link there.
     pub fn resolve(args: &RootArgs, bootstrap: &Bootstrap) -> Self {
         let mut roots = Self::platform_defaults();
 
@@ -500,6 +511,9 @@ impl Roots {
             }
         }
 
+        for root in [&mut roots.config, &mut roots.state, &mut roots.runtime] {
+            root.path = without_end(&root.path).to_path_buf();
+        }
         roots
     }
 
@@ -706,6 +720,43 @@ mod tests {
         assert_eq!(roots.config.path, PathBuf::from("/data/config"));
         assert_eq!(roots.state.path, PathBuf::from("/data/state"));
         assert_eq!(roots.config.source, Source::DataDir);
+    }
+
+    /// Every command looks at a root by the path that is decided here, so a path given with an end
+    /// of `/` or `/.` is kept without it. The rest of the path stays as it was given, a `..` too,
+    /// because the name before it can be a link.
+    #[test]
+    fn a_root_is_kept_without_the_slash_or_the_dot_at_its_end() {
+        for (given, kept) in [
+            ("/srv/state", "/srv/state"),
+            ("/srv/state/", "/srv/state"),
+            ("/srv/state//", "/srv/state"),
+            ("/srv/state/.", "/srv/state"),
+            ("/srv/state/./", "/srv/state"),
+            ("/srv/state/./.", "/srv/state"),
+            ("/srv/state/..", "/srv/state/.."),
+            ("/srv/state/../", "/srv/state/.."),
+            ("./state/", "./state"),
+            ("/", "/"),
+            ("/.", "/"),
+            (".", "."),
+            ("./", "."),
+        ] {
+            let args = RootArgs {
+                config_dir: Some(given.into()),
+                runtime_dir: Some(given.into()),
+                ..args()
+            };
+            let bootstrap = Bootstrap {
+                state_dir: Some(given.into()),
+                ..Bootstrap::default()
+            };
+            let roots = Roots::resolve(&args, &bootstrap);
+            for root in [roots.config, roots.state, roots.runtime] {
+                // As text: two paths compare as equal whatever their ends are.
+                assert_eq!(root.path.as_os_str(), kept, "{given}");
+            }
+        }
     }
 
     /// The one that lets somebody start a broken installation from a shell.

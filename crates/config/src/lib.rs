@@ -340,9 +340,10 @@ fn create_root(root: &Decided) -> Result<(), ConfigError> {
 ///
 /// This looks at the last component alone, which is the one this server would
 /// create or write into. A symbolic link higher up is the operator's own layout
-/// and none of this crate's business.
+/// and none of this crate's business. The look is at the path without a `/` or a
+/// `/.` at its end, because with one it follows the link.
 fn refuse_a_symbolic_link(path: &Path) -> Result<(), ConfigError> {
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+    let Ok(metadata) = std::fs::symlink_metadata(roots::without_end(path)) else {
         // Not there at all, which is the ordinary case on a first boot.
         return Ok(());
     };
@@ -388,6 +389,9 @@ fn narrow_mode(path: &Path, allowed: u32) -> Result<(), ConfigError> {
 fn narrow_mode(_path: &Path, _allowed: u32) -> Result<(), ConfigError> {
     Ok(())
 }
+
+#[cfg(test)]
+mod root_ends_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
