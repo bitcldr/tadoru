@@ -1969,15 +1969,15 @@ impl Policy {
 }
 
 /// Whether `continue_chain` has anything to do for an answer, which comes back with the verdict.
-pub(crate) enum Chain<'a> {
+pub(crate) enum RouteChain<'a> {
     /// The answer is final: the chain would return it as it is.
     Ends(Answer<'a>),
     /// The chain goes on from the answer.
     Goes(Answer<'a>),
 }
 
-/// `segment`, the answer of a route for `from` with no aliases before it, as [`Chain::Ends`]
-/// where `continue_chain` has nothing to do for it, and as [`Chain::Goes`] where it has. It has nothing to do
+/// `segment`, the answer of a route for `from` with no aliases before it, as [`RouteChain::Ends`]
+/// where `continue_chain` has nothing to do for it, and as [`RouteChain::Goes`] where it has. It has nothing to do
 /// where the question follows no alias, or where the answer holds no alias at `from` and no held
 /// answer for a client with CD set that the chain would cut. Then the chain returns `segment` as it
 /// is, which the caller can do without the future of the chase and the box it needs.
@@ -1985,18 +1985,18 @@ pub(crate) fn chain_ends_here<'a>(
     request: &Message<'_>,
     segment: Answer<'a>,
     from: &Name<'_>,
-) -> Chain<'a> {
+) -> RouteChain<'a> {
     let question = &request.questions[0];
     if matches!(question.qtype, RecordType::CNAME | RecordType::ANY) {
-        return Chain::Ends(segment);
+        return RouteChain::Ends(segment);
     }
     if segment.held.is_some() {
-        return Chain::Goes(segment);
+        return RouteChain::Goes(segment);
     }
     let ends = matches!(segment.rcode, Rcode::NOERROR | Rcode::NXDOMAIN) && !segment.failed;
     match ends && alias_step(&segment.records, from, question.qclass).is_some() {
-        true => Chain::Goes(segment),
-        false => Chain::Ends(segment),
+        true => RouteChain::Goes(segment),
+        false => RouteChain::Ends(segment),
     }
 }
 
@@ -2096,8 +2096,8 @@ impl DnsService {
         // chain cuts. Every other answer, a cached one included, leaves as it is, with no box.
         // The chase itself is boxed, so a plain answer reserves none of its room.
         let chased = match chain_ends_here(request, answer, &request.questions[0].name) {
-            Chain::Ends(plain) => plain,
-            Chain::Goes(answer) => {
+            RouteChain::Ends(plain) => plain,
+            RouteChain::Goes(answer) => {
                 let name = request.questions[0].name.clone().into_owned();
                 let state = ChaseState::starting_at(&name);
                 Box::pin(self.continue_chain(

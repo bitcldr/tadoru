@@ -1012,7 +1012,7 @@ fn a_chain_too_long_for_the_column_is_left_out() {
     // characters. Sixteen plain names cannot pass the bound, and a name of any byte can
     // (RFC 1035 section 5.1).
     let long: Vec<Name<'static>> = (0..MAX_CHAIN).map(escaping_name).collect();
-    let chain = Chain {
+    let chain = AliasChain {
         targets: long.clone(),
         stop: Cut::Ended,
     };
@@ -1026,7 +1026,7 @@ fn a_chain_too_long_for_the_column_is_left_out() {
         "a chain longer than the column was written, and the queue cuts it into broken JSON"
     );
     // One hop of the same size fits, so the bound rather than the shape is what left it out.
-    let one = Chain {
+    let one = AliasChain {
         targets: vec![long[0].clone()],
         stop: Cut::Ended,
     };

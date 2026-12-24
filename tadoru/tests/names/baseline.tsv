@@ -6,7 +6,6 @@ alias	tadoru/src/cli/restore.rs	super::restore_pkcs12::Checked as Pkcs12Checked
 query	Above
 query	Asked
 query	BuiltIn
-query	Chain
 query	Due
 query	Judged
 query	Listening

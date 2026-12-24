@@ -1166,7 +1166,7 @@ pub(crate) const MAX_CHAIN: usize = 16;
 /// The question's own name is not a target. The first test read it before the lookup, and reading
 /// it twice is work with no answer in it.
 #[derive(Debug, Default)]
-pub(crate) struct Chain {
+pub(crate) struct AliasChain {
     /// The targets, in the order the chain reaches them.
     pub(crate) targets: Vec<Name<'static>>,
     /// Why the walk stopped where it did.
@@ -2024,9 +2024,9 @@ fn type_covered(rdata: &RData<'_>) -> Option<RecordType> {
 ///
 /// A question for every type walks on past an ordinary CNAME, because a forwarder can answer one
 /// with the chain walked and the address in it. A question for a CNAME reads its own name alone.
-pub(crate) fn chain_of(question: &Question<'_>, records: &[Record<'_>]) -> Chain {
+pub(crate) fn chain_of(question: &Question<'_>, records: &[Record<'_>]) -> AliasChain {
     let walk = resolver::AliasWalk::of(records, question);
-    Chain {
+    AliasChain {
         targets: walk.targets,
         stop: match walk.end {
             resolver::WalkEnd::Ended => Cut::Ended,

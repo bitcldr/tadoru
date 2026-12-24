@@ -1,6 +1,6 @@
 //! The row of the query log that one answered query makes.
 
-use crate::chase::Chain;
+use crate::chase::AliasChain;
 use crate::{Asker, Outcome, QueryContext, Relays, Settings, path_text};
 use dns_proto::{InfoCode, Message, Question};
 use std::time::Duration;
@@ -229,7 +229,7 @@ pub(crate) const fn origin_of(origin: blocklist::Origin<'_>) -> query_log::Block
 /// its bound, and a cut JSON array is a column no reader can parse, so a chain that does not fit
 /// is left out whole. Sixteen names of escaped labels can pass four kilobytes. The row still names
 /// the target that matched, which is the part an operator acts on. Found by review.
-pub(crate) fn chain_json(question: &Question<'_>, chain: &Chain) -> Option<String> {
+pub(crate) fn chain_json(question: &Question<'_>, chain: &AliasChain) -> Option<String> {
     if chain.targets.is_empty() {
         return None;
     }

@@ -34,7 +34,7 @@ mod walk_groups;
 
 use super::*;
 use crate::chase::{
-    Chain, ChaseHold, Cut, MAX_CHAIN, MAX_DNAME_PROBES, Rebound, Rewrites, dname_rewrites,
+    AliasChain, ChaseHold, Cut, MAX_CHAIN, MAX_DNAME_PROBES, Rebound, Rewrites, dname_rewrites,
     ended_in_zone, held_to_stops, joined_chain, upstream_of_walk,
 };
 use std::net::SocketAddr;

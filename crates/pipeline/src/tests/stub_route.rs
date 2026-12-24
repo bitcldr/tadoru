@@ -10466,8 +10466,8 @@ async fn chained(qtype: RecordType, segment: Answer<'static>) -> (String, Option
     // The answer that the check returns where the chain has nothing to do, and whether it does.
     let (left_as_it_is, goes_on) =
         match crate::route::chain_ends_here(&request, segment.clone(), &from) {
-            crate::route::Chain::Ends(plain) => (Some(format!("{plain:?}")), false),
-            crate::route::Chain::Goes(_) => (None, true),
+            crate::route::RouteChain::Ends(plain) => (Some(format!("{plain:?}")), false),
+            crate::route::RouteChain::Goes(_) => (None, true),
         };
     let chased = service
         .continue_chain(
