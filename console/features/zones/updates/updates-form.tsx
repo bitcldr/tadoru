@@ -1,0 +1,275 @@
+import { type FormEvent, useEffect, useState } from "react"
+import { useTranslation } from "react-i18next"
+
+import { ProblemLines } from "@/components/feedback/states"
+import { FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
+import { Button } from "@/components/ui/button"
+import type { Problem } from "@/lib/api/problem"
+import type { UpdateRow } from "@/lib/api/zones"
+import { revisionOf } from "@/lib/drafts/draft"
+import { problemText } from "@/lib/feedback/problem-message"
+import { textOf } from "@/lib/phrase"
+import { updatesView } from "@/features/zones/updates/updates"
+import {
+  type AgingFields,
+  overNewRead,
+  type RuleField,
+  type RuleForm,
+  type UpdatesBody,
+  updatesBody,
+  updatesEdited,
+  updatesErrors,
+  type UpdatesInputs,
+  updatesInputs,
+  updatesPlace,
+  type UpdatesPlace,
+  type UpdatesStep,
+} from "@/features/zones/updates/updates-edit"
+import {
+  ADD_RULE_ID,
+  AGING_ID,
+  AgingSet,
+  agingFieldId,
+  ruleFocus,
+  RuleSets,
+} from "@/features/zones/updates/updates-fields"
+import { updatesReview } from "@/features/zones/updates/updates-review"
+import { UpdatesReviewList } from "@/features/zones/updates/updates-review-list"
+
+const PROBLEM_ID = "updates-problem"
+const MOVED_ID = "updates-moved"
+const UNKNOWN_ID = "updates-unknown"
+const REVIEW_ID = "updates-review"
+const REVIEW_BUTTON_ID = "updates-review-button"
+
+// What the form shows after a save, as in the drawer of the transfers. `body` is the body of an outcome
+// that is not known, which goes again as it was.
+type Shown =
+  | { kind: "none" }
+  | { kind: "moved"; revision: number | null }
+  | { kind: "refused"; problem: Problem; place: UpdatesPlace }
+  | { kind: "unknown"; body: UpdatesBody }
+
+type UpdatesFormProps = {
+  onClose: () => void
+  // The name of the zone, which says whether a rule covers the zone itself.
+  zoneName: string
+  // The rules of the read that the form opens on.
+  first: UpdateRow
+  // The rules of the latest read, or undefined where the server did not read them.
+  read: UpdateRow | undefined
+  // The tag of the latest read.
+  tag: string | undefined
+  saving: boolean
+  onSave: (body: UpdatesBody) => Promise<UpdatesStep | null>
+}
+
+// The form of who can update a zone, then its review in the same drawer. The form lives inside the
+// drawer, so each open starts from the read.
+//
+// A new read moves each part that the user did not change (overNewRead). Where another change took the
+// part that the user changed, nothing can go: the form keeps the text, and the one way on is the
+// current rules. The read and its tag come in one render, so a save that a click starts before the page
+// drew the new read goes with the old tag, and the server refuses it.
+export function UpdatesForm({ onClose, zoneName, first, read, tag, saving, onSave }: UpdatesFormProps) {
+  const { t } = useTranslation()
+  const [inputs, setInputs] = useState(() => updatesInputs(first))
+  const [opened, setOpened] = useState(first)
+  const [view, setView] = useState<"form" | "review">("form")
+  // After the first "Review", the checks follow each change of the inputs.
+  const [checked, setChecked] = useState(false)
+  const [shown, setShown] = useState<Shown>({ kind: "none" })
+  const [focus, setFocus] = useState<{ id: string; count: number } | null>(null)
+  const focusOn = (id: string) => setFocus((current) => ({ id, count: (current?.count ?? 0) + 1 }))
+  useEffect(() => {
+    if (focus !== null) document.getElementById(focus.id)?.focus()
+  }, [focus])
+
+  // The body of an outcome that is not known goes again as it was, also over a new read.
+  const sent = shown.kind === "unknown" ? shown.body : null
+  const over = read === opened || sent !== null ? null : overNewRead(opened, read, inputs)
+  if (over?.kind === "fresh" && read !== undefined) {
+    setOpened(read)
+    setInputs(over.inputs)
+  }
+  const blocked = over === null || over.kind === "fresh" ? null : over.kind
+  if (blocked !== null && view === "review") {
+    setView("form")
+    focusOn(MOVED_ID)
+  }
+
+  const errors = checked ? updatesErrors(opened, inputs) : {}
+  const edited = updatesEdited(opened, inputs)
+  const body = sent ?? updatesBody(opened, inputs)
+  // The words of the server at a field go with the next edit, and so does the line of an outcome that
+  // is not known, which holds for the body that went.
+  function edit(next: UpdatesInputs) {
+    setInputs(next)
+    const placed = shown.kind === "refused" && shown.place.kind !== "above"
+    if (placed || shown.kind === "unknown") setShown({ kind: "none" })
+  }
+
+  function onReview(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (blocked !== null) return
+    setChecked(true)
+    const [found] = Object.keys(updatesErrors(opened, inputs))
+    if (found !== undefined) return focusOn(errorFocus(found))
+    setView("review")
+    focusOn(REVIEW_ID)
+  }
+
+  function startAgain() {
+    if (read === undefined) return
+    setOpened(read)
+    setInputs(updatesInputs(read))
+    setShown({ kind: "none" })
+    setChecked(false)
+    focusOn(ADD_RULE_ID)
+  }
+
+  async function save() {
+    if (blocked !== null) return
+    const step = await onSave(body)
+    if (step === null) return
+    switch (step.kind) {
+      case "close":
+        return onClose()
+      case "moved":
+        setShown({ kind: "moved", revision: step.revision })
+        setView("form")
+        return focusOn(MOVED_ID)
+      case "form": {
+        const place = updatesPlace(step.setting, inputs)
+        setShown({ kind: "refused", problem: step.problem, place })
+        setView("form")
+        return focusOn(placeFocus(place))
+      }
+      case "unknown":
+        setShown({ kind: "unknown", body })
+        return focusOn(UNKNOWN_ID)
+      case "aborted":
+        return
+    }
+  }
+
+  const refusal = shown.kind === "refused" ? shown : null
+  const refused = refusal === null ? null : problemText(refusal.problem, t)
+  const place = refusal?.place
+
+  if (view === "review") {
+    const review = updatesReview({ name: zoneName, update: opened }, inputs, body)
+    return (
+      <div key={view} className="flex min-h-0 flex-1 flex-col">
+        <FormDrawerBody className="gap-3">
+          {shown.kind === "unknown" ? (
+            <p id={UNKNOWN_ID} tabIndex={-1} role="alert" className="text-crimson text-sm outline-none">
+              {t("zones.edit.unknown")}
+            </p>
+          ) : null}
+          <UpdatesReviewList id={REVIEW_ID} review={review} refused={() => null} />
+        </FormDrawerBody>
+        <FormDrawerFooter edited={edited} sending={saving}>
+          <FormDrawerCancel />
+          <Button
+            type="button"
+            variant="outline"
+            disabled={saving}
+            onClick={() => {
+              setView("form")
+              focusOn(REVIEW_BUTTON_ID)
+            }}
+          >
+            {t("feedback.back")}
+          </Button>
+          <Button type="button" disabled={saving} aria-busy={saving} onClick={() => void save()}>
+            {saving ? t("settings.saving") : t("settings.save")}
+          </Button>
+        </FormDrawerFooter>
+      </div>
+    )
+  }
+
+  const errorAt = (key: string) => {
+    const found = errors[key]
+    return found === undefined ? null : textOf(found, t)
+  }
+  const ruleError = (id: string, field: RuleField | null) => {
+    const found = field === null ? null : errorAt(`${id}.${field}`)
+    return found ?? (place?.kind === "rule" && place.id === id && place.field === field ? refused : null)
+  }
+  const lineOf = ({ at }: RuleForm) => {
+    const panel = updatesView({ kind: "primary", name: zoneName, update: opened })
+    return panel?.kind === "read" && at !== null ? (panel.rules[at] ?? null) : null
+  }
+  const movedRevision = shown.kind === "moved" ? Math.max(shown.revision ?? 0, revisionOf(tag) ?? 0) : 0
+  return (
+    <form key={view} onSubmit={onReview} noValidate className="flex min-h-0 flex-1 flex-col">
+      <FormDrawerBody className="gap-6">
+        {refusal !== null && place?.kind === "above" ? (
+          <ProblemLines problem={refusal.problem} id={PROBLEM_ID} />
+        ) : null}
+        {blocked !== null ? (
+          <div
+            id={MOVED_ID}
+            tabIndex={-1}
+            role="alert"
+            className="flex flex-col items-start gap-3 text-sm outline-none"
+          >
+            <p className="text-crimson">{t(blocked === "moved" ? "zones.updates.moved" : "zones.updates.noEdit")}</p>
+            {blocked === "moved" ? (
+              <Button type="button" variant="outline" size="sm" onClick={startAgain}>
+                {t("zones.updates.startAgain")}
+              </Button>
+            ) : null}
+          </div>
+        ) : movedRevision > 0 ? (
+          <p id={MOVED_ID} tabIndex={-1} role="status" className="text-ochre text-sm outline-none">
+            {t("zones.transfers.moved", { revision: movedRevision })}
+          </p>
+        ) : null}
+        <RuleSets
+          rules={inputs.rules}
+          onChange={(rules) => edit({ ...inputs, rules })}
+          line={lineOf}
+          error={ruleError}
+        />
+        <AgingSet
+          aging={inputs.aging}
+          onChange={(change: Partial<AgingFields>) => edit({ ...inputs, aging: { ...inputs.aging, ...change } })}
+          switchError={errorAt("aging")}
+          error={(field) =>
+            errorAt(`aging.${field}`) ?? (place?.kind === "aging" && place.field === field ? refused : null)
+          }
+        />
+      </FormDrawerBody>
+      <FormDrawerFooter edited={edited} sending={saving}>
+        <FormDrawerCancel />
+        <Button id={REVIEW_BUTTON_ID} type="submit" disabled={blocked !== null || (!edited && sent === null)}>
+          {t("zones.transfers.review")}
+        </Button>
+      </FormDrawerFooter>
+    </form>
+  )
+}
+
+// What takes the focus for the first error of the checks: "rule-0.networks", "aging" or "aging.noRefresh".
+function errorFocus(key: string): string {
+  if (key === "aging") return `${AGING_ID}-error`
+  const at = key.lastIndexOf(".")
+  const [owner, field] = [key.slice(0, at), key.slice(at + 1)]
+  if (owner === "aging") return agingFieldId(field === "refresh" ? "refresh" : "noRefresh")
+  return ruleFocus(owner, field as RuleField)
+}
+
+// What takes the focus for the words of the server at a place.
+function placeFocus(place: UpdatesPlace): string {
+  switch (place.kind) {
+    case "rule":
+      return ruleFocus(place.id, place.field)
+    case "aging":
+      return agingFieldId(place.field)
+    case "above":
+      return PROBLEM_ID
+  }
+}
