@@ -608,6 +608,52 @@ async fn marks(table: Box<Wire>, spent: Option<Used>) -> bool {
     failing(&namespace)
 }
 
+/// A reply that the walk cannot use is worth the timeout, and it ends the silence count, so two
+/// silences before it and two after it do not rest the server. It is the same for a SERVFAIL and for
+/// a reply that does not parse, which end the exchange in two places. Breaks: record it at the time
+/// it took (the latency falls); record it as a failure of the socket (the next silence rests the
+/// server); record nothing.
+#[tokio::test]
+async fn a_useless_reply_is_worth_the_timeout_and_ends_the_silence_count() {
+    let useless: [(&str, Box<Wire>); 2] = [
+        (
+            "SERVFAIL",
+            Box::new(|_, query| Some(coded(query, Rcode::SERVFAIL))),
+        ),
+        (
+            "a reply that does not parse",
+            Box::new(|over, query| match over {
+                Over::Udp => Some(truncated(query)),
+                Over::Tcp => Some(b"\x00\x01garbage".to_vec()),
+            }),
+        ),
+    ];
+    for (what, table) in useless {
+        let server = Split::serve(table).await;
+        let (namespace, zone) = held(&[("ns1.example.com", 6, server.socket)], Limits::default());
+        let health = &namespace.iteration.health;
+        let address = IpAddr::V4(ip(6));
+        let timeout = Duration::from_millis(300);
+        let silent = || health.record_silence(address, timeout, std::time::Instant::now());
+        assert_eq!([silent(), silent()], [false, false], "{what}");
+
+        let mut walk = traced(Limits::default());
+        let error = failure(asked_of(&namespace, &zone, &www(), &mut walk, None).await);
+
+        assert!(
+            matches!(error, IterationError::Unresolvable { .. }),
+            "{what}: {error:?}"
+        );
+        assert!(server.counts().0 > 0, "{what}");
+        assert_eq!(health.latency(address), Some(timeout), "{what}");
+        assert_eq!(
+            [silent(), silent(), silent()],
+            [false, false, true],
+            "{what}"
+        );
+    }
+}
+
 /// A server whose stream reply after TC does not parse replied, so a zone of it alone is not
 /// silent and is not marked failing. The control, a silent server, marks it. Break: drop both
 /// marks of the reply, the one of a second attempt and the one of an unparsable reply. The mark

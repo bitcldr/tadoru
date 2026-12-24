@@ -1100,6 +1100,83 @@ fn a_timeout_that_the_deadline_cut_is_no_silence() {
     }
 }
 
+/// What `lose` books of a member that lost after a reply: a useful one at the time it took, and one
+/// that the walk cannot use at the timeout. Each ends the silence count. Breaks: record a useless
+/// reply at the time it took; record it as a failure of the socket (the next silence rests it);
+/// record a useful one at the timeout.
+#[test]
+fn a_member_that_lost_after_a_useless_reply_is_worth_the_timeout() {
+    let request = question();
+    let zone = name("example.com");
+    let sent = Outgoing {
+        asking: &request,
+        asked: Asked {
+            name: &request.question.name,
+            qtype: RecordType::A,
+            zone: &zone,
+            query: Query::Whole,
+        },
+        query: Query::Whole,
+        on_mismatch: OnMismatch::MoveOn,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let address = IpAddr::V4(ip(3));
+    let socket = SocketAddr::from((Ipv4Addr::LOCALHOST, 53));
+    let query = Message::query(1, dns_proto::Opcode::QUERY, request.question.clone());
+    let mismatch = UpstreamError::CaseMismatch {
+        address: tadoru_core::Destination::Address(socket),
+        stream: false,
+    };
+    // The timeout of the client of `Namespace`.
+    let timeout = Duration::from_millis(300);
+    for (what, reply, latency) in [
+        // A fifth of the way from 300 ms to 5 ms.
+        (
+            "useful",
+            Ok(answered(&query).unwrap()),
+            Duration::from_millis(241),
+        ),
+        ("SERVFAIL", Ok(servfail(&query).unwrap()), timeout),
+        ("another case", Err(mismatch), timeout),
+    ] {
+        let namespace = Namespace::new(&[], Limits::default());
+        let health = &namespace.iteration.health;
+        let silent = || health.record_silence(address, timeout, std::time::Instant::now());
+        assert_eq!([silent(), silent()], [false, false], "{what}");
+        let mut walk = Walk::new(Limits::default());
+        let sends = Sends::within(Allowance::FULL);
+        let mut permit = sends
+            .take(UpstreamProtocol::Udp, BoundStep::Initial)
+            .unwrap();
+        permit.mark_sent();
+        permit.done();
+        let exchange = Exchange {
+            queries: 1,
+            used: sends.used(),
+            reply,
+            replied: true,
+            lost_large: false,
+        };
+        let loser = Loser {
+            address,
+            socket,
+            sends: &sends,
+            elapsed: Duration::from_millis(5),
+            cut: false,
+        };
+        let done = Some((exchange, Duration::from_millis(5)));
+        let _ = namespace
+            .iteration
+            .lose(&mut walk, &sent, loser, done, None);
+        assert_eq!(health.latency(address), Some(latency), "{what}");
+        assert_eq!(
+            [silent(), silent(), silent()],
+            [false, false, true],
+            "{what}"
+        );
+    }
+}
+
 /// A hedge whose two members stay silent. Where the deadline of the walk cuts both waits, the
 /// second ends in a timeout that says nothing, and its sample stays as it was. Where the walk has
 /// time, the second waits its whole timeout, and that silence moves its sample. Break: read the

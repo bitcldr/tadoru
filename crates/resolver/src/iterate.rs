@@ -2782,7 +2782,7 @@ impl Iteration {
                     // A useless reply is worth what silence is worth.
                     false => {
                         lost.rejected = true;
-                        self.sample(address, self.client.timeout());
+                        self.useless(address);
                     }
                 }
             }
@@ -2808,9 +2808,7 @@ impl Iteration {
                 );
                 match (told, replied) {
                     (Told::Silence, false) => self.silent(address),
-                    (Told::Silence | Told::UselessReply, _) => {
-                        self.sample(address, self.client.timeout());
-                    }
+                    (Told::Silence | Told::UselessReply, _) => self.useless(address),
                     (Told::Unreachable, _) => self.health.record_failure(
                         address,
                         self.client.timeout(),
@@ -2823,9 +2821,16 @@ impl Iteration {
         lost
     }
 
-    /// Record that `address` replied after `rtt`, into the table that orders the servers.
+    /// Record that the walk used a reply of `address` after `rtt`. Each real time comes here.
     fn sample(&self, address: IpAddr, rtt: Duration) {
         self.health.record(address, rtt, StdInstant::now());
+    }
+
+    /// Record that `address` sent what the walk cannot use. It is worth the timeout, as silence is,
+    /// but the machine is up, so unlike `record_failure` it ends the silence count and a rest.
+    fn useless(&self, address: IpAddr) {
+        self.health
+            .record(address, self.client.timeout(), StdInstant::now());
     }
 
     /// Record that `address` sent nothing back. The third time in a row rests it for a minute.

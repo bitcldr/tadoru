@@ -672,9 +672,7 @@ impl<'z> Round<'z> {
                 // Review found a server that truncates and then drops TCP put to rest.
                 match (told(&error, until < full), replied) {
                     (Told::Silence, false) => it.silent(address),
-                    (Told::Silence | Told::UselessReply, _) => {
-                        it.sample(address, it.client.timeout());
-                    }
+                    (Told::Silence | Told::UselessReply, _) => it.useless(address),
                     (Told::Unreachable, _) => {
                         it.health
                             .record_failure(address, it.client.timeout(), StdInstant::now())
@@ -752,7 +750,7 @@ impl<'z> Round<'z> {
         // A reply that says nothing useful is worth what silence is worth. A server that
         // answers SERVFAIL at once was otherwise the fastest, and led nine turns in ten.
         // Found by review.
-        it.sample(address, it.client.timeout());
+        it.useless(address);
         walk.refuse().map_err(IterationError::Spent)?;
         // The next server rather than the next address of this one. A reply is what the
         // server holds, and asking it again at another address reads the same zone.
