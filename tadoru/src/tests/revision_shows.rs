@@ -346,34 +346,34 @@ fn a_revision_of_the_forwarder_concurrency_shows_on_the_next_request() {
 
 /// A revision of `denial_without_soa_ttl` reaches the next request. The upstream answers with no
 /// data and no SOA. At 120 the second ask of a name is kept, at 0 the revision drops what the
-/// cache held and the name goes upstream each time, and at 120 again it is kept. Break: leave
-/// the limit of the cache at the first value in `Reload::commit`.
+/// cache held and the name goes upstream each time, and at 120 again it is kept.
+///
+/// A revision of the same text comes between the two asks. It drops nothing of the cache, and it
+/// makes a new table of the questions in flight. Without it, the second ask can join the first one,
+/// whose leader sent its answer and did not leave yet, and read that answer with nothing kept.
+///
+/// Breaks: leave the limit of the cache at the first value in `Reload::commit`; keep a denial for
+/// one second at 0.
 #[test]
 fn a_revision_of_the_denial_ttl_shows_on_the_next_request() {
     let bench = Bench::new();
     let upstream = bench.runtime.block_on(Offered::bind(false));
-    let text = |ttl: u16| {
-        format!(
-            "forwarders = [\"{}\"]\ndenial_without_soa_ttl = {ttl}\n{BASE}",
-            upstream.socket
-        )
+    let ask_twice_at = |ttl: u16, revisions: [u64; 2]| {
+        for number in revisions {
+            bench.commit(
+                number,
+                &format!(
+                    "forwarders = [\"{}\"]\ndenial_without_soa_ttl = {ttl}\n{BASE}",
+                    upstream.socket
+                ),
+            );
+            assert_eq!(bench.rcode("bare.denial.test"), dns_proto::Rcode::NOERROR);
+        }
+        upstream.seen().len()
     };
-    let name = "bare.denial.test";
-    bench.commit(1, &text(120));
-    for _ in 0..2 {
-        assert_eq!(bench.rcode(name), dns_proto::Rcode::NOERROR);
-    }
-    assert_eq!(upstream.seen().len(), 1, "kept for 120 s");
-    bench.commit(2, &text(0));
-    for _ in 0..2 {
-        assert_eq!(bench.rcode(name), dns_proto::Rcode::NOERROR);
-    }
-    assert_eq!(upstream.seen().len(), 3, "nothing kept at 0");
-    bench.commit(3, &text(120));
-    for _ in 0..2 {
-        assert_eq!(bench.rcode(name), dns_proto::Rcode::NOERROR);
-    }
-    assert_eq!(upstream.seen().len(), 4, "kept again");
+    assert_eq!(ask_twice_at(120, [1, 2]), 1, "kept for 120 s");
+    assert_eq!(ask_twice_at(0, [3, 4]), 3, "nothing kept at 0");
+    assert_eq!(ask_twice_at(120, [5, 6]), 4, "kept again");
 }
 
 /// A revision of `forwarders` that names a `tcp://` entry sends the next request over TCP to it,
