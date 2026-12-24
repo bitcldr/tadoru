@@ -3,6 +3,7 @@
 // Each assert compares a text, a number or a boolean, never an element.
 import assert from "node:assert/strict"
 
+import { QueryClientProvider } from "@tanstack/react-query"
 import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { test } from "vitest"
@@ -11,8 +12,10 @@ import { FormDrawer } from "@/components/forms/form-drawer"
 import type { UpdatesBody, UpdatesStep } from "@/features/zones/updates/updates-edit"
 import { UpdatesForm } from "@/features/zones/updates/updates-form"
 import type { UpdateAllowRow, UpdateRow } from "@/lib/api/zones"
+import { makeQueryClient } from "@/lib/api/query-client"
 
 import { english } from "../../../helpers.ts"
+import { serve } from "../../../render-page.tsx"
 
 const words = (key: string, values: Record<string, string | number> = {}) =>
   Object.entries(values).reduce(
@@ -29,24 +32,32 @@ const read = (allow: UpdateAllowRow[] | null, aging: UpdateRow["aging"] = null):
 
 const PROBLEM = { type: "/problems/invalid-configuration", title: "Invalid", status: 422, detail: "is not a network" }
 
-// The form over the read `first`, where `step` answers each save. `again` draws it over a new read.
+// The form over the read `first`, where `step` answers each save. `again` draws it over a new read. The
+// server has no dry run here, so the review shows no line about one.
 function open(first: UpdateRow, step: UpdatesStep = { kind: "aborted" }) {
+  serve(() => undefined)
+  const client = makeQueryClient()
   const saves: UpdatesBody[] = []
   const form = (now: UpdateRow | undefined, tag: string) => (
-    <FormDrawer open title="Rules" onClose={() => undefined}>
-      <UpdatesForm
-        onClose={() => undefined}
-        zoneName="home.arpa."
-        first={first}
-        read={now}
-        tag={tag}
-        saving={false}
-        onSave={(body) => {
-          saves.push(body)
-          return Promise.resolve(step)
-        }}
-      />
-    </FormDrawer>
+    <QueryClientProvider client={client}>
+      <FormDrawer open title="Rules" onClose={() => undefined}>
+        <UpdatesForm
+          id="home"
+          open
+          checkKey={() => "key-1"}
+          onClose={() => undefined}
+          zoneName="home.arpa."
+          first={first}
+          read={now}
+          tag={tag}
+          saving={false}
+          onSave={(body) => {
+            saves.push(body)
+            return Promise.resolve(step)
+          }}
+        />
+      </FormDrawer>
+    </QueryClientProvider>
   )
   const { rerender } = render(form(first, '"7.zone"'))
   const user = userEvent.setup()

@@ -1,20 +1,62 @@
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
 import { PanelSection } from "@/components/feedback/states"
-import type { ZoneRow } from "@/lib/api/zones"
+import { FormDrawer } from "@/components/forms/form-drawer"
+import { Button } from "@/components/ui/button"
+import { useSession } from "@/contexts/session"
+import type { UpdateRow, ZoneRow } from "@/lib/api/zones"
+import { withoutFinalDot } from "@/lib/record-line"
+import { transfersEdit } from "@/features/zones/transfers/transfers"
 import { type UpdatesView, updatesView } from "@/features/zones/updates/updates"
+import { canEditUpdates, type UpdatesBody, type UpdatesStep, updatesStep } from "@/features/zones/updates/updates-edit"
+import { UpdatesForm } from "@/features/zones/updates/updates-form"
 import { AgingDetails, RuleDetails } from "@/features/zones/updates/updates-parts"
+import { useThawFocus } from "@/features/zones/use-thaw-focus"
+import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
 
 // The panel "Dynamic updates" of a primary zone: who can change its records with an update, one
-// block for each rule, and its aging. Every role reads it.
-export function UpdatesPanel({ zone }: { zone: ZoneRow }) {
-  const { t } = useTranslation()
+// block for each rule, and its aging. Every role reads it. An `operator` or an `admin` gets "Edit", as
+// in the panel "Transfers and NOTIFY", but not over rules that the console cannot read whole.
+export function UpdatesPanel({ zone, tag }: { zone: ZoneRow; tag: string | undefined }) {
   const view = updatesView(zone)
-  if (view === null) return null
+  return view === null ? null : <Panel zone={zone} tag={tag} view={view} />
+}
+
+function Panel({ zone, tag, view }: { zone: ZoneRow; tag: string | undefined; view: UpdatesView }) {
+  const { t } = useTranslation()
+  const role = useSession()?.identity.role ?? null
+  const edit = transfersEdit(zone, role)
+  const { update } = zone
+  // The rules that the open form started from. The form outlives a read that has none.
+  const [first, setFirst] = useState<UpdateRow | null>(null)
+  const [open, setOpen] = useState(false)
+  const name = withoutFinalDot(zone.name)
+  const save = useZoneSettingsSave<UpdatesBody, UpdatesStep>({ id: zone.id, name, tag, open, step: updatesStep })
+  const { thaw, editButton, focusThaw, finalFocus } = useThawFocus(edit)
   return (
     <PanelSection
       title={<CodeTip info={t("zones.updates.titleInfo")}>{t("zones.updates.title")}</CodeTip>}
+      aside={
+        edit === "thawFirst" ? (
+          <p ref={thaw} tabIndex={-1} className="text-muted-foreground outline-none">
+            {t("zones.thawFirst")}
+          </p>
+        ) : edit === "edit" && canEditUpdates(update) ? (
+          <Button
+            ref={editButton}
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setFirst(update)
+              setOpen(true)
+            }}
+          >
+            {t("zones.edit.edit")}
+          </Button>
+        ) : null
+      }
       className="gap-4 text-sm"
     >
       {view.kind === "unread" ? (
@@ -24,6 +66,36 @@ export function UpdatesPanel({ zone }: { zone: ZoneRow }) {
       ) : (
         <Rules {...view} />
       )}
+      {edit !== "none" && !canEditUpdates(update) ? (
+        <p className="text-muted-foreground">{t("zones.updates.noEdit")}</p>
+      ) : null}
+      {/* The drawer stays while a read freezes the zone or gives no rules, so the form says what it can do. */}
+      {edit !== "none" ? (
+        <FormDrawer
+          open={open}
+          title={t("zones.updates.editTitle", { name })}
+          onClose={() => setOpen(false)}
+          onClosed={() => {
+            if (edit === "thawFirst") focusThaw()
+          }}
+          finalFocus={finalFocus}
+        >
+          {first === null ? null : (
+            <UpdatesForm
+              id={zone.id}
+              open={open}
+              onClose={() => setOpen(false)}
+              zoneName={zone.name}
+              first={first}
+              read={update}
+              tag={tag}
+              saving={save.saving}
+              checkKey={save.checkKey}
+              onSave={save.save}
+            />
+          )}
+        </FormDrawer>
+      ) : null}
     </PanelSection>
   )
 }

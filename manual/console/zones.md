@@ -1174,7 +1174,8 @@ No answer of the check stops "Save changes". Click "Save changes":
   the fields.
 - The server does not say whether it saved. The review stays and says so. Click "Save changes"
   again to ask: it sends the same change again, and the server gives its first answer. The same
-  change cannot apply twice.
+  change cannot apply twice. If it did not land and another change came since, the server refuses it,
+  and the form says that another change came first.
 
 "Cancel" and the other ways to close work as in "Add zone": with a change, the first one turns
 "Cancel" into "Discard changes". While the save sends, nothing closes the panel. When the panel
@@ -1220,6 +1221,52 @@ has the table `[update.aging]`. Two times then show, as the file writes them, su
 
 This version of the server checks these times and does not use them yet: it gives no record a time and
 removes none.
+
+### Change who can update a zone
+
+An operator and an admin click "Edit" beside the title of the panel. The panel "Dynamic updates of
+home.arpa" opens. A frozen zone has no "Edit". The panel says "Thaw the zone first." in its place. A
+viewer gets neither. If the server did not read the rules, or they have parts that the console does
+not know, there is no "Edit" either, and a line says so. Change `zone.toml` on the server then.
+
+The form has one group for each rule. "Add a rule" adds one, and "Remove rule" takes one out. A new
+rule has no choice made, so it lets nobody in until you pick. Each rule has:
+
+- "Who can update": "These networks", "These keys", or "These networks, signed with these keys". A
+  sender must meet each part of the choice. Write one network or the name of one shared key on each
+  line. The Shared keys page lists the keys of the server.
+- "Names": one name on each line, such as `laptop.home.arpa` or `*.dhcp.home.arpa`.
+- "Types": "Only these types", with one type on each line, or "Every type".
+- "Take updates over UDP". If you take the keys out of a rule, the switch goes off and a line says so,
+  because a sender can forge its address over UDP.
+
+If a rule has a part that the console does not know, its group has no fields. Keep the rule as it is,
+or remove it. The save changes no part of a rule that you keep.
+
+"Remove old records that updates added" turns the aging on, with its two times. Write a time as the
+file does, such as `7d` or `36h`. One of the two can stay empty. The server then takes 7 days for it.
+If you remove the last rule, the aging goes with it.
+
+Click "Review". A problem, such as a rule with no name, shows under its field. The review lists every
+rule that the zone has after the save, each with "New", "Changed", "Not changed" or "Removed", so you
+see who can change the zone. If a rule gets another number, its title says both, such as "Rule 1, was
+rule 2". Read the lines in yellow-brown before you save:
+
+- The save writes all rules of the zone again, so comments inside a rule in `zone.toml` are lost. A
+  change of the aging alone keeps them.
+- After the first rule of a zone, the server refuses an edit of `records.zone` by hand until you
+  freeze the zone.
+- A new or changed rule can let more senders in, or let them change more. The line says what: the key
+  alone or the address alone is enough, a sender can forge its address, or the sender can change every
+  type, the SOA record or the name servers of the zone.
+
+The server checks the change at once, as in
+[Change the transfers of a zone](#change-the-transfers-of-a-zone). It warns, for example, of a key that
+it does not hold. Such a key lets nobody in. Click "Save changes". The toast of a save that works is
+"Dynamic updates of home.arpa saved as revision 45". The other answers are those of the transfers,
+with one difference. If another change of these rules or of the aging came first, your change cannot
+go, because it can bring back a rule that somebody took out. Your text stays on the page, so you can
+copy it. Click "Start from the current rules" to go on.
 
 ## Zone defaults
 

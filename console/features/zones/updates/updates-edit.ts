@@ -10,6 +10,7 @@ import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { sameValue } from "../../../lib/drafts/values.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
 import { linesOf, transfersStep, type TransfersStep } from "../transfers/transfers.ts"
+import { isObject, isRuleList } from "./updates.ts"
 
 // Who sends the updates of a rule. A rule asks for exactly what its choice names, so a cleared field
 // is an error and never a wider rule.
@@ -58,23 +59,8 @@ export function canEditUpdates(update: UpdateRow | undefined): update is UpdateR
   if (update === undefined) return false
   const { allow, aging, ...others } = update
   if (Object.keys(others).length > 0) return false
-  if (allow !== null && !(Array.isArray(allow) && allow.every(isRule))) return false
+  if (allow !== null && !isRuleList(allow)) return false
   return aging === null || isAging(aging)
-}
-
-function isRule(rule: unknown): boolean {
-  if (!isObject(rule)) return false
-  const lists = [rule.from, rule.key, rule.names, rule.types]
-  if (!lists.every((list) => list === undefined || isTexts(list))) return false
-  return rule.udp === undefined || typeof rule.udp === "boolean"
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
-
-function isTexts(list: unknown): boolean {
-  return Array.isArray(list) && list.every((entry) => typeof entry === "string")
 }
 
 function isAging(aging: unknown): boolean {

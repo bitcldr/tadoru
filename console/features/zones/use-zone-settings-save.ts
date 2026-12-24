@@ -19,8 +19,9 @@ import { runZoneChange, zoneChange } from "@/features/zones/reads"
 import { noTagProblem } from "@/features/zones/remove"
 import type { CheckStep } from "@/features/zones/secondary-check/check"
 import { transfersPendingAfter, type TransfersStep } from "@/features/zones/transfers/transfers"
+import type { UpdatesStep } from "@/features/zones/updates/updates-edit"
 
-type Step = TransfersStep | NsTtlStep | CheckStep | ScopeStep | MemberStep | LeaveStep
+type Step = TransfersStep | NsTtlStep | CheckStep | ScopeStep | UpdatesStep | MemberStep | LeaveStep
 
 type Options<S extends Step> = {
   id: string
@@ -31,7 +32,7 @@ type Options<S extends Step> = {
   // The form or the question shows.
   open: boolean
   // What the drawer does with an outcome: transfersStep, nsTtlStep,
-  // checkStep, scopeStep, memberStep or leaveStep.
+  // checkStep, scopeStep, updatesStep, memberStep or leaveStep.
   step: (outcome: SentOutcome<Applied>, name: string) => S
   // The zone that a save changes, where it is not the zone of the page: a
   // member, from the page of its catalog zone. The tag of the read of the

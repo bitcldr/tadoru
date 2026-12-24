@@ -6,7 +6,7 @@ import type { UpdatesBlock, UpdatesReview } from "@/features/zones/updates/updat
 
 // The review of a change of who can update the zone: what the save does to the file, then every rule
 // that the zone has after it, and each one that goes. `refused` gives the words of the server for a
-// rule by its id. The first element takes the focus as the review opens.
+// rule by its id, and for the aging by "aging". The first element takes the focus as the review opens.
 export function UpdatesReviewList({
   id,
   review,
@@ -14,7 +14,7 @@ export function UpdatesReviewList({
 }: {
   id: string
   review: UpdatesReview
-  refused: (rule: string) => string | null
+  refused: (part: string) => string | null
 }) {
   const { t } = useTranslation()
   const { blocks, aging, notes } = review
@@ -37,6 +37,7 @@ export function UpdatesReviewList({
           <Side word="settings.reviewNew">
             <AgingDetails aging={aging.new} />
           </Side>
+          <Refused words={refused("aging")} />
         </section>
       )}
     </div>
@@ -71,9 +72,13 @@ function Block({ block, refused }: { block: UpdatesBlock; refused: string | null
         <RuleDetails rule={block.new} />
       )}
       <Lines lines={warns} />
-      {refused === null ? null : <p className="text-crimson break-words">{refused}</p>}
+      <Refused words={refused} />
     </li>
   )
+}
+
+function Refused({ words }: { words: string | null }) {
+  return words === null ? null : <p className="text-crimson break-words">{words}</p>
 }
 
 // The old or the new side of a change, under its word.

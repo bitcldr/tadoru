@@ -39,9 +39,31 @@ export function updatesView(zone: Pick<ZoneRow, "kind" | "name" | "update">): Up
   if (update === undefined) return { kind: "unread" }
   // The server gives null for a file with no rule, and a file can hold an empty list too.
   const { allow, aging, ...others } = update
-  const rules = (allow ?? []).map((rule) => updateLine(rule, zone.name))
-  const more = hasParts(others) || (aging !== null && hasMoreAging(aging))
+  // Rules of a shape that the console does not know are parts that it does not show.
+  const known = allow === null || isRuleList(allow)
+  const rules = known ? (allow ?? []).map((rule) => updateLine(rule, zone.name)) : []
+  const more = !known || hasParts(others) || (aging !== null && hasMoreAging(aging))
   return { kind: "read", rules, aging: aging === null ? null : agingLines(aging), more }
+}
+
+// Whether the console can read each rule of the list: its lists of texts and its switch.
+export function isRuleList(allow: unknown): boolean {
+  return Array.isArray(allow) && allow.every(isRule)
+}
+
+function isRule(rule: unknown): boolean {
+  if (!isObject(rule)) return false
+  const lists = [rule.from, rule.key, rule.names, rule.types]
+  if (!lists.every((list) => list === undefined || isTexts(list))) return false
+  return rule.udp === undefined || typeof rule.udp === "boolean"
+}
+
+function isTexts(list: unknown): boolean {
+  return Array.isArray(list) && list.every((entry) => typeof entry === "string")
+}
+
+export function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
 // Whether an object of the read holds a part that the console does not know.

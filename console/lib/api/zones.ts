@@ -97,6 +97,12 @@ export type ZoneChange =
   | { "transfer.allow"?: TransferRuleBody[] | null; notify?: string[] | null }
   | { default_ttl?: number | null; ns_ttl?: number | null; serial?: SerialScheme | null }
   | { record_expiry?: boolean }
+  | {
+      "update.allow"?: UpdateAllowRow[]
+      "update.aging"?: null
+      "update.aging.no_refresh_interval"?: string | null
+      "update.aging.refresh_interval"?: string | null
+    }
   | { primaries?: string[] | null; primary_pins?: string[] | null; primary_client_certificate?: boolean | null }
   | { member_names?: string[]; max_members?: number | null }
   | MemberChange

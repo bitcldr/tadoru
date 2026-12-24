@@ -448,7 +448,7 @@ function ZoneBody({ id }: { id: string }) {
     settings: (
       <>
         <TransfersPanel zone={zone.data} tag={zone.etag} />
-        <UpdatesPanel zone={zone.data} />
+        <UpdatesPanel zone={zone.data} tag={zone.etag} />
         <NsTtlPanel zone={zone.data} tag={zone.etag} />
         <RecordExpiryPanel zone={zone.data} tag={zone.etag} />
       </>

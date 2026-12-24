@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
+import { CheckWarnings } from "@/components/forms/check-warnings"
 import { FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
 import type { Problem } from "@/lib/api/problem"
@@ -35,6 +36,8 @@ import {
 } from "@/features/zones/updates/updates-fields"
 import { updatesReview } from "@/features/zones/updates/updates-review"
 import { UpdatesReviewList } from "@/features/zones/updates/updates-review-list"
+import { useZoneCheck } from "@/features/zones/use-zone-check"
+import { ZoneCheckLines } from "@/features/zones/zone-check-lines"
 
 const PROBLEM_ID = "updates-problem"
 const MOVED_ID = "updates-moved"
@@ -51,6 +54,9 @@ type Shown =
   | { kind: "unknown"; body: UpdatesBody }
 
 type UpdatesFormProps = {
+  id: string
+  // The drawer shows. The form stays while it slides out.
+  open: boolean
   onClose: () => void
   // The name of the zone, which says whether a rule covers the zone itself.
   zoneName: string
@@ -61,6 +67,8 @@ type UpdatesFormProps = {
   // The tag of the latest read.
   tag: string | undefined
   saving: boolean
+  // The key of the save of a body, which its dry run sends too.
+  checkKey: (body: UpdatesBody) => string
   onSave: (body: UpdatesBody) => Promise<UpdatesStep | null>
 }
 
@@ -71,7 +79,8 @@ type UpdatesFormProps = {
 // part that the user changed, nothing can go: the form keeps the text, and the one way on is the
 // current rules. The read and its tag come in one render, so a save that a click starts before the page
 // drew the new read goes with the old tag, and the server refuses it.
-export function UpdatesForm({ onClose, zoneName, first, read, tag, saving, onSave }: UpdatesFormProps) {
+export function UpdatesForm(props: UpdatesFormProps) {
+  const { id, open, onClose, zoneName, first, read, tag, saving, checkKey, onSave } = props
   const { t } = useTranslation()
   const [inputs, setInputs] = useState(() => updatesInputs(first))
   const [opened, setOpened] = useState(first)
@@ -101,6 +110,16 @@ export function UpdatesForm({ onClose, zoneName, first, read, tag, saving, onSav
   const errors = checked ? updatesErrors(opened, inputs) : {}
   const edited = updatesEdited(opened, inputs)
   const body = sent ?? updatesBody(opened, inputs)
+  function onMoved(revision: number | null) {
+    setShown({ kind: "moved", revision })
+    setView("form")
+    focusOn(MOVED_ID)
+  }
+  // The dry run of the review, with the body that the save sends.
+  const active = open && view === "review" && blocked === null && !saving
+  const check = useZoneCheck({ id, active, body, tag, checkKey, primaries: [], onMoved })
+  const checkProblem = check?.kind === "refused" ? check.problem : null
+  const checkPlace = checkProblem === null ? null : updatesPlace(checkProblem.setting, inputs)
   // The words of the server at a field go with the next edit, and so does the line of an outcome that
   // is not known, which holds for the body that went.
   function edit(next: UpdatesInputs) {
@@ -117,6 +136,14 @@ export function UpdatesForm({ onClose, zoneName, first, read, tag, saving, onSav
     if (found !== undefined) return focusOn(errorFocus(found))
     setView("review")
     focusOn(REVIEW_ID)
+  }
+
+  // A refusal of the check goes to its field, as a refusal of the save does.
+  function back() {
+    setView("form")
+    if (checkProblem === null || checkPlace === null) return focusOn(REVIEW_BUTTON_ID)
+    setShown({ kind: "refused", problem: checkProblem, place: checkPlace })
+    focusOn(placeFocus(checkPlace))
   }
 
   function startAgain() {
@@ -136,9 +163,7 @@ export function UpdatesForm({ onClose, zoneName, first, read, tag, saving, onSav
       case "close":
         return onClose()
       case "moved":
-        setShown({ kind: "moved", revision: step.revision })
-        setView("form")
-        return focusOn(MOVED_ID)
+        return onMoved(step.revision)
       case "form": {
         const place = updatesPlace(step.setting, inputs)
         setShown({ kind: "refused", problem: step.problem, place })
@@ -159,6 +184,14 @@ export function UpdatesForm({ onClose, zoneName, first, read, tag, saving, onSav
 
   if (view === "review") {
     const review = updatesReview({ name: zoneName, update: opened }, inputs, body)
+    const count = review.blocks.filter(({ word }) => word !== "same").length + (review.aging === null ? 0 : 1)
+    // The part of the list that holds the words of a refusal, or null for a refusal above the list.
+    const refusedPart =
+      checkPlace?.kind === "rule"
+        ? checkPlace.id
+        : checkPlace?.kind === "aging" && review.aging !== null
+          ? "aging"
+          : null
     return (
       <div key={view} className="flex min-h-0 flex-1 flex-col">
         <FormDrawerBody className="gap-3">
@@ -167,19 +200,17 @@ export function UpdatesForm({ onClose, zoneName, first, read, tag, saving, onSav
               {t("zones.edit.unknown")}
             </p>
           ) : null}
-          <UpdatesReviewList id={REVIEW_ID} review={review} refused={() => null} />
+          <ZoneCheckLines check={check} count={count} above={refusedPart === null ? checkProblem : null} />
+          <UpdatesReviewList
+            id={REVIEW_ID}
+            review={review}
+            refused={(part) => (checkProblem !== null && part === refusedPart ? problemText(checkProblem, t) : null)}
+          />
+          {check?.kind === "accepted" ? <CheckWarnings warnings={check.warnings} /> : null}
         </FormDrawerBody>
         <FormDrawerFooter edited={edited} sending={saving}>
           <FormDrawerCancel />
-          <Button
-            type="button"
-            variant="outline"
-            disabled={saving}
-            onClick={() => {
-              setView("form")
-              focusOn(REVIEW_BUTTON_ID)
-            }}
-          >
+          <Button type="button" variant="outline" disabled={saving} onClick={back}>
             {t("feedback.back")}
           </Button>
           <Button type="button" disabled={saving} aria-busy={saving} onClick={() => void save()}>
