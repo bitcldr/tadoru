@@ -51,7 +51,8 @@ pub use hooks::{
 pub use marker::Marker;
 pub use recovery::{AtStart, Finished, at_start, clear_staged, finish, finishes};
 pub use restore::{
-    PendingReport, RestoreFinished, Seen, finish_restore, pending_report, restore_marker_seen,
+    OverFinished, PendingReport, RestoreFinished, Seen, finish_restore, finish_restore_over,
+    pending_report, restore_marker_seen,
 };
 
 /// The name of the new file of a start, for a first start or a loss, and of a salvage.
@@ -136,6 +137,13 @@ pub enum PublishError {
         marked: String,
         ours: String,
     },
+    /// The marker of a restore of the archive `marked` stands, where the run replaces the unfinished
+    /// restore of the archive `over` with another archive: only a run of `marked` finishes it.
+    ThirdArchive {
+        marker: PathBuf,
+        marked: String,
+        over: String,
+    },
     /// The new file is not ready to publish: missing, not a regular file, or with a side file.
     NotReady { path: PathBuf, problem: String },
     /// A descriptor of this process holds the file or a side file of it, which a move would leave
@@ -145,6 +153,8 @@ pub enum PublishError {
     Taken { from: PathBuf, to: PathBuf },
     /// The marker does not read.
     BadMarker { marker: PathBuf, problem: String },
+    /// The marker is not the one that the caller read before, so the caller decided on another.
+    Changed { marker: PathBuf },
     /// The marker of this publication would be one that a start could not read, so the
     /// publication does not begin.
     Unwritable { marker: PathBuf, problem: String },
@@ -166,6 +176,12 @@ pub enum PublishError {
 impl std::fmt::Display for PublishError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Changed { marker } => write!(
+                formatter,
+                "{}: the marker of a publication changed since this run read it, so this run \
+                 stops",
+                marker.display()
+            ),
             Self::Pending { marker } => write!(
                 formatter,
                 "{}: a publication of the state file is pending, or its marker was never placed. \
@@ -191,6 +207,17 @@ impl std::fmt::Display for PublishError {
                 "{}: a restore of the archive {marked} is between its steps, and this run restores \
                  the archive {ours}. Nothing was changed. Run the restore of {marked} again with \
                  --yes to finish it, then restore this archive",
+                marker.display()
+            ),
+            Self::ThirdArchive {
+                marker,
+                marked,
+                over,
+            } => write!(
+                formatter,
+                "{}: a restore of the archive {marked} is between its steps, while this run replaces \
+                 the unfinished restore of the archive {over} with another archive. This run does \
+                 not finish the publication of a third archive. Nothing was replaced",
                 marker.display()
             ),
             Self::NotReady { path, problem } => {
@@ -349,6 +376,19 @@ pub fn publish(root: &Path, kind: Kind, held: &AuthLock) -> Result<Published, Pu
 /// cannot be looked at.
 pub fn pending(root: &Path) -> Result<Option<Marker>, PublishError> {
     Marker::read(root)
+}
+
+/// [`pending`] in the directory `directory`, held open, which `root` names in the errors: the
+/// marker is read below that directory, whatever the path names since.
+///
+/// # Errors
+///
+/// As [`pending`].
+pub fn pending_in(
+    directory: std::os::fd::BorrowedFd<'_>,
+    root: &Path,
+) -> Result<Option<Marker>, PublishError> {
+    Marker::read_in(Some(directory), root)
 }
 
 /// Steps 4 to 6. Before any move, each name that step 4 moves gets the mode of a database, in a

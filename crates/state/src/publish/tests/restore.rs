@@ -257,3 +257,176 @@ fn the_class_of_a_marker_read_alone_is_the_class_that_the_finish_finishes() {
         }
     }
 }
+
+/// The finish of a publication for a run that replaces the restore of another archive: it finishes
+/// only the marker that the run read, of that restore, of a start or of a salvage, and none where
+/// none stands. A marker that changed since the read, also to another selection of the same archive
+/// or with another name aside, or to none, and the marker of a third archive, refuse with nothing
+/// changed. Breaks: no compare with the marker that the run read; a compare of whether a marker
+/// stands alone; a compare of the kind alone.
+#[test]
+fn a_takeover_finishes_only_the_marker_that_it_read() {
+    use super::super::{OverFinished, finish_restore_over, pending};
+    let (root, held) = stopped_restore(Event::SyncedPlaced);
+    let read = pending(root.path()).unwrap();
+    let finished = finish_restore_over(root.path(), &held, read.as_ref(), "6f1c").unwrap();
+    assert!(
+        matches!(finished, OverFinished::Replaced(Finished::Published(_))),
+        "{finished:?}"
+    );
+    assert_eq!(zones(&root.path().join(FILE)), ["new"]);
+
+    // A marker that the run did not read: none read, another selection of the same archive, and
+    // no marker where one was read. Each changes nothing.
+    let (root, held) = stopped_restore(Event::SyncedPlaced);
+    let before = bytes_of(root.path());
+    let changed = |expected: Option<&super::super::Marker>| {
+        let refused = finish_restore_over(root.path(), &held, expected, "6f1c").unwrap_err();
+        assert!(matches!(refused, PublishError::Changed { .. }), "{refused}");
+    };
+    changed(None);
+    assert_eq!(bytes_of(root.path()), before);
+    let read = pending(root.path()).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    state_file(other.path(), FILE, "old");
+    state_file(other.path(), RESTORE_FILE, "new");
+    let other_held = lock(other.path());
+    hooks::set(None, Some(Event::SyncedPlaced));
+    let _ = publish(
+        other.path(),
+        Kind::Restore(restored("6f1c", &["generations/7"])),
+        &other_held,
+    );
+    hooks::set(None, None);
+    let marker = root.path().join(MARKER);
+    let first_bytes = std::fs::read(&marker).unwrap();
+    std::fs::copy(other.path().join(MARKER), &marker).unwrap();
+    let reselected = bytes_of(root.path());
+    changed(read.as_ref());
+    assert_eq!(bytes_of(root.path()), reselected);
+    std::fs::remove_file(&marker).unwrap();
+    let gone = bytes_of(root.path());
+    changed(read.as_ref());
+    assert_eq!(bytes_of(root.path()), gone);
+    // The same archive and the same selection, with another name aside.
+    let aside = tempfile::tempdir().unwrap();
+    state_file(aside.path(), FILE, "old");
+    state_file(aside.path(), RESTORE_FILE, "new");
+    std::fs::write(
+        aside.path().join("state.sqlite.replaced"),
+        b"a name aside taken",
+    )
+    .unwrap();
+    let aside_held = lock(aside.path());
+    hooks::set(None, Some(Event::SyncedPlaced));
+    let _ = publish(aside.path(), Kind::Restore(first()), &aside_held);
+    hooks::set(None, None);
+    std::fs::copy(aside.path().join(MARKER), &marker).unwrap();
+    let elsewhere = bytes_of(root.path());
+    assert_ne!(pending(root.path()).unwrap(), read);
+    changed(read.as_ref());
+    assert_eq!(bytes_of(root.path()), elsewhere);
+    std::fs::write(&marker, first_bytes).unwrap();
+    assert_eq!(bytes_of(root.path()), before);
+
+    // The marker of a restore of a third archive: the words name it, and the restore that the run
+    // replaces, and not as the archive that the run restores.
+    let refused = finish_restore_over(root.path(), &held, read.as_ref(), "9a2b").unwrap_err();
+    assert!(
+        matches!(&refused, PublishError::ThirdArchive { marked, over, .. } if marked == "6f1c" && over == "9a2b"),
+        "{refused}"
+    );
+    let words = refused.to_string();
+    assert!(
+        words.contains("archive 6f1c is between its steps")
+            && words.contains("restore of the archive 9a2b with another archive")
+            && words.contains("Nothing was replaced")
+            && !words.contains("this run restores"),
+        "{words}"
+    );
+    assert_eq!(bytes_of(root.path()), before);
+
+    let root = salvage_root();
+    let held = lock(root.path());
+    hooks::set(None, Some(Event::SyncedPlaced));
+    publish(root.path(), Kind::Salvage, &held).unwrap_err();
+    hooks::set(None, None);
+    let read = pending(root.path()).unwrap();
+    let finished = finish_restore_over(root.path(), &held, read.as_ref(), "6f1c").unwrap();
+    assert!(matches!(finished, OverFinished::Other(_)), "{finished:?}");
+
+    // The marker of a start, finished as a start finishes it.
+    let root = tempfile::tempdir().unwrap();
+    state_file(root.path(), super::super::NEW_FILE, "new");
+    let held = lock(root.path());
+    hooks::set(None, Some(Event::SyncedPlaced));
+    publish(root.path(), Kind::Made, &held).unwrap_err();
+    hooks::set(None, None);
+    let read = pending(root.path()).unwrap();
+    let finished = finish_restore_over(root.path(), &held, read.as_ref(), "6f1c").unwrap();
+    assert!(matches!(finished, OverFinished::Other(_)), "{finished:?}");
+    assert_eq!(zones(&root.path().join(FILE)), ["new"]);
+
+    let root = tempfile::tempdir().unwrap();
+    state_file(root.path(), FILE, "old");
+    let held = lock(root.path());
+    let finished = finish_restore_over(root.path(), &held, None, "6f1c").unwrap();
+    assert!(matches!(finished, OverFinished::Nothing), "{finished:?}");
+}
+
+/// A root that holds a store of an older build, with no state file, is not of the older layout
+/// where a marker of a publication of this build reads, and a marker that does not read refuses.
+/// The marker is read below the root that the check holds: a root of the older layout renamed
+/// aside, with a root of this layout at its path, is still of the older layout. Only a regular
+/// file proves the state file: a link or a directory at its name does not. Breaks: no look at the
+/// marker; a marker read by the path; any entry at the name of the state file.
+#[test]
+fn a_marker_that_reads_proves_the_layout_of_this_build() {
+    use super::super::pending;
+    let layout = |pinned: &crate::backup::PinnedRoot| crate::older_build::layout_left(pinned);
+    let control = crate::older_build::CONTROL;
+    let (root, _held) = stopped_restore(Event::SyncedPlaced);
+    let _ = std::fs::remove_file(root.path().join(FILE));
+    std::fs::write(root.path().join(control), b"an older store").unwrap();
+    let pinned = crate::backup::PinnedRoot::open(root.path()).unwrap();
+    assert!(pending(root.path()).unwrap().is_some());
+    assert_eq!(layout(&pinned).unwrap(), None);
+    let marker = std::fs::read(root.path().join(MARKER)).unwrap();
+    std::fs::write(root.path().join(MARKER), b"no marker").unwrap();
+    assert!(layout(&pinned).is_err());
+
+    let base = tempfile::tempdir().unwrap();
+    let older = base.path().join("state");
+    std::fs::create_dir(&older).unwrap();
+    std::fs::write(older.join(control), b"an older store").unwrap();
+    let pinned = crate::backup::PinnedRoot::open(&older).unwrap();
+    std::fs::rename(&older, base.path().join("aside")).unwrap();
+    std::fs::create_dir(&older).unwrap();
+    std::fs::write(older.join(MARKER), &marker).unwrap();
+    assert!(pending(&older).unwrap().is_some());
+    assert_eq!(layout(&pinned).unwrap(), Some(control));
+
+    let aside = crate::backup::PinnedRoot::open(&base.path().join("aside")).unwrap();
+    let file = base.path().join("aside").join(FILE);
+    std::os::unix::fs::symlink(base.path().join("nowhere"), &file).unwrap();
+    assert_eq!(layout(&aside).unwrap(), Some(control));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert_eq!(layout(&aside).unwrap(), Some(control));
+}
+
+/// A takeover from a marker that its run placed and did not sync syncs the directory before its
+/// first move: where that sync fails, nothing moved. Break: no sync before the finish.
+#[test]
+fn a_takeover_syncs_the_marker_that_it_finishes_before_a_move() {
+    use super::super::{finish_restore_over, pending};
+    let (root, held) = stopped_restore(Event::PlacedMarker);
+    let read = pending(root.path()).unwrap();
+    assert!(read.is_some());
+    let before = bytes_of(root.path());
+    hooks::set(Some(Event::SyncedPlaced), None);
+    let refused = finish_restore_over(root.path(), &held, read.as_ref(), "6f1c");
+    hooks::set(None, None);
+    assert!(refused.is_err());
+    assert_eq!(bytes_of(root.path()), before);
+}

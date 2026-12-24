@@ -16,7 +16,7 @@ use rustix::io::Errno;
 const MOST_DIRECTORIES: usize = 1_000_000;
 
 /// The most levels of directories that the walk goes down.
-const MOST_DEPTH: usize = 512;
+pub(super) const MOST_DEPTH: usize = 512;
 
 /// The flags of each open of the walk: a directory, with no link followed.
 const FLAGS: OFlags = OFlags::RDONLY

@@ -355,7 +355,7 @@ impl MarkList {
 }
 
 /// Whether `text` is a fingerprint: 64 lowercase hex.
-fn is_fingerprint(text: &str) -> bool {
+pub(super) fn is_fingerprint(text: &str) -> bool {
     text.len() == 64
         && text
             .bytes()

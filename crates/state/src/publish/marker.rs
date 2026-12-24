@@ -123,6 +123,15 @@ impl Marker {
     /// The marker that stands in `root`, if one does. It is read with no link followed, and must
     /// be a regular file of at most 1 MiB that names the new file and a name aside of its kind.
     pub(super) fn read(root: &Path) -> Result<Option<Self>, PublishError> {
+        Self::read_in(None, root)
+    }
+
+    /// [`Marker::read`] below the open directory `directory` where one is given, which `root`
+    /// names in the errors, and else by the path `root`.
+    pub(super) fn read_in(
+        directory: Option<std::os::fd::BorrowedFd<'_>>,
+        root: &Path,
+    ) -> Result<Option<Self>, PublishError> {
         use rustix::fs::{Mode, OFlags};
 
         let marker = root.join(MARKER);
@@ -130,8 +139,13 @@ impl Marker {
             marker: marker.clone(),
             problem,
         };
-        let opened = match rustix::fs::open(
-            &marker,
+        let (directory, name) = match directory {
+            Some(directory) => (directory, Path::new(MARKER)),
+            None => (rustix::fs::CWD, marker.as_path()),
+        };
+        let opened = match rustix::fs::openat(
+            directory,
+            name,
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
             Mode::empty(),
         ) {

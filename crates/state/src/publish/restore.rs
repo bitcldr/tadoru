@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use sqlite_base::part::MARKER;
 
-use super::{Finished, Kind, Marker, PublishError, Restored, finish, pending};
+use super::{Event, Finished, Kind, Marker, PublishError, Restored, finish, pending};
 use crate::auth_lock::AuthLock;
 
 /// How [`finish_restore`] ended the publication whose marker stood.
@@ -146,4 +146,60 @@ pub fn pending_report(root: &Path) -> Result<Option<PendingReport>, PublishError
         aside: root.join(marker.aside()),
         kind: marker.kind().clone(),
     }))
+}
+
+/// What [`finish_restore_over`] did.
+#[derive(Debug)]
+pub enum OverFinished {
+    /// No marker stood.
+    Nothing,
+    /// The marker of a start or of a salvage, finished as a start finishes it.
+    Other(Finished),
+    /// The marker of the restore that the run replaces, finished as a start would finish it.
+    Replaced(Finished),
+}
+
+/// Finish the publication whose marker stands in `root`, for a run that replaces the unfinished
+/// restore of the archive whose fingerprint is `over` by another archive. The marker must be the one
+/// that the run read before, `expected`, so it acts on what it decided on: none, the marker of a
+/// start or of a salvage, or the marker of a restore of `over`. `held` is the hold of the accounts
+/// that the run took.
+///
+/// # Errors
+///
+/// [`PublishError::Changed`] where the marker is not `expected`, and
+/// [`PublishError::ThirdArchive`] where it is one of a restore of another archive than `over`, each
+/// with nothing changed, and the errors of [`pending`], of the sync of the directory and of
+/// [`finish`].
+pub fn finish_restore_over(
+    root: &Path,
+    held: &AuthLock,
+    expected: Option<&Marker>,
+    over: &str,
+) -> Result<OverFinished, PublishError> {
+    let marker = pending(root)?;
+    if marker.as_ref() != expected {
+        return Err(PublishError::Changed {
+            marker: root.join(MARKER),
+        });
+    }
+    let Some(marker) = marker else {
+        return Ok(OverFinished::Nothing);
+    };
+    if let Kind::Restore(marked) = marker.kind()
+        && marked.fingerprint != over
+    {
+        return Err(PublishError::ThirdArchive {
+            marker: root.join(MARKER),
+            marked: marked.fingerprint.clone(),
+            over: over.to_owned(),
+        });
+    }
+    // The run that placed the marker may have stopped before the sync of the directory after it, so
+    // one sync comes before the first move that the marker names.
+    super::sync(root, Event::SyncedPlaced, true)?;
+    match marker.kind() {
+        Kind::Restore(_) => finish(root, &marker, held).map(OverFinished::Replaced),
+        Kind::Made | Kind::Salvage => finish(root, &marker, held).map(OverFinished::Other),
+    }
 }

@@ -2886,6 +2886,9 @@ mod node_witness;
 mod stream;
 #[cfg(test)]
 mod stream_tests;
+pub mod takeover;
+#[cfg(test)]
+mod takeover_tests;
 pub use node_witness::{
     marked_node_witness, publish_restore, unfinished_archive, unfinished_fingerprint,
 };
