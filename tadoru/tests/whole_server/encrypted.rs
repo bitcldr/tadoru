@@ -94,6 +94,7 @@ impl Client {
         Ok(config)
     }
 
+    /// A connection whose handshake is over and in which the server chose `alpn`.
     fn tls(
         &self,
         alpn: &[u8],
@@ -102,9 +103,17 @@ impl Client {
         deadline: Instant,
     ) -> Result<StreamOwned<ClientConnection, Timed>> {
         let host = ServerName::try_from(HOST).map_err(Error::other)?;
-        let connection = ClientConnection::new(Arc::new(self.config(alpn)?), host);
-        let stream = Timed::connect(client, server, deadline)?;
-        Ok(StreamOwned::new(connection.map_err(Error::other)?, stream))
+        let mut connection =
+            ClientConnection::new(Arc::new(self.config(alpn)?), host).map_err(Error::other)?;
+        let mut stream = Timed::connect(client, server, deadline)?;
+        while connection.is_handshaking() {
+            connection.complete_io(&mut stream)?;
+        }
+        // A server that chooses no protocol still ends the handshake of TLS (RFC 7301 section 3.2).
+        if connection.alpn_protocol() != Some(alpn) {
+            return Err(Error::other("the server did not choose the protocol"));
+        }
+        Ok(StreamOwned::new(connection, stream))
     }
 
     /// Send `request` on a stream of its own over QUIC, and give all that comes back on it.

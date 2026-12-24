@@ -11,10 +11,12 @@ use crate::upstream::{Upstream, address, at, name};
 /// A forwarded name and a blocked name get the same answers over UDP, TCP, TLS, HTTPS, QUIC and
 /// HTTP/3. The upstream gets one question, so every listener reads one cache. A client of the bypass
 /// list gets the blocked name from the upstream over TLS and over QUIC, so both hand the address of
-/// the client to the rules.
+/// the client to the rules. A new blocking mode reaches every transport of the running server.
 ///
 /// Breaks: a listener that gets a service of its own, over HTTP/3 or over QUIC; a listener that
-/// does not start; a listener over TLS or QUIC that gives another address for its client.
+/// does not start; a listener over TLS or QUIC that gives another address for its client; a
+/// listener over QUIC that keeps the rules of its start; a listener over TLS that chooses no
+/// protocol.
 #[test]
 fn every_transport_reaches_the_same_cache_and_the_same_rules() {
     let upstream = Upstream::start(vec![
@@ -34,14 +36,15 @@ fn every_transport_reaches_the_same_cache_and_the_same_rules() {
     root.encrypt(&Authority::new("The authority of the test"));
     let server = root.start();
     let blocked = (Rcode::NOERROR, vec![RData::A(Ipv4Addr::UNSPECIFIED)]);
-    for over in [
+    let transports = [
         Over::Udp,
         Over::Tcp,
         Over::Tls,
         Over::Https,
         Over::Quic,
         Over::Http3,
-    ] {
+    ];
+    for over in transports {
         let ask = |name| given(&server.ask(over, name, RecordType::A));
         assert_eq!(ask("www.example.com."), at(7), "{over:?}");
         assert_eq!(ask("ads.example.net."), blocked, "{over:?}");
@@ -56,6 +59,16 @@ fn every_transport_reaches_the_same_cache_and_the_same_rules() {
             let answer = server.ask_from(client, over, "ads.example.net.", RecordType::A);
             assert_eq!(given(&answer), at(8), "{client} over {over:?}");
         }
+    }
+
+    server.api("PATCH", "/api/blocking", r#"{"mode": "nxdomain"}"#);
+    for over in transports {
+        let answer = given(&server.ask(over, "ads.example.net.", RecordType::A));
+        assert_eq!(
+            answer,
+            (Rcode::NXDOMAIN, vec![]),
+            "a new mode over {over:?}"
+        );
     }
     upstream.check();
     server.stop();
