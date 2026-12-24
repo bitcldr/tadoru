@@ -391,7 +391,7 @@ async fn the_lines_of_a_bogus_answer_and_of_a_routed_question_have_the_target_pi
 /// `min`); rank a failure code with the candidates.
 #[test]
 fn the_reply_where_no_candidate_passed_follows_its_rank() {
-    use Failure::{Bogus, Code, Refused, Spent, Unjudged as Kind};
+    use RaceFailure::{Bogus, Code, Refused, Spent, Unjudged as Kind};
     let unknown = Kind(Unjudged::Unknown);
     let expired = Kind(Unjudged::StubExpired);
     // The order of the rank, written by hand, the best first.

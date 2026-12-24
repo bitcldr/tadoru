@@ -60,6 +60,7 @@ mod meters;
 mod notify;
 mod path_text;
 mod policy;
+mod rank;
 pub mod rate;
 mod relayed;
 mod reply;

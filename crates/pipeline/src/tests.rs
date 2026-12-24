@@ -41,8 +41,9 @@ use crate::answer::UNWALKABLE_TEXT;
 use crate::cached::{Trigger, from_cache, read_answer};
 #[cfg(debug_assertions)]
 use crate::chase::{ChaseState, alias_step, chain_failure, held_within, kept_before};
-use crate::forward::{Failure, ForwardJudged, Judging, aged_to, fallback, forwarder_of};
+use crate::forward::{Failure, ForwardJudged, Judging, aged_to, forwarder_of};
 use crate::policy::{Report, report_of, tests_nothing};
+use crate::rank::{RaceFailure, fallback};
 use crate::reply::{
     codes_received, moment_text, one_set_of_any, refused_header, write_answer, written,
 };
