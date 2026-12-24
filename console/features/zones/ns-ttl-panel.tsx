@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query"
 import { type FormEvent, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -11,6 +12,7 @@ import { Input } from "@/components/ui/input"
 import { useApi } from "@/contexts/api"
 import { useSession } from "@/contexts/session"
 import type { Problem } from "@/lib/api/problem"
+import { settingsQuery } from "@/lib/api/settings"
 import type { ZoneRow } from "@/lib/api/zones"
 import { revisionOf } from "@/lib/drafts/draft"
 import { problemText } from "@/lib/feedback/problem-message"
@@ -36,6 +38,7 @@ import {
   inForceLine,
   type NsTtlStep,
   nsTtlStep,
+  schemeMoves,
   setOf,
   type TtlKey,
   type TtlLimits,
@@ -202,6 +205,10 @@ function DefaultsForm({ onClose, read, keys, tag, limits, saving, onSave }: Form
   const sent = shown.kind === "unknown" ? shown.body : null
   const body = defaultsSaveBody(read, inputs, sent)
   const changes = defaultsReview(read, body)
+  // The read of a zone with a scheme of its own does not say the one of the DNS settings, so the form
+  // reads it where the zone goes back to it. The DNS page shares the query.
+  const dns = useQuery({ ...settingsQuery("server"), enabled: body.serial === null })
+  const moves = schemeMoves(read, body, dns.data?.settings.zones?.serial)
   // The words of the server under the field go with the next edit, and so
   // does the line of an unknown outcome, which holds for the body sent.
   function edit(next: Partial<DefaultsInputs>) {
@@ -271,6 +278,9 @@ function DefaultsForm({ onClose, read, keys, tag, limits, saving, onSave }: Form
                     <dt className="text-muted-foreground">{t("settings.reviewNew")}</dt>
                     <dd className="tabular-nums">{textOf(change.new, t)}</dd>
                   </dl>
+                  {change.key === "serial" && moves ? (
+                    <p className="text-ochre">{t("zones.defaults.schemeMoves")}</p>
+                  ) : null}
                 </li>
               ))}
             </ul>

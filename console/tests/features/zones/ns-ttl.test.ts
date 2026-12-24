@@ -28,6 +28,7 @@ import {
   defaultsValue,
   inForceLine,
   nsTtlStep,
+  schemeMoves,
 } from "../../../features/zones/ns-ttl.ts"
 import { transfersPendingAfter } from "../../../features/zones/transfers/transfers.ts"
 import { english, readFixture } from "../../helpers.ts"
@@ -189,6 +190,17 @@ test("the review gives the old value of the read and the new value of the body, 
   // After an unknown outcome, the body that went can hold the value of the new read. The review
   // then gives no line, and the save sends it again.
   assert.deepEqual(defaultsReview(OWN, { ns_ttl: 3600, serial: "date" }), [])
+})
+
+test("the review warns of another scheme than the one in force, and of no other change", () => {
+  // OWN has date in force, and INHERITED has increment, from the DNS settings.
+  assert.equal(schemeMoves(INHERITED, { serial: "date" }, "increment"), true)
+  assert.equal(schemeMoves(OWN, { serial: null }, "increment"), true)
+  assert.equal(schemeMoves(OWN, { serial: null }, "date"), false)
+  assert.equal(schemeMoves(INHERITED, { serial: "increment" }, "increment"), false)
+  assert.equal(schemeMoves(OWN, { default_ttl: 600, ns_ttl: null }, "increment"), false)
+  // A scheme of the DNS settings that the console did not read can be another one.
+  assert.equal(schemeMoves(OWN, { serial: null }, undefined), true)
 })
 
 test("a new read moves each field that the user did not change, and keeps the others", () => {

@@ -182,6 +182,15 @@ export function defaultsReview(read: DefaultsRead, body: DefaultsBody): Defaults
   })
 }
 
+// True where the body gives the zone another serial scheme than the one in force. A new scheme can
+// move the serial far at the next change, and a serial never goes back, so the review says it. `dns`
+// is the scheme of the DNS settings, which a null takes. A scheme that the console did not read counts
+// as another one.
+export function schemeMoves(read: DefaultsRead, body: DefaultsBody, dns: SerialScheme | null | undefined): boolean {
+  if (body.serial === undefined) return false
+  return (body.serial ?? dns) !== read.serial_scheme?.in_force
+}
+
 // The inputs over a new read, such as the read after a 409. A field that the
 // user did not change takes the new value, so a save never sends back an old
 // value over the change of another user.

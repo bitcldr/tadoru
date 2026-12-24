@@ -27,12 +27,17 @@ const ZONE = {
   serial_scheme: { set: "date", in_force: "date" },
 }
 
-// The panel of home.arpa., where `saved` answers the PATCH.
-async function open(saved: () => Response = () => json({ revision: 8, command: "c-1", warnings: [] })) {
+const SAVED = () => json({ revision: 8, command: "c-1", warnings: [] })
+
+// The panel of home.arpa., where `saved` answers the PATCH. The DNS settings have the scheme date.
+async function open(saved: () => Response = SAVED) {
   const { calls } = serve((request, path) => {
     if (path === "/api/openapi.json") return documentAnswer("loaded")
     if (path === "/api/zones/home" && request.method === "PATCH") return saved()
     if (path === "/api/zones/home") return json(ZONE, 200, { etag: '"7.zone"' })
+    if (path === "/api/server") {
+      return json({ zones: { serial: "date" } }, 200, { etag: '"7.server"' })
+    }
     if (path === "/api/zones/home/records") return json({ records: [], version: "v1", zone: "home" }, 200)
     return undefined
   })
@@ -109,4 +114,22 @@ test("a text that is not a number stops at its field, and a refusal of the schem
   assert.equal(document.activeElement?.textContent, detail)
   assert.equal(drawer.getAllByRole("alert").length, 1)
   assert.equal(callsTo(calls, "PATCH", "/api/zones/home").length, 1)
+})
+
+test("the review warns of a jump of the serial where the scheme in force changes, and only there", async () => {
+  const { panel } = await open()
+  const { user, drawer } = await openDrawer(panel)
+  const warned = () => drawer.queryAllByText(words("zones.defaults.schemeMoves")).length
+  const pick = async (scheme: string) => {
+    await user.click(drawer.getByRole("radio", { name: words(`zones.schemeWord.${scheme}`) }))
+    await user.click(drawer.getByRole("button", { name: words("zones.transfers.review") }))
+    await drawer.findByRole("button", { name: words("settings.save") })
+  }
+  await pick("increment")
+  assert.equal(warned(), 1)
+  await user.click(drawer.getByRole("button", { name: words("feedback.back") }))
+  // The DNS settings have the scheme that is in force, so the zone goes on as before.
+  await pick("default")
+  await waitFor(() => assert.equal(warned(), 0))
+  assert.equal(drawer.getAllByRole("heading", { level: 3 }).length, 1)
 })

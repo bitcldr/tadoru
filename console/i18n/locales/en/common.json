@@ -3583,7 +3583,7 @@
       "default": "The zone uses the scheme of the DNS settings, also after a change of those settings.",
       "increment": "Adds one at each change.",
       "unixtime": "The time of the change, in seconds since 1 January 1970. If that number is not higher than the old one, the server adds one to the old one.",
-      "date": "The date of the change in UTC, then two digits, such as 2026110600. A second change on the same day adds one."
+      "date": "The date of the change in UTC, then two digits, such as 2026110600. If that number is not higher than the old one, such as at a second change on the same day, the server adds one to the old one. For a zone with more than a hundred changes a day, pick increment, because the number then runs ahead of the calendar."
     },
     "primaryCheck": {
       "title": "Connection to the primaries",
@@ -3827,16 +3827,17 @@
     },
     "defaults": {
       "title": "Zone defaults",
-      "titleInfo": "What the server gives to a record that somebody adds without a time to live, and how it changes the serial number of the zone. A setting that this zone does not set comes from \"Zone defaults\" of the DNS settings.",
+      "titleInfo": "The time to live that the server gives to the first record of a name and type that somebody adds without one, and how the server changes the serial number of the zone. A setting that this zone does not set comes from \"Zone defaults\" of the DNS settings.",
       "titleOf": "Zone defaults of {{name}}",
       "saved": "Zone defaults of {{name}} saved as revision {{revision}}",
       "defaultTtl": "Default time to live",
-      "defaultTtlHelp": "The time to live of a record that somebody adds to this zone without one. The records that the zone already has keep theirs. A new set of NS records takes \"Lifetime of the NS records\" instead, where the zone or the DNS settings set it. If this setting is not set, the zone uses \"Default time to live\" of the DNS settings.",
+      "defaultTtlHelp": "The time to live of a record that somebody adds to this zone without one, where the zone has no record of that name and type yet. A record that joins others of its name and type takes theirs. The records that the zone already has keep theirs. A new set of NS records takes \"Lifetime of the NS records\" instead, where the zone or the DNS settings set it. If this setting is not set, the zone uses \"Default time to live\" of the DNS settings.",
       "inForceDns_one": "In force: {{count}} second, from the DNS settings",
       "inForceDns": "In force: {{count}} seconds, from the DNS settings",
       "scheme": "{{scheme}}",
       "schemeOwn": "In force: {{scheme}}, from this zone",
-      "schemeInherited": "In force: {{scheme}}, from the DNS settings"
+      "schemeInherited": "In force: {{scheme}}, from the DNS settings",
+      "schemeMoves": "The save does not move the serial. The next change of the zone uses the new scheme. If the new scheme gives a higher number, the serial jumps to it, and a serial never goes back. If the serial is already higher, each change adds one."
     },
     "nsTtl": {
       "label": "Lifetime of the NS records",

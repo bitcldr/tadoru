@@ -139,7 +139,10 @@ These fields are for a primary zone:
   - `unixtime`: the serial number is the time of the change, in seconds since 1 January 1970. If
     that number is not higher than the old one, the server adds one to the old one.
   - `date`: the serial number is the date of the change in UTC (Coordinated Universal Time), then
-    two digits, such as `2026110600`. A second change on the same day adds one.
+    two digits, such as `2026110600`. If that number is not higher than the old one, such as at a
+    second change on the same day, the server adds one to the old one. For a zone with more than a
+    hundred changes a day, pick `increment`, because the number of `date` then runs ahead of the
+    calendar.
 
   The server keeps any other choice in the files of the zone, and the setting of the DNS settings
   then does not act on the zone. A zone that starts with an SOA and an NS record gets its first
@@ -1188,9 +1191,10 @@ The panel "Zone defaults" of a primary zone shows what the server does where a r
 not say it. On the server, the settings are in the file `zones/<zone-id>/zone.toml`. Other kinds of
 zone have no such panel. The panel has three rows:
 
-- "Default time to live" is the time to live of a record that somebody adds without one. The time to
-  live, or lifetime, is how long other servers keep a copy of a record. The setting is `default_ttl`.
-  The records that the zone already has keep theirs.
+- "Default time to live" is the time to live of a record that somebody adds without one, where the
+  zone has no record of that name and type yet. A record that joins others of its name and type takes
+  theirs. The time to live, or lifetime, is how long other servers keep a copy of a record. The
+  setting is `default_ttl`. The records that the zone already has keep theirs.
 - "Lifetime of the NS records" is the lifetime of a new set of NS records. An NS record names a name
   server of a zone: a server that answers for the names of the zone. The setting is `ns_ttl`.
 - "Serial number scheme" is how the server changes the serial number of the zone at each change:
@@ -1230,6 +1234,20 @@ viewer gets neither.
    under its field.
 5. The review shows the "Old value" and the "New value" of each setting that you changed. Click "Save
    changes".
+
+If the zone gets another serial number scheme than the one in force, the review says in yellow-brown
+what that does. It also says so where the zone inherits the scheme again and the console could not read
+the scheme of the DNS settings. Read it before you save, because nobody can undo a jump of the serial:
+
+- The save does not move the serial. The next change of the zone uses the new scheme.
+- If the new scheme gives a higher number, the serial jumps to it. A serial never goes back. For
+  example, a zone at serial 45 that goes from `increment` to `date` jumps to a number such as
+  `2026122300`.
+- If the serial is already higher, each change adds one. For example, a zone that goes from `date` to
+  `unixtime` adds one at each change for years, because its serial is above the number of the time.
+- Every serial of the zone stays less than 2^31 (2147483648) ahead of its "First serial"
+  ([Transfers and NOTIFY](#transfers-and-notify)). A jump to `date` or `unixtime` can use most of that
+  room. At its end, the zone stops until a command on the server starts a new history.
 
 The answers of the save are those of
 [Change the transfers of a zone](#change-the-transfers-of-a-zone). The toast of a save that works is
