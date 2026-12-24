@@ -3,6 +3,7 @@
 use std::os::unix::fs::symlink;
 
 use super::*;
+use crate::walk::Point;
 
 fn put(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
@@ -97,4 +98,73 @@ fn a_root_that_does_not_open_is_an_error() {
     symlink(dir.path(), dir.path().join("link")).unwrap();
     assert!(read(&dir.path().join("link")).is_err());
     assert_eq!(read(dir.path()).unwrap().others, 1);
+}
+
+/// Every name counts for the bound: a skipped one, one that is no configuration, a folder and a file
+/// in it. The walk ends at the bound and says so. Breaks: a skipped name not counted, a folder not
+/// counted, the cut not said.
+#[test]
+fn every_name_counts_and_a_cut_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    put(root, "server.toml", "s");
+    put(root, "bootstrap.toml", "x");
+    put(root, "note.txt", "x");
+    put(root, "zones/lan/zone.toml", "z");
+    put(root, "zones/lan/.zone.toml.swp", "x");
+    let names = 7;
+    let whole = read_up_to(root, names).unwrap();
+    assert!(!whole.cut);
+    assert_eq!(whole, read(root).unwrap());
+    for fewer in 0..names {
+        assert!(read_up_to(root, fewer).unwrap().cut, "{fewer}");
+    }
+    assert_eq!(read_up_to(root, 0).unwrap().files, []);
+}
+
+/// A file or a folder that is gone between the listing and the open is named, and the rest reads.
+/// Break: the name left out.
+#[test]
+fn a_file_that_is_gone_at_the_open_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    put(root, "node.toml", "n");
+    put(root, "server.toml", "s");
+    put(root, "zones/lan/zone.toml", "z");
+    let hooked = crate::walk::hook(|path, point| {
+        if point == Point::File && path.ends_with("node.toml") {
+            std::fs::remove_file(path).unwrap();
+        }
+        if point == Point::Directory && path.ends_with("lan") {
+            std::fs::remove_dir_all(path).unwrap();
+        }
+    });
+    let seen = shown(root);
+    drop(hooked);
+    assert_eq!(
+        seen,
+        [
+            (String::from("node.toml"), Err(Unread::Gone)),
+            text("server.toml", "s"),
+            (String::from("zones/lan"), Err(Unread::Gone)),
+        ]
+    );
+}
+
+/// What is no regular file is refused before the open, behind a link too. The open of a socket fails
+/// with an error of its own, so the refusal here shows the look before it. Break: the look left out.
+#[test]
+fn a_text_that_is_no_regular_file_is_refused_before_its_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("socket");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    for (name, target) in [("device", Path::new("/dev/null")), ("link", &*socket)] {
+        let link = dir.path().join(name);
+        symlink(target, &link).unwrap();
+        let error = text_of(&link, 16).expect_err(name).to_string();
+        assert_eq!(error, "it is not a regular file", "{name}");
+    }
+    put(dir.path(), "file", "text");
+    symlink("file", dir.path().join("to-file")).unwrap();
+    assert_eq!(text_of(&dir.path().join("to-file"), 16).unwrap(), "text");
 }

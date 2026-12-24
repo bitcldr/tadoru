@@ -49,19 +49,42 @@ impl Bootstrap {
         Self::read_as(path, root_of_this_process())
     }
 
+    /// The most bytes that [`Bootstrap::read_for_report`] reads.
+    const MAX_REPORT_BYTES: u64 = 1024 * 1024;
+
+    /// [`Bootstrap::read`] for a report of a bug, which goes on where the file does
+    /// not read. A pipe or a device at the path, or behind a link there, is an error
+    /// at once and never a wait, and so is a file past 1 MiB.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Bootstrap::read`], and the two above.
+    pub fn read_for_report(path: &Path) -> Result<Self, ConfigError> {
+        Self::read_up_to(path, root_of_this_process(), Some(Self::MAX_REPORT_BYTES))
+    }
+
     /// [`Bootstrap::read`] for a reader that is root where `root` is the uid of
     /// root, and for one that is not where it is `None`.
     ///
     /// A seam: the tests give their own uid as the uid of root, so they make the
     /// files of root and of another owner as a normal user.
     fn read_as(path: &Path, root: Option<u32>) -> Result<Self, ConfigError> {
+        Self::read_up_to(path, root, None)
+    }
+
+    /// [`Bootstrap::read_as`], with `limit` as the most bytes where there is one.
+    fn read_up_to(path: &Path, root: Option<u32>, limit: Option<u64>) -> Result<Self, ConfigError> {
+        let plain = || match limit {
+            Some(limit) => crate::known_files::text_of(path, limit),
+            None => std::fs::read_to_string(path),
+        };
         let read = match root {
-            None => match std::fs::read_to_string(path) {
+            None => match plain() {
                 Ok(text) => Some(text),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 Err(source) => return Err(ConfigError::unreadable(path, &source)),
             },
-            Some(root) => read_of_root(path, root)?,
+            Some(root) => read_of_root(path, root, limit)?,
         };
         let Some(text) = read else {
             return Ok(Self::default());
@@ -90,7 +113,7 @@ fn root_of_this_process() -> Option<u32> {
 /// The open does not follow a link at the name, and the checks read the open
 /// file, so no name changes between the look and the read.
 #[cfg(unix)]
-fn read_of_root(path: &Path, root: u32) -> Result<Option<String>, ConfigError> {
+fn read_of_root(path: &Path, root: u32, limit: Option<u64>) -> Result<Option<String>, ConfigError> {
     use std::io::Read as _;
 
     use rustix::fs::{Mode, OFlags};
@@ -131,9 +154,11 @@ fn read_of_root(path: &Path, root: u32) -> Result<Option<String>, ConfigError> {
     #[cfg(target_os = "macos")]
     refuse_an_acl(path, &opened, &held, seen)?;
     let mut text = String::new();
-    (&opened)
-        .read_to_string(&mut text)
-        .map_err(|error| ConfigError::unreadable(path, &error))?;
+    let read = match limit {
+        Some(limit) => crate::known_files::text_up_to(&opened, limit).map(|bounded| text = bounded),
+        None => (&opened).read_to_string(&mut text).map(|_| ()),
+    };
+    read.map_err(|error| ConfigError::unreadable(path, &error))?;
     Ok(Some(text))
 }
 
@@ -264,7 +289,11 @@ fn moved_file(path: &Path) -> ConfigError {
 }
 
 #[cfg(not(unix))]
-fn read_of_root(path: &Path, _root: u32) -> Result<Option<String>, ConfigError> {
+fn read_of_root(
+    path: &Path,
+    _root: u32,
+    _limit: Option<u64>,
+) -> Result<Option<String>, ConfigError> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -945,6 +974,49 @@ mod tests {
         let link = dir.path().join("linked.toml");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert!(Bootstrap::read_as(&link, None).unwrap().state_dir.is_some());
+    }
+
+    /// A report of a bug gets no wait at a named pipe, one behind a link too, and no
+    /// memory full of a file that never ends, as root and as another user. The start
+    /// takes a longer file and an empty device as it did. Breaks: a plain read in the
+    /// report, no bound for root, the bound of the report in the start.
+    #[cfg(unix)]
+    #[test]
+    fn a_report_reads_with_a_bound_and_the_start_as_it_is() {
+        let limit = Some(Bootstrap::MAX_REPORT_BYTES);
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .expect("mkfifo runs on every Unix");
+        assert!(made.success(), "mkfifo said {made}");
+        let link = dir.path().join("linked.toml");
+        std::os::unix::fs::symlink(&pipe, &link).unwrap();
+        for path in [pipe, link] {
+            let (sent, got) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = sent.send(Bootstrap::read_up_to(&path, None, limit).map(|_| ()));
+            });
+            let error = got
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the read waited on the pipe")
+                .expect_err("a named pipe");
+            assert!(error.to_string().contains("not a regular file"), "{error}");
+        }
+
+        let most = usize::try_from(Bootstrap::MAX_REPORT_BYTES).unwrap();
+        let (_dir, path) = file_with_mode(&"#".repeat(most), 0o644);
+        let (_more, past) = file_with_mode(&"#".repeat(most + 1), 0o644);
+        for reader in [None, Some(me())] {
+            assert!(Bootstrap::read_up_to(&path, reader, limit).is_ok());
+            let error = Bootstrap::read_up_to(&past, reader, limit).expect_err("too large");
+            assert!(error.to_string().contains("more than"), "{error}");
+            assert!(Bootstrap::read_as(&past, reader).is_ok());
+        }
+        let null = dir.path().join("null.toml");
+        std::os::unix::fs::symlink("/dev/null", &null).unwrap();
+        assert!(Bootstrap::read_as(&null, None).is_ok());
     }
 
     /// `read` asks the effective user of the process: as a user who is not root, a

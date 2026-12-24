@@ -2144,3 +2144,51 @@ fn a_generation_keeps_its_catalogs() {
         );
     }
 }
+
+/// The pointer as a report reads it: a pipe in its place, also behind a link, holds no reader, and a
+/// file past the bound is not read whole. The start follows a link to a file and takes a longer
+/// file, and the report follows the link too. Breaks: a plain read in the report, no bound, the
+/// bound of the report in the start.
+#[cfg(unix)]
+#[test]
+fn a_report_reads_the_pointer_with_a_bound_and_the_start_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join(DIRECTORY);
+    std::fs::create_dir_all(&root).unwrap();
+    let pointer = root.join(POINTER);
+    let reported = || {
+        let (sent, got) = std::sync::mpsc::channel();
+        let state = dir.path().to_path_buf();
+        std::thread::spawn(move || {
+            let _ = sent.send(Generations::new(&state).current_for_report());
+        });
+        got.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the read waited")
+    };
+    let started = || Generations::new(dir.path()).current();
+    assert_eq!(reported().unwrap(), None);
+
+    let pipe = root.join("pipe");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .expect("mkfifo runs on every Unix");
+    assert!(made.success(), "mkfifo said {made}");
+    std::os::unix::fs::symlink("pipe", &pointer).unwrap();
+    let error = reported().expect_err("a pipe behind a link").to_string();
+    assert!(error.contains("not a regular file"), "{error}");
+    std::fs::remove_file(&pointer).unwrap();
+    std::fs::rename(&pipe, &pointer).unwrap();
+    let error = reported().expect_err("a pipe").to_string();
+    assert!(error.contains("not a regular file"), "{error}");
+    std::fs::remove_file(&pointer).unwrap();
+
+    std::fs::write(root.join("other"), format!("3{}", " ".repeat(1023))).unwrap();
+    std::os::unix::fs::symlink("other", &pointer).unwrap();
+    assert_eq!(started().unwrap(), Some(Revision::new(3)));
+    assert_eq!(reported().unwrap(), Some(Revision::new(3)));
+    std::fs::write(root.join("other"), format!("3{}", " ".repeat(1024))).unwrap();
+    assert_eq!(started().unwrap(), Some(Revision::new(3)));
+    let error = reported().expect_err("too large").to_string();
+    assert!(error.contains("more than 1024 bytes"), "{error}");
+}

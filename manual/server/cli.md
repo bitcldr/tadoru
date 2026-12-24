@@ -2183,35 +2183,37 @@ health check runs, since there is no `curl` in the image.
 
 ## `tadoru debug-bundle`
 
-Write one small archive for a report of a bug. It says what the server runs and what it is
+Write one small archive for a report of a bug. It says what the server runs on and what it is
 configured to do, and it names nothing of yours.
 
 ```bash
-# In the current directory, under a name with the time.
-sudo -u tadoru tadoru debug-bundle
-
-# At a path that you choose.
+# Write the archive as the user of the server, in a folder that this user can write.
 sudo -u tadoru tadoru debug-bundle --output /tmp/report.tar.gz
+
+# Take a copy that you can read and attach.
+sudo install -m 600 -o "$USER" /tmp/report.tar.gz ~/report.tar.gz
 ```
 
 ```
 wrote /tmp/report.tar.gz
-  README.txt, 1398 bytes
-  manifest.json, 1013 bytes
-  versions.json, 311 bytes
-  config.json, 9120 bytes
+  README.txt, 2001 bytes
+  manifest.json, 688 bytes
+  versions.json, 283 bytes
+  config.json, 9328 bytes
+the user 998 owns the file, and its mode is 0600
 read it before you share it
 ```
 
 Read the archive before you share it. Each file in it is text. The command sends nothing
-anywhere, and it opens no network socket.
+anywhere, and it opens no network socket. Without `--output`, the archive goes to the current
+directory, under a name with the time.
 
 | File            | Holds                                                                     |
 | --------------- | ------------------------------------------------------------------------- |
 | `README.txt`    | What each file is, and how to read it                                     |
-| `manifest.json` | The files, whether the server runs, and each missing part with the reason |
+| `manifest.json` | The files, whether a connect to the socket of the server worked, and each missing part with the reason |
 | `versions.json` | The version of the command, the system, the kernel, the memory and the free room of each root |
-| `config.json`   | The settings that run, and the check of each file of the config root      |
+| `config.json`   | The settings of the saved revision, and the check of each file of the config root |
 
 A stand-in, such as `zone-1` or `private4-2`, replaces each name and each address. One name has one
 stand-in in the whole archive, so a reader sees that two settings name the same zone. The label
@@ -2219,28 +2221,49 @@ says what it is: `private4` is a private IPv4 address. Passwords, keys, notes, p
 of your own block and allow entries are not in the archive. A text that the command does not know
 shows as `other`.
 
-`config.json` holds the configuration that runs, and says for each file of the config root whether
-it holds the same bytes and what the check refuses in it. The check reads one file at a time, so it
-misses a conflict between two files. The log of the server names such a conflict.
+`server` in the manifest is `connected` where a connect to the socket worked and `not_connected`
+where nothing listens there. It is `unknown` where the command cannot tell, for example because
+`bootstrap.toml` does not read and no flag names the runtime directory.
+
+`config.json` holds the saved revision, which is the one that the pointer in the state root names.
+The command does not ask the server which revision it serves. During a change that can be another
+one, and some settings act only after a restart. Where there is no saved revision, or where it does
+not read, `settings` holds the files of the config root, and `from` says so. An absent file shows
+its defaults. A file that the command did not reach is `not_seen` and shows no settings.
+
+For each file of the config root, `config.json` says what the check refuses in it, and
+`same_as_saved` says whether the saved revision holds the same bytes. It is `null` where the two
+were not compared, for example because one of them did not read. The check reads one file at a time,
+so it misses a conflict between two files.
+
 The entries of the settings take at most 384 KiB and those of the checks at most 128 KiB. The
 manifest counts the entries that did not fit.
 
 The command works with the server running or stopped, and takes no lock. It reads the files of the
 configuration and opens no file of a secret. It opens no file of the config root that is not
-configuration, and says how many it left. Run it as the user of the server or as root. Another user
-is refused.
+configuration, and says how many it left. That number leaves out the hidden and temporary names that
+the server skips, and the stray files under `zones/`, which have their own entries. Run the command
+as the user of the server or as root. Another user is refused.
+
+The command reads both sources again where a change of the configuration comes in the middle. The
+manifest says `changed` where another change follows. It looks at 20,000 names of each source at
+most, and says `too_many_names` where there are more.
 
 The archive does not hold the health, the counters, the revisions or the places of the log of a
 running server. The manifest names each of these parts as missing.
 
-The output is a new file that its owner alone can read. The command refuses a path that exists, a
-link too, and a path in the config root or the state root. A write that fails leaves no file. A
-command that is killed in the middle of the write leaves a part of the archive at the path.
+The output is a new file with mode 0600, and the account that runs the command owns it. The command
+refuses a path that exists, a link too, and a path in the config root or the state root. It does
+not see a bind mount of a folder inside one of these roots, so name no path in such a mount. A
+write that fails leaves no file. A command that is killed in the middle of the write leaves a part
+of the archive at the path.
 
 A `bootstrap.toml` that does not read does not stop the command, because it can be the bug. The
-command then prints the roots that it uses instead.
+command then prints the roots that it uses instead, and the manifest names the file as unreadable.
+The messages of the command in the terminal can name paths. They are no part of the archive, so
+read them too before you share them.
 
-The exit code is zero where the archive is written, and 1 where it is not.
+The exit code is 0 where the archive is written, 1 where it is not, and 2 for a wrong argument.
 
 ## `tadoru dig`
 

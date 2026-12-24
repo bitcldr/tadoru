@@ -412,8 +412,23 @@ impl Generations {
     /// and after a rollback the newest directory is deliberately not the
     /// running one.
     pub fn current(&self) -> Result<Option<Revision>, ConfigError> {
+        self.pointed(|path| std::fs::read_to_string(path))
+    }
+
+    /// [`Generations::current`] for a report of a bug, which goes on where the pointer does not
+    /// read. A pipe or a device there, or behind a link there, is an error at once and never a wait,
+    /// and so is a file past 1 KiB.
+    pub fn current_for_report(&self) -> Result<Option<Revision>, ConfigError> {
+        self.pointed(|path| crate::known_files::text_of(path, 1024))
+    }
+
+    /// The revision that the pointer names, with `read` as the reader of its text.
+    fn pointed(
+        &self,
+        read: impl FnOnce(&Path) -> std::io::Result<String>,
+    ) -> Result<Option<Revision>, ConfigError> {
         let path = self.root.join(POINTER);
-        let text = match std::fs::read_to_string(&path) {
+        let text = match read(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(ConfigError::unreadable(&path, &error)),

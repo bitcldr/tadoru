@@ -21,7 +21,7 @@ struct Build {
 struct System {
     os: &'static str,
     arch: &'static str,
-    /// The kernel version in digits and dots alone, because a build of a kernel can name a host.
+    /// The three numbers of the kernel version alone, because a build of a kernel can name a host.
     kernel: Option<String>,
     cores: Option<usize>,
     memory_bytes: Option<u64>,
@@ -58,18 +58,48 @@ impl Versions {
     }
 }
 
+impl Versions {
+    /// The measurements that this system did not give, for the manifest.
+    pub(super) fn unmeasured(&self) -> impl Iterator<Item = &'static str> {
+        [
+            ("kernel version", self.system.kernel.is_none()),
+            ("processor cores", self.system.cores.is_none()),
+            ("memory", self.system.memory_bytes.is_none()),
+            (
+                "free room of the config root",
+                self.free_bytes.config.is_none(),
+            ),
+            (
+                "free room of the state root",
+                self.free_bytes.state.is_none(),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(part, absent)| absent.then_some(part))
+    }
+}
+
 fn free_at(root: &std::path::Path) -> Option<u64> {
     let figures = rustix::fs::statvfs(root).ok()?;
     figures.f_bavail.checked_mul(figures.f_frsize)
 }
 
-/// The digits and dots that the release of a kernel starts with, such as `6.12.120`.
+/// The first numbers of the release of a kernel, three at most, such as `6.12.120`. What follows them
+/// is the text of the person who built the kernel, and it can be an address.
 pub(super) fn kernel_of(release: &str) -> Option<String> {
-    let end = release
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(release.len());
-    let version = release[..end].trim_end_matches('.');
-    (!version.is_empty()).then(|| version.to_owned())
+    let mut numbers = Vec::new();
+    for step in release.splitn(4, '.').take(3) {
+        let end = step.find(|c: char| !c.is_ascii_digit());
+        let number = &step[..end.unwrap_or(step.len())];
+        if number.is_empty() {
+            break;
+        }
+        numbers.push(number);
+        if end.is_some() {
+            break;
+        }
+    }
+    (!numbers.is_empty()).then(|| numbers.join("."))
 }
 
 /// The bytes of `MemTotal` of `/proc/meminfo`.

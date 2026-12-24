@@ -6,9 +6,9 @@
 //! file.
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use config::{Bootstrap, RootArgs, Roots};
+use config::{Bootstrap, RootArgs, Roots, Source};
 use serde::Serialize;
 
 use super::{answering, say};
@@ -27,20 +27,34 @@ READ IT BEFORE YOU SHARE IT. Each file is text. Nothing was sent anywhere.
 
 manifest.json   What is here, and each part that is missing, with the reason.
 versions.json   The version of the command, the system, the memory and the free room.
-config.json     The settings that run, and what the check says of each file of the
-                config root.
+config.json     The settings of the saved revision, and what the check says of each
+                file of the config root.
 
 A stand-in, such as zone-1 or private4-2, replaces each name and each address of
 yours. One name has one stand-in in the whole archive. The label says what it is:
 private4 is a private IPv4 address, and public6 is a public IPv6 address. The
 numbers have no meaning outside this archive. Passwords, keys, notes, paths and
 the names in your block and allow lists are not here. A text that this program
-does not know shows as \"other\", and a setting that the file leaves out as null.
+does not know shows as \"other\". A setting that no file sets shows as its default
+or as null. A file that did not read has null in place of its settings.
 
-In config.json, \"settings\" holds the configuration that runs. Where no revision
-runs, it holds the files of the config root. \"config_root\" holds the check of each
-file as it is on the disk now. The check reads one file at a time, so it misses a
-conflict between two files. The log of the server names such a conflict.
+In manifest.json, \"server\" says whether a connect to the socket of the server
+worked: connected, not_connected, or unknown where the command cannot tell.
+
+In config.json, \"settings\" holds the saved revision: the one that a pointer on the
+disk names. The command did not ask the server which one it serves. During a change
+that can be another one, and some settings act only after a restart. Where there is
+no saved revision, or where it does not read, \"settings\" holds the files of the
+config root, and \"from\" says so.
+
+\"config_root\" holds the check of each file as it is on the disk now.
+\"same_as_saved\" says whether the saved revision holds the same bytes, and null
+says that the two were not compared. The check reads one file at a time, so it
+misses a conflict between two files.
+
+Where manifest.json names bootstrap.toml as unreadable, that file did not say where
+the state root and the runtime directory are. What this archive says of them can
+then be about the default places and not about those of the server.
 ";
 
 /// A part that the archive lacks.
@@ -48,7 +62,7 @@ conflict between two files. The log of the server names such a conflict.
 struct Missing {
     part: &'static str,
     why: &'static str,
-    /// How many entries of the part did not fit.
+    /// How many entries of the part are not here.
     #[serde(skip_serializing_if = "Option::is_none")]
     left_out: Option<usize>,
 }
@@ -79,7 +93,8 @@ const NOT_COLLECTED: &str = "not_in_this_version";
 struct Manifest<'a> {
     format: u32,
     made_at: i64,
-    /// `running`, `stopped`, or `unknown` where the socket does not say.
+    /// Whether a connect to the socket worked: `connected`, `not_connected`, or `unknown` where the
+    /// socket does not say or where it can be that of another server.
     server: &'static str,
     /// Whether the archive holds text of the log.
     log_text: bool,
@@ -98,32 +113,43 @@ pub fn debug_bundle(output: Option<PathBuf>, args: &RootArgs) -> std::process::E
     match written(output, args) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(problem) => {
-            eprintln!("tadoru debug-bundle: {problem}");
+            warn(format_args!("{problem}"));
             std::process::ExitCode::FAILURE
         }
     }
 }
 
+/// One line of standard error. The program that read it can be gone, and that changes neither the
+/// archive nor the exit code.
+fn warn(what: std::fmt::Arguments) {
+    let _ = writeln!(std::io::stderr(), "tadoru debug-bundle: {what}");
+}
+
 fn written(output: Option<PathBuf>, args: &RootArgs) -> Result<(), String> {
+    // Where the flags name the state root, the owner is known before any file is read.
+    let named = Roots::resolve(args, &Bootstrap::default());
+    if named.state.source != Source::Default {
+        reachable(&named)?;
+    }
     // A damaged `bootstrap.toml` can be the bug, so it does not stop the report.
-    let read = Bootstrap::read(&Roots::bootstrap_path(args));
+    let read = Bootstrap::read_for_report(&Roots::bootstrap_path(args));
     let damaged = read.as_ref().err().map(ToString::to_string);
     let roots = Roots::resolve(args, &read.unwrap_or_default());
-    if let Some(error) = damaged {
-        eprintln!("tadoru debug-bundle: {error}");
-        eprintln!(
-            "tadoru debug-bundle: using the state root {} and the runtime directory {} instead, \
-             which the flags and the compiled-in defaults give",
+    if let Some(error) = &damaged {
+        warn(format_args!("{error}"));
+        warn(format_args!(
+            "using the state root {} and the runtime directory {} instead, which the flags and the \
+             compiled-in defaults give",
             roots.state.path.display(),
             roots.runtime.path.display()
-        );
+        ));
     }
     reachable(&roots)?;
 
     let at = state::backup::now();
     let folder = format!("tadoru-debug-{}", state::backup::stamp(at));
     let output = output.unwrap_or_else(|| PathBuf::from(format!("{folder}.tar.gz")));
-    let (files, missing) = parts(&roots, at.value())?;
+    let (files, missing) = parts(&roots, damaged.is_some(), at.value())?;
     state::debug_archive::write(
         &output,
         &[&roots.config.path, &roots.state.path],
@@ -137,11 +163,10 @@ fn written(output: Option<PathBuf>, args: &RootArgs) -> Result<(), String> {
     for (name, bytes) in &files {
         say(format_args!("  {name}, {} bytes", bytes.len()));
     }
-    if rustix::process::geteuid().is_root() {
-        say(format_args!(
-            "root owns the file, and nobody else can read it"
-        ));
-    }
+    say(format_args!(
+        "the user {} owns the file, and its mode is 0600",
+        rustix::process::geteuid()
+    ));
     say(format_args!("read it before you share it"));
     let mut err = std::io::stderr().lock();
     for Missing { part, why, .. } in &missing {
@@ -150,49 +175,61 @@ fn written(output: Option<PathBuf>, args: &RootArgs) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuse an account that cannot read the state root, and roots that are not there.
+/// Refuse an account that does not own the state root, and roots that are not there. A server that
+/// never started has no state root, and the owner of the config root counts then.
 fn reachable(roots: &Roots) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt as _;
 
-    let state = &roots.state.path;
-    let there = |path: &Path| match std::fs::metadata(path) {
-        Ok(found) => Ok(Some(found)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    };
     let me = rustix::process::geteuid();
-    match there(state)? {
-        Some(found) if !me.is_root() && found.uid() != me.as_raw() => Err(format!(
-            "the state root {} belongs to the user {}, and this command reads it. Run it as that \
-             user or as root",
-            state.display(),
-            found.uid()
-        )),
-        None if there(&roots.config.path)?.is_none() => Err(format!(
-            "there is no config root at {} and no state root at {}. Name them with --data-dir, or \
-             with --config-dir and --state-dir",
-            roots.config.path.display(),
-            state.display()
-        )),
-        _ => Ok(()),
+    for (kind, root) in [("state", &roots.state.path), ("config", &roots.config.path)] {
+        let owner = match std::fs::metadata(root) {
+            Ok(found) => found.uid(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", root.display())),
+        };
+        if me.is_root() || owner == me.as_raw() {
+            return Ok(());
+        }
+        return Err(format!(
+            "the {kind} root {} belongs to the user {owner}, and this command reads it. Run it as \
+             that user or as root",
+            root.display()
+        ));
     }
+    Err(format!(
+        "there is no config root at {} and no state root at {}. Name them with --data-dir, or with \
+         --config-dir and --state-dir",
+        roots.config.path.display(),
+        roots.state.path.display()
+    ))
 }
 
 /// The files of the archive, each by its name and its bytes.
 type Files = Vec<(&'static str, Vec<u8>)>;
 
-/// The files of the archive in their order, and what is missing.
-fn parts(roots: &Roots, made_at: i64) -> Result<(Files, Vec<Missing>), String> {
-    let server = match answering(roots) {
-        Ok(Some(_)) => "running",
-        Ok(None) => "stopped",
-        Err(_) => "unknown",
+/// The files of the archive in their order, and what is missing. `damaged` says that
+/// `bootstrap.toml` did not read.
+fn parts(roots: &Roots, damaged: bool, made_at: i64) -> Result<(Files, Vec<Missing>), String> {
+    // The damaged file can name another runtime directory, so the socket of the default one says
+    // nothing of this server.
+    let guessed = damaged && roots.runtime.source != Source::Flag;
+    let server = match (guessed, answering(roots)) {
+        (false, Ok(Some(_))) => "connected",
+        (false, Ok(None)) => "not_connected",
+        (true, _) | (_, Err(_)) => "unknown",
     };
-    let (configuration, mut missing) = configuration::read(roots);
+    let mut missing = Vec::new();
+    if damaged {
+        missing.push(Missing::new("bootstrap.toml", "unreadable"));
+    }
+    let configuration = configuration::read(roots, &mut missing);
+    let versions = versions::Versions::read(roots);
+    let unmeasured = versions.unmeasured();
+    missing.extend(unmeasured.map(|part| Missing::new(part, "not_measured")));
     missing.extend(LIVE.map(|part| Missing::new(part, NOT_COLLECTED)));
     let mut files = vec![
         ("README.txt", README.as_bytes().to_vec()),
-        ("versions.json", json(&versions::Versions::read(roots))?),
+        ("versions.json", json(&versions)?),
         ("config.json", json(&configuration)?),
     ];
     let manifest = Manifest {

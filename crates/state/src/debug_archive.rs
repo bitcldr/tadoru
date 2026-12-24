@@ -1,5 +1,5 @@
-//! The archive of a bug report: small files in one folder of a `tar.gz`, written to a new file that
-//! its owner alone can read.
+//! The archive of a bug report: small files in one folder of a `tar.gz`, written to a new file with
+//! mode 0600.
 //!
 //! The whole archive is made in memory and then goes to a file that this makes at the path itself,
 //! so a name that holds anything, a link too, is refused and never written over. Each folder above
@@ -166,6 +166,10 @@ fn failed(doing: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> De
 }
 
 /// `failed`, with the file `name` removed where it is still `file`, the one that this made.
+///
+/// Between the look at the name and the removal, a program that can write in the folder can put
+/// another file at the name, and the removal then takes that one. The folder is the choice of the
+/// person who runs the command, and such a program can remove the file itself.
 fn removed(
     folder: &OwnedFd,
     name: &OsStr,
@@ -202,6 +206,10 @@ fn id(stat: &Stat) -> (u64, u64) {
 /// Refuse `path`, whose folder is `folder`, where that folder or one above it is one of `roots`. The
 /// folders are compared by what they are and not by their paths, so a link or a second spelling of
 /// a path hides no root.
+///
+/// The walk up stops at nothing but `/`, and it goes from a mount to the folder that it is mounted
+/// on. So a bind mount of a root is refused, and a bind mount of a folder inside a root is not seen.
+/// The harm there is one new file with mode 0600, beside the files of that folder.
 fn outside(folder: &OwnedFd, path: &Path, roots: &[&Path]) -> Result<(), DebugArchiveError> {
     let mut held = Vec::new();
     for root in roots {

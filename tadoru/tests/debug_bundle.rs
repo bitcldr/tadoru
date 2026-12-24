@@ -13,9 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
-use witness::{BINARY, a_zone_at, a_zone_in, command, said, started, stop};
+use witness::{BINARY, a_zone_in, command, said, started, stop};
 
-/// A piece of each text of the operator below. None is in the archive, in any case.
+/// A piece of each text of the operator below, and of the path of the roots. None is in the archive,
+/// in any case. [`planted`] shows that each is in the roots.
 const MARKERS: [&str; 9] = [
     "marker",
     "lab.test",
@@ -28,10 +29,16 @@ const MARKERS: [&str; 9] = [
     "admin",
 ];
 
-/// A data directory with markers in every configuration file. `node.toml` comes from the start.
+/// A data directory with markers in every configuration file and in its own path. `node.toml` comes
+/// from the start.
 fn configured() -> tempfile::TempDir {
-    let dir = a_zone_at(1);
+    let dir = tempfile::Builder::new()
+        .prefix("marker-data-")
+        .tempdir()
+        .expect("a temporary directory");
     let path = dir.path();
+    std::fs::create_dir_all(path.join("run")).expect("the runtime root");
+    a_zone_in(path, "lab-test", "lab.test", "", 1);
     a_zone_in(
         path,
         "marker-lan",
@@ -53,7 +60,7 @@ fn configured() -> tempfile::TempDir {
         (
             "clients.toml",
             "[[group]]\nname = \"marker-kids\"\nsources = \"all\"\n\
-             [[client]]\nname = \"marker-tv\"\naddresses = [\"192.168.77.20\"]\n\
+             [[client]]\nname = \"marker-tv\"\naddresses = [\"192.168.77.20\", \"2001:db8::77\"]\n\
              group = \"marker-kids\"\n",
         ),
     ] {
@@ -108,8 +115,51 @@ fn report(dir: &Path, name: &str) -> (PathBuf, Output) {
     (path, output)
 }
 
-/// The files of the archive at `path` by their names in its folder.
+/// Each marker is in the path, a name or the bytes of an entry of `dir`, so its absence from an archive
+/// says something.
+fn planted(dir: &Path) {
+    let mut held = dir.display().to_string();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).expect("a folder") {
+            let entry = entry.expect("an entry");
+            held.push_str(&entry.file_name().to_string_lossy());
+            let kind = entry.file_type().expect("a kind");
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file() {
+                let bytes = std::fs::read(entry.path()).expect("a file");
+                held.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+    }
+    let held = held.to_ascii_lowercase();
+    for marker in MARKERS {
+        assert!(held.contains(marker), "{marker} is not planted");
+    }
+}
+
+/// The archive at `path` without its compression: each header with its names, and each file. The
+/// header of the compression holds no name, comment or other field that is optional.
+fn raw(path: &Path) -> String {
+    let packed = std::fs::read(path).expect("the archive");
+    assert_eq!(
+        packed[..4],
+        [0x1f, 0x8b, 8, 0],
+        "the header of the compression"
+    );
+    let done = Command::new("gzip")
+        .arg("-dc")
+        .arg(path)
+        .output()
+        .expect("gzip runs");
+    assert!(done.status.success(), "{}", said(&done));
+    String::from_utf8_lossy(&done.stdout).into_owned()
+}
+
+/// The files of the archive at `path` by their names in its folder. No byte of it is a marker.
 fn unpacked(path: &Path) -> BTreeMap<String, String> {
+    assert_no_marker(&raw(path));
     let into = tempfile::tempdir().expect("a folder for the archive");
     let done = Command::new("tar")
         .arg("-xzf")
@@ -187,23 +237,29 @@ fn everything(root: &Path) -> BTreeMap<PathBuf, Entry> {
 }
 
 /// The archive of a running server and of the same server stopped: the files, the words, and no text
-/// of the operator. Breaks: a path kept in the manifest, the state named `running` always, a name of
-/// a zone kept.
+/// of the operator. Breaks: a path of a root kept in the manifest, a name in a header, the server
+/// `connected` always, a name of a zone kept.
 #[test]
 fn the_archive_says_what_runs_and_names_nothing() {
     let dir = configured();
     let (server, _) = started(dir.path(), 1);
     with_secrets(dir.path());
+    planted(dir.path());
     let (live, output) = report(dir.path(), "live.tar.gz");
     assert!(output.status.success(), "{}", said(&output));
     let printed = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(printed.contains("read it before you share it"), "{printed}");
     assert!(printed.contains("  config.json, "), "{printed}");
+    let owner = format!(
+        "the user {} owns the file, and its mode is 0600",
+        rustix::process::geteuid()
+    );
+    assert!(printed.contains(&owner), "{printed}");
     stop(server);
     let (still, output) = report(dir.path(), "stopped.tar.gz");
     assert!(output.status.success(), "{}", said(&output));
 
-    for (path, state) in [(&live, "running"), (&still, "stopped")] {
+    for (path, state) in [(&live, "connected"), (&still, "not_connected")] {
         let mode = std::fs::metadata(path).expect("the archive").permissions();
         assert_eq!(mode.mode() & 0o777, 0o600);
         let files = unpacked(path);
@@ -246,7 +302,7 @@ fn the_archive_says_what_runs_and_names_nothing() {
 
         let config = parsed(&files, "config.json");
         let settings = &config["settings"];
-        assert_eq!(settings["from"], json!("running"));
+        assert_eq!(settings["from"], json!("saved_revision"));
         assert!(settings["revision"].as_u64().is_some(), "{settings}");
         let shown = settings["files"].as_array().expect("a list");
         let kinds: Vec<_> = shown.iter().map(|file| &file["file"]).collect();
@@ -271,10 +327,10 @@ fn the_archive_says_what_runs_and_names_nothing() {
         assert!(
             checks
                 .iter()
-                .all(|file| file["same_as_running"] == json!(true) && file["refused"].is_null()),
+                .all(|file| file["same_as_saved"] == json!(true) && file["refused"].is_null()),
             "{checks:?}"
         );
-        assert_eq!(config["config_root"]["only_in_running"], json!(0));
+        assert_eq!(config["config_root"]["only_in_saved"], json!(0));
     }
 }
 
@@ -335,7 +391,7 @@ fn the_command_changes_no_root_and_opens_no_secret() {
         .find(|file| file["read"] == json!("not_opened"))
         .expect("the stray file");
     assert_eq!(stray["file"], json!("stray"));
-    assert_eq!(stray["same_as_running"], json!(false));
+    assert_eq!(stray["same_as_saved"], json!(null));
     for text in files.values() {
         assert_no_marker(text);
     }
@@ -439,10 +495,10 @@ fn a_server_that_never_started_has_a_report() {
     assert!(!dir.path().join("state").exists());
     let files = unpacked(&path);
     let manifest = parsed(&files, "manifest.json");
-    assert_eq!(manifest["server"], json!("stopped"));
+    assert_eq!(manifest["server"], json!("not_connected"));
     assert_eq!(
         manifest["missing"][0],
-        json!({"part": "running configuration", "why": "no_revision"})
+        json!({"part": "saved revision", "why": "no_revision"})
     );
     let config = parsed(&files, "config.json");
     assert_eq!(config["settings"]["from"], json!("config_root"));
@@ -455,7 +511,7 @@ fn a_server_that_never_started_has_a_report() {
         .find(|file| file["file"] == json!("server.toml"))
         .expect("server.toml");
     assert!(!server["refused"].is_null(), "{server}");
-    assert_eq!(server["same_as_running"], json!(null));
+    assert_eq!(server["same_as_saved"], json!(null));
 
     let empty = tempfile::tempdir().expect("a folder");
     let (path, output) = report(empty.path(), "report.tar.gz");
@@ -468,8 +524,9 @@ fn a_server_that_never_started_has_a_report() {
     assert!(!path.exists());
 }
 
-/// A `bootstrap.toml` that does not read can be the bug, so it stops no report, and the lines of the
-/// command are where its text shows. Break: the command stops there.
+/// A `bootstrap.toml` that does not read can be the bug, so it stops no report, and the manifest names
+/// it. The runtime directory is a guess where no flag names it, so its socket says nothing. Breaks: the
+/// command stops there, the manifest leaves the file out, a word of the socket for a guess.
 #[test]
 fn a_damaged_bootstrap_stops_no_report() {
     let dir = configured();
@@ -481,8 +538,116 @@ fn a_damaged_bootstrap_stops_no_report() {
         "{}",
         said(&output)
     );
-    for text in unpacked(&path).values() {
-        assert_no_marker(text);
+    let named = json!({"part": "bootstrap.toml", "why": "unreadable"});
+    let manifest = parsed(&unpacked(&path), "manifest.json");
+    assert_eq!(manifest["missing"][0], named);
+    assert_eq!(manifest["server"], json!("not_connected"));
+
+    let path = dir.path().join("guessed.tar.gz");
+    let output = Command::new(BINARY)
+        .args(["debug-bundle", "--data-dir"])
+        .arg(dir.path())
+        .arg("--output")
+        .arg(&path)
+        .output()
+        .expect("the command runs");
+    assert!(output.status.success(), "{}", said(&output));
+    let manifest = parsed(&unpacked(&path), "manifest.json");
+    assert_eq!(manifest["missing"][0], named);
+    assert_eq!(manifest["server"], json!("unknown"));
+}
+
+/// A named pipe in the place of `bootstrap.toml` or of the pointer holds no report. Break: a plain
+/// read of either.
+#[test]
+fn a_pipe_in_a_root_holds_no_report() {
+    let dir = configured();
+    let pointer = dir.path().join("state/generations/current");
+    std::fs::create_dir_all(pointer.parent().expect("a folder")).expect("the state root");
+    for (pipe, part) in [
+        (dir.path().join("config/bootstrap.toml"), "bootstrap.toml"),
+        (pointer, "saved revision"),
+    ] {
+        let made = Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.expect("mkfifo runs").success());
+        let path = dir.path().join("report.tar.gz");
+        let mut process = Command::new(BINARY)
+            .args(["debug-bundle", "--data-dir"])
+            .arg(dir.path())
+            .arg("--runtime-dir")
+            .arg(dir.path().join("run"))
+            .arg("--output")
+            .arg(&path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the command starts");
+        let began = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = process.try_wait().expect("a status") {
+                break status;
+            }
+            if began.elapsed() > std::time::Duration::from_secs(20) {
+                let _ = process.kill();
+                let _ = process.wait();
+                panic!("the command waits on {}", pipe.display());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert!(status.success(), "{status}");
+        let manifest = parsed(&unpacked(&path), "manifest.json");
+        assert_eq!(
+            manifest["missing"][0],
+            json!({"part": part, "why": "unreadable"})
+        );
+        std::fs::remove_file(pipe).expect("the pipe goes");
+        std::fs::remove_file(path).expect("the archive goes");
+    }
+}
+
+/// A standard error that nobody reads changes neither the archive nor the exit code. Break: a print
+/// that panics.
+#[test]
+fn a_closed_standard_error_changes_no_exit_code() {
+    let dir = configured();
+    std::fs::write(dir.path().join("config/bootstrap.toml"), "marker = [\n").expect("a file");
+    let path = dir.path().join("report.tar.gz");
+    // The second run meets the file of the first, so it fails and has a line to say.
+    for code in [0, 1] {
+        let (reader, closed) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        let status = Command::new(BINARY)
+            .args(["debug-bundle", "--data-dir"])
+            .arg(dir.path())
+            .arg("--runtime-dir")
+            .arg(dir.path().join("run"))
+            .arg("--output")
+            .arg(&path)
+            .stdout(Stdio::null())
+            .stderr(closed)
+            .status()
+            .expect("the command runs");
+        assert_eq!(status.code(), Some(code));
+    }
+    unpacked(&path);
+}
+
+/// A file that the server refuses to read shows no settings, and not the defaults of an absent file.
+/// Break: the settings kept.
+#[test]
+fn a_file_that_does_not_read_shows_no_settings() {
+    let dir = configured();
+    let config = dir.path().join("config");
+    std::os::unix::fs::symlink("server.toml", config.join("node.toml")).expect("a link");
+    std::fs::write(config.join("server.toml"), b"# marker \xff\n").expect("a file");
+    let (path, output) = report(dir.path(), "report.tar.gz");
+    assert!(output.status.success(), "{}", said(&output));
+    let read = parsed(&unpacked(&path), "config.json");
+    for (at, word) in [(0, "link"), (1, "not_text")] {
+        let shown = &read["settings"]["files"][at];
+        assert_eq!(shown["read"], json!(word), "{shown}");
+        assert_eq!(shown["settings"], json!(null), "{shown}");
+        assert_eq!(shown["refused"], json!(null), "{shown}");
     }
 }
 
@@ -536,7 +701,9 @@ fn a_running_revision_shows_what_no_change_is_taken_for() {
     }
     let (path, output) = report(dir.path(), "report.tar.gz");
     assert!(output.status.success(), "{}", said(&output));
-    assert_no_marker(&said(&output));
+    // The line of the output names the path that the test gave.
+    let line = said(&output).replace(&*dir.path().to_string_lossy(), "");
+    assert_no_marker(&line);
     let config = parsed(&unpacked(&path), "config.json");
     assert_no_marker(&config.to_string());
     let shown = &config["settings"]["files"][1];
@@ -548,30 +715,41 @@ fn a_running_revision_shows_what_no_change_is_taken_for() {
         .find(|file| file["file"] == json!("server.toml"))
         .expect("server.toml");
     assert_eq!(server["refused"]["setting"], json!("forwarders[0]"));
-    assert_eq!(server["same_as_running"], json!(true));
+    assert_eq!(server["same_as_saved"], json!(true));
 }
 
-/// Another user is refused before the command reads a root or makes the file. `/` is the state root
-/// of root here, so the test says nothing where root runs it. Break: the owner not looked at.
+/// Another user is refused before the command reads a root or makes the file, and the owner of the
+/// config root counts where there is no state root. `/` is the root of another user here, so the test
+/// says nothing where root runs it. Breaks: the owner not looked at, the owner of the state root
+/// alone, `bootstrap.toml` read first.
 #[test]
 fn another_user_has_no_report() {
     if rustix::process::geteuid().is_root() {
         return;
     }
     let dir = configured();
+    let config = dir.path().join("config");
+    std::fs::write(config.join("bootstrap.toml"), "marker = [\n").expect("a file");
     let path = dir.path().join("report.tar.gz");
-    let output = Command::new(BINARY)
-        .args(["debug-bundle", "--state-dir", "/", "--config-dir"])
-        .arg(dir.path().join("config"))
-        .arg("--output")
-        .arg(&path)
-        .output()
-        .expect("the command runs");
-    assert!(!output.status.success());
-    assert!(
-        said(&output).contains("belongs to the user 0"),
-        "{}",
-        said(&output)
-    );
-    assert!(!path.exists());
+    let root = Path::new("/");
+    for (state, config, kind) in [
+        (root, &*config, "state"),
+        (&*dir.path().join("absent"), root, "config"),
+    ] {
+        let output = Command::new(BINARY)
+            .args(["debug-bundle", "--state-dir"])
+            .arg(state)
+            .arg("--config-dir")
+            .arg(config)
+            .arg("--output")
+            .arg(&path)
+            .output()
+            .expect("the command runs");
+        assert_eq!(output.status.code(), Some(1));
+        let said = said(&output);
+        let refused = format!("the {kind} root / belongs to the user 0");
+        assert!(said.contains(&refused), "{said}");
+        assert!(!said.contains("bootstrap.toml"), "{said}");
+        assert!(!path.exists());
+    }
 }
