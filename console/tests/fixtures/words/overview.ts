@@ -739,6 +739,30 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
     "overview.health.help.transferIdentity.other",
     "Look at the log of the server. Each secondary zone that shows the client certificate fails its transfers until then.",
   ],
+  [
+    "overview.health.help.witness.bound",
+    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. Its serial, the number that tells other servers that the zone changed, has no room left to grow. On the host, stop the server, run tadoru zone witness reset with the name of the zone, and start the server. Each secondary, a server that holds a copy of the zone, then needs a fresh transfer, as the command says.",
+  ],
+  [
+    "overview.health.help.witness.fenced",
+    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. The state of the server came from a restore, so a secondary, a server that holds a copy of the zone, can have a later serial, the number that tells other servers that the zone changed. On the host, stop the server. If a secondary is ahead, run tadoru zone witness raise with the name of the zone and the serial of the secondary. If no secondary of any zone that stopped like this is ahead, run tadoru zone witness accept, which takes all of these zones. Then start the server.",
+  ],
+  [
+    "overview.health.help.witness.history_lost",
+    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. The server lost its record of the serials of its zones. A serial is the number that tells other servers that the zone changed. On the host, stop the server. If a secondary, a server that holds a copy of the zone, is ahead, run tadoru zone witness raise with the name of the zone and the serial of the secondary. If no secondary of any zone that stopped like this is ahead, run tadoru zone witness accept, which takes all of these zones. Then start the server.",
+  ],
+  [
+    "overview.health.help.witness.waits",
+    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. Its serial, the number that tells other servers that the zone changed, must first move past one that the server served before. The words after the colon say what it waits for. If the zone is frozen, run tadoru zone thaw with the id of the zone and --serial-bump on the host. After a rollback or a failed write, restart the server.",
+  ],
+  [
+    "overview.health.help.witness.freeze_uncertain",
+    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. The server cannot know whether somebody froze the zone, for example because its journal, the file of its dynamic updates, is gone or damaged. On the host, stop the server, and run tadoru zone journal settle-freeze with the id of the zone. Add --not-frozen, or if you froze the zone, --frozen-at and the serial of the freeze. Then start the server.",
+  ],
+  [
+    "overview.health.help.witness.behind",
+    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. The copy of this secondary zone has an older serial than the one that the server served before, or the same serial with other records. A serial is the number that tells other servers that the zone changed. Raise the serial of the zone on its primary, and the zone answers again when the new copy loads.",
+  ],
   ["overview.health.exposure.allow_recursion", "The resolver answers every address on the internet"],
   ["overview.health.exposure.rate_bypass", "No rate limit holds any address on the internet"],
   ["overview.health.exposure.other", "The setting {{setting}} lets in every address on the internet"],

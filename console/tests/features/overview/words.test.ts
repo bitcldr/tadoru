@@ -179,11 +179,19 @@ test("each problem that the helpers give has its line of help", () => {
         reason: "every_public_address" as const,
       }),
     ),
-    zones: (["off", "stopped", "at_files", "unsettled", "frozen", laterWord("paused")] as const).map((state) => ({
-      zone: "example.com.",
-      state,
-      reason: "no key",
-    })) as Health["zones"],
+    zones: [
+      ...(["off", "stopped", "at_files", "unsettled", "frozen", laterWord("paused")] as const).map((state) => ({
+        zone: "example.com.",
+        state,
+        reason: "no key",
+      })),
+      ...(["bound", "fenced", "history_lost", "waits", "freeze_uncertain", "behind"] as const).map((witness_stop) => ({
+        zone: "example.com.",
+        state: "stopped",
+        reason: "no key",
+        witness_stop,
+      })),
+    ] as Health["zones"],
     local_root: { zone: "root", not_in_use: { reason: "withdrawn", since: 0, words: "a set failed" } },
     secrets: [...SECRET_REASONS, laterWord<SecretReason>("expired")].map((reason) => ({
       name: "tls_pkcs12_password" as const,
@@ -231,6 +239,12 @@ test("each problem that the helpers give has its line of help", () => {
     "certificate.selfSigned.renewal_failing",
     "zone.stopped",
     "zone.other",
+    "witness.bound",
+    "witness.fenced",
+    "witness.history_lost",
+    "witness.waits",
+    "witness.freeze_uncertain",
+    "witness.behind",
     "exposure.allow_recursion",
     "exposure.rate_bypass",
     "exposure.other",

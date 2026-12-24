@@ -15,7 +15,7 @@ import {
   problemLink,
 } from "../../../features/overview/health.ts"
 import { faultGroup } from "../../../features/shared-keys/view.ts"
-import { laterWord, withZone } from "../../helpers.ts"
+import { english, laterWord, withZone } from "../../helpers.ts"
 
 // 2026-10-18 21:00:00 UTC. The tests run with TZ=UTC.
 const NOW = Date.UTC(2026, 9, 18, 21, 0, 0)
@@ -638,6 +638,52 @@ test("the line of help of a zone follows its state", () => {
     const [problem] = healthProblems(health, NOW, null)
     assert.ok(problem, state)
     assert.deepEqual(problemHelp(problem), { key: `overview.health.help.zone.${name}`, values: {} }, state)
+  }
+})
+
+// Each cause of a stop of the serial witness has its own way out on the host. A cause of a newer
+// server keeps the help of a stopped zone, and the words of the server show in each case.
+test("the line of help of a zone that the witness stops follows the cause", () => {
+  type Stop = NonNullable<NonNullable<Health["zones"]>[number]["witness_stop"]>
+  const cases: [Stop, string][] = [
+    ["bound", "witness.bound"],
+    ["fenced", "witness.fenced"],
+    ["history_lost", "witness.history_lost"],
+    ["waits", "witness.waits"],
+    ["freeze_uncertain", "witness.freeze_uncertain"],
+    ["behind", "witness.behind"],
+    [laterWord<Stop>("moved"), "zone.stopped"],
+  ]
+  for (const [witness_stop, name] of cases) {
+    const zones: Health["zones"] = [{ zone: "home.arpa", state: "stopped", reason: "a reason", witness_stop }]
+    assert.deepEqual(
+      healthProblems({ ...BASE, zones }, NOW, null),
+      [
+        {
+          key: "overview.health.zone",
+          level: "degraded",
+          values: { zone: "home.arpa", reason: "a reason" },
+          zone: "home.arpa",
+          help: { key: `overview.health.help.${name}`, values: {} },
+        },
+      ],
+      witness_stop,
+    )
+  }
+})
+
+// The commands on the host differ for each cause, so a swap of two texts sends the user to a wrong one.
+test("the help of each cause of a witness stop names its command", () => {
+  const commands: [string, string[]][] = [
+    ["bound", ["witness reset"]],
+    ["fenced", ["witness raise", "witness accept"]],
+    ["history_lost", ["witness raise", "witness accept"]],
+    ["waits", ["zone thaw", "--serial-bump"]],
+    ["freeze_uncertain", ["journal settle-freeze", "--not-frozen", "--frozen-at"]],
+    ["behind", ["on its primary"]],
+  ]
+  for (const [stop, words] of commands) {
+    for (const word of words) assert.ok(String(english(`overview.health.help.witness.${stop}`)).includes(word), stop)
   }
 })
 

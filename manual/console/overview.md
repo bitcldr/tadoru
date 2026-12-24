@@ -111,6 +111,13 @@ zone answers SERVFAIL for every name in it. A zone that somebody turned off is n
 does not show here. Under the
 local root, the words of the server say why the resolver does not read the copy.
 
+The server records the serials that each zone served, in its serial witness. A serial is the number
+that tells other servers that a zone changed. When the witness stops a zone, the gray line gives the
+way out of that cause. For most causes, it is a command that you run on the host of the server, such
+as `tadoru zone witness raise`. The console cannot run these commands. The server manual lists each
+cause in [A zone that the serial witness
+stops](../server/troubleshooting.md#a-zone-that-the-serial-witness-stops).
+
 When the server says why a certificate failed, its words show in gray right under the problem,
 with a line at their left, and the line that says what to do comes after them. For
 example, the words can name the step of the renewal that the authority refused.

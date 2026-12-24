@@ -195,6 +195,19 @@ const EXPOSURE_SETTINGS = new Set<string>(["allow_recursion", "rate_bypass"] sat
 // others answer from their files or as before. A newer state gets `other`.
 const ZONE_STATES = new Set(["stopped", "at_files", "unsettled", "frozen"])
 
+// The causes of a stop of the serial witness, the record of the serials that each zone served. Each
+// has its own way out on the host, so each has its own line of help. A cause of a newer server keeps
+// the help of a stopped zone.
+type WitnessStop = NonNullable<NonNullable<Health["zones"]>[number]["witness_stop"]>
+const WITNESS_STOPS = new Set<string>([
+  "bound",
+  "fenced",
+  "history_lost",
+  "waits",
+  "freeze_uncertain",
+  "behind",
+] satisfies WitnessStop[])
+
 // `now` is the clock of the browser in epoch milliseconds. It gives the end
 // time of a timed disable of blocking and the days left of a certificate.
 // `current` is the state of the switch that lineProblems works out, or null
@@ -250,12 +263,14 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
       continue
     }
     const state = ZONE_STATES.has(zone.state) ? zone.state : "other"
+    const stop = zone.witness_stop
+    const known = stop !== undefined && WITNESS_STOPS.has(stop)
     problems.push({
       key: "overview.health.zone",
       level: "degraded",
       values: { zone: zone.zone, reason: zone.reason },
       zone: zone.zone,
-      help: { key: `overview.health.help.zone.${state}`, values: {} },
+      help: { key: `overview.health.help.${known ? `witness.${stop}` : `zone.${state}`}`, values: {} },
     })
   }
   // The walk of the resolver has not read the copy of the local root for more
