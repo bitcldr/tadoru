@@ -25,10 +25,12 @@ use crate::delegation::Signer;
 use crate::delegations::Delegations;
 use crate::denial::{self, Claim, Failure, Proof, Unproven};
 use crate::evidence::{Found, denial_evidence};
-use crate::keys::{CandidateKeys, DsMatch, Support, Unmatched, UnsupportedWhy, ZoneKeys};
+use crate::keys::{
+    CandidateKeys, DsMatch, EntryKeys, Support, Unmatched, UnsupportedWhy, ZoneKeys,
+};
 use crate::local_root::{CopyGeneration, Installed};
 use crate::serial_time::SerialTime;
-use crate::signature::{CryptoBudget, Expansion, Unverified};
+use crate::signature::{CryptoBudget, Expansion, Unverified, Verified};
 use crate::step::dname_target;
 use crate::telemetry;
 use crate::wall::{Wall, grace_name};
@@ -275,6 +277,12 @@ pub struct Chase {
     copy: Option<Arc<Installed>>,
     /// The first set that the root signs which failed from a copy, where one did.
     failed_copy: Option<CopyFailure>,
+    /// The zone whose key set is the answer under judgement ([`Chase::holding_keys`]).
+    own_keys: Option<Name<'static>>,
+    /// That key set, with the check that a key of the DS set or of an anchor passed over it. The
+    /// judgement of the answer reads it, so one set is charged for once. Boxed, because a chase is
+    /// part of large futures.
+    own_checked: Option<Box<(RecordSet, Verified)>>,
 }
 
 /// A reply that a chase heard, with its bound where the driver gave one.
@@ -363,6 +371,8 @@ struct Established {
     /// Whether the state is the failure of DS evidence that the root signed, a DS set of a TLD or
     /// the NSEC that denies one, rather than of the keys of the zone.
     root_signed: bool,
+    /// Whether the state is the failure of the keys of the zone, under DS evidence that passed.
+    keys_failed: bool,
 }
 
 impl Established {
@@ -375,6 +385,7 @@ impl Established {
             above: Basis::default(),
             copy: None,
             root_signed: false,
+            keys_failed: false,
         }
     }
 
@@ -411,6 +422,7 @@ impl Established {
             above,
             copy: None,
             root_signed: false,
+            keys_failed: false,
         }
     }
 
@@ -538,7 +550,33 @@ impl Chase {
             tally: None,
             copy: None,
             failed_copy: None,
+            own_keys: None,
+            own_checked: None,
         }
+    }
+
+    /// The same chase, where `reply`, the reply under judgement, answers `asked`, the question for
+    /// the DNSKEY set of a zone, with that set. The chain of the zone needs the same set, and reads
+    /// it here in place of asking for it, held to the DS set or the anchor as any other
+    /// (RFC 4035 section 5.2). A reply with no such set changes nothing. `bound` is the bound of
+    /// the reply, as [`Chase::hear`] takes it.
+    ///
+    /// Where the set does not prove the zone, the zone is Bogus for this chase, and the store keeps
+    /// nothing of it. A second reply to the same question is then judged on its own keys, and an
+    /// answer that somebody forged does not hold the zone Bogus.
+    #[must_use]
+    pub fn holding_keys(
+        mut self,
+        asked: &Question<'_>,
+        reply: &Message<'_>,
+        bound: ReplyBound,
+    ) -> Self {
+        let keys = asked.qtype == RecordType::DNSKEY && asked.qclass == Class::IN;
+        if keys && answer_set(reply, &asked.name, RecordType::DNSKEY).is_some() {
+            self.hear(asked, Some(reply), Some(bound));
+            self.own_keys = Some(asked.name.clone().into_owned());
+        }
+        self
     }
 
     /// The same chase, of a reply that the local copy of the root `copy` gave, where that is
@@ -878,7 +916,14 @@ impl Chase {
             Zone::Inside(_) => return Ok(alone(Validation::Bogus(Fault::SignerOutside))),
             other => return Ok(alone(unsigned_state(&other))),
         };
-        let verified = match keys.verify(set, serial_of(trust.wall), &mut self.budget) {
+        // The key set that proved its own zone passed its check there.
+        let checked = (self.own_checked.as_deref())
+            .filter(|(own, _)| own == set && signer == set.name())
+            .map(|(_, verified)| verified.clone());
+        let verified = match checked.map_or_else(
+            || keys.verify(set, serial_of(trust.wall), &mut self.budget),
+            Ok,
+        ) {
             Ok(verified) => verified,
             Err(unverified) => return Ok(alone(fault_state(unverified, trust.wall))),
         };
@@ -1334,6 +1379,7 @@ impl Chase {
             above: rests,
             copy,
             root_signed,
+            keys_failed: _,
         } = match established {
             Err(Need::Local) => return Ok(Kept::unproved(Zone::Insecure(Unsigned::Operator), now)),
             other => other?,
@@ -1346,6 +1392,8 @@ impl Chase {
             // A spent budget is this resolution's, not the zone's: the budget is shared by every
             // set of the resolution. So the store keeps nothing of it.
             Zone::Bogus(Fault::Budget(_)) | Zone::Indeterminate(_) => None,
+            // Nor does it where the answer under judgement gave the keys ([`Self::holding_keys`]).
+            Zone::Bogus(_) if self.own_keys.as_ref() == Some(zone) => None,
             Zone::Bogus(fault) => Some(Link::Bogus(*fault)),
             Zone::Inside(apex) => Some(Link::Inside { apex: apex.clone() }),
         };
@@ -1475,15 +1523,13 @@ impl Chase {
             DsMatch::Matched(entry) => entry,
             DsMatch::Unsupported(_) | DsMatch::Unmatched(_) => return Ok(missing()),
         };
-        Ok(
-            match entry.authenticate(serial_of(trust.wall), &mut self.budget) {
-                Ok((keys, verified)) => {
-                    let lives = seconds(verified.ttl);
-                    Established::alone(secure(keys, lives, now), Some(lives))
-                }
-                Err(unverified) => Established::alone(zone_fault(unverified, trust.wall), None),
-            },
-        )
+        Ok(match self.authenticate(zone, entry, trust) {
+            Ok((keys, verified)) => {
+                let lives = seconds(verified.ttl);
+                Established::alone(secure(keys, lives, now), Some(lives))
+            }
+            Err(unverified) => Established::alone(zone_fault(unverified, trust.wall), None),
+        })
     }
 
     /// A zone below the root. An Insecure zone above it the chase already knows decides at once.
@@ -1503,7 +1549,9 @@ impl Chase {
             && let Some((signer, evidence, ends)) = cut_evidence(zone, trust, now)
         {
             let found = self.by_evidence(zone, evidence, trust, now)?;
-            if !matches!(found.zone, Zone::Bogus(_)) {
+            // Keys that failed under evidence that passed say nothing against the evidence. The
+            // cut keeps it, and the parent is not asked for it again.
+            if !matches!(found.zone, Zone::Bogus(_)) || found.keys_failed {
                 return Ok(found.resting_until(ends).with_copy(signer.copy()));
             }
             if let Some(cuts) = trust.cuts {
@@ -1670,21 +1718,30 @@ impl Chase {
             }
         };
         let ds_lives = seconds(checked.ttl);
+        // No key set at all is the failure of the child. A newer DS set of the parent helps nothing.
         let Some(candidates) = set.and_then(|set| CandidateKeys::new(&set, trust.support)) else {
             let state = Zone::Bogus(Fault::DnskeyMissing);
-            return Ok(Established::under(state, None, parent, basis));
+            return Ok(Established {
+                keys_failed: true,
+                ..Established::under(state, None, parent, basis)
+            });
         };
+        // Keys that the DS set does not name can be newer than the DS set of the cut, so the parent
+        // is asked for a newer one. But not for the answer under judgement: a parent that does not
+        // reply would then hide it, also from a client that set CD.
+        let mut keys_failed = self.own_keys.as_ref() == Some(zone);
         let state = match candidates.match_ds(ds) {
-            DsMatch::Matched(entry) => {
-                match entry.authenticate(serial_of(trust.wall), &mut self.budget) {
-                    Ok((keys, verified)) => {
-                        let lives = ds_lives.min(seconds(verified.ttl));
-                        let state = secure(keys, lives, now);
-                        return Ok(Established::under(state, Some(lives), parent, basis));
-                    }
-                    Err(unverified) => zone_fault(unverified, trust.wall),
+            DsMatch::Matched(entry) => match self.authenticate(zone, entry, trust) {
+                Ok((keys, verified)) => {
+                    let lives = ds_lives.min(seconds(verified.ttl));
+                    let state = secure(keys, lives, now);
+                    return Ok(Established::under(state, Some(lives), parent, basis));
                 }
-            }
+                Err(unverified) => {
+                    keys_failed = true;
+                    zone_fault(unverified, trust.wall)
+                }
+            },
             DsMatch::Unsupported(why) => Zone::Insecure(unsigned_by(why)),
             DsMatch::Unmatched(Unmatched::NotZoneKey) => Zone::Bogus(Fault::NoZoneKey),
             DsMatch::Unmatched(Unmatched::KeySize(bits)) => Zone::Bogus(Fault::KeySize(bits)),
@@ -1694,7 +1751,25 @@ impl Chase {
                 Unmatched::NoKey | Unmatched::Revoked | Unmatched::Malformed | Unmatched::Algorithm,
             ) => Zone::Bogus(Fault::DnskeyMissing),
         };
-        Ok(Established::under(state, Some(ds_lives), parent, basis))
+        Ok(Established {
+            keys_failed,
+            ..Established::under(state, Some(ds_lives), parent, basis)
+        })
+    }
+
+    /// Check the key set of `zone` with the keys of it that a DS set or an anchor matched. Where
+    /// the answer under judgement is that set, the check is kept for its own judgement.
+    fn authenticate(
+        &mut self,
+        zone: &Name<'static>,
+        entry: EntryKeys,
+        trust: &Trust<'_>,
+    ) -> Result<(ZoneKeys, Verified), Unverified> {
+        let (keys, verified) = entry.authenticate(serial_of(trust.wall), &mut self.budget)?;
+        if self.own_keys.as_ref() == Some(zone) {
+            self.own_checked = Some(Box::new((keys.set().clone(), verified.clone())));
+        }
+        Ok((keys, verified))
     }
 
     /// A denial of DS at `zone`, which the parent P reads with its keys. A cut with no DS makes the

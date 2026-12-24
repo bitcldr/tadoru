@@ -1247,6 +1247,34 @@ async fn the_question_asked_again_starts_at_the_stored_cut_and_asks_the_root_ser
     assert_eq!(scratch.root.queries(), 2);
 }
 
+/// A client that asks for the keys of the root first gets them from the copy, and the link of `.`
+/// that the answer proves keeps the tag of the copy. A copy whose signature over that key set is
+/// broken is withdrawn, and the root server answers. Break: read the key set out of the answer
+/// with no copy in `Judging::chase_of`.
+#[tokio::test]
+async fn a_first_question_for_the_keys_of_the_root_keeps_the_tag_of_the_copy() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let anchors = validator(scratch.root_zone.anchor());
+    let namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+    let walked = walk(&namespace, ".", RecordType::DNSKEY).await.unwrap();
+    assert_eq!(validation(&walked), Validation::Secure);
+    assert_eq!(scratch.root.queries(), 0);
+    assert_eq!(link_copy(&anchors, "."), Some(GENERATION));
+
+    let records = records_of(&scratch.root_zone, &scratch.com_zone, true);
+    let slot = Scratch::slot_of(&broken_over(records, RecordType::DNSKEY));
+    let anchors = validator(scratch.root_zone.anchor());
+    let namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+    let walked = walk(&namespace, ".", RecordType::DNSKEY).await.unwrap();
+    assert_eq!(validation(&walked), Validation::Secure);
+    assert_eq!(scratch.root_heard(), [(String::new(), RecordType::DNSKEY)]);
+    assert_eq!(unused(&slot), Some(Unused::Withdrawn));
+    // The withdraw flushed the store after this walk began, so its answer leaves no link.
+    let root = anchors.chain.get(&Name::root(), std::time::Instant::now());
+    assert!(root.is_none());
+}
+
 /// The control: the copy of the true zone answers the same walk, Secure, with nothing sent to a
 /// root address, and stays in force with no move of its watch. Break: withdraw the copy on a
 /// Secure verdict.

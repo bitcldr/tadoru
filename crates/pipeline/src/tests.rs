@@ -6,6 +6,9 @@ mod declared_network;
 mod fallback;
 /// The forward of a signed update by a secondary to its primaries.
 mod forward_updates;
+/// A client that asks for the key set of a zone first. The routes of the walk need debug assertions.
+#[cfg(debug_assertions)]
+mod key_questions;
 /// What a client's read of the cache counts, claims and marks.
 mod lookup_counts;
 mod memory;

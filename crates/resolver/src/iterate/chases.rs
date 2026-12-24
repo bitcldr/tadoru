@@ -1,13 +1,57 @@
 //! What the walk makes of one step to judge it: the chase of an answer, a denial or the aliases of
 //! a reply, with the zone that spoke, and what a verdict says about the reply it judged.
 
-use dns_proto::{Message, Name, Question, Record, Ttl};
+use std::sync::Arc;
+use std::time::Instant;
+
+use dns_proto::{Message, Name, Question, Record, RecordType, Ttl};
 use tadoru_core::Validation;
 
-use super::{Resolved, reply_of};
-use crate::chase::{Chase, Speaker, Verdict};
+use super::{Judging, Resolved, reply_of};
+use crate::chain::ChainReply;
+use crate::chase::{Chase, Share, Speaker, Verdict};
+use crate::local_root::Installed;
 use crate::request::Request;
 use crate::step::{Denial, Step};
+
+impl Judging {
+    /// The same judging, spending from `share`, the count and the crypto budget of a client question.
+    pub(super) fn sharing(self, share: Share) -> Self {
+        Self {
+            budget: share.budget,
+            asked: Some(share.asked),
+            ..self
+        }
+    }
+
+    /// The chase of `step`, which answers `asked` from `zone`, as [`chase_of_step`] makes it. The
+    /// reply came at `arrived`, and `copy` is the local copy of the root that gave it, where one
+    /// did.
+    ///
+    /// The answer to a question for a DNSKEY set can be the key set that the chain of its own
+    /// check needs. The walk asks each address a question once, so asking for it again finds
+    /// nobody. So the chase reads the set out of the answer ([`Chase::holding_keys`]), under the
+    /// bounds of any chain reply: its TTL, the flushes since the walk started, and the copy.
+    pub(super) fn chase_of(
+        &self,
+        step: &Step,
+        asked: &Question<'_>,
+        zone: &Name<'static>,
+        arrived: Instant,
+        copy: &Option<Arc<Installed>>,
+    ) -> Option<Chase> {
+        let chase = chase_of_step(step, asked, zone)?.with_copy(copy.clone());
+        if asked.qtype != RecordType::DNSKEY {
+            return Some(chase);
+        }
+        let Some(reply) = reply_of_step(&Request::new(asked.clone()), step.clone(), zone) else {
+            return Some(chase);
+        };
+        let reply =
+            ChainReply::new(reply, arrived, self.seen, self.epoch.clone()).with_copy(copy.clone());
+        Some(chase.holding_keys(asked, reply.message(), reply.bound()))
+    }
+}
 
 /// The chase of one step the walk took, from the zone `zone`, or `None` for a step that carries no
 /// answer: a referral, or a reply that said nothing.

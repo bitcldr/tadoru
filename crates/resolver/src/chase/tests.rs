@@ -1,7 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
+use crate::chain::ChainReply;
 use crate::delegation::{Delegation, Known, Source};
+use crate::signature::CryptoLimits;
 use dns_proto::{DigestType, Ds, Nsec, Nsec3, Nsec3Hash, Opcode, Soa, TypeBitmap};
 use std::time::UNIX_EPOCH;
 use tadoru_core::NegativeAnchor;
@@ -2954,6 +2956,93 @@ fn a_forged_cut_is_dropped_and_the_parent_asked() {
     assert_eq!(held.signer(), &Signer::Unknown);
 }
 
+/// A store whose cut of `example` holds the DS set `ds`.
+fn cut_with(ds: Vec<Record<'static>>, now: Instant) -> Delegations {
+    let cuts = Delegations::new(1 << 20);
+    let servers = RecordSet::new(vec![record("example", RData::Ns(name("ns1.example")))]).unwrap();
+    let address = RecordSet::new(vec![a("ns1.example")]).unwrap();
+    let delegation = Delegation::new(
+        name("example"),
+        Known::new(servers, now + HOUR, Source::Parent),
+        vec![Known::new(address, now + HOUR, Source::Additional)],
+    )
+    .unwrap()
+    .with_signer(Signer::Signed {
+        ds: Known::new(sets_of(&ds).remove(0), now + HOUR, Source::Parent),
+    })
+    .unwrap();
+    assert!(cuts.insert(delegation, &Name::root(), now));
+    cuts
+}
+
+/// The chase of the answer `keys` to the question for the DNSKEY set of `apex`.
+fn chase_of_keys(world: &World, apex: &str, keys: Vec<Record<'static>>) -> Chase {
+    let reply = message(apex, RecordType::DNSKEY, Rcode::NOERROR, keys, vec![]);
+    let asked = &reply.questions[0];
+    let held = ChainReply::new(reply.clone(), Instant::now(), None, world.chain.epoch());
+    Chase::new(&reply, asked, Speaker::Zone(name(apex))).holding_keys(asked, &reply, held.bound())
+}
+
+/// DS evidence of the cut that the parent did not sign is dropped where the answer is the key set
+/// of the zone too, and the DS set of the parent proves it. Break: keep the evidence of the cut for
+/// each answer that is a key set.
+#[test]
+fn a_forged_cut_is_dropped_for_a_key_set_too() {
+    let world = World::new();
+    let now = Instant::now();
+    let cuts = cut_with(vec![Signed::new("example").ds()], now);
+    let mut chase = chase_of_keys(&world, "example", world.example.key_set());
+    let (end, asked) = world.run(&mut chase, Some(&cuts));
+    let Chased::Done(verdict) = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!(verdict.validation, Validation::Secure);
+    assert!(asked.contains(&question("example", RecordType::DS)));
+    let held = cuts.closest(&name("example"), RecordType::NS, now).unwrap();
+    assert_eq!(held.signer(), &Signer::Unknown);
+}
+
+/// A DS set of the cut that the parent signed and that names no key of the zone can be an old one,
+/// so the chase of other data asks the parent for a newer one, as before. Break: take each failure
+/// of the keys as final.
+#[test]
+fn an_old_ds_set_of_the_cut_asks_the_parent_for_a_newer_one() {
+    let world = World::new();
+    let old = world.root.sign(vec![Signed::new("example").ds()]);
+    let cuts = cut_with(old, Instant::now());
+    let reply = www(&world);
+    let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Zone(name("example")));
+    let (end, asked) = world.run(&mut chase, Some(&cuts));
+    let Chased::Done(verdict) = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!(verdict.validation, Validation::Secure);
+    assert!(asked.contains(&question("example", RecordType::DS)));
+}
+
+/// A key set that is the answer is checked once: the check that proved the zone is the check of the
+/// answer. A budget of one call gives a Secure answer for the keys of the root, with a TTL no
+/// longer than that of the set. Break: check the set again for its own judgement.
+#[test]
+fn a_key_set_that_is_the_answer_is_charged_once() {
+    let world = World::new();
+    let limits = CryptoLimits {
+        calls: 1,
+        ..CryptoLimits::default()
+    };
+    let mut chase =
+        chase_of_keys(&world, ".", world.root.key_set()).with_budget(CryptoBudget::new(limits));
+    let (end, asked) = world.run(&mut chase, None);
+    let Chased::Done(verdict) = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!(asked, []);
+    assert_eq!(verdict.validation, Validation::Secure);
+    let ttl = verdict.sets[0].ttl.expect("a TTL").seconds();
+    assert!(ttl > 0 && ttl <= 3_600, "{ttl}");
+    assert_eq!(chase.into_budget().calls(), 1);
+}
+
 /// Only the evidence that failed is forgotten, so a chase that read an older copy does not drop
 /// newer evidence.
 #[test]
@@ -3329,9 +3418,9 @@ fn a_parent_of_too_many_iterations_makes_the_child_insecure() {
 #[test]
 fn a_spent_budget_leaves_no_link() {
     let world = World::new();
-    let limits = crate::signature::CryptoLimits {
+    let limits = CryptoLimits {
         calls: 2,
-        ..crate::signature::CryptoLimits::default()
+        ..CryptoLimits::default()
     };
     let reply = www(&world);
     let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Resolver)

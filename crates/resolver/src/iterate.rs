@@ -385,6 +385,8 @@ struct Judging {
     /// The count of flushes this resolution started under, so a link it proves is dropped where a
     /// flush ran since.
     seen: Option<tadoru_core::Seen>,
+    /// The epoch of the chain store before the walk asked anybody, for a link that the answer proves.
+    epoch: crate::chain::Epoch,
     /// Each set the answer holds so far, by owner, class and type.
     held: std::collections::HashMap<(Name<'static>, Class, RecordType), RecordSet>,
     /// The sets of each Bogus verdict of this resolution in which a set that the root signs
@@ -401,21 +403,13 @@ impl Judging {
             seen,
             wall: validator.wall(name, system_time, StdInstant::now()),
             system_time,
+            epoch: validator.chain.epoch(),
             validator: Arc::clone(validator),
             sets: Vec::new(),
             budget: CryptoBudget::default(),
             asked: None,
             held: std::collections::HashMap::new(),
             copy_failed: Vec::new(),
-        }
-    }
-
-    /// The same judging, spending from `share`, the count and the crypto budget of a client question.
-    fn sharing(self, share: Share) -> Self {
-        Self {
-            budget: share.budget,
-            asked: Some(share.asked),
-            ..self
         }
     }
 
@@ -1422,12 +1416,12 @@ impl Iteration {
                     // asked as its speaker.
                     if let Some(judging) = judging.as_deref_mut()
                         && !self.judges_no_cut(qtype, step_target(&step))
-                        && let Some(chase) = chase_of_step(&step, &asking.question, zone.apex())
+                        && let Some(chase) =
+                            judging.chase_of(&step, &asking.question, zone.apex(), arrived, &copy)
                     {
                         // What the answer held before this reply, for a second reply that
                         // replaces it.
                         let held = judging.held.clone();
-                        let chase = chase.with_copy(copy.clone());
                         let mut verdict = Some(
                             self.validate(walk, judging, chase, step_records(&step), deadline)
                                 .await?,
@@ -1899,7 +1893,12 @@ impl Iteration {
         // kept. Any other error keeps the first reply. Found by review.
         // The tag of the reply that replaces the first goes with it. The copy is passed over here,
         // so it is `None`.
-        let Heard { step, copy, .. } = match self
+        let Heard {
+            step,
+            arrived,
+            copy,
+            ..
+        } = match self
             .ask(walk, zone, asking, query, Some(from), deadline)
             .await
         {
@@ -1907,7 +1906,8 @@ impl Iteration {
             Err(error) if ends_the_walk(&error) => return Err(error),
             Err(_) => return Ok(None),
         };
-        let Some(chase) = chase_of_step(&step, &asking.question, zone.apex()) else {
+        let Some(chase) = judging.chase_of(&step, &asking.question, zone.apex(), arrived, &copy)
+        else {
             return Ok(Some((step, None, copy)));
         };
         match self

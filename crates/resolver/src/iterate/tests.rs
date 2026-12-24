@@ -9,6 +9,7 @@ mod below_root;
 mod copy;
 mod fallback;
 mod forwarded;
+mod key_questions;
 mod members;
 mod memory;
 mod sharing;
@@ -1229,6 +1230,7 @@ fn an_answer_refuses_a_second_copy_of_a_set() {
     let mut judging = Judging {
         seen: None,
         wall: Wall::Implausible,
+        epoch: crate::chain::Chain::default().epoch(),
         system_time: std::time::SystemTime::now(),
         validator: validator(crate::anchors::TrustAnchors::built_in(
             std::time::SystemTime::now(),
