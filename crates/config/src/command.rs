@@ -2337,6 +2337,7 @@ impl ConfigManager {
                         written = projected.written.len(),
                         removed = projected.removed.len(),
                         rescued = projected.rescued.len(),
+                        left = projected.left.len(),
                         carried = projected.carried.len(),
                         "projected the running configuration into the config root"
                     ),
@@ -6356,8 +6357,9 @@ pub struct Projected {
     pub written: Vec<PathBuf>,
     /// Files removed, because the generation does not have them.
     pub removed: Vec<PathBuf>,
-    /// Files somebody edited that a startup projection left alone, for the
-    /// reconcile to turn into commands.
+    /// Files somebody edited that a startup projection, or the projection of
+    /// a pass of the watcher, left alone, for the reconcile to turn into
+    /// commands.
     pub left: Vec<PathBuf>,
     /// Edits that were about to be lost, and where the copy went.
     ///
@@ -6445,6 +6447,30 @@ impl Carried<'_> {
             .and_then(|files| files.0.get(path))
             .is_some_and(|places| !places.contains(&self.at))
     }
+
+    /// What the projection does with an edit of `path`, where `asked` is the rule of its caller. A
+    /// command of a pass of the watcher overwrites an edit of its own files alone. Any other edit
+    /// is a save that came after the walk of the pass, which the next pass takes, or a file that is
+    /// not text and that no source names, which every pass leaves.
+    ///
+    /// `recording` says whether there is a record of what this server wrote. Without one, `asked`
+    /// holds for every file: nothing tells a save from a write of this server, and a file left
+    /// here keeps the record from being built again, so each later pass would judge nothing.
+    fn overwrite_of(&self, path: &Path, asked: Overwrite, recording: bool) -> Overwrite {
+        match self.files {
+            Some(_) if recording && !self.owns(path) => Overwrite::NotEdits,
+            _ => asked,
+        }
+    }
+
+    /// Whether `path` is a file of this command of a pass. The pass made the command because the
+    /// file did not hold what this server last wrote there. So where the file holds that now and
+    /// differs from the revision, a person changed it again, and it is an edit.
+    fn owns(&self, path: &Path) -> bool {
+        self.files
+            .and_then(|files| files.0.get(path))
+            .is_some_and(|places| places.contains(&self.at))
+    }
 }
 
 /// What a projection does about a file somebody edited.
@@ -6452,7 +6478,8 @@ impl Carried<'_> {
 pub enum Overwrite {
     /// Write it, keeping a copy of what was there. This is what follows a command: the command is
     /// newer than the edit and wins, and that race loses data. What it does not have to lose is the
-    /// text.
+    /// text. A command of a pass of the watcher does so for its own files alone
+    /// ([`Carried::overwrite_of`]).
     Edits,
     /// Leave it, and write only files that nobody edited.
     ///
@@ -6553,7 +6580,8 @@ impl ConfigManager {
     /// command of the same pass of the watcher carries. That command decides it. Its own projection
     /// writes it where it applies, and a refusal keeps the text of the person, so a stop between
     /// the two commands loses no file of the pass. A file whose bytes are the generation's is still
-    /// recorded.
+    /// recorded. An edit of a file that no command of the pass carries stays too, whatever
+    /// `overwrite` says, while there is a record to judge it by ([`Carried::overwrite_of`]).
     fn project_carrying(
         &self,
         generation: &ConfigGeneration,
@@ -6589,6 +6617,25 @@ impl ConfigManager {
         // the text of the generation (`bound_by_writes`).
         let bumped = bound_by_writes(generation, usable.as_ref());
         let mut written = usable.unwrap_or_default();
+        // With no record, a missing file is somebody's deletion where the revision before held it,
+        // and one that this generation adds where it did not. `None` is a revision that does not
+        // read, and every missing file then counts as a deletion, which costs an empty copy.
+        let before: Option<BTreeSet<PathBuf>> = match generation.parent_revision {
+            Some(parent) if !recording => {
+                self.recorded_generation(parent)
+                    .ok()
+                    .flatten()
+                    .map(|before| {
+                        before
+                            .manifest
+                            .into_iter()
+                            .map(|entry| entry.path)
+                            .collect()
+                    })
+            }
+            _ => Some(BTreeSet::new()),
+        };
+        let held_before = |path: &Path| before.as_ref().is_none_or(|before| before.contains(path));
 
         let mut projected = Projected::default();
         let mut wanted = BTreeSet::new();
@@ -6654,8 +6701,13 @@ impl ConfigManager {
             let replaced = existing.as_deref().is_some_and(|bytes| {
                 bumped.binds(&entry.path, &<[u8; 32]>::from(sha2::Sha256::digest(bytes)))
             });
-            let edited = !replaced && !written.matches(&entry.path, existing.as_deref());
-            if edited && overwrite == Overwrite::NotEdits {
+            let edited = !replaced
+                && (carried.owns(&entry.path)
+                    || !written.matches(&entry.path, existing.as_deref())
+                    || (existing.is_none() && held_before(&entry.path)));
+            if edited
+                && carried.overwrite_of(&entry.path, overwrite, recording) == Overwrite::NotEdits
+            {
                 // Somebody's save, and the watcher is about to turn it into
                 // a command. Writing over it here would lose it.
                 tracing::info!(
@@ -6757,8 +6809,8 @@ impl ConfigManager {
             // Removing it takes its text with it, so an edit goes the same way
             // an overwritten one does. Found by review: deleting never kept a
             // copy, so a save racing a delete vanished.
-            if !written.matches(&path, Some(&contents)) {
-                if overwrite == Overwrite::NotEdits {
+            if carried.owns(&path) || !written.matches(&path, Some(&contents)) {
+                if carried.overwrite_of(&path, overwrite, recording) == Overwrite::NotEdits {
                     projected.left.push(path);
                     continue;
                 }

@@ -436,9 +436,9 @@ const TEXT_LIST: &[u8] = b"text.example\n";
 /// Sources on `x.txt` and `X.txt`. One save keeps only `X.txt`, adds Latin-1 `x.txt`, and edits
 /// `server.toml`. The check refuses the list for the other case, and the list leaves the record
 /// with its outcome: a stop before `server.toml` finds it owed no more, and the start does not
-/// judge it again, as the control does not. After the stop, the projection of `server.toml` in the
-/// start writes over the list and keeps its copy. Break: no removal after an outcome, and the start
-/// judges it again.
+/// judge it again, as the control does not. The projection of `server.toml` leaves the list in the
+/// root, in the start as in the control. Break: no removal after an outcome, and the start judges it
+/// again.
 #[test]
 fn a_refused_list_leaves_the_record_with_its_outcome() {
     let both = format!(
@@ -475,15 +475,9 @@ fn a_refused_list_leaves_the_record_with_its_outcome() {
         assert_eq!(judged, 1, "{stop}: {rows:?}");
         assert_eq!(running_file(&manager, X), None);
         // In one pass, the command of `server.toml` leaves the file of another command. After a
-        // stop, the list is no file of the pass of the start, so the projection of `server.toml`
-        // writes over it, with its copy, as over any file that no command takes.
-        match stop {
-            false => assert_eq!(root(&dir, X).as_deref(), Some(LATIN)),
-            true => {
-                assert_eq!(root(&dir, X), None);
-                assert_eq!(copies(&dir), [LATIN.to_vec()]);
-            }
-        }
+        // stop, no command of the pass of the start takes the list, and that pass leaves it too.
+        assert_eq!(root(&dir, X).as_deref(), Some(LATIN), "{stop}");
+        assert!(copies(&dir).is_empty(), "{stop}");
         assert!(owed(&dir).is_none(), "{stop}");
     }
 }
@@ -740,9 +734,9 @@ type Damage<'d> = &'d dyn Fn(&Path);
 /// the list, the note and the record stay as they are, and the warning names `tadoru config
 /// recover-pending`. A change of the API leaves the record, and its projection leaves the list and
 /// the note, as any file that this server does not read as text. Once the record is set aside, the
-/// next pass takes the note, and the list is a file that no source names, with its warning: the
-/// projection of the note writes over it and keeps its copy. Break: read a record that does not
-/// read as empty, and the note applies at the start.
+/// next pass takes the note, and the list is a file that no source names, with its warning: that
+/// pass leaves it, and the next change of the API writes over it and keeps its copy. Break: read a
+/// record that does not read as empty, and the note applies at the start.
 #[cfg(unix)]
 #[test]
 fn a_record_that_does_not_read_holds_every_file() {
@@ -857,8 +851,12 @@ fn a_record_that_does_not_read_holds_every_file() {
             running_file(&manager, "notes/waits.md").as_deref(),
             Some(&b"# waits\n"[..])
         );
-        // The list is a file that no source names now, so the projection of that change writes
-        // the running list over it, and keeps the bytes as a copy, as for any such file.
+        // The list is a file that no source names now, so no command of the pass takes it, and the
+        // pass leaves it. The next change of the API writes the running list over it, and keeps
+        // the bytes as a copy, as for any such file.
+        assert_eq!(root(&dir, X).as_deref(), Some(LATIN), "{name}");
+        assert!(copies(&dir).is_empty(), "{name}");
+        api_edit(&manager, "api-2", 1300);
         assert_eq!(copies(&dir), [LATIN.to_vec()], "{name}");
         assert_eq!(root(&dir, X).as_deref(), Some(OLD), "{name}");
     }

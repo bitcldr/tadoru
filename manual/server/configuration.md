@@ -4367,6 +4367,28 @@ bytes that you saved. Where that record does not read, no edit of a file is appl
 `tadoru config recover-pending` sets it aside, as
 [Edits of files that wait for a record of owed lists](troubleshooting.md#edits-of-files-that-wait-for-a-record-of-owed-lists) says.
 
+You can save a second file while the server applies the first one. The second file keeps your text,
+and the server judges it right after: it becomes a revision of its own, or it is refused with a
+reason. There are two exceptions:
+
+- A file that is not text and that no `path` source names stays as you saved it, with a warning in
+  the log, and makes no revision.
+- The server keeps a record of what it wrote, `projected.toml` in the state root. Where that record
+  is lost or does not read at that moment, the server writes the running text over your save.
+
+A zone directory that you rename while the server applies an edit of that zone can come back beside
+the new one. The server then refuses the new one, because two zones have one name. Delete the old
+directory, and the server takes the new one.
+
+Two kinds of save at that moment do not take effect:
+
+- A second save of the file that the server applies.
+- A save of any file while the server applies a change from the API or the command line.
+
+In those two cases, and where the record is lost, the server writes the running text back, keeps
+your text in `overwritten/` of the state root, and logs `the text is kept` with the path of the
+copy. The copy of a file that you deleted is empty. Make the change again if you still want it.
+
 The command line can check a file before the server sees it, and can submit one whether or
 not the server is running. [The command line](cli.md) has both.
 

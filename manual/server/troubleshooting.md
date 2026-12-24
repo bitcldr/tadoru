@@ -7511,7 +7511,8 @@ listeners keep serving. A node listening on more than four addresses needs more 
 
 The log says `could not write the running configuration into the config root`, and the reason
 says `so no copy of the edit can be kept`. Somebody saved a file at the moment a
-change from the API or the command line was applied. The change wins, and the server keeps a copy
+change from the API or the command line was applied, or saved one file twice at the moment the
+first save was applied. The change wins, and the server keeps a copy
 of the save in `overwritten/` of the state root (`/var/lib/tadoru/overwritten/` on a native
 install) before it writes over the file. Here it could not keep the copy, so it left the save in
 the file, and wrote no file after it.
@@ -7572,8 +7573,9 @@ server does not read as text, such as a list. The reason says why the record doe
 
 Stop the server and run `tadoru config recover-pending`. It moves the record to
 `pending-lists.toml.set-aside-<time>`, in UTC, and the next start applies the edits. A list that the
-record owed is then a file that no source names: it enters once a path source names it, and the
-next change writes the running list over it and keeps its bytes in `overwritten/`.
+record owed is then a file that no source names: it enters once a path source names it. The next
+change from the API or the command line writes the running list over it and keeps its bytes in
+`overwritten/`. An edit of another file leaves it alone.
 
 Where the record cannot be written or read now, the pass changes nothing and the log names the
 file, with `could not compare the configuration files`, or `could not read the configuration files

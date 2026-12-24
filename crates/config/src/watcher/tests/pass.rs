@@ -472,6 +472,469 @@ fn a_save_of_an_applied_file_before_a_later_command_waits_for_the_next_pass() {
     }
 }
 
+/// The server of `dir`, whose next generation runs `save` once: after the flip of the pointer and
+/// before the projection, where a person can save too.
+fn saving_after_the_flip(
+    dir: &tempfile::TempDir,
+    save: impl Fn() + Send + Sync + 'static,
+) -> (Arc<ConfigManager>, Reconciler) {
+    let once = std::sync::atomic::AtomicBool::new(false);
+    let manager = ConfigManager::open(&roots_of(dir))
+        .unwrap()
+        .with_commit(Box::new(move |_: &settings::Snapshot| {
+            if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                save();
+            }
+        }));
+    let manager = Arc::new(manager);
+    let reconciler = Reconciler::new(Arc::clone(&manager));
+    (manager, reconciler)
+}
+
+/// `node.toml` and `notes/old.md` running beside `server.toml`.
+fn three_files() -> tempfile::TempDir {
+    let (dir, manager, reconciler) = setup();
+    first_revision(&manager);
+    write(&dir, "node.toml", b"# node\n");
+    write(&dir, "notes/old.md", b"# a note\n");
+    let done = reconciler.reconcile(UnixSeconds::new(150)).unwrap();
+    assert_eq!(done.applied.len(), 2, "{done:?}");
+    dir
+}
+
+/// What a person does to one file: the new text, or `None` for a deletion.
+fn act(root: &Path, path: &str, text: Option<&[u8]>) {
+    let path = root.join(path);
+    match text {
+        Some(text) => {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        None => std::fs::remove_file(path).unwrap(),
+    }
+}
+
+/// Files that a person saves, each with its new text, or `None` for a deletion.
+type Saves = &'static [(&'static str, Option<&'static [u8]>)];
+
+/// The saves of a second file: an edit, a new file, a new zone of two files, and a deletion.
+const SECOND: [Saves; 4] = [
+    &[("node.toml", Some(b"# later\n"))],
+    &[("notes/new.md", Some(b"# new\n"))],
+    &[
+        (
+            "zones/late-test/zone.toml",
+            Some(b"name = \"late.test\"\n"),
+        ),
+        (
+            "zones/late-test/records.zone",
+            Some(b"$TTL 300\n@ IN SOA ns.late.test. root.late.test. 1 300 300 300 300\n@ IN NS ns.late.test.\nns IN A 192.0.2.1\n"),
+        ),
+    ],
+    &[("notes/old.md", None)],
+];
+
+/// A person saves `server.toml`, and a second file once the revision of the first runs and before
+/// its projection. The second save stays on the disk as it was made, with no copy and no line of
+/// an overwrite, and the next pass makes it a revision of its own, one after the first. A further
+/// pass finds nothing. Break: the projection of a pass writes over every edit, and the root holds
+/// the text of before.
+#[test]
+fn a_save_of_another_file_before_the_projection_becomes_its_own_revision() {
+    for second in SECOND {
+        let case = second[0].0;
+        let dir = three_files();
+        let root_path = config(&dir);
+        let (manager, reconciler) = saving_after_the_flip(&dir, move || {
+            for (path, text) in second {
+                act(&root_path, path, *text);
+            }
+        });
+        let base = current(&manager);
+        write(&dir, "server.toml", b"# first\n");
+        let said = logged(|| {
+            let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
+            assert_eq!(done.applied.len(), 1, "{case}: {done:?}");
+            assert!(done.restored.is_empty(), "{case}: {done:?}");
+        });
+        assert_eq!(current(&manager), base + 1, "{case}");
+        for (path, text) in second {
+            assert_eq!(root(&dir, path).as_deref(), *text, "{path} in the root");
+            assert_eq!(
+                at(&manager, base + 1, path),
+                at(&manager, base, path),
+                "{path} in the revision of the first file"
+            );
+        }
+        assert!(copies(&dir).is_empty(), "{case}");
+        assert!(!said.contains("the text is kept"), "{case}: {said}");
+
+        let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
+        assert!(done.refused.is_empty(), "{case}: {done:?}");
+        assert_eq!(done.applied.len(), 1, "{case}: {done:?}");
+        assert_eq!(current(&manager), base + 2, "{case}");
+        for (path, text) in second {
+            assert_eq!(at(&manager, base + 2, path).as_deref(), *text, "{path}");
+            assert_eq!(root(&dir, path).as_deref(), *text, "{path} after");
+        }
+        assert_eq!(
+            at(&manager, base + 2, "server.toml").as_deref(),
+            Some(&b"# first\n"[..]),
+            "{case}"
+        );
+        assert!(copies(&dir).is_empty(), "{case}");
+        let done = reconciler.reconcile(UnixSeconds::new(400)).unwrap();
+        assert!(done.is_empty(), "{case}: {done:?}");
+    }
+}
+
+/// The same with the thread of the watcher: the event of the second save starts the next pass, so
+/// nobody has to save the file again.
+#[test]
+fn the_watcher_takes_a_save_made_before_the_projection_of_another() {
+    let dir = three_files();
+    let root_path = config(&dir);
+    let (manager, _) = saving_after_the_flip(&dir, move || {
+        act(&root_path, "node.toml", Some(b"# later\n"));
+    });
+    let base = current(&manager);
+    let watcher = Watcher::start(Arc::clone(&manager), || UnixSeconds::new(200));
+    write(&dir, "server.toml", b"# first\n");
+    wait_for(&manager, base + 2);
+    drop(watcher);
+    assert_eq!(
+        running_file(&manager, "node.toml").as_deref(),
+        Some(&b"# later\n"[..])
+    );
+    assert_eq!(
+        running_file(&manager, "server.toml").as_deref(),
+        Some(&b"# first\n"[..])
+    );
+    assert!(copies(&dir).is_empty());
+}
+
+/// A bad second file in that moment stays on the disk, and the next pass refuses it with its
+/// reason. The revision of the first file keeps running.
+#[test]
+fn a_bad_save_before_the_projection_of_another_is_refused_at_the_next_pass() {
+    let dir = three_files();
+    let root_path = config(&dir);
+    let (manager, reconciler) = saving_after_the_flip(&dir, move || {
+        act(&root_path, "node.toml", Some(b"listen = \n"));
+    });
+    let base = current(&manager);
+    write(&dir, "server.toml", b"# first\n");
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
+    assert_eq!((done.applied.len(), done.refused.len()), (1, 0), "{done:?}");
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
+    assert_eq!((done.applied.len(), done.refused.len()), (0, 1), "{done:?}");
+    assert!(done.refused[0].1.contains("node.toml"), "{done:?}");
+    assert_eq!(
+        root(&dir, "node.toml").as_deref(),
+        Some(&b"listen = \n"[..])
+    );
+    assert_eq!(current(&manager), base + 1);
+    assert!(copies(&dir).is_empty());
+}
+
+/// A second change of the file of the command itself in that moment: a later text, a file made again
+/// after the command deleted it, and each change that puts back what ran before, which is what the
+/// record names. The command wins, the later text goes to a copy, an empty one for a deletion, and
+/// the log warns. Break: the pass leaves every edit, and the later text stays in the root. Break:
+/// the record alone says whose file it is, and what ran before is written over with no copy.
+#[test]
+fn a_second_save_of_the_same_file_before_its_projection_is_kept_as_a_copy() {
+    const FIRST: &[u8] = b"# first\n";
+    const LATER: &[u8] = b"# later\n";
+    for (path, first, second) in [
+        ("server.toml", Some(FIRST), Some(LATER)),
+        ("notes/old.md", None, Some(LATER)),
+        ("server.toml", Some(FIRST), Some(&b"# the beginning\n"[..])),
+        ("notes/new.md", Some(FIRST), None),
+        ("notes/old.md", None, Some(b"# a note\n")),
+    ] {
+        let case = format!("{path} {:?}", second.map(String::from_utf8_lossy));
+        let dir = three_files();
+        let root_path = config(&dir);
+        let (manager, reconciler) = saving_after_the_flip(&dir, move || {
+            act(&root_path, path, second);
+        });
+        let base = current(&manager);
+        act(&config(&dir), path, first);
+        let said = logged(|| {
+            let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
+            assert_eq!(done.applied.len(), 1, "{case}: {done:?}");
+        });
+        assert_eq!(root(&dir, path).as_deref(), first, "{case}");
+        assert_eq!(
+            copies(&dir),
+            [second.unwrap_or_default().to_vec()],
+            "{case}"
+        );
+        assert!(said.contains("the text is kept"), "{case}: {said}");
+        let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
+        assert!(done.is_empty(), "{case}: {done:?}");
+        assert_eq!(current(&manager), base + 1, "{case}");
+    }
+}
+
+/// A person edits `records.zone` of the zone `a`, and renames its directory to `b` before the
+/// projection. The file of the command comes back in `a` alone, so the next pass refuses half a
+/// zone and puts `a/zone.toml` back too. The pass after it finds two zones of one apex, and names
+/// both. Both texts of `b` stay. Once `a` is deleted, the next pass takes `b`.
+#[test]
+fn a_zone_renamed_before_the_projection_of_its_edit_waits_for_the_old_directory_to_go() {
+    let records = |serial: u32| {
+        format!(
+            "$TTL 300\n@ IN SOA ns.home.arpa. admin.home.arpa. {serial} 3600 600 604800 300\n\
+             @ IN NS ns.home.arpa.\nns IN A 192.168.1.2\n"
+        )
+    };
+    let dir = three_files();
+    let zones = config(&dir).join("zones");
+    let (from, to) = (zones.join("a"), zones.join("b"));
+    write(&dir, "zones/a/zone.toml", b"name = \"home.arpa\"\n");
+    write(&dir, "zones/a/records.zone", records(1).as_bytes());
+    {
+        let (_, reconciler) = reopened(&dir);
+        let done = reconciler.reconcile(UnixSeconds::new(160)).unwrap();
+        assert_eq!(done.applied.len(), 1, "{done:?}");
+    }
+    let old = from.clone();
+    let (manager, reconciler) =
+        saving_after_the_flip(&dir, move || std::fs::rename(&old, &to).unwrap());
+    write(&dir, "zones/a/records.zone", records(2).as_bytes());
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
+    assert_eq!(done.applied.len(), 1, "{done:?}");
+
+    let whole = |case: &str| {
+        assert_eq!(
+            root(&dir, "zones/b/zone.toml").as_deref(),
+            Some(&b"name = \"home.arpa\"\n"[..]),
+            "{case}"
+        );
+        assert_eq!(
+            root(&dir, "zones/b/records.zone"),
+            Some(records(2).into_bytes()),
+            "{case}"
+        );
+    };
+    whole("after the edit");
+    for (now, why) in [
+        (300, "zones/a/zone.toml, setting zones: is missing"),
+        (400, "zones a and b are both called home.arpa"),
+    ] {
+        let done = reconciler.reconcile(UnixSeconds::new(now)).unwrap();
+        assert_eq!((done.applied.len(), done.refused.len()), (0, 1), "{done:?}");
+        assert!(done.refused[0].1.contains(why), "{now}: {done:?}");
+        whole("after a refusal");
+    }
+    std::fs::remove_dir_all(&from).unwrap();
+    let done = reconciler.reconcile(UnixSeconds::new(500)).unwrap();
+    assert_eq!((done.applied.len(), done.refused.len()), (1, 0), "{done:?}");
+    whole("at the end");
+    assert_eq!(
+        running_file(&manager, "zones/b/records.zone"),
+        Some(records(2).into_bytes())
+    );
+    assert_eq!(running_file(&manager, "zones/a/zone.toml"), None);
+}
+
+/// A change by the API keeps its rule: it wins over the save of any file in that moment, an edit,
+/// a new file or a deletion, and each text goes to a copy. Break: the rule of a pass for every
+/// command, and the saves stay in the root.
+#[test]
+fn a_change_by_the_api_wins_over_a_save_of_another_file_before_its_projection() {
+    let dir = three_files();
+    let root_path = config(&dir);
+    let (manager, reconciler) = saving_after_the_flip(&dir, move || {
+        act(&root_path, "node.toml", Some(b"# later\n"));
+        act(&root_path, "notes/new.md", Some(b"# new\n"));
+        act(&root_path, "notes/old.md", None);
+    });
+    let base = current(&manager);
+    api_edit(&manager, "api", 200);
+    assert_eq!(root(&dir, "node.toml").as_deref(), Some(&b"# node\n"[..]));
+    assert_eq!(root(&dir, "notes/new.md"), None);
+    assert_eq!(
+        root(&dir, "notes/old.md").as_deref(),
+        Some(&b"# a note\n"[..])
+    );
+    // The empty copy is the one of the deletion.
+    assert_eq!(
+        copies(&dir),
+        [b"".to_vec(), b"# later\n".to_vec(), b"# new\n".to_vec()]
+    );
+    let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
+    assert!(done.is_empty(), "{done:?}");
+    assert_eq!(current(&manager), base + 1);
+}
+
+/// A new file and an edited one that are not text, and that no source names, make no command, and
+/// the log says that they are left alone. The projection of another file of the pass leaves them
+/// too. A change by the API writes the running text back and keeps both texts as copies.
+#[test]
+fn a_pass_leaves_a_file_that_is_not_text_and_makes_no_command() {
+    let dir = three_files();
+    let (manager, reconciler) = saving_after_the_flip(&dir, || {});
+    write(&dir, "server.toml", b"# first\n");
+    for path in ["notes/new.md", "notes/old.md"] {
+        write(&dir, path, LATIN);
+    }
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
+    assert_eq!((done.applied.len(), done.refused.len()), (1, 0), "{done:?}");
+    for path in ["notes/new.md", "notes/old.md"] {
+        assert_eq!(root(&dir, path).as_deref(), Some(LATIN), "{path}");
+    }
+    assert!(copies(&dir).is_empty());
+
+    api_edit(&manager, "api", 300);
+    assert_eq!(root(&dir, "notes/new.md"), None);
+    assert_eq!(
+        root(&dir, "notes/old.md").as_deref(),
+        Some(&b"# a note\n"[..])
+    );
+    assert_eq!(copies(&dir), [LATIN.to_vec(), LATIN.to_vec()]);
+}
+
+/// The record of what the server wrote is lost or damaged between the walk and the projection of a
+/// pass, and a person saves, adds and deletes other files in that moment. Nothing then tells that
+/// work from a write of the server, so the projection writes the running text over it, keeps a copy,
+/// an empty one for the deletion, warns with the name of each file, and builds the record again. The
+/// next pass judges the files as before. The same holds in a pass of two files, whose last projection
+/// builds the record. Break: the pass leaves the save with no record too, and each later pass judges
+/// nothing. Break: a missing file is no work of a person, and the deletion is undone with no word.
+#[test]
+fn a_pass_that_lost_the_record_builds_it_again() {
+    for (damaged, files) in [
+        (false, &["server.toml"][..]),
+        (true, &["server.toml"]),
+        (false, &["blocking.toml", "server.toml"]),
+    ] {
+        let case = format!("damaged {damaged}, {files:?}");
+        let dir = three_files();
+        let root_path = config(&dir);
+        let kept = dir.path().join("state").join(crate::projected::FILE);
+        let (manager, reconciler) = saving_after_the_flip(&dir, move || {
+            match damaged {
+                true => std::fs::write(&kept, "files = ").unwrap(),
+                false => std::fs::remove_file(&kept).unwrap(),
+            }
+            act(&root_path, "node.toml", Some(b"# later\n"));
+            act(&root_path, "notes/new.md", Some(b"# new\n"));
+            act(&root_path, "notes/old.md", None);
+        });
+        for path in files {
+            write(&dir, path, b"# first\n");
+        }
+        let said = logged(|| {
+            let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
+            assert_eq!(done.applied.len(), files.len(), "{case}: {done:?}");
+        });
+        assert_eq!(
+            root(&dir, "node.toml").as_deref(),
+            Some(&b"# node\n"[..]),
+            "{case}"
+        );
+        assert_eq!(root(&dir, "notes/new.md"), None, "{case}");
+        assert_eq!(
+            root(&dir, "notes/old.md").as_deref(),
+            Some(&b"# a note\n"[..]),
+            "{case}"
+        );
+        assert_eq!(
+            copies(&dir),
+            [b"".to_vec(), b"# later\n".to_vec(), b"# new\n".to_vec()],
+            "{case}"
+        );
+        for path in ["node.toml", "notes/new.md", "notes/old.md"] {
+            assert!(
+                said.lines()
+                    .any(|line| line.contains("the text is kept") && line.contains(path)),
+                "{case}: {path}: {said}"
+            );
+        }
+        assert!(
+            said.contains("rebuilt the record of what this server wrote"),
+            "{case}: {said}"
+        );
+
+        write(&dir, "node.toml", b"# again\n");
+        let done = reconciler.reconcile(UnixSeconds::new(300)).unwrap();
+        assert_eq!(done.unjudged, None, "{case}");
+        assert_eq!(done.applied.len(), 1, "{case}: {done:?}");
+        assert_eq!(
+            running_file(&manager, "node.toml").as_deref(),
+            Some(&b"# again\n"[..]),
+            "{case}"
+        );
+    }
+}
+
+/// A change of the API that adds a file while there is no record writes the file with no copy and no
+/// warning: the revision before did not hold it, so nobody deleted it. Break: every missing file
+/// counts as a deletion with no record.
+#[test]
+fn a_file_that_the_api_adds_with_no_record_is_no_deletion() {
+    let dir = three_files();
+    let (manager, _) = saving_after_the_flip(&dir, || {});
+    std::fs::remove_file(dir.path().join("state").join(crate::projected::FILE)).unwrap();
+    let command = Command {
+        id: CommandId::new("api-add").unwrap(),
+        origin: ChangeOrigin::Api {
+            user: "test".into(),
+        },
+        revision: None,
+        payload: Payload::CreateFile {
+            path: PathBuf::from("notes/new.md"),
+            content: "# new\n".into(),
+        },
+    };
+    let said = logged(|| {
+        manager.submit(command, UnixSeconds::new(200)).unwrap();
+    });
+    assert_eq!(root(&dir, "notes/new.md").as_deref(), Some(&b"# new\n"[..]));
+    assert!(copies(&dir).is_empty());
+    assert!(!said.contains("the text is kept"), "{said}");
+}
+
+/// A file that this server wrote and did not finish writing is no save of a person, so the
+/// projection of a pass still brings it up to the running revision. Break: a pass leaves every file
+/// that its command does not carry, and the old text stays after the projection.
+#[test]
+fn a_pass_still_finishes_what_the_server_did_not_write_back() {
+    let dir = three_files();
+    let root_path = config(&dir);
+    let later = root_path.join("node.toml");
+    let (manager, reconciler) = saving_after_the_flip(&dir, || {});
+    // The API writes `node.toml`, and the root then gets the text of before again, which the
+    // record is made to name as this server's.
+    let command = Command {
+        id: CommandId::new("api-node").unwrap(),
+        origin: ChangeOrigin::Api {
+            user: "test".into(),
+        },
+        revision: None,
+        payload: Payload::ReplaceFile {
+            path: PathBuf::from("node.toml"),
+            content: "# by the api\n".into(),
+        },
+    };
+    manager.submit(command, UnixSeconds::new(160)).unwrap();
+    std::fs::write(&later, b"# node\n").unwrap();
+    record_as_ours(&manager, "node.toml", Some(b"# node\n"));
+    write(&dir, "server.toml", b"# first\n");
+    let done = reconciler.reconcile(UnixSeconds::new(200)).unwrap();
+    assert_eq!(done.applied.len(), 1, "{done:?}");
+    // Written by the projection of the command, so nothing is left for the put-back of the pass.
+    assert!(done.restored.is_empty(), "{done:?}");
+    assert_eq!(
+        root(&dir, "node.toml").as_deref(),
+        Some(&b"# by the api\n"[..])
+    );
+    assert!(copies(&dir).is_empty());
+}
+
 /// The running source names an absent `blocklists/x.txt`. One save deletes `a-note.txt`, adds the
 /// list as Latin-1 bytes and takes the source away. The walk finds the list named by the running
 /// source, and the commands keep the order of their paths: the deletion, `blocking.toml`, then the

@@ -330,8 +330,8 @@ of `blocking.toml` that takes its source away, is applied as two changes. The se
 list in `pending-lists.toml` before the first, so a stop between the two does not lose it. Where
 that record is damaged, larger than 4 MiB, or of another history, the server applies no edit of a
 file and says so. After `recover-pending`, the list is a file that no source names. It enters once a
-path source names it. The next change writes the running list over it and keeps its bytes in
-`overwritten/`.
+path source names it. The next change from the API or the command line writes the running list over
+it and keeps its bytes in `overwritten/`. An edit of another file leaves it alone.
 
 A rollback keeps the serial of each zone going forward, so that a secondary takes the zone that it
 puts back. It counts from the last serial that the apex served under any zone id, which the serial
