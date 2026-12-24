@@ -150,7 +150,7 @@ test("a dot counts a member in a zone that the server answers itself, and the re
   await type(NAMES, ".")
   await press("zones.transfers.review")
   await within(drawer).findByText(PASSES(1))
-  assert.equal(shows(words("zones.made.scope.deletes", { count: 1 })), true)
+  assert.equal(shows(words("zones.made.scope.deletesNotKept", { count: 1 })), true)
   assert.equal(shows(words("zones.made.scope.builtIn", { zone: "10.in-addr.arpa" })), true)
 })
 

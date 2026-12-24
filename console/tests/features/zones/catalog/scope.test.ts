@@ -102,7 +102,7 @@ test("a new dot takes every name, so no member goes", () => {
 test("a member in a zone that the server answers itself stays only with a name in that zone", () => {
   const read = { ...READ, members: ["5.10.In-Addr.arpa"], builtIn: ["localhost", "10.in-addr.arpa"] }
   const gone = [
-    { key: "zones.made.scope.deletes", values: { count: 1 } },
+    { key: "zones.made.scope.deletesNotKept", values: { count: 1 } },
     { key: "zones.made.scope.builtIn", values: { zone: "10.in-addr.arpa" } },
   ]
   for (const name of ["5.10.in-addr.arpa", "10.in-addr.arpa", "10.IN-ADDR.ARPA."]) {
@@ -116,14 +116,14 @@ test("a member in a zone that the server answers itself stays only with a name i
   // The zone itself is a member that its own name keeps.
   const apex = { ...read, members: ["10.in-addr.arpa"] }
   assert.deepEqual(keys(apex, { member_names: ["10.in-addr.arpa"] }), [])
-  assert.deepEqual(keys(apex, { member_names: ["arpa"] }), ["scope.deletes", "scope.builtIn"])
+  assert.deepEqual(keys(apex, { member_names: ["arpa"] }), ["scope.deletesNotKept", "scope.builtIn"])
 })
 
 test("no name keeps a member above a zone that the server answers itself", () => {
   const read = { ...READ, members: ["in-addr.arpa", "corp.example"], builtIn: ["10.in-addr.arpa."] }
   for (const name of [".", "in-addr.arpa"]) {
     assert.deepEqual(scopeLines(read, { member_names: [name, "corp.example"] }).slice(-2), [
-      { key: "zones.made.scope.deletes", values: { count: 1 } },
+      { key: "zones.made.scope.deletesNotKept", values: { count: 1 } },
       { key: "zones.made.scope.builtIn", values: { zone: "10.in-addr.arpa." } },
     ])
   }
@@ -134,7 +134,7 @@ test("a member that no name covers counts with no word of the zones of the serve
   assert.deepEqual(keys(read, { member_names: ["partner.example"] }), ["scope.deletes"])
   const mixed = { ...read, members: ["1.10.in-addr.arpa", "2.10.in-addr.arpa", "corp.example", "a.partner.example"] }
   assert.deepEqual(scopeLines(mixed, { member_names: ["arpa", "partner.example"], max_members: 1 }), [
-    { key: "zones.made.scope.deletes", values: { count: 3 } },
+    { key: "zones.made.scope.deletesNotKept", values: { count: 3 } },
     { key: "zones.made.scope.waits", values: {} },
     { key: "zones.made.scope.builtIn", values: { zone: "10.in-addr.arpa" } },
   ])

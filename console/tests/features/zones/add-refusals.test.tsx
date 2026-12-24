@@ -20,12 +20,18 @@ const words = (key: string, values: Record<string, string | number> = {}) =>
   )
 
 const DETAIL = "the server says why"
+const UNREADABLE = "/problems/unreadable-body"
+// The words of the server for an address that does not read.
+const BODY_TITLE = "The body is not one this route can use"
+const BODY_DETAIL =
+  "a member of the body is not a value that it takes. This error repeats no part of the value. At line 1, column 97"
 
 // Opens "Add zone" on a server that refuses each add with `setting`, or with none, and types the name of the zone.
 async function openAdd(setting?: string, type = "/problems/new-zone") {
   const { calls } = serve((request, path) => {
     if (path !== "/api/zones") return undefined
     if (request.method === "GET") return json([])
+    if (type === UNREADABLE) return problem(422, { type, title: BODY_TITLE, detail: BODY_DETAIL, setting })
     return problem(422, { type, title: "Refused", detail: DETAIL, setting })
   })
   const user = userEvent.setup()
@@ -36,9 +42,9 @@ async function openAdd(setting?: string, type = "/problems/new-zone") {
   await user.click(open)
   const drawer = await screen.findByRole("dialog")
   await user.type(box(drawer, words("zones.name")), "corp.example")
-  const send = async () => {
+  const send = async (said = DETAIL) => {
     await user.click(within(drawer).getByRole("button", { name: words("zones.add") }))
-    await within(drawer).findByText(new RegExp(DETAIL))
+    await within(drawer).findByText(new RegExp(said))
   }
   return { user, drawer, calls, send }
 }
@@ -78,28 +84,32 @@ test("a refusal of the addresses goes above the fields where the form does not s
   await waitFor(() => assert.equal(focused(), "add-zone-problem"))
 })
 
+const NO_ADDRESS = "Entry 2 is not an IP address."
+const SERVER_WORDS = /\bbody\b|line 1/
+
 test("an address that does not read shows under Addresses with the number of its line", async () => {
-  const { user, drawer, send } = await openAdd("addresses[1]", "/problems/unreadable-body")
+  const { user, drawer, send } = await openAdd("addresses[1]", UNREADABLE)
   const field = box(drawer, words("zones.addresses"))
   await user.type(field, "192.168.1.3{Enter}192.168.1.300")
-  await send()
+  await send(NO_ADDRESS)
   assert.deepEqual(invalid(drawer), [words("zones.addresses")])
-  assert.equal(described(field).includes(`Refused. Entry 2: ${DETAIL}`), true)
+  assert.equal(described(field).endsWith(NO_ADDRESS), true)
+  assert.doesNotMatch(drawer.textContent ?? "", SERVER_WORDS)
   await waitFor(() => assert.equal(focused(), field.id))
 })
 
 // An older server names no place of a value that does not read.
 test("a refusal of a body that does not read marks no field and goes above the fields", async () => {
-  const { user, drawer, send } = await openAdd(undefined, "/problems/unreadable-body")
+  const { user, drawer, send } = await openAdd(undefined, UNREADABLE)
   await user.type(box(drawer, words("zones.addresses")), "192.168.1.300")
-  await send()
+  await send("At line 1, column 97")
   assert.deepEqual(invalid(drawer), [])
   await waitFor(() => assert.equal(focused(), "add-zone-problem"))
 })
 
 // Opens a stub with four rows of servers, the second one with no name.
-async function openStub(setting: string) {
-  const add = await openAdd(setting)
+async function openStub(setting: string, type?: string) {
+  const add = await openAdd(setting, type)
   const { user, drawer } = add
   await user.click(within(drawer).getByText(words("zones.kindWord.stub")))
   await user.click(within(drawer).getByRole("radio", { name: words("zones.stub.listed") }))
@@ -129,7 +139,7 @@ test("a refusal of the third server marks the third row with a name", async () =
 })
 
 test("an address of a server that does not read marks the addresses of its row, not its name", async () => {
-  const { user, drawer, send } = await openStub("servers[1].addresses[1]")
+  const { user, drawer, send } = await openStub("servers[1].addresses[1]", UNREADABLE)
   // The names inside the zone have a field for their addresses. The second row has no name.
   await user.type(box(drawer, server(1)), ".corp.example")
   await user.type(box(drawer, server(3)), ".corp.example")
@@ -138,13 +148,14 @@ test("an address of a server that does not read marks the addresses of its row, 
   assert.ok(first && second)
   await user.type(first, "10.0.0.1")
   await user.type(second, "10.0.0.2{Enter}10.0.0.300")
-  await send()
+  await send(NO_ADDRESS)
   assert.deepEqual(
     addresses().map((each) => each.getAttribute("aria-invalid")),
     [null, "true"],
   )
   assert.deepEqual(invalid(drawer), [words("zones.stub.serverAddresses")])
-  assert.equal(described(second).includes(`Refused. Entry 2: ${DETAIL}`), true)
+  assert.equal(described(second).endsWith(NO_ADDRESS), true)
+  assert.doesNotMatch(drawer.textContent ?? "", SERVER_WORDS)
   await waitFor(() => assert.equal(focused(), second.id))
   await user.type(second, "{Backspace}")
   assert.deepEqual(invalid(drawer), [])

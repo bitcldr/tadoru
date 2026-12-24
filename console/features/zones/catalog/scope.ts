@@ -98,8 +98,9 @@ function lossOf(member: string, names: readonly string[], builtIn: readonly stri
 //   the primary still has it. The words name the limit, because a sync that would end past it with
 //   more members than before deletes none either.
 // - A sync that deletes at least 3 members, and more than half of them, waits for a release.
-// - Where a name is above such a member, a line says that the server answers its zone itself. It names
-//   the zone of the first one.
+// - Where a name is at or above such a member, a line says that the server can answer its zone itself,
+//   and names the zone of the first one. The count then gives no name as the reason, because the
+//   member is at or below one.
 // - A lower limit deletes no member. A sync that would end past the limit with more members than
 //   before changes nothing.
 // - A dot takes every name. The server says so in its log alone, not in the answer to the check.
@@ -116,7 +117,9 @@ export function scopeLines(read: ScopeRead, body: ScopeBody): Phrase[] {
   const limit = body.max_members === undefined ? null : (body.max_members ?? DEFAULT_LIMIT)
   return [
     ...(every && !read.names.includes(EVERY_NAME) ? [{ key: "zones.made.everyName", values: {} }] : []),
-    ...(deletes > 0 ? [{ key: "zones.made.scope.deletes", values: { count: deletes } }] : []),
+    ...(deletes > 0
+      ? [{ key: `zones.made.scope.${zone === undefined ? "deletes" : "deletesNotKept"}`, values: { count: deletes } }]
+      : []),
     ...(deletes >= 3 && deletes * 2 > read.members.length ? [{ key: "zones.made.scope.waits", values: {} }] : []),
     ...(zone === undefined ? [] : [{ key: "zones.made.scope.builtIn", values: { zone } }]),
     ...(limit !== null && left > limit ? [{ key: "zones.made.scope.overLimit", values: { count: left } }] : []),

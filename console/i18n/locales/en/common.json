@@ -3663,6 +3663,11 @@
     },
     "refusedField": "{{title}}: {{detail}}",
     "refusedEntry": "{{title}}. Entry {{entry}}: {{detail}}",
+    "unreadable": {
+      "address": "Entry {{entry}} is not an IP address.",
+      "entry": "The server cannot read entry {{entry}}.",
+      "value": "The server cannot read this value."
+    },
     "addUnknown": "The server did not say whether it added the zone. Click \"Add zone\" to ask again. The same request cannot apply twice.",
     "rowActions": "More actions for {{name}}",
     "actions": "Actions",
@@ -4572,9 +4577,11 @@
       "limit": "Most members",
       "scope": {
         "titleOf": "Member names and limit of {{name}}",
-        "deletes_one": "If the catalog then stays within its limit, its next sync deletes {{count, number}} member, because the new names do not keep it. The server stops answering for it and deletes its files.",
-        "deletes": "If the catalog then stays within its limit, its next sync deletes {{count, number}} members, because the new names do not keep them. The server stops answering for them and deletes their files.",
-        "builtIn": "This server answers some zones itself, such as {{zone}}. A wider name or a dot keeps no member in such a zone or above it.",
+        "deletes_one": "If the catalog then stays within its limit, its next sync deletes {{count, number}} member, because it is not at or below one of the new names. The server stops answering for it and deletes its files.",
+        "deletes": "If the catalog then stays within its limit, its next sync deletes {{count, number}} members, because they are not at or below one of the new names. The server stops answering for them and deletes their files.",
+        "deletesNotKept_one": "If the catalog then stays within its limit, its next sync deletes {{count, number}} member, because the new names do not keep it. The server stops answering for it and deletes its files.",
+        "deletesNotKept": "If the catalog then stays within its limit, its next sync deletes {{count, number}} members, because the new names do not keep them. The server stops answering for them and deletes their files.",
+        "builtIn": "This server can answer some zones itself, such as {{zone}}. To keep a member in such a zone, add the name of the member or of that zone. No name keeps a member above such a zone.",
         "waits": "That is more than half of the members, so that sync waits until somebody clicks \"Release change\" in this panel.",
         "overLimit_one": "{{count, number}} member stays, more than the new limit. The limit deletes no member. A sync that would give the catalog more members than it has at that time changes nothing.",
         "overLimit": "{{count, number}} members stay, more than the new limit. The limit deletes no member. A sync that would give the catalog more members than it has at that time changes nothing.",

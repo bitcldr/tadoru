@@ -293,10 +293,11 @@ that starts empty, the words also show under "Name server" and "Addresses of the
 stub with servers that you list, the words about the name or an address of a server show in the row
 of that server, until you edit the panel. For a secondary zone, the words also show under "Primaries",
 "Shared key of the primaries", "ZONEMD check", "Certificate pins of the primaries" and "Show a client
-certificate to the primaries". For a secondary catalog, they also show under "Member names" and "Most members". If the server refuses
-something else, its words show above the fields. For one line of a list, such as a pin, the words
-give its number, such as "Entry 2". Empty lines do not count. If you set pins or a client
-certificate, the server repeats no part of what you sent, so its words can be general.
+certificate to the primaries". For a secondary catalog, they also show under "Member names" and "Most
+members". If the server refuses something else, its words show above the fields. For one line of a
+list, such as an address, the words give its number, such as "Entry 2 is not an IP address." Empty lines
+do not count. If you set pins or a client certificate, the server repeats no part of what you sent, so
+its words can be general.
 
 A server holds one local root, so the server refuses a second one. The server checks the id first.
 If the second local root also takes the id `root`, the words of the server show under "Id", because
@@ -934,9 +935,11 @@ The review also says in yellow-brown what the change does to the members of now:
 - One line of the names is a dot. The catalog then takes every name that no zone and no forward of
   this server covers.
 
-If this server answers for a private address range itself, such as `10.in-addr.arpa`, a member there
-needs a name in that range in "Member names", such as `10.in-addr.arpa`. A dot, or a name above the
-range, does not keep it. The review counts such a member too, and a line names the range.
+This server can answer some zones itself, such as `10.in-addr.arpa` for a private address range and
+`home.arpa`. To keep a member in such a zone, write the name of the member or of that zone in "Member
+names". A dot, or a name above the zone, does not keep it. A member above such a zone always goes. That
+is the same with `local_zones = false` in `server.toml`. The review counts these members too, and a line
+names one such zone.
 
 ### Release a change that waits
 

@@ -184,17 +184,26 @@ test("a refusal of the primaries goes back to the form, under Primaries, with th
   assert.ok(within(panel).getByText(/the list is empty/) !== null)
 })
 
-test("an address of a server that does not read goes under the addresses of its row after Back, with its number", async () => {
-  const detail = "not an address"
-  playServer(LEARNED, {
-    check: () =>
-      problem(422, {
-        type: "/problems/unreadable-body",
-        title: "Not read",
-        detail,
-        setting: "servers[0].addresses[1]",
-      }),
+// The words of the server for an address that does not read.
+const unreadable = (setting: string) =>
+  problem(422, {
+    type: "/problems/unreadable-body",
+    title: "The body is not one this route can use",
+    detail:
+      "a member of the body is not a value that it takes. This error repeats no part of the value. At line 1, column 97",
+    setting,
   })
+const NO_ADDRESS = "Entry 2 is not an IP address."
+const SERVER_WORDS = /\bbody\b|line 1/
+// The text that describes a field to a screen reader.
+const described = (field: HTMLElement) =>
+  (field.getAttribute("aria-describedby") ?? "")
+    .split(" ")
+    .map((id) => document.getElementById(id)?.textContent)
+    .join(" ")
+
+test("an address of a server that does not read goes under the addresses of its row after Back, with its number", async () => {
+  playServer(LEARNED, { check: () => unreadable("servers[0].addresses[1]") })
   renderPage(ZonePage, { route: "zones/$id", at: "/zones/corp/" })
   const { user, panel } = await openPanel("corp.example")
   await user.click(within(panel).getByRole("radio", { name: words("zones.convert.target.listed") }))
@@ -205,17 +214,15 @@ test("an address of a server that does not read goes under the addresses of its 
   await user.click(screen.getByRole("button", { name: words("feedback.back") }))
   await waitFor(() => assert.equal(document.activeElement?.id, addresses().id))
   assert.equal(addresses().getAttribute("aria-invalid"), "true")
-  assert.equal(within(panel).getAllByText(`Not read. Entry 2: ${detail}`).length, 1)
+  assert.equal(described(addresses()).endsWith(NO_ADDRESS), true)
+  assert.doesNotMatch(panel.textContent ?? "", SERVER_WORDS)
   await user.type(addresses(), "{Backspace}")
   assert.equal(addresses().getAttribute("aria-invalid"), null)
-  assert.equal(within(panel).queryAllByText(new RegExp(detail)).length, 0)
+  assert.equal(within(panel).queryAllByText(NO_ADDRESS).length, 0)
 })
 
 test("an address of a new primary that does not read shows under its field with its number", async () => {
-  playServer(LEARNED, {
-    check: () =>
-      problem(422, { type: "/problems/unreadable-body", title: "Not read", detail: "why", setting: "addresses[1]" }),
-  })
+  playServer(LEARNED, { check: () => unreadable("addresses[1]") })
   renderPage(ZonePage, { route: "zones/$id", at: "/zones/corp/" })
   const { user, panel } = await openPanel("corp.example")
   await user.click(within(panel).getByRole("radio", { name: words("zones.convert.target.primary") }))
@@ -225,7 +232,10 @@ test("an address of a new primary that does not read shows under its field with 
   await screen.findByText(words("zones.convert.check.refused"))
   await user.click(screen.getByRole("button", { name: words("feedback.back") }))
   await waitFor(() => assert.equal(document.activeElement?.id, addresses().id))
-  assert.equal(within(panel).getAllByText("Not read. Entry 2: why").length, 1)
+  assert.equal(described(addresses()).endsWith(NO_ADDRESS), true)
+  assert.doesNotMatch(panel.textContent ?? "", SERVER_WORDS)
+  await user.type(addresses(), "{Backspace}")
+  assert.equal(described(addresses()), words("zones.addressesHelp"))
 })
 
 test("a refusal of the id holds its words under Id", async () => {

@@ -282,6 +282,19 @@ test("the words of a refused server have the number of an address, and none for 
   assert.equal(refusedServer(problem(422, "invalid-zone", { setting: "primaries[2]" })), null)
 })
 
+test("a value that does not read has words of the console, because those of the server speak of the body", () => {
+  const t = (key: string, values: object = {}) => [key, ...Object.values(values)].join("|")
+  const said = (setting: string) =>
+    fieldRefusal(problem(422, "unreadable-body", { title: "T", detail: "D", setting }), [], t)
+  assert.equal(said("addresses[1]"), "zones.unreadable.address|2")
+  assert.equal(said("servers[2].addresses[0]"), "zones.unreadable.address|1")
+  assert.equal(said("servers[2].addresses"), "zones.unreadable.value")
+  assert.equal(said("servers[2].name"), "zones.unreadable.value")
+  assert.equal(said("max_members"), "zones.unreadable.value")
+  assert.equal(said("primaries[1]"), "zones.unreadable.entry|2")
+  assert.equal(said("primary_pins[0]"), "zones.unreadable.entry|1")
+})
+
 test("refusedRow gives the row of the form for a server of the body", () => {
   const rows = ["a.example", " ", "b.example"].map((name) => ({ name, addresses: "" }))
   const at = (setting: string) => refusedRow(problem(422, "unreadable-body", { setting }), rows)

@@ -55,6 +55,9 @@ export const NEW_SECONDARY_WORDS: readonly (readonly [string, string])[] = [
   ],
   ["zones.refusedField", "{{title}}: {{detail}}"],
   ["zones.refusedEntry", "{{title}}. Entry {{entry}}: {{detail}}"],
+  ["zones.unreadable.address", "Entry {{entry}} is not an IP address."],
+  ["zones.unreadable.entry", "The server cannot read entry {{entry}}."],
+  ["zones.unreadable.value", "The server cannot read this value."],
   ["zones.convert.now.secondary", "Secondary"],
   ["zones.convert.target.secondary", "Secondary"],
   [

@@ -480,10 +480,12 @@ function ConvertForm({ convert, zone, name, tag, ids, blocked, download, onRevie
                     autoComplete="off"
                     className="font-mono"
                     aria-invalid={placed("addresses") === null ? undefined : true}
-                    aria-describedby={`${ids_.addresses}-help`}
+                    aria-describedby={`${ids_.addresses}-help${placed("addresses") === null ? "" : ` ${ids_.addresses}-error`}`}
                   />
                   <FieldDescription id={`${ids_.addresses}-help`}>{t("zones.addressesHelp")}</FieldDescription>
-                  {placed("addresses") === null ? null : <FieldError>{placed("addresses")}</FieldError>}
+                  {placed("addresses") === null ? null : (
+                    <FieldError id={`${ids_.addresses}-error`}>{placed("addresses")}</FieldError>
+                  )}
                 </Field>
               ) : null}
               <SchemeChoice value={draft.serial} onChange={(serial) => setDraft({ ...draft, serial })} />

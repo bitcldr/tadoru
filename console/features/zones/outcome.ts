@@ -42,6 +42,7 @@ const ZONE_EXISTS = "/problems/zone-exists"
 const ZONE_FROZEN = "/problems/zone-frozen"
 const ZONE_NOT_FROZEN = "/problems/zone-not-frozen"
 const CATALOG_IN_USE = "/problems/catalog-in-use"
+const UNREADABLE_BODY = "/problems/unreadable-body"
 
 // The zones that the toast of a catalog zone in use names by their names.
 // The rest it counts.
@@ -103,10 +104,12 @@ const PLAIN_PRIMARIES: ReadonlyMap<ZoneField, string> = new Map([
 // row, so they have the number of its address alone. A body with pins or a client certificate
 // gets the same fixed detail for almost each refusal, so the detail alone does not say what is
 // wrong. For the same reason, the console says itself that pins and the client certificate need
-// primaries over TLS or QUIC. `primaries` holds the entries that the body sent.
+// primaries over TLS or QUIC. `primaries` holds the entries that the body sent. For a value that does
+// not read, the server speaks of the body and its columns, so the words are those of the console.
 export function fieldRefusal(problem: Problem, primaries: readonly string[], t: Translate): string {
-  const { title, detail } = problemMessage(problem, t)
   const at = /\[(\d+)\]$/.exec(problem.setting ?? "")?.[1]
+  if (problem.type === UNREADABLE_BODY) return unreadableWords(problem.setting, at, t)
+  const { title, detail } = problemMessage(problem, t)
   const said =
     detail === undefined
       ? title
@@ -117,6 +120,13 @@ export function fieldRefusal(problem: Problem, primaries: readonly string[], t: 
     ? undefined
     : PLAIN_PRIMARIES.get(fieldOfZoneProblem(problem) ?? "id")
   return plain === undefined ? said : `${t(plain)} ${said}`
+}
+
+// `at` is the place of the entry in its list, from 0.
+function unreadableWords(setting: string | undefined, at: string | undefined, t: Translate): string {
+  if (at === undefined) return t("zones.unreadable.value")
+  const address = /^(servers\[\d+\]\.)?addresses\[/.test(setting ?? "")
+  return t(address ? "zones.unreadable.address" : "zones.unreadable.entry", { entry: Number(at) + 1 })
 }
 
 // True where the form of this draft shows the field, so words can stand under it. A local root
