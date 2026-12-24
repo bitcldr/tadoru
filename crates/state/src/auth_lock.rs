@@ -155,6 +155,13 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt as _;
 
+    /// Wait until nothing holds the gate or the lock of `dir`, which a test let go.
+    fn await_free(dir: &Path) {
+        for name in [GATE, FILE] {
+            crate::free_lock::await_free(&dir.join(name));
+        }
+    }
+
     fn held(shared: Shared) -> AuthLock {
         match shared {
             Shared::Held(held) => held,
@@ -171,6 +178,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let first = held(AuthLock::share_now(dir.path()).unwrap());
         let second = held(AuthLock::share_now(dir.path()).unwrap());
+        // Both let the gate go. A copy of it that stays held stops the restore before it has the gate.
+        crate::free_lock::await_free(&dir.path().join(GATE));
         let root = dir.path().to_path_buf();
         let (taken, took) = std::sync::mpsc::channel();
         let (blocked, told) = std::sync::mpsc::channel();
@@ -204,6 +213,7 @@ mod tests {
             Shared::Busy
         ));
         drop(restore);
+        await_free(dir.path());
         held(AuthLock::share_now(dir.path()).unwrap());
     }
 
@@ -223,6 +233,7 @@ mod tests {
                 assert!(path.is_file(), "restore: {restore}, {name}");
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
             }
+            await_free(dir.path());
             drop(held(AuthLock::share_now(dir.path()).unwrap()));
             for name in [FILE, GATE] {
                 let mode = std::fs::metadata(dir.path().join(name))

@@ -571,6 +571,9 @@ fn a_start_beside_an_account_command_waits_for_it_then_recovers() {
     hooks::set(None, None);
     let marker = root.path().join(sqlite_base::part::MARKER);
     assert!(marker.exists());
+    for name in [crate::auth_lock::GATE, crate::auth_lock::FILE] {
+        crate::free_lock::await_free(&root.path().join(name));
+    }
     let command = match AuthLock::share_now(root.path()).unwrap() {
         crate::auth_lock::Shared::Held(held) => held,
         crate::auth_lock::Shared::Busy => panic!("no restore holds the lock"),

@@ -6,6 +6,8 @@
 #![allow(clippy::expect_used)]
 
 mod common;
+#[path = "common/free_locks.rs"]
+mod free_locks;
 
 use std::io::{BufRead as _, Read as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -170,6 +172,7 @@ fn a_start_adopts_nothing_while_another_process_owns_the_state_root() {
     );
 
     drop(claim);
+    free_locks::await_free_locks(&state_root);
     match start(&listening(), dir.path()) {
         Start::Published => {}
         Start::Refused(stderr) => panic!("the control did not start: {stderr}"),

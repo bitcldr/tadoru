@@ -22,6 +22,7 @@ const HOLD: &str = "0.4";
 /// new open of `owner.lock` and passed to the child as its input, so the child holds the open file
 /// description, and the lock goes when the child ends.
 fn child_that_holds(state_root: &Path) -> std::process::Child {
+    crate::free_locks::await_free_locks(state_root);
     let file = std::fs::File::open(state_root.join("owner.lock")).unwrap();
     rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
         .expect("the lock is free: the test let its claim go");

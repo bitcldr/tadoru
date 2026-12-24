@@ -18,6 +18,8 @@ use rustix::io::Errno;
 use rustix::termios::LocalModes;
 
 mod common;
+#[path = "common/free_locks.rs"]
+mod free_locks;
 use common::port;
 
 /// The binary this test built.
@@ -78,6 +80,7 @@ impl Roots {
         std::fs::create_dir_all(roots.runtime()).expect("the runtime root");
         state::testing::state_file(&roots.dir.path().join("state"))
             .expect("a state file that a start made");
+        free_locks::await_free_locks(&roots.dir.path().join("state"));
         let passphrase = roots.dir.path().join("passphrase");
         std::fs::write(&passphrase, PASSWORD).expect("the passphrase");
         let mut add = roots.command();

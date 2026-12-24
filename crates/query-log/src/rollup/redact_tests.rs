@@ -1439,6 +1439,7 @@ fn the_end_of_a_purge_waits_for_the_frames_of_a_start() {
     assert!(matches!(owing, Owing::Waits), "{owing:?}");
     assert!(bench.rollups.purging());
     drop(cut);
+    crate::backup::testing::await_free(&telemetry.join("rollups.lock"));
     assert_eq!(bench.close(H + DAY_MS + HOUR_MS + 2 * MINUTE), Closed::Done);
     assert!(bench.rollups.replay.is_none());
     let owing = bench.rollups.purged_under(&bench.log.tree, None);
@@ -1472,6 +1473,7 @@ fn a_pass_over_the_owed_days_gives_what_it_came_to() {
         Closed::Waits(_)
     ));
     drop(cut);
+    crate::backup::testing::await_free(&telemetry.join("rollups.lock"));
     recorder.fail(Step::Write, &month_file(H), Errno::NOSPC);
     let owing = bench.rollups.write_owed(&bench.log.tree, None);
     assert!(

@@ -1024,7 +1024,9 @@ fn a_child_server() {
     };
     match holds.as_str() {
         "flock" | "flock-close" => {
-            kept.push(Box::new(state::Owner::take_existing(root).unwrap()));
+            kept.push(Box::new(
+                state::owner::testing::take_existing(root).unwrap(),
+            ));
             if holds == "flock-close" {
                 drop(std::fs::File::open(&lock).unwrap());
             }
@@ -1142,7 +1144,7 @@ fn a_process_on_the_socket_that_holds_no_claim_gets_nothing() {
             std::fs::write(roots.state.path.join("other"), b"").unwrap();
             std::fs::rename(roots.state.path.join("other"), &lock).unwrap();
         }
-        let claim = state::Owner::take_existing(&roots.state.path).unwrap();
+        let claim = state::owner::testing::take_existing(&roots.state.path).unwrap();
         let said = list(&roots);
         let asked = steps.path().join("asked").exists();
         let pid = child.id();

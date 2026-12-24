@@ -44,7 +44,7 @@ fn store_files(dir: &tempfile::TempDir) -> Vec<(String, Vec<u8>)> {
 /// `list` over `dir`, as after a server that ran and stopped: the lock file of the state root
 /// stands, and nobody holds it.
 pub(super) fn listed(dir: &tempfile::TempDir) -> Result<WitnessListing, WitnessCommandError> {
-    drop(state::Owner::take(&state_root(dir)).unwrap());
+    drop(state::owner::testing::take(&state_root(dir)).unwrap());
     witness_list(&roots_of(dir))
 }
 
@@ -437,7 +437,7 @@ fn list_refuses_while_a_server_holds_the_state_root() {
     let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
     replayed.unwrap();
     drop(manager);
-    let held = state::Owner::take(&state_root(&dir)).unwrap();
+    let held = state::owner::testing::take(&state_root(&dir)).unwrap();
     let refused = witness_list(&roots_of(&dir)).unwrap_err();
     assert!(matches!(refused, WitnessCommandError::Held(_)), "{refused}");
     assert!(refused.to_string().contains("Stop the server"), "{refused}");
@@ -497,7 +497,7 @@ fn list_holds_the_lock_of_the_state_root_to_its_last_read() {
         matches!(at_last_read, Err(state::StoreError::Owned { .. })),
         "{at_last_read:?}"
     );
-    drop(state::Owner::take_existing(&state_root(&dir)).unwrap());
+    drop(state::owner::testing::take_existing(&state_root(&dir)).unwrap());
 }
 
 /// A store whose row of `example.test` lies past the bound, after a first start: the zone stops

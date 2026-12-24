@@ -105,6 +105,7 @@ mod tests {
             .unwrap();
         assert!(out.try_hold().unwrap().is_none(), "a backup holds it");
         drop(backup);
+        crate::free_locks::await_free_locks(dir.path());
         let held = out.try_hold().unwrap();
         assert!(held.is_some(), "no backup holds it");
         assert!(
@@ -114,6 +115,7 @@ mod tests {
             "the hold keeps another taker out"
         );
         drop(held);
+        crate::free_locks::await_free_locks(dir.path());
         assert!(
             state::prune_lock::PruneLock::try_take(dir.path())
                 .unwrap()

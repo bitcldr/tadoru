@@ -55,6 +55,39 @@ pub(crate) fn row(at: i64, name: &'static str, client: u8) -> Row<'static> {
     }
 }
 
+/// Wait until nothing holds the lock file at `path`.
+///
+/// The kernel keeps a `flock` until the last copy of its open file closes. A child process that
+/// another test starts has a copy of each open file until it runs its program. So a lock that a test
+/// let go can stay held for that moment, and a take with no wait then finds it busy. This takes the
+/// lock and lets it go with an unlock, which a copy cannot hold back.
+///
+/// Call it only where no hold of the lock is alive: it waits for such a hold too, and then panics.
+///
+/// # Panics
+///
+/// Where the lock stays held for 30 seconds, or does not lock for another reason.
+pub(crate) fn await_free(path: &Path) {
+    let Ok(file) = std::fs::File::open(path) else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    while let Err(error) = file.try_lock() {
+        assert!(
+            matches!(error, std::fs::TryLockError::WouldBlock),
+            "{}: {error}",
+            path.display()
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(30),
+            "{} stays held",
+            path.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    file.unlock().unwrap();
+}
+
 /// A lock file of a test, taken by `flock` as the server and a backup take theirs.
 #[derive(Debug, Clone)]
 pub(crate) struct LockFile(pub(crate) PathBuf);

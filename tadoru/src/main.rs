@@ -17,6 +17,9 @@ mod designation;
 use front::dns01_wait;
 mod dns_client_route;
 mod exposure;
+#[cfg(test)]
+#[path = "../tests/common/free_locks.rs"]
+mod free_locks;
 use tasks::expiry_sweep;
 mod host_name;
 use front::listeners;

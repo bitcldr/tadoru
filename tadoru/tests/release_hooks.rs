@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "common/free_locks.rs"]
+mod free_locks;
+
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
 /// The outer limit of one command of the binary. Only a command that a live hook stopped meets it.
@@ -22,6 +25,7 @@ fn started(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir.join("run")).unwrap();
     drop(state::Owner::take(&state).unwrap());
     drop(state::state_file::open_at_start(&state, &mut |_| {}).unwrap());
+    free_locks::await_free_locks(&state);
     state
 }
 

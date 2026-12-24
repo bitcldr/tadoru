@@ -926,5 +926,5 @@ fn a_probe_that_never_ends_refuses_and_writes_nothing() {
         )
     );
     assert!(blocked_in(&roots).is_empty());
-    let _free = Owner::take(&roots.state.path).expect("the import took no lock");
+    let _free = state::owner::testing::take(&roots.state.path).expect("the import took no lock");
 }

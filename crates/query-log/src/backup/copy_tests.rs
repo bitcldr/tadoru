@@ -562,6 +562,7 @@ fn the_copy_holds_prune_lock_at_each_point() {
     for (at, free) in points.iter() {
         assert!(!free, "prune.lock free at {at}");
     }
+    super::testing::await_free(&prune_lock(root.path()).0);
     assert!(
         prune_lock(root.path()).try_exclusive().is_some(),
         "the hold stays"

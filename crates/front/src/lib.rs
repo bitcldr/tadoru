@@ -5,6 +5,8 @@
 
 pub mod certificates;
 pub mod dns01_wait;
+#[cfg(test)]
+mod free_lock;
 pub mod listeners;
 pub mod outbound_ways;
 pub mod release_check;

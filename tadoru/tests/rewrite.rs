@@ -8,6 +8,8 @@
 
 #[cfg(debug_assertions)]
 mod common;
+#[path = "common/free_locks.rs"]
+mod free_locks;
 
 use std::io::{BufRead as _, Read as _};
 use std::os::unix::fs::MetadataExt as _;
@@ -106,6 +108,7 @@ fn stores(dir: &Path) -> std::path::PathBuf {
     state::testing::state_file(&state).unwrap();
     state::testing::older_accounts_file(&state).unwrap();
     state::testing::older_ledger_file(&state).unwrap();
+    free_locks::await_free_locks(&state);
     // The file of the query log of an older build: plain bytes, since no build opens it.
     std::fs::write(
         state.join(query_log::FILE),

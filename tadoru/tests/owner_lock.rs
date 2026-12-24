@@ -6,6 +6,8 @@
 #![allow(clippy::expect_used)]
 
 mod common;
+#[path = "common/free_locks.rs"]
+mod free_locks;
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -350,6 +352,7 @@ fn an_apply_from_standard_input_refuses_a_root_with_no_state_file_and_reads_noth
     let state = dir.path().join("state");
     std::fs::create_dir_all(&state).expect("the state root can be made");
     drop(state::Owner::take(&state).expect("the lock of the state root"));
+    free_locks::await_free_locks(&state);
     let runtime = dir.path().join("run");
     std::fs::create_dir_all(&runtime).expect("the runtime root can be made");
     // Both ends close at the exec, so the child holds the read end as its standard input alone.

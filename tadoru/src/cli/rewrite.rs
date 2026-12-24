@@ -553,6 +553,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (one, other) = two_roots(dir.path());
         let state_one = one.join("state");
+        crate::free_locks::await_free_locks(&state_one);
         let held = match state::auth_lock::AuthLock::share_now(&state_one).unwrap() {
             state::auth_lock::Shared::Held(held) => held,
             state::auth_lock::Shared::Busy => panic!("the lock is free"),

@@ -196,7 +196,7 @@ mod tests {
         dir: &tempfile::TempDir,
         id: &zone::ZoneId,
     ) -> Result<Option<ZoneAtHead>, CommandError> {
-        let lock = state::Owner::take(&state_of(dir)).unwrap();
+        let lock = state::owner::testing::take(&state_of(dir)).unwrap();
         zone_at_head(&roots_of(dir), id, &lock)
     }
 
@@ -355,7 +355,7 @@ mod tests {
         dir: &tempfile::TempDir,
         id: &zone::ZoneId,
     ) -> Result<Option<ZoneAtHead>, CommandError> {
-        drop(state::Owner::take(&state_of(dir)).unwrap());
+        drop(state::owner::testing::take(&state_of(dir)).unwrap());
         let before = held_by_a_read(tree(&state_of(dir)));
         let read = at_head(dir, id);
         assert_eq!(

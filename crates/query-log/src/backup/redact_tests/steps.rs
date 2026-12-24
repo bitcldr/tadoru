@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use super::answers::{answers_with, read_back};
 use super::fixture::{
-    AFTER, DAY1, FIRST, Freeze, LATE, Look, SECOND, at_of, copy_with, freeze_at_hold, freeze_now,
+    AFTER, DAY1, FIRST, Freeze, LATE, Look, SECOND, at_of, copy_with, freeze_at_hold, freeze_held,
     gate, job_in, key_of, list_keys, log_rows, marks_of, plant_strays, raw_values, records_of,
     restored_whole, rows_with, send, source, step_4_ended, take, tick_until, ticks, try_shared,
     until_done, waits_on_prune,
@@ -169,7 +169,8 @@ fn each_step(column: Column, purge: bool) {
     assert!(job_in(&root).unwrap().boundary.is_none());
     run.flow().shared().redaction_hooks.after_boundary.set({
         let (root, freeze) = (root.clone(), Arc::clone(&freeze));
-        move || assert!(freeze_now(&root, &freeze), "the hold after the boundary")
+        // The hold after the boundary.
+        move || freeze_held(&root, &freeze)
     });
     let one = std::slice::from_ref(&first);
     push(
@@ -253,7 +254,8 @@ fn each_step(column: Column, purge: bool) {
     let hooks = &run.flow().shared().redaction_hooks;
     hooks.before_finish.set({
         let (root, freeze) = (root.clone(), Arc::clone(&freeze));
-        move || assert!(freeze_now(&root, &freeze), "the hold before step 6")
+        // The hold before step 6.
+        move || freeze_held(&root, &freeze)
     });
     let (at_publish, go, step) = stopper();
     hooks.before_publish.set(step);

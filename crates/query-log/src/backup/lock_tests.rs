@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use rustix::io::Errno;
 
-use super::testing::{hold_months, keep_out, lock_path, months, prune_lock, row, seals};
+use super::testing::{
+    PRUNE_LOCK, await_free, hold_months, keep_out, lock_path, months, prune_lock, row, seals,
+};
 use super::{
     BUSY_AGAIN, BUSY_MOST, CopyError, HOOK, MonthsHold, Point, ROLLUPS_LOCK, TREE, Took, hold_cut,
 };
@@ -93,6 +95,7 @@ fn a_busy_lock_stalls_the_seal_before_any_write_and_seals_after_the_release() {
     );
     assert_eq!(bench.rollups.stall_again(), Some(BUSY_AGAIN));
     drop(held);
+    await_free(&lock_path(root.path()));
     assert_eq!(bench.close(OPEN + HOUR_MS + 3), Closed::Done);
     assert!(!bench.rollups.busy() && !bench.rollups.waits_for_backup());
     assert!(seals(root.path()).iter().any(|seal| seal.hour == OPEN));
@@ -153,6 +156,7 @@ fn a_month_file_kept_by_a_backup_stalls_the_seal_before_its_lists() {
     );
     assert_eq!(BUSY_MOST, ms(1000));
     drop(backup);
+    await_free(&root.path().join(PRUNE_LOCK));
     assert_eq!(bench.close(OPEN + HOUR_MS + 2), Closed::Done);
     assert_eq!(bench.rollups.stall_again(), None);
     assert_eq!(bench.rollups.stall_again(), None);
@@ -246,6 +250,7 @@ fn a_mark_kept_by_a_backup_after_the_lists_keeps_the_barrier() {
     assert!(bench.rollups.waits_for_backup());
     assert!(bench.rollups.stalled_barrier() && !bench.rollups.busy());
     drop(backup);
+    await_free(&root.path().join(PRUNE_LOCK));
     assert_eq!(bench.close(december + HOUR_MS + 2), Closed::Done);
     assert!(months(root.path()).day_not_exact(december - DAY_MS));
     counted_once(root.path());
@@ -271,6 +276,7 @@ fn a_busy_lock_at_a_seal_that_waits_keeps_the_barrier() {
     );
     assert!(bench.rollups.stalled_barrier() && !bench.rollups.busy());
     drop(held);
+    await_free(&lock_path(root.path()));
     assert_eq!(bench.close(OPEN + HOUR_MS + 3), Closed::Done);
     counted_once(root.path());
 }
@@ -296,6 +302,7 @@ fn a_busy_lock_in_the_replay_of_a_start_keeps_the_barrier() {
     assert!(matches!(closed, Closed::Waits(_)), "{closed:?}");
     assert!(bench.rollups.stalled_barrier() && !bench.rollups.busy());
     drop(held);
+    await_free(&lock_path(root.path()));
     assert_eq!(bench.close(OPEN + 3 * HOUR_MS + 2), Closed::Done);
     counted_once(root.path());
 }
@@ -352,6 +359,8 @@ fn a_stall_at_the_owed_days_waits_with_no_barrier() {
     assert!(bench.rollups.waits_for_backup());
     assert!(!daily_days(root.path()).contains(&(december - DAY_MS)));
     drop(held);
+    await_free(&root.path().join(PRUNE_LOCK));
+    await_free(&lock_path(root.path()));
     assert_eq!(bench.close(december + 3), Closed::Done);
     assert!(daily_days(root.path()).contains(&(december - DAY_MS)));
     counted_once(root.path());
@@ -432,6 +441,7 @@ fn a_run_of_stalls_for_a_backup_warns_once() {
     }
     assert_eq!(lines_with(&log, SEAL), 2, "the warnings of the seal");
     drop(backup);
+    await_free(&root.path().join(PRUNE_LOCK));
     assert_eq!(bench.close(OPEN + HOUR_MS + 30), Closed::Done);
     drop(bench);
     counted_once(root.path());
@@ -463,6 +473,7 @@ fn a_run_of_stalls_for_a_backup_warns_once() {
         "the warnings of the daily lists"
     );
     drop(backup);
+    await_free(&root.path().join(PRUNE_LOCK));
     assert_eq!(bench.close(december + 30), Closed::Done);
     assert!(daily_days(root.path()).contains(&(december - DAY_MS)));
     counted_once(root.path());

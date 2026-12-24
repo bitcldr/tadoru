@@ -794,6 +794,7 @@ async fn a_failed_rename_keeps_the_old_certificate_serving() {
     node.prepare(&second).unwrap();
     let faults = || node.store();
     faults().faults().strike(Step::Rename, Fault::Fail, Some(1));
+    crate::free_lock::await_free(&root.path().join("pki/self-signed/lock"));
     node.listeners.commit(&second, &node.service);
     assert_eq!(node.serving().serial, old.serial);
     assert!(serves(tls, &old).await);
@@ -818,6 +819,7 @@ async fn a_failed_rename_keeps_the_old_certificate_serving() {
     faults()
         .faults()
         .strike(Step::SyncRename, Fault::Fail, None);
+    crate::free_lock::await_free(&root.path().join("pki/self-signed/lock"));
     node.listeners.commit(&third, &node.service);
     assert_eq!(node.serving().serial, new.serial);
     assert!(serves(tls, &new).await);

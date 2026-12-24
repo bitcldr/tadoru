@@ -364,6 +364,7 @@ mod tests {
         drop(first);
         assert!(PruneLock::try_take(dir.path()).unwrap().is_none());
         drop(second);
+        crate::free_lock::await_free(&dir.path().join(FILE));
         let prune = PruneLock::try_take(dir.path()).unwrap().expect("free");
         assert!(PruneLock::try_take(dir.path()).unwrap().is_none());
         drop(prune);
@@ -372,6 +373,7 @@ mod tests {
             .expect("made");
         assert!(PruneLock::try_take(dir.path()).unwrap().is_none());
         drop(restore);
+        crate::free_lock::await_free(&dir.path().join(FILE));
         assert!(PruneLock::try_take(dir.path()).unwrap().is_some());
     }
 

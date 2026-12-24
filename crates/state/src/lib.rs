@@ -16,6 +16,8 @@ pub mod control;
 pub mod debug_archive;
 pub use sqlite_base::error;
 mod flock;
+#[cfg(test)]
+mod free_lock;
 /// How a database is opened and migrated.
 ///
 /// Crate-private on purpose. It returns a `rusqlite::Connection`, and a caller

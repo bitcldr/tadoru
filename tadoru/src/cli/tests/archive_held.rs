@@ -694,6 +694,7 @@ fn the_prune_of_the_generations_waits_for_a_backup() {
         "a generation went while a backup held the share"
     );
     drop(share);
+    crate::free_locks::await_free_locks(&roots.state.path);
     change(&manager, String::from("after"));
     assert!(
         !first_dir.exists(),

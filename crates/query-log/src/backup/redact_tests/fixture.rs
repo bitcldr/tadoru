@@ -413,6 +413,16 @@ pub(super) fn freeze_now(root: &Path, freeze: &Freeze) -> bool {
     slot.is_some()
 }
 
+/// [`freeze_now`], tried again for up to [`PATIENCE`], where the writer holds nothing. A child process
+/// that another test starts has a copy of each open file until it runs its program, so a hold that
+/// the writer let go can stay for that moment. Each try is shared, so a backup that copies now does
+/// not hold it off.
+pub(super) fn freeze_held(root: &Path, freeze: &Freeze) {
+    until("a hold of the test that nothing keeps out", || {
+        freeze_now(root, freeze)
+    });
+}
+
 /// Whether a `flock` waits on `prune.lock` of the state root `root` now, as `/proc/locks` lists
 /// it. None where that list does not read.
 pub(super) fn waits_on_prune(root: &Path) -> Option<bool> {
@@ -636,7 +646,7 @@ pub(super) fn freeze_at_hold(
     let (root, freeze) = (root.to_path_buf(), Arc::clone(freeze));
     *look.lock().unwrap() = Some(Box::new(move || {
         if job_in(&root).is_some_and(|job| at(&root, &job)) {
-            freeze_now(&root, &freeze);
+            freeze_held(&root, &freeze);
         }
     }));
 }

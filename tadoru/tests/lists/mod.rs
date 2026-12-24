@@ -7,6 +7,9 @@
 //! one file leaves out is no dead code of the others.
 #![allow(dead_code)]
 
+#[path = "../common/free_locks.rs"]
+mod free_locks;
+
 use std::io::{Read as _, Write as _};
 use std::net::UdpSocket;
 use std::os::unix::net::UnixStream;
@@ -189,6 +192,7 @@ impl Node {
     pub fn add_account(&self) {
         state::testing::state_file(&self.dir.join("state"))
             .expect("a state file that a start made");
+        free_locks::await_free_locks(&self.dir.join("state"));
         let passphrase = self.dir.join("passphrase");
         std::fs::write(&passphrase, format!("{PASSWORD}\n")).expect("the passphrase");
         let added = self.run(

@@ -2640,5 +2640,5 @@ fn an_export_reads_the_journal_under_the_lock() {
     std::fs::write(&journal, [0x55; 200]).unwrap();
     let refused = zone_text(&roots, "home-arpa").expect_err("a journal that does not read");
     assert!(refused.contains("stops the zone"), "{refused}");
-    drop(Owner::take(&roots.state.path).expect("the export let the lock go"));
+    drop(state::owner::testing::take(&roots.state.path).expect("the export let the lock go"));
 }

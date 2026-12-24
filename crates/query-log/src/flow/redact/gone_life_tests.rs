@@ -48,6 +48,7 @@ fn waiting() -> (Run, super::Ticket) {
 fn step_6_waits_for_a_seal_past_the_dark_hours() {
     let (run, _) = waiting();
     let lock = crate::backup::testing::prune_lock(run.root.path());
+    crate::backup::testing::await_free(&lock.0);
     let out = crate::keep_out::KeepBackupsOut::try_hold(&lock).unwrap();
     assert!(out.is_some(), "a backup gets the lock during the wait");
     drop(out);

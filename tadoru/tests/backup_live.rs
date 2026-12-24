@@ -20,6 +20,8 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 mod common;
+#[path = "common/free_locks.rs"]
+mod free_locks;
 use common::port;
 
 /// The binary this test built.
@@ -69,6 +71,7 @@ impl Roots {
         let roots = Self { dir, runtime };
         state::testing::state_file(&roots.dir.join("state"))
             .expect("a state file that a start made");
+        free_locks::await_free_locks(&roots.dir.join("state"));
         let passphrase = roots.dir.join("passphrase");
         std::fs::write(&passphrase, PASSWORD).expect("the passphrase");
         let passphrase = passphrase.to_str().expect("a path");

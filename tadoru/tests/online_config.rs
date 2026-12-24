@@ -16,6 +16,8 @@ use std::process::{Child, Command, Stdio};
 use tadoru_core::Revision;
 
 mod common;
+#[path = "common/free_locks.rs"]
+mod free_locks;
 use common::port;
 
 /// The binary this test built.
@@ -603,6 +605,7 @@ fn accounts_change_while_the_server_runs() {
 
     // One account, made with nothing running, on a state root that a start made.
     state::testing::state_file(&dir.path().join("state")).expect("a state file");
+    free_locks::await_free_locks(&dir.path().join("state"));
     let passphrase = dir.path().join("passphrase");
     std::fs::write(&passphrase, "a long enough passphrase\n").expect("the passphrase");
     let (ok, said) = run(

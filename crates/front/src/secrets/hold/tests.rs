@@ -183,7 +183,12 @@ impl Task {
     /// `activated`.
     pub(crate) fn landed_stage(&self, file: &Path, value: &str) -> crate::secrets::Record {
         // Held as a pair holds it, so the timer does not settle the stage before its save.
-        let _held = state::prune_lock::PruneLock::try_take_if_made(&self.state_root()).unwrap();
+        crate::free_lock::await_free(&self.state_root().join(state::prune_lock::FILE));
+        let held = state::prune_lock::PruneLock::try_take_if_made(&self.state_root()).unwrap();
+        assert!(
+            matches!(held, state::prune_lock::Taken::Held(_)),
+            "{held:?}"
+        );
         let record = crate::secrets::Record {
             transaction: crate::secrets::Transaction::new(),
             command: config::CommandId::new("landed").unwrap(),
@@ -269,8 +274,23 @@ fn a_missing_lock_refuses_a_write_alone() {
     assert_eq!(task.password().as_deref(), Some("secret"));
 }
 
-/// Whether `prune.lock` is free: a try of it takes it at once.
+/// Whether `prune.lock` is free: no open file of this process is the lock, looked at first with no
+/// wait, and a try takes it once no child process that another test starts has a copy of the last
+/// hold.
 fn lock_free(task: &Task) -> bool {
+    let lock = task.state_root().join(state::prune_lock::FILE);
+    #[cfg(target_os = "linux")]
+    {
+        let named = std::fs::canonicalize(&lock).unwrap();
+        let open = std::fs::read_dir("/proc/self/fd").unwrap();
+        if open
+            .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+            .any(|path| path == named)
+        {
+            return false;
+        }
+    }
+    crate::free_lock::await_free(&lock);
     matches!(
         state::prune_lock::PruneLock::try_take_if_made(&task.state_root()),
         Ok(state::prune_lock::Taken::Held(_))
