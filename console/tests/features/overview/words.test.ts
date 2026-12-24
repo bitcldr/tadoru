@@ -224,7 +224,9 @@ test("each problem that the helpers give has its line of help", () => {
       null,
     ),
   ]
-  const helps = new Set(problems.map((problem) => problemHelp(problem).key))
+  const helps = new Set(
+    problems.flatMap((problem) => [problemHelp(problem).key, ...(problem.steps ?? []).map((step) => step.key)]),
+  )
   for (const name of [
     "restart",
     "blockingOff",

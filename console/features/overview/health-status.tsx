@@ -131,6 +131,13 @@ function knownPopup(
                   <span className="text-muted-foreground block">
                     {t(problemHelp(problem).key, problemHelp(problem).values)}
                   </span>
+                  {problem.steps ? (
+                    <ol className="text-muted-foreground mt-1 flex list-decimal flex-col gap-1 pl-5">
+                      {problem.steps.map((step) => (
+                        <li key={step.key}>{t(step.key, step.values)}</li>
+                      ))}
+                    </ol>
+                  ) : null}
                 </li>
               )
             })}

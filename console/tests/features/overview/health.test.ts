@@ -641,49 +641,96 @@ test("the line of help of a zone follows its state", () => {
   }
 })
 
-// Each cause of a stop of the serial witness has its own way out on the host. A cause of a newer
-// server keeps the help of a stopped zone, and the words of the server show in each case.
-test("the line of help of a zone that the witness stops follows the cause", () => {
-  type Stop = NonNullable<NonNullable<Health["zones"]>[number]["witness_stop"]>
-  const cases: [Stop, string][] = [
-    ["bound", "witness.bound"],
-    ["fenced", "witness.fenced"],
-    ["history_lost", "witness.history_lost"],
-    ["waits", "witness.waits"],
-    ["freeze_uncertain", "witness.freeze_uncertain"],
-    ["behind", "witness.behind"],
-    [laterWord<Stop>("moved"), "zone.stopped"],
-  ]
-  for (const [witness_stop, name] of cases) {
-    const zones: Health["zones"] = [{ zone: "home.arpa", state: "stopped", reason: "a reason", witness_stop }]
+// Each cause of a stop of the serial witness has its own way out on the host, as a line of help and
+// its steps in order. A cause of a newer server keeps the help of a stopped zone, with no steps.
+type WitnessStop = NonNullable<NonNullable<Health["zones"]>[number]["witness_stop"]>
+
+const WITNESS_STEPS: [WitnessStop, string[]][] = [
+  ["bound", ["primary", "reset", "thawStopped", "startReset"]],
+  ["fenced", ["serials", "raise", "accept", "start"]],
+  ["history_lost", ["serials", "raise", "accept", "start"]],
+  ["waits", ["thaw", "words"]],
+  ["freeze_uncertain", ["journal", "edit", "settle", "start"]],
+  ["behind", ["moveSerial", "resetCopy"]],
+]
+
+function witnessProblem(witness_stop: WitnessStop) {
+  const zones: Health["zones"] = [{ zone: "home.arpa", state: "stopped", reason: "a reason", witness_stop }]
+  return healthProblems({ ...BASE, zones }, NOW, null)
+}
+
+test("a zone that the witness stops gives the help and the steps of its cause", () => {
+  const problem = {
+    key: "overview.health.zone",
+    level: "degraded",
+    values: { zone: "home.arpa", reason: "a reason" },
+    zone: "home.arpa",
+  }
+  for (const [stop, steps] of WITNESS_STEPS) {
     assert.deepEqual(
-      healthProblems({ ...BASE, zones }, NOW, null),
+      witnessProblem(stop),
       [
         {
-          key: "overview.health.zone",
-          level: "degraded",
-          values: { zone: "home.arpa", reason: "a reason" },
-          zone: "home.arpa",
-          help: { key: `overview.health.help.${name}`, values: {} },
+          ...problem,
+          help: { key: `overview.health.help.witness.${stop}`, values: {} },
+          steps: steps.map((step) => ({ key: `overview.health.help.witnessSteps.${step}`, values: {} })),
         },
       ],
-      witness_stop,
+      stop,
     )
   }
+  assert.deepEqual(witnessProblem(laterWord<WitnessStop>("moved")), [
+    { ...problem, help: { key: "overview.health.help.zone.stopped", values: {} } },
+  ])
 })
 
-// The commands on the host differ for each cause, so a swap of two texts sends the user to a wrong one.
-test("the help of each cause of a witness stop names its command", () => {
-  const commands: [string, string[]][] = [
-    ["bound", ["witness reset"]],
-    ["fenced", ["witness raise", "witness accept"]],
-    ["history_lost", ["witness raise", "witness accept"]],
-    ["waits", ["zone thaw", "--serial-bump"]],
-    ["freeze_uncertain", ["journal settle-freeze", "--not-frozen", "--frozen-at"]],
-    ["behind", ["on its primary"]],
+// A wrong step can serve an old zone or delete the last copy, so the words that prevent it stand in
+// this order for each cause.
+test("the steps of each cause of a witness stop hold what keeps the user from a loss, in order", () => {
+  const ahead = [
+    "after a restore or after a lost record",
+    "dig soa",
+    "witness raise with the DNS name",
+    "highest serial",
+    "witness accept",
+    "after a restore or after a lost record",
+    "Start the server",
   ]
-  for (const [stop, words] of commands) {
-    for (const word of words) assert.ok(String(english(`overview.health.help.witness.${stop}`)).includes(word), stop)
+  const wanted: Record<WitnessStop, string[]> = {
+    bound: [
+      "primary answers",
+      "deletes the copy",
+      "witness reset with the DNS name",
+      "name a thaw",
+      "Start the server",
+      "fresh transfer",
+    ],
+    fenced: ahead,
+    history_lost: ahead,
+    waits: ["finish the edit", '"Thaw"', "zone thaw with the id", "--serial-bump", "do what the words", "wait"],
+    freeze_uncertain: [
+      "journal cut with the id",
+      "drops the updates",
+      "journal remake",
+      "Finish each edit",
+      "settle-freeze with the id",
+      "journal is gone, add --not-frozen",
+      "did not thaw it, add --frozen-at",
+      "every other case, add --not-frozen",
+      "Start the server",
+    ],
+    behind: ["past the one", "primary answers", "deletes the copy", "witness reset with the DNS name"],
+  }
+  for (const [stop, words] of Object.entries(wanted)) {
+    const text = (witnessProblem(stop as WitnessStop)[0]?.steps ?? [])
+      .map((step) => String(english(step.key)))
+      .join(" ")
+    let from = 0
+    for (const word of words) {
+      const at = text.indexOf(word, from)
+      assert.ok(at >= 0, `${stop}: "${word}" is not after the words before it`)
+      from = at + word.length
+    }
   }
 })
 
@@ -803,6 +850,24 @@ test("each list that lets in every public address gives one problem that opens i
       setting: "rate_bypass",
     },
   ])
+})
+
+// One family can be open alone, so the title names the ranges: an open IPv6 says nothing of IPv4.
+test("the title of an open list names the ranges that are open, and no other", () => {
+  const settings: Exposure["setting"][] = ["allow_recursion", "rate_bypass", laterWord("allow_everything")]
+  for (const setting of settings) {
+    for (const ranges of [["::/0"], ["0.0.0.0/0", "::/0"]]) {
+      const exposure = ranges.map((range): Exposure => ({ setting, range, reason: "every_public_address" }))
+      const [problem] = healthProblems({ ...BASE, exposure }, NOW, null)
+      assert.ok(problem, setting)
+      const title = String(english(problem.key)).replace("{{ranges}}", String(problem.values.ranges))
+      assert.ok(
+        title.endsWith(`every public address in ${ranges.join(", ")}`) ||
+          title.endsWith(`any public address in ${ranges.join(", ")}`),
+        title,
+      )
+    }
+  }
 })
 
 // The default list holds the private ranges, so a server with a public address always gives them.

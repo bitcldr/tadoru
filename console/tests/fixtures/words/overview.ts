@@ -741,31 +741,88 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "overview.health.help.witness.bound",
-    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. Its serial, the number that tells other servers that the zone changed, has no room left to grow. On the host, stop the server, run tadoru zone witness reset with the name of the zone, and start the server. Each secondary, a server that holds a copy of the zone, then needs a fresh transfer, as the command says.",
+    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. Its serial, the number that tells other servers that the zone changed, has no room left to grow.",
   ],
   [
     "overview.health.help.witness.fenced",
-    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. The state of the server came from a restore, so a secondary, a server that holds a copy of the zone, can have a later serial, the number that tells other servers that the zone changed. On the host, stop the server. If a secondary is ahead, run tadoru zone witness raise with the name of the zone and the serial of the secondary. If no secondary of any zone that stopped like this is ahead, run tadoru zone witness accept, which takes all of these zones. Then start the server.",
+    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. The state of this server came from a restore, so another server can hold a later serial of the zone. A serial is the number that tells other servers that the zone changed.",
   ],
   [
     "overview.health.help.witness.history_lost",
-    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. The server lost its record of the serials of its zones. A serial is the number that tells other servers that the zone changed. On the host, stop the server. If a secondary, a server that holds a copy of the zone, is ahead, run tadoru zone witness raise with the name of the zone and the serial of the secondary. If no secondary of any zone that stopped like this is ahead, run tadoru zone witness accept, which takes all of these zones. Then start the server.",
+    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. This server lost its record of the serials of its zones, so another server can hold a later serial of the zone. A serial is the number that tells other servers that the zone changed.",
   ],
   [
     "overview.health.help.witness.waits",
-    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. Its serial, the number that tells other servers that the zone changed, must first move past one that the server served before. The words after the colon say what it waits for. If the zone is frozen, run tadoru zone thaw with the id of the zone and --serial-bump on the host. After a rollback or a failed write, restart the server.",
+    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. Its serial, the number that tells other servers that the zone changed, must move past one that this server served before.",
   ],
   [
     "overview.health.help.witness.freeze_uncertain",
-    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. The server cannot know whether somebody froze the zone, for example because its journal, the file of its dynamic updates, is gone or damaged. On the host, stop the server, and run tadoru zone journal settle-freeze with the id of the zone. Add --not-frozen, or if you froze the zone, --frozen-at and the serial of the freeze. Then start the server.",
+    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. The server cannot know whether the zone is frozen, for example because its journal, the file of its dynamic updates, is gone or damaged.",
   ],
   [
     "overview.health.help.witness.behind",
-    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. The copy of this secondary zone has an older serial than the one that the server served before, or the same serial with other records. A serial is the number that tells other servers that the zone changed. Raise the serial of the zone on its primary, and the zone answers again when the new copy loads.",
+    "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. The copy of this secondary zone has an older serial than the one that this server served before, or the same serial with other records. A serial is the number that tells other servers that the zone changed.",
   ],
-  ["overview.health.exposure.allow_recursion", "The resolver answers every address on the internet"],
-  ["overview.health.exposure.rate_bypass", "No rate limit holds any address on the internet"],
-  ["overview.health.exposure.other", "The setting {{setting}} lets in every address on the internet"],
+  [
+    "overview.health.help.witnessSteps.primary",
+    "If this is a secondary zone, a copy from another server, make sure first that its primary answers. The reset deletes the copy here.",
+  ],
+  [
+    "overview.health.help.witnessSteps.reset",
+    "On the host, stop the server. Run tadoru zone witness reset with the DNS name of the zone, such as home.arpa. It starts the history of the serial again.",
+  ],
+  [
+    "overview.health.help.witnessSteps.thawStopped",
+    "If the words after the colon name a thaw, run it now, while the server is stopped.",
+  ],
+  [
+    "overview.health.help.witnessSteps.startReset",
+    "Start the server. Each secondary, a server that holds a copy of the zone, then needs a fresh transfer, as the command says.",
+  ],
+  [
+    "overview.health.help.witnessSteps.serials",
+    "Look at every zone that stopped after a restore or after a lost record. Read its serial on each secondary, a server that holds a copy of the zone, for example with dig soa @secondary home.arpa. A secondary is ahead if its serial is later than the one on the Zones page.",
+  ],
+  [
+    "overview.health.help.witnessSteps.raise",
+    "On the host, stop the server. For each zone with a secondary that is ahead, run tadoru zone witness raise with the DNS name of the zone, such as home.arpa, and the highest serial that a secondary holds.",
+  ],
+  [
+    "overview.health.help.witnessSteps.accept",
+    "Then run tadoru zone witness accept. It takes every other zone that stopped after a restore or after a lost record. If it leaves a zone out, it says what to do.",
+  ],
+  ["overview.health.help.witnessSteps.start", "Start the server."],
+  [
+    "overview.health.help.witnessSteps.thaw",
+    'If the zone is frozen, finish the edit of its files first, because a thaw serves them as they are. Then thaw it: choose "Thaw" in the menu on the page of the zone, with "Move the serial forward". Or run tadoru zone thaw with the id of the zone, such as home-arpa, and --serial-bump.',
+  ],
+  [
+    "overview.health.help.witnessSteps.words",
+    "In each other case, do what the words after the colon say. If they name nothing to do, wait.",
+  ],
+  [
+    "overview.health.help.witnessSteps.journal",
+    "On the host, stop the server. If the words after the colon say that the journal does not read to its end, run tadoru zone journal cut with the id of the zone, such as home-arpa. It drops the updates past the damage. If no part of the journal reads, run tadoru zone journal remake in its place. It drops every update that the files of the zone do not hold.",
+  ],
+  [
+    "overview.health.help.witnessSteps.edit",
+    "Finish each edit of the files of the zone. If you state that the zone is not frozen, the next start takes the edit in.",
+  ],
+  [
+    "overview.health.help.witnessSteps.settle",
+    "Run tadoru zone journal settle-freeze with the id of the zone. If the journal is gone, add --not-frozen. If somebody froze the zone and did not thaw it, add --frozen-at and the serial at the head of the journal. In every other case, add --not-frozen.",
+  ],
+  [
+    "overview.health.help.witnessSteps.moveSerial",
+    "On its primary, move the serial past the one that the words after the colon name. The zone answers again when the new copy loads.",
+  ],
+  [
+    "overview.health.help.witnessSteps.resetCopy",
+    "If you cannot do that, make sure that a primary answers, because a reset deletes the copy here. Then stop this server, run tadoru zone witness reset with the DNS name of the zone, such as home.arpa, and start the server. The zone transfers again.",
+  ],
+  ["overview.health.exposure.allow_recursion", "The resolver answers every public address in {{ranges}}"],
+  ["overview.health.exposure.rate_bypass", "No rate limit holds any public address in {{ranges}}"],
+  ["overview.health.exposure.other", "The setting {{setting}} lets in every public address in {{ranges}}"],
   [
     "overview.health.help.exposure.allow_recursion",
     'The list "Who can use the resolver" in This node allows {{ranges}}, and the server listens at {{addresses}}. So strangers can make this server resolve names, for example to flood somebody else with its answers. Allow only the networks of your own devices, such as 192.168.0.0/16. If you run a public resolver on purpose, you do not have to do anything.',

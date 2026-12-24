@@ -32,6 +32,8 @@ export type HealthProblem = Phrase & {
   // The id of the zone of the problem, whose page it links to.
   zone?: string
   help?: Phrase
+  // What to do, in order, where the line of help needs more than one step.
+  steps?: readonly Phrase[]
 }
 
 // The pages that a problem of the status icon links to.
@@ -196,17 +198,19 @@ const EXPOSURE_SETTINGS = new Set<string>(["allow_recursion", "rate_bypass"] sat
 const ZONE_STATES = new Set(["stopped", "at_files", "unsettled", "frozen"])
 
 // The causes of a stop of the serial witness, the record of the serials that each zone served. Each
-// has its own way out on the host, so each has its own line of help. A cause of a newer server keeps
-// the help of a stopped zone.
+// has its own way out on the host, so each has its own line of help, and its steps in the order in
+// which the user does them. A restore and a lost record have the same steps, because one `accept`
+// takes the zones of both. A cause of a newer server keeps the help of a stopped zone.
 type WitnessStop = NonNullable<NonNullable<Health["zones"]>[number]["witness_stop"]>
-const WITNESS_STOPS = new Set<string>([
-  "bound",
-  "fenced",
-  "history_lost",
-  "waits",
-  "freeze_uncertain",
-  "behind",
-] satisfies WitnessStop[])
+const AHEAD_STEPS = ["serials", "raise", "accept", "start"]
+const WITNESS_STEPS: Record<WitnessStop, readonly string[]> = {
+  bound: ["primary", "reset", "thawStopped", "startReset"],
+  fenced: AHEAD_STEPS,
+  history_lost: AHEAD_STEPS,
+  waits: ["thaw", "words"],
+  freeze_uncertain: ["journal", "edit", "settle", "start"],
+  behind: ["moveSerial", "resetCopy"],
+}
 
 // `now` is the clock of the browser in epoch milliseconds. It gives the end
 // time of a timed disable of blocking and the days left of a certificate.
@@ -264,13 +268,16 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
     }
     const state = ZONE_STATES.has(zone.state) ? zone.state : "other"
     const stop = zone.witness_stop
-    const known = stop !== undefined && WITNESS_STOPS.has(stop)
+    const steps = stop !== undefined && Object.hasOwn(WITNESS_STEPS, stop) ? WITNESS_STEPS[stop] : null
     problems.push({
       key: "overview.health.zone",
       level: "degraded",
       values: { zone: zone.zone, reason: zone.reason },
       zone: zone.zone,
-      help: { key: `overview.health.help.${known ? `witness.${stop}` : `zone.${state}`}`, values: {} },
+      help: { key: `overview.health.help.${steps ? `witness.${stop}` : `zone.${state}`}`, values: {} },
+      ...(steps
+        ? { steps: steps.map((step) => ({ key: `overview.health.help.witnessSteps.${step}`, values: {} })) }
+        : {}),
     })
   }
   // The walk of the resolver has not read the copy of the local root for more

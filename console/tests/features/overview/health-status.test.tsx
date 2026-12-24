@@ -206,6 +206,24 @@ test("each problem of the popup has its line of help under it, after the words o
   assert.equal(item.children[2]?.classList.contains("text-muted-foreground"), true, "the help is not muted")
 })
 
+// A zone that the serial witness stops needs more than one step, so they come as a numbered list
+// under the line of help, in the order in which the user does them.
+test("a zone that the witness stops has its steps in a numbered list under the line of help", async () => {
+  const user = userEvent.setup()
+  const zones: Health["zones"] = [
+    { zone: "partner", state: "stopped", reason: "witness-behind: why", witness_stop: "behind" },
+  ]
+  status(read({ ...BASE, zones }))
+  await user.click(button())
+  const help = await within(await screen.findByRole("dialog")).findByText(words("overview.health.help.witness.behind"))
+  const steps = help.nextElementSibling
+  assert.equal(steps?.tagName, "OL")
+  assert.deepEqual(
+    [...(steps?.children ?? [])].map((step) => step.textContent),
+    [words("overview.health.help.witnessSteps.moveSerial"), words("overview.health.help.witnessSteps.resetCopy")],
+  )
+})
+
 // Each list that serves nothing shows by its id, with why in the words of the console, before the line
 // of help. An admin also reads the text of the server, with the address, and a gate that refused the
 // body gives the text of the server to every role.
