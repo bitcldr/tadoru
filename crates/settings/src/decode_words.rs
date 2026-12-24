@@ -25,8 +25,7 @@ pub const OTHER_WORDS: &str =
 /// named twice keep the words of serde, which name the key and no value. Every other message,
 /// such as the words of a reader of the code that can repeat the value, gives [`OTHER_WORDS`].
 pub fn words(message: &str) -> String {
-    const KEPT: [&str; 3] = ["unknown field `", "missing field `", "duplicate field `"];
-    if KEPT.iter().any(|kept| message.starts_with(kept)) {
+    if names_a_key(message) {
         return message.to_owned();
     }
     let expected = || {
@@ -65,6 +64,14 @@ pub fn words(message: &str) -> String {
         Some(said) => format!("{said}. {NO_PART}"),
         None => String::from(OTHER_WORDS),
     }
+}
+
+/// Whether `message`, the words of serde for a decode error, is about a key and not about a value:
+/// a key that the type does not know, a key that it needs, or a key named twice.
+pub fn names_a_key(message: &str) -> bool {
+    ["unknown field `", "missing field `", "duplicate field `"]
+        .iter()
+        .any(|kept| message.starts_with(kept))
 }
 
 /// The kind of a value that serde found, from the first word of how it shows the value: the word

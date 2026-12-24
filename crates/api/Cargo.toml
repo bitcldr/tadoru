@@ -55,6 +55,8 @@ state.workspace = true
 query-log.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+# The `setting` of a value of the body of a new zone or of a convert that does not read.
+serde_path_to_error.workspace = true
 utoipa.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 # The socket of a door, which is IPv6 only before its bind (`IPV6_V6ONLY`).

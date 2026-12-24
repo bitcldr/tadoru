@@ -104,6 +104,36 @@ async fn a_check_gives_the_refusal_of_the_convert() {
     assert_eq!(running(&manager), before);
 }
 
+/// The convert and its check name the place of a value that does not read, as `POST /api/zones`
+/// does, and a key that they do not know has no place. Break: one of the two routes on the read
+/// with no place.
+#[tokio::test]
+async fn a_value_that_does_not_read_names_its_place_on_both_routes() {
+    let (_dir, router, manager) = with_stubs();
+    let before = running(&manager);
+    for (body, setting) in [
+        (
+            serde_json::json!({"kind": "primary", "name_server": "ns.lab.test",
+                               "addresses": ["10.0.0.1", "10.0.0.300"]}),
+            Some("addresses[1]"),
+        ),
+        (
+            serde_json::json!({"kind": "stub",
+                               "servers": [{"name": "ns.lab.test", "addresses": ["10.0.0"]}]}),
+            Some("servers[0].addresses[0]"),
+        ),
+        (serde_json::json!({"kind": "stub", "colour": 1}), None),
+    ] {
+        let (status, checked) = check(&router, "lab", &body, &[]).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{checked}");
+        assert_eq!(checked["type"], "/problems/unreadable-body", "{checked}");
+        assert_eq!(checked["setting"].as_str(), setting, "{body}: {checked}");
+        let (saved_status, saved) = convert(&router, "lab", &body, &[]).await;
+        assert_eq!((saved_status, saved), (status, checked), "{body}");
+    }
+    assert_eq!(running(&manager), before);
+}
+
 /// A keyed check before the convert runs every check, and after the convert answers `unchanged`
 /// with the command of the convert and the lists of its record, though the convert moved the zone
 /// and the old id holds no zone. Break: the ledger read after the check of the view, which answers

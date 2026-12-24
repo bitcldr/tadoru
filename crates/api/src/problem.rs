@@ -533,33 +533,91 @@ pub fn json_of<T: serde::de::DeserializeOwned>(
     headers: &axum::http::HeaderMap,
     body: &[u8],
 ) -> Result<T, Problem> {
+    takes_json(headers)?;
+    serde_json::from_slice(body).map_err(|error| unreadable(&error))
+}
+
+/// One JSON body of a route of the zones, read after the caller is known. The answers of
+/// [`json_of`], with the place of a value that does not read in `setting`, such as `addresses[1]`,
+/// so a form puts the words under that field.
+///
+/// The place holds keys that `T` knows and the index of an entry, and never text of the sender. A
+/// body with a key that `T` does not know, a key that is missing or a key sent twice has no
+/// `setting`, and neither has a body that is not JSON. The place of a fault inside a field that `T`
+/// keeps as JSON ends at that field, or at its entry. So the place can stand beside the fixed words
+/// of a body that names a setting of transfers over TLS.
+pub(crate) fn placed_json_of<T: serde::de::DeserializeOwned>(
+    headers: &axum::http::HeaderMap,
+    body: &[u8],
+) -> Result<T, Problem> {
+    takes_json(headers)?;
+    let mut reader = serde_json::Deserializer::from_slice(body);
+    let asked = serde_path_to_error::deserialize(&mut reader).map_err(|error| Problem {
+        setting: place_of(&error),
+        ..unreadable(error.inner())
+    })?;
+    reader.end().map_err(|error| unreadable(&error))?;
+    Ok(asked)
+}
+
+/// The place of the value that `error` refuses in a body of a route of the zones, by the keys of its
+/// type and the index of each entry, such as `servers[0].addresses[1]`. `None` for a fault that is
+/// not one of a value, and for a value with no key, such as a body that is no object.
+fn place_of(error: &serde_path_to_error::Error<serde_json::Error>) -> Option<String> {
+    use serde_path_to_error::Segment;
+    use std::fmt::Write as _;
+
+    let inner = error.inner();
+    if !inner.is_data() || settings::decode_words::names_a_key(&inner.to_string()) {
+        return None;
+    }
+    let mut place = String::new();
+    for segment in error.path().iter() {
+        let _ = match segment {
+            Segment::Seq { index } => write!(place, "[{index}]"),
+            Segment::Map { key } if place.is_empty() => write!(place, "{key}"),
+            // `servers` alone holds objects whose keys the type knows. A key inside any other field
+            // is inside a value kept as JSON, so it is text of the sender. A fault of the data can
+            // lie there too: `serde_json` refuses a wrong value of its reserved key as one.
+            Segment::Map { key } if place.starts_with("servers[") => write!(place, ".{key}"),
+            // The word of a choice is a part of the value and not of its place.
+            Segment::Map { .. } | Segment::Enum { .. } | Segment::Unknown => break,
+        };
+    }
+    (!place.is_empty()).then_some(place)
+}
+
+/// The refusal of a body whose `content-type` is not JSON.
+fn takes_json(headers: &axum::http::HeaderMap) -> Result<(), Problem> {
     let json = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .is_some_and(says_json);
-    if !json {
-        return Err(Problem::new(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "wrong-content-type",
-            "This route takes application/json",
-            "send `content-type: application/json` with the body",
-        ));
+    if json {
+        return Ok(());
     }
-    serde_json::from_slice(body).map_err(|error| {
-        // A missing field, a wrong type, or a syntax error, with the line and column
-        // serde reports. A caller fixing a body needs to know which part of it.
-        let status = if error.is_syntax() || error.is_eof() {
-            StatusCode::BAD_REQUEST
-        } else {
-            StatusCode::UNPROCESSABLE_ENTITY
-        };
-        Problem::new(
-            status,
-            "unreadable-body",
-            "The body is not one this route can use",
-            data_words(&error),
-        )
-    })
+    Err(Problem::new(
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "wrong-content-type",
+        "This route takes application/json",
+        "send `content-type: application/json` with the body",
+    ))
+}
+
+/// The refusal of a JSON body by `error`: a missing field, a wrong type, or a syntax error, with
+/// the line and column serde reports. A caller fixing a body needs to know which part of it.
+fn unreadable(error: &serde_json::Error) -> Problem {
+    let status = if error.is_syntax() || error.is_eof() {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::UNPROCESSABLE_ENTITY
+    };
+    Problem::new(
+        status,
+        "unreadable-body",
+        "The body is not one this route can use",
+        data_words(error),
+    )
 }
 
 /// The words of a refusal of a JSON body by `error`. The words of serde for a value of the wrong

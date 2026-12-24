@@ -161,26 +161,208 @@ async fn a_second_zone_with_the_same_id_names_the_id() {
     assert_eq!(manager.generations().current().unwrap(), before);
 }
 
-/// A body that does not read, an unknown key or a value of the wrong type, keeps
-/// `unreadable-body` with no `setting`: the console builds that body, so it is a fault of the
-/// console. Break: a guess of the key from the words of the parser.
+/// A value that does not read names its place in `setting`: a mistyped address by its entry, of
+/// the zone and of a server of a stub, and each other value of a wrong type by its key. The type,
+/// the status and the words of the detail stay, and nothing is recorded. The control: with the
+/// address corrected, the zone is made. Breaks: the read with no place; an index that is always 0;
+/// the place of the outer key alone.
 #[tokio::test]
-async fn an_unreadable_body_names_no_key() {
+async fn a_value_that_does_not_read_names_its_place() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
+    with_defaults(&manager, "increment");
     let before = manager.generations().current().unwrap();
-    for body in [
-        json!({"id": "corp", "name": "corp.example", "colour": "red"}),
-        json!({"id": "corp", "name": 7}),
-        json!({"id": "corp", "name": "corp.example", "addresses": "10.0.0.1"}),
-    ] {
+    let with = |extra: Value| {
+        let mut body = json!({"id": "corp", "name": "corp.example"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+    let inside = |address: &str| {
+        with(json!({"name_server": "ns.corp.example", "addresses": ["10.0.0.1", address]}))
+    };
+    let cases = [
+        (inside("10.0.0.300"), "addresses[1]"),
+        (with(json!({"addresses": ["10.0.0"]})), "addresses[0]"),
+        (with(json!({"addresses": ["10.0.0.1", 7]})), "addresses[1]"),
+        (with(json!({"addresses": "10.0.0.1"})), "addresses"),
+        (
+            with(json!({"kind": "stub", "servers": [
+                {"name": "ns1.corp.example", "addresses": ["10.0.0.1"]},
+                {"name": "ns2.corp.example", "addresses": ["10.0.0.2", "10.0.0.3", "fe80::g"]}]})),
+            "servers[1].addresses[2]",
+        ),
+        (
+            with(json!({"kind": "stub", "servers": [{"name": 7}]})),
+            "servers[0].name",
+        ),
+        (json!({"id": "corp", "name": 7}), "name"),
+        (with(json!({"kind": "tertiary"})), "kind"),
+        (with(json!({"kind": {"primary": 1}})), "kind"),
+        (with(json!({"max_members": -1})), "max_members"),
+        (
+            with(json!({"member_names": ["a.example", 7]})),
+            "member_names[1]",
+        ),
+        (with(json!({"primaries": ["10.0.0.1", 7]})), "primaries[1]"),
+    ];
+    for (body, setting) in cases {
         let (status, problem) = refused(&router, &body).await;
-        assert!(status.is_client_error(), "{body}: {problem}");
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}: {problem}"
+        );
         assert_eq!(
             problem["type"], "/problems/unreadable-body",
             "{body}: {problem}"
         );
-        assert!(problem.get("setting").is_none(), "{body}: {problem}");
+        assert_eq!(problem["setting"], setting, "{body}: {problem}");
+        let detail = problem["detail"].as_str().unwrap();
+        assert!(detail.starts_with("a member of the body "), "{problem}");
+        assert_eq!(files_of(&manager, "corp"), (None, None), "{body}");
     }
+    assert_eq!(manager.generations().current().unwrap(), before);
+    let (status, made) = refused(&router, &inside("10.0.0.30")).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+}
+
+/// A mistyped entry of `primaries`, a list of text, names its place too, through the checks of the
+/// configuration. Break: the place of the list alone.
+#[tokio::test]
+async fn a_mistyped_primary_names_its_place() {
+    let (_dir, router, manager) = four_zones_as(Role::Operator);
+    let before = manager.generations().current().unwrap();
+    for kind in ["secondary", "stub"] {
+        let body = json!({"id": "corp", "name": "corp.example", "kind": kind,
+                          "primaries": ["10.0.0.1", "10.0.0.300"]});
+        let (status, problem) = refused(&router, &body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
+        assert_eq!(
+            problem["type"], "/problems/invalid-configuration",
+            "{problem}"
+        );
+        assert_eq!(problem["setting"], "primaries[1]", "{problem}");
+    }
+    assert_eq!(manager.generations().current().unwrap(), before);
+}
+
+/// The place holds keys of the route and an index, and never text of the sender. A key that the
+/// route does not know, at the top or in a server, a key that is missing, a key sent twice and a
+/// body that is no object have no `setting`, and neither has a body that is not JSON, a 400. A
+/// value beside a key of transfers over TLS keeps its place, with the fixed words and no part of
+/// the value. Breaks: the place of an unknown key; the place of a syntax error, which can hold a
+/// key inside a value that the route keeps as JSON; the word of a choice in the place.
+#[tokio::test]
+async fn the_place_of_a_value_holds_no_text_of_the_sender() {
+    const S: &str = "tadoru-sentinel-zr";
+    let (_dir, router, manager) = four_zones_as(Role::Operator);
+    let before = manager.generations().current().unwrap();
+    let start = r#"{"id": "corp", "name": "corp.example""#;
+    let (data, syntax) = (StatusCode::UNPROCESSABLE_ENTITY, StatusCode::BAD_REQUEST);
+    for (body, status, setting) in [
+        (format!(r#"{start}, "{S}": 1}}"#), data, None),
+        (
+            format!(r#"{start}, "servers": [{{"name": "ns1.corp.example", "{S}": 1}}]}}"#),
+            data,
+            None,
+        ),
+        (String::from(r#"{"id": "corp"}"#), data, None),
+        (format!(r#"{start}, "id": "corp"}}"#), data, None),
+        (String::from("7"), data, None),
+        (format!(r#"{start}, "addresses": [,]}}"#), syntax, None),
+        (
+            format!(r#"{start}, "primary_key": {{"{S}": 1e999}}}}"#),
+            syntax,
+            None,
+        ),
+        (format!(r#"{start}}} {{}}"#), syntax, None),
+        (
+            format!(r#"{start}, "kind": {{"{S}": 1}}}}"#),
+            data,
+            Some("kind"),
+        ),
+        (
+            format!(r#"{start}, "addresses": ["{S}"]}}"#),
+            data,
+            Some("addresses[0]"),
+        ),
+        (
+            format!(r#"{start}, "primary_pins": [], "addresses": ["{S}"]}}"#),
+            data,
+            Some("addresses[0]"),
+        ),
+        (
+            format!(r#"{start}, "primary_pins": [], "{S}": 1}}"#),
+            data,
+            None,
+        ),
+    ] {
+        let (answered, _, answer) = call(&router, post(&body, &[])).await;
+        assert_eq!(answered, status, "{body}: {answer}");
+        let problem: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(
+            problem["type"], "/problems/unreadable-body",
+            "{body}: {answer}"
+        );
+        assert_eq!(problem["setting"].as_str(), setting, "{body}: {answer}");
+        // The words of an unknown key name the key, as they did, but not where the body names a
+        // setting of transfers over TLS.
+        let names_the_key = problem["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("unknown field `");
+        if !names_the_key || body.contains("primary_pins") {
+            assert!(!answer.contains(S), "{body}: {answer}");
+        }
+    }
+    assert_eq!(manager.generations().current().unwrap(), before);
+}
+
+/// Six keys of a new zone hold a value kept as JSON, and a key inside such a value is text of the
+/// sender. The reader of JSON refuses a wrong value of its reserved key as a fault of the data, so
+/// the place ends at the last key of the route, with its index. The control is the place inside
+/// `servers`, whose objects have keys of the route. Break: a second key written into the place
+/// under every key.
+#[tokio::test]
+async fn a_key_inside_a_value_kept_as_json_is_not_in_the_place() {
+    const S: &str = "tadoru-sentinel-zr";
+    let (_dir, router, manager) = four_zones_as(Role::Operator);
+    let before = manager.generations().current().unwrap();
+    let reserved =
+        |value: &str| format!(r#"{{"{S}": {{"$serde_json::private::RawValue": {value}}}}}"#);
+    let mut wrong = Vec::new();
+    for (key, value, setting) in [
+        ("primary_pins", reserved("1"), "primary_pins"),
+        (
+            "primary_pins",
+            format!("[{}]", reserved(r#""x""#)),
+            "primary_pins[0]",
+        ),
+        ("primary_key", reserved("1"), "primary_key"),
+        (
+            "member_groups",
+            format!("[{}]", reserved("1")),
+            "member_groups[0]",
+        ),
+        (
+            "servers",
+            format!(r#"[{{"name": "ns1.corp.example", "addresses": ["{S}"]}}]"#),
+            "servers[0].addresses[0]",
+        ),
+    ] {
+        let body = format!(r#"{{"id": "corp", "name": "corp.example", "{key}": {value}}}"#);
+        let (status, _, answer) = call(&router, post(&body, &[])).await;
+        let problem: Value = serde_json::from_str(&answer).unwrap();
+        if status != StatusCode::UNPROCESSABLE_ENTITY
+            || problem["type"] != "/problems/unreadable-body"
+            || problem["setting"] != setting
+            || answer.contains(S)
+        {
+            wrong.push(format!("{body}: {status} {answer}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert_eq!(manager.generations().current().unwrap(), before);
 }
 
