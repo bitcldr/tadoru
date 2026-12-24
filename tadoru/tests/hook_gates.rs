@@ -963,6 +963,23 @@ fn a_hook_taken_as_a_value_or_called_through_a_turbofish_is_read() {
 /// again.
 const BASELINE: &str = "tests/hook_gates/baseline.tsv";
 
+/// The module of `resolver` that reads the routes of the walk from the environment has its exact
+/// gate, and its twin is there. The baseline holds no gate of a module of `resolver`. Breaks: the
+/// twin deleted, which no build shows; the feature dropped from the gate of the module.
+#[test]
+fn the_reader_of_the_walk_routes_keeps_its_gate_and_its_twin() {
+    let text = fs::read_to_string(repository().join("crates/resolver/src/lib.rs"))
+        .expect("the root of the crate");
+    for item in [
+        "\n#[cfg(any(test, all(debug_assertions, feature = \"test-routes\")))]\nmod walk_routes;\n",
+        "\n#[cfg(all(not(test), not(debug_assertions), feature = \"test-routes\"))]\n\
+         mod walk_routes {}\n",
+    ] {
+        assert!(text.contains(item), "`resolver` does not hold {item}");
+    }
+    assert_eq!(text.matches("mod walk_routes").count(), 2, "one of each");
+}
+
 /// Each crate, and whether the rules (a) to (d), (f) and (g) find nothing in it (`true`), or a
 /// line of the baseline holds each finding (`false`). A crate that this list does not name fails,
 /// so a new crate is read from its start.

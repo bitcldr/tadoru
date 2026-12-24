@@ -6,10 +6,12 @@
 #![cfg(not(debug_assertions))]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+mod common;
 #[path = "common/free_locks.rs"]
 mod free_locks;
 
@@ -149,10 +151,78 @@ fn a_release_account_command_ignores_the_stop_before_a_cut() {
     assert!(list.contains("admin") && !list.contains("viewer"), "{list}");
 }
 
+/// A server with a text in `TADORU_TEST_WALK_ROUTES` that does not read starts and stops with
+/// success: a release binary reads no route of a test. The same text ends the start of a debug
+/// binary, in `whole_server`. No question goes to the server, so its walk asks nobody.
+/// Break: a release build with the module `walk_routes` of `resolver`.
+#[test]
+fn a_release_server_ignores_the_routes_of_a_test() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("config")).unwrap();
+    std::fs::create_dir_all(dir.path().join("run")).unwrap();
+    std::fs::write(
+        dir.path().join("config/node.toml"),
+        format!(
+            "listen = [\"127.0.0.1:{}\"]\nmetrics_listen = \"\"\n",
+            common::port()
+        ),
+    )
+    .unwrap();
+    let (output, input) = std::io::pipe().unwrap();
+    let mut server = Command::new(BINARY)
+        .arg("--data-dir")
+        .arg(dir.path())
+        .arg("--runtime-dir")
+        .arg(dir.path().join("run"))
+        .env("TADORU_TEST_WALK_ROUTES", "no route")
+        .env("TADORU_LOG", "info")
+        .env_remove("RUST_LOG")
+        .stdin(Stdio::null())
+        .stdout(input.try_clone().unwrap())
+        .stderr(input)
+        .spawn()
+        .expect("the binary runs");
+    let (seen, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            let _ = seen.send(line);
+        }
+    });
+    let ready_by = Instant::now() + LIMIT;
+    let mut log = Vec::new();
+    let ready = loop {
+        // Before each line, because a wait of zero still takes a line that is there.
+        let left = ready_by.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break false;
+        }
+        match lines.recv_timeout(left) {
+            Ok(line) => log.push(line),
+            Err(_) => break false,
+        }
+        if log[log.len() - 1].contains("the management API is listening") {
+            break true;
+        }
+    };
+    let pid = rustix::process::Pid::from_child(&server);
+    if ready {
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+        let stopped_by = Instant::now() + LIMIT;
+        while server.try_wait().unwrap().is_none() && Instant::now() < stopped_by {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let _ = server.kill();
+    let status = server.wait().unwrap();
+    assert!(ready && status.success(), "{status}: {}", log.join("\n"));
+}
+
 /// The texts that only a hook of a test holds: the variables that a hook reads, and the words of
 /// a fault, a stop or a panic of a hook. A release binary holds none of them.
-const HOOK_TEXTS: [&str; 59] = [
+const HOOK_TEXTS: [&str; 60] = [
     "TADORU_TEST_REWRITE_FAULT",
+    // The routes of the walk.
+    "TADORU_TEST_WALK_ROUTES",
     // The holds of a change of the PKCS #12 file and its password.
     "TADORU_TEST_HOLD_PAIR_STAGED",
     "TADORU_TEST_CRASH_PAIR_BEFORE_FLIP",

@@ -524,7 +524,7 @@ impl Iteration {
             fence: None,
             forwarded: Arc::default(),
             #[cfg(any(test, all(debug_assertions, feature = "test-routes")))]
-            routes: Vec::new(),
+            routes: crate::walk_routes::of_tests(),
             #[cfg(test)]
             member_ends: None,
             #[cfg(test)]
@@ -3502,8 +3502,8 @@ impl Iteration {
     /// Where a query to `address` goes.
     pub(crate) fn socket(&self, address: IpAddr) -> SocketAddr {
         #[cfg(any(test, all(debug_assertions, feature = "test-routes")))]
-        if let Some((_, route)) = self.routes.iter().find(|(from, _)| *from == address) {
-            return *route;
+        if let Some(route) = crate::walk_routes::of(&self.routes, address) {
+            return route;
         }
         SocketAddr::new(address, DNS_PORT)
     }

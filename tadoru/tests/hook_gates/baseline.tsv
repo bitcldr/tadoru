@@ -699,7 +699,7 @@ finding	b	crates/resolver/src/iterate.rs	members	a statement under cfg(not(test)
 finding	b	crates/resolver/src/iterate.rs	members	a statement under cfg(test): if let Some
 finding	b	crates/resolver/src/iterate.rs	members	a statement under cfg(test): let ends
 finding	b	crates/resolver/src/iterate.rs	members	a statement under cfg(test): match &self.grace_gate
-finding	b	crates/resolver/src/iterate.rs	new	a statement under cfg(any(test, all(debug_assertions, feature = "test-routes"))): routes: Vec::new
+finding	b	crates/resolver/src/iterate.rs	new	a statement under cfg(any(test, all(debug_assertions, feature = "test-routes"))): routes: crate::walk_routes::of_tests
 finding	b	crates/resolver/src/iterate.rs	new	a statement under cfg(test): grace_gate: None
 finding	b	crates/resolver/src/iterate.rs	new	a statement under cfg(test): member_ends: None
 finding	b	crates/resolver/src/iterate.rs	socket	a statement under cfg(any(test, all(debug_assertions, feature = "test-routes"))): if let Some

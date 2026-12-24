@@ -67,6 +67,12 @@ pub mod transfer;
 pub mod update_forward;
 pub mod upstream;
 pub mod walk;
+#[cfg(any(test, all(debug_assertions, feature = "test-routes")))]
+mod walk_routes;
+// A build without debug assertions does not hold the module above. This empty one of its name makes
+// such a build fail to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-routes"))]
+mod walk_routes {}
 pub mod wall;
 pub mod xot;
 pub mod zonemd;

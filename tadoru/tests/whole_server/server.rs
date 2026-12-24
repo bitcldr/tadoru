@@ -164,6 +164,8 @@ pub struct Root {
     listening: Vec<(SocketAddr, &'static str)>,
     /// The addresses of the encrypted transports, and a client that trusts their certificate.
     encrypted: Option<(Vec<(Over, SocketAddr)>, Client)>,
+    /// More variables of the environment of a server.
+    variables: Vec<(&'static str, String)>,
     dir: tempfile::TempDir,
 }
 
@@ -199,6 +201,7 @@ impl Root {
             node,
             listening: vec![(listen, "UDP"), (listen, "TCP")],
             encrypted: None,
+            variables: Vec::new(),
             dir,
         };
         // An empty trust store, so no test trusts what this machine trusts.
@@ -209,6 +212,12 @@ impl Root {
     /// Make the authority of the certificate `pem` the one that a server on these roots trusts.
     pub fn trust(&self, pem: &str) {
         std::fs::write(self.dir.path().join(TRUST), pem).expect("the trust store can be written");
+    }
+
+    /// Set the variable `name` of the environment of each server that starts from now on.
+    #[cfg(debug_assertions)]
+    pub fn variable(&mut self, name: &'static str, value: String) {
+        self.variables.push((name, value));
     }
 
     /// Add `lines` to `node.toml`.
@@ -280,6 +289,8 @@ impl Root {
             .env("SSL_CERT_FILE", dir.join(TRUST))
             .env_remove("SSL_CERT_DIR")
             .env_remove("RUST_LOG")
+            .env_remove("TADORU_TEST_WALK_ROUTES")
+            .envs(self.variables.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::null())
             .stdout(input.try_clone().expect("the write end again"))
             .stderr(input)
@@ -587,6 +598,25 @@ fn a_server_that_ends_in_its_start_is_a_failure_with_its_log() {
         "{problem}"
     );
     assert!(problem.contains("no_such_setting"), "{problem}");
+}
+
+/// A text in `TADORU_TEST_WALK_ROUTES` that does not read ends the start of a debug build. Such a
+/// server would ask port 53 outside this machine. A release build reads no such variable, which
+/// `release_hooks` tests. Break: such a text read as no route.
+#[cfg(debug_assertions)]
+#[test]
+fn a_route_of_the_walk_that_does_not_read_ends_the_start() {
+    let mut root = Root::new("", &[]);
+    root.variable("TADORU_TEST_WALK_ROUTES", "no route".to_owned());
+    let (output, input) = std::io::pipe().expect("a pipe");
+    let problem = root.try_start(output, input).err();
+    let problem = problem.expect("no server runs on a route that does not read");
+    assert!(
+        problem.starts_with("the server ended in its start:\n"),
+        "{problem}"
+    );
+    let said = "TADORU_TEST_WALK_ROUTES: \"no route\" is not ADDRESS=SOCKET";
+    assert!(problem.contains(said), "{problem}");
 }
 
 /// A wait ends at its line, at its deadline or at the end of the output, and says which. A line
