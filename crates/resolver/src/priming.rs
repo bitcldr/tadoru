@@ -669,8 +669,8 @@ impl Iteration {
     /// or `None` where the walk does not validate.
     /// A Bogus set is a useless reply, and the next hint is asked. The root's keys are asked of the
     /// server that answered, as the addresses are in [`Self::chase`], because the walk needs the
-    /// root this builds. The addresses are not judged: the zone that holds the root servers' names
-    /// is not signed.
+    /// root this builds. The addresses are not judged: the zone that holds the names of the public
+    /// root servers is not signed.
     ///
     /// The chase keeps its links in a store of its own. One hint's forged keys then make no Bogus
     /// root for the hints after it, and for every answer after them. The walk proves the root's
@@ -1000,17 +1000,25 @@ fn reachable(delegation: &Delegation, server: &Name<'_>) -> bool {
 /// The address set a direct reply carries, where it is the answer to exactly what was asked.
 ///
 /// NOERROR, AA set, the question echoed, and nothing in the answer section but records of the name
-/// and the type asked for, in class IN. A CNAME anywhere in it refuses the reply, because RFC 2181
-/// section 10.3 says a name server's name is not an alias.
+/// and the type asked for, in class IN, and signatures over that set. A CNAME anywhere in it refuses
+/// the reply, because RFC 2181 section 10.3 says a name server's name is not an alias.
+///
+/// A walk that validates asks with DO set, so a root that holds and signs the name of its own
+/// server sends the signatures too. They are left out and not checked, as those of an address in the
+/// additional section are. The signed data of a server at that address is judged as any other.
 fn direct(reply: &Message<'_>, question: &Question<'_>) -> Option<RecordSet> {
     let echoed = matches!(reply.questions.as_slice(), [asked] if asked == question);
     if !echoed || reply.rcode() != Rcode::NOERROR || !reply.flags.authoritative() {
         return None;
     }
+    let signs = |record: &Record<'_>| match &record.rdata {
+        RData::Rrsig(signature) => signature.type_covered() == question.qtype,
+        _ => false,
+    };
     let exact = reply.answers.iter().all(|record| {
         record.class == Class::IN
             && record.name == question.name
-            && record.record_type() == question.qtype
+            && (record.record_type() == question.qtype || signs(record))
     });
     if !exact {
         return None;
@@ -1019,6 +1027,7 @@ fn direct(reply: &Message<'_>, question: &Question<'_>) -> Option<RecordSet> {
         reply
             .answers
             .iter()
+            .filter(|record| !signs(record))
             .map(|record| record.clone().into_owned())
             .collect(),
     )

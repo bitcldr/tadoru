@@ -3355,6 +3355,98 @@ mod priming {
         ));
     }
 
+    /// A signed root at `ip(1)` that holds the name of its one server: its priming reply has no
+    /// address, and `addresses` gives its answer to the direct A question. The walk validates, and
+    /// its queries have DO set, as those of the server do.
+    async fn root_with_its_own_name(
+        addresses: impl Fn(&crate::chase::testing::Signed) -> Vec<Record<'static>>,
+    ) -> (FakeServer, Namespace) {
+        let root = crate::chase::testing::Signed::around_now(".");
+        let servers = root.sign(vec![ns(".", "a.root-servers.net")]);
+        let (keys, addresses) = (root.key_set(), addresses(&root));
+        let server = FakeServer::serve(Box::new(move |query| {
+            Some(match asked(query) {
+                (qname, RecordType::NS) if qname.is_empty() => answer(query, servers.clone()),
+                (qname, RecordType::DNSKEY) if qname.is_empty() => answer(query, keys.clone()),
+                (qname, RecordType::A) if qname == "a.root-servers.net" => {
+                    assert!(query.edns.as_ref().is_some_and(|edns| edns.dnssec_ok));
+                    answer(query, addresses.clone())
+                }
+                _ => reply(query, true),
+            })
+        }))
+        .await;
+        let mut namespace = Namespace::cold(&[(ip(1), &server)], &[ip(1)], Duration::from_secs(5));
+        namespace.iteration.client = namespace.iteration.client.clone().with_dnssec(true);
+        namespace.iteration = namespace.iteration.with_validator(validator(root.anchor()));
+        (server, namespace)
+    }
+
+    /// The address that a root holds for its own server comes with a signature, because the
+    /// question has DO set, and the priming takes the address (RFC 9609 section 4.2). An address
+    /// with no signature primes too. Break: refuse each reply with an RRSIG.
+    #[tokio::test]
+    async fn a_root_that_signs_the_address_of_its_server_primes() {
+        let address = || vec![a("a.root-servers.net", ip(1))];
+        for signed in [true, false] {
+            let (_server, namespace) = root_with_its_own_name(|root| match signed {
+                true => root.sign(address()),
+                false => address(),
+            })
+            .await;
+            let primed = prime(&namespace).await.expect("the root primes");
+            let held: Vec<_> = primed
+                .addresses()
+                .iter()
+                .flat_map(|known| known.value().rdata())
+                .collect();
+            assert_eq!(held, [&RData::A(ip(1))], "signed: {signed}");
+        }
+    }
+
+    /// A direct reply gives no address where it holds anything but the set asked for and the
+    /// signatures over it: another name, an alias, a signature over another type, or a signature
+    /// alone. Breaks: pass over each RRSIG, whatever it covers. Read no owner.
+    #[tokio::test]
+    async fn a_direct_reply_that_says_more_gives_no_address() {
+        type Signed = crate::chase::testing::Signed;
+        type Addresses = fn(&Signed) -> Vec<Record<'static>>;
+        let signature_of = |records: Vec<Record<'static>>| {
+            records
+                .into_iter()
+                .filter(|record| record.record_type() == RecordType::RRSIG)
+                .collect::<Vec<_>>()
+        };
+        let own = |root: &Signed| root.sign(vec![a("a.root-servers.net", ip(1))]);
+        let cases: [(&str, Addresses); 3] = [
+            ("another name", |root| {
+                root.sign(vec![a("b.root-servers.net", ip(1))])
+            }),
+            ("an alias", |root| {
+                root.sign(vec![cname("a.root-servers.net", "b.root-servers.net")])
+            }),
+            ("nothing", |_| Vec::new()),
+        ];
+        for (what, addresses) in cases {
+            let (_server, namespace) = root_with_its_own_name(addresses).await;
+            assert!(prime(&namespace).await.is_err(), "{what}");
+        }
+        let (_server, namespace) = root_with_its_own_name(|root| signature_of(own(root))).await;
+        assert!(prime(&namespace).await.is_err(), "a signature alone");
+        for other in ["a.root-servers.net", "b.root-servers.net"] {
+            let (_server, namespace) = root_with_its_own_name(|root| {
+                let mut records = own(root);
+                records.extend(match other {
+                    "a.root-servers.net" => signature_of(root.sign(vec![ns(other, "x.test")])),
+                    _ => signature_of(root.sign(vec![a(other, ip(1))])),
+                });
+                records
+            })
+            .await;
+            assert!(prime(&namespace).await.is_err(), "a signature beside it");
+        }
+    }
+
     /// A cold store primes once, and every walk after it reads the root from the store.
     #[tokio::test]
     async fn a_cold_store_primes_once() {

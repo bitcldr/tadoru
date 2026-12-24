@@ -78,10 +78,11 @@ www.changed.com.          A      SERVFAIL
 alias.changed.com.        A      SERVFAIL
 one.wild.changed.com.     A      NOERROR+ad
 
-# The pairs of scratch-known.txt: two algorithms that this server treats as unsigned, and the key set
-# of a zone that no other line asks about, so neither server has checked it before.
+# The pairs of scratch-known.txt: two algorithms that this server treats as unsigned.
 www.ed448.com.            A
 nothing.ed448.com.        A
 www.sha1.com.             A
 nothing.sha1.com.         A
-keys.com.                 DNSKEY
+
+# The key set of a zone that no other line asks about, so neither server has checked it before.
+keys.com.                 DNSKEY NOERROR+ad

@@ -7,5 +7,3 @@ nothing.ed448.com.        A      NXDOMAIN   NXDOMAIN+ad  this server has no Ed44
 
 www.sha1.com.             A      NOERROR    NOERROR+ad   dnssec_sha1 is insecure by default, so a zone signed only with SHA-1 counts as unsigned
 nothing.sha1.com.         A      NXDOMAIN   NXDOMAIN+ad  dnssec_sha1 is insecure by default, so a zone signed only with SHA-1 counts as unsigned
-
-keys.com.                 DNSKEY SERVFAIL   NOERROR+ad   a defect of this server: a walk asks each address a question once, so the check of a key set that a client asked for finds nobody left to ask for that set
