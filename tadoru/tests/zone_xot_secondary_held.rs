@@ -141,8 +141,10 @@ fn an_update_of_the_primary_comes_by_notify_and_ixfr_over_tls() {
     s.eventually("the copy of the update", LOAD, |s| {
         s.serial(&wire("lab.test")) == Some(101)
     });
-    let read = s.zone_read("lab-test");
-    assert_eq!(read["secondary"]["last_try"]["transfer"], "ixfr", "{read}");
+    // The copy serves before its try ends, and the end of the try writes `last_try`.
+    s.eventually("the try of the update", LOAD, |s| {
+        s.zone_read("lab-test")["secondary"]["last_try"]["transfer"] == "ixfr"
+    });
     s.stop();
 }
 
@@ -230,6 +232,8 @@ fn a_revision_of_the_pins_ends_the_transfer_that_runs() {
     s.eventually("the copy", LOAD, |s| {
         s.serial(&wire("lab.test")) == Some(100)
     });
+    // The copy serves before its try ends, and the end of the try writes the line.
+    s.eventually("the line of the copy", LOAD, |s| loaded(s) >= 1);
     assert_eq!(loaded(&s), 1, "{}", s.log());
     assert!(relay.connections() >= 2);
     s.stop();
@@ -286,7 +290,7 @@ fn a_replace_acts_at_the_next_connection() {
     s.eventually("the copy with the new key", LOAD, |s| {
         s.serial(&wire("lab.test")) == Some(102)
     });
-    assert!(sent_to(&p, &new) >= 1, "{}", p.log());
+    p.eventually("P sent the copy to the new key", |_| sent_to(&p, &new) >= 1);
     s.stop();
 }
 
