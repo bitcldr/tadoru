@@ -38,7 +38,7 @@ pub use page::{
     CursorParameter, LogLevel, LogLine, LogPage, LogsQuery, LogsQueryError, Miscounted, PAGE_BYTES,
     Paged, TimeParameter, decode, page,
 };
-pub use places::{LogPlace, Placed};
+pub use places::{LogPlace, Placed, WarningText, Warnings};
 pub use read::{Anchor, Cursor, Limit, Query, Snapshot, Source, Text};
 pub use route::Served;
 #[cfg(all(test, debug_assertions))]

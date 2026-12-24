@@ -143,6 +143,11 @@ sudo curl -s --unix-socket /run/tadoru/api.sock http://localhost/api/debug-repor
 - `log_places` groups the warnings and the errors of the ring by the line of the source that logged
   them, with a count and the first and the last time. It holds no text of a line. In a build by
   `cargo install --git`, no place has a file, and one place holds all the lines of one part.
+- `?log_text=true` adds `log_lines`: the text of the warnings and errors of the ring, the oldest first,
+  at most 1 MiB of the newest. `log_lines_left_out` counts the others. The text can hold names of
+  accounts, names and addresses of clients and of other servers, such as a forwarder, names of zones
+  and of their records, names that clients asked for, paths, and a secret that stands in a wrong
+  setting. No line of another level is there, and `GET /api/logs` still needs a credential.
 - `log_since_ms` is the time of the first line that the ring holds. The places count no line that
   came before it. Where the clock went back, a place can have an earlier time.
 - An answer has 30 seconds. Where bytes of it still wait for the client then, the server drops them

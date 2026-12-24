@@ -372,12 +372,16 @@ enum Command {
     },
     /// Write a small archive for a report of a bug, with stand-ins for your names and addresses.
     ///
-    /// It works with the server running or stopped, sends nothing, and holds no secret. Read it
-    /// before you share it.
+    /// It works with the server running or stopped, sends nothing, and holds no secret, unless
+    /// `--include-log-text` adds a line that names one. Read it before you share it.
     DebugBundle {
         /// The new file. Without it, `tadoru-debug-<time>.tar.gz` in the current directory.
         #[arg(long, value_name = "PATH")]
         output: Option<PathBuf>,
+        /// Add the text of the newest warnings and errors of the log. It has no stand-ins, so it can
+        /// name accounts, clients, zones and paths.
+        #[arg(long)]
+        include_log_text: bool,
     },
     /// Put an archive back, replacing what is there.
     Restore {
@@ -710,8 +714,12 @@ fn main() -> std::process::ExitCode {
     }
 
     // A report of a bug. It reads `bootstrap.toml` itself, because a damaged one can be the bug.
-    if let Some(Command::DebugBundle { output }) = args.command.clone() {
-        return cli::debug_bundle(output, &args.roots());
+    if let Some(Command::DebugBundle {
+        output,
+        include_log_text,
+    }) = args.command.clone()
+    {
+        return cli::debug_bundle(output, include_log_text, &args.roots());
     }
 
     // One question to one DNS server, from this process. It reads no `bootstrap.toml`, which never

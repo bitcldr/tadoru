@@ -2190,10 +2190,9 @@ configured to do, and it names nothing of yours.
 
 ```bash
 # Write the archive as the user of the server, in a folder that this user can write.
-sudo -u tadoru tadoru debug-bundle --output /tmp/report.tar.gz
-
-# Take a copy that you can read and attach.
-sudo install -m 600 -o "$USER" /tmp/report.tar.gz ~/report.tar.gz
+# Then take a copy that you can read and attach.
+sudo -u tadoru tadoru debug-bundle --output /tmp/report.tar.gz &&
+  sudo install -m 600 -o "$USER" /tmp/report.tar.gz ~/report.tar.gz
 ```
 
 ```
@@ -2219,6 +2218,7 @@ directory, under a name with the time.
 | `health.json`   | The health of the server, with no words of a problem                      |
 | `counters.txt`  | The metrics, in the text form of Prometheus                               |
 | `log-places.json` | Each place in the source that logged a warning or an error, with a count and two times |
+| `log-lines.txt` | Only with `--include-log-text`: the text of the newest warnings and errors of the log |
 | `revisions.json` | The newest 50 changes of the configuration: the files and the settings of each, and no value |
 
 A stand-in, such as `zone-1` or `private4-2`, replaces each name and each address. One name has one
@@ -2227,6 +2227,15 @@ certificate shows as its day alone, because the exact second finds it in public 
 says what it is: `private4` is a private IPv4 address. Passwords, keys, notes, paths and the names
 of your own block and allow entries are not in the archive. A text that the command does not know
 shows as `other`.
+
+`--include-log-text` adds `log-lines.txt`, which is raw text with no stand-ins. It holds the warnings
+and errors that the server still has in memory, at most 1 MiB of the newest, and no line of another
+level. It can hold names of accounts, names and addresses of clients and of other servers, such as a
+forwarder, names of zones and of their records, names that clients asked for, paths, and a secret that
+stands in a wrong setting. The command prints this before it reads or writes anything. The other files
+keep their stand-ins, and `log_text` in the manifest says that the flag was there. Without the flag, no
+text of the log leaves the server. Do not share an archive that you wrote with the flag.
+[Report a bug](troubleshooting.md#report-a-bug) says what to share in its place.
 
 `server` in the manifest is `connected` where a connect to the socket worked and `not_connected`
 where nothing listens there. It is `unknown` where the command cannot tell, for example because
@@ -2260,7 +2269,7 @@ The command reads both sources again where a change of the configuration comes i
 manifest says `changed` where another change follows. It looks at 20,000 names of each source at
 most, and says `too_many_names` where there are more.
 
-The last four files and the version of the server come from a running server, through its API
+The files after `config.json` and the version of the server come from a running server, through its API
 socket. `counters.txt` needs `metrics_listen`, because the server counts nothing without it. A
 metric, a label or a field of the health that the command does not know stays out, and
 `unlisted` counts it. A part that does not come never stops the others. The command prints it as

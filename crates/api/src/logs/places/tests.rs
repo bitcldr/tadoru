@@ -36,7 +36,7 @@ fn each_place_counts_its_warnings_and_errors() {
     push(&mut writer, Level::Warn, 8, "http", None);
     // The clock went back before this one.
     push(&mut writer, Level::Warn, 3, "tasks", Some(A));
-    let placed = reader.places(1 << 20);
+    let placed = reader.warnings().places(1 << 20);
     let of = |level, target: &str, place: Option<Place>, count, first, last| LogPlace {
         level,
         target: target.to_owned(),
@@ -83,15 +83,18 @@ fn the_places_are_cut_at_a_whole_one() {
         );
     }
     let bound = 1_000;
-    let placed = reader.places(bound);
+    let placed = reader.warnings().places(bound);
     let kept = placed.places.len();
     assert!(kept > 1 && kept < 100, "{kept}");
     assert_eq!(placed.left_out, 100 - kept);
     let json = serde_json::to_vec(&placed.places).unwrap();
     assert!(json.len() <= bound, "{}", json.len());
     assert_eq!(placed.places[0].line, Some(99));
-    assert_eq!(reader.places(json.len()), placed);
-    assert_eq!(reader.places(json.len() - 1).places.len(), kept - 1);
+    assert_eq!(reader.warnings().places(json.len()), placed);
+    assert_eq!(
+        reader.warnings().places(json.len() - 1).places.len(),
+        kept - 1
+    );
 }
 
 /// A line that newer lines pushed out of the ring is in no place. Break: a count kept beside the
@@ -104,11 +107,66 @@ fn a_line_that_left_the_ring_is_in_no_place() {
         push(&mut writer, Level::Info, 2 + at as u64, "tasks", Some(B));
     }
     assert_eq!(
-        reader.places(1 << 20),
+        reader.warnings().places(1 << 20),
         Placed {
             places: vec![],
             left_out: 0,
             since_ms: Some(unsigned_millis(2)),
         }
     );
+}
+
+/// The text holds each warning and each error as the log wrote it, the oldest first, and no line of
+/// another level. Breaks: `info` included, the newest first, the line end kept.
+#[test]
+fn the_text_holds_the_warnings_and_the_errors_alone() {
+    let (mut writer, reader) = Ring::open(Epoch::new(7));
+    for (at, level) in [
+        (1, Level::Trace),
+        (2, Level::Warn),
+        (3, Level::Info),
+        (4, Level::Error),
+        (5, Level::Debug),
+    ] {
+        writer.push(NewLine {
+            at_ms: unsigned_millis(at),
+            level,
+            target: "tasks".into(),
+            place: None,
+            line: Arc::new(format!("{at} a \"line\"\n").into_bytes()),
+        });
+    }
+    assert_eq!(
+        reader.warnings().text(1 << 20),
+        WarningText {
+            lines: vec![String::from("2 a \"line\""), String::from("4 a \"line\"")],
+            left_out: 0,
+        }
+    );
+}
+
+/// The text stays in its bound as JSON writes it, to the octet, also where each octet needs an escape,
+/// and the oldest lines go whole. Breaks: the octets before the escapes, a bracket left out, the
+/// newest lines gone.
+#[test]
+fn the_text_is_cut_at_a_whole_line() {
+    let (mut writer, reader) = Ring::open(Epoch::new(7));
+    for at in 0..100_u64 {
+        writer.push(NewLine {
+            at_ms: unsigned_millis(at),
+            level: Level::Warn,
+            target: "tasks".into(),
+            place: None,
+            line: Arc::new(format!("{at:03}{}\n", "\u{1}".repeat(20)).into_bytes()),
+        });
+    }
+    let text = reader.warnings().text(1_000);
+    let kept = text.lines.len();
+    assert!(kept > 1 && kept < 100, "{kept}");
+    assert_eq!(text.left_out, 100 - kept);
+    assert!(text.lines[kept - 1].starts_with("099"), "{text:?}");
+    let octets = serde_json::to_vec(&text.lines).unwrap().len();
+    assert!(octets <= 1_000, "{octets}");
+    assert_eq!(reader.warnings().text(octets), text);
+    assert_eq!(reader.warnings().text(octets - 1).lines.len(), kept - 1);
 }

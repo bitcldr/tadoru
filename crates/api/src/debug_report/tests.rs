@@ -241,9 +241,72 @@ async fn a_reader_that_stalls_loses_the_permit_at_its_deadline() {
     assert!(stalled.into_body().collect().await.is_err());
 }
 
-/// The route takes no query parameter: `log_text`, and any other, is `400` with no part of it in the
-/// answer, also while another read runs, and a caller that the guard refuses gets its own answer.
-/// Breaks: a query that is passed over, a query that is read after the permit.
+/// The text of a warning, which can hold the address of a client, is in the answer only with
+/// `log_text=true`, and the text of an `INFO` line is not there with it either. The two answers are the
+/// same but for the text. The word opens no log with it, and a viewer gets no text. Breaks: the text
+/// by default, the text of `INFO`, `GET /api/logs` open to the word.
+#[tokio::test]
+async fn only_the_parameter_gives_the_text_of_the_warnings() {
+    let (_dir, state, viewer, mut writer) = served(Role::Viewer, None);
+    for (level, text) in [
+        (Level::Error, "the first of 192.0.2.7\n"),
+        (Level::Info, "a secret of an info line\n"),
+        (Level::Warn, "the client 192.0.2.8 is \"slow\"\n"),
+    ] {
+        writer.push(NewLine {
+            at_ms: crate::unsigned::unsigned_millis(1_000),
+            level,
+            target: Box::from("tadoru::test"),
+            place: None,
+            line: Arc::new(text.as_bytes().to_vec()),
+        });
+    }
+    let router = crate::testing::router(state, Door::Socket);
+    let with = |path: &str, token: Option<&str>| {
+        let mut request = asked(Method::GET, token);
+        *request.uri_mut() = path.parse().unwrap();
+        request
+    };
+    let mut plain = None;
+    for query in ["", "?", "?log_text=false"] {
+        let (status, _, body) = call(&router, with(&format!("{PATH}{query}"), None)).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        assert!(!body.to_string().contains("192.0.2"), "{query}: {body}");
+        assert!(body.get("log_lines").is_none(), "{query}: {body}");
+        assert!(body.get("log_lines_left_out").is_none(), "{query}: {body}");
+        plain = Some(body);
+    }
+    let asked_for = format!("{PATH}?log_text=true");
+    let (status, _, mut body) = call(&router, with(&asked_for, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let fields = body.as_object_mut().unwrap();
+    assert_eq!(
+        fields.remove("log_lines"),
+        Some(serde_json::json!([
+            "the first of 192.0.2.7",
+            "the client 192.0.2.8 is \"slow\"",
+        ]))
+    );
+    assert_eq!(fields.remove("log_lines_left_out"), Some(0.into()));
+    let mut plain = plain.unwrap();
+    for body in [&mut body, &mut plain] {
+        body.as_object_mut().unwrap().remove("uptime_seconds");
+    }
+    assert_eq!(body, plain);
+
+    let (status, _, body) = call(&router, with(&asked_for, Some(&viewer))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(!body.to_string().contains("192.0.2"), "{body}");
+    for path in ["/api/logs", "/api/logs?level=warn"] {
+        let (status, _, body) = call(&router, with(path, None)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
+        assert!(!body.to_string().contains("192.0.2"), "{path}: {body}");
+    }
+}
+
+/// Any other query is `400` with no part of it in the answer, also while another read runs, and a
+/// caller that the guard refuses gets its own answer. Breaks: a query that is passed over, a query that
+/// is read after the permit, a word that counts as `true`.
 #[tokio::test]
 async fn a_query_parameter_is_refused() {
     let (_dir, state, token, _writer) = served(Role::Viewer, Some(TEXT));
@@ -255,14 +318,21 @@ async fn a_query_parameter_is_refused() {
     };
     let running = call_held(&router).await;
     for query in [
-        "?log_text=true",
-        "?log_text=false",
+        "?log_text",
+        "?log_text=1",
+        "?log_text=TRUE",
+        "?log_text=hunter2",
+        "?log_text=true&log_text=true",
+        "?log_text=true&hunter2=1",
         "?hunter2=1",
         "?hunter2",
     ] {
         let (status, _, body) = call(&router, with(query, None)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
-        assert_eq!(body["detail"], "this route takes no query parameter");
+        assert_eq!(
+            body["detail"],
+            "this route takes one query parameter, log_text, with the value true or false"
+        );
         assert!(!body.to_string().contains("hunter2"), "{body}");
         let (status, _, _) = call(&router, with(query, Some(&token))).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{query}");
@@ -290,8 +360,9 @@ async fn a_credential_that_failed_too_often_is_throttled() {
     assert_eq!(status, StatusCode::OK);
 }
 
-/// The whole answer stays under 2.5 MiB with the counters and the places past their bounds, also where
-/// each octet of a text needs an escape. Break: a bound of the octets before the escapes.
+/// The whole answer stays under 2.5 MiB with the counters, the places and the text of the log past
+/// their bounds, also where each octet of a text needs an escape. The text alone stays under 1 MiB and
+/// says what it left out. Break: a bound of the octets before the escapes.
 #[tokio::test]
 async fn the_answer_stays_under_its_bound() {
     let (_dir, mut state, _token, mut writer) = served(Role::Operator, None);
@@ -307,11 +378,13 @@ async fn the_answer_stays_under_its_bound() {
                 file: "tadoru/src/x.rs",
                 line: at,
             }),
-            line: Arc::new(b"a line\n".to_vec()),
+            line: Arc::new(format!("{at}{}\n", "\u{1}".repeat(100)).into_bytes()),
         });
     }
     let router = crate::testing::router(state, Door::Socket);
-    let answer = router.oneshot(asked(Method::GET, None)).await.unwrap();
+    let mut request = asked(Method::GET, None);
+    *request.uri_mut() = format!("{PATH}?log_text=true").parse().unwrap();
+    let answer = router.oneshot(request).await.unwrap();
     let bytes = answer.into_body().collect().await.unwrap().to_bytes();
     assert!(bytes.len() < 5 * 1024 * 1024 / 2, "{}", bytes.len());
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -319,6 +392,11 @@ async fn the_answer_stays_under_its_bound() {
     let shown = body["log_places"].as_array().unwrap().len() as u64;
     assert!(shown > 0);
     assert_eq!(body["log_places_left_out"], 5_000 - shown);
+    let text = serde_json::to_vec(&body["log_lines"]).unwrap().len();
+    assert!((1_000_000..=1024 * 1024).contains(&text), "{text}");
+    let lines = body["log_lines"].as_array().unwrap();
+    assert_eq!(body["log_lines_left_out"], 5_000 - lines.len());
+    assert!(lines[lines.len() - 1].as_str().unwrap().starts_with("4999"));
 }
 
 /// With no recorder the report has no counters, and with nothing behind the API it is `503`. Break:

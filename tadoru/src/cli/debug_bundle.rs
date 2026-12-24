@@ -1,7 +1,8 @@
 //! `tadoru debug-bundle`: one small archive that a person can attach to a report of a bug.
 //!
 //! Each value in it is a constant of this program, a number, a word of a closed list or a stand-in,
-//! such as `zone-1`. The command opens no network socket and no file of a secret, takes no lock and
+//! such as `zone-1`. Only `--include-log-text` adds text of the server: warnings and errors of its log, in
+//! a file of their own. The command opens no network socket and no file of a secret, takes no lock and
 //! makes no root. It reads three answers from the socket of the server, and writes one new file.
 
 use std::io::Write as _;
@@ -37,7 +38,15 @@ health.json     The health of the server, with no words of a problem.
 counters.txt    The metrics, in the text form of Prometheus.
 log-places.json Each place in the source that logged a warning or an error, with a
                 count. It holds no text of the log.
+log-lines.txt   The text of the newest warnings and errors of the log. It is here only
+                where the command had --include-log-text.
 revisions.json  The newest changes of the configuration: which settings, and no value.
+
+log-lines.txt is raw text with no stand-ins. It can hold names of accounts, names and
+addresses of clients and of other servers, such as a forwarder, names of zones and of
+their records, names that clients asked for, paths, and a secret that stands in a wrong
+setting. An archive with this file is for you alone. The rest of this text is about the
+other files.
 
 A stand-in, such as zone-1 or private4-2, replaces each name and each address of
 yours. One name has one stand-in in the whole archive. The label says what it is:
@@ -49,8 +58,8 @@ or as null. A file that did not read has null in place of its settings. The end 
 certificate shows as its day alone.
 
 In manifest.json, \"server\" says whether a connect to the socket of the server
-worked: connected, not_connected, or unknown where the command cannot tell. The last
-four files come from a running server alone, and only where it holds the state root.
+worked: connected, not_connected, or unknown where the command cannot tell. The files
+below config.json come from a running server alone, and only where it holds the state root.
 
 In config.json, \"settings\" holds the saved revision: the one that a pointer on the
 disk names. In manifest.json, \"same_revision\" says whether the server ran that
@@ -90,13 +99,24 @@ impl Missing {
 }
 
 /// The parts that a running server holds, in the order in which the command asks for them.
-const LIVE: [&str; 5] = [
+const LIVE: [&str; 6] = [
     "server version",
     "counters",
     "log places",
+    LINES,
     "health",
     "revisions",
 ];
+
+/// The part that only `--include-log-text` asks for.
+const LINES: &str = "log lines";
+
+/// What `--include-log-text` adds, for the person who asked for it.
+const LOG_TEXT: &str = "--include-log-text adds log-lines.txt, the text of the newest warnings and \
+    errors of the log. It is raw text with no stand-ins. It can hold names of accounts, names and \
+    addresses of clients and of other servers, such as a forwarder, names of zones and of their \
+    records, names that clients asked for, paths, and a secret that stands in a wrong setting. Do not \
+    share this archive. Share a copy of log-lines.txt with these texts taken out";
 
 #[derive(Serialize)]
 struct Manifest<'a> {
@@ -107,7 +127,7 @@ struct Manifest<'a> {
     server: &'static str,
     /// Whether the server ran the saved revision, where both are known.
     same_revision: Option<bool>,
-    /// Whether the archive holds text of the log.
+    /// Whether the command was asked for the text of the log.
     log_text: bool,
     files: Vec<Held<'a>>,
     missing: &'a [Missing],
@@ -120,8 +140,16 @@ struct Held<'a> {
 }
 
 /// Write the archive to `output`, or to a name with the time in the current directory.
-pub fn debug_bundle(output: Option<PathBuf>, args: &RootArgs) -> std::process::ExitCode {
-    match written(output, args) {
+/// `log_text` adds the text of the warnings and errors of the log.
+pub fn debug_bundle(
+    output: Option<PathBuf>,
+    log_text: bool,
+    args: &RootArgs,
+) -> std::process::ExitCode {
+    if log_text {
+        warn(format_args!("{LOG_TEXT}"));
+    }
+    match written(output, log_text, args) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(problem) => {
             warn(format_args!("{problem}"));
@@ -136,7 +164,7 @@ fn warn(what: std::fmt::Arguments) {
     let _ = writeln!(std::io::stderr(), "tadoru debug-bundle: {what}");
 }
 
-fn written(output: Option<PathBuf>, args: &RootArgs) -> Result<(), String> {
+fn written(output: Option<PathBuf>, log_text: bool, args: &RootArgs) -> Result<(), String> {
     // Where the flags name the state root, the owner is known before any file is read.
     let named = Roots::resolve(args, &Bootstrap::default());
     if named.state.source != Source::Default {
@@ -160,7 +188,7 @@ fn written(output: Option<PathBuf>, args: &RootArgs) -> Result<(), String> {
     let at = state::backup::now();
     let folder = format!("tadoru-debug-{}", state::backup::stamp(at));
     let output = output.unwrap_or_else(|| PathBuf::from(format!("{folder}.tar.gz")));
-    let (files, missing) = parts(&roots, damaged.is_some(), at.value())?;
+    let (files, missing) = parts(&roots, damaged.is_some(), log_text, at.value())?;
     state::debug_archive::write(
         &output,
         &[&roots.config.path, &roots.state.path],
@@ -220,7 +248,12 @@ type Files = Vec<(&'static str, Vec<u8>)>;
 
 /// The files of the archive in their order, and what is missing. `damaged` says that
 /// `bootstrap.toml` did not read.
-fn parts(roots: &Roots, damaged: bool, made_at: i64) -> Result<(Files, Vec<Missing>), String> {
+fn parts(
+    roots: &Roots,
+    damaged: bool,
+    log_text: bool,
+    made_at: i64,
+) -> Result<(Files, Vec<Missing>), String> {
     // Before the read of the saved revision, so the server is one of the directory that was read.
     let state_root = live::state_root(&roots.state.path);
     let mut missing = Vec::new();
@@ -234,9 +267,9 @@ fn parts(roots: &Roots, damaged: bool, made_at: i64) -> Result<(Files, Vec<Missi
     // The damaged file can name another runtime directory, so the socket of the default one can be
     // that of another server.
     let live = if damaged && roots.runtime.source != Source::Flag {
-        live::Live::none("unknown", "not_asked")
+        live::Live::none("unknown", "not_asked", log_text)
     } else {
-        live::read(roots, state_root.as_ref(), &mut stand_ins)?
+        live::read(roots, state_root.as_ref(), log_text, &mut stand_ins)?
     };
     let same_revision = configuration
         .revision()
@@ -258,7 +291,7 @@ fn parts(roots: &Roots, damaged: bool, made_at: i64) -> Result<(Files, Vec<Missi
         made_at,
         server: live.server,
         same_revision,
-        log_text: false,
+        log_text,
         files: files
             .iter()
             .map(|(name, bytes)| Held {

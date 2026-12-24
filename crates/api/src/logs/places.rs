@@ -1,5 +1,5 @@
-//! The places in the source that logged the warnings and the errors of the ring, for a report of a
-//! bug. A place holds nothing of an operator, where the text of a line can.
+//! The warnings and the errors of the ring, for a report of a bug: the places in the source that
+//! logged them, and their text. A place holds nothing of an operator, where the text of a line can.
 
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError};
@@ -47,21 +47,35 @@ pub struct Placed {
     pub since_ms: Option<UnixMillis>,
 }
 
+/// The text of the warnings and the errors of the ring at one read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WarningText {
+    /// The lines as the log wrote them, with no line end, the oldest first.
+    pub lines: Vec<String>,
+    /// The lines that the bound left out, which are older than the others.
+    pub left_out: usize,
+}
+
+/// The warnings and the errors that the ring held at one moment.
+#[derive(Debug, Clone)]
+pub struct Warnings {
+    /// Oldest first.
+    entries: Vec<Arc<Entry>>,
+    since_ms: Option<u64>,
+}
+
 /// The level, the target and the place of a line.
 type Key<'a> = (Level, &'a str, Option<Place>);
 
 /// The count, the first and the last time of the lines of one place, and where its newest line is.
 type Seen = (u64, u64, u64, usize);
 
-impl Reader {
-    /// The places of the warnings and the errors that the ring holds, in at most `bound` octets as
-    /// JSON writes them. It holds the lock of the ring only for the scan, and allocates nothing
-    /// under it.
+impl Warnings {
+    /// The places of these lines, in at most `bound` octets as JSON writes them.
     #[must_use]
     pub fn places(&self, bound: usize) -> Placed {
-        let (entries, since_ms) = self.warnings();
         let mut found: HashMap<Key<'_>, Seen> = HashMap::new();
-        for (at, entry) in entries.iter().enumerate() {
+        for (at, entry) in self.entries.iter().enumerate() {
             let key = (entry.level(), entry.target(), entry.place());
             let time = entry.at_ms();
             let (count, first, last, newest) = found.entry(key).or_insert((0, time, time, at));
@@ -95,12 +109,41 @@ impl Reader {
         Placed {
             left_out: all - places.len(),
             places,
-            since_ms: since_ms.map(unsigned_millis),
+            since_ms: self.since_ms.map(unsigned_millis),
         }
     }
 
-    /// The warnings and the errors of the ring, oldest first, and the time of its oldest line.
-    fn warnings(&self) -> (Vec<Arc<Entry>>, Option<u64>) {
+    /// The text of the newest of these lines, in at most `bound` octets as JSON writes them.
+    #[must_use]
+    pub fn text(&self, bound: usize) -> WarningText {
+        // As for the places: one bracket here, and one more octet for each line.
+        let mut octets = 1_usize;
+        let mut lines: Vec<_> = self
+            .entries
+            .iter()
+            .rev()
+            .map(|entry| {
+                let line = entry.line();
+                String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(line)).into_owned()
+            })
+            .take_while(|line| {
+                octets = octets.saturating_add(counted(line) + 1);
+                octets <= bound
+            })
+            .collect();
+        lines.reverse();
+        WarningText {
+            left_out: self.entries.len() - lines.len(),
+            lines,
+        }
+    }
+}
+
+impl Reader {
+    /// The warnings and the errors of the ring. It holds the lock of the ring only for the scan, and
+    /// allocates nothing under it.
+    #[must_use]
+    pub fn warnings(&self) -> Warnings {
         // Made before the lock, for as many lines as the ring can hold.
         let mut entries = Vec::with_capacity(self.ring.bounds.lines);
         let held = self
@@ -108,7 +151,7 @@ impl Reader {
             .lines
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let since = held.entries.front().map(|entry| entry.at_ms());
+        let since_ms = held.entries.front().map(|entry| entry.at_ms());
         entries.extend(
             held.entries
                 .iter()
@@ -116,7 +159,7 @@ impl Reader {
                 .map(Arc::clone),
         );
         drop(held);
-        (entries, since)
+        Warnings { entries, since_ms }
     }
 }
 

@@ -23,15 +23,42 @@ const BREAKS: u16 = 0;
 /// request for a path with no answer ends with its connection.
 fn live_of(answers: &'static [Said]) -> (Live, Vec<String>) {
     let me = rustix::process::getpid().as_raw_nonzero().get();
-    live_with(answers, Some(Some(me)))
+    live_with(answers, Some(Some(me)), false)
+}
+
+/// [`live_of`] with the text of the log asked for.
+fn live_with_lines(answers: &'static [Said]) -> (Live, Vec<String>) {
+    let me = rustix::process::getpid().as_raw_nonzero().get();
+    live_with(answers, Some(Some(me)), true)
+}
+
+/// The parts of a server without the text of the log.
+fn parts() -> Vec<&'static str> {
+    LIVE.into_iter().filter(|part| *part != LINES).collect()
+}
+
+/// `parts`, each missing with the word `why`.
+fn all(parts: &[&'static str], why: Why) -> Vec<(&'static str, Why)> {
+    parts.iter().map(|part| (*part, why)).collect()
 }
 
 /// [`live_of`] with `holder` as the process that holds the lock of the state root, or the look at the
 /// lock itself, which is not there. No request carries a credential.
-fn live_with(answers: &'static [Said], holder: Option<Option<i32>>) -> (Live, Vec<String>) {
+fn live_with(
+    answers: &'static [Said],
+    holder: Option<Option<i32>>,
+    log_text: bool,
+) -> (Live, Vec<String>) {
     let dir = tempfile::tempdir().unwrap();
     let held = state_root(dir.path());
-    live_on(dir.path(), dir.path(), held.as_ref(), answers, holder)
+    live_on(
+        dir.path(),
+        dir.path(),
+        held.as_ref(),
+        answers,
+        holder,
+        log_text,
+    )
 }
 
 /// [`live_with`] for a server whose socket is in `runtime`, with `state` as the path of the state root
@@ -42,6 +69,7 @@ fn live_on(
     held: Option<&OwnedFd>,
     answers: &'static [Said],
     holder: Option<Option<i32>>,
+    log_text: bool,
 ) -> (Live, Vec<String>) {
     let mut roots = Roots::resolve(&config::RootArgs::default(), &config::Bootstrap::default());
     roots.runtime.path = runtime.to_path_buf();
@@ -65,7 +93,7 @@ fn live_on(
         }
     });
     LOCK_PID.with(|held| held.set(holder));
-    let live = read(&roots, held, &mut StandIns::default());
+    let live = read(&roots, held, log_text, &mut StandIns::default());
     LOCK_PID.with(|held| held.set(None));
     ended.store(true, Ordering::SeqCst);
     drop(UnixStream::connect(&socket).unwrap());
@@ -379,12 +407,12 @@ fn a_server_that_stalls_is_asked_once() {
         asked.push(path.to_owned());
         Err(why_of(Cause::Deadline))
     };
-    let live = gathered(stalled, &mut StandIns::default()).unwrap();
+    let live = gathered(stalled, false, &mut StandIns::default()).unwrap();
     assert_eq!(asked, ["/api/debug-report"]);
     assert_eq!(live.server, "connected");
     let (files, missing) = shown(live);
     assert!(files.is_empty(), "{files:?}");
-    assert_eq!(missing, LIVE.map(|part| (part, "no_answer")));
+    assert_eq!(missing, all(&parts(), "no_answer"));
 }
 
 /// An answer that breaks, or that is past the bound of the memory, costs its own parts alone, for a
@@ -421,13 +449,13 @@ fn a_server_of_another_state_root_is_asked_nothing() {
         (None, me, "unproven"),
     ] {
         PEER_UID.with(|peer| peer.set(Some(uid)));
-        let (live, asked) = live_with(answers, holder);
+        let (live, asked) = live_with(answers, holder, false);
         PEER_UID.with(|peer| peer.set(None));
         assert_eq!(live.server, "unknown", "{holder:?}");
         assert_eq!(asked, [""; 0], "{holder:?}");
         let (files, missing) = shown(live);
         assert!(files.is_empty(), "{files:?}");
-        assert_eq!(missing, LIVE.map(|part| (part, why)), "{holder:?}");
+        assert_eq!(missing, all(&parts(), why), "{holder:?}");
     }
 }
 
@@ -458,6 +486,7 @@ fn the_server_is_of_the_directory_that_was_read() {
         of(&second).as_ref(),
         answers,
         None,
+        false,
     );
     assert_eq!((live.server, asked.len()), ("connected", 3));
     std::fs::remove_file(second.path().join("api.sock")).unwrap();
@@ -469,10 +498,10 @@ fn the_server_is_of_the_directory_that_was_read() {
         (first.path(), of(&second), "other_server"),
         (first.path(), of(&first), "other_server"),
     ] {
-        let (live, asked) = live_on(second.path(), state, held.as_ref(), answers, None);
+        let (live, asked) = live_on(second.path(), state, held.as_ref(), answers, None, false);
         assert_eq!(live.server, "unknown", "{}", state.display());
         assert_eq!(asked, [""; 0], "{}", state.display());
-        assert_eq!(shown(live).1, LIVE.map(|part| (part, why)));
+        assert_eq!(shown(live).1, all(&parts(), why));
         std::fs::remove_file(second.path().join("api.sock")).unwrap();
     }
     drop(lock);
@@ -502,13 +531,13 @@ fn the_revision_that_runs_is_known_without_the_health() {
 #[test]
 fn an_answer_of_another_kind_is_damaged() {
     for (report, health, revisions, damaged) in [
-        ("{}", "{}", "[null]", &LIVE[..]),
+        ("{}", "{}", "[null]", &parts()[..]),
         (
             r#"{"version": "0.1.0", "waits_for_restart": [], "counters": {"text": ""}, "log_places": [7],
                 "log_places_left_out": 0}"#,
             r#"{"live": 1}"#,
             "[{}]",
-            &LIVE[1..],
+            &parts()[1..],
         ),
         (
             r#"{"version": "0.1.0", "waits_for_restart": [], "counters": {"text": "", "cut": false},
@@ -521,7 +550,7 @@ fn an_answer_of_another_kind_is_damaged() {
             r#"{"counters": {"text": "", "cut": false}, "log_places": [], "log_places_left_out": 0}"#,
             r#"{"live": true}"#,
             r#"[{"revision": 1}]"#,
-            &LIVE[..1],
+            &parts()[..1],
         ),
     ] {
         let (live, _) = live_of(said([
@@ -530,8 +559,7 @@ fn an_answer_of_another_kind_is_damaged() {
             ("/api/revisions?limit=50", 200, revisions),
         ]));
         let (_, missing) = shown(live);
-        let damaged: Vec<_> = damaged.iter().map(|part| (*part, "damaged")).collect();
-        assert_eq!(missing, damaged, "{report}");
+        assert_eq!(missing, all(damaged, "damaged"), "{report}");
     }
 }
 
@@ -603,6 +631,97 @@ fn the_count_of_the_places_is_one() {
         missing.contains(&cut("log places", Some(count))),
         "{missing:?}"
     );
+}
+
+/// The text of the log goes to its own file only where the command asks for it: it then asks with the
+/// parameter, and each line stays one line with no control character, no separator of Unicode and no
+/// mark of the direction. Without it, the path has no parameter, and a text that a server sends all the
+/// same is not copied. Breaks: the parameter always, the text copied where nobody asked, a line of the
+/// log that starts a line of its own, a separator or a mark left as it is.
+#[test]
+fn the_text_of_the_log_comes_only_where_asked() {
+    let report = r#"{"version": "0.1.0", "waits_for_restart": [], "log_places": [], "log_places_left_out": 0,
+        "log_lines": ["WARN 192.0.2.7 marker", "ERROR a\nb\u001b[2J \u00e9",
+        "\u2027\u2028\u2029\u202a\u202b\u202c\u202d\u202e\u202f\u2065\u2066\u2067\u2068\u2069\u206a"],
+        "log_lines_left_out": 4}"#;
+    let answers = said([
+        ("/api/debug-report", 200, report),
+        ("/api/debug-report?log_text=true", 200, report),
+        ("/api/health", 200, r#"{"live": true}"#),
+        ("/api/revisions?limit=50", 200, "[]"),
+    ]);
+    let (live, asked) = live_of(answers);
+    assert_eq!(asked[0], "/api/debug-report");
+    let (files, missing) = shown(live);
+    assert!(!files.contains_key("log-lines.txt"), "{files:?}");
+    assert!(files.values().all(|text| !text.contains("marker")));
+    assert_eq!(missing, [("counters", "not_measured")]);
+
+    let (live, asked) = live_with_lines(answers);
+    assert_eq!(asked[0], "/api/debug-report?log_text=true");
+    assert_eq!(live.missing[1..], [cut(LINES, Some(4))]);
+    let (mut files, _) = shown(live);
+    assert_eq!(
+        files.remove("log-lines.txt").as_deref(),
+        Some(
+            "WARN 192.0.2.7 marker\nERROR a\\nb\\u{1b}[2J \u{e9}\n\
+             \u{2027}\\u{2028}\\u{2029}\\u{202a}\\u{202b}\\u{202c}\\u{202d}\\u{202e}\u{202f}\
+             \u{2065}\\u{2066}\\u{2067}\\u{2068}\\u{2069}\u{206a}\n"
+        )
+    );
+    assert!(files.values().all(|text| !text.contains("marker")));
+}
+
+/// The file of the text stays under 1 MiB with its escapes, and keeps the newest lines. A text that does
+/// not come has the word of its answer. Breaks: no bound, the bound before the escapes, the oldest lines
+/// kept, no word for the text.
+#[test]
+fn the_text_of_the_log_is_cut_or_missing_with_its_word() {
+    let path = "/api/debug-report?log_text=true";
+    let line = format!("{{}}{}", "\\u0001".repeat(500));
+    let texts: Vec<_> = (100..600)
+        .map(|number| format!("\"{}\"", line.replace("{}", &number.to_string())))
+        .collect();
+    let with = |lines: &str| {
+        let head = r#"{"version": "0.1.0", "waits_for_restart": [], "log_places": [], "log_places_left_out": 0"#;
+        kept(format!("{head}{lines}}}"))
+    };
+    let long = with(&format!(
+        ", \"log_lines\": [{}], \"log_lines_left_out\": 2",
+        texts.join(",")
+    ));
+    let (live, _) = live_with_lines(said([(path, 200, long)]));
+    let missing = live.missing.clone();
+    let (files, _) = shown(live);
+    let text = &files["log-lines.txt"];
+    let lines: Vec<_> = text.lines().collect();
+    assert!(
+        (1_000_000..=LINES_BYTES).contains(&text.len()),
+        "{}",
+        text.len()
+    );
+    assert!(lines[lines.len() - 1].starts_with("599"));
+    assert!(
+        missing.contains(&cut(LINES, Some(502 - lines.len()))),
+        "{missing:?}"
+    );
+
+    for (status, body, why) in [
+        (404, "", "refused"),
+        (BREAKS, "", "broken_off"),
+        (200, with(""), "damaged"),
+        (
+            200,
+            with(", \"log_lines\": [7], \"log_lines_left_out\": 0"),
+            "damaged",
+        ),
+    ] {
+        let (live, _) = live_with_lines(said([(path, status, body)]));
+        assert!(live.missing.contains(&Missing::new(LINES, why)), "{why}");
+        assert!(live.files.iter().all(|(name, _)| *name != "log-lines.txt"));
+    }
+    let (live, _) = live_with(said([]), Some(Some(1)), true);
+    assert_eq!(shown(live).1, all(&LIVE, "other_server"));
 }
 
 /// The type that `schema` names, with its name in the document where it has one. A field that can be

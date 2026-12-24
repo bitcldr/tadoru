@@ -469,14 +469,15 @@ async fn the_guard_admits_the_socket_for_the_secrets_alone() {
     );
 }
 
-/// The routes that refuse the socket's word have the flag false: two of the blocking, and the
-/// DNS client. No command of the command line uses those routes, and the socket's word is
-/// extended per command, not per route. Break: set `socket` to true on the row of one.
+/// The routes that refuse the socket's word have the flag false: two of the blocking, the recent
+/// lines of the log, and the DNS client. No command of the command line uses those routes, and the
+/// socket's word is extended per command, not per route. Break: set `socket` to true on the row of one.
 #[test]
 fn the_routes_that_refuse_the_socket_have_the_flag_false() {
     for (method, path) in [
         (Method::POST, "/api/blocking/refresh"),
         (Method::GET, "/api/blocking/search"),
+        (Method::GET, "/api/logs"),
         (Method::POST, "/api/dns-client"),
     ] {
         let route = row(&method, path).unwrap_or_else(|| panic!("no row for {method} {path}"));

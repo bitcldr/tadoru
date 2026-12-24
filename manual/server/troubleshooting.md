@@ -4,6 +4,8 @@ Tadoru refuses rather than guesses, and every refusal names what is wrong. This 
 the refusals you meet, and what to do about each one. Start with the symptom below: each group
 lists the common cases first.
 
+Where no section helps, [report a bug](#report-a-bug).
+
 ## Find it by the symptom
 
 **Nothing resolves**
@@ -4172,6 +4174,105 @@ that reads less than about 47 KiB a second can lose a full page. A slow link, or
 front of a door, can cause it. Ask for fewer lines with `limit`. At `debug`, the log says `a body was not taken within its
 deadline` for each such connection.
 
+## Report a bug
+
+A report needs four things: what you did, what you expected, what happened, and an archive of the
+server. The server can run or be stopped. While it runs, the archive holds more.
+
+Do all steps in one shell. If a command fails, do step 7, and then start again at step 1.
+
+1. Make a new directory for this report. Only you can open it, and each file of the report is in it.
+
+   ```bash
+   report=$(mktemp -d ~/tadoru-report.XXXXXX)
+   id=${report##*/}
+   echo "$report"
+   ```
+
+   Then say how your server runs. Paste one of these two blocks.
+
+   ```bash
+   # The systemd unit.
+   bundle() { sudo -u tadoru tadoru debug-bundle "$@"; }
+   inside=/tmp
+   outside=/tmp
+   ```
+
+   ```bash
+   # The compose file, in its directory, packaging/. The container has to run.
+   bundle() { docker compose exec tadoru tadoru debug-bundle --data-dir /data "$@"; }
+   inside=/data
+   outside=$PWD/data
+   ```
+
+   If you close the shell before step 7, these names are gone. `ls -d ~/tadoru-report.*` shows the
+   directory. Do this step again with its path, for example `report=~/tadoru-report.Ab12Cd`, in place
+   of the line with `mktemp`.
+
+2. Write the archive, take a copy that you can read, and unpack it.
+
+   ```bash
+   bundle --output "$inside/${id:?}.tar.gz" &&
+     sudo install -m 600 -o "$USER" "$outside/$id.tar.gz" "$report/report.tar.gz" &&
+     mkdir "$report/archive" &&
+     tar -xzf "$report/report.tar.gz" -C "$report/archive" --strip-components=1
+   ```
+
+   Read the files in `archive`. They have stand-ins, such as `zone-1`, in place of your names and
+   addresses. [`tadoru debug-bundle`](cli.md#tadoru-debug-bundle) says what each file holds.
+
+3. If the bug has a warning or an error in the log, write a second archive with
+   `--include-log-text`. The text of the newest warnings and errors is then in `log/log-lines.txt`.
+   That text has no stand-ins, so this second archive is for you alone.
+
+   ```bash
+   bundle --include-log-text --output "$inside/${id:?}-log.tar.gz" &&
+     sudo install -m 600 -o "$USER" "$outside/$id-log.tar.gz" "$report/log.tar.gz" &&
+     mkdir "$report/log" &&
+     tar -xzf "$report/log.tar.gz" -C "$report/log" --strip-components=1
+   ```
+
+4. If the server does not start, or if it stopped by itself, take the last lines of the log of the
+   service. The archive never holds them, because the server writes the last error to standard error
+   alone.
+
+   ```bash
+   # The systemd unit.
+   sudo journalctl -u tadoru -n 100 --no-pager
+
+   # The compose file.
+   docker compose logs --tail 100 tadoru
+
+   # A container of another name.
+   docker logs --tail 100 tadoru
+   ```
+
+5. Copy the lines about the bug from `log/log-lines.txt` and from the log of the service into a new
+   file, `lines.txt`, in the directory of the report. In that file, replace each of these by a word
+   such as `my-zone`:
+
+   - Names of accounts, zones, clients and other servers, such as a forwarder, names of records, and
+     names that clients asked for.
+   - Addresses of your network, of clients and of other servers, and the public address of the
+     server.
+   - Paths that hold your name.
+   - Each password, token and key. The server keeps its secrets out of the log, but a secret that
+     stands in a wrong setting can be in a line. Change a secret that you find there.
+
+   Use one word for one name in the whole report, so a reader sees which lines are about the same
+   thing.
+
+6. Attach `report.tar.gz`, the archive of step 2, and `lines.txt` as a file of its own. Do not attach
+   `log.tar.gz`. It still holds the text as it was.
+
+7. Delete the directory and the archives that the server wrote. Without this, the text of the log
+   stays on the disk.
+
+   ```bash
+   sudo rm -f "$outside/${id:?}.tar.gz" "$outside/$id-log.tar.gz"
+   rm -rf "${report:?}"
+   ```
+
 ## A read of the debug report that is refused
 
 `GET /api/debug-report` gives what a report of a bug needs of the running server:
@@ -4181,7 +4282,7 @@ deadline` for each such connection.
 | `404` | The request came over `console_listen` or `api_listen` | Ask on the API socket |
 | `401` on the socket | The caller is not root and not the user of the server, and sent no credential. Or the credential that it sent is not known | Run the command as root, or send a token |
 | `403`, `... is a viewer, and this needs admin or operator` | The counters name upstreams, zones and groups | Read it with an operator or an admin |
-| `400`, `this route takes no query parameter` | The path has a query | Send the path alone |
+| `400`, `this route takes one query parameter, log_text, ...` | The query has another key, `log_text` twice, or a value that is not `true` or `false` | Send the path alone, or with `?log_text=true` |
 | `429 debug-report-busy`, with `Retry-After: 1` | Another read runs already, for the whole server | Try again a second later |
 | `503 debug-report-unavailable` | The connection cannot watch the delivery of the answer | Read `/metrics` and the log of the service |
 

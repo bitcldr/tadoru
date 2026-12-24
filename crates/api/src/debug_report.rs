@@ -31,6 +31,8 @@ pub(crate) const PATH: &str = "/api/debug-report";
 /// names of their fields come on top.
 const COUNTERS_BYTES: usize = 1024 * 1024;
 const PLACES_BYTES: usize = 128 * 1024;
+/// The most octets of the text of the log, in the same count.
+const LINES_BYTES: usize = 1024 * 1024;
 
 /// The text of the counters of this run, or `None` where no recorder runs.
 type Counters = dyn Fn() -> Option<String> + Send + Sync;
@@ -53,10 +55,19 @@ impl Served {
     }
 }
 
-/// The query of the report. It has no parameter, so any key of a request is refused.
-#[derive(Debug, serde::Deserialize)]
+/// The query of the report. Another key, a key given twice and a value that is no boolean are refused.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ReportQuery {}
+pub(crate) struct ReportQuery {
+    /// Whether the answer holds `log_lines`, the text of the newest warnings and errors. `false` by
+    /// default. The text can hold names of accounts, names and addresses of clients and of other
+    /// servers, such as a forwarder, names of zones and of their records, names that clients asked for,
+    /// paths, and a secret that stands in a wrong setting.
+    #[serde(default)]
+    #[param(required = false, default = false)]
+    log_text: bool,
+}
 
 /// What a report of a bug holds of the running server.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -88,6 +99,16 @@ pub struct DebugReport {
     pub log_since_ms: Option<UnixMillis>,
     /// The lines that never reached the ring since the start.
     pub log_lost: u64,
+    /// The text of the newest warnings and errors of the ring, the oldest first, each as the log wrote
+    /// it. Only with `log_text=true`, and absent without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub log_lines: Option<Vec<String>>,
+    /// The warnings and errors that did not fit in `log_lines`, which are older than the others. Absent
+    /// where `log_lines` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub log_lines_left_out: Option<usize>,
 }
 
 /// The counters of the server.
@@ -135,6 +156,7 @@ impl AsRef<[u8]> for Answer {
 /// `tadoru debug-bundle` reads it. The socket alone serves it, and `console_listen` and `api_listen`
 /// answer 404. The labels of the counters are the real ones, such as the address of an upstream and
 /// the ID of a zone. A place names a line of the source and never the text that was logged.
+/// `log_text=true` adds the text of the newest warnings and errors, and never a line of another level.
 ///
 /// The places come from the ring of recent lines, so they count no line that newer ones pushed out.
 /// One read runs at a time for the whole server. Where bytes of an answer still wait for the client
@@ -147,9 +169,10 @@ impl AsRef<[u8]> for Answer {
     operation_id = "debug_report",
     path = "/api/debug-report",
     tag = "health",
+    params(ReportQuery),
     responses(
         (status = 200, body = DebugReport, description = "What runs, on the socket alone. `counters` is absent where `metrics_listen` is off since the start, or where its address did not bind"),
-        (status = 400, body = Problem, content_type = "application/problem+json", description = "Any query parameter, because this route takes none. Or two session cookies (`two-session-cookies`)"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A query parameter that is not `log_text`, `log_text` given twice, or a value of it that is not `true` or `false`. Or two session cookies (`two-session-cookies`)"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to read this"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Another read of the report runs (`debug-report-busy`), with `Retry-After: 1`"),
@@ -174,9 +197,12 @@ pub(crate) async fn read(
         return problem.into_response();
     }
     // Before the permit, so a query that is refused costs no read.
-    if asked.is_err() {
-        return Problem::bad_request("this route takes no query parameter").into_response();
-    }
+    let Ok(Query(ReportQuery { log_text })) = asked else {
+        return Problem::bad_request(
+            "this route takes one query parameter, log_text, with the value true or false",
+        )
+        .into_response();
+    };
     let (Some(process), Some(logs), Some(served)) = (
         state.info.clone(),
         state.logs.as_ref().map(crate::logs::Served::reader),
@@ -199,7 +225,7 @@ pub(crate) async fn read(
             let handoff = Arc::clone(&handoff);
             move || {
                 let permit = take(&handoff)?;
-                let report = report(&process, &served, &logs, waiting);
+                let report = report(&process, &served, &logs, waiting, log_text);
                 let json = serde_json::to_vec(&report);
                 Some(json.map(|json| {
                     watch.register(Answer {
@@ -234,8 +260,15 @@ fn report(
     served: &Served,
     logs: &Reader,
     waits_for_restart: Vec<String>,
+    log_text: bool,
 ) -> DebugReport {
-    let placed = logs.places(PLACES_BYTES);
+    let warnings = logs.warnings();
+    let placed = warnings.places(PLACES_BYTES);
+    let text = log_text.then(|| warnings.text(LINES_BYTES));
+    let (log_lines, log_lines_left_out) = match text {
+        Some(text) => (Some(text.lines), Some(text.left_out)),
+        None => (None, None),
+    };
     DebugReport {
         version: process.version,
         build: process.build,
@@ -246,6 +279,8 @@ fn report(
         log_places_left_out: placed.left_out,
         log_since_ms: placed.since_ms,
         log_lost: logs.lost(),
+        log_lines,
+        log_lines_left_out,
     }
 }
 

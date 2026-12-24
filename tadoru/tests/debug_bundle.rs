@@ -121,20 +121,14 @@ fn no_live(why: &str) -> Value {
 
 /// Write a report of `dir` to `name` beside its roots.
 fn report(dir: &Path, name: &str) -> (PathBuf, Output) {
-    report_to(dir, dir, name)
+    report_with(dir, dir, name, &[])
 }
 
-/// Write a report of `dir` to `name` in `folder`.
-fn report_to(dir: &Path, folder: &Path, name: &str) -> (PathBuf, Output) {
+/// Write a report of `dir` to `name` in `folder`, with the flags `more`.
+fn report_with(dir: &Path, folder: &Path, name: &str, more: &[&str]) -> (PathBuf, Output) {
     let path = folder.join(name);
-    let output = command(
-        dir,
-        &[
-            "debug-bundle",
-            "--output",
-            path.to_str().expect("a path of text"),
-        ],
-    );
+    let output = path.to_str().expect("a path of text");
+    let output = command(dir, &[&["debug-bundle", "--output", output], more].concat());
     (path, output)
 }
 
@@ -222,6 +216,11 @@ fn raw(path: &Path) -> String {
 /// The files of the archive at `path` by their names in its folder. No byte of it is a marker.
 fn unpacked(path: &Path) -> BTreeMap<String, String> {
     assert_no_marker(&raw(path));
+    files_of(path)
+}
+
+/// The files of the archive at `path` by their names in its folder.
+fn files_of(path: &Path) -> BTreeMap<String, String> {
     let into = tempfile::tempdir().expect("a folder for the archive");
     let done = Command::new("tar")
         .arg("-xzf")
@@ -370,8 +369,8 @@ fn series(text: &str) -> BTreeSet<&str> {
 
 /// The socket gives the report of the running server to the user of the server with no credential:
 /// the counters that `/metrics` serves, and the places of the warnings in the source, with no text and
-/// no path of their lines. The recent lines stay closed to it. Breaks: the handle of another recorder,
-/// the counters missing with the metrics on, no place.
+/// no path of their lines. `log_text=true` gives that text, and the recent lines stay closed to it.
+/// Breaks: the handle of another recorder, the counters missing with the metrics on, no place.
 #[test]
 fn the_socket_serves_the_report_of_the_server() {
     let dir = configured();
@@ -406,7 +405,19 @@ fn the_socket_serves_the_report_of_the_server() {
     assert!(held["log_since_ms"].as_u64().is_some(), "{held}");
     assert_eq!(asked(dir.path(), "/api/logs").0, 401);
     let (status, body) = asked(dir.path(), "/api/debug-report?log_text=true");
-    assert_eq!(status, 400, "{body}");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(asked(dir.path(), "/api/logs?log_text=true").0, 401);
+    let with_text: Value = serde_json::from_str(&body).expect("the report is JSON");
+    let lines = with_text["log_lines"].as_array().expect("the lines");
+    let warned = |line: &Value| {
+        let line = line.as_str().unwrap_or_default();
+        line.contains(NO_ACCOUNT) && line.contains("marker-data-")
+    };
+    assert_eq!(
+        lines.iter().filter(|line| warned(line)).count(),
+        1,
+        "{body}"
+    );
     stop(server);
     // After the stop, which writes the last line, so the text and the path were there to hide.
     let log = std::fs::read_to_string(dir.path().join("run-1.log")).expect("the log");
@@ -414,6 +425,76 @@ fn the_socket_serves_the_report_of_the_server() {
     assert!(
         warned.is_some_and(|line| line.contains("marker-data-")),
         "{log}"
+    );
+}
+
+/// The flag that adds the text of the log.
+const FLAG: &[&str] = &["--include-log-text"];
+
+/// The start of what the command says for [`FLAG`].
+const WARNED: &str = "--include-log-text adds log-lines.txt";
+
+/// `--include-log-text` adds the text of the warnings and errors in a file of its own, and the other
+/// files keep their stand-ins. The command says what the text can hold before it asks or writes
+/// anything, so it says so where the write fails too. Without the flag there is no such file and no such
+/// word. Breaks: the flag on by default, an `INFO` line.
+#[test]
+#[cfg(target_os = "linux")]
+fn only_the_flag_adds_the_text_of_the_log() {
+    let dir = configured();
+    let (server, _) = measured(dir.path());
+    change_zone(dir.path(), "marker-lan");
+    report_with_the_warning(dir.path());
+    let (path, output) = report_with(dir.path(), dir.path(), "text.tar.gz", FLAG);
+    assert!(output.status.success(), "{}", said(&output));
+    let warned = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        warned.contains(WARNED) && warned.contains("no stand-ins"),
+        "{warned}"
+    );
+    let mut files = files_of(&path);
+    // Both texts name the servers that a line can name, not the clients alone.
+    let readme = files["README.txt"].replace('\n', " ");
+    for text in [&warned, &readme] {
+        assert!(
+            text.contains("clients and of other servers, such as a forwarder"),
+            "{text}"
+        );
+    }
+    let manifest = parsed(&files, "manifest.json");
+    assert_eq!(manifest["log_text"], json!(true));
+    assert_eq!(manifest["missing"], json!([]));
+    let lines = files.remove("log-lines.txt").expect("the text");
+    let found = |line: &&str| line.contains(NO_ACCOUNT) && line.contains("marker-data-");
+    assert_eq!(lines.lines().filter(found).count(), 1, "{lines}");
+    for line in lines.lines() {
+        assert!(line.contains(" WARN ") || line.contains("ERROR "), "{line}");
+    }
+    for text in files.values() {
+        assert_no_marker(text);
+    }
+
+    // The path is taken, and the warning still comes first.
+    let (_, output) = report_with(dir.path(), dir.path(), "text.tar.gz", FLAG);
+    let words = String::from_utf8_lossy(&output.stderr).into_owned();
+    let (first, then) = (words.find(WARNED), words.find("is there already"));
+    assert!(first.is_some() && first < then, "{words}");
+
+    let (path, output) = report(dir.path(), "plain.tar.gz");
+    assert!(!said(&output).contains("log-lines"), "{}", said(&output));
+    let files = unpacked(&path);
+    assert!(!files.contains_key("log-lines.txt"));
+    assert_eq!(parsed(&files, "manifest.json")["log_text"], json!(false));
+    stop(server);
+
+    let (path, output) = report_with(dir.path(), dir.path(), "stopped.tar.gz", FLAG);
+    assert!(output.status.success(), "{}", said(&output));
+    let manifest = parsed(&unpacked(&path), "manifest.json");
+    assert_eq!(manifest["log_text"], json!(true));
+    let missing = manifest["missing"].as_array().expect("a list");
+    assert!(
+        missing.contains(&json!({"part": "log lines", "why": "no_server"})),
+        "{manifest}"
     );
 }
 
@@ -595,7 +676,7 @@ fn the_archive_says_what_runs_and_names_nothing() {
     planted_in_the_answers(dir.path());
     // The path of the output has no marker, so what the command prints has none either.
     let folder = tempfile::tempdir().expect("a folder");
-    let (live, output) = report_to(dir.path(), folder.path(), "live.tar.gz");
+    let (live, output) = report_with(dir.path(), folder.path(), "live.tar.gz", &[]);
     assert_no_marker(&said(&output));
     assert!(output.status.success(), "{}", said(&output));
     let printed = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -607,7 +688,7 @@ fn the_archive_says_what_runs_and_names_nothing() {
     );
     assert!(printed.contains(&owner), "{printed}");
     stop(server);
-    let (still, output) = report_to(dir.path(), folder.path(), "stopped.tar.gz");
+    let (still, output) = report_with(dir.path(), folder.path(), "stopped.tar.gz", &[]);
     assert_no_marker(&said(&output));
     assert!(output.status.success(), "{}", said(&output));
 
@@ -925,8 +1006,10 @@ fn a_server_that_never_started_has_a_report() {
 }
 
 /// A `bootstrap.toml` that does not read can be the bug, so it stops no report, and the manifest names
-/// it. The runtime directory is a guess where no flag names it, so its socket is not asked. Breaks: the
-/// command stops there, the manifest leaves the file out, the socket of a guess asked.
+/// it. The runtime directory is a guess where no flag names it, so its socket is not asked. The words
+/// about this file come before the command asks or writes, and what it says for the text of the log
+/// comes before them. Breaks: the command stops there, the manifest leaves the file out, the socket of a
+/// guess asked, the text of the log named after the write.
 #[test]
 fn a_damaged_bootstrap_stops_no_report() {
     let dir = configured();
@@ -958,6 +1041,12 @@ fn a_damaged_bootstrap_stops_no_report() {
     assert_eq!(missing[0], named);
     let not_asked = |part: &&Value| part["why"] == "not_asked";
     assert_eq!(missing.iter().filter(not_asked).count(), 5, "{manifest}");
+
+    let (_, output) = report_with(dir.path(), dir.path(), "text.tar.gz", FLAG);
+    assert!(output.status.success(), "{}", said(&output));
+    let words = String::from_utf8_lossy(&output.stderr).into_owned();
+    let (first, then) = (words.find(WARNED), words.find("bootstrap.toml"));
+    assert!(first.is_some() && first < then, "{words}");
 }
 
 /// Run `command` to its end, which comes in a short time with the pipe `pipe` in the place of a file.

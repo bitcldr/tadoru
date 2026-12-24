@@ -1,5 +1,6 @@
 //! The parts that a running server gives through its socket: its version, the counters, the places
-//! of the warnings and errors, the health and the newest changes.
+//! of the warnings and errors, the health and the newest changes. The text of the warnings and errors
+//! comes only where the command is asked for it.
 
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::Path;
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 use settings::shareable::{SharedSetting, StandIns, shared_change, shared_setting};
 
 use super::configuration::fitted;
-use super::{Files, LIVE, Missing, counters, health, json as lines};
+use super::{Files, LINES, LIVE, Missing, counters, health, json as lines};
 use crate::cli::answering;
 use crate::cli::secret::online::{Online, Reached, reach};
 use crate::socket::held::Cause;
@@ -20,6 +21,8 @@ use crate::socket::held::Cause;
 const HEALTH_BYTES: usize = 256 * 1024;
 const PLACES_BYTES: usize = 128 * 1024;
 const REVISIONS_BYTES: usize = 64 * 1024;
+/// The most bytes of the file of the text of the log.
+const LINES_BYTES: usize = 1024 * 1024;
 /// The most bytes of one answer that the command takes. The largest is the debug report.
 const ANSWER_BYTES: usize = 4 * 1024 * 1024;
 /// The most settings that wait for a restart, and the changes that the command asks for.
@@ -66,32 +69,35 @@ fn names(path: &Path, held: &OwnedFd) -> bool {
 
 /// Ask the server of `state_root` for each part. The configuration came from the path of that root
 /// before this, so the path must name the same directory still. A part that does not read never stops
-/// the others, and after one request with no answer the command asks nothing more.
+/// the others, and after one request with no answer the command asks nothing more. `log_text` asks for
+/// the text of the warnings and errors too.
 pub(super) fn read(
     roots: &Roots,
     state_root: Option<&OwnedFd>,
+    log_text: bool,
     stand_ins: &mut StandIns,
 ) -> Result<Live, String> {
     let Some(state_root) = state_root else {
         // With no state root, no server is shown to be the one of it. This connects and asks nothing.
         return Ok(match answering(roots) {
-            Ok(None) => Live::none("not_connected", "no_server"),
-            _ => Live::none("unknown", "unproven"),
+            Ok(None) => Live::none("not_connected", "no_server", log_text),
+            _ => Live::none("unknown", "unproven", log_text),
         });
     };
     if !names(&roots.state.path, state_root) {
-        return Ok(Live::none("unknown", "other_server"));
+        return Ok(Live::none("unknown", "other_server", log_text));
     }
     match reached(roots, state_root) {
-        Ok(_) => gathered(|path| asked(roots, state_root, path), stand_ins),
-        Err("no_server") => Ok(Live::none("not_connected", "no_server")),
-        Err(why) => Ok(Live::none("unknown", why)),
+        Ok(_) => gathered(|path| asked(roots, state_root, path), log_text, stand_ins),
+        Err("no_server") => Ok(Live::none("not_connected", "no_server", log_text)),
+        Err(why) => Ok(Live::none("unknown", why, log_text)),
     }
 }
 
 /// The parts of a server, with `asked` as one request to it.
 fn gathered(
     mut asked: impl FnMut(&str) -> Result<Value, Why>,
+    log_text: bool,
     stand_ins: &mut StandIns,
 ) -> Result<Live, String> {
     let mut live = Live {
@@ -101,10 +107,24 @@ fn gathered(
         files: Vec::new(),
         missing: Vec::new(),
     };
-    let [version, counted, placed, healthy, revised] = LIVE;
-    match asked("/api/debug-report") {
-        Ok(report) => live.report(&report, stand_ins)?,
-        Err(why) => live.lacks(&[version, counted, placed], why),
+    let [version, counted, placed, _, healthy, revised] = LIVE;
+    let report = match log_text {
+        true => "/api/debug-report?log_text=true",
+        false => "/api/debug-report",
+    };
+    match asked(report) {
+        Ok(report) => {
+            live.report(&report, stand_ins)?;
+            if log_text {
+                live.lines(&report);
+            }
+        }
+        Err(why) => {
+            live.lacks(&[version, counted, placed], why);
+            if log_text {
+                live.lacks(&[LINES], why);
+            }
+        }
     }
     for (part, path) in [
         (healthy, "/api/health"),
@@ -164,14 +184,19 @@ fn asked(roots: &Roots, state_root: &OwnedFd, path: &str) -> Result<Value, Why> 
 }
 
 impl Live {
-    /// No part, each for the reason `why`.
-    pub(super) fn none(server: &'static str, why: Why) -> Self {
+    /// No part, each for the reason `why`. The text of the log is one where the command was asked for
+    /// it.
+    pub(super) fn none(server: &'static str, why: Why, log_text: bool) -> Self {
         Self {
             server,
             version: None,
             revision: None,
             files: Vec::new(),
-            missing: LIVE.map(|part| Missing::new(part, why)).to_vec(),
+            missing: LIVE
+                .into_iter()
+                .filter(|part| log_text || *part != LINES)
+                .map(|part| Missing::new(part, why))
+                .collect(),
         }
     }
 
@@ -231,6 +256,39 @@ impl Live {
         Ok(())
     }
 
+    /// The text of the log in the answer of `GET /api/debug-report?log_text=true`: the newest lines
+    /// that fit, the oldest first, each on one line of the file.
+    fn lines(&mut self, report: &Value) {
+        let texts = report["log_lines"].as_array();
+        let texts = texts.and_then(|texts| texts.iter().map(Value::as_str).collect::<Option<_>>());
+        let before = number(&report["log_lines_left_out"]);
+        let (Some(texts), Some(before)): (Option<Vec<&str>>, _) = (texts, before) else {
+            self.lacks(&[LINES], "damaged");
+            return;
+        };
+        let mut room = LINES_BYTES;
+        let mut kept: Vec<_> = texts
+            .iter()
+            .rev()
+            .map(|text| one_line(text))
+            .map_while(|line| {
+                room = room.checked_sub(line.len())?;
+                Some(line)
+            })
+            .collect();
+        kept.reverse();
+        let left_out = usize::try_from(before).unwrap_or(usize::MAX);
+        let left_out = left_out.saturating_add(texts.len() - kept.len());
+        if left_out > 0 {
+            self.missing.push(Missing {
+                left_out: Some(left_out),
+                ..Missing::new(LINES, "too_large")
+            });
+        }
+        self.files
+            .push(("log-lines.txt", kept.concat().into_bytes()));
+    }
+
     fn health(&mut self, answer: &Value, stand_ins: &mut StandIns) -> Result<(), String> {
         let [.., part, _] = LIVE;
         if !answer["live"].is_boolean() {
@@ -269,6 +327,26 @@ impl Live {
             .push(("revisions.json", lines(&json!({"revisions": rows}))?));
         Ok(())
     }
+}
+
+/// `text` as one line of a file, with its end. A control character shows as its escape, so no text
+/// starts a line of its own or changes the terminal of the reader. So do the two separators of Unicode,
+/// which start a line in many readers, and the marks that turn the direction of the text, which show
+/// one text for another.
+fn one_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len() + 1);
+    for letter in text.chars() {
+        let turns = matches!(
+            letter,
+            '\u{2028}'..='\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        );
+        match letter.is_control() || turns {
+            true => line.extend(letter.escape_default()),
+            false => line.push(letter),
+        }
+    }
+    line.push('\n');
+    line
 }
 
 /// The entries of a list of objects.

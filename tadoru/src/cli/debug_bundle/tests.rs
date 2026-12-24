@@ -90,6 +90,8 @@ fn the_readme_says_what_to_know() {
         "Where there is no saved revision, or where it does not read",
         "null says that the two were not compared",
         "Where manifest.json names bootstrap.toml as unreadable",
+        "log-lines.txt is raw text with no stand-ins",
+        "It is here only where the command had --include-log-text",
         "The end of a certificate shows as its day alone",
         "\"same_revision\" says whether the server ran that revision",
         "revisions.json The newest changes of the configuration: which settings, and no value",
@@ -104,6 +106,7 @@ fn the_readme_says_what_to_know() {
         "health.json",
         "counters.txt",
         "log-places.json",
+        "log-lines.txt",
         "revisions.json",
     ] {
         assert!(README.contains(name), "{name}");

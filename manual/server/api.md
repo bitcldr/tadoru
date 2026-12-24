@@ -107,6 +107,7 @@ the source that logged warnings and errors.
 `tadoru debug-bundle` reads it. The socket alone serves it, and `console_listen` and `api_listen`
 answer 404. The labels of the counters are the real ones, such as the address of an upstream and
 the ID of a zone. A place names a line of the source and never the text that was logged.
+`log_text=true` adds the text of the newest warnings and errors, and never a line of another level.
 
 The places come from the ring of recent lines, so they count no line that newer ones pushed out.
 One read runs at a time for the whole server. Where bytes of an answer still wait for the client
@@ -115,12 +116,14 @@ after 30 seconds, the server drops them and closes the connection.
 Role: operator or admin, or the server's own uid or root on the socket. Those two need no
 credential. Where a request has one, the credential alone counts, so a bad one refuses them too.
 
-This takes no parameters and no body.
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| query | `log_text` | boolean | no | Whether the answer holds `log_lines`, the text of the newest warnings and errors. `false` by default. The text can hold names of accounts, names and addresses of clients and of other servers, such as a forwarder, names of zones and of their records, names that clients asked for, paths, and a secret that stands in a wrong setting. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`DebugReport`](#schema-debugreport) as `application/json` | What runs, on the socket alone. `counters` is absent where `metrics_listen` is off since the start, or where its address did not bind |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | Any query parameter, because this route takes none. Or two session cookies (`two-session-cookies`) |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A query parameter that is not `log_text`, `log_text` given twice, or a value of it that is not `true` or `false`. Or two session cookies (`two-session-cookies`) |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another read of the report runs (`debug-report-busy`), with `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
@@ -6280,6 +6283,8 @@ What a report of a bug holds of the running server.
 | --- | --- | --- | --- |
 | `build` | string | no | The commit of the build, absent where the build did not know it. |
 | `counters` | [`DebugCounters`](#schema-debugcounters) | no | The counters, absent where `metrics_listen` is off since the start, or where its address did not bind. |
+| `log_lines` | array of string | no | The text of the newest warnings and errors of the ring, the oldest first, each as the log wrote it. Only with `log_text=true`, and absent without it. |
+| `log_lines_left_out` | integer | no | The warnings and errors that did not fit in `log_lines`, which are older than the others. Absent where `log_lines` is. |
 | `log_lost` | integer | yes | The lines that never reached the ring since the start. |
 | `log_places` | array of [`LogPlace`](#schema-logplace) | yes | The places in the source that logged the warnings and the errors that the ring of recent lines holds, the one that logged last first. |
 | `log_places_left_out` | integer | yes | The places that did not fit, which logged before the others. |

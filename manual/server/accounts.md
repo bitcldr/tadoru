@@ -109,8 +109,9 @@ paths of files. With `store_names` off, a line at `info` or `warn` names no quer
 `GET /api/debug-report` answers on the socket alone, and `console_listen` and `api_listen` answer
 `404`. It needs an operator or an admin, or the server's own uid or root with no credential. The
 answer holds the counters with their real labels, such as the address of an upstream and the ID of a
-zone. It names the lines of the source that logged a warning or an error, and never the text of the
-log.
+zone. It names the lines of the source that logged a warning or an error. With `log_text=true` it also
+holds the text of those lines, which can name accounts, clients and zones. It holds no line of another
+level.
 
 ## The first administrator
 
