@@ -23,8 +23,10 @@ pub(super) enum Rule {
     Address,
     /// An address, a range or the name of a host.
     AddressOrHost,
-    /// The scheme, the host and the port of a URL, or an address.
+    /// The scheme, the host and the port of a URL.
     Place,
+    /// An address, or a URL as for [`Rule::Place`] with the addresses that it names after it.
+    Forwarder,
     /// A name, by a stand-in of this kind.
     Name(Kind),
     /// How many entries the list has.
@@ -37,7 +39,7 @@ pub(super) enum Rule {
     Out,
 }
 
-const fn row(key: &'static str, rule: Rule) -> Row {
+pub(super) const fn row(key: &'static str, rule: Rule) -> Row {
     Row { key, rule }
 }
 
@@ -129,7 +131,7 @@ pub(super) const NODE: &[Row] = &[
 
 /// `server.toml`.
 pub(super) const SERVER: &[Row] = &[
-    row("forwarders", Rule::Place),
+    row("forwarders", Rule::Forwarder),
     row("resolution", Rule::Word(&["forward", "recurse"])),
     row("root_hints", Rule::Address),
     row("dnssec_validation", Rule::Value),
@@ -198,7 +200,7 @@ pub(super) const SERVER: &[Row] = &[
 /// One `[[forward]]`.
 const FORWARD: &[Row] = &[
     row("suffix", Rule::Name(Kind::Zone)),
-    row("to", Rule::Place),
+    row("to", Rule::Forwarder),
     row("dnssec", Rule::Word(&["validate", "insecure"])),
     row("note", Rule::Out),
     row("rebind_protection", Rule::Value),

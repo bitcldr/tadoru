@@ -40,10 +40,7 @@ impl Shown {
             .iter()
             .find(|known| IpNet::parse(known) == Some(range))
             .map_or_else(
-                || {
-                    let prefix = (!range.is_one_address()).then_some(range.prefix());
-                    Self::StandIn(stand_ins.address(range.address(), prefix))
-                },
+                || Self::StandIn(stand_ins.range(range)),
                 |known| Self::Known(known),
             )
     }
@@ -59,7 +56,7 @@ impl std::fmt::Display for Shown {
 }
 
 /// An address or a range of a list, such as `private4-1:53@device-1`, `private4-2/24` or
-/// `!private4-3`.
+/// `!private4-3`. An address that names its link by a number is `linklocal6-1%device-1:53`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SharedAddress {
     /// The entry starts with `!`, so it takes its range out of a wider one.
@@ -67,6 +64,7 @@ pub struct SharedAddress {
     shown: Shown,
     /// The prefix length of a range that has a stand-in.
     prefix: Option<u8>,
+    scope: Option<StandIn>,
     port: Option<u16>,
     device: Option<StandIn>,
 }
@@ -82,7 +80,7 @@ impl SharedAddress {
             Some((rest, device)) => (rest, Some(device)),
             None => (rest, None),
         };
-        let (range, port) = range_of(rest)?;
+        let (range, scope, port) = range_of(rest)?;
         let shown = Shown::of(range, stand_ins);
         let prefix = match shown {
             Shown::StandIn(_) if !range.is_one_address() => Some(range.prefix()),
@@ -92,23 +90,47 @@ impl SharedAddress {
             denied,
             shown,
             prefix,
+            scope: scope_of(scope, stand_ins),
             port,
             device: device.map(|device| stand_ins.name(Kind::Device, device)),
         })
     }
 }
 
-/// The range of `text` and its port: an address, a range, or an address with a port.
-fn range_of(text: &str) -> Option<(IpNet, Option<u16>)> {
+/// The range of `text`, the number of its link and its port: an address, a range, or an address with
+/// a port. The number of the link is 0 where the text names none, and where the address is IPv4 in
+/// the IPv6 form, because the server sends to an IPv4 address with no link.
+fn range_of(text: &str) -> Option<(IpNet, u32, Option<u16>)> {
     if let Some(range) = IpNet::parse(text) {
-        return Some((range, None));
+        return Some((plain(range)?, 0, None));
     }
-    let address: SocketAddr = text.parse().ok()?;
-    Some((one(address.ip())?, Some(address.port())))
+    // An address with a scope reads with brackets and a port alone.
+    let (address, port) = match text.parse::<SocketAddr>() {
+        Ok(address) => (address, Some(address.port())),
+        Err(_) => (format!("[{text}]:0").parse().ok()?, None),
+    };
+    let scope = match address {
+        SocketAddr::V6(six) if six.ip().to_ipv4_mapped().is_none() => six.scope_id(),
+        _ => 0,
+    };
+    let bits = if address.is_ipv4() { 32 } else { 128 };
+    Some((plain(IpNet::new(address.ip(), bits)?)?, scope, port))
 }
 
-fn one(address: IpAddr) -> Option<IpNet> {
-    IpNet::new(address, if address.is_ipv4() { 32 } else { 128 })
+/// `range` as IPv4 where it is one written in the IPv6 form `::ffff:0:0/96`, because the server
+/// sends to the IPv4 address.
+fn plain(range: IpNet) -> Option<IpNet> {
+    match (range.address(), range.prefix().checked_sub(96)) {
+        (IpAddr::V6(six), Some(prefix)) => match six.to_ipv4_mapped() {
+            Some(four) => IpNet::new(four.into(), prefix),
+            None => Some(range),
+        },
+        _ => Some(range),
+    }
+}
+
+fn scope_of(scope: u32, stand_ins: &mut StandIns) -> Option<StandIn> {
+    (scope != 0).then(|| stand_ins.name(Kind::Scope, &scope.to_string()))
 }
 
 impl std::fmt::Display for SharedAddress {
@@ -117,11 +139,14 @@ impl std::fmt::Display for SharedAddress {
             formatter.write_str("!")?;
         }
         match (self.shown, self.port) {
-            (Shown::Known(text), Some(port)) if text.contains(':') => {
-                write!(formatter, "[{text}]:{port}")?;
-            }
-            (shown, Some(port)) => write!(formatter, "{shown}:{port}")?,
-            (shown, None) => shown.fmt(formatter)?,
+            (Shown::Known(text), Some(_)) if text.contains(':') => write!(formatter, "[{text}]")?,
+            (shown, _) => shown.fmt(formatter)?,
+        }
+        if let Some(scope) = self.scope {
+            write!(formatter, "%{scope}")?;
+        }
+        if let Some(port) = self.port {
+            write!(formatter, ":{port}")?;
         }
         if let Some(prefix) = self.prefix {
             write!(formatter, "/{prefix}")?;
@@ -138,7 +163,7 @@ const SCHEMES: [&str; 7] = ["tcp", "tls", "https", "quic", "h3", "http", "socks5
 
 /// The place of a URL, such as `tls://host-1:853 (public4-1)`: its scheme, its host and its port,
 /// and the addresses that a forwarder names after it. A user, a password, a path and a query can
-/// each hold a secret or an account, so none of them goes out.
+/// each hold a secret or an account, so none of them goes out, and none changes what does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedPlace {
     scheme: &'static str,
@@ -150,11 +175,24 @@ pub struct SharedPlace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Host {
     Name(StandIn),
-    Address(Shown),
+    /// An address, and the number of its link.
+    Address(Shown, Option<StandIn>),
 }
 
 impl SharedPlace {
-    /// The place of `text`, or `None` where it has no scheme.
+    /// The place of the forwarder `text`, with the addresses in the parentheses at its end, or
+    /// `None` where it has no scheme.
+    pub(super) fn of_forwarder(text: &str, stand_ins: &mut StandIns) -> Option<Self> {
+        let place = Self::of(text, stand_ins)?;
+        let addresses = listed(text)
+            .iter()
+            .filter_map(|address| SharedAddress::of(address, stand_ins))
+            .collect();
+        Some(Self { addresses, ..place })
+    }
+
+    /// The place of the URL `text`, or `None` where it has no scheme. It reads no list of
+    /// addresses: parentheses at the end of a URL belong to its path or its query.
     pub(super) fn of(text: &str, stand_ins: &mut StandIns) -> Option<Self> {
         let (scheme, rest) = text.split_once("://")?;
         // The user can hold a space or a `(`, so it goes before the list of addresses is cut off.
@@ -174,18 +212,15 @@ impl SharedPlace {
                 .unwrap_or("other"),
             host,
             port,
-            addresses: listed(rest)
-                .iter()
-                .filter_map(|address| SharedAddress::of(address, stand_ins))
-                .collect(),
+            addresses: Vec::new(),
         })
     }
 }
 
 /// The addresses in the last parentheses of an entry, or none where they hold anything else, as the
 /// end of a path can.
-fn listed(rest: &str) -> Vec<&str> {
-    let inside = rest
+fn listed(forwarder: &str) -> Vec<&str> {
+    let inside = forwarder
         .strip_suffix(')')
         .and_then(|rest| rest.rsplit_once('('))
         .map_or("", |(_, inside)| inside);
@@ -202,8 +237,9 @@ fn host_of(place: &str, stand_ins: &mut StandIns) -> (Host, Option<u16>) {
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix(']'))
         .unwrap_or(place);
-    if let Some((range, port)) = range_of(bare) {
-        return (Host::Address(Shown::of(range, stand_ins)), port);
+    if let Some((range, scope, port)) = range_of(bare) {
+        let shown = Shown::of(range, stand_ins);
+        return (Host::Address(shown, scope_of(scope, stand_ins)), port);
     }
     let (name, port) = match place.rsplit_once(':') {
         Some((name, port)) => (name, port.parse().ok()),
@@ -217,10 +253,15 @@ impl std::fmt::Display for SharedPlace {
         write!(formatter, "{}://", self.scheme)?;
         match self.host {
             Host::Name(name) => name.fmt(formatter)?,
-            Host::Address(Shown::Known(text)) if text.contains(':') => {
-                write!(formatter, "[{text}]")?;
+            Host::Address(shown, scope) => {
+                match shown {
+                    Shown::Known(text) if text.contains(':') => write!(formatter, "[{text}]")?,
+                    shown => shown.fmt(formatter)?,
+                }
+                if let Some(scope) = scope {
+                    write!(formatter, "%{scope}")?;
+                }
             }
-            Host::Address(shown) => shown.fmt(formatter)?,
         }
         if let Some(port) = self.port {
             write!(formatter, ":{port}")?;

@@ -13,8 +13,10 @@ pub(super) enum Kind {
     Zone,
     /// A TSIG key, by its name.
     Key,
-    /// A network device.
+    /// A network device, by its name as it is, because Linux tells the case and the last dot apart.
     Device,
+    /// The number of a network device, as the scope of an IPv6 address holds it.
+    Scope,
 }
 
 impl Kind {
@@ -23,7 +25,7 @@ impl Kind {
             Self::Host => "host",
             Self::Zone => "zone",
             Self::Key => "key",
-            Self::Device => "device",
+            Self::Device | Self::Scope => "device",
         }
     }
 }
@@ -49,7 +51,8 @@ impl std::fmt::Display for StandIn {
 #[derive(Default)]
 pub struct StandIns {
     names: HashMap<(Kind, String), StandIn>,
-    addresses: HashMap<IpAddr, StandIn>,
+    /// An address is the range of itself alone.
+    ranges: HashMap<(IpAddr, u8), StandIn>,
     /// The last number of each label.
     last: HashMap<&'static str, u32>,
 }
@@ -60,15 +63,19 @@ impl std::fmt::Debug for StandIns {
         formatter
             .debug_struct("StandIns")
             .field("names", &self.names.len())
-            .field("addresses", &self.addresses.len())
+            .field("ranges", &self.ranges.len())
             .finish()
     }
 }
 
 impl StandIns {
-    /// The stand-in of `name`, whatever its case and with or without its last dot.
+    /// The stand-in of `name`. A name of the DNS is the same in any case, and with or without its
+    /// last dot.
     pub(super) fn name(&mut self, kind: Kind, name: &str) -> StandIn {
-        let name = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
+        let name = match kind {
+            Kind::Device | Kind::Scope => name.to_owned(),
+            _ => name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase(),
+        };
         let last = &mut self.last;
         *self
             .names
@@ -76,14 +83,14 @@ impl StandIns {
             .or_insert_with(|| next(last, kind.label()))
     }
 
-    /// The stand-in of `address`, or of the range of `prefix` bits that starts there. An address
-    /// and a range with the same start have one stand-in, and the label is that of the first one.
-    pub(super) fn address(&mut self, address: IpAddr, prefix: Option<u8>) -> StandIn {
+    /// The stand-in of `range`. Two ranges with the same start have two, and so do a range and the
+    /// address that it starts with, because the length of the range could give the address away.
+    pub(super) fn range(&mut self, range: IpNet) -> StandIn {
         let last = &mut self.last;
         *self
-            .addresses
-            .entry(address)
-            .or_insert_with(|| next(last, class_of(address, prefix)))
+            .ranges
+            .entry((range.address(), range.prefix()))
+            .or_insert_with(|| next(last, class_of(range)))
     }
 }
 
@@ -108,15 +115,15 @@ const CLASSES: [(&str, &str); 8] = [
     ("fc00::/7", "private6"),
 ];
 
-/// The label of `address`. A range that reaches outside the class of its first address is public.
-fn class_of(address: IpAddr, prefix: Option<u8>) -> &'static str {
-    let inside = |range: &str| {
-        IpNet::parse(range).is_some_and(|range| {
-            range.contains(address) && prefix.is_none_or(|prefix| prefix >= range.prefix())
+/// The label of `range`. A range that reaches outside the class of its first address is public.
+fn class_of(range: IpNet) -> &'static str {
+    let inside = |class: &str| {
+        IpNet::parse(class).is_some_and(|class| {
+            class.contains(range.address()) && range.prefix() >= class.prefix()
         })
     };
     CLASSES.iter().find(|(range, _)| inside(range)).map_or(
-        match address {
+        match range.address() {
             IpAddr::V4(_) => "public4",
             IpAddr::V6(_) => "public6",
         },

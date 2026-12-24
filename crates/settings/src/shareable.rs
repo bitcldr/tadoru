@@ -7,6 +7,9 @@
 //! module or a [`StandIn`]. So a password or a name that somebody wrote in any setting stays out,
 //! whatever the setting holds.
 //!
+//! A key that is no setting makes the server refuse the file, so none of its settings goes out. The
+//! count of the keys with no row is of settings alone, which a test holds at none.
+//!
 //! It covers `node.toml` and `server.toml`.
 
 use std::path::Path;
@@ -57,8 +60,7 @@ impl SharedTable {
         &self.settings
     }
 
-    /// How many keys of this table have no row. A key can be a pasted secret, so the count alone
-    /// goes out.
+    /// How many settings of this table have no row. Their names stay out.
     pub fn unlisted(&self) -> usize {
         self.unlisted
     }
@@ -187,7 +189,8 @@ fn shared_text(rule: Rule, text: &str, stand_ins: &mut StandIns) -> Option<Share
             Some(address) => Shared::Address(address),
             None => Shared::Name(stand_ins.name(Kind::Host, text)),
         }),
-        Rule::Place => match SharedPlace::of(text, stand_ins) {
+        Rule::Place => SharedPlace::of(text, stand_ins).map(Shared::Place),
+        Rule::Forwarder => match SharedPlace::of_forwarder(text, stand_ins) {
             Some(place) => Some(Shared::Place(place)),
             None => SharedAddress::of(text, stand_ins).map(Shared::Address),
         },
