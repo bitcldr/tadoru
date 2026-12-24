@@ -3202,7 +3202,7 @@ pub const MAX_FILES: usize = 2_000;
 /// How many files a set that is already recorded may hold, as the walk, a start, a recovery and the
 /// read-back of a stage read it, and as a restore takes a set that the record of its archive holds.
 /// An older build admitted 10,000, and a server that runs such a set must still start.
-const MAX_FILES_READ: usize = 10_000;
+pub(crate) const MAX_FILES_READ: usize = 10_000;
 
 /// How large it may be in total: 256 MiB. A command and a start read a generation into memory
 /// whole, so this is a bound on memory. It holds one million records of about 50 octets each, with

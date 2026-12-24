@@ -13,6 +13,7 @@ pub mod auth;
 pub mod auth_lock;
 pub mod backup;
 pub mod control;
+pub mod debug_archive;
 pub use sqlite_base::error;
 mod flock;
 /// How a database is opened and migrated.

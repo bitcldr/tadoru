@@ -22,6 +22,7 @@ pub(crate) mod atomic;
 pub mod command;
 pub mod gate;
 pub mod generation;
+pub mod known_files;
 pub mod projected;
 pub mod roots;
 pub mod telemetry;
