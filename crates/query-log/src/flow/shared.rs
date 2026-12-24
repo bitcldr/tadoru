@@ -301,6 +301,9 @@ pub(crate) struct Shared {
     /// The time of the item that the intake took off the queue, until the shared state or the
     /// open rows of the intake hold it. A panic in between leaves it there.
     pub(crate) in_hand: Marks,
+    /// The least and the largest time of the open rows of the intake, until the shared state holds
+    /// them: a panic of the writer finds them there.
+    pub(crate) in_open: Marks,
     /// The writer has not passed the start of its run yet.
     pub(crate) starting: AtomicBool,
     /// A seal of the rollups waits: the intake drops each item as the store is full.
@@ -669,6 +672,7 @@ impl Shared {
             panicked: OnceLock::new(),
             taken: Marks::default(),
             in_hand: Marks::default(),
+            in_open: Marks::default(),
             starting: AtomicBool::new(true),
             seal_waits: AtomicBool::new(false),
             no_room: AtomicBool::new(false),

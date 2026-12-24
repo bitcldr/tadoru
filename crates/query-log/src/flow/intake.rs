@@ -349,6 +349,8 @@ impl Intake {
         self.open.taken.get_or_insert(now);
         self.open.bytes += bytes;
         self.open.encoded += row.encoded_bytes();
+        // The marks take the time before `in_hand` lets it go, so it is in one of them always.
+        shared.in_open.widen(row.at(), row.at());
         self.open.rows.push(row);
         #[cfg(test)]
         shared
@@ -461,6 +463,9 @@ fn publish(open: &mut Open, shared: &Shared, state: &mut State) {
         bytes: open.bytes,
         taken: open.taken.unwrap_or_default(),
     }));
+    // The state holds the rows now, under its lock: a read of the marks that finds none here
+    // finds the rows once it takes the lock.
+    shared.in_open.set(None);
     shared.publish(state);
     #[cfg(test)]
     shared.open_rows.store(0, Ordering::Release);

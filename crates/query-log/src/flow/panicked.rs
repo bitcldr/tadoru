@@ -4,11 +4,12 @@
 //! so a read of that time knows that it is not whole.
 //!
 //! The least time is the least of the last row that the log holds and of the times that the flow
-//! tracks: the marks of the writer, with the least and the largest time of what a flush took out
-//! of the shared state, the time of the item in the hand of the intake, and the times of what the
-//! shared state holds. A panic never leaves a mark half changed. A loss after the first gap, of a
-//! time before it, gets one more gap at the stop, which ends where the first one begins. The
-//! second gap ends at the stop, or at the largest time of a loss where that is later.
+//! tracks: the marks of the writer, with the least and the largest time of what a flush took out of
+//! the shared state, the time of the item in the hand of the intake, the times of its open rows,
+//! and the times of what the shared state holds. A panic never leaves a mark half changed. A loss
+//! after the first gap, of a time before it, gets one more gap at the stop, which ends where the
+//! first one begins. The second gap ends at the stop, or at the largest time of a loss where that
+//! is later.
 //!
 //! The writer writes the gaps where it still runs: after a panic of the intake, and after a panic
 //! of its own, which it catches. It trusts nothing that it held, as a panic can leave it half
@@ -162,13 +163,22 @@ struct Recovered {
 }
 
 /// The least and the largest time of what can still be lost, as the flow holds it in memory: the
-/// marks of what the writer took, the item in the hand of the intake, the rows that no sync
-/// covers, the rows with no id, the hours of the count groups, and the drops of the slots.
+/// marks of what the writer took, the item in the hand of the intake, its open rows, the rows that
+/// no sync covers, the rows with no id, the hours of the count groups, and the drops of the slots.
+///
+/// The intake moves an item from its hand to its open rows, and from there to the shared state.
+/// It notes the new place before it clears the old one. The reads here go in the same order, so an
+/// item that moves meanwhile is in one of them. An item that the intake takes off the queue after
+/// the read of its hand can be missing here: its time gets a gap at the stop.
 fn tracked(shared: &Shared) -> Option<(i64, i64)> {
-    let marks = [shared.taken.get(), shared.in_hand.get()]
-        .into_iter()
-        .flatten()
-        .flat_map(|(least, most)| [least, most]);
+    let marks = [
+        shared.taken.get(),
+        shared.in_hand.get(),
+        shared.in_open.get(),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(|(least, most)| [least, most]);
     let state = shared.lock();
     let synced = state.synced.unwrap_or(0);
     let rows = state

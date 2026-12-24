@@ -37,6 +37,15 @@ fn whole(run: &Run, from: i64, to: i64) -> bool {
         .all(|(first, last)| last < from || first > to)
 }
 
+/// Wait until the writer has no turn due at the clock of now. The rows of a flush are on the disk
+/// before its sync, so a panic that a test sets at once can come in that same flush.
+fn writer_past_its_flush(run: &Run) {
+    let now = run.clock.mono();
+    until("the writer past its flush", || {
+        run.clock.writer_waits() >= now
+    });
+}
+
 /// Break: a panic of the intake in a run closes the queue and nothing more, so the writes go on
 /// with no gap, and each send after it counts only as a query of a log that is off.
 #[test]
@@ -560,6 +569,7 @@ fn a_writer_that_panics_while_the_intake_holds_a_late_row_begins_the_gap_at_it()
     send(&run, 0, 5, NOW + 5_000);
     taken(&run);
     run.flush_until("the rows on the disk", |_| run.ids_on_disk().len() == 5);
+    writer_past_its_flush(&run);
     // The intake holds the late row in its hand until the writer wrote the first gap.
     {
         let of = Arc::downgrade(&shared);
@@ -579,6 +589,87 @@ fn a_writer_that_panics_while_the_intake_holds_a_late_row_begins_the_gap_at_it()
     run.step(FLUSH_EVERY);
     until("the gap of the panic", || panic_gaps(&run).len() == 1);
     assert_eq!(panic_gaps(&run)[0].0, NOW);
+    assert!(run.stop());
+}
+
+/// The writer panics while two late rows wait in the open rows of the intake, as the intake is late
+/// at its tick, and the process ends with no time for a stop. The rows are lost, and the first gap
+/// begins at the older one, which came second, as no later gap begins before it. Breaks: the writer
+/// reads no open row of the intake after a panic of its own, so the time of the rows reads as whole
+/// after the next start. The marks keep the time of the first open row alone.
+#[test]
+fn a_writer_that_panics_while_the_intake_keeps_a_late_row_open_begins_the_gap_at_it() {
+    let mut run = Run::started();
+    let shared = Arc::clone(run.flow().shared());
+    send(&run, 0, 5, NOW + 5_000);
+    taken(&run);
+    run.flush_until("the rows on the disk", |_| run.ids_on_disk().len() == 5);
+    writer_past_its_flush(&run);
+    // Once the intake kept the two late rows, the sixth and the seventh, it waits before its next
+    // tick until the writer wrote the first gap.
+    let turns = Arc::new(AtomicUsize::new(0));
+    let holds = Arc::new(AtomicBool::new(false));
+    {
+        let (of, turns) = (Arc::downgrade(&shared), Arc::clone(&turns));
+        let holds = Arc::clone(&holds);
+        shared.before_wait.every(move || {
+            turns.fetch_add(1, Ordering::SeqCst);
+            if let Some(shared) = of.upgrade()
+                && shared.handled.load(Ordering::SeqCst) == 7
+            {
+                holds.store(true, Ordering::SeqCst);
+                until("the first gap", || shared.recovered.load(Ordering::Acquire));
+            }
+        });
+    }
+    // The clock stays still from here. A whole turn of the intake takes a tick that is due, so no
+    // tick publishes a late row.
+    let seen = turns.load(Ordering::SeqCst);
+    until("a whole turn of the intake", || {
+        turns.load(Ordering::SeqCst) >= seen + 2
+    });
+    shared
+        .before_sync
+        .set(|| panic!("the writer panics in its flush"));
+    // The older row comes second, so the marks move down for it.
+    send(&run, 5, 1, NOW + 2_000);
+    send(&run, 6, 1, NOW);
+    until("the intake past its tick", || holds.load(Ordering::SeqCst));
+    assert_eq!(shared.open_rows.load(Ordering::Acquire), 2);
+    run.step(FLUSH_EVERY);
+    until("the gap of the panic", || panic_gaps(&run).len() == 1);
+    assert_eq!(panic_gaps(&run)[0].0, NOW);
+    // The process ends before the stop has time for a gap.
+    run.flow.take().unwrap().stop(Duration::ZERO);
+    released(shared);
+    run.step(Duration::from_secs(30));
+    run.start(free());
+    run.until_started();
+    assert_eq!(run.ids_on_disk().len(), 5, "a late row is on the disk");
+    assert!(!whole(&run, NOW, NOW));
+    assert!(run.stop());
+}
+
+/// The first gap of a panic says no more than the panic can lose: it begins at the last row on the
+/// disk, not at an older row that a sync covered. Break: the marks of the open rows of the intake
+/// stay once the shared state holds the rows.
+#[test]
+fn the_first_gap_of_a_panic_begins_at_no_row_that_an_earlier_sync_covered() {
+    let mut run = Run::started();
+    let shared = Arc::clone(run.flow().shared());
+    for (from, at) in [(0, NOW), (5, NOW + 5_000)] {
+        send(&run, from, 5, at);
+        taken(&run);
+        shown(&run, 5);
+        run.flush_until("the rows synced", |flow| {
+            flow.snapshot().waiting().count() == 0 && shared.taken.get().is_none()
+        });
+    }
+    shared
+        .before_wait
+        .set(|| panic!("the intake panics in a run"));
+    until("the gap of the panic", || panic_gaps(&run).len() == 1);
+    assert_eq!(panic_gaps(&run)[0].0, NOW + 5_000);
     assert!(run.stop());
 }
 
