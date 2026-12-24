@@ -26,6 +26,8 @@ mod lists_by_url;
 mod publisher;
 #[path = "whole_server/server.rs"]
 mod server;
+#[path = "whole_server/signed.rs"]
+mod signed;
 #[path = "whole_server/transports.rs"]
 mod transports;
 #[path = "whole_server/upstream.rs"]

@@ -9,7 +9,9 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use dns_proto::{Class, Message, MessageKind, Name, Opcode, Question, RData, Rcode, RecordType};
+use dns_proto::{
+    Class, Flags, Message, MessageKind, Name, Opcode, Question, RData, Rcode, RecordType,
+};
 
 use crate::authority::Authority;
 use crate::common;
@@ -226,6 +228,13 @@ impl Root {
         address
     }
 
+    /// Trust the root keys of `anchor`, the text of a `trust-anchors.toml`.
+    pub fn anchor(&self, anchor: &str) {
+        let state = self.node.state();
+        std::fs::create_dir_all(&state).expect("the state root can be made");
+        std::fs::write(state.join("trust-anchors.toml"), anchor).expect("the anchor file");
+    }
+
     /// Name a new certificate of `authority` in `node.toml`.
     pub fn certify(&self, authority: &Authority) {
         let (chain, key) = authority.files(self.dir.path());
@@ -321,6 +330,18 @@ impl Whole<'_> {
         name: &str,
         qtype: RecordType,
     ) -> Message<'static> {
+        self.ask_with(|flags| flags, client, over, name, qtype)
+    }
+
+    /// [`Whole::ask_from`] with the flags that `flags` makes of a query with RD set.
+    pub fn ask_with(
+        &self,
+        flags: impl Fn(Flags) -> Flags,
+        client: Ipv4Addr,
+        over: Over,
+        name: &str,
+        qtype: RecordType,
+    ) -> Message<'static> {
         let question = Question {
             name: Name::from_text(name).expect("a name of the test"),
             qtype,
@@ -333,7 +354,7 @@ impl Whole<'_> {
             Over::Https | Over::Quic | Over::Http3 => 0,
         };
         let mut query = Message::query(id, Opcode::QUERY, question);
-        query.flags = query.flags.with_recursion_desired(true);
+        query.flags = flags(query.flags.with_recursion_desired(true));
         let mut wire = Vec::new();
         query.write(&mut wire).expect("the query writes");
         let deadline = self.within(ANSWER);
