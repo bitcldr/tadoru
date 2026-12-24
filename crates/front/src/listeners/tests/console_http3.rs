@@ -340,6 +340,43 @@ async fn a_new_certificate_serves_the_next_handshake_of_the_udp_door() {
     );
 }
 
+/// New certificate files at the same paths serve on the next handshake of the UDP door and of the
+/// TCP door after one look of the watch, with no new revision. Break: a watch that gives the new
+/// certificate to the TCP door alone.
+#[tokio::test]
+async fn new_certificate_files_serve_the_udp_door_after_one_look_of_the_watch() {
+    let (listeners, _stopping) = Listeners::new(
+        1232,
+        tokio::runtime::Handle::current(),
+        std::env::temp_dir(),
+        crate::secrets::SecretBook::unset(),
+    );
+    let service = DnsService::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (chain, key) = placed_pair(dir.path(), 0);
+    let (new_chain, new_key) = placed_pair(dir.path(), 1);
+    let door = free_address();
+    let (_state_dir, state) = api_state();
+    listeners.serve_doors(state);
+    let snapshot = doors_over_http3(1, free_address(), (&[], &[door]), true, &[], (&chain, &key));
+    apply(&listeners, &snapshot, &service);
+    let live = settings::Live::new(snapshot);
+    let leaves = async || {
+        let (status, udp) = read_over_http3(door, "/api/server").await.unwrap();
+        assert_eq!(status, 200);
+        (udp, read_server(door).await.unwrap().1)
+    };
+    assert_eq!(leaves().await, (made(0).leaf.clone(), made(0).leaf.clone()));
+
+    std::fs::rename(new_key, key).unwrap();
+    std::fs::rename(new_chain, chain).unwrap();
+    assert_eq!(
+        listeners.watch_certificate(&live, watch::Look::Metadata),
+        watch::Watched::Served
+    );
+    assert_eq!(leaves().await, (made(1).leaf.clone(), made(1).leaf.clone()));
+}
+
 /// A ticket of DoH3 opens nothing on a UDP door of the same certificate, though both speak `h3`
 /// with the same name: the doors have a ticketer of their own. The control: a
 /// ticket of the door resumes on it. One store and one verifier serve both clients, because
