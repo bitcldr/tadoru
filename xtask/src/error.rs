@@ -799,6 +799,11 @@ pub enum Error {
     )]
     Statement { path: PathBuf, detail: String },
 
+    #[error(
+        "the final stage needs the two bundles of the attestation steps, --files and --image, and publishes nothing without them"
+    )]
+    StatementsMissing,
+
     #[error("the attestation bundle {path} is not a regular file of at most 4 MiB")]
     StatementNotFile { path: PathBuf },
 

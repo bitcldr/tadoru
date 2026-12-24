@@ -11,6 +11,7 @@ use crate::error::Error;
 use crate::plan::Plan;
 use crate::publication::{Expected, ImageTag, On, Step, UPLOADED, decide, verify};
 use crate::publish::write::{self, Sent};
+use crate::statement::{self, Bundles};
 
 /// The two stages of `release publish`. Between them, the attestation steps of the workflow run, so
 /// nothing is public before its statements exist.
@@ -32,6 +33,8 @@ pub struct Job<'j> {
     /// A private directory for the request files of the writes.
     pub requests: &'j Path,
     pub stage: Stage,
+    /// The two bundles of the attestation steps, which the final stage needs.
+    pub bundles: Option<Bundles<'j>>,
 }
 
 /// How a stage ended with success.
@@ -46,6 +49,11 @@ pub enum Done {
 /// Runs the stage of `job`.
 pub fn publish(reader: &mut Reader<'_, '_>, job: &Job<'_>) -> Result<Done, Error> {
     let plan = job.plan;
+    // Before any request: what this stage makes public has its two statements, of these bytes.
+    if job.stage == Stage::Final {
+        let bundles = job.bundles.as_ref().ok_or(Error::StatementsMissing)?;
+        statement::check_bundles(plan, job.expected, job.repository, bundles)?;
+    }
     let mut observation = reader.observe(reader.budget.first, |_| Outcome::Accept)?;
     let mut written: Vec<Step> = Vec::new();
     loop {
@@ -405,6 +413,28 @@ mod tests {
         expected: &Expected,
         stage: Stage,
     ) -> (Option<Result<Done, Error>>, Hub) {
+        let [files, image] = ["files.bundle", "image.bundle"].map(|name| dir.path().join(name));
+        let wants = statement::wants(plan, expected, REPO).expect("the statements");
+        for (path, want) in [&files, &image].into_iter().zip(&wants) {
+            let bundle = statement::testing::bundle(&statement::testing::statement(want));
+            std::fs::write(path, bundle).expect("a bundle");
+        }
+        let bundles = (stage == Stage::Final).then_some(Bundles {
+            files: &files,
+            image: &image,
+        });
+        stage_with(hub, plan, dir, expected, stage, bundles)
+    }
+
+    /// As `stage`, with the bundles that the caller gives.
+    fn stage_with(
+        hub: Hub,
+        plan: &Plan,
+        dir: &tempfile::TempDir,
+        expected: &Expected,
+        stage: Stage,
+        bundles: Option<Bundles<'_>>,
+    ) -> (Option<Result<Done, Error>>, Hub) {
         let requests = dir.path().join("requests");
         let job = Job {
             plan,
@@ -413,6 +443,7 @@ mod tests {
             payload: dir.path(),
             requests: &requests,
             stage,
+            bundles,
         };
         let (found, hub, _) = run_in(hub, plan, |reader| publish(reader, &job));
         (found, hub)
@@ -430,6 +461,62 @@ mod tests {
             Some(Ok(_)) => stage(hub, plan, dir, expected, Stage::Final),
             other => (other, hub),
         }
+    }
+
+    /// The final stage makes no request where a bundle is missing, or names other bytes or another
+    /// commit than the ones that it publishes.
+    #[test]
+    fn the_final_stage_asks_nothing_without_the_two_statements_of_its_bytes() {
+        use crate::statement::testing::{bundle, statement as text};
+        let (dir, expected) = payload(VERSION);
+        let plan = plan();
+        let (found, hub) = stage(tagged(), &plan, &dir, &expected, Stage::Draft);
+        assert!(found.is_some_and(|found| found.is_ok()));
+        let write = |name: &str, bytes: Vec<u8>| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).expect("a bundle");
+            path
+        };
+        let good = || statement::wants(&plan, &expected, REPO).expect("the statements");
+        let [files, image] = good();
+        let files_path = write("good-files", bundle(&text(&files)));
+        let image_path = write("good-image", bundle(&text(&image)));
+        let [mut files, mut image] = good();
+        files.subjects[0].sha256 = "0".repeat(64);
+        image.commit = "4444444444444444444444444444444444444444";
+        let other_bytes = write("other-bytes", bundle(&text(&files)));
+        let other_commit = write("other-commit", bundle(&text(&image)));
+        let none = dir.path().join("none");
+        let before = words(&hub).len();
+        let mut hub = hub;
+        for (case, bundles) in [
+            ("no bundles", None),
+            ("no bundle of the image", Some((&files_path, &none))),
+            ("other bytes", Some((&other_bytes, &image_path))),
+            ("another commit", Some((&files_path, &other_commit))),
+            ("swapped", Some((&image_path, &files_path))),
+        ] {
+            let bundles = bundles.map(|(files, image)| Bundles { files, image });
+            let (found, after) = stage_with(hub, &plan, &dir, &expected, Stage::Final, bundles);
+            hub = after;
+            assert!(
+                matches!(
+                    &found,
+                    Some(Err(Error::StatementsMissing
+                        | Error::Statement { .. }
+                        | Error::StatementFile { .. }))
+                ),
+                "{case}: {found:?}"
+            );
+            assert_eq!(words(&hub).len(), before, "{case}: a request");
+        }
+        // The same draft with its two bundles is published.
+        let bundles = Bundles {
+            files: &files_path,
+            image: &image_path,
+        };
+        let (found, _) = stage_with(hub, &plan, &dir, &expected, Stage::Final, Some(bundles));
+        verified(found);
     }
 
     /// The writes that the hub saw, by their words.

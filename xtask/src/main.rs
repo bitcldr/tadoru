@@ -186,7 +186,8 @@ enum Release {
     /// any read of GitHub. Then it reads GitHub and the registry, decides, and writes one step at
     /// a time: the draft stage makes the draft and its assets, and the final stage pushes the
     /// image, publishes and checks the release. The attestation steps of the workflow run between
-    /// the two stages, so nothing is public before its statements exist. It reads
+    /// the two stages, so nothing is public before its statements exist: the final stage takes
+    /// their two bundles, and holds each to the bytes that it publishes before any request. It reads
     /// GITHUB_REPOSITORY, GITHUB_EVENT_NAME, GITHUB_RUN_ID, GITHUB_RUN_NUMBER and GITHUB_REF. gh
     /// reads GH_TOKEN, and skopeo the login in its auth file. The final stage prints `verified=<tag>` after the check.
     Publish {
@@ -204,14 +205,21 @@ enum Release {
         /// The digest of the image, `sha256:<hex>`, that the build job gave as a job output.
         #[arg(long)]
         image_digest: String,
+        /// The bundle of the statement of the files. The final stage needs it, and the draft
+        /// stage does not read it.
+        #[arg(long, required_if_eq("stage", "final"))]
+        files: Option<PathBuf>,
+        /// The bundle of the statement of the image, as --files.
+        #[arg(long, required_if_eq("stage", "final"))]
+        image: Option<PathBuf>,
     },
     /// Check the two provenance statements of a release before the final stage of publish. Each
     /// bundle, as the attestation step wrote it, must hold one in-toto statement of SLSA
     /// provenance v1 whose subjects are exactly the expected names and SHA-256 digests, and that
     /// names the planned commit, the tag of the run and .github/workflows/release.yml of
     /// GITHUB_REPOSITORY. The files are the archives of the plan, tadoru-install.sh and
-    /// SHA256SUMS, with the sums that SHA256SUMS of the payload gives, held to --sums. The image is the image of
-    /// the plan by --image-digest. It reads the same variables as check-plan, checks no signature
+    /// SHA256SUMS, with the sums that SHA256SUMS of the payload gives, held to --sums. The image is
+    /// the image of the plan by --image-digest. It reads the same variables as check-plan, checks no signature
     /// and makes no request. It prints each statement with its commit and its subjects.
     CheckStatements {
         /// The plan.json of the plan job.
@@ -293,7 +301,15 @@ fn main() -> ExitCode {
             payload,
             sums,
             image_digest,
-        }) => release_publish(stage, &plan, &payload, &sums, &image_digest),
+            files,
+            image,
+        }) => {
+            let bundles = files
+                .as_deref()
+                .zip(image.as_deref())
+                .map(|(files, image)| statement::Bundles { files, image });
+            release_publish(stage, &plan, &payload, &sums, &image_digest, bundles)
+        }
         Command::Release(Release::CheckStatements {
             plan,
             payload,
@@ -489,6 +505,7 @@ fn release_publish(
     payload_dir: &Path,
     sums: &str,
     image_digest: &str,
+    bundles: Option<statement::Bundles<'_>>,
 ) -> Result<(), Error> {
     use publish::flow::{self, Done, Job};
     let repository = variable("GITHUB_REPOSITORY")?;
@@ -549,6 +566,7 @@ fn release_publish(
         payload: &copy,
         requests: &requests,
         stage,
+        bundles,
     };
     match flow::publish(&mut reader, &job)? {
         Done::Drafted { next } => println!("next={next}"),

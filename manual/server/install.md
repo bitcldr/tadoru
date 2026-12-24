@@ -286,8 +286,8 @@ read it, compare it, and use it again for the removal.
 `SHA256SUMS` proves that a download is whole, not who made it. GitHub also keeps build provenance
 statements for each release, with the attestations of the repository: one for the archives,
 `tadoru-install.sh` and `SHA256SUMS`, and one for the image. They are not files of the release. A
-statement says that the release workflow of this repository built those bytes, from the commit that
-it names. A release made before the statements has none, and the check fails for it.
+statement is the word of a run of the release workflow of this repository, at the commit that it
+names, about those bytes. A release made before the statements has none, and the check fails for it.
 
 Check a file of the release with `gh`, the command line of GitHub, after `gh auth login`. The check
 names the tag of the release and its commit:
@@ -307,9 +307,10 @@ gh attestation verify oci://ghcr.io/bitcldr/tadoru:0.2.0 -R bitcldr/tadoru \
   --source-ref refs/tags/v0.2.0 --source-digest "$commit"
 ```
 
-Each command must end with exit code 0. If one fails, do not install the file. A statement proves
-which workflow and commit built the bytes. It does not prove that the maintainer approved the
-release, because a workflow that a pushed tag changed makes statements too.
+Each command must end with exit code 0. If one fails, do not install the file. The first command
+takes the commit from the tag, so the check holds a file to the tag. To hold it to a commit that you
+read yourself, set `commit` to that commit. A statement does not prove that the maintainer approved
+the release, because a workflow that a pushed tag changed makes statements too.
 
 ### Make a release
 

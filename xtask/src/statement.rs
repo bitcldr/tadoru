@@ -3,9 +3,10 @@
 //! its DSSE envelope, and holds it to the release: its subjects are exactly the expected names and
 //! SHA-256 digests, and it names the planned commit, the tag of the run and the release workflow.
 //!
-//! It does not check the signature of the bundle. GitHub made the bundle in this job, and a user
-//! checks the signature with `gh attestation verify`. What this check proves is that the statement
-//! that GitHub keeps names the bytes and the commit of this release, and no others.
+//! It reads the bundle that the action wrote in this job, checks no signature of it, and asks
+//! GitHub nothing. So it proves that this bundle names the bytes and the commit of this release, and
+//! no others. It does not prove that GitHub keeps it. A user checks the signature and what GitHub
+//! keeps with `gh attestation verify`.
 
 use std::io::Read;
 use std::path::Path;
@@ -133,7 +134,18 @@ pub fn check_release<'p>(
     }
     let digest = Digest::try_from(image_digest.to_owned())?;
     let expected = payload::expected(dir, &plan.version, plan.macos, sums, digest)?;
-    let [files, image] = wants(plan, &expected, repository)?;
+    check_bundles(plan, &expected, repository, bundles)
+}
+
+/// Each bundle held to its own statement of the release of `plan`, whose bytes are `expected`. The
+/// final stage of the publication calls it with the bytes that it is about to publish.
+pub fn check_bundles<'p>(
+    plan: &'p Plan,
+    expected: &Expected,
+    repository: &str,
+    bundles: &Bundles<'_>,
+) -> Result<[(Want<'p>, Vec<Subject>); 2], Error> {
+    let [files, image] = wants(plan, expected, repository)?;
     let found_files = check_file(bundles.files, &files)?;
     let found_image = check_file(bundles.image, &image)?;
     Ok([(files, found_files), (image, found_image)])
@@ -347,11 +359,65 @@ fn read(path: &Path) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
+/// Bundles for the tests of this module and of the publication.
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+pub mod testing {
+    use serde_json::json;
+
+    use super::*;
+
+    /// The statement of `want`, in the form of the provenance of GitHub.
+    pub fn statement(want: &Want<'_>) -> Value {
+        let subjects: Vec<Value> = want
+            .subjects
+            .iter()
+            .map(|subject| json!({ "name": subject.name, "digest": { "sha256": subject.sha256 } }))
+            .collect();
+        json!({
+            "_type": STATEMENT_TYPE,
+            "subject": subjects,
+            "predicateType": PREDICATE_TYPE,
+            "predicate": {
+                "buildDefinition": {
+                    "buildType": "https://actions.github.io/buildtypes/workflow/v1",
+                    "externalParameters": { "workflow": {
+                        "ref": want.git_ref,
+                        "repository": want.repository,
+                        "path": WORKFLOW,
+                    } },
+                    "resolvedDependencies": [{
+                        "uri": format!("git+{}@{}", want.repository, want.git_ref),
+                        "digest": { "gitCommit": want.commit },
+                    }],
+                },
+                "runDetails": { "builder": {
+                    "id": format!("{}/{WORKFLOW}@{}", want.repository, want.git_ref),
+                } },
+            },
+        })
+    }
+
+    /// A bundle whose envelope holds `statement`.
+    pub fn bundle(statement: &Value) -> Vec<u8> {
+        let payload = base64::engine::general_purpose::STANDARD
+            .encode(serde_json::to_vec(statement).expect("json"));
+        serde_json::to_vec(&json!({
+            "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+            "verificationMaterial": { "certificate": { "rawBytes": "MIIB" }, "tlogEntries": [] },
+            "dsseEnvelope": { "payload": payload, "payloadType": PAYLOAD_TYPE,
+                "signatures": [{ "sig": "MEUCIQ" }] },
+        }))
+        .expect("json")
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
     use serde_json::json;
 
+    use super::testing::bundle;
     use super::*;
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -383,43 +449,10 @@ mod tests {
 
     /// The statement of `subjects`, in the form of the provenance of GitHub.
     fn statement(subjects: &[Subject]) -> Value {
-        let subjects: Vec<Value> = subjects
-            .iter()
-            .map(|subject| json!({ "name": subject.name, "digest": { "sha256": subject.sha256 } }))
-            .collect();
-        json!({
-            "_type": STATEMENT_TYPE,
-            "subject": subjects,
-            "predicateType": PREDICATE_TYPE,
-            "predicate": {
-                "buildDefinition": {
-                    "buildType": "https://actions.github.io/buildtypes/workflow/v1",
-                    "externalParameters": { "workflow": {
-                        "ref": "refs/tags/v0.2.0",
-                        "repository": "https://github.com/bitcldr/tadoru",
-                        "path": WORKFLOW,
-                    } },
-                    "resolvedDependencies": [{
-                        "uri": "git+https://github.com/bitcldr/tadoru@refs/tags/v0.2.0",
-                        "digest": { "gitCommit": SHA },
-                    }],
-                },
-                "runDetails": { "builder": { "id": "https://github.com/bitcldr/tadoru/.github/workflows/release.yml@refs/tags/v0.2.0" } },
-            },
+        testing::statement(&Want {
+            subjects: subjects.to_vec(),
+            ..want()
         })
-    }
-
-    /// A bundle whose envelope holds `statement`.
-    fn bundle(statement: &Value) -> Vec<u8> {
-        let payload = base64::engine::general_purpose::STANDARD
-            .encode(serde_json::to_vec(statement).expect("json"));
-        serde_json::to_vec(&json!({
-            "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
-            "verificationMaterial": { "certificate": { "rawBytes": "MIIB" }, "tlogEntries": [] },
-            "dsseEnvelope": { "payload": payload, "payloadType": PAYLOAD_TYPE,
-                "signatures": [{ "sig": "MEUCIQ" }] },
-        }))
-        .expect("json")
     }
 
     fn refused(bytes: &[u8], says: &str) {

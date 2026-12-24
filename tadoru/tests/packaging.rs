@@ -4880,8 +4880,16 @@ esac
     }
 
     fn stage(stage: &str, runner: &Runner) -> String {
+        // The final stage takes the two bundles too.
+        let bundles = match stage {
+            "final" => format!(
+                " --files {t}/files.bundle --image {t}/image.bundle",
+                t = runner.temp().display()
+            ),
+            _ => String::new(),
+        };
         format!(
-            "release publish --stage {stage} --plan {t}/release-plan/plan.json --payload {t}/release-payload --sums {sums} --image-digest {DIGEST}",
+            "release publish --stage {stage} --plan {t}/release-plan/plan.json --payload {t}/release-payload --sums {sums} --image-digest {DIGEST}{bundles}",
             t = runner.temp().display(),
             sums = runner.vars["SUMS"],
         )
@@ -5036,6 +5044,16 @@ esac
                     .any(|line| line.contains(key))
             };
             let (top, jobs) = workflow_jobs(&text);
+            // A right of the whole workflow reaches each job that names none of its own. With no
+            // word at all, the default of the repository does.
+            if names(&top, ": write") {
+                faults.push(format!("{name} gives a write right to every job"));
+            }
+            let default = top.lines().any(|line| line.trim_end() == "permissions: {}");
+            let named = top.lines().any(|line| line.starts_with("permissions:"));
+            if !named || (name == "release.yml" && !default) {
+                faults.push(format!("{name} names no safe default of its rights"));
+            }
             for permission in ["id-token:", "attestations:"] {
                 if names(&top, permission) {
                     faults.push(format!("{name} gives {permission} to every job"));
@@ -5103,6 +5121,50 @@ esac
         ] {
             assert!(faults.contains(&fault.to_owned()), "{fault}: {faults:?}");
         }
+    }
+
+    /// A right that `release.yml` gives to the whole workflow reaches the job `site`, which names
+    /// none of its own. Each such right is caught, and so is a workflow that names no default.
+    #[test]
+    fn a_write_right_of_the_whole_workflow_is_caught() {
+        let good = release_workflow();
+        for (rights, says) in [
+            (
+                "permissions:\n  contents: write\n",
+                "gives a write right to every job",
+            ),
+            (
+                "permissions:\n  packages: write\n",
+                "gives a write right to every job",
+            ),
+            (
+                "permissions: { contents: write }\n",
+                "gives a write right to every job",
+            ),
+            (
+                "permissions:\n  contents: read\n",
+                "names no safe default of its rights",
+            ),
+            ("", "names no safe default of its rights"),
+        ] {
+            let dir = tempfile::tempdir().expect("a directory");
+            let changed = good.replacen("\npermissions: {}\n", &format!("\n{rights}"), 1);
+            assert_ne!(changed, good);
+            std::fs::write(dir.path().join("release.yml"), changed).expect("a workflow");
+            let faults = token_faults(dir.path());
+            assert!(
+                faults.contains(&format!("release.yml {says}")),
+                "{rights:?}: {faults:?}"
+            );
+        }
+        // Another workflow with no word on its rights gets the default of the repository.
+        let dir = tempfile::tempdir().expect("a directory");
+        let quiet = "name: Quiet\non: push\njobs:\n  one:\n    runs-on: ubuntu-24.04\n";
+        std::fs::write(dir.path().join("quiet.yml"), quiet).expect("a workflow");
+        assert_eq!(
+            token_faults(dir.path()),
+            ["quiet.yml names no safe default of its rights"]
+        );
     }
 
     /// The order of the steps around the statements: the check of the commit before the login and
@@ -5210,22 +5272,28 @@ esac
                 "{name} runs another action"
             );
         }
-        let env = step_env(&step(&job, "Check the statements"));
-        for (variable, value) in [
-            (
-                "FILES_BUNDLE",
-                "${{ steps.attest-files.outputs.bundle-path }}",
-            ),
-            (
-                "IMAGE_BUNDLE",
-                "${{ steps.attest-image.outputs.bundle-path }}",
-            ),
-            ("SUMS", "${{ needs.build.outputs.sums }}"),
-            ("IMAGE_DIGEST", "${{ needs.build.outputs.image-digest }}"),
-        ] {
+        for (name, variable, value) in ["Check the statements", "Publish the release"]
+            .into_iter()
+            .flat_map(|name| {
+                [
+                    (
+                        "FILES_BUNDLE",
+                        "${{ steps.attest-files.outputs.bundle-path }}",
+                    ),
+                    (
+                        "IMAGE_BUNDLE",
+                        "${{ steps.attest-image.outputs.bundle-path }}",
+                    ),
+                    ("SUMS", "${{ needs.build.outputs.sums }}"),
+                    ("IMAGE_DIGEST", "${{ needs.build.outputs.image-digest }}"),
+                ]
+                .map(|(variable, value)| (name, variable, value))
+            })
+        {
+            let env = step_env(&step(&job, name));
             assert!(
                 env.contains(&(variable.to_owned(), value.to_owned())),
-                "Check the statements lacks {variable}"
+                "{name} lacks {variable}"
             );
         }
         let script = script(&step(&job, "Check the statements"));

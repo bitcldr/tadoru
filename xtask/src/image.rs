@@ -7,8 +7,9 @@
 //! archive of its architecture, byte for byte, with `cap_net_bind_service=+ep` (`layer.rs`).
 //!
 //! An attestation manifest of BuildKit is refused, not skipped. It is an entry of the image index,
-//! so it is part of the digest that the release publishes, and a release publishes no
-//! attestation while the repository is private. The build turns it off with `--provenance=false`
+//! so it is part of the digest that the release publishes, and that index names the two
+//! platforms alone. The provenance statements of a release stay with GitHub, outside the index. The
+//! build turns the manifest off with `--provenance=false`
 //! and `--sbom=false`. Layers are gzip or plain tar: BuildKit writes gzip by default, and a zstd
 //! layer is refused rather than read with a new dependency of the helper.
 

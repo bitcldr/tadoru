@@ -195,3 +195,20 @@ fn a_missing_swapped_or_wrong_image_bundle_fails() {
         assert!(text.contains("attestation bundle"), "{case}: {text}");
     }
 }
+
+/// The final stage of `release publish` names each bundle that it lacks, before it reads anything.
+#[test]
+fn the_final_stage_needs_both_bundles_on_its_command_line() {
+    for (given, lacks) in [("--files", "--image"), ("--image", "--files")] {
+        let done = Command::new(HELPER)
+            .args(["release", "publish", "--stage", "final", "--plan", "none"])
+            .args(["--payload", "none", "--sums", "none"])
+            .args(["--image-digest", "none", given, "none"])
+            .env_clear()
+            .output()
+            .expect("the helper starts");
+        assert_eq!(done.status.code(), Some(2), "{given}");
+        let text = String::from_utf8_lossy(&done.stderr).into_owned();
+        assert!(text.contains(&format!("{lacks} <")), "{given}: {text}");
+    }
+}

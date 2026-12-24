@@ -1964,6 +1964,7 @@ jobs:
             --image-digest "$IMAGE_DIGEST" --files "$FILES_BUNDLE" --image "$IMAGE_BUNDLE"
 
       # The image, the publication and the check after it, only where every step above passed. The
+      # helper holds the two bundles to the bytes that it publishes once more, before any request. The
       # limit: the first read 300 s, the push (120 + 1200 + 120), the publication (120 + 120 + 60 +
       # 120) and the check 120 s: 2280 s, and 15 minutes for the payload.
       - name: Publish the release
@@ -1975,6 +1976,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SUMS: ${{ needs.build.outputs.sums }}
           IMAGE_DIGEST: ${{ needs.build.outputs.image-digest }}
+          FILES_BUNDLE: ${{ steps.attest-files.outputs.bundle-path }}
+          IMAGE_BUNDLE: ${{ steps.attest-image.outputs.bundle-path }}
         run: |
           set -euo pipefail
           # The variables of the runner that name another configuration, login or host of gh or of
@@ -1984,7 +1987,8 @@ jobs:
             GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_REPO
           out="$RUNNER_TEMP/final.out"
           "$HELPER" release publish --stage final --plan "$PLAN" --payload "$PAYLOAD" \
-            --sums "$SUMS" --image-digest "$IMAGE_DIGEST" | tee "$out"
+            --sums "$SUMS" --image-digest "$IMAGE_DIGEST" --files "$FILES_BUNDLE" \
+            --image "$IMAGE_BUNDLE" | tee "$out"
           verified=$(sed -n 's/^verified=//p' "$out")
           if [ -z "$verified" ]; then
             echo "::error::the helper printed no verified= line"
