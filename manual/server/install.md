@@ -24,25 +24,18 @@ shortest way. It sets up [the systemd unit](#the-systemd-unit). Run this line as
 `sudo`:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.3/tadoru-install.sh && sh tadoru-install.sh --version 0.1.0-alpha.3 --start
+curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.4/tadoru-install.sh && sh tadoru-install.sh --version 0.1.0-alpha.4 --start
 ```
 
 To read the script before you run it, use separate commands:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.3/tadoru-install.sh
+curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.4/tadoru-install.sh
 less tadoru-install.sh
-sh tadoru-install.sh --version 0.1.0-alpha.3 --start
+sh tadoru-install.sh --version 0.1.0-alpha.4 --start
 ```
 
 For another release, put its version in the address and after `--version`.
-
-The script of 0.1.0-alpha.3 has three limits that a later release does not have:
-
-- On a system in another language than English, it can say that systemd does not run when it does.
-  Then run it as `LC_ALL=C sh tadoru-install.sh --version 0.1.0-alpha.3 --start`.
-- It does not stop where `dpkg-query` cannot tell whether a package owns `/usr/bin/tadoru`.
-- `--uninstall` leaves `/usr/bin/tadoru.new`, a file of an install that stopped half way.
 
 Run the line in your home directory, or in a new directory of your own. `curl` writes the script into
 the current directory. In a directory that others can write, such as `/tmp`, another user can replace
@@ -78,7 +71,7 @@ the check says nothing about where they came from.
 next to the script:
 
 ```bash
-curl --proto '=https' -fLO https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.3/SHA256SUMS
+curl --proto '=https' -fLO https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.4/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
@@ -111,11 +104,11 @@ export https_proxy=http://proxy.example:3128
 ### Upgrade with the script
 
 Read [Upgrade](#upgrade) first, and take the backup that it names. Then download the script of the new
-release, and run it with `--upgrade`. For version 0.1.0-alpha.3:
+release, and run it with `--upgrade`. For version 0.1.0-alpha.4:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.3/tadoru-install.sh
-sh tadoru-install.sh --version 0.1.0-alpha.3 --upgrade --start
+curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.4/tadoru-install.sh
+sh tadoru-install.sh --version 0.1.0-alpha.4 --upgrade --start
 ```
 
 `--start` restarts the service. Without it, the old server runs until you restart it. If the installed

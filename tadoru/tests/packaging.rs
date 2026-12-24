@@ -6059,7 +6059,6 @@ mod install_script {
         for text in [
             format!("\n{sums}\nsha256sum --check --ignore-missing SHA256SUMS\n"),
             format!("\n{download}\n{upgrade}\n"),
-            format!("`LC_ALL=C {run}`"),
         ] {
             assert!(
                 section.contains(&text),
