@@ -45,10 +45,9 @@ const LOCK: crate::flock::LockFile = crate::flock::LockFile {
 pub struct PruneLock {
     /// The open file whose `flock` is the hold. Never read: what it holds is the point.
     _file: OwnedFd,
-    /// The device and the inode of the directory whose lock file this holds, where a taker of
-    /// [`PruneLock::share_waiting`] or [`PruneLock::take_waiting_in`] took it, for
-    /// [`PruneLock::holds_in`].
-    root: Option<(u64, u64)>,
+    /// The device and the inode of the directory whose lock file this holds, read from the
+    /// descriptor through which the lock was taken.
+    root: (u64, u64),
 }
 
 impl PruneLock {
@@ -115,16 +114,12 @@ impl PruneLock {
 
     /// Whether the path `state_root` still names the directory whose lock file this holds. A state
     /// root renamed while its taker waited, with another put at its path, holds off nothing that
-    /// reads by the path. A hold of [`PruneLock::share`] or [`PruneLock::take_waiting`] knows no
-    /// directory, and passes.
+    /// reads by the path.
     ///
     /// # Errors
     ///
     /// [`StoreError::Unopenable`] where the path names another directory or nothing.
     pub fn holds_in(&self, state_root: &Path) -> Result<(), StoreError> {
-        let Some(held) = self.root else {
-            return Ok(());
-        };
         let now = rustix::fs::statat(
             rustix::fs::CWD,
             state_root,
@@ -132,7 +127,7 @@ impl PruneLock {
         )
         .ok()
         .map(|stat| sqlite_base::open::identity_of(&stat));
-        match now == Some(held) {
+        match now == Some(self.root) {
             true => Ok(()),
             false => Err(StoreError::Unopenable {
                 path: state_root.to_path_buf(),
@@ -145,6 +140,11 @@ impl PruneLock {
         }
     }
 
+    /// The device and the inode of the state root whose lock file this holds.
+    pub(crate) fn root(&self) -> (u64, u64) {
+        self.root
+    }
+
     /// [`PruneLock::try_take`] that tells a missing lock file from every other refusal, for a prune
     /// that goes on with no lock only where no start made the file, so no backup can hold it.
     ///
@@ -152,11 +152,9 @@ impl PruneLock {
     ///
     /// The errors of the open of the directory and of the lock file but a missing one.
     pub fn try_take_if_made(state_root: &Path) -> Result<Taken, StoreError> {
-        match crate::flock::hold(state_root, LOCK, Hold::ExclusiveNow, &mut || {})? {
-            Found::Held(file) => Ok(Taken::Held(Self {
-                _file: file,
-                root: None,
-            })),
+        let (found, root) = found(state_root, Hold::ExclusiveNow, &mut || {})?;
+        match found {
+            Found::Held(file) => Ok(Taken::Held(Self { _file: file, root })),
             Found::Busy => Ok(Taken::Busy),
             Found::Missing => Ok(Taken::Missing),
         }
@@ -166,11 +164,9 @@ impl PruneLock {
     /// holds it, and the prune then skips its tick. A file that is missing is refused: the server
     /// made it at its start.
     pub fn try_take(state_root: &Path) -> Result<Option<Self>, StoreError> {
-        match crate::flock::hold(state_root, LOCK, Hold::ExclusiveNow, &mut || {})? {
-            Found::Held(file) => Ok(Some(Self {
-                _file: file,
-                root: None,
-            })),
+        let (found, root) = found(state_root, Hold::ExclusiveNow, &mut || {})?;
+        match found {
+            Found::Held(file) => Ok(Some(Self { _file: file, root })),
             Found::Busy => Ok(None),
             Found::Missing => Err(missing(state_root)),
         }
@@ -194,17 +190,42 @@ fn hold(
     how: Hold,
     waiting: &mut dyn FnMut(),
 ) -> Result<Option<PruneLock>, StoreError> {
-    match crate::flock::hold(state_root, LOCK, how, waiting)? {
-        Found::Held(file) => Ok(Some(PruneLock {
-            _file: file,
-            root: None,
-        })),
+    let (found, root) = found(state_root, how, waiting)?;
+    match found {
+        Found::Held(file) => Ok(Some(PruneLock { _file: file, root })),
         Found::Missing => Ok(None),
         // A hold that waits is never busy.
         Found::Busy => Err(StoreError::Owned {
             path: state_root.join(FILE),
         }),
     }
+}
+
+/// One take of the lock as `how` says, with the device and the inode of the directory that it opened
+/// for the lock file.
+fn found(
+    state_root: &Path,
+    how: Hold,
+    waiting: &mut dyn FnMut(),
+) -> Result<(Found, (u64, u64)), StoreError> {
+    let directory = crate::flock::directory(state_root)?;
+    let directory = std::os::fd::AsFd::as_fd(&directory);
+    let root = identity(directory, state_root)?;
+    let place = crate::flock::Place {
+        directory,
+        shown: state_root,
+    };
+    Ok((crate::flock::hold_in(place, LOCK, how, waiting)?, root))
+}
+
+/// The device and the inode of the open directory `directory`, shown as `shown`.
+fn identity(
+    directory: std::os::fd::BorrowedFd<'_>,
+    shown: &Path,
+) -> Result<(u64, u64), StoreError> {
+    rustix::fs::fstat(directory)
+        .map(|stat| sqlite_base::open::identity_of(&stat))
+        .map_err(|error| StoreError::unopenable(shown, &std::io::Error::from(error)))
 }
 
 /// What [`PruneLock::try_take_if_made`] found.
@@ -241,9 +262,7 @@ fn bounded(
     (how, holder): (Hold, &str),
     mut waiting: impl FnMut(),
 ) -> Result<Option<PruneLock>, StoreError> {
-    let root = rustix::fs::fstat(directory)
-        .map(|stat| sqlite_base::open::identity_of(&stat))
-        .map_err(|error| StoreError::unopenable(shown, &std::io::Error::from(error)))?;
+    let root = identity(directory, shown)?;
     let bound = wait_bound();
     let started = std::time::Instant::now();
     let mut said = false;
@@ -264,10 +283,7 @@ fn bounded(
         let place = crate::flock::Place { directory, shown };
         match crate::flock::hold_in(place, LOCK, how, &mut || {})? {
             Found::Held(file) => {
-                return Ok(Some(PruneLock {
-                    _file: file,
-                    root: Some(root),
-                }));
+                return Ok(Some(PruneLock { _file: file, root }));
             }
             Found::Missing => return Ok(None),
             Found::Busy => {}

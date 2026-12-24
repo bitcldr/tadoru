@@ -31,15 +31,42 @@ pub fn write_with(
     written(what, archive, report, None)
 }
 
-/// [`write_with`] beside a running server, where the caller holds the share of the lock of the
-/// prune, `held`, from before its first look at the state root to after it closed every database of
-/// it. The backup then takes no share of its own, and the hold covers the revisions that the caller
-/// found, every snapshot, every copy and the rename.
+/// The lock that the caller of [`write_with_held`] holds.
+#[derive(Debug, Clone, Copy)]
+pub enum RunHold<'a> {
+    /// The share of the lock of the prune, beside a running server, from before the first look of
+    /// the caller at the state root to after it closed every database of it. The backup then takes
+    /// no share of its own, and the hold covers the revisions that the caller found, every
+    /// snapshot, every copy and the rename.
+    Share(&'a crate::prune_lock::PruneLock),
+    /// The lock of the state root, with the server stopped.
+    Owner(&'a crate::Owner),
+}
+
+impl<'a> RunHold<'a> {
+    /// The device and the inode of the state root whose lock this is.
+    fn root(self) -> (u64, u64) {
+        match self {
+            Self::Share(share) => share.root(),
+            Self::Owner(owner) => owner.root(),
+        }
+    }
+
+    fn share(self) -> Option<&'a crate::prune_lock::PruneLock> {
+        match self {
+            Self::Share(share) => Some(share),
+            Self::Owner(_) => None,
+        }
+    }
+}
+
+/// [`write_with`] where the caller holds `held`, a lock of the state root. Where another directory
+/// took the path of that state root since, it refuses before it removes or makes anything.
 pub fn write_with_held(
     what: &What,
     archive: &Path,
     report: &mut dyn Report,
-    held: &crate::prune_lock::PruneLock,
+    held: RunHold<'_>,
 ) -> Result<Backed, StoreError> {
     written(what, archive, report, Some(held))
 }
@@ -49,14 +76,16 @@ fn written(
     what: &What,
     archive: &Path,
     report: &mut dyn Report,
-    held: Option<&crate::prune_lock::PruneLock>,
+    held: Option<RunHold<'_>>,
 ) -> Result<Backed, StoreError> {
+    let root = staging::HeldRoot::open(&what.state_root, held.map(RunHold::root))?;
     staging::outside(&what.state_root, archive)?;
     let folder = match archive.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
     let place = staging::Place::for_backup(folder)?;
+    root.outside_place(&place, archive)?;
     for stale in staging::stale(&place, staging::BACKUP_PREFIX, true)? {
         report.stale(&stale);
     }
@@ -99,9 +128,9 @@ fn written(
     let written = packed(
         what,
         archive,
-        (&place, &staging),
+        (&place, &staging, &root),
         telemetry_left_out,
-        (report, held),
+        (report, held.and_then(RunHold::share)),
     );
     let shown = staging.path().display().to_string();
     match (written, staging.remove()) {

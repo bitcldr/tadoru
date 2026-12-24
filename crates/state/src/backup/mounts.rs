@@ -9,6 +9,8 @@ use std::os::fd::BorrowedFd;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
+use super::setup;
+
 /// The most bytes of the table that the check reads. A table past it is refused.
 const MOST_TABLE: u64 = 4 * 1024 * 1024;
 
@@ -152,6 +154,22 @@ fn mount_id(at: BorrowedFd<'_>, path: &Path, flags: rustix::fs::AtFlags) -> std:
             "the kernel gives no mount ID, which Linux 5.8 and later give",
         )),
     }
+}
+
+/// Whether the open directory `inner` lies at or below the place of the open directory `outer`. A
+/// bind mount of a directory inside `outer` does, wherever it is mounted.
+pub(in crate::backup) fn lies_in(
+    inner: BorrowedFd<'_>,
+    outer: BorrowedFd<'_>,
+) -> std::io::Result<bool> {
+    let mounts = table()?;
+    let placed = |directory: BorrowedFd<'_>| {
+        let found = setup::identity(&rustix::fs::fstat(directory)?);
+        let path = setup::kernel_path(directory, found)?;
+        place(&mounts, mount_id_of(directory)?, &path)
+    };
+    let (inner, outer) = (placed(inner)?, placed(outer)?);
+    Ok(inner.device == outer.device && inner.path.starts_with(&outer.path))
 }
 
 impl Places {

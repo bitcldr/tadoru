@@ -824,3 +824,359 @@ fn a_backup_says_each_stale_folder_before_it_stages() {
     );
     assert!(kept(&heard.stale, ".tadoru-backup-kept").contains("no claim"));
 }
+
+/// A link in the path of the archive that names a folder outside the state root at the look by the
+/// path, and a folder of the state root when the backup opens it, gets the archive refused. The
+/// file in the state root that has the name of the archive, here the lock of the prune, stays the
+/// same file. Beside the archive the look is before the staging, and nothing is made in the state
+/// root at all.
+#[test]
+fn an_archive_whose_folder_becomes_the_state_root_is_refused_and_replaces_no_file() {
+    for below in ["", "secrets"] {
+        for beside in [true, false] {
+            let (dir, what) = a_server();
+            let inside = what.state_root.join(below);
+            let lock = inside.join("prune.lock");
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&lock)
+                .unwrap();
+            // Where the first folder is open to the group, the backup stages in `TMPDIR` and opens
+            // the folder of the archive only for the partial archive.
+            let first = folder(&dir.path().join("out"), if beside { 0o700 } else { 0o770 });
+            let temporary = folder(&dir.path().join("tmp"), 0o700);
+            hooks::TEMPORARY.with(|at| *at.borrow_mut() = Some(temporary.clone()));
+            let alias = dir.path().join("alias");
+            std::os::unix::fs::symlink(&first, &alias).unwrap();
+            let turn = {
+                let (alias, inside) = (alias.clone(), inside.clone());
+                move || {
+                    std::fs::remove_file(&alias).unwrap();
+                    std::os::unix::fs::symlink(&inside, &alias).unwrap();
+                }
+            };
+            let mut report = Turns {
+                staged: false,
+                turn: None,
+            };
+            match beside {
+                true => hooks::PLACING.with(|run| *run.borrow_mut() = Some(Box::new(turn))),
+                false => report.turn = Some(Box::new(turn)),
+            }
+            let node = std::fs::metadata(&lock).unwrap().ino();
+            let before = names(&what.state_root);
+
+            let refused = write_with(&what, &alias.join("prune.lock"), &mut report)
+                .unwrap_err()
+                .to_string();
+
+            assert!(
+                refused.contains("prune.lock is in the state root"),
+                "{refused}"
+            );
+            assert_eq!(std::fs::metadata(&lock).unwrap().ino(), node, "{below:?}");
+            assert_eq!(names(&what.state_root), before);
+            assert_eq!(report.staged, !beside, "{below:?}");
+            assert_eq!(names(&temporary), Vec::<String>::new());
+        }
+    }
+}
+
+/// A report that runs `turn` once the staging folder is made.
+struct Turns {
+    staged: bool,
+    turn: Option<Box<dyn FnOnce()>>,
+}
+
+impl Report for Turns {
+    fn staging(&mut self, _: &Path, _: Option<&str>, _: Option<&str>) {
+        self.staged = true;
+        if let Some(turn) = self.turn.take() {
+            turn();
+        }
+    }
+}
+
+/// What a test does to the folders once the archive is whole, right before the last look.
+fn at_the_end(run: impl FnOnce() + 'static) {
+    let mut run = Some(run);
+    hooks::PUBLISHING.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+            if let Some(run) = run.take() {
+                run();
+            }
+            Ok(())
+        }))
+    });
+}
+
+/// The folder of the archive `out` of a backup with an archive of before in it, beside which the
+/// backup stages, or which is open to the group, so that it stages in `TMPDIR`, the folder `tmp`.
+fn an_output(dir: &Path, beside: bool) -> (PathBuf, PathBuf) {
+    let out = folder(&dir.join("above/out"), if beside { 0o700 } else { 0o770 });
+    std::fs::write(out.join("backup.tar.gz"), b"the archive of before").unwrap();
+    let temporary = folder(&dir.join("tmp"), 0o700);
+    hooks::TEMPORARY.with(|at| *at.borrow_mut() = Some(temporary.clone()));
+    (out, temporary)
+}
+
+/// A folder of the archive, or the directory above it, that moves into the state root once the
+/// backup staged gets the archive refused, on both routes of the staging. The file that stands
+/// there keeps its bytes, and no staging and no partial archive stays. Break: no look right before
+/// the rename.
+#[test]
+fn a_folder_that_moves_into_the_state_root_gets_no_archive() {
+    for beside in [true, false] {
+        for whole in [true, false] {
+            let (dir, what) = a_server();
+            let (out, temporary) = an_output(dir.path(), beside);
+            let (from, moved) = match whole {
+                true => (dir.path().join("above"), "above/out"),
+                false => (out.clone(), "above"),
+            };
+            at_the_end({
+                let to = what.state_root.join("above");
+                move || std::fs::rename(from, to).unwrap()
+            });
+            let refused = write_with(&what, &out.join("backup.tar.gz"), &mut Heard::default())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refused.contains("backup.tar.gz is in the state root"),
+                "{refused}"
+            );
+            let moved = what.state_root.join(moved);
+            assert_eq!(names(&moved), ["backup.tar.gz"], "{beside} {whole}");
+            assert_eq!(
+                std::fs::read(moved.join("backup.tar.gz")).unwrap(),
+                b"the archive of before"
+            );
+            assert_eq!(names(&temporary), Vec::<String>::new());
+        }
+    }
+}
+
+/// The folder of `TMPDIR` that the backup stages in is looked at again right before the rename too.
+/// Break: look only at the folder of the archive there.
+#[test]
+fn a_staging_place_that_moves_into_the_state_root_gets_no_archive() {
+    let (dir, what) = a_server();
+    let (out, temporary) = an_output(dir.path(), false);
+    let to = what.state_root.join("tmp");
+    at_the_end({
+        let to = to.clone();
+        move || std::fs::rename(temporary, to).unwrap()
+    });
+    let refused = write_with(&what, &out.join("backup.tar.gz"), &mut Heard::default())
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("TMPDIR, "), "{refused}");
+    assert_eq!(names(&out), ["backup.tar.gz"]);
+    assert_eq!(names(&to), Vec::<String>::new());
+}
+
+/// A folder of `TMPDIR` that is in the state root is refused before anything there is removed or
+/// made, a stale staging folder included, and the words name `TMPDIR`. Break: look at the place of
+/// the staging only where it is the folder of the archive.
+#[test]
+fn a_staging_place_in_the_state_root_is_refused_before_the_sweep() {
+    for below in ["", "secrets"] {
+        let (dir, what) = a_server();
+        let (out, _) = an_output(dir.path(), false);
+        let inside = what.state_root.join(below);
+        std::fs::set_permissions(&inside, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // The link hides the place from a look at the path.
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&inside, &alias).unwrap();
+        hooks::TEMPORARY.with(|at| *at.borrow_mut() = Some(alias));
+        folder(&inside.join(".tadoru-backup-stale"), 0o700);
+        let before = names(&inside);
+
+        let mut heard = Heard::default();
+        let refused = write_with(&what, &out.join("backup.tar.gz"), &mut heard)
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            refused.contains("TMPDIR, ") && refused.contains(", is in the state root"),
+            "{refused}"
+        );
+        assert!(heard.staging.is_none() && heard.stale.is_empty());
+        assert_eq!(names(&inside), before, "{below:?}");
+        assert_eq!(names(&out), ["backup.tar.gz"]);
+    }
+}
+
+/// Another directory took the path of the state root whose lock the run holds. The backup refuses
+/// before it removes a stale staging folder or stages, whichever lock it is and however the lock was
+/// taken, and the lock at the output path stays the same file. An output through a bind mount of the
+/// locked root gets the same refusal, which looks at no output. No case here has one, since it needs
+/// the right to mount. Breaks: no compare of the two directories; a share that does not know its
+/// directory.
+#[test]
+fn a_state_root_that_moved_after_its_lock_refuses_before_the_staging() {
+    use crate::prune_lock::PruneLock;
+    for kind in ["owner", "share", "share that waited"] {
+        let (dir, what) = a_server();
+        PruneLock::make(&what.state_root).unwrap();
+        let owner = (kind == "owner").then(|| crate::Owner::take(&what.state_root).unwrap());
+        let share = match kind {
+            "owner" => None,
+            "share" => PruneLock::share(&what.state_root).unwrap(),
+            _ => PruneLock::share_waiting(&what.state_root, || {}).unwrap(),
+        };
+        let (held, name) = match (&owner, &share) {
+            (Some(owner), _) => (RunHold::Owner(owner), "owner.lock"),
+            (None, Some(share)) => (RunHold::Share(share), "prune.lock"),
+            (None, None) => unreachable!(),
+        };
+        let aside = dir.path().join("aside");
+        std::fs::rename(&what.state_root, &aside).unwrap();
+        folder(&what.state_root, 0o700);
+        let lock = aside.join(name);
+        let node = std::fs::metadata(&lock).unwrap().ino();
+        let out = folder(&dir.path().join("out"), 0o700);
+        for place in [&aside, &out] {
+            folder(&place.join(".tadoru-backup-stale"), 0o700);
+            let before = names(place);
+            let mut heard = Heard::default();
+            let refused = write_with_held(&what, &place.join(name), &mut heard, held)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refused.contains("is not the directory whose lock this backup holds"),
+                "{kind}: {refused}"
+            );
+            assert!(heard.staging.is_none() && heard.stale.is_empty(), "{kind}");
+            assert_eq!(names(place), before, "{kind}");
+        }
+        assert_eq!(std::fs::metadata(&lock).unwrap().ino(), node);
+        assert_eq!(std::fs::read(&lock).unwrap(), b"");
+    }
+}
+
+/// A folder above the archive that this user cannot pass refuses the archive, since the state root
+/// can be above it, and the words name that folder. Here the folder moved into the state root and
+/// closed once the backup staged, so nothing but that refusal keeps the file that stands there. A
+/// closed folder outside the state root is refused too: the two do not differ from below. As root
+/// no folder is closed, so the test proves nothing there and says so. Break: take a folder that
+/// does not open for the end of the walk.
+#[test]
+fn a_folder_above_the_archive_that_does_not_open_gets_no_archive() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipped: root passes every folder");
+        return;
+    }
+    for beside in [true, false] {
+        for inside in [true, false] {
+            let (dir, what) = a_server();
+            let (out, temporary) = an_output(dir.path(), beside);
+            let closed = match inside {
+                true => what.state_root.join("closed"),
+                false => dir.path().join("closed"),
+            };
+            at_the_end({
+                let (from, to) = (dir.path().join("above"), closed.clone());
+                move || {
+                    std::fs::rename(from, &to).unwrap();
+                    std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o000)).unwrap();
+                }
+            });
+            let refused = write_with(&what, &out.join("backup.tar.gz"), &mut Heard::default())
+                .unwrap_err()
+                .to_string();
+            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+            #[cfg(target_os = "linux")]
+            assert!(
+                refused.contains(&format!(
+                    "{} does not let this user look above it: Permission denied",
+                    closed.canonicalize().unwrap().display()
+                )),
+                "{refused}"
+            );
+            assert!(refused.contains("is not known, because"), "{refused}");
+            assert_eq!(names(&closed.join("out")), ["backup.tar.gz"]);
+            assert_eq!(
+                std::fs::read(closed.join("out/backup.tar.gz")).unwrap(),
+                b"the archive of before"
+            );
+            assert_eq!(names(&temporary), Vec::<String>::new());
+        }
+    }
+}
+
+/// A folder of the state root that a bind mount shows somewhere else is in the state root: an
+/// archive through it is refused, and so is a staging there, and the files of the folder stay the
+/// same. A folder of the same state root that is mounted by bind on a folder inside itself is found
+/// too, and a bind mount of a folder beside the state root is not. Break: no look at the mount
+/// table.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bind_mount_of_a_folder_of_the_state_root_gets_no_archive() {
+    use super::mounts::tests::namespaces::{in_a_namespace, mounted, unmounted};
+    in_a_namespace(
+        "backup::staging_tests::a_bind_mount_of_a_folder_of_the_state_root_gets_no_archive",
+        || {
+            // Root of the machine is another user in the namespace, and it owns `/`.
+            let owner = std::fs::metadata("/").unwrap().uid();
+            hooks::WALKER.with(|me| *me.borrow_mut() = Some(owner));
+            for (source, temporary) in [
+                ("state/generations", false),
+                ("state/generations", true),
+                ("beside", false),
+                ("beside", true),
+            ] {
+                let (dir, what) = a_server();
+                let (out, _) = an_output(dir.path(), !temporary);
+                folder(&dir.path().join("beside"), 0o700);
+                let state = what.state_root.file_name().unwrap().to_str().unwrap();
+                let source = dir.path().join(source.replace("state", state));
+                std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o700)).unwrap();
+                let shown = folder(&dir.path().join("shown"), 0o700);
+                mounted(&["--bind"], &source, &shown);
+                let archive = match temporary {
+                    true => {
+                        hooks::TEMPORARY.with(|at| *at.borrow_mut() = Some(shown.clone()));
+                        out.join("backup.tar.gz")
+                    }
+                    false => shown.join("backup.tar.gz"),
+                };
+                std::fs::write(&archive, b"a file of the server").unwrap();
+                let before = names(&source);
+
+                let done = write_with(&what, &archive, &mut Heard::default());
+
+                match source.ends_with("beside") {
+                    true => drop(done.unwrap()),
+                    false => {
+                        let refused = done.unwrap_err().to_string();
+                        assert!(refused.contains("is in the state root"), "{refused}");
+                        assert_eq!(refused.contains("TMPDIR"), temporary, "{refused}");
+                        assert_eq!(std::fs::read(&archive).unwrap(), b"a file of the server");
+                    }
+                }
+                assert_eq!(names(&source), before);
+                unmounted(&shown);
+            }
+
+            let (_dir, what) = a_server();
+            let pki = folder(&what.state_root.join("pki"), 0o700);
+            let inner = folder(&pki.join("inner"), 0o700);
+            mounted(&["--bind"], &pki, &inner);
+            let archive = inner.join("backup.tar.gz");
+            let opened = std::os::fd::OwnedFd::from(std::fs::File::open(&inner).unwrap());
+            let stat = rustix::fs::fstat(&opened).unwrap();
+            let state =
+                sqlite_base::open::identity_of(&rustix::fs::stat(&what.state_root).unwrap());
+            assert_eq!(
+                sqlite_base::open::identity_of(&stat),
+                sqlite_base::open::identity_of(&rustix::fs::stat(&pki).unwrap())
+            );
+            assert_eq!(crate::above::first_of(&opened, &[state]).unwrap(), Some(0));
+            drop(opened);
+            write_with(&what, &archive, &mut Heard::default()).unwrap_err();
+            unmounted(&inner);
+        },
+    );
+}

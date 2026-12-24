@@ -209,7 +209,13 @@ fn a_backup_with_the_share_of_its_caller_keeps_it() {
         .unwrap()
         .expect("made");
     let mut report = written::Waits(&mut |_| {});
-    write_with_held(&what, &dir.path().join("backup.tar.gz"), &mut report, &held).unwrap();
+    write_with_held(
+        &what,
+        &dir.path().join("backup.tar.gz"),
+        &mut report,
+        RunHold::Share(&held),
+    )
+    .unwrap();
     assert!(
         crate::prune_lock::PruneLock::try_take(&what.state_root)
             .unwrap()
@@ -308,7 +314,7 @@ fn a_state_root_moved_during_the_copy_refuses_before_the_rename() {
     });
     let archive = dir.path().join("backup.tar.gz");
     let mut report = written::Waits(&mut |_| {});
-    let refused = write_with_held(&what, &archive, &mut report, &held)
+    let refused = write_with_held(&what, &archive, &mut report, RunHold::Share(&held))
         .expect_err("another directory")
         .to_string();
     assert!(

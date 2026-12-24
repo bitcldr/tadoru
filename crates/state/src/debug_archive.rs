@@ -11,8 +11,9 @@ use std::io::Write as _;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{AtFlags, Mode, OFlags, Stat};
+use rustix::fs::{AtFlags, Mode, OFlags};
 use rustix::io::Errno;
+use sqlite_base::open::identity_of as id;
 use tadoru_core::UnixSeconds;
 
 /// Why an archive was not written.
@@ -196,48 +197,34 @@ fn removed(
     }
 }
 
-/// The device and the inode, which name one folder whatever its path is.
-// The types of the two fields differ between Linux and macOS.
-#[allow(clippy::unnecessary_cast)]
-fn id(stat: &Stat) -> (u64, u64) {
-    (stat.st_dev as u64, stat.st_ino as u64)
-}
-
-/// Refuse `path`, whose folder is `folder`, where that folder or one above it is one of `roots`. The
-/// folders are compared by what they are and not by their paths, so a link or a second spelling of
-/// a path hides no root.
+/// Refuse `path`, whose folder is `folder`, where that folder or one above it is one of `roots`
+/// ([`crate::above::first_of`]).
 ///
-/// The walk up stops at nothing but `/`, and it goes from a mount to the folder that it is mounted
-/// on. So a bind mount of a root is refused, and a bind mount of a folder inside a root is not seen.
-/// The harm there is one new file with mode 0600, beside the files of that folder.
+/// A folder above that this user cannot pass refuses, since a root can be above it. A bind mount
+/// of a folder inside a root is not seen. The harm there is one new file with mode
+/// 0600, beside the files of that folder.
 fn outside(folder: &OwnedFd, path: &Path, roots: &[&Path]) -> Result<(), DebugArchiveError> {
     let mut held = Vec::new();
+    let mut shown = Vec::new();
     for root in roots {
         match rustix::fs::stat(*root) {
-            Ok(stat) => held.push((id(&stat), *root)),
+            Ok(stat) => {
+                held.push(id(&stat));
+                shown.push(*root);
+            }
             Err(Errno::NOENT) => {}
             Err(errno) => return Err(failed("looking at", root)(errno.into())),
         }
     }
-    let look = || failed("looking at the folders above", path);
-    let mut step = PathBuf::from(".");
-    let mut below = None;
-    loop {
-        let stat = rustix::fs::statat(folder, &step, AtFlags::empty())
-            .map_err(|errno| look()(errno.into()))?;
-        let here = id(&stat);
-        if let Some((_, root)) = held.iter().find(|(root, _)| *root == here) {
-            return Err(DebugArchiveError::InRoot {
-                path: path.to_path_buf(),
-                root: root.to_path_buf(),
-            });
-        }
-        // The folder above `/` is `/` itself.
-        if below == Some(here) {
-            return Ok(());
-        }
-        below = Some(here);
-        step.push("..");
+    match crate::above::first_of(folder, &held)
+        .map_err(failed("looking at the folders above", path))?
+        .and_then(|at| shown.get(at))
+    {
+        Some(root) => Err(DebugArchiveError::InRoot {
+            path: path.to_path_buf(),
+            root: root.to_path_buf(),
+        }),
+        None => Ok(()),
     }
 }
 

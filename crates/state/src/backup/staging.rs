@@ -75,6 +75,7 @@ impl Place {
     /// folder where its real path is safe, else `TMPDIR`, else a refusal that names the part of each
     /// path that failed.
     pub fn for_backup(archive_folder: &Path) -> Result<Self, StoreError> {
+        hooks::placing();
         let first = match walked(archive_folder) {
             Ok((folder, path)) => {
                 return Ok(Self {
@@ -129,6 +130,14 @@ impl Place {
     /// Why the folder of the archive was not safe, where the backup stages in `TMPDIR`.
     pub fn fell_back(&self) -> Option<&str> {
         self.fell_back.as_deref()
+    }
+
+    /// What a look at the staging of a backup to `archive` names in its refusal.
+    fn holds<'a>(&'a self, archive: &'a Path) -> Within<'a> {
+        match self.beside() {
+            true => Within::Archive(archive),
+            false => Within::Temporary(&self.path),
+        }
     }
 
     /// Whether the staging of a backup is in the folder of its archive.
@@ -744,8 +753,12 @@ pub struct Partial {
 impl Partial {
     /// Make the partial archive of a backup to `archive`: inside the staging folder `staging` where
     /// the place is beside the archive, else in the folder of the archive, under a name of its
-    /// prefix.
-    pub fn make(place: &Place, staging: &Folder, archive: &Path) -> Result<Self, StoreError> {
+    /// prefix. The folder of the archive that this opens must be outside the state root `root`.
+    pub fn make(
+        (place, staging): (&Place, &Folder),
+        archive: &Path,
+        root: &HeldRoot<'_>,
+    ) -> Result<Self, StoreError> {
         let Some(archive_name) = archive.file_name().map(OsStr::to_os_string) else {
             return Err(StoreError::failed(
                 "writing the backup",
@@ -774,6 +787,7 @@ impl Partial {
                 .map_err(|error| {
                     failed_at("opening the folder of the archive", &archive_folder, error)
                 })?;
+                root.outside(&opened, Within::Archive(archive))?;
                 let name =
                     OsString::from(format!("{ARCHIVE_PREFIX}{:016x}", rand::random::<u64>()));
                 let again = rustix::io::fcntl_dupfd_cloexec(&opened, 0).map_err(|error| {
@@ -813,9 +827,18 @@ impl Partial {
         self.file.take()
     }
 
-    /// Publish the written and synced file `file`: its name must still name it, then the rename
-    /// onto the archive, and the sync of the folder of the archive.
-    pub fn publish(&mut self, file: &std::fs::File) -> Result<(), StoreError> {
+    /// Publish the written and synced file `file`: the folder of the archive and `staging`, the
+    /// staging folder in `place`, must still be outside the state root `root`, and the name of the
+    /// file must still name it. Then come the rename onto the archive, and the sync of the folder
+    /// of the archive.
+    pub fn publish(
+        &mut self,
+        file: &std::fs::File,
+        (place, staging, root): (&Place, &Folder, &HeldRoot<'_>),
+    ) -> Result<(), StoreError> {
+        hooks::publishing(&self.path)?;
+        root.outside(&self.archive_folder, Within::Archive(&self.archive))?;
+        root.outside(staging.descriptor(), place.holds(&self.archive))?;
         let opened = rustix::fs::fstat(file)
             .map_err(|error| failed_at("publishing the archive", &self.path, error))?;
         if named(&self.folder, &self.name) != Some(id(&opened)) {
@@ -827,7 +850,6 @@ impl Partial {
                 ),
             ));
         }
-        hooks::publishing(&self.path)?;
         rustix::fs::renameat(
             &self.folder,
             self.name.as_os_str(),
@@ -864,7 +886,8 @@ impl Drop for Partial {
 
 /// Refuse an archive whose directory is in the state root. A file renamed into place there can
 /// take the name of a file that the server holds, such as `prune.lock`, whose lock holds its inode
-/// and not its name. Review found a backup to `prune.lock` replacing the lock it held.
+/// and not its name. This look by the path refuses before anything is written. The path can name
+/// another directory later, so [`HeldRoot::outside`] looks again at each directory as it is opened.
 pub(super) fn outside(state_root: &Path, archive: &Path) -> Result<(), StoreError> {
     let parent = match archive.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -875,17 +898,142 @@ pub(super) fn outside(state_root: &Path, archive: &Path) -> Result<(), StoreErro
         return Ok(());
     };
     if directory.starts_with(&root) {
-        return Err(StoreError::failed(
-            "writing the backup",
-            &Message(format!(
-                "{} is in the state root {}, which holds the files that the server runs on. \
-                 Write the archive somewhere else",
-                archive.display(),
-                state_root.display()
-            )),
-        ));
+        return Err(Within::Archive(archive).refused(state_root));
     }
     Ok(())
+}
+
+/// What a backup writes in a folder that it looks at, for the words of a refusal.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Within<'a> {
+    /// The archive at this path, alone or with the staging beside it.
+    Archive(&'a Path),
+    /// The staging in `TMPDIR`, whose path this is.
+    Temporary(&'a Path),
+}
+
+impl Within<'_> {
+    /// The refusal of a folder in the state root at `state_root`.
+    fn refused(self, state_root: &Path) -> StoreError {
+        let (what, way_on) = match self {
+            Self::Archive(archive) => (
+                archive.display().to_string(),
+                "Write the archive somewhere else",
+            ),
+            Self::Temporary(folder) => (
+                format!("TMPDIR, {},", folder.display()),
+                "Give TMPDIR a folder outside it",
+            ),
+        };
+        StoreError::failed(
+            "writing the backup",
+            &Message(format!(
+                "{what} is in the state root {}, which holds the files that the server runs on. \
+                 {way_on}",
+                state_root.display()
+            )),
+        )
+    }
+
+    /// The refusal of a folder that can be in the state root, since `error` stopped the look.
+    fn unknown(self, state_root: &Path, error: &std::io::Error) -> StoreError {
+        let (what, folder) = match self {
+            Self::Archive(archive) => (archive.display().to_string(), "for the archive"),
+            Self::Temporary(folder) => (format!("TMPDIR, {},", folder.display()), "in TMPDIR"),
+        };
+        StoreError::failed(
+            "writing the backup",
+            &Message(format!(
+                "whether {what} is in the state root {} is not known, because {error}. Choose a \
+                 folder {folder} below directories that this user can pass",
+                state_root.display()
+            )),
+        )
+    }
+}
+
+/// The state root of a backup, held open, so its device and its inode name no other directory
+/// while the backup runs. It is the state root whose lock the run holds.
+///
+/// A look tells what is true at that moment. A folder that moves into the state root after the last
+/// look, right before the rename, is not found, and the archive can then replace a file of the
+/// server.
+#[derive(Debug)]
+pub struct HeldRoot<'a> {
+    folder: OwnedFd,
+    path: &'a Path,
+    identity: (u64, u64),
+}
+
+impl<'a> HeldRoot<'a> {
+    /// The state root at `path`. It must be `locked`, the one whose lock the run holds: where that
+    /// one moved away, the backup would read a directory that no lock holds still, and the looks
+    /// below would not keep the archive out of the locked one.
+    pub(super) fn open(path: &'a Path, locked: Option<(u64, u64)>) -> Result<Self, StoreError> {
+        let folder = rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| failed_at("opening the state root", path, error))?;
+        let stat = rustix::fs::fstat(&folder)
+            .map_err(|error| failed_at("reading the state root", path, error))?;
+        let identity = id(&stat);
+        if locked.is_some_and(|locked| locked != identity) {
+            return Err(StoreError::failed(
+                "writing the backup",
+                &Message(format!(
+                    "{} is not the directory whose lock this backup holds, because the state root \
+                     was moved. Nothing was written. Make sure that the right directory is at that \
+                     path, and run the backup again",
+                    path.display()
+                )),
+            ));
+        }
+        Ok(Self {
+            folder,
+            path,
+            identity,
+        })
+    }
+
+    /// Refuse `folder`, a directory that the backup opened to write `within` in it, where it is the
+    /// state root or lies in it, or where that is not known, since this user cannot pass a directory
+    /// above it.
+    pub(super) fn outside(&self, folder: &OwnedFd, within: Within<'_>) -> Result<(), StoreError> {
+        match crate::above::first_of(folder, &[self.identity]) {
+            Ok(None) if !self.shows(folder) => Ok(()),
+            Ok(_) => Err(within.refused(self.path)),
+            Err(error) => Err(within.unknown(self.path, &error)),
+        }
+    }
+
+    /// Whether `folder` is a directory of the state root that a bind mount shows somewhere else. A
+    /// walk up from it never comes to the state root.
+    ///
+    /// The answer comes from the mount table of Linux and needs a kernel of 5.8 or later. Where the
+    /// table does not tell, the answer is no, so a backup on an older kernel, in a `chroot` or with
+    /// no `/proc` still runs. Nor does it find a file system that is mounted in the state root and
+    /// at a second place too. An archive written through such a mount can replace a file of the
+    /// server.
+    #[cfg(target_os = "linux")]
+    fn shows(&self, folder: &OwnedFd) -> bool {
+        use std::os::fd::AsFd as _;
+        super::mounts::lies_in(folder.as_fd(), self.folder.as_fd()).unwrap_or(false)
+    }
+
+    /// macOS has no bind mounts.
+    #[cfg(not(target_os = "linux"))]
+    fn shows(&self, _: &OwnedFd) -> bool {
+        false
+    }
+
+    /// [`HeldRoot::outside`] for the place of the staging of a backup to `archive`, before anything
+    /// is removed or made there. Where that is not the folder of the archive, that folder is not
+    /// open yet, and [`Partial::make`] looks at it.
+    pub(super) fn outside_place(&self, place: &Place, archive: &Path) -> Result<(), StoreError> {
+        self.outside(&place.folder, place.holds(archive))
+    }
 }
 
 mod restore;
@@ -902,6 +1050,9 @@ pub(super) mod hooks {
     use rustix::io::Errno;
 
     use crate::error::StoreError;
+
+    #[inline(always)]
+    pub(super) fn placing() {}
 
     #[inline(always)]
     pub(super) fn walker() -> Option<u32> {
@@ -979,10 +1130,19 @@ pub(super) mod hooks {
         pub(in crate::backup) static PROC: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
         /// Whether the place and the folder of the archive count as two file systems.
         pub(in crate::backup) static APART: RefCell<bool> = const { RefCell::new(false) };
+        /// What runs once before a backup opens the folder of its archive.
+        pub(in crate::backup) static PLACING: RefCell<Option<Box<dyn FnOnce()>>> =
+            RefCell::new(None);
         /// What runs before the removal of a staging folder, which then stays whole where it fails.
         pub(in crate::backup) static REMOVING: RefCell<Option<Run>> = RefCell::new(None);
         /// What runs before the rename of a partial archive onto the archive, with its path.
         pub(in crate::backup) static PUBLISHING: RefCell<Option<Run>> = RefCell::new(None);
+    }
+
+    pub(super) fn placing() {
+        if let Some(run) = PLACING.with(|run| run.borrow_mut().take()) {
+            run();
+        }
     }
 
     pub(super) fn walker() -> Option<u32> {

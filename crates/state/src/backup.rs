@@ -328,7 +328,7 @@ pub fn write_reporting(
 fn packed(
     what: &What,
     archive: &Path,
-    (place, staging): (&staging::Place, &staging::Folder),
+    (place, staging, root): (&staging::Place, &staging::Folder, &staging::HeldRoot<'_>),
     telemetry_left_out: Option<String>,
     (report, held): (&mut dyn Report, Option<&crate::prune_lock::PruneLock>),
 ) -> Result<Backed, StoreError> {
@@ -697,7 +697,7 @@ fn packed(
     // Written fresh with mode 0600 and renamed onto the final name at the end, so a backup that
     // failed halfway leaves the archive it replaces whole, and no wider mode ever exists. Inside
     // the staging folder where it stands beside the archive, else in the folder of the archive.
-    let mut partial = staging::Partial::make(place, staging, archive)?;
+    let mut partial = staging::Partial::make((place, staging), archive, root)?;
     if !place.beside() {
         report.partial(partial.path());
     }
@@ -705,7 +705,7 @@ fn packed(
         .take_file()
         .ok_or_else(|| StoreError::failed("writing the archive", &"its file is gone"))
         .and_then(|file| written::tarred(file, &text, mac.as_deref(), &files))
-        .and_then(|file| partial.publish(&file));
+        .and_then(|file| partial.publish(&file, (place, staging, root)));
     if let Err(error) = tarred {
         let shown = partial.path().display().to_string();
         return Err(match partial.remove() {
@@ -2911,7 +2911,7 @@ mod written_names;
 #[cfg(test)]
 mod written_names_tests;
 pub use query_log::{QueryLogPlan, plan_query_log, write_query_log_place};
-pub use written::{write_with, write_with_held};
+pub use written::{RunHold, write_with, write_with_held};
 pub use written_names::{ClashingLeftOut, pointer_reads};
 
 #[cfg(test)]

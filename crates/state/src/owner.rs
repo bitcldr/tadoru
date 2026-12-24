@@ -62,6 +62,8 @@ pub struct Owner {
     /// kernel lists its lock in `/proc/<pid>/fdinfo` of this descriptor, which is how `tadoru
     /// secret` finds that the server on the socket holds the state root.
     _file: OwnedFd,
+    /// The device and the inode of the directory whose lock file this holds.
+    root: (u64, u64),
 }
 
 impl Owner {
@@ -107,7 +109,18 @@ impl Owner {
         // An older build that started between the first look and the take made its file and
         // took it, and runs beside this one. The look again sees it, and lets the lock go.
         refuse_older_in(place.directory, place.shown)?;
-        Ok(Self { path, _file: file })
+        let root = rustix::fs::fstat(place.directory)
+            .map_err(|error| StoreError::unopenable(place.shown, &std::io::Error::from(error)))?;
+        Ok(Self {
+            path,
+            _file: file,
+            root: sqlite_base::open::identity_of(&root),
+        })
+    }
+
+    /// The device and the inode of the state root that this holds, whatever its path names now.
+    pub(crate) fn root(&self) -> (u64, u64) {
+        self.root
     }
 
     pub fn path(&self) -> &Path {

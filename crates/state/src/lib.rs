@@ -9,6 +9,7 @@
 //! nothing in common but the word "store": a trait over them would be the union of unrelated APIs
 //! and wrong for most of them.
 
+mod above;
 pub mod auth;
 pub mod auth_lock;
 pub mod backup;

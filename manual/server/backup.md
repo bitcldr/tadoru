@@ -254,9 +254,24 @@ that it keeps with the reason. A file system that takes no lock, or a host with 
 claim empty, and the backup says so. Delete such a folder by hand, and each partial archive of a
 backup that no longer runs.
 
-The archive is written outside the state root, and a path inside it is refused. The backup reads
-that path once, at its start. Run it as the user of the server, as the restore. It does not guard
-against another writer that swaps a link into the path of the archive while it runs.
+The archive is written outside the state root, and a path inside it is refused. So is a folder of
+`TMPDIR` inside it, where the backup stages there. The backup looks at each of the two folders when
+it opens it, and again right before the archive takes its name. So a link in the path that changes
+in between, or a folder that somebody moves into the state root, puts no archive there. A move
+between that last look and the rename is not seen.
+
+For this look, the backup goes from the folder up to `/`. Where a directory above the folder does
+not let the user of the backup pass, it cannot tell what is above. It then refuses, and names that
+directory.
+
+On Linux, the backup also refuses a folder that a bind mount shows from inside the state root. It
+needs a kernel of 5.8 or later for that, and `/proc`. On an older kernel, in a `chroot`, and for a
+file system that is mounted in the state root and at a second place too, it does not find such a
+mount. An archive that you write through it can then replace a file of the server that has the same
+name. So write no archive into a folder that shows a part of the state root.
+
+Run the backup as the user of the server, as the restore. It does not guard against another writer
+who changes a link in the path of the archive to a different folder outside the state root.
 
 ## What is in the archive, and what is not
 

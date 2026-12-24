@@ -940,7 +940,10 @@ fn probes_found(
 /// The path that the kernel gives the open directory `directory`, whose identity is `identity`:
 /// the link of its descriptor under `/proc/self/fd` on Linux, `F_GETPATH` on macOS. It must still
 /// name that directory.
-fn kernel_path(directory: BorrowedFd<'_>, identity: Identity) -> std::io::Result<PathBuf> {
+pub(in crate::backup) fn kernel_path(
+    directory: BorrowedFd<'_>,
+    identity: Identity,
+) -> std::io::Result<PathBuf> {
     #[cfg(target_os = "linux")]
     let path = {
         use std::os::fd::AsRawFd as _;

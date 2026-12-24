@@ -3,6 +3,7 @@
 
 use super::restore::restore_checking;
 use super::{ConfigManager, Outcome, Path, PathBuf, Roots, answering, open};
+use state::backup::RunHold;
 use tadoru_core::Revision;
 
 /// What a backup or a restore is asked for.
@@ -167,7 +168,7 @@ pub(super) fn backup_reporting(
     // revisions it checked, because nothing is holding the store still. The lock file is opened
     // with no create: only a start and a restore make it, so a state root that no server took has
     // nothing to back up yet.
-    let (_claim, online) = match crate::cli::take_existing(&roots.state.path) {
+    let (claim, online) = match crate::cli::take_existing(&roots.state.path) {
         Ok(claim) => (Some(claim), false),
         // Contention, and a server answering on the socket, is what makes a refusal
         // expected. Any other reason for it is a reason to stop: a state root this
@@ -326,7 +327,11 @@ pub(super) fn backup_reporting(
     // The checks of the running revision, its pointer, the names and the mark come before the
     // rename, inside the write, so a refusal leaves the file at the output path as it was. No
     // backup deletes an archive that it renamed into place.
-    let backed = match &share {
+    let held = share
+        .as_ref()
+        .map(RunHold::Share)
+        .or(claim.as_ref().map(RunHold::Owner));
+    let backed = match held {
         Some(held) => state::backup::write_with_held(&what, &archive, &mut Said(report), held),
         None => state::backup::write_with(&what, &archive, &mut Said(report)),
     }
