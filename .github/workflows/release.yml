@@ -1658,21 +1658,155 @@ jobs:
         if: failure() && needs.plan.outputs.macos == 'true'
         run: tail -n 100 "$(brew --prefix)/var/log/tadoru.log" || true
 
+  # What the job `sign` signs, checked before that job starts: the whole payload of the plan, as
+  # `publish` checks it, and the release key of the helper. This job has no secret, and hands on
+  # SHA256SUMS alone. A fork signs nothing, whatever variables and secrets it has.
+  list:
+    name: check the list before the signature
+    needs: [plan, build, image, unit, installer, oldest-libc, macos]
+    if: github.repository == 'bitcldr/tadoru' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # No right: the downloads take the artifacts of this run, which need none.
+    permissions: {}
+    outputs:
+      list-artifact-id: ${{ steps.upload-list.outputs.artifact-id }}
+    steps:
+      - name: Name the files
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/release-plan" "$RUNNER_TEMP/release-helper" "$RUNNER_TEMP/release-payload"
+          {
+            echo "PLAN=$RUNNER_TEMP/release-plan/plan.json"
+            echo "HELPER=$RUNNER_TEMP/release-helper/xtask"
+            echo "PAYLOAD=$RUNNER_TEMP/release-payload"
+          } >> "$GITHUB_ENV"
+
+      - name: Download the plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan-artifact-id }}
+          path: ${{ runner.temp }}/release-plan
+          merge-multiple: true
+
+      - name: Download the helper
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.helper-artifact-id }}
+          path: ${{ runner.temp }}/release-helper
+          merge-multiple: true
+
+      - name: Download the payload
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.payload-artifact-id }}
+          path: ${{ runner.temp }}/release-payload
+          merge-multiple: true
+
+      # The same check as in `build`.
+      - name: Check the helper
+        run: |
+          set -euo pipefail
+          want=$(sed -n 's/^  "helper_sha256": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1/p' "$PLAN")
+          [ "$(printf '%s\n' "$want" | grep -c .)" = 1 ] \
+            || { echo "::error::plan.json holds no single helper_sha256"; exit 1; }
+          echo "$want  $HELPER" | sha256sum --check --strict
+          chmod 0755 "$HELPER"
+
+      # A helper with no release key could not check the signature later.
+      - name: Check the release key
+        run: |
+          set -euo pipefail
+          "$HELPER" release check-key
+
+      - name: Check the payload
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+          IMAGE_DIGEST: ${{ needs.build.outputs.image-digest }}
+        run: |
+          set -euo pipefail
+          "$HELPER" release check-payload --plan "$PLAN" --payload "$PAYLOAD" --sums "$SUMS" \
+            --image-digest "$IMAGE_DIGEST"
+
+      - name: Upload the list
+        id: upload-list
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-list
+          path: ${{ runner.temp }}/release-payload/SHA256SUMS
+          retention-days: 30
+          if-no-files-found: error
+
+  # The signature of SHA256SUMS. The environment `release` waits for the maintainer, who reads the
+  # difference of this file before the approval. So every command of the job is here: it checks
+  # nothing out, and runs no script, action or program of this repository. A test holds each rule.
+  # The runner has the secret from the start of the job, not only in the step that names it. So the
+  # actions of this job are trusted with the key: the two of GitHub for artifacts, each by its commit.
+  sign:
+    name: sign the list of the payload
+    needs: [build, list]
+    if: github.repository == 'bitcldr/tadoru' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    # No right: the download takes an artifact of this run, which needs none.
+    permissions: {}
+    outputs:
+      signature-artifact-id: ${{ steps.upload-signature.outputs.artifact-id }}
+    steps:
+      - name: Download the list
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.list.outputs.list-artifact-id }}
+          path: ${{ runner.temp }}/release-list
+          merge-multiple: true
+
+      # The list is the one of `build`, whatever the job before handed on.
+      - name: Compare the list
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          set -euo pipefail
+          echo "$SUMS  $RUNNER_TEMP/release-list/SHA256SUMS" | sha256sum --check --strict
+
+      # openssl reads the key from a pipe that a builtin of bash fills. So no file and no command line
+      # holds the key, and after `export -n` the environment of openssl does not hold it.
+      - name: Sign the list
+        env:
+          KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set +x
+          set -euo pipefail
+          export -n KEY
+          [ -n "$KEY" ] || { echo "::error::the secret RELEASE_SIGNING_KEY of the environment release is not set. Do not put the key into the secrets of the repository"; exit 1; }
+          cd "$RUNNER_TEMP/release-list"
+          openssl pkeyutl -sign -rawin -inkey <(printf '%s\n' "$KEY") -in SHA256SUMS -out SHA256SUMS.sig
+
+      - name: Upload the signature
+        id: upload-signature
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-signature
+          path: ${{ runner.temp }}/release-list/SHA256SUMS.sig
+          retention-days: 30
+          if-no-files-found: error
+
   # "Publication": the draft and its assets, the provenance statements of GitHub, then the image,
   # the publication and the check, from the bytes that the tests passed. It checks out nothing and
   # compiles nothing: it runs the helper of `plan` once its digest matches. Its group is the one
   # writer: one publication at a time across every ref, up to 100 waiting in order.
   publish:
     name: publish
-    needs: [plan, build, image, unit, installer, oldest-libc, macos]
+    needs: [plan, build, image, unit, installer, oldest-libc, macos, sign]
     # Each event that reaches here passed the condition of `plan`. Only a tag push publishes: a
-    # run by hand stops after the tests, and the helper refuses to publish its plan too.
-    if: github.event_name == 'push'
+    # run by hand stops after the tests, and the helper refuses to publish its plan too. A fork
+    # signs and publishes nothing, whatever variables and secrets it has.
+    if: github.repository == 'bitcldr/tadoru' && github.event_name == 'push'
     # A hosted runner, with the write token there.
     runs-on: ubuntu-24.04
-    # Above the sum of the step limits below (318), so each step, and the cleanup last, has its
+    # Above the sum of the step limits below (346), so each step, and the cleanup last, has its
     # time.
-    timeout-minutes: 325
+    timeout-minutes: 353
     # The release, its assets and its tag, and the image. The OIDC token and the attestations are
     # for the provenance statements alone, and no other job holds them.
     permissions:
@@ -1700,12 +1834,14 @@ jobs:
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/release-plan" "$RUNNER_TEMP/release-helper" "$RUNNER_TEMP/release-payload"
           rm -rf "${RUNNER_TEMP:?}/release-home" "${RUNNER_TEMP:?}/release-bin" "${RUNNER_TEMP:?}/tmp"
+          rm -rf "${RUNNER_TEMP:?}/release-signature"
           rm -f "$RUNNER_TEMP/registry-auth.json"
           mkdir -m 0700 "$RUNNER_TEMP/release-home" "$RUNNER_TEMP/release-bin" "$RUNNER_TEMP/tmp"
           {
             echo "PLAN=$RUNNER_TEMP/release-plan/plan.json"
             echo "HELPER=$RUNNER_TEMP/release-helper/xtask"
             echo "PAYLOAD=$RUNNER_TEMP/release-payload"
+            echo "SIGNATURE=$RUNNER_TEMP/release-signature/SHA256SUMS.sig"
             echo "REGISTRY_AUTH_FILE=$RUNNER_TEMP/registry-auth.json"
             echo "TMPDIR=$RUNNER_TEMP/tmp"
           } >> "$GITHUB_ENV"
@@ -1724,6 +1860,106 @@ jobs:
             "$tool" --version | sed -n 1p | grep -q 'GNU coreutils' \
               || { echo "::error::$tool is not the one of GNU coreutils"; exit 1; }
           done
+
+      # An action of this job runs with its write token, whatever the env of a step gives. So each
+      # action of this workflow is pinned by its commit, not by a tag that can move: the actions
+      # of `plan` and `build` make the helper and the payload that this job trusts.
+      - name: Download the plan
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan-artifact-id }}
+          path: ${{ runner.temp }}/release-plan
+          merge-multiple: true
+
+      - name: Download the helper
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.helper-artifact-id }}
+          path: ${{ runner.temp }}/release-helper
+          merge-multiple: true
+
+      - name: Download the payload
+        timeout-minutes: 10
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.payload-artifact-id }}
+          path: ${{ runner.temp }}/release-payload
+          merge-multiple: true
+
+      # The signature of `sign`. The helper holds it to SHA256SUMS and to the release key before any
+      # request, in each stage, and it is the last asset of the release.
+      - name: Download the signature
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.signature-artifact-id }}
+          path: ${{ runner.temp }}/release-signature
+          merge-multiple: true
+
+      # The same check as in `build`.
+      - name: Check the helper
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          want=$(sed -n 's/^  "helper_sha256": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1/p' "$PLAN")
+          [ "$(printf '%s\n' "$want" | grep -c .)" = 1 ] \
+            || { echo "::error::plan.json holds no single helper_sha256"; exit 1; }
+          echo "$want  $HELPER" | sha256sum --check --strict
+          chmod 0755 "$HELPER"
+
+      # Before any write: the commit of this run is the planned commit, which the statements name,
+      # and the files of the payload are the bytes of SHA256SUMS of the build job. Nothing writes the
+      # payload after this step, so the attestations read these bytes.
+      - name: Check the commit
+        timeout-minutes: 2
+        env:
+          PLANNED: ${{ needs.plan.outputs.sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          MACOS: ${{ needs.plan.outputs.macos }}
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          set -euo pipefail
+          sha=$(sed -n 's/^  "sha": "\([0-9a-f]\{40\}\)",\{0,1\}$/\1/p' "$PLAN")
+          [ "$(printf '%s\n' "$sha" | grep -c .)" = 1 ] \
+            || { echo "::error::plan.json holds no single sha"; exit 1; }
+          if [ "$GITHUB_SHA" != "$PLANNED" ] || [ "$PLANNED" != "$sha" ]; then
+            echo "::error::this run is of $GITHUB_SHA, the plan job planned ${PLANNED:-nothing}, and plan.json names $sha; they must be one commit"
+            exit 1
+          fi
+          found=$(sha256sum < "$PAYLOAD/SHA256SUMS")
+          found=${found%% *}
+          if [ "$found" != "$SUMS" ]; then
+            echo "::error::SHA256SUMS of the payload has the SHA-256 $found, and the build job gave ${SUMS:-nothing}"
+            exit 1
+          fi
+          # The helper writes the lines in the order of the names.
+          listed=$(sed 's/^[0-9a-f]\{64\}  //' "$PAYLOAD/SHA256SUMS")
+          names=("tadoru-$VERSION-linux-amd64.tar.gz" "tadoru-$VERSION-linux-arm64.tar.gz")
+          case "$MACOS" in
+            true) names+=("tadoru-$VERSION-macos-arm64.tar.gz") ;;
+            false) ;;
+            *) echo "::error::the plan says '$MACOS' for the macOS archive"; exit 1 ;;
+          esac
+          want=$(printf '%s\n' "${names[@]}" tadoru-image-digest.txt tadoru-install.sh)
+          if [ "$listed" != "$want" ]; then
+            echo "::error::SHA256SUMS lists other files than the archives of the plan, the image digest and the install script"
+            exit 1
+          fi
+          (cd "$PAYLOAD" && sha256sum --check --strict --quiet SHA256SUMS)
+
+      # The signature, before the download of gh and before the login: this step asks nothing of any
+      # service. The two stages check it again, right before their first request.
+      - name: Check the signature
+        timeout-minutes: 10
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+          IMAGE_DIGEST: ${{ needs.build.outputs.image-digest }}
+        run: |
+          set -euo pipefail
+          "$HELPER" release check-signature --plan "$PLAN" --payload "$PAYLOAD" \
+            --sums "$SUMS" --image-digest "$IMAGE_DIGEST" --signature "$SIGNATURE"
 
       # gh 2.104.0 of the cli/cli release, whatever the runner has, checked by its digest from the
       # checksums file of that release. The parse of `--include` of the helper holds for that
@@ -1791,84 +2027,6 @@ jobs:
           ln -sfn "$SKOPEO" "$RUNNER_TEMP/release-bin/skopeo"
           echo "$line"
 
-      # An action of this job runs with its write token, whatever the env of a step gives. So each
-      # action of this workflow is pinned by its commit, not by a tag that can move: the actions
-      # of `plan` and `build` make the helper and the payload that this job trusts.
-      - name: Download the plan
-        timeout-minutes: 10
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.plan.outputs.plan-artifact-id }}
-          path: ${{ runner.temp }}/release-plan
-          merge-multiple: true
-
-      - name: Download the helper
-        timeout-minutes: 10
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.plan.outputs.helper-artifact-id }}
-          path: ${{ runner.temp }}/release-helper
-          merge-multiple: true
-
-      - name: Download the payload
-        timeout-minutes: 10
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.build.outputs.payload-artifact-id }}
-          path: ${{ runner.temp }}/release-payload
-          merge-multiple: true
-
-      # The same check as in `build`.
-      - name: Check the helper
-        timeout-minutes: 2
-        run: |
-          set -euo pipefail
-          want=$(sed -n 's/^  "helper_sha256": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1/p' "$PLAN")
-          [ "$(printf '%s\n' "$want" | grep -c .)" = 1 ] \
-            || { echo "::error::plan.json holds no single helper_sha256"; exit 1; }
-          echo "$want  $HELPER" | sha256sum --check --strict
-          chmod 0755 "$HELPER"
-
-      # Before any write: the commit of this run is the planned commit, which the statements name,
-      # and the files of the payload are the bytes of SHA256SUMS of the build job. Nothing writes the
-      # payload after this step, so the attestations read these bytes.
-      - name: Check the commit
-        timeout-minutes: 2
-        env:
-          PLANNED: ${{ needs.plan.outputs.sha }}
-          VERSION: ${{ needs.plan.outputs.version }}
-          MACOS: ${{ needs.plan.outputs.macos }}
-          SUMS: ${{ needs.build.outputs.sums }}
-        run: |
-          set -euo pipefail
-          sha=$(sed -n 's/^  "sha": "\([0-9a-f]\{40\}\)",\{0,1\}$/\1/p' "$PLAN")
-          [ "$(printf '%s\n' "$sha" | grep -c .)" = 1 ] \
-            || { echo "::error::plan.json holds no single sha"; exit 1; }
-          if [ "$GITHUB_SHA" != "$PLANNED" ] || [ "$PLANNED" != "$sha" ]; then
-            echo "::error::this run is of $GITHUB_SHA, the plan job planned ${PLANNED:-nothing}, and plan.json names $sha; they must be one commit"
-            exit 1
-          fi
-          found=$(sha256sum < "$PAYLOAD/SHA256SUMS")
-          found=${found%% *}
-          if [ "$found" != "$SUMS" ]; then
-            echo "::error::SHA256SUMS of the payload has the SHA-256 $found, and the build job gave ${SUMS:-nothing}"
-            exit 1
-          fi
-          # The helper writes the lines in the order of the names.
-          listed=$(sed 's/^[0-9a-f]\{64\}  //' "$PAYLOAD/SHA256SUMS")
-          names=("tadoru-$VERSION-linux-amd64.tar.gz" "tadoru-$VERSION-linux-arm64.tar.gz")
-          case "$MACOS" in
-            true) names+=("tadoru-$VERSION-macos-arm64.tar.gz") ;;
-            false) ;;
-            *) echo "::error::the plan says '$MACOS' for the macOS archive"; exit 1 ;;
-          esac
-          want=$(printf '%s\n' "${names[@]}" tadoru-image-digest.txt tadoru-install.sh)
-          if [ "$listed" != "$want" ]; then
-            echo "::error::SHA256SUMS lists other files than the archives of the plan, the image digest and the install script"
-            exit 1
-          fi
-          (cd "$PAYLOAD" && sha256sum --check --strict --quiet SHA256SUMS)
-
       # The token goes on stdin, never on a command line. skopeo asks the registry, so a refused
       # login stops the job here, before any read. The file is the owner's alone.
       - name: Log in to the registry
@@ -1898,12 +2056,13 @@ jobs:
       # The draft and its missing assets, which the public list does not show, and who can write to
       # the repository sees. The limit is the sum of the phases of the helper (xtask/src/publish.rs
       # BUDGET, xtask/src/publish/write.rs): the first read 300 s, the draft (a read by tag 120, the
-      # notes 300, a wait 120, the write 60, a read 120), six deletions (120 + 120 + 60 + 120 each),
-      # and six uploads (120 + 120 + 600 + 120 each), one for each asset of the three archives, the
-      # install script, the image digest and SHA256SUMS: 9300 s, and 15 minutes for the copy and the
-      # check of the payload. tadoru/tests/packaging.rs holds this sum.
+      # notes 300, a wait 120, the write 60, a read 120), seven deletions (120 + 120 + 60 + 120
+      # each), and seven uploads (120 + 120 + 600 + 120 each), one for each asset of the three
+      # archives, the install script, the image digest, SHA256SUMS and its signature: 10680 s, and
+      # 15 minutes for the copy and the check of the payload. tadoru/tests/packaging.rs holds this
+      # sum.
       - name: Publish the draft
-        timeout-minutes: 170
+        timeout-minutes: 193
         env:
           HOME: ${{ runner.temp }}/release-home
           GH_CONFIG_DIR: ${{ runner.temp }}/release-home/gh
@@ -1919,7 +2078,7 @@ jobs:
             CONTAINERS_REGISTRIES_CONF CONTAINERS_STORAGE_CONF REGISTRIES_CONFIG_PATH \
             GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_REPO
           "$HELPER" release publish --stage draft --plan "$PLAN" --payload "$PAYLOAD" \
-            --sums "$SUMS" --image-digest "$IMAGE_DIGEST"
+            --sums "$SUMS" --image-digest "$IMAGE_DIGEST" --signature "$SIGNATURE"
 
       # The provenance statements of GitHub, of the files that "Check the commit" held to SHA256SUMS
       # and of the image by the digest of its index. GitHub keeps them, and nothing goes to the
@@ -1995,8 +2154,8 @@ jobs:
             GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_REPO
           out="$RUNNER_TEMP/final.out"
           "$HELPER" release publish --stage final --plan "$PLAN" --payload "$PAYLOAD" \
-            --sums "$SUMS" --image-digest "$IMAGE_DIGEST" --files "$FILES_BUNDLE" \
-            --image "$IMAGE_BUNDLE" | tee "$out"
+            --sums "$SUMS" --image-digest "$IMAGE_DIGEST" --signature "$SIGNATURE" \
+            --files "$FILES_BUNDLE" --image "$IMAGE_BUNDLE" | tee "$out"
           verified=$(sed -n 's/^verified=//p' "$out")
           if [ -z "$verified" ]; then
             echo "::error::the helper printed no verified= line"

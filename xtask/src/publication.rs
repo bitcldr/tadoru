@@ -140,6 +140,13 @@ impl Expected {
         Ok(Self { assets, image })
     }
 
+    /// The same release with `asset` after the others.
+    pub fn with(self, asset: ExpectedAsset) -> Result<Self, Error> {
+        let mut assets = self.assets;
+        assets.push(asset);
+        Self::new(assets, self.image)
+    }
+
     /// The assets, in the order of their upload.
     pub fn assets(&self) -> &[ExpectedAsset] {
         &self.assets

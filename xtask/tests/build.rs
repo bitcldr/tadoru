@@ -1005,3 +1005,84 @@ fn a_cargo_configuration_outside_the_repository_is_refused_before_any_step() {
     assert!(!passed && text.contains(".cargo/config,"), "{text}");
     assert_eq!(log(&setup), "", "a step ran");
 }
+
+/// `release check-signature` and `release publish` of a whole payload of a tag ask GitHub and the
+/// registry for nothing where the file of the signature is no signature by the release key of the
+/// helper, or is not there. So neither publishes a release that nothing signed.
+#[test]
+fn publish_asks_nothing_for_a_payload_without_its_signature() {
+    let setup = setup();
+    let root = setup.dir.path();
+    let out = root.join("out");
+    let (passed, text) = build(&setup, &out);
+    assert!(passed, "{text}");
+    let hex = |path: &Path| {
+        let bytes = std::fs::read(path).unwrap();
+        format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&bytes))
+    };
+    // The same payload as one of a tag, with the digest of this helper.
+    let plan = std::fs::read_to_string(root.join("plan.json"))
+        .unwrap()
+        .replace("\"kind\":\"test\"", "\"kind\":\"tag\"")
+        .replace(&"0".repeat(64), &hex(Path::new(HELPER)));
+    for path in [root.join("plan.json"), out.join("plan.json")] {
+        std::fs::write(path, &plan).unwrap();
+    }
+    let image = std::fs::read_to_string(out.join("tadoru-image-digest.txt")).unwrap();
+    let (_, image) = image.trim_end().split_once('@').unwrap();
+    std::fs::create_dir(root.join("asking")).unwrap();
+    for tool in ["gh", "skopeo"] {
+        let text = format!(
+            "#!/bin/sh\necho \"{tool} $*\" >> {}\n",
+            root.join("asked").display()
+        );
+        runnable::write_script(&root.join("asking").join(tool), &text);
+    }
+    std::fs::write(root.join("signature"), [7; 64]).unwrap();
+    let publish = ["publish", "--stage", "draft"].as_slice();
+    let check = ["check-signature"].as_slice();
+    for (command, signature, why) in [
+        (publish, "signature", "by the release key"),
+        (publish, "none", "cannot read "),
+        (check, "signature", "by the release key"),
+        (check, "none", "cannot read "),
+    ] {
+        let temp = root.join(format!("temp-{}-{signature}", command[0]));
+        std::fs::create_dir(&temp).unwrap();
+        let done = Command::new(HELPER)
+            .arg("release")
+            .args(command)
+            .arg("--plan")
+            .arg(root.join("plan.json"))
+            .arg("--payload")
+            .arg(&out)
+            .args([
+                "--sums",
+                &hex(&out.join("SHA256SUMS")),
+                "--image-digest",
+                image,
+            ])
+            .arg("--signature")
+            .arg(root.join(signature))
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", root.join("asking").display()),
+            )
+            .env("RUNNER_TEMP", &temp)
+            .env("GITHUB_RUN_ID", "9000")
+            .env("GITHUB_RUN_NUMBER", "42")
+            .env("GITHUB_EVENT_NAME", "push")
+            .env("GITHUB_REF", "refs/tags/v1.0.0-alpha.1")
+            .env("GITHUB_REPOSITORY", "bitcldr/tadoru")
+            .output()
+            .expect("the helper starts");
+        let text = String::from_utf8_lossy(&done.stderr).into_owned();
+        assert_eq!(done.status.code(), Some(1), "{signature}: {text}");
+        // The placeholder is refused first. A helper with the key names what it lacks.
+        let refused =
+            text.contains("the release key that this helper carries") || text.contains(why);
+        assert!(refused, "{signature}: {text}");
+        assert!(!root.join("asked").exists(), "{signature}: a request ran");
+    }
+}

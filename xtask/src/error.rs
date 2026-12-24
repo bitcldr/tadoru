@@ -818,6 +818,20 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    #[error("the signature is not a signature of SHA256SUMS by the release key {fingerprint}")]
+    SignatureBad { fingerprint: String },
+
+    #[error(
+        "the release key that this helper carries is not an Ed25519 public key: {detail}; packaging/release-key.pem must hold the public key of the maintainer, as openssl pkey -pubout writes it"
+    )]
+    ReleaseKeyForm { detail: String },
+
+    #[error("cannot read {path}: {source}")]
+    SignatureFile {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+
     #[error("gh api {endpoint} did not give the expected JSON: {source}")]
     GhJson {
         endpoint: String,

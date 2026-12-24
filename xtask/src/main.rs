@@ -21,6 +21,7 @@ mod registry;
 mod run;
 #[cfg(test)]
 mod runnable;
+mod signature;
 mod statement;
 mod tools;
 
@@ -194,18 +195,21 @@ enum Release {
         #[arg(long)]
         image_digest: Option<String>,
     },
-    /// Publish the release of the plan, one stage at a time. Only the plan of a tag run
-    /// publishes. It copies the payload into a new private directory under RUNNER_TEMP, and runs
-    /// check-plan and the full check-payload, with --sums and --image-digest, on that copy before
-    /// any read of GitHub. Then it reads GitHub and the registry, decides, and writes one step at
-    /// a time: the draft stage makes the draft and its assets, and the final stage pushes the
-    /// image, publishes and checks the release. The attestation steps of the workflow run between
-    /// the two stages: they make the statements and upload them to GitHub. The final stage takes
-    /// their two bundles, and holds the fields of each to the bytes that it publishes before any
-    /// request. It checks no signature of a bundle, and does not ask whether GitHub keeps it. A
-    /// draft is not on the public list of releases, but who can write to the repository sees it. It reads
-    /// GITHUB_REPOSITORY, GITHUB_EVENT_NAME, GITHUB_RUN_ID, GITHUB_RUN_NUMBER and GITHUB_REF. gh
-    /// reads GH_TOKEN, and skopeo the login in its auth file. The final stage prints `verified=<tag>` after the check.
+    /// Publish the release of the plan, one stage at a time. Only the plan of a tag run publishes.
+    /// It copies the payload into a new private directory under RUNNER_TEMP, and runs check-plan
+    /// and the full check-payload, with --sums and --image-digest, on that copy before any read of
+    /// GitHub. It also holds --signature to SHA256SUMS of that copy and to the release key that
+    /// this helper carries, and refuses where it carries none. The signature is the last asset of
+    /// the release, SHA256SUMS.sig. Then it reads GitHub and the registry, decides, and writes one
+    /// step at a time: the draft stage makes the draft and its assets, and the final stage pushes
+    /// the image, publishes and checks the release. The attestation steps of the workflow run
+    /// between the two stages: they make the statements and upload them to GitHub. The final stage
+    /// takes their two bundles, and holds the fields of each to the bytes that it publishes before
+    /// any request. It checks no signature of a bundle, and does not ask whether GitHub keeps it. A
+    /// draft is not on the public list of releases, but who can write to the repository sees it. It
+    /// reads GITHUB_REPOSITORY, GITHUB_EVENT_NAME, GITHUB_RUN_ID, GITHUB_RUN_NUMBER and GITHUB_REF.
+    /// gh reads GH_TOKEN, and skopeo the login in its auth file. The final stage prints
+    /// `verified=<tag>` after the check.
     Publish {
         #[arg(long, value_enum)]
         stage: publish::flow::Stage,
@@ -221,6 +225,9 @@ enum Release {
         /// The digest of the image, `sha256:<hex>`, that the build job gave as a job output.
         #[arg(long)]
         image_digest: String,
+        /// The signature of SHA256SUMS, as the job sign made it.
+        #[arg(long)]
+        signature: PathBuf,
         /// The bundle of the statement of the files. The final stage needs it, and the draft
         /// stage does not read it.
         #[arg(long, required_if_eq("stage", "final"))]
@@ -228,6 +235,27 @@ enum Release {
         /// The bundle of the statement of the image, as --files.
         #[arg(long, required_if_eq("stage", "final"))]
         image: Option<PathBuf>,
+    },
+    /// Make every check of publish that asks nothing of GitHub or the registry: the plan of a tag
+    /// run, the full check-payload of a private copy with --sums and --image-digest, and the
+    /// signature of SHA256SUMS by the release key that this helper carries. The publish job runs it
+    /// before it downloads or logs in to anything. It prints `signed=<tag>`.
+    CheckSignature {
+        /// The plan.json of the plan job.
+        #[arg(long)]
+        plan: PathBuf,
+        /// The downloaded payload.
+        #[arg(long)]
+        payload: PathBuf,
+        /// The SHA-256 of SHA256SUMS that the build job gave as a job output.
+        #[arg(long)]
+        sums: String,
+        /// The digest of the image, `sha256:<hex>`, that the build job gave as a job output.
+        #[arg(long)]
+        image_digest: String,
+        /// The signature of SHA256SUMS, as the job sign made it.
+        #[arg(long)]
+        signature: PathBuf,
     },
     /// Check the two provenance statements of a release before the final stage of publish. Each
     /// bundle, as the attestation step wrote it, must hold one in-toto statement of SLSA provenance
@@ -258,6 +286,10 @@ enum Release {
         #[arg(long)]
         image: PathBuf,
     },
+    /// Refuse a helper whose release key, the text of packaging/release-key.pem, is not an Ed25519
+    /// public key. The release runs it before the job that has the private key. It prints
+    /// `release_key=<fingerprint>`, the SHA-256 of the DER of the public key.
+    CheckKey,
 }
 
 fn main() -> ExitCode {
@@ -319,6 +351,7 @@ fn main() -> ExitCode {
             payload,
             sums,
             image_digest,
+            signature,
             files,
             image,
         }) => {
@@ -326,7 +359,26 @@ fn main() -> ExitCode {
                 .as_deref()
                 .zip(image.as_deref())
                 .map(|(files, image)| statement::Bundles { files, image });
-            release_publish(stage, &plan, &payload, &sums, &image_digest, bundles)
+            let built = Handed {
+                sums: &sums,
+                image_digest: &image_digest,
+                signature: &signature,
+            };
+            release_publish(stage, &plan, &payload, &built, bundles)
+        }
+        Command::Release(Release::CheckSignature {
+            plan,
+            payload,
+            sums,
+            image_digest,
+            signature,
+        }) => {
+            let built = Handed {
+                sums: &sums,
+                image_digest: &image_digest,
+                signature: &signature,
+            };
+            check_signature(&plan, &payload, &built)
         }
         Command::Release(Release::CheckStatements {
             plan,
@@ -336,6 +388,9 @@ fn main() -> ExitCode {
             files,
             image,
         }) => check_statements(&plan, &payload, &sums, &image_digest, &files, &image),
+        Command::Release(Release::CheckKey) => {
+            signature::check_key().map(|fingerprint| println!("release_key={fingerprint}"))
+        }
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -524,35 +579,27 @@ fn check_payload(
     Ok(())
 }
 
-/// `release publish`: the private copy of the payload and its full check, and only then the reads
-/// and writes of the stage.
-fn release_publish(
-    stage: publish::flow::Stage,
-    path: &Path,
-    payload_dir: &Path,
-    sums: &str,
-    image_digest: &str,
-    bundles: Option<statement::Bundles<'_>>,
-) -> Result<(), Error> {
-    use publish::flow::{self, Done, Job};
-    let repository = variable("GITHUB_REPOSITORY")?;
-    let temp = std::env::var_os("RUNNER_TEMP").map_or_else(std::env::temp_dir, PathBuf::from);
-    let name = match stage {
-        flow::Stage::Draft => "draft",
-        flow::Stage::Final => "final",
-    };
-    let copy = temp.join(format!("release-publish-{name}-{}", std::process::id()));
-    payload::stage(payload_dir, &copy)?;
-    let requests = temp.join(format!(
-        "release-publish-{name}-{}-requests",
-        std::process::id()
-    ));
-    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
-        .create(&requests)
-        .map_err(|source| Error::StagingDir {
-            path: requests.clone(),
-            source,
-        })?;
+/// What the jobs before `publish` hand it beside the payload: the two digests of the build job, and
+/// the file of the signature.
+struct Handed<'h> {
+    sums: &'h str,
+    image_digest: &'h str,
+    signature: &'h Path,
+}
+
+/// A payload that passed every check that asks nothing of any service.
+struct Ready {
+    planned: Plan,
+    expected: publication::Expected,
+    /// The private copy of the payload, with its signature.
+    copy: PathBuf,
+}
+
+/// The private copy of the payload in a new directory, whose name holds `name`, its full check, and the
+/// check of its signature.
+fn ready(name: &str, path: &Path, dir: &Path, handed: &Handed<'_>) -> Result<Ready, Error> {
+    let copy = release_dir(name);
+    payload::stage(dir, &copy)?;
     let (planned, bytes) = check_plan(path, None, Some(&copy))?;
     // A test build is never published, whatever the workflow lets through.
     if planned.kind != Kind::Tag {
@@ -562,11 +609,59 @@ fn release_publish(
     }
     let version = &planned.version;
     let macos = planned.macos;
-    let checked = payload::check(&copy, version, macos, &bytes, path, Some(sums))?;
-    let name = &planned.image;
-    let found = payload::check_image(&copy, version, &checked, name, Some(image_digest))?;
+    let checked = payload::check(&copy, version, macos, &bytes, path, Some(handed.sums))?;
+    let image = &planned.image;
+    let found = payload::check_image(&copy, version, &checked, image, Some(handed.image_digest))?;
     let image = publication::Digest::try_from(found)?;
-    let expected = payload::expected(&copy, version, macos, sums, image)?;
+    let expected = payload::expected(&copy, version, macos, handed.sums, image)?;
+    let expected = signature::add_to_release(expected, handed.signature, &copy, handed.sums)?;
+    Ok(Ready {
+        planned,
+        expected,
+        copy,
+    })
+}
+
+/// A directory of this process under the temporary directory of the runner. The last step of the
+/// publish job removes each one.
+fn release_dir(name: &str) -> PathBuf {
+    let temp = std::env::var_os("RUNNER_TEMP").map_or_else(std::env::temp_dir, PathBuf::from);
+    temp.join(format!("release-publish-{name}-{}", std::process::id()))
+}
+
+/// `release check-signature`: every check of `release publish` before its first request.
+fn check_signature(path: &Path, dir: &Path, handed: &Handed<'_>) -> Result<(), Error> {
+    let ready = ready("check", path, dir, handed)?;
+    println!("signed={}", ready.planned.tag);
+    Ok(())
+}
+
+/// `release publish`: the checks of `ready`, and only then the reads and writes of the stage.
+fn release_publish(
+    stage: publish::flow::Stage,
+    path: &Path,
+    payload_dir: &Path,
+    handed: &Handed<'_>,
+    bundles: Option<statement::Bundles<'_>>,
+) -> Result<(), Error> {
+    use publish::flow::{self, Done, Job};
+    let repository = variable("GITHUB_REPOSITORY")?;
+    let name = match stage {
+        flow::Stage::Draft => "draft",
+        flow::Stage::Final => "final",
+    };
+    let Ready {
+        planned,
+        expected,
+        copy,
+    } = ready(name, path, payload_dir, handed)?;
+    let requests = release_dir(&format!("{name}-requests"));
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&requests)
+        .map_err(|source| Error::StagingDir {
+            path: requests.clone(),
+            source,
+        })?;
     let programs = publish::Programs {
         gh: PathBuf::from("gh"),
         skopeo: PathBuf::from("skopeo"),

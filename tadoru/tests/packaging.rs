@@ -811,7 +811,10 @@ fn the_release_tests_its_payload_in_its_own_jobs() {
         .into_iter()
         .find(|(name, _)| name == "publish")
         .expect("release.yml has a job publish");
-    let needs = format!("needs: [plan, build, {}, macos]", TEST_JOBS.join(", "));
+    let needs = format!(
+        "needs: [plan, build, {}, macos, sign]",
+        TEST_JOBS.join(", ")
+    );
     assert!(
         publish.lines().any(|line| line.trim() == needs),
         "publish does not need each test"
@@ -4234,8 +4237,8 @@ mod publish_job {
     fn publish_runs_after_the_tests_as_the_one_writer() {
         let job = job();
         for line in [
-            "needs: [plan, build, image, unit, installer, oldest-libc, macos]",
-            "if: github.event_name == 'push'",
+            "needs: [plan, build, image, unit, installer, oldest-libc, macos, sign]",
+            "if: github.repository == 'bitcldr/tadoru' && github.event_name == 'push'",
             "runs-on: ubuntu-24.04",
             "LC_ALL: C",
         ] {
@@ -4282,8 +4285,8 @@ mod publish_job {
             .collect();
         assert_eq!(
             uses.len(),
-            5,
-            "publish downloads the plan, the helper and the payload, and makes two statements"
+            6,
+            "publish downloads the plan, the helper, the payload and the signature, and makes two statements"
         );
         // The actions of `plan` and `build` make the helper and the payload that publish runs,
         // so every action of the workflow is pinned, not only those of publish.
@@ -4313,6 +4316,10 @@ mod publish_job {
                 "Download the payload",
                 "needs.build.outputs.payload-artifact-id",
             ),
+            (
+                "Download the signature",
+                "needs.sign.outputs.signature-artifact-id",
+            ),
         ] {
             let line = format!("artifact-ids: ${{{{ {id} }}}}");
             assert!(
@@ -4332,14 +4339,16 @@ mod publish_job {
             [
                 "Name the files",
                 "Check the tools",
-                "Check gh",
-                "Install skopeo",
-                "Check skopeo",
                 "Download the plan",
                 "Download the helper",
                 "Download the payload",
+                "Download the signature",
                 "Check the helper",
                 "Check the commit",
+                "Check the signature",
+                "Check gh",
+                "Install skopeo",
+                "Check skopeo",
                 "Log in to the registry",
                 "Publish the draft",
                 "Attest the files",
@@ -4461,6 +4470,29 @@ mod publish_job {
         line.trim_end_matches(';').parse().expect("a count")
     }
 
+    /// Whether the limit of `job` leaves time beside its steps: 5 minutes for the runner between them, so
+    /// the cleanup at the end runs, and 5 minutes up to the 360 after which GitHub ends the job of a hosted
+    /// runner, whatever the file says. A job that GitHub ends runs no cleanup.
+    fn time_left(job: &str) -> Result<(), String> {
+        let total: u64 = steps(job).iter().map(|step| minutes(step)).sum();
+        let limit: u64 = job
+            .lines()
+            .find_map(|line| line.strip_prefix("    timeout-minutes: "))
+            .and_then(|limit| limit.parse().ok())
+            .ok_or("the job has no limit")?;
+        if limit < total + 5 {
+            return Err(format!(
+                "the job limit {limit} is not 5 above its steps, {total}"
+            ));
+        }
+        if limit > 355 {
+            return Err(format!(
+                "the job limit {limit} is above 355, and GitHub ends the job at 360"
+            ));
+        }
+        Ok(())
+    }
+
     /// Each helper step outlasts the phases of the helper, and the job outlasts its steps, so the
     /// helper names its own failure and the cleanup has its time. The draft stage has the time to
     /// delete and to upload each asset, and the limit of its step is the sum to the minute, so
@@ -4482,7 +4514,7 @@ mod publish_job {
             + (settle + first + settle + json + settle)
             + assets * (3 * settle + json)
             + assets * (3 * settle + upload);
-        let said = format!("SHA256SUMS: {draft} s,");
+        let said = format!("SHA256SUMS and its signature: {draft} s,");
         assert!(
             release_workflow().contains(&said),
             "the comment beside Publish the draft does not give the sum {draft} s"
@@ -4504,17 +4536,24 @@ mod publish_job {
             (release + payload).div_ceil(60) * 60,
             "the limit of Publish the release is not the sum of its phases"
         );
+        assert_eq!(time_left(&job), Ok(()));
+        // The limit of the job at the sum of its steps, and one minute to each side of the two bounds.
         let total: u64 = steps(&job).iter().map(|step| minutes(step)).sum();
-        let limit: u64 = job
-            .lines()
-            .find_map(|line| line.strip_prefix("    timeout-minutes: "))
-            .expect("the job has a limit")
-            .parse()
-            .expect("minutes");
-        assert!(
-            limit >= total,
-            "the job limit {limit} is below its steps, {total}"
-        );
+        for (limit, passes) in [
+            (total, false),
+            (total + 4, false),
+            (total + 5, true),
+            (355, true),
+            (356, false),
+        ] {
+            let text = job.replacen(
+                "\n    timeout-minutes: 353\n",
+                &format!("\n    timeout-minutes: {limit}\n"),
+                1,
+            );
+            assert!(limit == 353 || text != job, "the limit is not 353");
+            assert_eq!(time_left(&text).is_ok(), passes, "{limit}");
+        }
     }
 
     const DIGEST: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
@@ -4578,7 +4617,7 @@ esac
     const FAKE_CURL: &str = "#!/bin/sh\necho \"curl $*\" >> \"$FAKE/log\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\ncp \"$FAKE_TARBALL\" \"$out\"\n";
     /// GNU `stat` for the check of skopeo: its owner and its mode come from `FAKE_STAT`.
     const FAKE_STAT: &str = "#!/bin/sh\ncase \"$1\" in\n--version) echo 'stat (GNU coreutils) 9.4' ;;\n*) echo \"$FAKE_STAT\" ;;\nesac\n";
-    const FAKE_HELPER: &str = "#!/bin/sh\necho \"helper $*\" >> \"$FAKE/log\"\necho \"sees-helper SEES tmp=$TMPDIR\" >> \"$FAKE/log\"\n[ \"$2\" = check-statements ] && exit \"${FAKE_STATEMENTS_EXIT:-0}\"\ncase \"$4\" in\ndraft) echo next=publish ;;\nfinal) echo \"$FAKE_VERIFIED\"; exit \"${FAKE_FINAL_EXIT:-0}\" ;;\nesac\n";
+    const FAKE_HELPER: &str = "#!/bin/sh\necho \"helper $*\" >> \"$FAKE/log\"\n[ \"$2\" = check-signature ] || echo \"sees-helper SEES tmp=$TMPDIR\" >> \"$FAKE/log\"\ncase \"$2\" in\ncheck-key) exit \"${FAKE_KEY_EXIT:-0}\" ;;\ncheck-signature) exit \"${FAKE_SIGNATURE_EXIT:-0}\" ;;\ncheck-payload) exit \"${FAKE_PAYLOAD_EXIT:-0}\" ;;\nesac\n[ \"$2\" = check-statements ] && exit \"${FAKE_STATEMENTS_EXIT:-0}\"\ncase \"$4\" in\ndraft) echo next=publish ;;\nfinal) echo \"$FAKE_VERIFIED\"; exit \"${FAKE_FINAL_EXIT:-0}\" ;;\nesac\n";
     /// The commit of the run and of the plan.
     const COMMIT: &str = "3333333333333333333333333333333333333333";
     /// The version of the plan of the fake run.
@@ -4776,6 +4815,19 @@ esac
                             .expect("a copy");
                     }
                 }
+                "Download the signature" => {
+                    write(&temp.join("release-signature/SHA256SUMS.sig"), "sig", 0o644);
+                }
+                "Upload the signature" | "Upload the list" => {}
+                "Download the list" => {
+                    let list = temp.join("release-list");
+                    std::fs::create_dir_all(&list).expect("the list");
+                    std::fs::copy(
+                        self.path("fake/payload/SHA256SUMS"),
+                        list.join("SHA256SUMS"),
+                    )
+                    .expect("a copy");
+                }
                 // The attestation steps are actions of GitHub. The fake logs where they run.
                 "Attest the files" | "Attest the image" => {
                     let log = self.path("fake/log");
@@ -4873,11 +4925,13 @@ esac
             failed
         }
 
-        /// The calls of the helper.
+        /// The calls of the helper that come after gh, skopeo and the login: all but the check of the
+        /// signature, which `the_signature_is_checked_before_any_download_or_login` holds.
         fn helper(&self) -> Vec<String> {
             self.log()
                 .lines()
                 .filter_map(|line| line.strip_prefix("helper "))
+                .filter(|call| !call.starts_with("release check-signature "))
                 .map(str::to_owned)
                 .collect()
         }
@@ -4893,7 +4947,7 @@ esac
             _ => String::new(),
         };
         format!(
-            "release publish --stage {stage} --plan {t}/release-plan/plan.json --payload {t}/release-payload --sums {sums} --image-digest {DIGEST}{bundles}",
+            "release publish --stage {stage} --plan {t}/release-plan/plan.json --payload {t}/release-payload --sums {sums} --image-digest {DIGEST} --signature {t}/release-signature/SHA256SUMS.sig{bundles}",
             t = runner.temp().display(),
             sums = runner.vars["SUMS"],
         )
@@ -4906,6 +4960,1265 @@ esac
             t = runner.temp().display(),
             sums = runner.vars["SUMS"],
         )
+    }
+
+    /// The text of the job `name` of `workflow`.
+    fn job_of(workflow: &str, name: &str) -> String {
+        jobs(workflow)
+            .into_iter()
+            .find(|(found, _)| found == name)
+            .unwrap_or_else(|| panic!("release.yml has no job {name}"))
+            .1
+    }
+
+    /// The job `sign`, each byte of it. The maintainer approves a release after a look at the difference
+    /// of release.yml, so a change of this job needs the same change here. The names DOWNLOAD and UPLOAD
+    /// stand for the two values of `ACTIONS`.
+    const SIGN_JOB: &str = r#"  sign:
+    name: sign the list of the payload
+    needs: [build, list]
+    if: github.repository == 'bitcldr/tadoru' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    # No right: the download takes an artifact of this run, which needs none.
+    permissions: {}
+    outputs:
+      signature-artifact-id: ${{ steps.upload-signature.outputs.artifact-id }}
+    steps:
+      - name: Download the list
+        uses: actions/download-artifact@DOWNLOAD
+        with:
+          artifact-ids: ${{ needs.list.outputs.list-artifact-id }}
+          path: ${{ runner.temp }}/release-list
+          merge-multiple: true
+
+      # The list is the one of `build`, whatever the job before handed on.
+      - name: Compare the list
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          set -euo pipefail
+          echo "$SUMS  $RUNNER_TEMP/release-list/SHA256SUMS" | sha256sum --check --strict
+
+      # openssl reads the key from a pipe that a builtin of bash fills. So no file and no command line
+      # holds the key, and after `export -n` the environment of openssl does not hold it.
+      - name: Sign the list
+        env:
+          KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set +x
+          set -euo pipefail
+          export -n KEY
+          [ -n "$KEY" ] || { echo "::error::the secret RELEASE_SIGNING_KEY of the environment release is not set. Do not put the key into the secrets of the repository"; exit 1; }
+          cd "$RUNNER_TEMP/release-list"
+          openssl pkeyutl -sign -rawin -inkey <(printf '%s\n' "$KEY") -in SHA256SUMS -out SHA256SUMS.sig
+
+      - name: Upload the signature
+        id: upload-signature
+        uses: actions/upload-artifact@UPLOAD
+        with:
+          name: release-signature
+          path: ${{ runner.temp }}/release-list/SHA256SUMS.sig
+          retention-days: 30
+          if-no-files-found: error
+"#;
+    /// The two actions of these texts: the commit of each one, and its version.
+    const ACTIONS: [(&str, &str); 2] = [
+        (
+            "DOWNLOAD",
+            "9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2",
+        ),
+        (
+            "UPLOAD",
+            "cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
+        ),
+    ];
+    /// The job `publish` from its first line to the end of the step that checks the signature, each byte
+    /// of it. Up to there it has no token in a step and writes nothing outside the runner.
+    const PUBLISH_TO_CHECK: &str = r#"  publish:
+    name: publish
+    needs: [plan, build, image, unit, installer, oldest-libc, macos, sign]
+    # Each event that reaches here passed the condition of `plan`. Only a tag push publishes: a
+    # run by hand stops after the tests, and the helper refuses to publish its plan too. A fork
+    # signs and publishes nothing, whatever variables and secrets it has.
+    if: github.repository == 'bitcldr/tadoru' && github.event_name == 'push'
+    # A hosted runner, with the write token there.
+    runs-on: ubuntu-24.04
+    # Above the sum of the step limits below (346), so each step, and the cleanup last, has its
+    # time.
+    timeout-minutes: 353
+    # The release, its assets and its tag, and the image. The OIDC token and the attestations are
+    # for the provenance statements alone, and no other job holds them.
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    concurrency:
+      group: release-publish
+      queue: max
+      cancel-in-progress: false
+    env:
+      # The reader of skopeo knows the messages of the C locale alone.
+      LC_ALL: C
+    steps:
+      # REGISTRY_AUTH_FILE is the login of skopeo, for this job alone: in the temporary directory
+      # of the runner, never in the workspace, a cache or an artifact, and removed by the last
+      # step. skopeo and the helper read it from the environment. gh, skopeo and the helper run
+      # with a home of their own, the checked programs of release-bin first on the path, and
+      # temporary files of their own, so they read nothing that the image of the runner keeps in
+      # its home.
+      - name: Name the files
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/release-plan" "$RUNNER_TEMP/release-helper" "$RUNNER_TEMP/release-payload"
+          rm -rf "${RUNNER_TEMP:?}/release-home" "${RUNNER_TEMP:?}/release-bin" "${RUNNER_TEMP:?}/tmp"
+          rm -rf "${RUNNER_TEMP:?}/release-signature"
+          rm -f "$RUNNER_TEMP/registry-auth.json"
+          mkdir -m 0700 "$RUNNER_TEMP/release-home" "$RUNNER_TEMP/release-bin" "$RUNNER_TEMP/tmp"
+          {
+            echo "PLAN=$RUNNER_TEMP/release-plan/plan.json"
+            echo "HELPER=$RUNNER_TEMP/release-helper/xtask"
+            echo "PAYLOAD=$RUNNER_TEMP/release-payload"
+            echo "SIGNATURE=$RUNNER_TEMP/release-signature/SHA256SUMS.sig"
+            echo "REGISTRY_AUTH_FILE=$RUNNER_TEMP/registry-auth.json"
+            echo "TMPDIR=$RUNNER_TEMP/tmp"
+          } >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/release-bin" >> "$GITHUB_PATH"
+
+      # Say at once which tool the image of the runner lacks. The checks of the helper and of
+      # skopeo read the output of GNU sha256sum and GNU stat.
+      - name: Check the tools
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          for tool in curl find grep ln sed sha256sum stat tar timeout; do
+            command -v "$tool" >/dev/null || { echo "::error::$tool is missing"; exit 1; }
+          done
+          for tool in sha256sum stat; do
+            "$tool" --version | sed -n 1p | grep -q 'GNU coreutils' \
+              || { echo "::error::$tool is not the one of GNU coreutils"; exit 1; }
+          done
+
+      # An action of this job runs with its write token, whatever the env of a step gives. So each
+      # action of this workflow is pinned by its commit, not by a tag that can move: the actions
+      # of `plan` and `build` make the helper and the payload that this job trusts.
+      - name: Download the plan
+        timeout-minutes: 5
+        uses: actions/download-artifact@DOWNLOAD
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan-artifact-id }}
+          path: ${{ runner.temp }}/release-plan
+          merge-multiple: true
+
+      - name: Download the helper
+        timeout-minutes: 5
+        uses: actions/download-artifact@DOWNLOAD
+        with:
+          artifact-ids: ${{ needs.plan.outputs.helper-artifact-id }}
+          path: ${{ runner.temp }}/release-helper
+          merge-multiple: true
+
+      - name: Download the payload
+        timeout-minutes: 10
+        uses: actions/download-artifact@DOWNLOAD
+        with:
+          artifact-ids: ${{ needs.build.outputs.payload-artifact-id }}
+          path: ${{ runner.temp }}/release-payload
+          merge-multiple: true
+
+      # The signature of `sign`. The helper holds it to SHA256SUMS and to the release key before any
+      # request, in each stage, and it is the last asset of the release.
+      - name: Download the signature
+        timeout-minutes: 5
+        uses: actions/download-artifact@DOWNLOAD
+        with:
+          artifact-ids: ${{ needs.sign.outputs.signature-artifact-id }}
+          path: ${{ runner.temp }}/release-signature
+          merge-multiple: true
+
+      # The same check as in `build`.
+      - name: Check the helper
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          want=$(sed -n 's/^  "helper_sha256": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1/p' "$PLAN")
+          [ "$(printf '%s\n' "$want" | grep -c .)" = 1 ] \
+            || { echo "::error::plan.json holds no single helper_sha256"; exit 1; }
+          echo "$want  $HELPER" | sha256sum --check --strict
+          chmod 0755 "$HELPER"
+
+      # Before any write: the commit of this run is the planned commit, which the statements name,
+      # and the files of the payload are the bytes of SHA256SUMS of the build job. Nothing writes the
+      # payload after this step, so the attestations read these bytes.
+      - name: Check the commit
+        timeout-minutes: 2
+        env:
+          PLANNED: ${{ needs.plan.outputs.sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          MACOS: ${{ needs.plan.outputs.macos }}
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: |
+          set -euo pipefail
+          sha=$(sed -n 's/^  "sha": "\([0-9a-f]\{40\}\)",\{0,1\}$/\1/p' "$PLAN")
+          [ "$(printf '%s\n' "$sha" | grep -c .)" = 1 ] \
+            || { echo "::error::plan.json holds no single sha"; exit 1; }
+          if [ "$GITHUB_SHA" != "$PLANNED" ] || [ "$PLANNED" != "$sha" ]; then
+            echo "::error::this run is of $GITHUB_SHA, the plan job planned ${PLANNED:-nothing}, and plan.json names $sha; they must be one commit"
+            exit 1
+          fi
+          found=$(sha256sum < "$PAYLOAD/SHA256SUMS")
+          found=${found%% *}
+          if [ "$found" != "$SUMS" ]; then
+            echo "::error::SHA256SUMS of the payload has the SHA-256 $found, and the build job gave ${SUMS:-nothing}"
+            exit 1
+          fi
+          # The helper writes the lines in the order of the names.
+          listed=$(sed 's/^[0-9a-f]\{64\}  //' "$PAYLOAD/SHA256SUMS")
+          names=("tadoru-$VERSION-linux-amd64.tar.gz" "tadoru-$VERSION-linux-arm64.tar.gz")
+          case "$MACOS" in
+            true) names+=("tadoru-$VERSION-macos-arm64.tar.gz") ;;
+            false) ;;
+            *) echo "::error::the plan says '$MACOS' for the macOS archive"; exit 1 ;;
+          esac
+          want=$(printf '%s\n' "${names[@]}" tadoru-image-digest.txt tadoru-install.sh)
+          if [ "$listed" != "$want" ]; then
+            echo "::error::SHA256SUMS lists other files than the archives of the plan, the image digest and the install script"
+            exit 1
+          fi
+          (cd "$PAYLOAD" && sha256sum --check --strict --quiet SHA256SUMS)
+
+      # The signature, before the download of gh and before the login: this step asks nothing of any
+      # service. The two stages check it again, right before their first request.
+      - name: Check the signature
+        timeout-minutes: 10
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+          IMAGE_DIGEST: ${{ needs.build.outputs.image-digest }}
+        run: |
+          set -euo pipefail
+          "$HELPER" release check-signature --plan "$PLAN" --payload "$PAYLOAD" \
+            --sums "$SUMS" --image-digest "$IMAGE_DIGEST" --signature "$SIGNATURE"
+"#;
+
+    /// The text of `text` from its line `first` up to the next line that is not deeper, with every
+    /// comment line and blank line in it. The blank lines and the comments of what follows are cut.
+    fn block(text: &str, first: &str) -> Option<String> {
+        let indent = |line: &str| line.len() - line.trim_start_matches(' ').len();
+        let depth = indent(first);
+        let mut lines = text.split('\n').skip_while(|line| *line != first);
+        let mut found = vec![lines.next()?];
+        found.extend(lines.take_while(|line| {
+            indent(line) > depth || line.trim().is_empty() || line.trim_start().starts_with('#')
+        }));
+        while found.last().is_some_and(|line| {
+            line.trim().is_empty() || (indent(line) <= depth && line.trim_start().starts_with('#'))
+        }) {
+            found.pop();
+        }
+        Some(found.join("\n") + "\n")
+    }
+
+    /// The first line where `found` is not `expected`.
+    fn difference(found: &str, expected: &str) -> Option<String> {
+        if found == expected {
+            return None;
+        }
+        let at = found
+            .split('\n')
+            .zip(expected.split('\n'))
+            .take_while(|(found, expected)| found == expected)
+            .count();
+        let line = |text: &str| text.split('\n').nth(at).unwrap_or("its end").to_owned();
+        Some(format!(
+            "line {}: `{}`, and not `{}`",
+            at + 1,
+            line(found),
+            line(expected)
+        ))
+    }
+
+    /// The lines of `text` with exactly `indent` spaces before them that are no comment, up to their
+    /// first colon.
+    fn keys(text: &str, indent: usize) -> Vec<&str> {
+        text.split('\n')
+            .filter_map(|line| line.strip_prefix(" ".repeat(indent).as_str()))
+            .filter(|rest| !rest.trim().is_empty() && !rest.starts_with([' ', '#']))
+            .map(|rest| rest.split(':').next().unwrap_or_default())
+            .collect()
+    }
+
+    /// `text` with no space, line break, quote or backslash, in lower case: YAML and the expressions of
+    /// GitHub take each of these in many forms.
+    fn flat(text: &str) -> String {
+        text.chars()
+            .filter(|c| !c.is_whitespace() && !['"', '\'', '\\'].contains(c))
+            .collect::<String>()
+            .to_lowercase()
+    }
+
+    /// The lines of `text` that are no comment.
+    fn code(text: &str) -> String {
+        text.split('\n')
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// `text` up to its line `jobs:` with that line, and what follows. A job is read in the second part
+    /// alone, so a text of the first part that looks like a job is none.
+    fn at_jobs(text: &str) -> (&str, &str) {
+        let line = "\njobs:\n";
+        text.split_at(text.find(line).map_or(text.len(), |at| at + line.len()))
+    }
+
+    /// Whether each line of `jobs` with exactly two spaces is a comment or a plain `name:`, each name
+    /// once. So no job has a name in quotes, an explicit key or a body on its line.
+    fn plain_jobs(jobs: &str) -> bool {
+        let mut seen = Vec::new();
+        jobs.split('\n')
+            .filter_map(|line| line.strip_prefix("  "))
+            .filter(|rest| !rest.trim().is_empty() && !rest.starts_with([' ', '#']))
+            .all(|rest| {
+                let plain = rest.strip_suffix(':').is_some_and(|name| {
+                    name.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                });
+                let new = !seen.contains(&rest);
+                seen.push(rest);
+                plain && new
+            })
+    }
+
+    /// What in the workflow file `name` can reach the release key outside the job `sign` of release.yml.
+    fn reaches_the_key(name: &str, text: &str) -> Vec<String> {
+        let mut rest = text.to_owned();
+        let (top, jobs) = at_jobs(text);
+        if name == "release.yml"
+            && let Some(sign) = block(jobs, "  sign:")
+        {
+            rest = format!("{top}{}", jobs.replacen(&sign, "", 1));
+        }
+        let mut found = Vec::new();
+        let mut rule = |broken: bool, what: &str| {
+            if broken {
+                found.push(format!("{name} has {what}"));
+            }
+        };
+        // A letter of a name can stand as an escape, and a CR alone ends a line of YAML.
+        rule(
+            ["\\u", "\\U", "\\x"].iter().any(|form| rest.contains(form)),
+            "an escape of a letter",
+        );
+        rule(rest.contains('\r'), "a carriage return");
+        // The word and the bare secrets, whatever stands between a key and its value. A comment may
+        // name both.
+        let lines = flat(&code(&rest));
+        rule(lines.contains("environment"), "the word environment");
+        rule(
+            lines.split("secrets").skip(1).any(|after| {
+                !after.strip_prefix('.').is_some_and(|name| {
+                    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                })
+            }),
+            "a use of the secrets with no name",
+        );
+        // A called workflow is a job that this test does not read. A comment behind a key goes first.
+        let bare = code(&rest)
+            .split('\n')
+            .map(|line| line.split(" #").next().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n");
+        rule(
+            flat(&bare).split("uses:").skip(1).any(|value| {
+                let value = value.split(':').next().unwrap_or_default();
+                value.contains(".github/workflows/")
+            }),
+            "a call of a workflow",
+        );
+        let flat = flat(&rest);
+        for (word, what) in [
+            ("release_signing_key", "the name of the release key"),
+            ("environment:", "an environment"),
+            ("bash_env", "BASH_ENV"),
+            ("tojson(secrets", "every secret at once"),
+            ("secrets[", "a secret by an index"),
+            ("secrets:inherit", "a call with every secret"),
+        ] {
+            rule(flat.contains(word), what);
+        }
+        found
+    }
+
+    /// The rules of the signature that the text of release.yml breaks. They hold the workflow against a
+    /// change by mistake. A person who can change the workflow can change this test too, and against that
+    /// person the approval of the environment and the review of the difference stand.
+    fn broken_rules_of_the_signature(workflow: &str) -> Vec<String> {
+        let mut broken = reaches_the_key("release.yml", workflow);
+        let expected = |text: &str| {
+            ACTIONS
+                .iter()
+                .fold(text.to_owned(), |text, (word, action)| {
+                    text.replace(word, action)
+                })
+        };
+        let (_, jobs) = at_jobs(workflow);
+        if !plain_jobs(jobs) {
+            broken.push("a line of the jobs that is no plain name, or a name twice".to_owned());
+        }
+        match block(jobs, "  sign:") {
+            None => broken.push("no job sign".to_owned()),
+            Some(job) => broken.extend(
+                difference(&job, &expected(SIGN_JOB)).map(|at| format!("another job sign, {at}")),
+            ),
+        }
+        // An env or defaults up here reach every job.
+        if keys(workflow, 0) != ["name", "on", "permissions", "concurrency", "jobs"] {
+            broken.push("another key of the workflow".to_owned());
+        }
+        // The check with the public key, by a job without the private one, before anything is written. A
+        // key of the job can also stand after its steps.
+        let Some(publish) = block(jobs, "  publish:") else {
+            broken.push("no job publish".to_owned());
+            return broken;
+        };
+        if keys(&publish, 4)
+            != [
+                "name",
+                "needs",
+                "if",
+                "runs-on",
+                "timeout-minutes",
+                "permissions",
+                "concurrency",
+                "env",
+                "steps",
+            ]
+        {
+            broken.push("another key of publish".to_owned());
+        }
+        let Some(check) = block(&publish, "      - name: Check the signature") else {
+            broken.push("no check of the signature".to_owned());
+            return broken;
+        };
+        let start = publish.find(&check).unwrap_or_default();
+        broken.extend(
+            difference(&publish[..start + check.len()], &expected(PUBLISH_TO_CHECK))
+                .map(|at| format!("another start of publish, {at}")),
+        );
+        // A step with a condition can run after a check that failed. Only the last one has one.
+        let conditions = flat(&code(&publish[start..])).matches("if:").count();
+        let last = steps(&publish).pop().unwrap_or_default();
+        if conditions != 1 || !last.contains("\n        if: always()\n") {
+            broken.push("a step after the check of the signature has a condition".to_owned());
+        }
+        broken
+    }
+
+    /// `release.yml` keeps the rules of the signature, and no other workflow can reach the key.
+    #[test]
+    fn the_job_that_signs_keeps_its_rules() {
+        let none = Vec::<String>::new();
+        assert_eq!(broken_rules_of_the_signature(&release_workflow()), none);
+        let mut others = 0;
+        for entry in std::fs::read_dir(root().join(".github/workflows")).expect("the workflows") {
+            let path = entry.expect("an entry").path();
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("a name");
+            if name == "release.yml" || ![".yml", ".yaml"].iter().any(|end| name.ends_with(end)) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("a workflow");
+            assert_eq!(reaches_the_key(name, &text), none);
+            others += 1;
+        }
+        assert!(others >= 5, "only {others} other workflows were read");
+    }
+
+    /// Each rule of the signature finds the change that breaks it, in each form of YAML that hid one.
+    #[test]
+    fn a_broken_rule_of_the_signature_is_found() {
+        const SIGN: &str = "another job sign, ";
+        const START: &str = "another start of publish, ";
+        const NAMES: &str = "a line of the jobs that is no plain name, or a name twice";
+        const LATE: &str = "a step after the check of the signature has a condition";
+        let workflow = release_workflow();
+        let sign = block(&workflow, "  sign:").expect("the job sign");
+        let publish = block(&workflow, "  publish:").expect("the job publish");
+        let check = block(&publish, "      - name: Check the signature").expect("the check");
+        let edit = |part: &str, from: &str, to: &str| {
+            assert!(part.contains(from), "no `{from}`");
+            workflow.replacen(part, &part.replacen(from, to, 1), 1)
+        };
+        let in_sign = |from: &str, to: &str| edit(&sign, from, to);
+        let after_sign = |text: &str| workflow.replacen(&sign, &format!("{sign}{text}"), 1);
+        let in_publish = |from: &str, to: &str| edit(&publish, from, to);
+        let in_check = |from: &str, to: &str| edit(&check, from, to);
+        let job = |text: &str| workflow.replacen("\njobs:\n", &format!("\njobs:\n{text}"), 1);
+        let steps = "    steps:\n";
+        let upload = "      - name: Upload the signature\n";
+        let signs = "          openssl pkeyutl -sign";
+        let secret = "KEY: ${{ secrets.RELEASE_SIGNING_KEY }}";
+        let sums = "          SUMS: ${{ needs.build.outputs.sums }}\n";
+        let name = "      - name: Check the signature\n";
+        let checkout = format!("actions/checkout@{}", "a".repeat(40));
+        let cases: Vec<(&str, String, &str)> = vec![
+            // The commands and the steps.
+            (
+                "a checkout",
+                in_sign(
+                    steps,
+                    &format!("{steps}      - name: Check out\n        uses: {checkout}\n"),
+                ),
+                SIGN,
+            ),
+            (
+                "a step with no name",
+                in_sign(
+                    upload,
+                    &format!("      - run: |\n          ./x\n\n{upload}"),
+                ),
+                SIGN,
+            ),
+            (
+                "a last step with no name",
+                after_sign("      - run: ./x\n"),
+                SIGN,
+            ),
+            (
+                "a step in the flow form",
+                after_sign("      - {name: x, run: ./x}\n"),
+                SIGN,
+            ),
+            (
+                "a step below a dash alone",
+                after_sign("      -\n          name: x\n          run: ./x\n"),
+                SIGN,
+            ),
+            (
+                "a step behind a comment and a blank line",
+                after_sign("\n  # Publication\n      - run: ./x\n"),
+                SIGN,
+            ),
+            (
+                "a script of the repository",
+                in_sign(
+                    signs,
+                    &format!("          packaging/release/sign.sh\n{signs}"),
+                ),
+                SIGN,
+            ),
+            (
+                "a trace",
+                in_sign(signs, &format!("          set -x\n{signs}")),
+                SIGN,
+            ),
+            (
+                "the key in the log",
+                in_sign(signs, &format!("          echo \"$KEY\"\n{signs}")),
+                SIGN,
+            ),
+            (
+                "the key on the disk",
+                in_sign("<(printf '%s\\n' \"$KEY\")", "key.pem"),
+                SIGN,
+            ),
+            (
+                "the key in the environment of openssl",
+                in_sign("          export -n KEY\n", ""),
+                SIGN,
+            ),
+            (
+                "no refusal of an empty key",
+                in_sign("|| { echo", "|| true || { echo"),
+                SIGN,
+            ),
+            (
+                "no comparison of the list",
+                in_sign(" | sha256sum --check --strict", ""),
+                SIGN,
+            ),
+            (
+                "an expression in a script",
+                in_sign("echo \"$SUMS ", "echo \"${{ needs.build.outputs.sums }} "),
+                SIGN,
+            ),
+            (
+                "an expression in a comment of a script",
+                in_sign(
+                    signs,
+                    &format!("          # ${{{{ github.ref_name }}}}\n{signs}"),
+                ),
+                SIGN,
+            ),
+            (
+                "a changed comment",
+                in_sign(
+                    "# The list is the one of `build`",
+                    "# The list is one of `build`",
+                ),
+                SIGN,
+            ),
+            // The actions.
+            (
+                "an action of the repository",
+                in_sign(
+                    "uses: actions/upload-artifact@",
+                    "uses: ./.github/actions/upload@",
+                ),
+                SIGN,
+            ),
+            (
+                "an action by its tag",
+                in_sign("cf430e030ddbb5b0abf93d22962f4752f3646cd9", "v7"),
+                SIGN,
+            ),
+            (
+                "an action at another commit",
+                in_sign("cf430e030ddbb5b0abf93d22962f4752f3646cd9", &"b".repeat(40)),
+                SIGN,
+            ),
+            (
+                "an action on the next line",
+                in_sign(
+                    "uses: actions/upload-artifact@",
+                    "uses:\n          evil/action@",
+                ),
+                SIGN,
+            ),
+            // The runner, the environment, the rights and the other keys of the job.
+            (
+                "the runner of the maintainer",
+                in_sign("ubuntu-24.04", "self-hosted"),
+                SIGN,
+            ),
+            (
+                "the newest runner",
+                in_sign("ubuntu-24.04", "ubuntu-latest"),
+                SIGN,
+            ),
+            (
+                "no environment",
+                in_sign("    environment: release\n", ""),
+                SIGN,
+            ),
+            (
+                "another environment",
+                in_sign("environment: release", "environment: test"),
+                SIGN,
+            ),
+            (
+                "a write right",
+                in_sign("permissions: {}", "permissions:\n      contents: write"),
+                SIGN,
+            ),
+            (
+                "a read right",
+                in_sign("permissions: {}", "permissions: read-all"),
+                SIGN,
+            ),
+            (
+                "the key for the whole job",
+                in_sign(steps, &format!("    env:\n      {secret}\n{steps}")),
+                SIGN,
+            ),
+            (
+                "an env after the steps",
+                after_sign("    env:\n      BASH_ENV: ./x\n"),
+                SIGN,
+            ),
+            (
+                "a container after the steps",
+                after_sign("    container: x\n"),
+                SIGN,
+            ),
+            (
+                "defaults after the steps",
+                after_sign("    defaults: {run: {shell: ./x}}\n"),
+                SIGN,
+            ),
+            (
+                "a job of another name",
+                in_sign("  sign:\n", "  signs:\n"),
+                "no job sign",
+            ),
+            // The keys of a step.
+            (
+                "BASH_ENV in the step before",
+                in_sign(sums, &format!("{sums}          BASH_ENV: $(./x)\n")),
+                SIGN,
+            ),
+            (
+                "an env at the upload",
+                in_sign(
+                    "        id: upload-signature\n",
+                    "        id: upload-signature\n        env:\n          NODE_OPTIONS: x\n",
+                ),
+                SIGN,
+            ),
+            (
+                "the key in the step before",
+                in_sign(sums, &format!("{sums}          {secret}\n")),
+                SIGN,
+            ),
+            (
+                "another secret beside it",
+                in_sign(
+                    secret,
+                    &format!("{secret}\n          TOKEN: ${{{{ secrets.OTHER }}}}"),
+                ),
+                SIGN,
+            ),
+            (
+                "another shell",
+                in_sign(
+                    "        run: |\n",
+                    "        shell: ./x {0}\n        run: |\n",
+                ),
+                SIGN,
+            ),
+            (
+                "a failure that passes",
+                in_sign(
+                    "        env:\n",
+                    "        continue-on-error: true\n        env:\n",
+                ),
+                SIGN,
+            ),
+            // The key in another place of release.yml.
+            (
+                "an env for every job",
+                workflow.replacen("\njobs:\n", "\nenv:\n  A: x\njobs:\n", 1),
+                "another key of the workflow",
+            ),
+            (
+                "an env for every job, in quotes",
+                workflow.replacen("\njobs:\n", "\n\"env\":\n  A: x\njobs:\n", 1),
+                "another key of the workflow",
+            ),
+            (
+                "the key in publish",
+                in_publish("    env:\n", &format!("    env:\n      {secret}\n")),
+                "release.yml has the name of the release key",
+            ),
+            (
+                "the key in another job, in lower case",
+                job("  other:\n    env:\n      A: ${{ secrets.release_signing_key }}\n"),
+                "release.yml has the name of the release key",
+            ),
+            (
+                "another job in the environment",
+                job("  other:\n    environment: release\n"),
+                "release.yml has an environment",
+            ),
+            (
+                "every secret in another job",
+                job("  other:\n    env:\n      A: ${{ toJSON( secrets ) }}\n"),
+                "release.yml has every secret at once",
+            ),
+            // The later check.
+            (
+                "a publication that does not wait",
+                in_publish("macos, sign]", "macos]"),
+                START,
+            ),
+            (
+                "a container for publish, after the steps",
+                workflow.replacen(&publish, &format!("{publish}    container: x\n"), 1),
+                "another key of publish",
+            ),
+            (
+                "BASH_ENV in publish",
+                in_publish("      LC_ALL: C\n", "      LC_ALL: C\n      BASH_ENV: x\n"),
+                "release.yml has BASH_ENV",
+            ),
+            (
+                "no later check",
+                workflow.replacen(&check, "", 1),
+                "no check of the signature",
+            ),
+            (
+                "a check that is off",
+                in_check(name, &format!("{name}        if: false\n")),
+                START,
+            ),
+            (
+                "a check that is off, by a key in quotes",
+                in_check(name, &format!("{name}        'if': ${{{{ false }}}}\n")),
+                START,
+            ),
+            (
+                "a check that can fail, by a key in quotes",
+                in_check(
+                    name,
+                    &format!("{name}        \"continue-on-error\": true\n"),
+                ),
+                START,
+            ),
+            (
+                "a check with no command",
+                in_check("          \"$HELPER\"", "          echo \"$HELPER\""),
+                START,
+            ),
+            (
+                "a login before the check",
+                in_publish(
+                    name,
+                    &format!("      - run: skopeo login ghcr.io\n\n{name}"),
+                ),
+                START,
+            ),
+            (
+                "a token before the check",
+                in_publish(
+                    name,
+                    &format!("      - run: ./x ${{{{ github['token'] }}}}\n\n{name}"),
+                ),
+                START,
+            ),
+            (
+                "another action before the check",
+                in_publish(name, &format!("      - \"uses\": {checkout}\n\n{name}")),
+                START,
+            ),
+            (
+                "a stage before the check",
+                in_publish(
+                    name,
+                    &format!("      - run: $HELPER release publish\n\n{name}"),
+                ),
+                START,
+            ),
+            (
+                "a helper of another path before the check",
+                in_publish(
+                    name,
+                    &format!("      - run: echo \"HELPER=./x\" >> \"$GITHUB_ENV\"\n\n{name}"),
+                ),
+                START,
+            ),
+            // The real job has the check off, and a text above the jobs has the job as it was.
+            (
+                "a copy of publish above the jobs",
+                in_check(name, &format!("{name}        'if': ${{{{ false }}}}\n")).replacen(
+                    "name: Release\n",
+                    &format!("name: |\n  x\n{publish}"),
+                    1,
+                ),
+                START,
+            ),
+            (
+                "a copy of sign above the jobs",
+                in_sign(signs, &format!("          set -x\n{signs}")).replacen(
+                    "name: Release\n",
+                    &format!("name: |\n  x\n{sign}"),
+                    1,
+                ),
+                SIGN,
+            ),
+            (
+                "a job by an explicit key",
+                job("  ? other\n  :\n    runs-on: x\n"),
+                NAMES,
+            ),
+            (
+                "a job in quotes",
+                job("  \"other\":\n    runs-on: x\n"),
+                NAMES,
+            ),
+            ("a job on its line", job("  other: {runs-on: x}\n"), NAMES),
+            ("a job twice", after_sign(&format!("\n{sign}")), NAMES),
+            (
+                "a draft whatever the check says",
+                in_publish(
+                    "      - name: Publish the draft\n",
+                    "      - name: Publish the draft\n        'if': always()\n",
+                ),
+                LATE,
+            ),
+        ];
+        for (name, text, why) in cases {
+            assert_ne!(text, workflow, "{name}: nothing changed");
+            let broken = broken_rules_of_the_signature(&text);
+            assert!(
+                broken.iter().any(|rule| rule.starts_with(why)),
+                "{name}: {broken:?}"
+            );
+        }
+    }
+
+    /// The scan of a workflow finds each form that can reach the key, whatever the name of the file.
+    #[test]
+    fn a_workflow_that_reaches_the_release_key_is_found() {
+        for (text, what) in [
+            ("environment: release", "an environment"),
+            ("environment: \"release\"", "an environment"),
+            ("\"environment\" : release", "an environment"),
+            ("environment:\n      name: release", "an environment"),
+            ("environment: {name: release}", "an environment"),
+            ("? environment\n    : release", "an environment"),
+            ("environment: ${{ inputs.where }}", "an environment"),
+            ("\"environ\\\n      ment\": release", "an environment"),
+            ("\"environ\\x6dent\": release", "an escape of a letter"),
+            ("\"environ\\u006dent\": release", "an escape of a letter"),
+            ("a: x\r    environment: release", "a carriage return"),
+            (
+                "env: {A: \"${{ secrets.Release_Signing_Key }}\"}",
+                "the name of the release key",
+            ),
+            (
+                "env: {A: \"${{ secrets['RELEASE_SIGNING_KEY'] }}\"}",
+                "a secret by an index",
+            ),
+            (
+                "env: {A: \"${{ secrets[ matrix.name ] }}\"}",
+                "a secret by an index",
+            ),
+            (
+                "env: {A: \"${{ toJson( secrets ) }}\"}",
+                "every secret at once",
+            ),
+            (
+                "env: {A: \"${{ toJSON((secrets)) }}\"}",
+                "a use of the secrets with no name",
+            ),
+            (
+                "env: {A: \"${{ join(secrets.*, ',') }}\"}",
+                "a use of the secrets with no name",
+            ),
+            ("secrets: inherit", "a call with every secret"),
+            ("\"secrets\":\n      'inherit'", "a call with every secret"),
+            ("env: {BASH_ENV: x}", "BASH_ENV"),
+            ("? environment # x\n    : release", "the word environment"),
+            ("environment # x\n      : release", "the word environment"),
+            (
+                "uses: ./.github/workflows/called.yml\n    secrets: # all\n      inherit",
+                "a use of the secrets with no name",
+            ),
+            (
+                "uses: ./.github/workflows/called.yml\n    secrets: # all\n      inherit",
+                "a call of a workflow",
+            ),
+            (
+                "\"uses\": # a: b\n      'o/r/.github/workflows/called.yml@v1'",
+                "a call of a workflow",
+            ),
+        ] {
+            for file in ["other.yml", "other.yaml", "release.yml"] {
+                let text = format!("on: push\njobs:\n  other:\n    {text}\n");
+                let found = reaches_the_key(file, &text);
+                assert!(
+                    found.contains(&format!("{file} has {what}")),
+                    "{text}: {found:?}"
+                );
+            }
+        }
+        let fine = "on: push\njobs:\n  a:\n    env:\n      # The environment of the secrets.\n      A: ${{ secrets.OTHER || github.token }}\n";
+        assert_eq!(reaches_the_key("other.yml", fine), Vec::<String>::new());
+    }
+
+    /// The job `list` holds the payload to the plan before `sign` starts: after every test, for a tag
+    /// alone, with no right and no secret. It hands on `SHA256SUMS` alone.
+    #[test]
+    fn the_list_is_checked_before_the_job_that_signs() {
+        let workflow = release_workflow();
+        let job = job_of(&workflow, "list");
+        for line in [
+            "    needs: [plan, build, image, unit, installer, oldest-libc, macos]",
+            "    runs-on: ubuntu-24.04",
+            "    permissions: {}",
+            "      list-artifact-id: ${{ steps.upload-list.outputs.artifact-id }}",
+        ] {
+            assert!(
+                job.lines().any(|found| found == line),
+                "list lacks `{line}`"
+            );
+        }
+        assert!(!job.contains("secrets.") && !job.contains("environment:"));
+        assert_eq!(
+            names(&job),
+            [
+                "Name the files",
+                "Download the plan",
+                "Download the helper",
+                "Download the payload",
+                "Check the helper",
+                "Check the release key",
+                "Check the payload",
+                "Upload the list",
+            ]
+        );
+        for (name, id) in [
+            ("Download the plan", "plan.outputs.plan-artifact-id"),
+            ("Download the helper", "plan.outputs.helper-artifact-id"),
+            ("Download the payload", "build.outputs.payload-artifact-id"),
+        ] {
+            let line = format!("artifact-ids: ${{{{ needs.{id} }}}}");
+            assert!(
+                with(&job, name).contains(&line),
+                "{name} takes another artifact"
+            );
+        }
+        let upload = with(&job, "Upload the list");
+        let path = "path: ${{ runner.temp }}/release-payload/SHA256SUMS";
+        assert!(upload.contains(&path.to_owned()), "{upload:?}");
+        assert_eq!(
+            script(&step(&job_of(&workflow, "build"), "Check the helper")),
+            script(&step(&job, "Check the helper")),
+            "build and list check the helper in two ways"
+        );
+    }
+
+    /// Runs the steps of the job `name` up to the first failure, and gives the step that failed.
+    fn run_job(runner: &Runner, name: &str) -> Option<String> {
+        for step in steps(&job_of(&release_workflow(), name)) {
+            let name = step.lines().next().unwrap_or_default();
+            let name = name.strip_prefix("name: ").unwrap_or(name).to_owned();
+            if step.contains("uses: ") {
+                runner.download(&name);
+            } else if !runner.run(&step) {
+                return Some(name);
+            }
+        }
+        None
+    }
+
+    /// `list` checks the key of the helper and the payload, and each failure stops it.
+    #[test]
+    fn a_payload_that_fails_its_check_reaches_no_signature() {
+        let Some(runner) = Runner::new() else { return };
+        assert_eq!(run_job(&runner, "list"), None);
+        let t = runner.temp().display().to_string();
+        let sums = runner.vars["SUMS"].clone();
+        assert_eq!(
+            runner.helper(),
+            [
+                "release check-key".to_owned(),
+                format!(
+                    "release check-payload --plan {t}/release-plan/plan.json --payload {t}/release-payload --sums {sums} --image-digest {DIGEST}"
+                ),
+            ]
+        );
+        for (name, stop) in [
+            ("FAKE_KEY_EXIT", "Check the release key"),
+            ("FAKE_PAYLOAD_EXIT", "Check the payload"),
+        ] {
+            let Some(mut runner) = Runner::new() else {
+                return;
+            };
+            runner.set(name, "1");
+            assert_eq!(run_job(&runner, "list").as_deref(), Some(stop), "{name}");
+        }
+    }
+
+    /// A runner whose `openssl` logs its arguments and its environment, and then is the one of this
+    /// host. None on a host other than Linux with no `openssl` that signs with Ed25519.
+    fn with_openssl() -> Option<Runner> {
+        let runner = Runner::new()?;
+        let real = which("openssl").filter(|openssl| {
+            let help = Command::new(openssl).args(["pkeyutl", "-help"]).output();
+            help.is_ok_and(|help| {
+                [help.stdout, help.stderr]
+                    .iter()
+                    .any(|text| String::from_utf8_lossy(text).contains("-rawin"))
+            })
+        });
+        let Some(real) = real else {
+            if cfg!(target_os = "linux") {
+                panic!("this Linux host has no openssl with -rawin");
+            }
+            eprintln!("skipped: no openssl with -rawin on this host");
+            return None;
+        };
+        let text = format!(
+            "#!/bin/sh\necho \"$*\" >> \"$FAKE/openssl-args\"\nenv >> \"$FAKE/openssl-env\"\nexec '{}' \"$@\"\n",
+            real.display()
+        );
+        write(&runner.path("bin/openssl"), &text, 0o755);
+        Some(runner)
+    }
+
+    /// The job `sign`, run with a key of this test, signs the list of the build, and the key is in no
+    /// file, on no command line and not in the environment of `openssl`.
+    #[test]
+    fn the_job_signs_the_list_and_leaves_no_key() {
+        let Some(mut runner) = with_openssl() else {
+            return;
+        };
+        let openssl = |args: &[&str]| {
+            let out = Command::new("openssl")
+                .args(args)
+                .current_dir(runner.dir.path())
+                .output()
+                .expect("openssl starts");
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).expect("text")
+        };
+        let key = openssl(&["genpkey", "-algorithm", "ed25519"]);
+        let secret = key.lines().nth(1).expect("the key").to_owned();
+        runner.set("KEY", &key);
+        assert_eq!(run_job(&runner, "sign"), None);
+        let list = runner.temp().join("release-list");
+        let read = |path: PathBuf| std::fs::read(path).expect("a file");
+        assert_eq!(read(list.join("SHA256SUMS.sig")).len(), 64);
+        // The public half, from the key in memory: `openssl` reads it from a pipe here too.
+        let public = Command::new("bash")
+            .args(["-c", "openssl pkey -in <(printf '%s' \"$KEY\") -pubout"])
+            .env("KEY", &key)
+            .output()
+            .expect("bash starts");
+        assert!(public.status.success(), "{public:?}");
+        std::fs::write(runner.path("public.pem"), public.stdout).expect("the public key");
+        let verified = Command::new("openssl")
+            .args(["pkeyutl", "-verify", "-rawin", "-pubin", "-inkey"])
+            .arg(runner.path("public.pem"))
+            .arg("-in")
+            .arg(runner.path("fake/payload/SHA256SUMS"))
+            .arg("-sigfile")
+            .arg(list.join("SHA256SUMS.sig"))
+            .output()
+            .expect("openssl starts");
+        assert!(verified.status.success(), "{verified:?}");
+        let args = String::from_utf8(read(runner.path("fake/openssl-args"))).expect("text");
+        assert!(
+            args.starts_with("pkeyutl -sign -rawin -inkey /dev/fd/"),
+            "{args}"
+        );
+        let env = String::from_utf8(read(runner.path("fake/openssl-env"))).expect("text");
+        assert!(env.contains("RUNNER_TEMP="), "{env}");
+        let mut left = vec![runner.dir.path().to_owned()];
+        while let Some(path) = left.pop() {
+            if path.is_symlink() {
+                continue;
+            }
+            if path.is_dir() {
+                left.extend(
+                    std::fs::read_dir(&path)
+                        .expect("a directory")
+                        .map(|entry| entry.expect("an entry").path()),
+                );
+                continue;
+            }
+            let text = String::from_utf8_lossy(&read(path.clone())).into_owned();
+            assert!(!text.contains(&secret), "{} has the key", path.display());
+        }
+    }
+
+    /// A list that is not the one of `build` stops the job before the step of the key. An empty
+    /// secret and one that is no key stop that step, with no signature.
+    #[test]
+    fn a_job_that_cannot_sign_leaves_no_signature() {
+        for (name, value, stop) in [
+            ("SUMS", "0".repeat(64), "Compare the list"),
+            ("SUMS", String::new(), "Compare the list"),
+            ("KEY", String::new(), "Sign the list"),
+            ("KEY", "no key at all".to_owned(), "Sign the list"),
+        ] {
+            let Some(mut runner) = with_openssl() else {
+                return;
+            };
+            runner.set("KEY", "no key at all").set(name, &value);
+            assert_eq!(
+                run_job(&runner, "sign").as_deref(),
+                Some(stop),
+                "{name}={value}"
+            );
+            let list = runner.temp().join("release-list");
+            assert!(!list.join("SHA256SUMS.sig").exists(), "{name}={value}");
+            let asked = runner.path("fake/openssl-args").exists();
+            assert_eq!(asked, value == "no key at all", "{name}={value}");
+        }
+    }
+
+    /// The value of a condition of a job: comparisons with `==`, joined with `&&`, of the names of
+    /// `context` with texts. Any other form fails the test.
+    fn holds(condition: &str, context: &[(&str, &str)]) -> bool {
+        // Each part is read, also after one that does not hold.
+        let parts: Vec<bool> = condition
+            .split(" && ")
+            .map(|part| {
+                let (name, value) = part.split_once(" == ").expect("a comparison");
+                let value = value
+                    .strip_prefix('\'')
+                    .and_then(|value| value.strip_suffix('\''))
+                    .filter(|value| !value.contains('\''))
+                    .expect("a text");
+                let (_, found) = context
+                    .iter()
+                    .find(|(known, _)| *known == name)
+                    .unwrap_or_else(|| panic!("the condition reads {name}"));
+                *found == value
+            })
+            .collect();
+        parts.into_iter().all(|part| part)
+    }
+
+    /// `list`, `sign` and `publish` run for a tag push in this repository alone. A push in a fork, which can set
+    /// the variable of the releases and a key of its own, a run by hand and a pull request start none of them.
+    #[test]
+    fn only_a_push_in_this_repository_signs_and_publishes() {
+        let workflow = release_workflow();
+        for job in [job_of(&workflow, "list"), job_of(&workflow, "sign"), job()] {
+            let conditions: Vec<&str> = job
+                .lines()
+                .filter_map(|line| line.strip_prefix("    if: "))
+                .collect();
+            let [condition] = conditions[..] else {
+                panic!("the job has other conditions: {conditions:?}");
+            };
+            for (repository, event, runs) in [
+                ("bitcldr/tadoru", "push", true),
+                ("someone/tadoru", "push", false),
+                ("bitcldr/tadoru", "workflow_dispatch", false),
+                ("someone/tadoru", "workflow_dispatch", false),
+                ("bitcldr/tadoru", "pull_request", false),
+                ("someone/tadoru", "pull_request", false),
+            ] {
+                let context = [
+                    ("github.repository", repository),
+                    ("github.event_name", event),
+                ];
+                assert_eq!(holds(condition, &context), runs, "{event} in {repository}");
+            }
+        }
+        // A pull request does not start the workflow at all.
+        let events = &workflow[workflow.find("\non:\n").expect("events")..];
+        let events: Vec<&str> = events
+            .lines()
+            .skip(2)
+            .take_while(|line| line.is_empty() || line.starts_with(' ') || line.starts_with('#'))
+            .filter_map(|line| line.strip_prefix("  ")?.strip_suffix(':'))
+            .filter(|name| !name.starts_with([' ', '#']))
+            .collect();
+        assert_eq!(events, ["push", "workflow_dispatch"]);
+    }
+
+    /// The check of the signature comes before the job downloads gh, installs skopeo or logs in. A
+    /// signature that fails it stops the job there. Each stage gets the signature again.
+    #[test]
+    fn the_signature_is_checked_before_any_download_or_login() {
+        let Some(runner) = Runner::new() else { return };
+        assert_eq!(runner.job(), None);
+        let log = runner.log();
+        let t = runner.temp().display().to_string();
+        let call = format!(
+            "helper release check-signature --plan {t}/release-plan/plan.json --payload {t}/release-payload --sums {} --image-digest {DIGEST} --signature {t}/release-signature/SHA256SUMS.sig",
+            runner.vars["SUMS"]
+        );
+        assert_eq!(log.lines().next(), Some(call.as_str()), "{log}");
+        for later in ["curl ", "skopeo ", "helper release publish "] {
+            assert!(log.contains(later), "{later}: {log}");
+        }
+        let Some(mut runner) = Runner::new() else {
+            return;
+        };
+        runner.set("FAKE_SIGNATURE_EXIT", "1");
+        assert_eq!(runner.job().as_deref(), Some("Check the signature"));
+        assert_eq!(runner.log().lines().count(), 1, "{}", runner.log());
     }
 
     #[test]
@@ -7112,7 +8425,7 @@ mod homebrew {
     #[test]
     fn a_published_release_builds_the_site_again() {
         let workflow = release_workflow();
-        assert_eq!(workflow.matches("secrets.").count(), 2);
+        assert_eq!(workflow.matches("secrets.").count(), 3);
         let job = job("site");
         assert!(job.contains("    needs: publish\n"));
         assert!(!job.contains("    if:") && !job.contains("permissions:"));

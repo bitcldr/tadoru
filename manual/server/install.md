@@ -201,6 +201,7 @@ which `SHA256SUMS` does not list.
 | `tadoru-install.sh`                   | The install script of the release. A release made before it has none              |
 | `tadoru-image-digest.txt`             | The digest of the container image. The first releases have none                   |
 | `SHA256SUMS`                          | The SHA-256 of each file above                                                    |
+| `SHA256SUMS.sig`                      | The Ed25519 signature of `SHA256SUMS`, 64 bytes. The first releases have none     |
 
 The binary of a release holds the web console. You turn the console on with a setting, and
 [Console and remote API](console.md) says how. The image of the release is
@@ -279,7 +280,8 @@ read it, compare it, and use it again for the removal.
 
 `SHA256SUMS` proves that a download is whole, not who made it. GitHub also keeps build provenance
 statements for each release, with the attestations of the repository: one for the archives,
-`tadoru-install.sh`, `tadoru-image-digest.txt` and `SHA256SUMS`, and one for the image. They are not files of the release. A
+`tadoru-install.sh` and `SHA256SUMS`, and one for the image. The first one also names
+`tadoru-image-digest.txt`, where the release has that file. They are not files of the release. A
 statement is the word of a run of the release workflow of this repository, at the commit that it
 names, about those bytes. A release made before the statements has none, and the check fails for it.
 
@@ -339,9 +341,14 @@ git push origin v0.2.0-alpha.1
 
 The tag must be `v` and the version in `Cargo.toml`, byte for byte, in one of the four forms above.
 It must also rank above every earlier release tag. The run builds the archives and the image, tests
-them on each machine, and then publishes the release and the image. Last, it writes the formula of the
+them on each machine, signs `SHA256SUMS`, and then publishes the release and the image. Last, it writes the formula of the
 release into the Homebrew tap `bitcldr/homebrew-tap`. Another tag, or a tag that
 breaks a rule, makes no release, and the log of the run names the rule.
+
+The signature needs the private release key as the secret `RELEASE_SIGNING_KEY` of the environment
+`release`. That environment asks the maintainer to approve each use. Never put the key into the secrets
+of the repository, because each workflow can read those with no approval. Without the key, the job
+`sign the list of the payload` fails, and the run makes no draft.
 
 The macOS archive and the formula need two settings of the repository. The variable `MACOS_RELEASES`
 must be `true`: with any other value, a release has the Linux archives alone and the tap stays as it
@@ -350,6 +357,45 @@ job `the Homebrew formula` fails, the release is already out. Fix the cause, and
 
 A run of the workflow by hand, on `main`, builds and tests the version in `Cargo.toml` in the same
 way. It publishes nothing.
+
+### The signature of `SHA256SUMS`
+
+The release workflow signs `SHA256SUMS` of each new release, and publishes nothing without that signature.
+The first releases have none. The job that signs runs no program of the repository, only the `openssl` of the
+machine of GitHub. It waits until the maintainer approves it.
+
+Two public keys belong to the releases. The release key signs. The standby key takes its place when the
+release key is lost or stolen. A fingerprint is the SHA-256 of the DER form of a key:
+
+| Key         | File                                | Fingerprint                                                        |
+| ----------- | ----------------------------------- | ------------------------------------------------------------------ |
+| Release key | `packaging/release-key.pem`         | `52687b4c10fc901deaef08ef8469263a1fbc0442dafcc3de48e882b7c1e432f4` |
+| Standby key | `packaging/release-key-standby.pem` | `bba77693e420b8d5ef8ebd5cee2039c6f4c9dc835819e848cc0317c1a14408e7` |
+
+The TXT record `_release-key.tadorudns.com` holds the same two fingerprints, outside GitHub. Compare a key
+with it before you trust the key:
+
+```bash
+openssl pkey -pubin -in release-key.pem -outform DER | sha256sum
+dig +short TXT _release-key.tadorudns.com
+```
+
+To check a signature by hand, use OpenSSL 3.0 or later, in the directory of the two files:
+
+```bash
+openssl pkeyutl -verify -rawin -pubin -inkey release-key.pem -in SHA256SUMS -sigfile SHA256SUMS.sig
+```
+
+It must print `Signature Verified Successfully`.
+
+Only the maintainer has the private key. To sign a list by hand, use the same command as the workflow, with
+the encrypted file of the key. It asks for the password, and no file holds the key in clear text:
+
+```bash
+openssl pkeyutl -sign -rawin -inkey release-key.enc.pem -in SHA256SUMS -out SHA256SUMS.sig
+```
+
+An Ed25519 key makes one signature for one list. So the file is equal to `SHA256SUMS.sig` of the release.
 
 ### The install script and its temporary directory
 

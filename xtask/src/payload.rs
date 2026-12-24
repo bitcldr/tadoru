@@ -350,17 +350,18 @@ pub fn stage(src: &Path, dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// The most assets that `expected` returns: the archives with the one of macOS, the install script,
-/// the file of the image digest and `SHA256SUMS`. A release without the macOS archive has one less.
-/// The test of the time of the publish step in `tadoru/tests/packaging.rs` reads this line, so a
-/// release that carries one asset more fails until the time of its step counts it.
-pub const ASSET_COUNT: usize = 6;
+/// The most assets of a release: those that `expected` returns, which are the archives with the one
+/// of macOS, the install script, the file of the image digest and `SHA256SUMS`, and the signature.
+/// A release without the macOS archive has one less. The test of the time of the publish step in
+/// `tadoru/tests/packaging.rs` reads this line, so a release that carries one asset more fails
+/// until the time of its step counts it.
+pub const ASSET_COUNT: usize = 7;
 
-/// The assets of a release from the payload in `dir` after its full check, in the order of their
-/// upload: each archive, the install script and the file of the image digest with the sum that
-/// `SHA256SUMS` gives it, and `SHA256SUMS` last with `sums_sha256`, the SHA-256 that the build job
-/// handed on. `SHA256SUMS` is read again and held to that digest, so every digest comes from the
-/// build and none from a file read after the check.
+/// The assets of a release that the build made, from the payload in `dir` after its full check, in
+/// the order of their upload: each archive, the install script and the file of the image digest
+/// with the sum that `SHA256SUMS` gives it, and `SHA256SUMS` last with `sums_sha256`, the SHA-256
+/// that the build job handed on. `SHA256SUMS` is read again and held to that digest, so every
+/// digest comes from the build and none from a file read after the check.
 pub fn expected(
     dir: &Path,
     version: &str,
@@ -420,6 +421,7 @@ mod tests {
     use super::*;
     use crate::archive::Mode;
     use crate::build::Arch;
+    use crate::signature;
 
     const VERSION: &str = "1.0.0-alpha.1";
     const TIME: u64 = 1_750_000_000;
@@ -591,7 +593,16 @@ mod tests {
                 SUMS
             ]
         );
-        assert_eq!(names.len(), ASSET_COUNT);
+        // The signature comes after them.
+        let signature = ExpectedAsset {
+            name: signature::SIGNATURE.to_owned(),
+            digest: Digest256::try_from(format!("sha256:{}", "5".repeat(64))).expect("digest"),
+        };
+        let signed = found.clone().with(signature.clone()).expect("a new name");
+        assert_eq!(signed.assets().len(), ASSET_COUNT);
+        assert_eq!(signed.assets()[ASSET_COUNT - 1].name, "SHA256SUMS.sig");
+        assert_eq!(signed.image(), found.image());
+        assert!(signed.with(signature).is_err(), "a second signature");
     }
 
     /// The file of the commit at `path`, as `source` gives it: the install script, or a file of
@@ -1015,7 +1026,7 @@ mod tests {
         let found = expected(&out, VERSION, false, &sums_hex, image.clone()).expect("expected");
         assert_eq!(listed(&found), wanted);
         assert_eq!(found.image(), &image);
-        assert_eq!(found.assets().len(), ASSET_COUNT - 1);
+        assert_eq!(found.assets().len(), ASSET_COUNT - 2);
         // An archive or the script changed after the check: the digests stay those of the
         // checked sums.
         std::fs::write(
