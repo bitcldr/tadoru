@@ -1153,6 +1153,9 @@ in every condition, and where rules that match the sender cover each record of t
 
 - "Who can update": the networks of the sender, the shared key that signs the update, or both. A
   rule with a key and no network says "from any address", because the key alone proves the sender.
+  In each case, the address of the sender must also be in `query_from` of the zone, the networks that
+  can ask it. A sender outside them gets REFUSED, whatever its key. By default, `query_from` holds
+  private networks only.
 - "Names": the names that the sender can change. `*.dhcp.home.arpa` covers every name under
   `dhcp.home.arpa`, and not that name itself.
 - "Types": the types of record that the sender can change, or "Every type". Only a rule with a key
@@ -1165,16 +1168,19 @@ in every condition, and where rules that match the sender cover each record of t
 A zone with no rule says "This zone takes no updates." If the server did not read the rules, the
 panel says so in red. It does not mean that the zone takes no updates. Click "Read again", and read
 the log of the server if the line stays. A rule that says "This rule has more parts, which the
-console does not show." comes from a server that is newer than the console. Read the file on the
-server then.
+console does not show." comes from a server that is newer than the console, and so does a panel that
+says "The update settings of this zone have more parts". Where such a rule names no network and no key,
+"Who can update" says that the console cannot tell. Read the file on the server then.
 
-"Aging" is "On" where the zone gives a time to each record that an update adds. Two times then
-show, as the file writes them, such as `36h`, or "7 days, the default of the server":
+"Aging" is for the removal of old records that updates added. It is "On" where the file of the zone
+has the table `[update.aging]`. Two times then show, as the file writes them, such as `36h`, or
+"7 days, the default of the server":
 
 - "No-refresh interval": how long after a refresh a further refresh of the record changes nothing.
 - "Refresh interval": how long after that a record that nobody refreshed stays.
 
-This version of the server keeps these times, and removes no record by them yet.
+This version of the server checks these times and does not use them yet: it gives no record a time and
+removes none.
 
 ## Zone defaults
 

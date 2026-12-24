@@ -34,12 +34,15 @@ export function UpdatesPanel({ zone }: { zone: ZoneRow }) {
   )
 }
 
-function Rules({ rules, aging }: Extract<UpdatesView, { kind: "read" }>) {
+function Rules({ rules, aging, more }: Extract<UpdatesView, { kind: "read" }>) {
   const { t } = useTranslation()
   return (
     <>
+      {more ? <p className="text-ochre">{t("zones.updates.moreParts")}</p> : null}
       {rules.length === 0 ? (
-        <p>{t("zones.updates.noRule")}</p>
+        more ? null : (
+          <p>{t("zones.updates.noRule")}</p>
+        )
       ) : (
         <ul className="divide-y rounded-lg border">
           {rules.map((rule, index) => (

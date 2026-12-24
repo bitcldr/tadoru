@@ -21,10 +21,16 @@ export type UpdateLine = {
 
 // What the panel shows. `unread` is a primary zone whose read has no rules, because the server
 // could not read its zone.toml. It never reads as a zone with no rule. `aging` is null where the
-// zone has none.
+// zone has none. `more` is true where the read holds a part outside the rules that the console does
+// not know, so the panel never says that the zone takes no updates.
 export type UpdatesView =
   | { kind: "unread" }
-  | { kind: "read"; rules: readonly UpdateLine[]; aging: { noRefresh: Phrase; refresh: Phrase } | null }
+  | {
+      kind: "read"
+      rules: readonly UpdateLine[]
+      aging: { noRefresh: Phrase; refresh: Phrase } | null
+      more: boolean
+    }
 
 // The view of a zone, or null for a zone of another kind, which takes no such rules.
 export function updatesView(zone: Pick<ZoneRow, "kind" | "name" | "update">): UpdatesView | null {
@@ -32,29 +38,44 @@ export function updatesView(zone: Pick<ZoneRow, "kind" | "name" | "update">): Up
   const { update } = zone
   if (update === undefined) return { kind: "unread" }
   // The server gives null for a file with no rule, and a file can hold an empty list too.
-  const rules = (update.allow ?? []).map((rule) => updateLine(rule, zone.name))
-  return { kind: "read", rules, aging: update.aging === null ? null : agingLines(update.aging) }
+  const { allow, aging, ...others } = update
+  const rules = (allow ?? []).map((rule) => updateLine(rule, zone.name))
+  const more = hasParts(others) || (aging !== null && hasMoreAging(aging))
+  return { kind: "read", rules, aging: aging === null ? null : agingLines(aging), more }
+}
+
+// Whether an object of the read holds a part that the console does not know.
+function hasParts(others: object): boolean {
+  return Object.keys(others).length > 0
+}
+
+function hasMoreAging(aging: UpdateAgingRow): boolean {
+  return Object.keys(aging).some((key) => key !== "no_refresh_interval" && key !== "refresh_interval")
 }
 
 function updateLine(rule: UpdateAllowRow, apexName: string): UpdateLine {
   const { from = [], key = [], names = [], types = [], udp, ...others } = rule
   const keyed = key.length > 0
+  const more = hasParts(others)
   return {
-    who: whoOf(from, key),
+    who: whoOf(from, key, more),
     names,
     everyType: types.includes("*"),
     types,
     apex: keyed && coversApex(names, apexName) && (types.includes("*") || types.some(isApexType)),
     udp: udpWords(udp ?? keyed, keyed),
-    more: Object.keys(others).length > 0,
+    more,
   }
 }
 
 // The words of the sender. A rule with a key and no network takes a signed update from any
 // address, and the words say so. The server refuses a rule that names neither, so such a rule lets
-// nobody in.
-function whoOf(from: readonly string[], key: readonly string[]): readonly Phrase[] {
-  if (from.length === 0 && key.length === 0) return [{ key: "zones.updates.whoNobody", values: {} }]
+// nobody in. But where the rule also holds a part that the console does not know, that part can name
+// the sender, so the words say that the console cannot tell.
+function whoOf(from: readonly string[], key: readonly string[], more: boolean): readonly Phrase[] {
+  if (from.length === 0 && key.length === 0) {
+    return [{ key: more ? "zones.updates.whoUnknown" : "zones.updates.whoNobody", values: {} }]
+  }
   const words = ruleWords({ from, key })
   return from.length === 0 ? [...words, { key: "zones.updates.anyAddress", values: {} }] : words
 }
@@ -74,15 +95,23 @@ function coversApex(names: readonly string[], apexName: string): boolean {
   return names.some((name) => plainName(name) === apex)
 }
 
+// A name as the server compares it: with no final dot, in lower case, and with each escape read, so
+// `\104ome.arpa` is `home.arpa`. A dot or a backslash inside a label keeps its backslash, because it
+// ends no label.
 function plainName(name: string): string {
-  return withoutFinalDot(name).toLowerCase()
+  const read = name.replace(/\\(\d{3}|[^])/g, (_, escaped: string) => {
+    const char = escaped.length === 3 ? String.fromCharCode(Number(escaped)) : escaped
+    return char === "." || char === "\\" ? `\\${char}` : char
+  })
+  return withoutFinalDot(read).toLowerCase()
 }
 
-// The SOA record and the NS records, by their names and by their numbers.
-const APEX_TYPES: ReadonlySet<string> = new Set(["SOA", "NS", "TYPE6", "TYPE2"])
+// The SOA record and the NS records, by their names and by their numbers. The server reads zeros
+// before a number too.
+const APEX_TYPE = /^(SOA|NS|TYPE0*(6|2))$/i
 
 function isApexType(type: string): boolean {
-  return APEX_TYPES.has(type.toUpperCase())
+  return APEX_TYPE.test(type)
 }
 
 // The two times as the file writes them, such as "36h". The server takes 7 days for a time that the

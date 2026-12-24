@@ -5,7 +5,7 @@ export const ZONE_UPDATES_WORDS: readonly (readonly [string, string])[] = [
   ["zones.updates.title", "Dynamic updates"],
   [
     "zones.updates.titleInfo",
-    "A dynamic update is a DNS message that adds or removes records of the zone. A DHCP server sends one, for example, to register the name of a laptop. The server takes an update only from a sender that a rule names, and only for the names and the types of that rule.",
+    "A dynamic update is a DNS message that adds or removes records of the zone. A DHCP server sends one, for example, to register the name of a laptop. The server takes an update only from a sender that a rule names, and only for the names and the types of that rule. The address of the sender must also be in query_from, the networks that can ask the zone.",
   ],
   [
     "zones.updates.unread",
@@ -15,6 +15,10 @@ export const ZONE_UPDATES_WORDS: readonly (readonly [string, string])[] = [
   ["zones.updates.rule", "Rule {{number}}"],
   ["zones.updates.who", "Who can update"],
   ["zones.updates.whoNobody", "Nobody: the rule names no network and no key"],
+  [
+    "zones.updates.whoUnknown",
+    "The console cannot tell: the rule names no network and no key, and has a part that the console does not show",
+  ],
   ["zones.updates.anyAddress", ", from any address"],
   ["zones.updates.names", "Names"],
   [
@@ -29,10 +33,14 @@ export const ZONE_UPDATES_WORDS: readonly (readonly [string, string])[] = [
   ["zones.updates.udpSigned", "Taken. The key proves the sender."],
   ["zones.updates.udpForged", "Taken. A sender can forge its address over UDP."],
   ["zones.updates.more", "This rule has more parts, which the console does not show."],
+  [
+    "zones.updates.moreParts",
+    "The update settings of this zone have more parts, which the console does not show. Read the file of the zone on the server to see who can update it.",
+  ],
   ["zones.updates.aging", "Aging"],
   [
     "zones.updates.agingInfo",
-    "With aging on, a record that an update adds gets a time, which a later update of the same record moves. The two times below say how long the record stays with no such refresh. This version of the server keeps the times, and removes no record by them yet.",
+    "Aging is for the removal of old records that updates added. The two times below say how long such a record stays when nobody refreshes it. This version of the server checks these times and does not use them yet: it gives no record a time and removes none.",
   ],
   ["zones.updates.agingOn", "On"],
   ["zones.updates.agingOff", "Off. A record that an update adds stays until something removes it."],

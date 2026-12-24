@@ -76,3 +76,24 @@ test("rules that the server did not read show an alert, and never no updates", a
   assert.equal(within(shown).getByRole("alert").textContent, words("unread"))
   assert.equal(within(shown).queryAllByText(words("noRule")).length, 0)
 })
+
+test("a rule with a part that the console does not show says so in its block", async () => {
+  const rule = { names: ["home.arpa"], types: ["A"] }
+  const shown = await panel({
+    allow: [
+      { ...rule, from: ["10.0.0.0/8"] },
+      { ...rule, later: ["x"] },
+    ],
+    aging: null,
+  })
+  const [known, unknown] = within(shown).getAllByRole("listitem")
+  assert.equal(within(known!).queryAllByText(words("more")).length, 0)
+  assert.equal(within(unknown!).getAllByText(words("more")).length, 1)
+  assert.equal(within(unknown!).getAllByText(words("whoUnknown")).length, 1)
+})
+
+test("updates with a part that the console does not show say so, and never that the zone takes none", async () => {
+  const shown = await panel({ allow: null, aging: null, later: {} })
+  assert.equal(within(shown).getAllByText(words("moreParts")).length, 1)
+  assert.equal(within(shown).queryAllByText(words("noRule")).length, 0)
+})

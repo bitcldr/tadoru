@@ -38,7 +38,7 @@ test("a rule with no udp takes UDP with a key alone, and udp of the file wins", 
 
 test("null and an empty list both read as no rule", () => {
   for (const allow of [null, []]) {
-    assert.deepEqual(viewOf({ allow, aging: null }), { kind: "read", rules: [], aging: null })
+    assert.deepEqual(viewOf({ allow, aging: null }), { kind: "read", rules: [], aging: null, more: false })
   }
 })
 
@@ -90,4 +90,31 @@ test("aging gives each time of the file, and the 7 days of the server for a time
   // The document of the server says which time applies, and the text of the panel copies it.
   const schema = readFixture().components?.schemas?.UpdateAgingRow as { description?: string } | undefined
   assert.match(String(schema?.description), /not the 7 days that apply then/)
+})
+
+test("the server reads zeros before the number of a type and escapes in a name, and so does the line of the zone itself", () => {
+  const apex = (parts: Partial<UpdateAllowRow>) => lineOf({ ...SIGNED, names: ["home.arpa"], ...parts }).apex
+  for (const type of ["TYPE2", "TYPE06", "type002", "TYPE6"]) assert.equal(apex({ types: [type] }), true, type)
+  for (const type of ["TYPE60", "TYPE20", "TYPE16"]) assert.equal(apex({ types: [type] }), false, type)
+  for (const name of ["\\104ome.arpa", "\\072OME.arpa.", "h\\ome.arpa"])
+    assert.equal(apex({ names: [name] }), true, name)
+  // An escaped dot stands inside a label, so this name is one label and not the zone.
+  assert.equal(apex({ names: ["home\\.arpa"] }), false)
+  assert.equal(apex({ names: ["home\\046arpa"] }), false)
+})
+
+test("a rule with no sender that the console knows never says nobody where it has more parts", () => {
+  const rule = { names: ["home.arpa"], types: ["A"], client_certificate: ["laptop"] } as UpdateAllowRow
+  assert.deepEqual(lineOf(rule).who, [{ key: "zones.updates.whoUnknown", values: {} }])
+})
+
+test("a part of the updates or of the aging that the console does not know gives the view its mark", () => {
+  const more = (update: object) => {
+    const view = viewOf(update as UpdateRow)
+    return view.kind === "read" && view.more
+  }
+  const times = { no_refresh_interval: null, refresh_interval: null }
+  assert.equal(more({ allow: null, aging: null, later: {} }), true)
+  assert.equal(more({ allow: null, aging: { ...times, later: "1h" } }), true)
+  assert.equal(more({ allow: [SIGNED], aging: times }), false)
 })
