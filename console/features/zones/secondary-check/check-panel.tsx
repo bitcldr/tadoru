@@ -163,6 +163,7 @@ function ReturnQuestion({ zone, tag, open, onClose, finalFocus }: ReturnQuestion
     id: zone.id,
     name,
     tag,
+    open,
     step: (outcome, of) => returnStep(outcome, of, catalog),
   })
   // The member can get primaries of its own again, and its next return then needs a new key.
@@ -202,7 +203,7 @@ function Panel({ zone, read, tag, canEdit, scopeLine }: PanelProps) {
   const [open, setOpen] = useState(false)
   const editButton = useRef<HTMLButtonElement>(null)
   const name = withoutFinalDot(zone.name)
-  const save = useZoneSettingsSave<CheckBody, CheckStep>({ id: zone.id, name, tag, step: checkStep })
+  const save = useZoneSettingsSave<CheckBody, CheckStep>({ id: zone.id, name, tag, open, step: checkStep })
   return (
     <PanelSection
       title={<CodeTip info={t("zones.primaryCheck.titleInfo")}>{t("zones.primaryCheck.title")}</CodeTip>}

@@ -13,7 +13,7 @@ import { ZonePage } from "@/features/zones/zone-page"
 import { keys } from "@/lib/api/keys"
 import * as session from "@/lib/session/store"
 
-import { english, json, problem } from "../../helpers.ts"
+import { english, headersOf, json, problem } from "../../helpers.ts"
 import { callsTo, documentAnswer, documentSettled, renderPage, serve } from "../../render-page.tsx"
 
 const words = (key: string, values: Record<string, string> = {}) =>
@@ -211,4 +211,98 @@ test("after a 409 the switch that the user moved stays over the new read, with t
   await waitFor(() => assert.ok(callsTo(calls, "GET", "/api/zones/home").length >= 2))
   const toggle = within(drawer).getByRole("switch", { name: words("zones.recordExpiry.label") })
   assert.equal(toggle.getAttribute("aria-checked"), "true")
+})
+
+// A save with an outcome that is not known. `moves` reads the zone again after another change made
+// revision 9, and `sends` gives the tag and the key of each send.
+async function unknownSave() {
+  const user = userEvent.setup()
+  const server = { revision: 7, answers: 0 }
+  const { calls } = serve((request, path) => {
+    if (path === "/api/openapi.json") return documentAnswer("loaded")
+    if (path === "/api/zones/home/records") return json({ records: [], version: "v1", zone: "home" }, 200)
+    if (path !== "/api/zones/home") return undefined
+    if (request.method === "GET") {
+      return json({ ...ZONE, record_expiry: false }, 200, { etag: `"${server.revision}.zone"` })
+    }
+    server.answers += 1
+    if (server.answers === 1) return problem(409, { type: "/problems/unfinished", title: "Not settled" })
+    return json({ revision: 10, command: "c-1" })
+  })
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/?tab=settings" })
+  await documentSettled(queryClient, "loaded")
+  const press = (part: HTMLElement, key: string) => user.click(within(part).getByRole("button", { name: words(key) }))
+  const open = async () => {
+    await press(await panel(), "zones.edit.edit")
+    return screen.findByRole("dialog", { name: words("zones.recordExpiry.titleOf", { name: "home.arpa" }) })
+  }
+  const turnOn = async (drawer: HTMLElement) => {
+    await user.click(within(drawer).getByRole("switch", { name: words("zones.recordExpiry.label") }))
+    await press(drawer, "zones.transfers.review")
+    await press(drawer, "settings.save")
+  }
+  const drawer = await open()
+  await turnOn(drawer)
+  await within(drawer).findByText(words("zones.edit.unknown"))
+  await waitFor(() => assert.equal(queryClient.isFetching(), 0))
+  return {
+    drawer,
+    open,
+    turnOn,
+    press,
+    moves: async () => {
+      server.revision = 9
+      await act(() => queryClient.invalidateQueries({ queryKey: keys.zone("home"), exact: true }))
+    },
+    close: async () => {
+      // The form holds a change, so the first Escape arms "Discard changes".
+      await user.keyboard("{Escape}{Escape}")
+      await waitFor(() => assert.equal(screen.queryAllByRole("dialog").length, 0))
+    },
+    sends: async (count: number) => {
+      await waitFor(() => assert.equal(callsTo(calls, "PATCH", "/api/zones/home").length, count))
+      return callsTo(calls, "PATCH", "/api/zones/home").map((call) => ({
+        tag: headersOf(call).get("if-match"),
+        key: headersOf(call).get("idempotency-key"),
+      }))
+    },
+  }
+}
+
+test("a repeated save after an unknown outcome goes with the tag and the key of its first try", async () => {
+  const { drawer, moves, press, sends } = await unknownSave()
+  await moves()
+  await press(drawer, "settings.save")
+  const [first, second] = await sends(2)
+  assert.equal(first?.tag, '"7.zone"')
+  assert.deepEqual(second, first)
+})
+
+test("a form that opens again over the same read repeats the save under its key", async () => {
+  const { close, open, turnOn, sends } = await unknownSave()
+  await close()
+  await turnOn(await open())
+  const [first, second] = await sends(2)
+  assert.deepEqual(second, first)
+})
+
+test("a form that opens again over a later read sends a new save", async () => {
+  const { close, moves, open, turnOn, sends } = await unknownSave()
+  await close()
+  await moves()
+  await turnOn(await open())
+  const [first, second] = await sends(2)
+  assert.equal(second?.tag, '"9.zone"')
+  assert.notEqual(second?.key, first?.key)
+})
+
+test("a form that opens again before the later read comes sends a new save too", async () => {
+  const { close, moves, open, turnOn, sends } = await unknownSave()
+  await close()
+  const drawer = await open()
+  await moves()
+  await turnOn(drawer)
+  const [first, second] = await sends(2)
+  assert.equal(second?.tag, '"9.zone"')
+  assert.notEqual(second?.key, first?.key)
 })

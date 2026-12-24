@@ -84,7 +84,7 @@ function Panel({ zone, tag, rows, lines, serials, limits }: PanelProps) {
   const edit = transfersEdit(zone, role)
   const [open, setOpen] = useState(false)
   const name = withoutFinalDot(zone.name)
-  const save = useZoneSettingsSave<TransfersBody, TransfersStep>({ id: zone.id, name, tag, step: transfersStep })
+  const save = useZoneSettingsSave<TransfersBody, TransfersStep>({ id: zone.id, name, tag, open, step: transfersStep })
   const { thaw, editButton, focusThaw, finalFocus } = useThawFocus(edit)
   // The read of GET /api/server runs only where a row takes the value of
   // [zones]. The DNS page and the panel share its query, so the read is one

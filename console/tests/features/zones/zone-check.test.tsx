@@ -311,6 +311,36 @@ test("after a save with an unknown outcome, the check asks under the key of that
   )
 })
 
+test("over a later read, the check and the save of a form that opens again have a key of their own", async () => {
+  let revision = 7
+  const save = (count: number) => {
+    if (count > 1) return json({ command: "api:10", revision: 10, warnings: [] })
+    revision = 9
+    return problem(409, { type: "/problems/unfinished", title: "Not settled" })
+  }
+  const page = await openDrawer(HOME, { check: () => accepted(), save, tag: () => revision })
+  await page.review(SERVERS, "192.0.2.54")
+  await within(page.drawer).findByText(PASSES)
+  await page.press("settings.save")
+  await within(page.drawer).findByText(words("zones.edit.unknown"))
+  await waitFor(() => assert.equal(page.checks().at(-1)?.tag, '"9.zone"'))
+  await page.user.keyboard("{Escape}{Escape}")
+  await waitFor(() => assert.equal(screen.queryAllByRole("dialog").length, 0))
+  const [edit] = screen.getAllByRole("button", { name: words("zones.edit.edit") })
+  assert.ok(edit !== undefined)
+  await page.user.click(edit)
+  const again = within(await screen.findByRole("dialog"))
+  await page.user.type(again.getByRole("textbox", { name: words(SERVERS) }), "{Enter}192.0.2.54")
+  await page.user.click(again.getByRole("button", { name: words("zones.transfers.review") }))
+  await again.findByText(PASSES)
+  await page.user.click(again.getByRole("button", { name: words("settings.save") }))
+  await waitFor(() => assert.equal(page.saves().length, 2))
+  const [first, second] = page.saves()
+  assert.equal(second?.tag, '"9.zone"')
+  assert.notEqual(second?.key, first?.key)
+  assert.deepEqual(page.checks().at(-1), second)
+})
+
 test("a server with no check gives a review with no line about one", async () => {
   const { drawer, review, press, checks, saves } = await openDrawer(HOME, { check: () => problem(404, {}) })
   await review(SERVERS, "192.0.2.54")

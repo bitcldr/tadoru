@@ -70,7 +70,7 @@ export function EditScope({ id, name, made, tag, primaries }: EditScopeProps) {
   const read = useMemo(() => scopeRead(made), [made])
   const [open, setOpen] = useState(false)
   const editButton = useRef<HTMLButtonElement>(null)
-  const save = useZoneSettingsSave<ScopeBody, ScopeStep>({ id, name, tag, step: scopeStep })
+  const save = useZoneSettingsSave<ScopeBody, ScopeStep>({ id, name, tag, open, step: scopeStep })
   return (
     <>
       <Button ref={editButton} size="sm" variant="outline" onClick={() => setOpen(true)}>

@@ -7,7 +7,6 @@ import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Change } from "@/lib/api/keys"
 import type { Applied } from "@/lib/api/settings"
 import { changeZone, type ZoneChange } from "@/lib/api/zones"
-import type { Pending } from "@/lib/drafts/draft"
 import { historyHref } from "@/lib/drafts/form"
 import { keyFor } from "@/lib/drafts/key"
 import { type SentOutcome, sendKeyed } from "@/lib/drafts/save"
@@ -29,6 +28,8 @@ type Options<S extends Step> = {
   name: string
   // The tag of the read of the zone, for If-Match.
   tag: string | undefined
+  // The form or the question shows.
+  open: boolean
   // What the drawer does with an outcome: transfersStep, nsTtlStep,
   // checkStep, scopeStep, memberStep or leaveStep.
   step: (outcome: SentOutcome<Applied>, name: string) => S
@@ -45,12 +46,23 @@ type Options<S extends Step> = {
 // `target`, `name` and `change` of the options.
 export type SaveAt = { target: string; name: string; change: Change }
 
-// The save of a drawer of the settings of zone.toml, "Transfers and NOTIFY",
-// "NS records", or a member of a catalog zone: one PATCH with the tag of the
-// read of the page in If-Match, and a key that stays while the zone and the
-// body are the same (keyFor) and the server kept nothing under it
-// (transfersPendingAfter). The panel owns the hook, so the key outlives a
-// close of the drawer. The mutation reads what `change` names after each
+// A save whose outcome is not known, with the key and the tag of its first try. `opening` counts the
+// openings of the form, so a later opening knows a save of an earlier one.
+type Kept<Body> = { key: string; tag: string; opening: number; body: { target: string; body: Body } }
+
+// The save of a drawer of the settings of zone.toml, or of a member of a
+// catalog zone: one PATCH with the tag of the read of the page in If-Match,
+// and a key that stays while the zone and the body are the same and the
+// server kept nothing under it (transfersPendingAfter). The panel owns the
+// hook, so the key outlives a close of the drawer.
+//
+// A repeated save goes with the key and the tag of its first try. A first try
+// that did not land then meets each change that came after it as a 409. With
+// the tag of a later read it would write over that change. A form that opens
+// again over a later read shows what is there now, so its save is a new one:
+// the kept save goes, with its key.
+//
+// The mutation reads what `change` names after each
 // outcome but `aborted` (readsAfter). A step that closes the drawer shows its
 // toast here, and a zone that is gone takes the page back to the list where
 // the step says so. `pinned` is the zone and the body of a save whose key
@@ -67,6 +79,7 @@ export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({
   id,
   name,
   tag,
+  open,
   step,
   target = id,
   change = { kind: "zone", id },
@@ -75,20 +88,22 @@ export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({
   const navigate = useNavigate()
   const alive = useUnmountSignal()
   const { mutateAsync, reset } = useMutation(zoneChange())
-  const pending = useRef<Pending<{ target: string; body: Body }> | null>(null)
-  const checked = useRef<Pending<{ target: string; body: ZoneChange }> | null>(null)
+  const pending = useRef<Kept<Body> | null>(null)
+  const checked = useRef<{ key: string; body: { target: string; body: ZoneChange } } | null>(null)
+  const opening = useRef(0)
   const inFlight = useRef(false)
   const [saving, setSaving] = useState(false)
   const [pinned, setPinned] = useState<{ target: string; body: Body } | null>(null)
 
-  function keyOf(pair: { target: string; body: ZoneChange }): string {
+  // The kept save of the same zone and body.
+  function keptOf(pair: { target: string; body: ZoneChange }): Kept<Body> | null {
     const { current } = pending
-    return current !== null && sameValue(current.body, pair) ? current.key : keyFor(checked.current, pair)
+    return current !== null && sameValue(current.body, pair) ? current : null
   }
 
   function checkKey(body: ZoneChange): string {
     const pair = { target, body }
-    const key = keyOf(pair)
+    const key = keptOf(pair)?.key ?? keyFor(checked.current, pair)
     checked.current = { key, body: pair }
     return key
   }
@@ -103,12 +118,13 @@ export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({
     setSaving(true)
     try {
       const pair = { target: to.target, body }
-      const sent = { key: keyOf(pair), body: pair }
+      const { key, tag: first } = keptOf(pair) ?? { key: keyFor(checked.current, pair), tag }
+      const sent = { key, tag: first, opening: opening.current, body: pair }
       pending.current = sent
       checked.current = null
-      const send = () => sendKeyed((guard) => changeZone(to.target, body, guard), tag, sent.key, { signal: alive() })
+      const send = () => sendKeyed((guard) => changeZone(to.target, body, guard), first, key, { signal: alive() })
       const outcome = await runZoneChange(mutateAsync, to.change, send, reset)
-      pending.current = transfersPendingAfter(outcome, sent)
+      pending.current = transfersPendingAfter(outcome, sent) === null ? null : sent
       setPinned(pending.current?.body ?? null)
       const next = step(outcome, to.name)
       const shown: Step = next
@@ -131,6 +147,17 @@ export function useZoneSettingsSave<Body extends ZoneChange, S extends Step>({
     checked.current = null
     setPinned(null)
   }, [])
+
+  useEffect(() => {
+    if (!open) return
+    return () => {
+      opening.current += 1
+    }
+  }, [open])
+  useEffect(() => {
+    const { current } = pending
+    if (current !== null && current.opening !== opening.current && current.tag !== tag) forget()
+  }, [open, tag, forget])
 
   return { saving, save, pinned, forget, checkKey }
 }

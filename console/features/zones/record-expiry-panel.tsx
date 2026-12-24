@@ -57,6 +57,7 @@ function Panel({ zone, read, tag }: { zone: ZoneRow; read: boolean; tag: string 
     id: zone.id,
     name,
     tag,
+    open,
     step: recordExpiryStep,
   })
   const { thaw, editButton, focusThaw, finalFocus } = useThawFocus(edit)

@@ -85,7 +85,7 @@ function Panel({ zone, keys, tag, limits }: PanelProps) {
   const edit = transfersEdit(zone, role)
   const [open, setOpen] = useState(false)
   const name = withoutFinalDot(zone.name)
-  const save = useZoneSettingsSave<DefaultsBody, NsTtlStep>({ id: zone.id, name, tag, step: nsTtlStep })
+  const save = useZoneSettingsSave<DefaultsBody, NsTtlStep>({ id: zone.id, name, tag, open, step: nsTtlStep })
   const { thaw, editButton, focusThaw, finalFocus } = useThawFocus(edit)
   return (
     <PanelSection

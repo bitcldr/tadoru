@@ -48,6 +48,7 @@ export function MembersPanel({ zone, tag }: { zone: ZoneRow; tag: string | undef
     id: zone.id,
     name: catalogName,
     tag,
+    open: adding,
     step: (outcome, name) => memberStep(outcome, name, catalogName),
   })
   const addMember = (member: ZoneRow, body: MemberChange) =>
@@ -66,6 +67,7 @@ export function MembersPanel({ zone, tag }: { zone: ZoneRow; tag: string | undef
     id: zone.id,
     name: (leaving ?? lastLeaving)?.name ?? "",
     tag,
+    open: leaving !== null,
     step: (outcome, name) => leaveStep(outcome, name, catalogName),
     target: leaveTarget,
     change: { kind: "catalog-member", catalog: zone.id, member: leaveTarget },
