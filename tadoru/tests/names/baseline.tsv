@@ -1,7 +1,6 @@
 alias	crates/config/src/lib.rs	command::convert::Source as ConvertSource
 alias	crates/query-log/src/flow/redact.rs	crate::frame::State as FrameState
 alias	crates/query-log/src/frame/rows.rs	super::Kind as FrameKind
-alias	crates/query-log/src/reads.rs	threads::Point as ThreadPoint
 alias	crates/query-log/src/segment.rs	files::Entry as FileEntry
 alias	crates/resolver/src/chase.rs	crate::crypto::testing::Signer as Key
 alias	tadoru/src/cli/restore.rs	super::restore_pkcs12::Checked as Pkcs12Checked

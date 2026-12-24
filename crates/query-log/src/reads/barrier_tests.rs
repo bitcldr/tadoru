@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::barrier::Point;
 use super::testing::{Asked, DAY, TestLog, read};
-use super::threads::Point as ThreadPoint;
+use super::threads::ThreadPoint;
 use super::{Barrier, Held, ReadError, Reads};
 use crate::cursor::{Cursor, Direction, Order, Sort};
 use crate::frame::Position;

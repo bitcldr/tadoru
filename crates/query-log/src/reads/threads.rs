@@ -92,14 +92,14 @@ impl Threads {
         let job: Job = Box::new(move |free| {
             let slot = Slot { lease };
             #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-            hooks.run(Point::Start);
+            hooks.run(ThreadPoint::Start);
             let done = std::panic::catch_unwind(AssertUnwindSafe(|| job(&slot)));
             drop(slot);
             #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-            hooks.run(Point::BeforeFree);
+            hooks.run(ThreadPoint::BeforeFree);
             free();
             #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-            hooks.run(Point::BeforeAnswer);
+            hooks.run(ThreadPoint::BeforeAnswer);
             match done {
                 Ok(value) => {
                     let _ = answer.send(value);
@@ -134,7 +134,7 @@ fn work(n: usize, jobs: &Receiver<Job>, idle: &Mutex<Vec<usize>>) {
 /// A point of a job of the reads where a test runs its hook.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Point {
+pub(crate) enum ThreadPoint {
     /// The job has its slot, with its lease, and has not begun: what it holds, such as the place
     /// of its caller among the reads that scan, it holds from here.
     Start,
@@ -151,7 +151,7 @@ pub(crate) struct Hooks(Arc<Mutex<Option<Hook>>>);
 
 /// The hook of a test at the points of a job.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-type Hook = Arc<dyn Fn(Point) + Send + Sync>;
+type Hook = Arc<dyn Fn(ThreadPoint) + Send + Sync>;
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 impl std::fmt::Debug for Hooks {
@@ -163,7 +163,7 @@ impl std::fmt::Debug for Hooks {
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 impl Hooks {
     /// Run `hook` at each point of each job, until [`Self::clear`].
-    pub(crate) fn set(&self, hook: impl Fn(Point) + Send + Sync + 'static) {
+    pub(crate) fn set(&self, hook: impl Fn(ThreadPoint) + Send + Sync + 'static) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(hook));
     }
 
@@ -172,7 +172,7 @@ impl Hooks {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
-    fn run(&self, point: Point) {
+    fn run(&self, point: ThreadPoint) {
         let hook = self
             .0
             .lock()

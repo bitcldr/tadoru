@@ -76,9 +76,9 @@ pub use fault::{Fault, FaultKind};
 pub use page_json::page_json;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use page_seeds::seeded_page;
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub(crate) use threads::Point as ThreadPoint;
 pub use threads::Slot;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub(crate) use threads::ThreadPoint;
 
 use crate::Filter;
 use crate::cursor::{Cursor, MAX_EXAMINED, MAX_PAGE, Order, Page};
