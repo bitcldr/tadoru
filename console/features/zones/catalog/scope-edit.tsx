@@ -10,6 +10,7 @@ import type { MadeMembers } from "@/features/zones/catalog/made-members"
 import {
   limitError,
   type ScopeBody,
+  scopeClash,
   scopeBody,
   scopeEdited,
   type ScopeField,
@@ -29,8 +30,10 @@ import {
 import { ListField } from "@/features/zones/list-field"
 import { fieldRefusal } from "@/features/zones/outcome"
 import { PanelList } from "@/features/zones/panel-parts"
+import { ListDiffRows } from "@/features/zones/list-diff-rows"
+import { useDraftTag } from "@/features/zones/use-draft-tag"
 import { useZoneCheck } from "@/features/zones/use-zone-check"
-import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
+import { type ZoneRequests, useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
 import { ZoneCheckLines } from "@/features/zones/zone-check-lines"
 import type { Problem } from "@/lib/api/problem"
 import { revisionOf } from "@/lib/drafts/draft"
@@ -70,7 +73,7 @@ export function EditScope({ id, name, made, tag, primaries }: EditScopeProps) {
   const read = useMemo(() => scopeRead(made), [made])
   const [open, setOpen] = useState(false)
   const editButton = useRef<HTMLButtonElement>(null)
-  const save = useZoneSettingsSave<ScopeBody, ScopeStep>({ id, name, tag, open, step: scopeStep })
+  const save = useZoneSettingsSave<ScopeBody, ScopeStep>({ id, name, open, step: scopeStep })
   return (
     <>
       <Button ref={editButton} size="sm" variant="outline" onClick={() => setOpen(true)}>
@@ -90,7 +93,7 @@ export function EditScope({ id, name, made, tag, primaries }: EditScopeProps) {
           tag={tag}
           primaries={primaries}
           saving={save.saving}
-          checkKey={save.checkKey}
+          requests={save.requests}
           onSave={save.save}
         />
       </FormDrawer>
@@ -119,16 +122,19 @@ type FormProps = {
   tag: string | undefined
   primaries: readonly string[]
   saving: boolean
-  // The key of the dry run of the review (useZoneCheck).
-  checkKey: (body: ScopeBody) => string
-  onSave: (body: ScopeBody) => Promise<ScopeStep | null>
+  // The request of the dry run of the review (useZoneCheck).
+  requests: ZoneRequests
+  onSave: (body: ScopeBody, tag: string | undefined) => Promise<ScopeStep | null>
 }
 
 // The form of the two settings, then its review in the same drawer. The form lives inside the
 // drawer, so each open starts from the read.
-function ScopeForm({ id, open, onClose, read, tag, primaries, saving, checkKey, onSave }: FormProps) {
+function ScopeForm({ id, open, onClose, read, tag, primaries, saving, requests, onSave }: FormProps) {
   const { t } = useTranslation()
   const [inputs, setInputs] = useState(() => scopeInputs(read))
+  // The tag that the save sends, before the inputs move onto a new read.
+  const clashes = (before: ScopeRead, now: ScopeRead) => scopeClash(before, now, inputs)
+  const draft = useDraftTag({ read, tag, clashes })
   // The read that the inputs stand on. A new read moves each setting that the user did not change
   // onto it (scopeRebase).
   const [opened, setOpened] = useState(read)
@@ -153,13 +159,14 @@ function ScopeForm({ id, open, onClose, read, tag, primaries, saving, checkKey, 
   const body = sent ?? scopeBody(read, inputs)
   const changes = scopeReview(read, body)
   function onMoved(revision: number | null) {
+    draft.onConflict(revision)
     setShown({ kind: "moved", revision })
     setView("form")
     focusOn(MOVED_ID)
   }
   // The form stays while the drawer slides out, so a closed drawer asks nothing.
   const active = open && view === "review" && !saving
-  const check = useZoneCheck({ id, active, body, tag, checkKey, primaries, onMoved })
+  const check = useZoneCheck({ id, active, body, tag: draft.tag, requests, primaries, onMoved })
   const refused = check?.kind === "refused" ? check.problem : null
   const refusedPlace = refused === null ? null : scopePlace(refused)
   const underRow = changes.some((change) => change.new.row === refusedPlace)
@@ -184,7 +191,7 @@ function ScopeForm({ id, open, onClose, read, tag, primaries, saving, checkKey, 
   }
 
   async function save() {
-    const step = await onSave(body)
+    const step = await onSave(body, draft.tag)
     if (step === null) return
     switch (step.kind) {
       case "close":
@@ -245,6 +252,11 @@ function ScopeForm({ id, open, onClose, read, tag, primaries, saving, checkKey, 
                     <dd className="min-w-0">
                       <Value line={change.new} />
                     </dd>
+                    <ListDiffRows
+                      old={change.old.row === "names" ? change.old.names : []}
+                      next={change.new.row === "names" ? change.new.names : []}
+                      draw={(entries) => <PanelList items={entries} />}
+                    />
                   </dl>
                   {refused !== null && change.new.row === refusedPlace ? (
                     <p className="text-crimson text-xs break-words">{refusalWords(refused)}</p>

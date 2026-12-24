@@ -44,10 +44,13 @@ function open(first: UpdateRow, step: UpdatesStep = { kind: "aborted" }) {
         <UpdatesForm
           id="home"
           open
-          checkKey={() => "key-1"}
+          requests={{
+            requestOf: (body, tag) => ({ target: "home", body, tag, key: "key-1", unknown: false }),
+            drop: () => undefined,
+          }}
           onClose={() => undefined}
           zoneName="home.arpa."
-          first={first}
+          first={{ update: first, tag: '"7.zone"' }}
           read={now}
           tag={tag}
           saving={false}

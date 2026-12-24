@@ -37,6 +37,7 @@ import {
 import { updatesReview } from "@/features/zones/updates/updates-review"
 import { UpdatesReviewList } from "@/features/zones/updates/updates-review-list"
 import { useZoneCheck } from "@/features/zones/use-zone-check"
+import type { ZoneRequests } from "@/features/zones/use-zone-settings-save"
 import { ZoneCheckLines } from "@/features/zones/zone-check-lines"
 
 const PROBLEM_ID = "updates-problem"
@@ -53,6 +54,9 @@ type Shown =
   | { kind: "refused"; problem: Problem; place: UpdatesPlace }
   | { kind: "unknown"; body: UpdatesBody }
 
+// A read of the rules with its tag. The save of a form goes with the tag of the read that it stands on.
+export type UpdatesBase = { update: UpdateRow; tag: string | undefined }
+
 type UpdatesFormProps = {
   id: string
   // The drawer shows. The form stays while it slides out.
@@ -60,16 +64,16 @@ type UpdatesFormProps = {
   onClose: () => void
   // The name of the zone, which says whether a rule covers the zone itself.
   zoneName: string
-  // The rules of the read that the form opens on.
-  first: UpdateRow
+  // The rules of the read that the form opens on, with its tag.
+  first: UpdatesBase
   // The rules of the latest read, or undefined where the server did not read them.
   read: UpdateRow | undefined
   // The tag of the latest read.
   tag: string | undefined
   saving: boolean
-  // The key of the save of a body, which its dry run sends too.
-  checkKey: (body: UpdatesBody) => string
-  onSave: (body: UpdatesBody) => Promise<UpdatesStep | null>
+  // The request of the dry run of the review (useZoneCheck).
+  requests: ZoneRequests
+  onSave: (body: UpdatesBody, tag: string | undefined) => Promise<UpdatesStep | null>
 }
 
 // The form of who can update a zone, then its review in the same drawer. The form lives inside the
@@ -77,13 +81,14 @@ type UpdatesFormProps = {
 //
 // A new read moves each part that the user did not change (overNewRead). Where another change took the
 // part that the user changed, nothing can go: the form keeps the text, and the one way on is the
-// current rules. The read and its tag come in one render, so a save that a click starts before the page
-// drew the new read goes with the old tag, and the server refuses it.
+// current rules. The form takes the tag of a new read only with its rules, so a save over an older read
+// goes with the older tag, and the server refuses it.
 export function UpdatesForm(props: UpdatesFormProps) {
-  const { id, open, onClose, zoneName, first, read, tag, saving, checkKey, onSave } = props
+  const { id, open, onClose, zoneName, first, read, tag, saving, requests, onSave } = props
   const { t } = useTranslation()
-  const [inputs, setInputs] = useState(() => updatesInputs(first))
-  const [opened, setOpened] = useState(first)
+  const [inputs, setInputs] = useState(() => updatesInputs(first.update))
+  const [base, setBase] = useState(first)
+  const opened = base.update
   const [view, setView] = useState<"form" | "review">("form")
   // After the first "Review", the checks follow each change of the inputs.
   const [checked, setChecked] = useState(false)
@@ -98,8 +103,11 @@ export function UpdatesForm(props: UpdatesFormProps) {
   const sent = shown.kind === "unknown" ? shown.body : null
   const over = read === opened || sent !== null ? null : overNewRead(opened, read, inputs)
   if (over?.kind === "fresh" && read !== undefined) {
-    setOpened(read)
+    setBase({ update: read, tag })
     setInputs(over.inputs)
+  } else if (read === opened && base.tag !== tag) {
+    // The same rules under a new tag, after a change of something else.
+    setBase({ update: read, tag })
   }
   const blocked = over === null || over.kind === "fresh" ? null : over.kind
   if (blocked !== null && view === "review") {
@@ -117,7 +125,7 @@ export function UpdatesForm(props: UpdatesFormProps) {
   }
   // The dry run of the review, with the body that the save sends.
   const active = open && view === "review" && blocked === null && !saving
-  const check = useZoneCheck({ id, active, body, tag, checkKey, primaries: [], onMoved })
+  const check = useZoneCheck({ id, active, body, tag: base.tag, requests, primaries: [], onMoved })
   const checkProblem = check?.kind === "refused" ? check.problem : null
   const checkPlace = checkProblem === null ? null : updatesPlace(checkProblem.setting, inputs)
   // The words of the server at a field go with the next edit, and so does the line of an outcome that
@@ -148,7 +156,7 @@ export function UpdatesForm(props: UpdatesFormProps) {
 
   function startAgain() {
     if (read === undefined) return
-    setOpened(read)
+    setBase({ update: read, tag })
     setInputs(updatesInputs(read))
     setShown({ kind: "none" })
     setChecked(false)
@@ -157,7 +165,7 @@ export function UpdatesForm(props: UpdatesFormProps) {
 
   async function save() {
     if (blocked !== null) return
-    const step = await onSave(body)
+    const step = await onSave(body, base.tag)
     if (step === null) return
     switch (step.kind) {
       case "close":

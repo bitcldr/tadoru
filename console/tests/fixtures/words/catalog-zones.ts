@@ -80,18 +80,10 @@ export const CATALOG_ZONES_WORDS: readonly (readonly [string, string])[] = [
     "No primary zone is free to add. A frozen zone, a zone that a catalog lists, and a zone at or below the name of the catalog cannot join.",
   ],
   [
-    "zones.catalog.pinned",
-    "The server did not say whether it added {{name}}, so the zone and its groups stay as they were. Send the change again to learn the outcome.",
-  ],
-  [
     "zones.catalog.reviewFailed",
     'The console could not read the other catalog zones, so it cannot tell whether {{name}} is still free. Go back, and click "Try again".',
   ],
   ["zones.catalog.reviewLoading", 'The console reads the other catalog zones. "Add member" waits for them.'],
-  [
-    "zones.catalog.pinnedGone",
-    "The server did not say whether it added the last zone, and that zone is gone from the list. Pick a zone to add.",
-  ],
   ["zones.catalog.joinLine", "Add {{name}} to {{catalog}}"],
   [
     "zones.catalog.joinNote",

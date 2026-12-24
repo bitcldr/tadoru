@@ -206,6 +206,16 @@ export function defaultsRebase(opened: DefaultsRead, read: DefaultsRead, inputs:
   }
 }
 
+// Whether the new read holds another value for a setting that the user changed, so a save of the inputs
+// writes over the change of another user.
+export function defaultsClash(opened: DefaultsRead, read: DefaultsRead, inputs: DefaultsInputs): boolean {
+  const before = defaultsInputs(opened)
+  const now = defaultsInputs(read)
+  return (["default_ttl", "ns_ttl", "serial"] as const).some(
+    (key) => inputs[key] !== before[key] && inputs[key] !== now[key] && before[key] !== now[key],
+  )
+}
+
 // The body that "Save changes" sends. After an unknown outcome, `sent` goes
 // again as it was, so its key gets the first answer.
 export function defaultsSaveBody(read: DefaultsRead, inputs: DefaultsInputs, sent: DefaultsBody | null): DefaultsBody {

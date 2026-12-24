@@ -259,6 +259,22 @@ export function checkRebase(opened: CheckRead, read: CheckRead, inputs: CheckInp
   }
 }
 
+// Whether the new read holds another value for a setting that the user changed, so a save of the inputs
+// writes over the change of another user.
+export function checkClash(opened: CheckRead, read: CheckRead, inputs: CheckInputs): boolean {
+  const values = ({ primaries, pins, clientCertificate }: CheckInputs) => [
+    linesOf(primaries),
+    linesOf(pins),
+    clientCertificate,
+  ]
+  const before = values(checkInputs(opened))
+  const now = values(checkInputs(read))
+  return values(inputs).some(
+    (value, index) =>
+      !sameValue(value, before[index]) && !sameValue(value, now[index]) && !sameValue(before[index], now[index]),
+  )
+}
+
 // Where the drawer shows the words of the server.
 export type CheckPlace = "primaries" | "pins" | "clientCertificate" | "above"
 

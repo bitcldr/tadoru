@@ -278,12 +278,13 @@ test("a repeated save after an unknown outcome goes with the tag and the key of 
   assert.deepEqual(second, first)
 })
 
-test("a form that opens again over the same read repeats the save under its key", async () => {
+test("a form that opens again over the same read sends a new request with the tag of that read", async () => {
   const { close, open, turnOn, sends } = await unknownSave()
   await close()
   await turnOn(await open())
   const [first, second] = await sends(2)
-  assert.deepEqual(second, first)
+  assert.equal(second?.tag, first?.tag)
+  assert.notEqual(second?.key, first?.key)
 })
 
 test("a form that opens again over a later read sends a new save", async () => {

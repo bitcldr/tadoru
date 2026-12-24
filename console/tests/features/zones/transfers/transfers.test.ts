@@ -24,6 +24,7 @@ import {
   transferChoice,
   type TransfersBody,
   transfersBody,
+  transfersClash,
   transfersEdit,
   transfersEdited,
   transfersErrors,
@@ -1182,4 +1183,26 @@ test("a refusal of a check has the place of the same refusal of a save, and each
     ),
     ["transfer", "transfer", "notify", null],
   )
+})
+
+test("a newer read clashes where it holds another value for a list that the user changed", () => {
+  const opened: ReplicationRow = {
+    transfer: { allow: RULES },
+    notify: ["192.0.2.53:53"],
+    notify_key: null,
+    primary_key: null,
+  }
+  const inputs = transfersInputs(opened)
+  const lessRules = { ...inputs, transfer: { ...inputs.transfer, rules: inputs.transfer.rules.slice(1) } }
+  const otherRules = { ...opened, transfer: { allow: RULES.slice(0, 1) } }
+  const otherNotify = { ...opened, notify: ["192.0.2.54:53"] }
+  assert.equal(transfersClash(opened, otherRules, lessRules), true)
+  assert.equal(transfersClash(opened, otherNotify, lessRules), false)
+  assert.equal(transfersClash(opened, structuredClone(opened), lessRules), false)
+  // Another change that brought the value of the user leaves nothing to write over.
+  assert.equal(transfersClash(opened, { ...opened, transfer: { allow: RULES.slice(1) } }, lessRules), false)
+  const nobody = { ...inputs, notify: { ...inputs.notify, choice: "nobody" as const } }
+  assert.equal(transfersClash(opened, otherNotify, nobody), true)
+  assert.equal(transfersClash(opened, otherRules, nobody), false)
+  assert.equal(transfersClash(opened, otherRules, inputs), false)
 })

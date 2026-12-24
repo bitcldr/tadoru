@@ -6,12 +6,12 @@ import { PanelSection } from "@/components/feedback/states"
 import { FormDrawer } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
-import type { UpdateRow, ZoneRow } from "@/lib/api/zones"
+import type { ZoneRow } from "@/lib/api/zones"
 import { withoutFinalDot } from "@/lib/record-line"
 import { transfersEdit } from "@/features/zones/transfers/transfers"
 import { type UpdatesView, updatesView } from "@/features/zones/updates/updates"
 import { canEditUpdates, type UpdatesBody, type UpdatesStep, updatesStep } from "@/features/zones/updates/updates-edit"
-import { UpdatesForm } from "@/features/zones/updates/updates-form"
+import { type UpdatesBase, UpdatesForm } from "@/features/zones/updates/updates-form"
 import { AgingDetails, RuleDetails } from "@/features/zones/updates/updates-parts"
 import { useThawFocus } from "@/features/zones/use-thaw-focus"
 import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
@@ -29,11 +29,11 @@ function Panel({ zone, tag, view }: { zone: ZoneRow; tag: string | undefined; vi
   const role = useSession()?.identity.role ?? null
   const edit = transfersEdit(zone, role)
   const { update } = zone
-  // The rules that the open form started from. The form outlives a read that has none.
-  const [first, setFirst] = useState<UpdateRow | null>(null)
+  // The read that the open form started from. The form outlives a read that has none.
+  const [first, setFirst] = useState<UpdatesBase | null>(null)
   const [open, setOpen] = useState(false)
   const name = withoutFinalDot(zone.name)
-  const save = useZoneSettingsSave<UpdatesBody, UpdatesStep>({ id: zone.id, name, tag, open, step: updatesStep })
+  const save = useZoneSettingsSave<UpdatesBody, UpdatesStep>({ id: zone.id, name, open, step: updatesStep })
   const { thaw, editButton, focusThaw, finalFocus } = useThawFocus(edit)
   return (
     <PanelSection
@@ -49,7 +49,7 @@ function Panel({ zone, tag, view }: { zone: ZoneRow; tag: string | undefined; vi
             size="sm"
             variant="outline"
             onClick={() => {
-              setFirst(update)
+              setFirst({ update, tag })
               setOpen(true)
             }}
           >
@@ -90,7 +90,7 @@ function Panel({ zone, tag, view }: { zone: ZoneRow; tag: string | undefined; vi
               read={update}
               tag={tag}
               saving={save.saving}
-              checkKey={save.checkKey}
+              requests={save.requests}
               onSave={save.save}
             />
           )}

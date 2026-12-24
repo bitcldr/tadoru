@@ -115,6 +115,19 @@ export function scopeRebase(opened: ScopeRead, read: ScopeRead, inputs: ScopeInp
   }
 }
 
+// Whether the new read holds another value for a setting that the user changed, so a save of the inputs
+// writes over the change of another user.
+export function scopeClash(opened: ScopeRead, read: ScopeRead, inputs: ScopeInputs): boolean {
+  const before = scopeBody(opened, inputs)
+  const now = scopeBody(read, inputs)
+  return (
+    (before.member_names !== undefined && now.member_names !== undefined && !sameValue(opened.names, read.names)) ||
+    (inputs.limit.trim() !== scopeInputs(opened).limit &&
+      inputs.limit.trim() !== scopeInputs(read).limit &&
+      opened.limit !== read.limit)
+  )
+}
+
 export type ScopePlace = ScopeField | "above"
 
 export type ScopeStep = Exclude<TransfersStep, { kind: "form" }> | { kind: "form"; problem: Problem; place: ScopePlace }

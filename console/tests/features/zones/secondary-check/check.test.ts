@@ -5,6 +5,7 @@ import { test } from "node:test"
 import {
   canChangeCheck,
   checkBody,
+  checkClash,
   checkEdited,
   checkErrors,
   checkInputs,
@@ -328,5 +329,18 @@ test("a return that landed closes the question with its own toast, and a stale r
     "corp.example",
     "partner",
   )
-  assert.deepEqual(stay, { kind: "stay", problem: null, line: "moved" })
+  assert.deepEqual(stay, { kind: "stay", problem: null, line: "moved", revision: null })
+})
+
+test("a newer read clashes where it holds another value for a setting that the user changed", () => {
+  const pins = { ...checkInputs(READ), pins: NEXT_PIN }
+  const primaries = { ...checkInputs(READ), primaries: OTHER }
+  const certificate = { ...checkInputs(READ), clientCertificate: true }
+  const noPins = { ...READ, pins: [] }
+  assert.equal(checkClash(READ, noPins, pins), true)
+  assert.equal(checkClash(READ, noPins, primaries), false)
+  assert.equal(checkClash(READ, { ...READ, primaries: [PRIMARY, OTHER] }, primaries), true)
+  assert.equal(checkClash(READ, { ...READ, pins: [NEXT_PIN] }, pins), false)
+  // A switch has two values, so another change can bring only the value of the user.
+  assert.equal(checkClash(READ, { ...READ, clientCertificate: true }, certificate), false)
 })

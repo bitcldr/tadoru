@@ -796,11 +796,10 @@ with "Show in History", and the catalog reads again.
   work, the field still holds your zone. If a new catalog zone has no answer yet, "Add member"
   waits, and turns on by itself when the console has read it.
 - If the server does not say whether it added the member, the review says so. Click "Add member"
-  again to send the same change. It cannot add the zone twice. Until the outcome is known, the
-  field "Zone" stays on that zone, and "Groups" keeps the same groups and cannot change. Both
-  fields show in gray. If that
-  zone is deleted in the meantime, the field lets go of it and says so, and the focus goes to that
-  line. Pick another zone, then click "Review and save" to see its change.
+  again to send the same change. It cannot add the zone twice. If you close the panel instead, it
+  opens empty the next time. Look for the zone in the table first. If it is there, the change landed.
+  If the page is not up to date and you add the zone again, the review says "Another change came
+  first", and nothing changes twice.
 
 ### Remove a member
 
@@ -1143,8 +1142,9 @@ or 8 pins in a rule. Each problem shows under its field. The server checks the f
 address, network, key name and pin.
 
 The review takes the place of the form. It lists each setting that you changed, with its "Old
-value" and its "New value". "Back" returns to the form with what you typed. "Cancel" stays in the
-review.
+value" and its "New value". Where the setting is a list, the rows "Added" and "Removed" name each entry
+that the save brings and each one that it takes out. "Back" returns to the form with what you typed.
+"Cancel" stays in the review.
 
 The server checks the change at once, and saves nothing. The answer shows above the list, with the
 words of [The check before the save](settings.md#the-check-before-the-save) of the settings:
@@ -1164,7 +1164,10 @@ No answer of the check stops "Save changes". Click "Save changes":
 - Another change came first. The form stays and says "Another change came first. The review now
   compares your values with revision 46." A setting that you did not change takes the value of
   the other change. A setting that you changed keeps your value, and the review shows the value
-  of the other change as its old value. A save then writes your value over it.
+  of the other change as its old value. For a list, read "Added" and "Removed" again. For example, a
+  rule that the other change took out shows under "Added" if your list still has it. A second click
+  on "Save changes" then writes your value over the other change. The first save never does that,
+  also where the page read the other change before your click.
 - The zone is frozen. The panel closes with the toast "Thaw the zone first." The line "Thaw the
   zone first." takes the place of "Edit", and the focus goes to it.
 - The zone is gone. The toast says "home.arpa is gone. Another change removed it.", and the page

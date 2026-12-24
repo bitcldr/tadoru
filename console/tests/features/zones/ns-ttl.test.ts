@@ -15,6 +15,7 @@ import {
   DEFAULTS_LABELS,
   type DefaultsBody,
   defaultsBody,
+  defaultsClash,
   defaultsEdited,
   defaultsErrors,
   type DefaultsInputs,
@@ -294,4 +295,12 @@ test("the key of a save stays after an unknown outcome, and goes after a refusal
   assert.equal(keyFor(transfersPendingAfter(unknown, sent), body), sent.key)
   const refused: SentOutcome<Applied> = { kind: "refused", problem: problem(422, "x"), replay: false }
   assert.notEqual(keyFor(transfersPendingAfter(refused, sent), body), sent.key)
+})
+
+test("a newer read clashes where it holds another value for a default that the user changed", () => {
+  const read = { ...OWN, ns_ttl: { set: 7200, in_force: 7200 } }
+  assert.equal(defaultsClash(OWN, read, own({ ns_ttl: "600" })), true)
+  assert.equal(defaultsClash(OWN, read, own({ ns_ttl: "7200" })), false)
+  assert.equal(defaultsClash(OWN, read, own({ default_ttl: "600" })), false)
+  assert.equal(defaultsClash(OWN, read, own()), false)
 })

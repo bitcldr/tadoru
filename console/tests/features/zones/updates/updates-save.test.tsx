@@ -71,6 +71,7 @@ async function page(parts: Partial<Server> = {}, more: object = {}) {
     server,
     section,
     user: userEvent.setup(),
+    reads: () => callsTo(calls, "GET", "/api/zones/home").length,
     checks: () => sent("POST", "/api/zones/home/check"),
     saves: () => sent("PATCH", "/api/zones/home"),
   }
@@ -227,23 +228,22 @@ test("a check after a change of another setting brings the form back with a line
   )
 })
 
-test("a repeated save over the rules of another admin goes with the first tag, and stops at its 409", async () => {
+test("after an unknown outcome, the check sends the request of the save again, and its 409 stops the save", async () => {
   const shown = await page()
-  shown.server.save = (count) => {
-    if (count > 1) return stale()
+  shown.server.save = () => {
     Object.assign(shown.server, { revision: 9, update: { allow: [SIGNED], aging: null } })
+    shown.server.check = stale
     return problem(409, { type: "/problems/unfinished", title: "Not settled" })
   }
   const { drawer, review, press } = await drawerOf(shown)
   await review()
-  await press("settings.save")
-  await within(drawer).findByText(words("zones.edit.unknown"))
-  await waitFor(() => assert.equal(shown.checks().at(-1)?.tag, '"9.zone"'))
+  await within(drawer).findByText(PASSES)
   await press("settings.save")
   await within(drawer).findByText(update("moved"))
-  const [first, second] = shown.saves()
-  assert.equal(first?.tag, '"7.zone"')
-  assert.deepEqual(second, first)
+  const [save] = shown.saves()
+  assert.equal(save?.tag, '"7.zone"')
+  assert.deepEqual(shown.checks(), [save, save])
+  assert.equal(within(drawer).queryAllByRole("button", { name: words("settings.save") }).length, 0)
 })
 
 test("the same change in a drawer that opens again over a later read is a new save", async () => {
@@ -257,7 +257,7 @@ test("the same change in a drawer that opens again over a later read is a new sa
   await review()
   await press("settings.save")
   await within(drawer).findByText(words("zones.edit.unknown"))
-  await waitFor(() => assert.equal(shown.checks().at(-1)?.tag, '"9.zone"'))
+  await waitFor(() => assert.equal(shown.reads() >= 2, true))
   await shown.user.keyboard("{Escape}{Escape}")
   await waitFor(() => assert.equal(screen.queryAllByRole("dialog").length, 0))
   const again = await drawerOf(shown)

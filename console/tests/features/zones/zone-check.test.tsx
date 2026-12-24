@@ -84,6 +84,8 @@ async function openDrawer(zone: object, { check, save, tag = () => 7 }: Answers)
     user,
     drawer,
     press,
+    reads: () => callsTo(calls, "GET", "/api/zones/home").length,
+    settled: () => waitFor(() => assert.equal(queryClient.isFetching(), 0)),
     review,
     shows,
     checks: () => sent("POST", "/api/zones/home/check"),
@@ -323,11 +325,12 @@ test("over a later read, the check and the save of a form that opens again have 
   await within(page.drawer).findByText(PASSES)
   await page.press("settings.save")
   await within(page.drawer).findByText(words("zones.edit.unknown"))
-  await waitFor(() => assert.equal(page.checks().at(-1)?.tag, '"9.zone"'))
+  await waitFor(() => assert.ok(page.reads() >= 2))
   await page.user.keyboard("{Escape}{Escape}")
   await waitFor(() => assert.equal(screen.queryAllByRole("dialog").length, 0))
   const [edit] = screen.getAllByRole("button", { name: words("zones.edit.edit") })
   assert.ok(edit !== undefined)
+  await page.settled()
   await page.user.click(edit)
   const again = within(await screen.findByRole("dialog"))
   await page.user.type(again.getByRole("textbox", { name: words(SERVERS) }), "{Enter}192.0.2.54")

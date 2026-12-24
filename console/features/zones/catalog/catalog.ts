@@ -187,7 +187,7 @@ export type MemberStep =
   | { kind: "form"; text: Problem | Phrase; place: MemberPlace }
   // Another change came first. The review stays with the line of a stale
   // read, and the catalog zone reads again.
-  | { kind: "moved" }
+  | { kind: "moved"; revision: number | null }
   // The review stays, with the words of the server.
   | { kind: "review"; problem: Problem }
   // The review stays, with the line of an outcome that is not known.
@@ -207,7 +207,7 @@ export function memberStep(outcome: SentOutcome<Applied>, name: string, catalog:
       return { kind: "close", notice: { kind: "saved", phrase, revision }, leave: false }
     }
     case "conflict":
-      return { kind: "moved" }
+      return { kind: "moved", revision: outcome.problem.current_revision ?? null }
     case "refused": {
       // A replay holds the first refusal in its detail, so it shows above.
       const place = !outcome.replay && outcome.problem.setting === "catalog_groups" ? "groups" : "above"
@@ -235,7 +235,8 @@ export type LeaveStep =
   | { kind: "close"; notice: Notice; leave: false }
   // It stays, with the words of the server, or with the line of a stale read
   // or of an outcome that is not known.
-  | { kind: "stay"; problem: Problem | null; line: "moved" | "unknown" | null }
+  | { kind: "stay"; problem: Problem | null; line: "unknown" | null }
+  | { kind: "stay"; problem: null; line: "moved"; revision?: number | null }
   | { kind: "aborted" }
 
 // What the question of "Remove from catalog" does with the outcome of its
@@ -249,7 +250,7 @@ export function leaveStep(outcome: SentOutcome<Applied>, name: string, catalog: 
       return { kind: "close", notice: { kind: "saved", phrase, revision }, leave: false }
     }
     case "conflict":
-      return { kind: "stay", problem: null, line: "moved" }
+      return { kind: "stay", problem: null, line: "moved", revision: outcome.problem.current_revision ?? null }
     case "unknown":
       return { kind: "stay", problem: outcome.problem, line: "unknown" }
     case "refused":

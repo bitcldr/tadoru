@@ -5,6 +5,7 @@ import { test } from "node:test"
 import {
   limitError,
   scopeBody,
+  scopeClash,
   scopeEdited,
   scopeInputs,
   scopeLines,
@@ -148,4 +149,17 @@ test("the step of a save closes with its toast, and a replay shows above the fie
     problem,
     place: "above",
   })
+})
+
+test("a newer read clashes where it holds another value for a setting that the user changed", () => {
+  const names = { ...scopeInputs(READ), names: "partner.example" }
+  const limit = { ...scopeInputs(READ), limit: "10" }
+  const otherNames = { ...READ, names: ["corp.example"] }
+  const otherLimit = { ...READ, limit: 30 }
+  assert.equal(scopeClash(READ, otherNames, names), true)
+  assert.equal(scopeClash(READ, otherLimit, names), false)
+  assert.equal(scopeClash(READ, otherLimit, limit), true)
+  assert.equal(scopeClash(READ, otherNames, limit), false)
+  assert.equal(scopeClash(READ, { ...READ, limit: 10 }, limit), false)
+  assert.equal(scopeClash(READ, { ...READ, names: ["partner.example"] }, names), false)
 })

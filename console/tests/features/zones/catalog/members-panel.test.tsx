@@ -140,6 +140,8 @@ type Writes = {
   patch?: (id: string, state: Server) => Response | undefined
   second?: () => Response | undefined
   list?: () => Response | undefined
+  // While true, no GET gets an answer, so the page keeps its last read.
+  held?: () => boolean
   // The read of the catalog zone third.invalid., which the list holds once `third` is true.
   third?: () => Response | Promise<Response>
 }
@@ -188,6 +190,7 @@ function playWrites(answers: Writes = {}, primaries = ["example.org."]) {
   }
   const { calls } = serve((request, path) => {
     if (path === "/api/openapi.json") return documentAnswer("loaded")
+    if (request.method === "GET" && answers.held?.() === true) return new Promise<Response>(() => undefined)
     if (path === "/api/zones") return answers.list?.() ?? json(rows())
     if (path === "/api/zones/catalog") return json(catalogZone(state.members), 200, { etag: tag() })
     if (path === "/api/zones/second") return answers.second?.() ?? json(second, 200, { etag: tag() })
@@ -337,44 +340,47 @@ async function openAgain(user: ReturnType<typeof userEvent.setup>, escapes: numb
 const groupsBox = (drawer: HTMLElement) =>
   within(drawer).getByRole<HTMLTextAreaElement>("textbox", { name: words("zones.catalog.groups") })
 
-test("after the resends of a network failure run out, the drawer opens again on the same zone and groups, and sends the same key", async () => {
+test("after an unknown outcome that landed, the drawer opens empty, and the same add gives a 409 and no second change", async () => {
   const user = userEvent.setup()
-  let down = true
-  const { calls } = playWrites({
-    patch: () => {
-      if (down) throw new TypeError("Failed to fetch")
-      return undefined
+  let lost = false
+  // The page keeps the read of before the change until the second add goes.
+  let stale = true
+  const { calls, state } = playWrites({
+    patch: (_, server) => {
+      if (lost) {
+        stale = false
+        return undefined
+      }
+      lost = true
+      server.revision += 1
+      server.members = [...server.members, member({ zone: "example-org", name: "example.org.", label: "z9" })]
+      return problem(409, { type: "/problems/unfinished", title: "Conflict" })
     },
+    held: () => stale && lost,
   })
   await openPanel()
-  const drawer = await addMember(user, "example.org", "ops\nlab")
+  const drawer = await addMember(user, "example.org", "ops")
   await user.click(within(drawer).getByRole("button", { name: words("zones.catalog.add") }))
-  // The first try and two resends, 2 seconds apart, then the line of an unknown outcome.
-  await within(drawer).findByText(words("zones.catalog.unknown"), {}, { timeout: 10_000 })
-  assert.equal(patches(calls, "example-org").length, 3)
+  await within(drawer).findByText(words("zones.catalog.unknown"))
   const again = await openAgain(user, 3)
   const box = await within(again).findByRole("combobox", { name: words("zones.catalog.zone") })
-  assert.equal(box.hasAttribute("disabled"), true)
-  assert.equal(within(again).getAllByText(words("zones.catalog.pinned", { name: "example.org" })).length, 1)
-  assert.equal(groupsBox(again).value, "ops\nlab")
-  // The groups stay as they were, so the resend sends the same body and key, and the line of the
-  // pin describes them.
-  assert.equal(groupsBox(again).readOnly, true)
-  const pinnedLine = within(again).getByText(words("zones.catalog.pinned", { name: "example.org" }))
-  assert.ok(pinnedLine.id !== "")
-  assert.equal(groupsBox(again).getAttribute("aria-describedby")?.split(" ").includes(pinnedLine.id), true)
-  down = false
+  // The other spans of the button only give it its width.
+  assert.equal(box.querySelector("span > span:not([aria-hidden])")?.textContent, words("zones.catalog.pickZone"))
+  assert.equal(groupsBox(again).value, "")
+  await user.click(box)
+  await user.click(await screen.findByRole("option", { name: "example.org" }))
+  await user.type(groupsBox(again), "ops")
   await user.click(within(again).getByRole("button", { name: words("settings.review") }))
-  assert.equal(within(again).getAllByText(words("zones.catalog.joinNote", { name: "example.org" })).length, 1)
   await user.click(within(again).getByRole("button", { name: words("zones.catalog.add") }))
-  await waitFor(() => assert.equal(patches(calls, "example-org").length, 4))
-  const sent = patches(calls, "example-org")
-  assert.equal(new Set(sent.map((call) => headersOf(call).get("idempotency-key"))).size, 1)
-  assert.deepEqual(
-    sent.map((call) => JSON.parse(String(call.init.body)) as unknown),
-    sent.map(() => ({ catalog: "catalog", catalog_groups: ["ops", "lab"] })),
+  await waitFor(() => assert.equal(patches(calls, "example-org").length, 2))
+  // The zone is a member now, so the form cannot send it once more.
+  await waitFor(() =>
+    assert.equal(within(again).queryAllByRole("button", { name: words("zones.catalog.add") }).length, 0),
   )
-  await screen.findByRole("link", { name: "example.org" })
+  const [first, second] = patches(calls, "example-org")
+  assert.equal(headersOf(second).get("if-match"), headersOf(first).get("if-match"))
+  assert.notEqual(headersOf(second).get("idempotency-key"), headersOf(first).get("idempotency-key"))
+  assert.equal(state.revision, 4)
 })
 
 // Picks another zone in the open drawer after its review fell back to the form, and asserts that the
@@ -391,7 +397,7 @@ async function pickInForm(user: ReturnType<typeof userEvent.setup>, drawer: HTML
   assert.equal(within(drawer).queryAllByText(words("zones.catalog.joinNote", { name })).length, 0)
 }
 
-test("a pinned zone that is gone lets go of the field in the open drawer, and another zone takes its own review and key", async () => {
+test("after an unknown outcome the review stays where the zone is gone, and another zone takes its own review and key", async () => {
   const user = userEvent.setup()
   let first = true
   const { calls } = playWrites(
@@ -409,15 +415,11 @@ test("a pinned zone that is gone lets go of the field in the open drawer, and an
   await openPanel()
   const drawer = await addMember(user, "example.org", "ops")
   await user.click(within(drawer).getByRole("button", { name: words("zones.catalog.add") }))
-  // The list reads again without example.org, so the review goes back to the form, says why, and
-  // moves the focus to that line.
-  const line = await within(drawer).findByText(words("zones.catalog.pinnedGone"))
-  await waitFor(() => assert.ok(document.activeElement === line, "the focus is on line"))
-  assert.equal(within(drawer).queryAllByText(words("zones.catalog.unknown")).length, 0)
-  assert.equal(within(drawer).queryAllByText(words("zones.catalog.pinned", { name: "example.org" })).length, 0)
+  // The list reads again without example.org, and the review still says that the outcome is not known.
+  await within(drawer).findByText(words("zones.catalog.unknown"))
+  await waitFor(() => assert.ok(callsTo(calls, "GET", "/api/zones").length >= 2))
+  await user.click(within(drawer).getByRole("button", { name: words("feedback.back") }))
   assert.equal(groupsBox(drawer).value, "ops")
-  assert.equal(groupsBox(drawer).readOnly, false)
-  assert.equal(groupsBox(drawer).getAttribute("aria-describedby")?.split(" ").length, 1)
   await pickInForm(user, drawer, "spare.example")
   await user.click(within(drawer).getByRole("button", { name: words("settings.review") }))
   assert.equal(within(drawer).getAllByText(words("zones.catalog.joinNote", { name: "spare.example" })).length, 1)
@@ -611,6 +613,69 @@ test("the question stays on a moved revision and on an unknown outcome, and clos
   assert.equal(headersOf(third).get("idempotency-key"), headersOf(second).get("idempotency-key"))
   const menu = screen.getByRole("button", { name: words("zones.rowActions", { name: "example.com" }) })
   await waitFor(() => assert.ok(document.activeElement === menu, "the focus is on menu"))
+})
+
+// Renders the page, and gives a later read of it after another change moved the revision.
+async function pageThatMoves() {
+  const { calls, state } = playWrites()
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/catalog/" })
+  await documentSettled(queryClient, "loaded")
+  const move = async () => {
+    state.revision += 1
+    await queryClient.invalidateQueries()
+  }
+  const tags = (id: string) => patches(calls, id).map((call) => headersOf(call).get("if-match"))
+  return { move, tags }
+}
+
+test("a removal over a newer read goes with the tag of the question, and again with the newer one after the 409", async () => {
+  const user = userEvent.setup()
+  const { move, tags } = await pageThatMoves()
+  const question = await askRemoval(user)
+  await move()
+  const leave = () => user.click(within(question).getByRole("button", { name: words("zones.catalog.leave") }))
+  await leave()
+  await waitFor(() => assert.equal(within(question).queryAllByRole("alert").length, 1))
+  assert.deepEqual(tags("example-com"), ['"3.zone"'])
+  await leave()
+  await waitFor(() => assert.equal(screen.queryAllByRole("alertdialog").length, 0))
+  assert.deepEqual(tags("example-com"), ['"3.zone"', '"4.zone"'])
+})
+
+test("an add over a newer read goes with the tag of the pick", async () => {
+  const user = userEvent.setup()
+  const { move, tags } = await pageThatMoves()
+  const drawer = await addMember(user, "example.org")
+  await move()
+  await user.click(await within(drawer).findByRole("button", { name: words("zones.catalog.add") }))
+  await within(drawer).findByText(words("zones.catalog.moved"))
+  assert.deepEqual(tags("example-org"), ['"3.zone"'])
+})
+
+test("a removal after an earlier one with an unknown outcome that did not land is a new save", async () => {
+  const user = userEvent.setup()
+  let first = true
+  const { calls } = playWrites({
+    patch: (_, state) => {
+      if (!first) return undefined
+      first = false
+      state.revision += 1
+      return problem(409, { type: "/problems/unfinished", title: "Conflict" })
+    },
+  })
+  await openPanel()
+  const question = await askRemoval(user)
+  await user.click(within(question).getByRole("button", { name: words("zones.catalog.leave") }))
+  await within(question).findByText(words("zones.catalog.leaveUnknown"))
+  await waitFor(() => assert.ok(callsTo(calls, "GET", "/api/zones/catalog").length >= 2))
+  await user.click(within(question).getByRole("button", { name: words("feedback.cancel") }))
+  await waitFor(() => assert.equal(screen.queryByRole("alertdialog") === null, true))
+  const again = await askRemoval(user)
+  await user.click(within(again).getByRole("button", { name: words("zones.catalog.leave") }))
+  await waitFor(() => assert.equal(patches(calls, "example-com").length, 2))
+  const [lost, sent] = patches(calls, "example-com")
+  assert.equal(headersOf(sent).get("if-match"), '"4.zone"')
+  assert.notEqual(headersOf(sent).get("idempotency-key"), headersOf(lost).get("idempotency-key"))
 })
 
 test("a removal after an earlier one with an unknown outcome that landed has a new key", async () => {

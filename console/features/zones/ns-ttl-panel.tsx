@@ -22,6 +22,7 @@ import {
   DEFAULTS_HELP,
   DEFAULTS_LABELS,
   type DefaultsBody,
+  defaultsClash,
   defaultsEdited,
   defaultsErrors,
   type DefaultsInputs,
@@ -45,6 +46,7 @@ import {
 } from "@/features/zones/ns-ttl"
 import { SchemeChoice } from "@/features/zones/scheme-choice"
 import { transfersEdit } from "@/features/zones/transfers/transfers"
+import { useDraftTag } from "@/features/zones/use-draft-tag"
 import { useThawFocus } from "@/features/zones/use-thaw-focus"
 import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
 
@@ -85,7 +87,7 @@ function Panel({ zone, keys, tag, limits }: PanelProps) {
   const edit = transfersEdit(zone, role)
   const [open, setOpen] = useState(false)
   const name = withoutFinalDot(zone.name)
-  const save = useZoneSettingsSave<DefaultsBody, NsTtlStep>({ id: zone.id, name, tag, open, step: nsTtlStep })
+  const save = useZoneSettingsSave<DefaultsBody, NsTtlStep>({ id: zone.id, name, open, step: nsTtlStep })
   const { thaw, editButton, focusThaw, finalFocus } = useThawFocus(edit)
   return (
     <PanelSection
@@ -175,7 +177,7 @@ type FormProps = {
   tag: string | undefined
   limits: DefaultsLimits
   saving: boolean
-  onSave: (body: DefaultsBody) => Promise<NsTtlStep | null>
+  onSave: (body: DefaultsBody, tag: string | undefined) => Promise<NsTtlStep | null>
 }
 
 // The form of the defaults, then its review in the same drawer. The
@@ -183,6 +185,9 @@ type FormProps = {
 function DefaultsForm({ onClose, read, keys, tag, limits, saving, onSave }: FormProps) {
   const { t } = useTranslation()
   const [inputs, setInputs] = useState(() => defaultsInputs(read))
+  // The tag that the save sends, before the inputs move onto a new read.
+  const clashes = (before: DefaultsRead, now: DefaultsRead) => defaultsClash(before, now, inputs)
+  const draft = useDraftTag({ read, tag, clashes })
   // The read that the inputs stand on. A new read moves each field that the
   // user did not change onto it (defaultsRebase).
   const [opened, setOpened] = useState(read)
@@ -227,12 +232,13 @@ function DefaultsForm({ onClose, read, keys, tag, limits, saving, onSave }: Form
   }
 
   async function save() {
-    const step = await onSave(body)
+    const step = await onSave(body, draft.tag)
     if (step === null) return
     switch (step.kind) {
       case "close":
         return onClose()
       case "moved":
+        draft.onConflict(step.revision)
         setShown({ kind: "moved", revision: step.revision })
         setView("form")
         return focusOn(MOVED_ID)

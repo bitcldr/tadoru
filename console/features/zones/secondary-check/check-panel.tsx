@@ -20,6 +20,7 @@ import { PrimaryCheckFields } from "@/features/zones/primary-check-fields"
 import {
   canChangeCheck,
   type CheckBody,
+  checkClash,
   checkBody,
   checkEdited,
   checkErrors,
@@ -43,11 +44,12 @@ import {
   returnLines,
   returnStep,
   saveLines,
-  scopeOf,
   scopeWords,
 } from "@/features/zones/secondary-check/check"
 import { linesOf } from "@/features/zones/transfers/transfers"
-import { useForgetLanded, useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
+import { type ZoneRequests, useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
+import { ListDiffRows } from "@/features/zones/list-diff-rows"
+import { useDraftTag } from "@/features/zones/use-draft-tag"
 import { useZoneCheck } from "@/features/zones/use-zone-check"
 import { ZoneCheckLines } from "@/features/zones/zone-check-lines"
 import { ZoneQuestion } from "@/features/zones/zone-question"
@@ -162,12 +164,11 @@ function ReturnQuestion({ zone, tag, open, onClose, finalFocus }: ReturnQuestion
   const save = useZoneSettingsSave<ReturnBody, LeaveStep>({
     id: zone.id,
     name,
-    tag,
     open,
     step: (outcome, of) => returnStep(outcome, of, catalog),
   })
-  // The member can get primaries of its own again, and its next return then needs a new key.
-  useForgetLanded(save.forget, open, scopeOf(zone.kind, zone.member) !== "apart")
+  // The question stands on the read that it opened on, until a 409 names another change.
+  const draft = useDraftTag({ read: zone, tag, open, clashes: () => true })
   return (
     <ZoneQuestion
       open={open}
@@ -181,7 +182,8 @@ function ReturnQuestion({ zone, tag, open, onClose, finalFocus }: ReturnQuestion
       sending={save.saving}
       onClose={onClose}
       onSend={async () => {
-        const step = await save.save(RETURN_BODY)
+        const step = await save.save(RETURN_BODY, draft.tag)
+        if (step?.kind === "stay" && step.line === "moved") draft.onConflict(step.revision ?? null)
         returned.current = step?.kind === "close" && step.notice.kind === "saved"
         return step
       }}
@@ -203,7 +205,7 @@ function Panel({ zone, read, tag, canEdit, scopeLine }: PanelProps) {
   const [open, setOpen] = useState(false)
   const editButton = useRef<HTMLButtonElement>(null)
   const name = withoutFinalDot(zone.name)
-  const save = useZoneSettingsSave<CheckBody, CheckStep>({ id: zone.id, name, tag, open, step: checkStep })
+  const save = useZoneSettingsSave<CheckBody, CheckStep>({ id: zone.id, name, open, step: checkStep })
   return (
     <PanelSection
       title={<CodeTip info={t("zones.primaryCheck.titleInfo")}>{t("zones.primaryCheck.title")}</CodeTip>}
@@ -240,7 +242,7 @@ function Panel({ zone, read, tag, canEdit, scopeLine }: PanelProps) {
             read={read}
             tag={tag}
             saving={save.saving}
-            checkKey={save.checkKey}
+            requests={save.requests}
             onSave={save.save}
           />
         </FormDrawer>
@@ -257,6 +259,11 @@ function Value({ line }: { line: CheckLine }) {
   if (line.row === "primaries") return <PanelList items={line.primaries} />
   if (line.pins.length > 0) return <PanelList items={line.pins} />
   return t(line.plain ? "zones.primaryCheck.plainNoPins" : "zones.primaryCheck.noPins")
+}
+
+// The entries of a row that holds a list.
+function listOf(line: CheckLine): readonly string[] {
+  return line.row === "primaries" ? line.primaries : line.row === "pins" ? line.pins : []
 }
 
 // What a save does past the settings of this zone, one paragraph for each line.
@@ -287,16 +294,19 @@ type FormProps = {
   read: CheckRead
   tag: string | undefined
   saving: boolean
-  // The key of the dry run of the review (useZoneCheck).
-  checkKey: (body: CheckBody) => string
-  onSave: (body: CheckBody) => Promise<CheckStep | null>
+  // The request of the dry run of the review (useZoneCheck).
+  requests: ZoneRequests
+  onSave: (body: CheckBody, tag: string | undefined) => Promise<CheckStep | null>
 }
 
 // The form of the three settings, then its review in the same drawer. The form lives inside the
 // drawer, so each open starts from the read.
-function CheckForm({ id, open, onClose, read, tag, saving, checkKey, onSave }: FormProps) {
+function CheckForm({ id, open, onClose, read, tag, saving, requests, onSave }: FormProps) {
   const { t } = useTranslation()
   const [inputs, setInputs] = useState(() => checkInputs(read))
+  // The tag that the save sends, before the inputs move onto a new read.
+  const clashes = (before: CheckRead, now: CheckRead) => checkClash(before, now, inputs)
+  const draft = useDraftTag({ read, tag, clashes })
   // The read that the inputs stand on. A new read moves each setting that the user did not change
   // onto it (checkRebase).
   const [opened, setOpened] = useState(read)
@@ -321,6 +331,7 @@ function CheckForm({ id, open, onClose, read, tag, saving, checkKey, onSave }: F
   const body = sent ?? checkBody(read, inputs)
   const changes = checkReview(read, body)
   function onMoved(revision: number | null) {
+    draft.onConflict(revision)
     setShown({ kind: "moved", revision })
     setView("form")
     focusOn(MOVED_ID)
@@ -328,7 +339,7 @@ function CheckForm({ id, open, onClose, read, tag, saving, checkKey, onSave }: F
   // The form stays while the drawer slides out, so a closed drawer asks nothing.
   const active = open && view === "review" && !saving
   const primaries = body.primaries ?? read.primaries
-  const check = useZoneCheck({ id, active, body, tag, checkKey, primaries, onMoved })
+  const check = useZoneCheck({ id, active, body, tag: draft.tag, requests, primaries, onMoved })
   const refused = check?.kind === "refused" ? check.problem : null
   const refusedPlace = refused === null ? null : checkPlace(refused)
   const underRow = changes.some((change) => change.new.row === refusedPlace)
@@ -354,7 +365,7 @@ function CheckForm({ id, open, onClose, read, tag, saving, checkKey, onSave }: F
   }
 
   async function save() {
-    const step = await onSave(body)
+    const step = await onSave(body, draft.tag)
     if (step === null) return
     switch (step.kind) {
       case "close":
@@ -408,6 +419,11 @@ function CheckForm({ id, open, onClose, read, tag, saving, checkKey, onSave }: F
                     <dd className="min-w-0">
                       <Value line={change.new} />
                     </dd>
+                    <ListDiffRows
+                      old={listOf(change.old)}
+                      next={listOf(change.new)}
+                      draw={(entries) => <PanelList items={entries} />}
+                    />
                   </dl>
                   {refused !== null && change.new.row === refusedPlace ? (
                     <p className="text-crimson text-xs break-words">{refusalWords(refused)}</p>

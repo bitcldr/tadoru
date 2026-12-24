@@ -9,16 +9,17 @@ import { checkZoneChange } from "@/lib/api/zone-check"
 import type { ZoneChange } from "@/lib/api/zones"
 import { type Check, checkAnswer, type CheckedState, checkSignal } from "@/lib/drafts/check"
 import { zoneCheckWarnings } from "@/features/zones/add"
+import type { ZoneRequests } from "@/features/zones/use-zone-settings-save"
 
 type Options<Body extends ZoneChange> = {
   id: string
   // The review shows, and no save runs. Else no check runs, and the answer goes.
   active: boolean
-  // The body that "Save changes" sends, and the tag that it sends in If-Match.
+  // The body that "Save changes" sends, and the tag of the draft (useDraftTag).
   body: Body
   tag: string | undefined
-  // The key that the save of this body sends (useZoneSettingsSave).
-  checkKey: (body: Body) => string
+  // The request that the save of this body sends (useZoneSettingsSave). The check sends the same.
+  requests: ZoneRequests
   // The primaries of the zone after the save, for the words of its warnings.
   primaries: readonly string[]
   // Another change came first. The hook reads the zone again, and the drawer does what it does for
@@ -30,14 +31,15 @@ type Options<Body extends ZoneChange> = {
 // the body or the tag changes under it. The end of a review, a save and a new body each stop the
 // request, so a late answer never shows for another body. The answer never locks the save.
 export function useZoneCheck<Body extends ZoneChange>(options: Options<Body>): Check | null {
-  const { id, active, body, tag, checkKey, primaries, onMoved } = options
+  const { id, active, body, tag, requests, primaries, onMoved } = options
   const { t } = useTranslation()
   const client = useQueryClient()
   const [answer, setAnswer] = useState<{ check: CheckedState | null } | null>(null)
 
-  const ask = useEffectEvent((ifMatch: string, signal: AbortSignal) =>
-    checkZoneChange(id, body, { ifMatch, idempotencyKey: checkKey(body), signal: checkSignal([signal]) }),
-  )
+  const ask = useEffectEvent((tagOf: string, signal: AbortSignal) => {
+    const { body: sent, tag: ifMatch, key } = requests.requestOf(body, tagOf)
+    return checkZoneChange(id, sent, { ifMatch, idempotencyKey: key, signal: checkSignal([signal]) })
+  })
   // The state after an answer, or null for the 409 of another change, which the save meets too.
   const read = useEffectEvent((result: Result<CheckedChange>): { check: CheckedState | null } | null => {
     const check = checkAnswer(result, {
@@ -45,6 +47,7 @@ export function useZoneCheck<Body extends ZoneChange>(options: Options<Body>): C
       warnings: (warnings) => zoneCheckWarnings(id, warnings, primaries, t),
     })
     if (check?.kind !== "stale") return { check }
+    requests.drop()
     void startChange(client)({ kind: "zone", id })
     onMoved(check.problem.current_revision ?? null)
     return null

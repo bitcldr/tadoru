@@ -265,6 +265,7 @@ test("memberStep gives the step of each answer of the drawer of Add member", () 
   })
   assert.deepEqual(memberStep({ kind: "conflict", problem: problem(409, "/problems/stale-revision") }, "a", "c"), {
     kind: "moved",
+    revision: null,
   })
   const lost = problem(0, "console/network")
   assert.deepEqual(memberStep({ kind: "unknown", problem: lost }, "a", "c"), { kind: "unknown", problem: lost })
@@ -287,6 +288,7 @@ test("leaveStep gives the step of each answer of the question of Remove from cat
     kind: "stay",
     problem: null,
     line: "moved",
+    revision: null,
   })
   const lost = problem(500, "/problems/unknown")
   assert.deepEqual(leaveStep({ kind: "unknown", problem: lost }, "a", "c"), {

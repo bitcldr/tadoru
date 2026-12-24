@@ -403,6 +403,18 @@ export function transfersRebase(
   }
 }
 
+// Whether the new read holds another value for a setting that the user changed, so a save of the inputs
+// writes over the change of another user.
+export function transfersClash(opened: ReplicationRow, read: ReplicationRow, inputs: TransfersInputs): boolean {
+  const before = transfersBody(opened, inputs)
+  const now = transfersBody(read, inputs)
+  const keeps = (key: keyof TransfersBody) => Object.hasOwn(before, key) && Object.hasOwn(now, key)
+  return (
+    (keeps("transfer.allow") && !sameValue(opened.transfer, read.transfer)) ||
+    (keeps("notify") && !sameValue(opened.notify, read.notify))
+  )
+}
+
 // The keys of a body that belong to the rows of the drawer.
 function rowsBody(rows: readonly TransfersRow[], body: TransfersBody): TransfersBody {
   const kept: TransfersBody = {}

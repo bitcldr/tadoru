@@ -12,7 +12,6 @@ import {
   leaveBody,
   type LeaveStep,
   memberRows,
-  membersOf,
   type MemberStep,
   leaveStep,
   memberStep,
@@ -20,7 +19,8 @@ import {
 import { MembersTable } from "@/features/zones/catalog/members-table"
 import { RemoveMember } from "@/features/zones/catalog/remove-member"
 import { useOtherCatalogs } from "@/features/zones/catalog/use-other-catalogs"
-import { useForgetLanded, useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
+import { useDraftTag } from "@/features/zones/use-draft-tag"
+import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
 
 // The panel "Members" of a catalog zone: the zones that it lists, in the
 // order of the read, which is the order of their labels. The members come
@@ -47,12 +47,11 @@ export function MembersPanel({ zone, tag }: { zone: ZoneRow; tag: string | undef
   const add = useZoneSettingsSave<MemberChange, MemberStep>({
     id: zone.id,
     name: catalogName,
-    tag,
     open: adding,
     step: (outcome, name) => memberStep(outcome, name, catalogName),
   })
-  const addMember = (member: ZoneRow, body: MemberChange) =>
-    add.save(body, {
+  const addMember = (member: ZoneRow, body: MemberChange, stands: string | undefined) =>
+    add.save(body, stands, {
       target: member.id,
       name: withoutFinalDot(member.name),
       change: { kind: "catalog-member", catalog: zone.id, member: member.id },
@@ -66,15 +65,13 @@ export function MembersPanel({ zone, tag }: { zone: ZoneRow; tag: string | undef
   const leave = useZoneSettingsSave<MemberChange, LeaveStep>({
     id: zone.id,
     name: (leaving ?? lastLeaving)?.name ?? "",
-    tag,
     open: leaving !== null,
     step: (outcome, name) => leaveStep(outcome, name, catalogName),
     target: leaveTarget,
     change: { kind: "catalog-member", catalog: zone.id, member: leaveTarget },
   })
-  // The zone can become a member again, and its next removal then needs a new key.
-  const isMember = membersOf(zone).some((member) => member.zone === leaveTarget)
-  useForgetLanded(leave.forget, leaving !== null, !isMember)
+  // The question stands on the read that it opened on, until a 409 names another change.
+  const draft = useDraftTag({ read: zone, tag, open: leaving !== null, clashes: () => true })
   // A removal that landed, or a member that is gone, takes the row away, so
   // the focus goes to the heading. Else it goes back to the menu of the row.
   const rowGoes = useRef(false)
@@ -133,11 +130,11 @@ export function MembersPanel({ zone, tag }: { zone: ZoneRow; tag: string | undef
           open={adding}
           onClose={() => setAdding(false)}
           catalog={zone}
+          tag={tag}
           list={reads.list}
           others={reads.state}
           onRetry={reads.retry}
           retrying={reads.retrying}
-          pinned={add.pinned}
           saving={add.saving}
           onSave={addMember}
         />
@@ -149,7 +146,8 @@ export function MembersPanel({ zone, tag }: { zone: ZoneRow; tag: string | undef
           sending={leave.saving}
           onClose={() => setLeaving(null)}
           onSend={async () => {
-            const step = await leave.save(leaveBody())
+            const step = await leave.save(leaveBody(), draft.tag)
+            if (step?.kind === "stay" && step.line === "moved") draft.onConflict(step.revision ?? null)
             if (step?.kind === "close") rowGoes.current = step.notice.kind !== "failedPhrase"
             return step
           }}

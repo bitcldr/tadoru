@@ -56,7 +56,9 @@ const UNFINISHED = "/problems/unfinished"
 // Sends the change with If-Match and the key. A 503 still-writing, a network
 // problem or the deadline makes the outcome unknown: the sequence waits 2
 // seconds and sends the same change with the same key, at most twice. Every
-// other answer settles the outcome at once.
+// other answer to the first try settles the outcome at once. After an unknown
+// try, an answer that says nothing of the change (leavesUnknown) leaves it
+// unknown.
 export async function sendGuarded(
   change: GuardedChange,
   etag: string,
@@ -107,9 +109,20 @@ export async function sendKeyed<T>(
     if (page?.aborted) return { kind: "aborted" }
     if (result.ok) return { kind: "saved", answer: result.data }
     const outcome = settled(result.problem)
-    if (outcome !== null) return outcome
+    if (outcome !== null) {
+      return attempt > 0 && leavesUnknown(outcome) ? { kind: "unknown", problem: result.problem } : outcome
+    }
     if (attempt === RESENDS) return { kind: "unknown", problem: result.problem }
   }
+}
+
+// True for an answer that came before the server looked at the change: a slow body, a full quota, a
+// server that cannot take the change now or that failed, no session and no right. A first try with no
+// answer can still have landed after it.
+export function leavesUnknown(outcome: SentOutcome<unknown>): boolean {
+  if (outcome.kind !== "failed") return false
+  const { status } = outcome.problem
+  return status === 0 || status >= 500 || [401, 403, 408, 429].includes(status)
 }
 
 // The outcome of a problem, or null when the outcome is still unknown and

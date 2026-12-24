@@ -244,6 +244,8 @@ export const ZONES_WORDS: readonly (readonly [string, string])[] = [
     "zones.edit.moved",
     "The records changed since you read them. They are read again. Check your changes, then save again.",
   ],
+  ["zones.listAdded", "Added"],
+  ["zones.listRemoved", "Removed"],
   ["zones.edit.unknownShort", "The server did not say whether it saved these changes."],
   ["zones.edit.waitsFrozen", "These changes wait. Thaw the zone to save them."],
   ["zones.edit.waitsOff", "These changes wait. Turn the zone on to save them."],

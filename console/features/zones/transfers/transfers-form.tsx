@@ -17,7 +17,10 @@ import { revisionOf } from "@/lib/drafts/draft"
 import { problemText } from "@/lib/feedback/problem-message"
 import { textOf } from "@/lib/phrase"
 import { ListField } from "@/features/zones/list-field"
+import { ListDiffRows } from "@/features/zones/list-diff-rows"
+import { useDraftTag } from "@/features/zones/use-draft-tag"
 import { useZoneCheck } from "@/features/zones/use-zone-check"
+import type { ZoneRequests } from "@/features/zones/use-zone-settings-save"
 import { ZoneCheckLines } from "@/features/zones/zone-check-lines"
 import {
   CHOICE_WORDS,
@@ -27,6 +30,7 @@ import {
   rowOfPlace,
   type RuleInput,
   type TransfersBody,
+  transfersClash,
   type TransfersEntry,
   transfersEdited,
   transfersErrors,
@@ -75,8 +79,8 @@ type TransfersDrawerProps = {
   // dry run of the review (useZoneCheck).
   id: string
   primaries: readonly string[]
-  checkKey: (body: TransfersBody) => string
-  onSave: (body: TransfersBody) => Promise<TransfersStep | null>
+  requests: ZoneRequests
+  onSave: (body: TransfersBody, tag: string | undefined) => Promise<TransfersStep | null>
 }
 
 // "Transfers and NOTIFY of home.arpa": the form drawer of the settings of
@@ -109,9 +113,12 @@ type Shown =
 type FormProps = Omit<TransfersDrawerProps, "onClosed" | "finalFocus" | "name">
 
 function TransfersForm(props: FormProps) {
-  const { open, onClose, rows, replication, tag, limits, saving, id, primaries, checkKey, onSave } = props
+  const { open, onClose, rows, replication, tag, limits, saving, id, primaries, requests, onSave } = props
   const { t } = useTranslation()
   const [inputs, setInputs] = useState(() => transfersInputs(replication))
+  // The tag that the save sends, before the inputs move onto a new read.
+  const clashes = (before: ReplicationRow, now: ReplicationRow) => transfersClash(before, now, inputs)
+  const draft = useDraftTag({ read: replication, tag, clashes })
   // The read that the inputs stand on. A new read, such as the read after a
   // 409, moves each setting that the user did not change onto it
   // (transfersRebase).
@@ -138,13 +145,14 @@ function TransfersForm(props: FormProps) {
   const sent = shown.kind === "unknown" ? shown.body : null
   const body = transfersSaveBody(rows, replication, inputs, sent)
   function onMoved(revision: number | null) {
+    draft.onConflict(revision)
     setShown({ kind: "moved", revision })
     setView("form")
     focusOn(MOVED_ID)
   }
   // The form stays while the drawer slides out, so a closed drawer asks nothing.
   const active = open && view === "review" && !saving
-  const check = useZoneCheck({ id, active, body, tag, checkKey, primaries, onMoved })
+  const check = useZoneCheck({ id, active, body, tag: draft.tag, requests, primaries, onMoved })
   const refused = check?.kind === "refused" ? check.problem : null
   const refusedPlace = refused === null ? null : shownPlace(transfersPlace(refused), inputs)
   const refusedRow = refusedPlace === null ? null : rowOfPlace(refusedPlace)
@@ -183,7 +191,7 @@ function TransfersForm(props: FormProps) {
   }
 
   async function save() {
-    const step = await onSave(body)
+    const step = await onSave(body, draft.tag)
     if (step === null) return
     switch (step.kind) {
       case "close":
@@ -246,6 +254,14 @@ function TransfersForm(props: FormProps) {
                     <dd className="min-w-0">
                       <Value line={change.new} />
                     </dd>
+                    {/* The rules of the DNS settings are no list of this zone. */}
+                    {change.old.choice !== "dns" && change.new.choice !== "dns" ? (
+                      <ListDiffRows
+                        old={change.old.entries}
+                        next={change.new.entries}
+                        draw={(entries) => <Entries entries={entries} />}
+                      />
+                    ) : null}
                   </dl>
                   {refused !== null && change.new.row === refusedRow ? (
                     <p className="text-crimson text-xs break-words">{problemText(refused, t)}</p>

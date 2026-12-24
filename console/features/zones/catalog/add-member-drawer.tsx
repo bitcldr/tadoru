@@ -22,6 +22,7 @@ import {
   type MemberStep,
   type OtherCatalogs,
 } from "@/features/zones/catalog/catalog"
+import { useDraftTag } from "@/features/zones/use-draft-tag"
 
 const PROBLEM_ID = "add-member-problem"
 
@@ -35,19 +36,17 @@ type AddMemberDrawerProps = {
   others: OtherCatalogs
   onRetry: () => void
   retrying: boolean
-  // The zone and the body of a save whose outcome is not known. The field
-  // stays on the zone while the list holds it, and Groups start from the body.
-  pinned: { target: string; body: MemberChange } | null
+  // The tag of the read of the catalog.
+  tag: string | undefined
   saving: boolean
-  // The save of the zone that the review shows, with its body.
-  onSave: (zone: ZoneRow, body: MemberChange) => Promise<MemberStep | null>
+  // The save of the zone that the review shows, with its body and the tag of
+  // the read that the choice stands on.
+  onSave: (zone: ZoneRow, body: MemberChange, tag: string | undefined) => Promise<MemberStep | null>
 }
 
 // "Add a member to catalog.invalid": the form drawer of a new member, then
 // its review in the same drawer. The form lives inside the drawer, so each
-// open starts empty, or on the zone and groups of a save with no known
-// outcome. The panel owns the save, so the key of that save outlives a close
-// of the drawer.
+// open starts empty.
 export function AddMemberDrawer({ open, onClose, catalog, ...rest }: AddMemberDrawerProps) {
   const { t } = useTranslation()
   const name = withoutFinalDot(catalog.name)
@@ -83,12 +82,12 @@ type Shown =
   | { kind: "unknown" }
 
 function AddMemberForm(props: FormProps) {
-  const { open, onClose, catalog, catalogName, list, others, onRetry, retrying, pinned, saving } = props
+  const { open, onClose, catalog, catalogName, list, others, onRetry, retrying, tag, saving } = props
   const { onSave, onReview } = props
   const { t } = useTranslation()
-  const ids = { zone: useId(), groups: useId(), gone: useId(), pinned: useId() }
-  const [zone, setZone] = useState(pinned?.target ?? "")
-  const [groups, setGroups] = useState(() => pinned?.body.catalog_groups?.join("\n") ?? "")
+  const ids = { zone: useId(), groups: useId() }
+  const [zone, setZone] = useState("")
+  const [groups, setGroups] = useState("")
   const [view, setView] = useState<"form" | "review">("form")
   // The row of the last "Review and save", which the review keeps while the
   // reads of the free zones are not ready.
@@ -103,34 +102,30 @@ function AddMemberForm(props: FormProps) {
     if (focus !== null) document.getElementById(focus.id)?.focus()
   }, [focus])
 
-  // A save of a zone whose outcome is not known keeps its zone, so the same
-  // zone and body send the same key. A zone that left the list cannot take
-  // the change again, so the field lets go of it and says why.
-  const pinnedRow = pinned === null ? undefined : list?.find((row) => row.id === pinned.target)
-  const gone = pinned !== null && list !== undefined && pinnedRow === undefined
-  const held = gone ? null : (pinned?.target ?? null)
-  const chosen = held ?? (gone && zone === pinned?.target ? "" : zone)
+  // A pick stands on the read of the catalog that the page had then, until a
+  // 409 names another change.
+  const draft = useDraftTag({ read: catalog, tag, clashes: () => zone !== "" })
   const free = others.kind === "ready" && list !== undefined ? freeZones(list, catalog) : []
-  const choices = [...free, ...(pinnedRow !== undefined && !free.includes(pinnedRow) ? [pinnedRow] : [])]
-  const chosenRow = choices.find((row) => row.id === chosen)
-  const memberName = withoutFinalDot(chosenRow?.name ?? chosen)
-  const edited = chosen !== "" || groups.trim() !== ""
+  const chosenRow = free.find((row) => row.id === zone)
+  const edited = zone !== "" || groups.trim() !== ""
   // With no zone to pick, the line of no free zone takes the focus alone.
-  const unpicked = missing && chosenRow === undefined && others.kind === "ready" && choices.length > 0
+  const unpicked = missing && chosenRow === undefined && others.kind === "ready" && free.length > 0
   // A zone that left the free zones during the review takes the drawer back
-  // to the form, with the focus on the line of a pinned zone that is gone,
-  // or on the field. The next pick then needs its own review. Only ready
+  // to the form, with the focus on the field. The next pick then needs its
+  // own review. A save with an unknown outcome keeps the review, because the
+  // zone also leaves where that save landed. Only ready
   // reads tell that: while a read of another catalog zone has no answer yet,
   // or failed, the review stays on the zone that the user picked, and "Add
   // member" waits for the reads.
   const ready = others.kind === "ready" && list !== undefined
-  if (view === "review" && ready && chosenRow === undefined) {
+  const unknown = shown.kind === "unknown"
+  if (view === "review" && ready && chosenRow === undefined && !unknown && !saving) {
     setView("form")
     setZone("")
     setShown({ kind: "none" })
-    focusOn(gone ? ids.gone : ids.zone)
+    focusOn(ids.zone)
   }
-  const reviewRow = chosenRow ?? (ready ? undefined : reviewed)
+  const reviewRow = chosenRow ?? (ready && !unknown && !saving ? undefined : reviewed)
   const reviewing = view === "review" && reviewRow !== undefined
   useEffect(() => onReview(reviewing), [reviewing, onReview])
 
@@ -146,7 +141,7 @@ function AddMemberForm(props: FormProps) {
   }
 
   async function save(row: ZoneRow) {
-    const step = await onSave(row, joinBody(catalog.id, groups))
+    const step = await onSave(row, joinBody(catalog.id, groups), draft.tag)
     if (step === null) return
     switch (step.kind) {
       case "close":
@@ -156,6 +151,7 @@ function AddMemberForm(props: FormProps) {
         setView("form")
         return focusOn(step.place === "groups" ? ids.groups : PROBLEM_ID)
       case "moved":
+        draft.onConflict(step.revision)
         return setShown({ kind: "moved" })
       case "review":
         return setShown({ kind: "review", problem: step.problem })
@@ -226,9 +222,8 @@ function AddMemberForm(props: FormProps) {
             id={ids.zone}
             others={others}
             listed={list !== undefined}
-            choices={choices}
-            value={chosen}
-            pinned={held !== null}
+            choices={free}
+            value={zone}
             invalid={unpicked}
             onChange={(next) => {
               setZone(next)
@@ -238,14 +233,6 @@ function AddMemberForm(props: FormProps) {
             onRetry={onRetry}
             retrying={retrying}
           />
-          {held !== null ? (
-            <FieldDescription id={ids.pinned}>{t("zones.catalog.pinned", { name: memberName })}</FieldDescription>
-          ) : null}
-          {gone ? (
-            <FieldDescription id={ids.gone} tabIndex={-1} className="outline-none">
-              {t("zones.catalog.pinnedGone")}
-            </FieldDescription>
-          ) : null}
           {unpicked ? <FieldError id={`${ids.zone}-error`}>{t("zones.catalog.pickZone")}</FieldError> : null}
         </Field>
         <Field data-invalid={refusal?.place === "groups" ? true : undefined}>
@@ -253,9 +240,6 @@ function AddMemberForm(props: FormProps) {
           <Textarea
             id={ids.groups}
             value={groups}
-            // The groups of a save with no known outcome stay, so the resend
-            // sends the same body and key, and learns that outcome.
-            readOnly={held !== null}
             onChange={(event) => {
               setGroups(event.target.value)
               if (refusal?.place === "groups") setShown({ kind: "none" })
@@ -263,13 +247,10 @@ function AddMemberForm(props: FormProps) {
             rows={3}
             spellCheck={false}
             autoComplete="off"
-            // Read-only Groups take the muted fill, so they do not look like
-            // a field to type in.
-            className="read-only:bg-muted dark:read-only:bg-muted font-mono"
+            className="font-mono"
             aria-invalid={refusal?.place === "groups" ? true : undefined}
             aria-describedby={[
               `${ids.groups}-help`,
-              ...(held !== null ? [ids.pinned] : []),
               ...(refusal?.place === "groups" ? [`${ids.groups}-error`] : []),
             ].join(" ")}
           />
@@ -293,7 +274,6 @@ type ZoneFieldProps = {
   listed: boolean
   choices: readonly ZoneRow[]
   value: string
-  pinned: boolean
   invalid: boolean
   onChange: (zone: string) => void
   onRetry: () => void
@@ -304,18 +284,7 @@ type ZoneFieldProps = {
 // failed with "Try again", the line of no free zone, or the box of the free
 // zones by name. It waits for the reads of the other catalog zones, as the
 // rows of the panel do.
-function ZoneField({
-  id,
-  others,
-  listed,
-  choices,
-  value,
-  pinned,
-  invalid,
-  onChange,
-  onRetry,
-  retrying,
-}: ZoneFieldProps) {
+function ZoneField({ id, others, listed, choices, value, invalid, onChange, onRetry, retrying }: ZoneFieldProps) {
   const { t } = useTranslation()
   if (others.kind === "failed") {
     return (
@@ -347,7 +316,6 @@ function ZoneField({
       id={id}
       className="w-full"
       value={value}
-      disabled={pinned}
       placeholder={t("zones.catalog.pickZone")}
       choices={choices.map((row) => ({ value: row.id, label: withoutFinalDot(row.name), mono: true }))}
       onValueChange={onChange}

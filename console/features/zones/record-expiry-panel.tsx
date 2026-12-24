@@ -56,7 +56,6 @@ function Panel({ zone, read, tag }: { zone: ZoneRow; read: boolean; tag: string 
   const save = useZoneSettingsSave<RecordExpiryBody, RecordExpiryStep>({
     id: zone.id,
     name,
-    tag,
     open,
     step: recordExpiryStep,
   })
@@ -126,7 +125,7 @@ type FormProps = {
   read: boolean
   tag: string | undefined
   saving: boolean
-  onSave: (body: RecordExpiryBody) => Promise<RecordExpiryStep | null>
+  onSave: (body: RecordExpiryBody, tag: string | undefined) => Promise<RecordExpiryStep | null>
 }
 
 // The switch, then its review in the same drawer. The form lives inside the drawer, so each open
@@ -136,7 +135,8 @@ function RecordExpiryForm({ onClose, read, tag, saving, onSave }: FormProps) {
   const [on, setOn] = useState(read)
   // The read that the switch stands on. A new read, such as the read after a 409, sets the switch
   // to its value. An untouched switch so takes the change of another user. A moved switch differs
-  // from the read that it opened on, so a read that differs from that one holds its value already.
+  // from the read that it opened on, so a read that differs from that one holds its value already. So
+  // the switch always stands on the newest read, and the save takes its tag.
   const [opened, setOpened] = useState(read)
   if (opened !== read) {
     setOpened(read)
@@ -162,7 +162,7 @@ function RecordExpiryForm({ onClose, read, tag, saving, onSave }: FormProps) {
   }
 
   async function save() {
-    const step = await onSave(body)
+    const step = await onSave(body, tag)
     if (step === null) return
     switch (step.kind) {
       case "close":
