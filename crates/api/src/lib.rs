@@ -25,6 +25,7 @@ pub mod cache;
 pub mod catalog;
 #[cfg(any(feature = "console", test))]
 pub mod console;
+pub mod debug_report;
 pub mod difference;
 pub mod dns_client;
 pub mod dry_run;
@@ -266,6 +267,9 @@ pub struct ApiState {
     /// The ring of recent lines of the log that `GET /api/logs` reads, with the permits of its
     /// reads. `None` where the state is built by hand, and then the route answers 503.
     pub logs: Option<logs::Served>,
+    /// What `GET /api/debug-report` reads beside the other parts of the state, with the permit of its
+    /// reads. `None` where the state is built by hand, and then the route answers 503.
+    pub debug_report: Option<debug_report::Served>,
 }
 
 /// A value that a task beside the API publishes, which a route reads and never writes.
@@ -348,7 +352,7 @@ impl Blocking {
 /// the door that it came through.
 pub fn router(state: ApiState, door: Door) -> Router {
     Router::new()
-        .nest("/api", routes::router())
+        .nest("/api", routes::router_of(door))
         // The choke point of the refusals of a settings body, inside the guard of the body, which
         // holds the bytes whole: where they name a setting of transfers over TLS, every refusal of
         // the request has fixed words, and so has each refusal that it records.
@@ -1503,6 +1507,7 @@ pub(crate) mod testing {
             info: None,
             serving: None,
             logs: None,
+            debug_report: None,
         };
         (dir, state, manager, token)
     }
@@ -1855,6 +1860,7 @@ pub(crate) mod testing {
             info: None,
             serving: None,
             logs: None,
+            debug_report: None,
         };
         (dir, state, manager, whole.expose().to_string(), writer)
     }

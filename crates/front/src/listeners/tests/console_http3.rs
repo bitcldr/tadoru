@@ -129,18 +129,20 @@ fn prefixed(out: &mut Vec<u8>, first: u8, bits: u32, value: usize) {
     out.push(u8::try_from(rest).unwrap());
 }
 
-/// The HEADERS frame of `GET path` with [`TOKEN`], each field a literal with a literal name in
+/// The HEADERS frame of `method path` with `token`, each field a literal with a literal name in
 /// QPACK, with no dynamic table.
-fn get_head(path: &str) -> Vec<u8> {
-    let bearer = format!("Bearer {TOKEN}");
+fn head_of(method: &str, path: &str, token: Option<&str>) -> Vec<u8> {
+    let bearer = token.map(|token| format!("Bearer {token}"));
     let mut section = vec![0x00, 0x00];
     for (name, value) in [
-        (":method", "GET"),
+        (":method", method),
         (":scheme", "https"),
         (":authority", "dns.example.test"),
         (":path", path),
-        ("authorization", bearer.as_str()),
-    ] {
+    ]
+    .into_iter()
+    .chain(bearer.as_deref().map(|bearer| ("authorization", bearer)))
+    {
         prefixed(&mut section, 0x20, 3, name.len());
         section.extend_from_slice(name.as_bytes());
         prefixed(&mut section, 0x00, 7, value.len());
@@ -167,6 +169,17 @@ async fn read_over_http3_as(
     address: SocketAddr,
     path: &str,
 ) -> Option<(u16, rustls::pki_types::CertificateDer<'static>)> {
+    ask_over_http3(client, address, "GET", path, Some(TOKEN)).await
+}
+
+/// What [`read_over_http3_as`] gives for `method`, with `token` or with no credential.
+async fn ask_over_http3(
+    client: &quinn::Endpoint,
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+) -> Option<(u16, rustls::pki_types::CertificateDer<'static>)> {
     let asked = async {
         let connection = client
             .connect(address, "dns.example.test")
@@ -179,7 +192,7 @@ async fn read_over_http3_as(
             .ok()?[0]
             .clone();
         let (mut send, mut recv) = connection.open_bi().await.ok()?;
-        send.write_all(&get_head(path)).await.ok()?;
+        send.write_all(&head_of(method, path, token)).await.ok()?;
         send.finish().ok()?;
         let answer = recv.read_to_end(1 << 22).await.ok()?;
         connection.close(quinn::VarInt::from_u32(0), b"");
@@ -191,9 +204,9 @@ async fn read_over_http3_as(
         .flatten()
 }
 
-/// The `:status` of the HEADERS frame at the start of `answer`: 200 where its first field line is
-/// the entry `:status 200` of the static table of QPACK (RFC 9204 appendix A, index 25), which is
-/// how the server writes it, and 0 for any other.
+/// The `:status` of the HEADERS frame at the start of `answer`: 200 or 404 where its first field line
+/// is the entry of that status in the static table of QPACK (RFC 9204 appendix A, index 25 and 27),
+/// which is how the server writes it, and 0 for any other.
 fn status_of(answer: &[u8]) -> Option<u16> {
     let (&kind, rest) = answer.split_first()?;
     if kind != 0x01 {
@@ -202,7 +215,65 @@ fn status_of(answer: &[u8]) -> Option<u16> {
     // The length of the frame, then the two octets of the prefix of the field section.
     let size = 1_usize << (rest.first()? >> 6);
     let field = *rest.get(size + 2)?;
-    Some(if field == 0xc0 | 25 { 200 } else { 0 })
+    const OK: u8 = 0xc0 | 25;
+    const NOT_FOUND: u8 = 0xc0 | 27;
+    Some(match field {
+        OK => 200,
+        NOT_FOUND => 404,
+        _ => 0,
+    })
+}
+
+/// No door of the network has the debug report, which the API socket alone serves: `api_listen`,
+/// `console_listen` over TCP and `console_listen` over HTTP/3 answer 404 for it, with a token that
+/// reads another route there, and with none, by `GET` and by `HEAD`, and with a slash after the path.
+/// Break: the route on a door of the network.
+#[tokio::test]
+async fn no_door_of_the_network_has_the_debug_report() {
+    let (listeners, _stopping) = Listeners::new(
+        1232,
+        tokio::runtime::Handle::current(),
+        std::env::temp_dir(),
+        crate::secrets::SecretBook::unset(),
+    );
+    let service = DnsService::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (chain, key) = placed_pair(dir.path(), 0);
+    let (plain, door, api_door) = (free_address(), free_address(), free_address());
+    let (_state_dir, state) = api_state();
+    listeners.serve_doors(state);
+    let on = doors_over_http3(1, plain, (&[api_door], &[door]), true, &[], (&chain, &key));
+    apply(&listeners, &on, &service);
+    let over_http3 = async |method, path, token| {
+        let got = ask_over_http3(&h3_client(), door, method, path, token).await;
+        got.map(|(status, _)| status)
+    };
+    let over_tcp = async |door, method: &str, path, token| {
+        let answer = read_with(door, method.parse().unwrap(), path, token).await;
+        answer.map(|(answer, _)| answer.status().as_u16())
+    };
+    for method in ["GET", "HEAD"] {
+        let known = "/api/server";
+        let held = Some(TOKEN);
+        assert_eq!(over_http3(method, known, held).await, Some(200), "{method}");
+        for door in [door, api_door] {
+            let got = over_tcp(door, method, known, held).await;
+            assert_eq!(got, Some(200), "{method} {door}");
+        }
+        for (path, token) in [
+            ("/api/debug-report", Some(TOKEN)),
+            ("/api/debug-report", None),
+            ("/api/debug-report/", Some(TOKEN)),
+            ("/api/debug-report/", None),
+        ] {
+            let got = over_http3(method, path, token).await;
+            assert_eq!(got, Some(404), "HTTP/3: {method} {path}");
+            for door in [door, api_door] {
+                let got = over_tcp(door, method, path, token).await;
+                assert_eq!(got, Some(404), "{door}: {method} {path}");
+            }
+        }
+    }
 }
 
 /// With `console_http3` on, a door of `console_listen` answers over HTTP/3 beside its TCP door,
@@ -478,7 +549,9 @@ async fn confirmed(address: SocketAddr) -> (quinn::Endpoint, quinn::Connection) 
         .await
         .unwrap();
     let (mut send, mut recv) = connection.open_bi().await.unwrap();
-    send.write_all(&get_head("/api/server")).await.unwrap();
+    send.write_all(&head_of("GET", "/api/server", Some(TOKEN)))
+        .await
+        .unwrap();
     send.finish().unwrap();
     assert_eq!(
         status_of(&recv.read_to_end(1 << 22).await.unwrap()),

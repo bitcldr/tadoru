@@ -55,7 +55,6 @@ mod zone_handles;
 mod zone_reach;
 
 use std::collections::HashSet;
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -67,7 +66,6 @@ use cache::{Ttl, TtlLimits};
 use clap::Parser;
 use config::{Bootstrap, RootArgs, Roots};
 use metrics::gauge;
-use metrics_exporter_prometheus::PrometheusBuilder;
 use pipeline::{DnsService, Forwarding, telemetry};
 use query_log::Retention;
 use resolver::{Resolution, RetryPolicy, Upstream, UpstreamClient};
@@ -106,10 +104,11 @@ const ANSWER_ALLOWANCE: Duration = Duration::from_millis(500);
 /// that loses the last answer.
 const STOPPING: Duration = Duration::from_secs(5);
 
-/// Stop the runtime: its tasks, and its blocking threads for `STOPPING` at most. A read of
-/// the accounts that a held store keeps on its blocking thread does not hold the stop past that.
-/// Dropping the runtime instead waits for every blocking thread, for ever.
-fn stop_runtime(runtime: tokio::runtime::Runtime) {
+/// Stop the endpoint of the metrics, and the runtime: its tasks, and its blocking threads for
+/// `STOPPING` at most. A read of the accounts that a held store keeps on its blocking thread does not
+/// hold the stop past that. Dropping the runtime instead waits for every blocking thread, for ever.
+fn stop_runtime(runtime: tokio::runtime::Runtime, metrics: metric_descriptions::Stopping) {
+    drop(metrics);
     runtime.shutdown_timeout(STOPPING);
 }
 
@@ -916,6 +915,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     };
     held_for_tests("TADORU_TEST_HOLD_EARLY");
     replay_and_serve(&manager, held, &reloading)?;
+    held_for_tests("TADORU_TEST_HOLD_AFTER_SERVE");
     if failed_for_tests("TADORU_TEST_FAIL_AFTER_SERVE") {
         held_for_tests("TADORU_TEST_HOLD_BEFORE_FAIL");
         return Err("the start failed after its first revision, as a test asked".into());
@@ -1144,6 +1144,7 @@ fn open_node(roots: &Roots, auth: state::AuthStore) -> Result<Opened, Box<dyn st
     runtime.spawn(auth_log::watch(Arc::downgrade(&auth), auth_log::EVERY));
     Ok(Opened {
         identity_writes: None,
+        metrics: metric_descriptions::Stopping::default(),
         runtime,
         auth,
         secrets: secret_tasks::SecretParts {
@@ -1167,6 +1168,8 @@ struct Opened {
     /// identity. Declared before the runtime, so it drops first: its drop closes the gate of the
     /// writes and waits for each one, which the runtime runs.
     identity_writes: Option<client_identity::Closing>,
+    /// The endpoint of the metrics, which stops before the runtime.
+    metrics: metric_descriptions::Stopping,
     /// The runtime of the run.
     runtime: tokio::runtime::Runtime,
     /// The store of the accounts.
@@ -1380,7 +1383,7 @@ fn build_reload(
             proxy_password: opened.secrets.proxy_ways.forwarders().clone(),
             ..Walking::default()
         }),
-        metrics: std::sync::OnceLock::new(),
+        metrics: opened.metrics.place(),
         clock: Arc::clone(&clock),
         signatures: Arc::clone(&signatures),
         runtime: opened.runtime.handle().clone(),
@@ -1946,6 +1949,7 @@ fn serve_and_stop(
                 update_check: reloading.reload.release_check.as_ref(),
                 serving: Arc::clone(&reloading.reload.serving),
                 logs: pipe.logs(),
+                metrics: Arc::clone(&reloading.reload.metrics),
                 updates: path.service.update_queue().unwrap_or_default(),
                 lists_password: reloading.reload.ways.lists().clone(),
             },
@@ -1988,7 +1992,7 @@ fn serve_and_stop(
         watcher,
         &manager,
     );
-    stop_runtime(opened.runtime);
+    stop_runtime(opened.runtime, opened.metrics);
     // Nothing writes the configuration now: the applier is closed, after the timer, the watcher
     // and the writer that held it. So the revision in force is the last one. A revision that
     // turned the snapshot off after its task ended still deletes the file.
@@ -3180,7 +3184,7 @@ struct Reload {
     /// so this is the one setting a change cannot move. A second address is
     /// refused with a line saying a restart is needed, rather than silently
     /// ignored.
-    metrics: std::sync::OnceLock<SocketAddr>,
+    metrics: Arc<std::sync::OnceLock<metric_descriptions::Endpoint>>,
     /// The ACME renewal task, which each commit wakes.
     renewal: renewal::Renewal,
     /// The log, which each commit gives the level and the format of `node.toml`.
@@ -3560,23 +3564,24 @@ impl Reload {
         // generation that moves the endpoint, or turns it off, is applied in
         // every other way and says what is left to do, in the warning below.
         if let (Some(address), None) = (snapshot.node.metrics_listen(), self.metrics.get()) {
-            if let Err(error) = install_metrics(address) {
-                tracing::error!(%address, %error, "could not serve /metrics");
-            } else {
-                let _ = self.metrics.set(address);
-                // The stores of sessions served before the recorder ran, so they show again.
-                self.listeners.publish_sessions();
-                // The buffers of the UDP sockets that the start bound, which it set before the
-                // recorder ran, so the gauge shows them.
-                self.listeners.publish_buffers();
-                // And the gauge of the TSIG keys, which the start read before the recorder ran.
-                self.service.note_tsig_keys();
-                // And the gauges of the lists of differences of the zones in force.
-                self.service.note_differences();
-                // And the state of the cut of the log of the accounts, which the start set
-                // before the recorder ran.
-                if let Some(auth) = &self.auth {
-                    auth.publish_log_cut();
+            match metric_descriptions::Endpoint::install(address) {
+                Err(error) => tracing::error!(%address, %error, "could not serve /metrics"),
+                Ok(endpoint) => {
+                    let _ = self.metrics.set(endpoint);
+                    // The stores of sessions served before the recorder ran, so they show again.
+                    self.listeners.publish_sessions();
+                    // The buffers of the UDP sockets that the start bound, which it set before the
+                    // recorder ran, so the gauge shows them.
+                    self.listeners.publish_buffers();
+                    // And the gauge of the TSIG keys, which the start read before the recorder ran.
+                    self.service.note_tsig_keys();
+                    // And the gauges of the lists of differences of the zones in force.
+                    self.service.note_differences();
+                    // And the state of the cut of the log of the accounts, which the start set
+                    // before the recorder ran.
+                    if let Some(auth) = &self.auth {
+                        auth.publish_log_cut();
+                    }
                 }
             }
         }
@@ -3584,7 +3589,7 @@ impl Reload {
         // What runs now, from the recorder, the binds and the gate rather than from the revision,
         // and each setting of the revision that it does not follow.
         let serving = tadoru_core::Serving {
-            metrics: self.metrics.get().copied(),
+            metrics: self.metrics.get().map(|endpoint| endpoint.address),
             udp_workers: self.listeners.udp_workers(),
             devices: self.listeners.devices(),
             clock_grace: self.clock.window(),
@@ -3698,6 +3703,8 @@ struct Parts<'a> {
     serving: Arc<arc_swap::ArcSwap<tadoru_core::Serving>>,
     /// The reader of the ring of recent lines of the log, for `GET /api/logs`.
     logs: api::logs::Reader,
+    /// The endpoint of the metrics, whose counters `GET /api/debug-report` reads.
+    metrics: Arc<std::sync::OnceLock<metric_descriptions::Endpoint>>,
     /// The queue of updates of the query path, which a due expiry sweep gives way to.
     updates: pipeline::UpdateQueue,
     /// The password of the outbound proxy that the fetches of the lists read, which the secret task
@@ -3739,6 +3746,7 @@ async fn run(
         update_check,
         serving,
         logs,
+        metrics,
         updates,
         lists_password,
     } = parts;
@@ -3847,6 +3855,9 @@ async fn run(
         ))),
         serving: Some(serving),
         logs: Some(api::logs::Served::new(logs)),
+        debug_report: Some(api::debug_report::Served::new(move || {
+            metrics.get().map(metric_descriptions::Endpoint::text)
+        })),
     };
     // The one look for a stop of the start, the last step before anybody outside sees the server. A
     // signal that came at any step of the start up to here stops it before NOTIFY, the updates and
@@ -4424,7 +4435,7 @@ fn stopped_early(
         std::panic::panic_any("the early stop unwound, as a test asked");
     }
     reload.client_identity.stop_writes(&opened.runtime);
-    stop_runtime(opened.runtime);
+    stop_runtime(opened.runtime, opened.metrics);
     held_for_tests("TADORU_TEST_HOLD_AFTER_RUNTIME");
     drop(telemetry);
     Ok(())
@@ -4438,16 +4449,6 @@ fn stopped_early(
 #[allow(clippy::cast_precision_loss)]
 fn revision_as_f64(revision: u64) -> f64 {
     revision as f64
-}
-
-/// Serve `/metrics` in the Prometheus text format.
-///
-/// Each histogram gets the bucket edges of `metric_descriptions::with_buckets`.
-fn install_metrics(address: SocketAddr) -> Result<(), Box<dyn std::error::Error>> {
-    metric_descriptions::with_buckets(PrometheusBuilder::new().with_http_listener(address))?
-        .install()?;
-    metric_descriptions::register();
-    Ok(())
 }
 
 /// What a start says when it cannot adopt the configuration files as its first revision.

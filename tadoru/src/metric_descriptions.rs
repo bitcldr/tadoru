@@ -2,6 +2,8 @@
 //!
 //! The binary owns exporter metadata. Registering it adds no metric sample.
 
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
+
 use api::telemetry as api;
 use blocklist::telemetry as blocklist;
 use cache::telemetry as cache;
@@ -14,7 +16,142 @@ use settings::telemetry as settings;
 use state::auth::names as auth;
 use state::witness::names as witness;
 
-use metrics_exporter_prometheus::{BuildError, Matcher, PrometheusBuilder};
+use metrics_exporter_prometheus::{
+    BuildError, ExporterFuture, Matcher, PrometheusBuilder, PrometheusHandle, PrometheusRecorder,
+};
+
+/// The endpoint of `/metrics` of this process, which one run installs once at most.
+pub(crate) struct Endpoint {
+    pub(crate) address: std::net::SocketAddr,
+    handle: PrometheusHandle,
+    worker: Mutex<Option<Worker>>,
+}
+
+/// The place of the endpoint, which the commits fill and the readers share. The server holds this
+/// value beside its runtime, and its drop stops the endpoint, however many readers still hold the
+/// place.
+#[derive(Default)]
+pub(crate) struct Stopping(Arc<OnceLock<Endpoint>>);
+
+impl Stopping {
+    pub(crate) fn place(&self) -> Arc<OnceLock<Endpoint>> {
+        Arc::clone(&self.0)
+    }
+}
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        if let Some(endpoint) = self.0.get() {
+            let mut worker = endpoint
+                .worker
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            drop(worker.take());
+        }
+    }
+}
+
+/// The thread that serves `/metrics`. A drop stops it, and waits for its end for a moment, so its port
+/// is free again.
+struct Worker {
+    /// Dropped to stop the thread.
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Closed at the end of the thread.
+    ended: mpsc::Receiver<()>,
+}
+
+/// How long a stop waits for the thread, which a scrape can hold.
+const WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        let _ = self.ended.recv_timeout(WAIT);
+    }
+}
+
+impl Endpoint {
+    /// Serve `/metrics` at `address` in the text format of Prometheus, and record every metric of the
+    /// process from now on.
+    pub(crate) fn install(
+        address: std::net::SocketAddr,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let (recorder, worker) = serve(address)?;
+        let handle = recorder.handle();
+        // Where the process has a recorder already, the drop of `worker` frees the port.
+        metrics::set_global_recorder(recorder)?;
+        register();
+        Ok(Self {
+            address,
+            handle,
+            worker: Mutex::new(Some(worker)),
+        })
+    }
+
+    /// The text that `/metrics` serves now.
+    pub(crate) fn text(&self) -> String {
+        self.handle.render()
+    }
+}
+
+/// Serve `/metrics` at `address` from a thread and a runtime of its own, and give the recorder that
+/// it shows, and the thread.
+///
+/// The build starts the upkeep task of the recorder before it binds the address. Where the bind
+/// fails, the runtime ends with that task, so the tries of each later revision leave nothing behind.
+/// And a scrape does no work on the runtime that answers DNS.
+fn serve(
+    address: std::net::SocketAddr,
+) -> Result<(PrometheusRecorder, Worker), Box<dyn std::error::Error + Send + Sync>> {
+    let (told, built) = mpsc::sync_channel(1);
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let (end, ended) = mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .name(String::from("metrics"))
+        .spawn(move || {
+            // Dropped last, once the runtime and its socket are gone.
+            let _end = end;
+            let (runtime, recorder, exporter) = match build(address) {
+                Ok(built) => built,
+                Err(error) => {
+                    let _ = told.send(Err(error));
+                    return;
+                }
+            };
+            let _ = told.send(Ok(recorder));
+            let ended = runtime.block_on(async {
+                tokio::select! {
+                    ended = exporter => ended,
+                    _ = stopped => Ok(()),
+                }
+            });
+            if let Err(error) = ended {
+                let (address, error) = (address.to_string(), format!("{error:?}"));
+                tracing::error!(address, error, "the endpoint of /metrics stopped");
+            }
+        })?;
+    let recorder = built.recv()??;
+    let stop = Some(stop);
+    Ok((recorder, Worker { stop, ended }))
+}
+
+/// The runtime of the endpoint at `address`, its recorder, and the task that answers there. A
+/// failure drops the runtime and each task on it.
+fn build(
+    address: std::net::SocketAddr,
+) -> Result<
+    (tokio::runtime::Runtime, PrometheusRecorder, ExporterFuture),
+    Box<dyn std::error::Error + Send + Sync>,
+> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let entered = runtime.enter();
+    let (recorder, exporter) =
+        with_buckets(PrometheusBuilder::new().with_http_listener(address))?.build()?;
+    drop(entered);
+    Ok((runtime, recorder, exporter))
+}
 
 /// `builder` with the bucket edges of each histogram. An exporter's defaults start at a few
 /// milliseconds, which puts every cached answer in one bucket and shows nothing. A histogram with
@@ -259,7 +396,72 @@ mod tests {
     use metrics::{counter, gauge, histogram, with_local_recorder};
     use metrics_exporter_prometheus::{Matcher, PrometheusBuilder};
 
-    use super::{register, with_buckets};
+    use super::{Endpoint, register, serve, with_buckets};
+
+    /// Tries at a port that another program holds fail and leave no task on the runtime of the caller,
+    /// and a try at the port once it is free serves the metrics. Break: the build on the runtime of
+    /// the caller.
+    #[tokio::test]
+    async fn a_failed_bind_of_the_metrics_leaves_nothing_behind() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let tasks = || {
+            let runtime = tokio::runtime::Handle::current();
+            runtime.metrics().num_alive_tasks()
+        };
+        let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = holder.local_addr().unwrap();
+        let before = tasks();
+        for _ in 0..3 {
+            assert!(serve(address).is_err(), "the port is held");
+        }
+        assert_eq!(tasks(), before, "a failed try left a task");
+        drop(holder);
+        let (recorder, worker) = serve(address).unwrap();
+        assert_eq!(tasks(), before, "the endpoint runs on its own runtime");
+        with_local_recorder(&recorder, || gauge!("dns_cache_entries").set(7.0));
+        let scrape = async {
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let request = b"GET /metrics HTTP/1.0\r\nHost: localhost\r\n\r\n";
+            stream.write_all(request).await.unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).await.unwrap();
+            answer
+        };
+        let limit = std::time::Duration::from_secs(30);
+        let answer = tokio::time::timeout(limit, scrape).await;
+        let answer = answer.expect("the endpoint answers");
+        assert!(answer.contains("dns_cache_entries 7\n"), "{answer}");
+        drop(worker);
+        std::net::TcpListener::bind(address).expect("the stop frees the port");
+    }
+
+    /// Where the process has a recorder already, the endpoint is not installed and its port is free
+    /// again. A child process runs it, because a recorder of a process stays. Break: a thread that
+    /// goes on after the failure.
+    #[test]
+    fn a_refused_recorder_frees_the_port() {
+        let name = "metric_descriptions::tests::a_child_with_a_recorder_installs_no_endpoint";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--ignored", "--test-threads=1"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        let passed = output.status.success() && said.contains("1 passed");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(passed, "{said}{errors}");
+    }
+
+    #[test]
+    #[ignore = "a child process of a_refused_recorder_frees_the_port"]
+    fn a_child_with_a_recorder_installs_no_endpoint() {
+        metrics::set_global_recorder(PrometheusBuilder::new().build_recorder()).unwrap();
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = free.local_addr().unwrap();
+        drop(free);
+        assert!(Endpoint::install(address).is_err());
+        std::net::TcpListener::bind(address).expect("the port is free");
+    }
 
     #[test]
     fn exported_metrics_carry_descriptions_without_changing_their_values() {

@@ -36,6 +36,7 @@ impl Rig {
             expiry: None,
             lifted: Arc::default(),
             anchors: None,
+            debug_report: None,
             certificates: None,
             discovery: None,
             secrets: None,

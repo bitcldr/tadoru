@@ -99,6 +99,39 @@ description says which. `x-max-bytes` counts bytes, where `maxLength` counts cha
 
 ## Health
 
+### GET /api/debug-report
+
+What a report of a bug needs of the running server: the version, the counters, and the places in
+the source that logged warnings and errors.
+
+`tadoru debug-bundle` reads it. The socket alone serves it, and `console_listen` and `api_listen`
+answer 404. The labels of the counters are the real ones, such as the address of an upstream and
+the ID of a zone. A place names a line of the source and never the text that was logged.
+
+The places come from the ring of recent lines, so they count no line that newer ones pushed out.
+One read runs at a time for the whole server. Where bytes of an answer still wait for the client
+after 30 seconds, the server drops them and closes the connection.
+
+Role: operator or admin, or the server's own uid or root on the socket. Those two need no
+credential. Where a request has one, the credential alone counts, so a bad one refuses them too.
+
+This takes no parameters and no body.
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`DebugReport`](#schema-debugreport) as `application/json` | What runs, on the socket alone. `counters` is absent where `metrics_listen` is off since the start, or where its address did not bind |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | Any query parameter, because this route takes none. Or two session cookies (`two-session-cookies`) |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another read of the report runs (`debug-report-busy`), with `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The read of the report failed, and the log says why |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing handed the API what the report reads, or this connection cannot watch the delivery of an answer (`debug-report-unavailable`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/debug-report
+```
+
 ### GET /api/health
 
 Liveness, and what is running.
@@ -6151,6 +6184,35 @@ The evidence past the list.
 | `count` | integer | yes | The sightings of evidence that the list does not hold. |
 | `may_repeat` | boolean | yes | Whether one piece of evidence can count more than once. |
 
+<a id="schema-debugcounters"></a>
+
+### DebugCounters
+
+The counters of the server.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cut` | boolean | yes | Whether `text` ends before the last line of the counters, at the bound. |
+| `text` | string | yes | The text form of Prometheus, with the labels as they are. |
+
+<a id="schema-debugreport"></a>
+
+### DebugReport
+
+What a report of a bug holds of the running server.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `build` | string | no | The commit of the build, absent where the build did not know it. |
+| `counters` | [`DebugCounters`](#schema-debugcounters) | no | The counters, absent where `metrics_listen` is off since the start, or where its address did not bind. |
+| `log_lost` | integer | yes | The lines that never reached the ring since the start. |
+| `log_places` | array of [`LogPlace`](#schema-logplace) | yes | The places in the source that logged the warnings and the errors that the ring of recent lines holds, the one that logged last first. |
+| `log_places_left_out` | integer | yes | The places that did not fit, which logged before the others. |
+| `log_since_ms` | integer | no | The time of the first line that the ring holds, in milliseconds since 1970. The places count no line that came before it. Absent where the ring is empty. |
+| `uptime_seconds` | integer | yes | The seconds since the start. |
+| `version` | string | yes | The version of the server. |
+| `waits_for_restart` | array of string | yes | The settings whose change waits for a restart. |
+
 <a id="schema-defaultttlrow"></a>
 
 ### DefaultTtlRow
@@ -7397,6 +7459,22 @@ The answer of `GET /api/logs`.
 | `oldest_at_ms` | integer | no | The time of the oldest line that the ring holds, in milliseconds since 1970. Absent where the ring is empty. |
 | `reset` | boolean | yes | The cursor was of another run of the server, so the page is the newest lines. Drop the loaded lines and start again from `newer`. |
 | `stopped` | boolean | yes | The thread of the log ended in a panic, so no new line comes until a restart. |
+
+<a id="schema-logplace"></a>
+
+### LogPlace
+
+One place that logged a warning or an error, and how often.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `count` | integer | yes | How many lines of this place the ring holds. |
+| `file` | string | no | The source file, from the root of the repository. Absent for a line that came through the `log` crate, and in a build outside of a checkout, such as `cargo install --git`. |
+| `first_at_ms` | integer | yes | The time of the first of them, in milliseconds since 1970. |
+| `last_at_ms` | integer | yes | The time of the last of them, in milliseconds since 1970. |
+| `level` | [`LogLevel`](#schema-loglevel) | yes | `warn` or `error`. |
+| `line` | integer | no | The line in `file`. Absent where `file` is. |
+| `target` | string | yes | The part of the server, such as `tadoru::listeners`. |
 
 <a id="schema-login"></a>
 

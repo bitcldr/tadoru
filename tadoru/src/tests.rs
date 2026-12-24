@@ -3,6 +3,7 @@
 use super::*;
 use crate::host_name::host_name;
 use front::certificates;
+use std::net::SocketAddr;
 use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
@@ -2640,7 +2641,7 @@ fn test_reload(runtime: &tokio::runtime::Runtime, config_root: &std::path::Path)
         cache,
         queries: None,
         walking: std::sync::Mutex::default(),
-        metrics: std::sync::OnceLock::new(),
+        metrics: Arc::default(),
         serving: nothing_served(&clock),
         telemetry: std::sync::OnceLock::new(),
         auth: None,

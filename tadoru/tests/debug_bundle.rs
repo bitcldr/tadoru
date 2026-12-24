@@ -195,6 +195,145 @@ fn assert_no_marker(text: &str) {
     }
 }
 
+/// The answer of `GET path` on the socket of the server of `dir`, with no credential: the status and
+/// the body.
+fn asked(dir: &Path, path: &str) -> (u16, String) {
+    let stream = std::os::unix::net::UnixStream::connect(dir.join("run/api.sock"))
+        .expect("the socket answers");
+    stream.set_read_timeout(LIMIT).expect("a read timeout");
+    answered(stream, path)
+}
+
+/// How long a read of an answer waits.
+const LIMIT: Option<std::time::Duration> = Some(std::time::Duration::from_secs(60));
+
+/// The answer of `GET path` over `stream`: the status and the body.
+fn answered(mut stream: impl std::io::Read + std::io::Write, path: &str) -> (u16, String) {
+    // HTTP/1.0, so the answer comes in one piece.
+    write!(stream, "GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").expect("the request goes");
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).expect("the answer");
+    let (head, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
+    let status = head.split(' ').nth(1).and_then(|code| code.parse().ok());
+    (status.expect("a status"), body.to_owned())
+}
+
+/// A server with its metrics on, on the roots of `dir`, and the address of its metrics.
+fn measured(dir: &Path) -> (witness::Server, String) {
+    let listen = format!("127.0.0.1:{}", common::port());
+    let metrics = format!("127.0.0.1:{}", common::port());
+    std::fs::write(
+        dir.join("config/node.toml"),
+        format!(
+            "listen = [\"{listen}\"]\nmetrics_listen = \"{metrics}\"\nclock_grace_minutes = 0\n"
+        ),
+    )
+    .expect("node.toml can be written");
+    (witness::started_on(dir, 1, Some(&listen)).0, metrics)
+}
+
+/// The text of the warning that a start with no account logs, whose line also has a path of the state
+/// root.
+const NO_ACCOUNT: &str = "nobody can log in yet";
+
+/// The lines of `tadoru/src/main.rs` that start a warning with [`NO_ACCOUNT`].
+fn lines_of_no_account() -> Vec<u64> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    for (line, text) in (1..).zip(include_str!("../src/main.rs").lines()) {
+        if text.trim_start().starts_with("tracing::warn!(") {
+            start = line;
+        }
+        if text.contains(&format!("\"{NO_ACCOUNT}")) {
+            found.push(start);
+        }
+    }
+    assert!(!found.is_empty(), "the source has the warning");
+    found
+}
+
+/// The report of the server of `dir`, once it holds the place of the warning of [`NO_ACCOUNT`]. The log
+/// goes to the ring in its own thread, so the place can come after the socket answers.
+fn report_with_the_warning(dir: &Path) -> (String, Value) {
+    let lines = lines_of_no_account();
+    let began = std::time::Instant::now();
+    loop {
+        let (status, body) = asked(dir, "/api/debug-report");
+        assert_eq!(status, 200, "{body}");
+        let held: Value = serde_json::from_str(&body).expect("the report is JSON");
+        let places = held["log_places"].as_array().expect("a list");
+        if places.iter().any(|place| {
+            place["level"] == "warn"
+                && place["file"] == "tadoru/src/main.rs"
+                && place["line"]
+                    .as_u64()
+                    .is_some_and(|line| lines.contains(&line))
+                && place["count"] == 1
+        }) {
+            return (body, held);
+        }
+        assert!(began.elapsed().as_secs() < 30, "no place of it in {body}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// The names and the labels of the series of `text`, without their values.
+fn series(text: &str) -> BTreeSet<&str> {
+    text.lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| Some(line.rsplit_once(' ')?.0))
+        .collect()
+}
+
+/// The socket gives the report of the running server to the user of the server with no credential:
+/// the counters that `/metrics` serves, and the places of the warnings in the source, with no text and
+/// no path of their lines. The recent lines stay closed to it. Breaks: the handle of another recorder,
+/// the counters missing with the metrics on, no place.
+#[test]
+fn the_socket_serves_the_report_of_the_server() {
+    let dir = configured();
+    let (server, metrics) = measured(dir.path());
+    let (body, held) = report_with_the_warning(dir.path());
+    for hidden in [NO_ACCOUNT, "marker-data-"] {
+        assert!(!body.contains(hidden), "{hidden} is in {body}");
+    }
+    assert_eq!(held["version"], env!("CARGO_PKG_VERSION"));
+    let text = held["counters"]["text"].as_str().expect("the counters");
+    assert!(text.contains("# TYPE dns_"), "{text}");
+    assert_eq!(held["counters"]["cut"], json!(false));
+    // After the report, so each series of the report is there already.
+    let stream = std::net::TcpStream::connect(&metrics).expect("the metrics answer");
+    stream.set_read_timeout(LIMIT).expect("a read timeout");
+    let (status, scraped) = answered(stream, "/metrics");
+    assert_eq!(status, 200, "{scraped}");
+    let (reported, scraped) = (series(text), series(&scraped));
+    assert!(!reported.is_empty(), "{text}");
+    let absent: Vec<_> = reported.difference(&scraped).collect();
+    assert!(absent.is_empty(), "{absent:?}");
+    let places = held["log_places"].as_array().expect("a list");
+    for place in places {
+        let file = place["file"].as_str().expect("a file of the source");
+        assert!(
+            file.starts_with("tadoru/src/") || file.starts_with("crates/"),
+            "{file}"
+        );
+        assert!(place["line"].as_u64().is_some(), "{place}");
+        assert_no_marker(&place.to_string());
+    }
+    assert!(held["log_since_ms"].as_u64().is_some(), "{held}");
+    assert_eq!(asked(dir.path(), "/api/logs").0, 401);
+    let (status, body) = asked(dir.path(), "/api/debug-report?log_text=true");
+    assert_eq!(status, 400, "{body}");
+    stop(server);
+    // After the stop, which writes the last line, so the text and the path were there to hide.
+    let log = std::fs::read_to_string(dir.path().join("run-1.log")).expect("the log");
+    let warned = log.lines().find(|line| line.contains(NO_ACCOUNT));
+    assert!(
+        warned.is_some_and(|line| line.contains("marker-data-")),
+        "{log}"
+    );
+}
+
 /// The mode, the inode, the two times with their fractions, and the bytes.
 type Entry = (u32, u64, [i64; 4], Vec<u8>);
 
@@ -352,6 +491,7 @@ fn the_command_changes_no_root_and_opens_no_secret() {
         .collect();
     assert!(secrets.len() >= 2, "the key and the password: {secrets:?}");
 
+    Opens::wait_for_none(&[&config, &state]);
     let watch = Opens::of(&[&config, &state]);
     let (path, output) = report(dir.path(), "report.tar.gz");
     assert!(output.status.success(), "{}", said(&output));
@@ -424,6 +564,19 @@ impl Opens {
             folders.insert(watch, folder);
         }
         Self { queue, folders }
+    }
+
+    /// Wait until no program opened a file under `roots` for a while. A scanner of the machine opens
+    /// each new file a moment after its write, and that says nothing of the command.
+    fn wait_for_none(roots: &[&Path]) {
+        for _ in 0..40 {
+            let watch = Self::of(roots);
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if watch.seen().is_empty() {
+                return;
+            }
+        }
+        panic!("another program opens the files of the roots without an end");
     }
 
     /// The files, and not the folders, which a listing opens.

@@ -78,6 +78,6 @@ fn a_child_that_stops_with_a_held_read() {
     }
     assert_eq!(reads.in_flight(), 1, "the read never waited for the store");
     drop(entered);
-    crate::stop_runtime(runtime);
+    crate::stop_runtime(runtime, Default::default());
     drop(held);
 }

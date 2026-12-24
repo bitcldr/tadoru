@@ -423,7 +423,7 @@ fn envelope<'a>(
 }
 
 /// The octets of the JSON of `value`, counted and not kept.
-fn counted<T: Serialize>(value: &T) -> usize {
+pub(crate) fn counted<T: Serialize + ?Sized>(value: &T) -> usize {
     let mut count = Count(0);
     // A count writes infallibly.
     let _ = serde_json::to_writer(&mut count, value);

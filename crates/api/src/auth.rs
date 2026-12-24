@@ -371,6 +371,19 @@ pub async fn reader_or_socket(
     }
 }
 
+/// Who is calling, for a read that needs an operator and that may come from the socket.
+pub(crate) async fn operator_or_socket(
+    state: &ApiState,
+    headers: &HeaderMap,
+    local: FromSocket,
+    client: crate::guard::Client,
+    now: impl Fn() -> i64,
+) -> Result<Caller, Problem> {
+    let caller = reader_or_socket(state, headers, local, client, now).await?;
+    caller.may_read_as_operator()?;
+    Ok(caller)
+}
+
 /// Whether this request carries a credential at all, readable or not.
 ///
 /// The header being there is the caller's intent. A token this build cannot parse is a

@@ -42,6 +42,11 @@ impl Started {
     pub fn at(wall: SystemTime, monotonic: Instant) -> Self {
         Self { wall, monotonic }
     }
+
+    /// The seconds from the start to `now`, by the monotonic clock.
+    pub(crate) fn uptime(&self, now: Instant) -> u64 {
+        now.saturating_duration_since(self.monotonic).as_secs()
+    }
 }
 
 /// What the binary knows about itself, handed to the API once at the start.
@@ -80,9 +85,7 @@ impl Process {
             build: self.build.map(str::to_string),
             contract: crate::routes::CONTRACT_VERSION.to_string(),
             started_at: UnixSeconds::of(self.started.wall),
-            uptime_seconds: now
-                .saturating_duration_since(self.started.monotonic)
-                .as_secs(),
+            uptime_seconds: self.started.uptime(now),
             node: node
                 .name()
                 .or(self.host_name.as_deref())

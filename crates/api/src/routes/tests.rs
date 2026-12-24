@@ -1147,8 +1147,10 @@ async fn a_viewer_cannot_change_a_setting() {
 #[tokio::test]
 async fn every_protected_row_answers_401_with_no_credential() {
     let (_dir, state, _manager, _) = crate::testing::served();
-    let router = crate::testing::router(state, crate::Door::Api);
+    let doors = [crate::Door::Api, crate::Door::Socket]
+        .map(|door| crate::testing::router(state.clone(), door));
     for route in crate::guard::ROUTES {
+        let router = &doors[usize::from(route.socket_alone)];
         let path: String = route
             .path
             .split('/')
@@ -1169,7 +1171,7 @@ async fn every_protected_row_answers_401_with_no_credential() {
                 left: if route.body > 0 { 16 } else { 0 },
             }))
             .unwrap();
-        let (status, body) = call(&router, request).await;
+        let (status, body) = call(router, request).await;
         if route.needs == crate::guard::Needs::Open {
             assert_ne!(status, StatusCode::UNAUTHORIZED, "{} {path}", route.method);
         } else {
@@ -1540,7 +1542,8 @@ async fn a_dead_cookie_stands_in_the_way_of_no_open_route() {
 }
 
 /// Over TCP only the role counts: every route that takes the socket's word answers 401 on a
-/// TCP door with no credential, even with the word of the kernel in the request.
+/// TCP door with no credential, even with the word of the kernel in the request. A route of the
+/// socket alone is not there.
 #[tokio::test]
 async fn the_socket_word_counts_for_nothing_over_tcp() {
     let (_dir, state, _manager, _) = crate::testing::served();
@@ -1563,12 +1566,11 @@ async fn the_socket_word_counts_for_nothing_over_tcp() {
                 pid: None,
             });
             let (status, body) = call(&router, request).await;
-            assert_eq!(
-                status,
-                StatusCode::UNAUTHORIZED,
-                "{door:?} {} {path}: {body}",
-                route.method
-            );
+            let refused = match route.socket_alone {
+                true => StatusCode::NOT_FOUND,
+                false => StatusCode::UNAUTHORIZED,
+            };
+            assert_eq!(status, refused, "{door:?} {} {path}: {body}", route.method);
         }
     }
 }

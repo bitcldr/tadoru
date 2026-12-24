@@ -4172,6 +4172,19 @@ that reads less than about 47 KiB a second can lose a full page. A slow link, or
 front of a door, can cause it. Ask for fewer lines with `limit`. At `debug`, the log says `a body was not taken within its
 deadline` for each such connection.
 
+## A read of the debug report that is refused
+
+`GET /api/debug-report` gives what a report of a bug needs of the running server:
+
+| What you see | Why | What to do |
+| --- | --- | --- |
+| `404` | The request came over `console_listen` or `api_listen` | Ask on the API socket |
+| `401` on the socket | The caller is not root and not the user of the server, and sent no credential. Or the credential that it sent is not known | Run the command as root, or send a token |
+| `403`, `... is a viewer, and this needs admin or operator` | The counters name upstreams, zones and groups | Read it with an operator or an admin |
+| `400`, `this route takes no query parameter` | The path has a query | Send the path alone |
+| `429 debug-report-busy`, with `Retry-After: 1` | Another read runs already, for the whole server | Try again a second later |
+| `503 debug-report-unavailable` | The connection cannot watch the delivery of the answer | Read `/metrics` and the log of the service |
+
 ## A forwarded suffix that answers nothing
 
 Every name under one suffix answers SERVFAIL, and the rest of DNS works. The destination of that

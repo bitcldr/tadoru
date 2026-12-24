@@ -128,6 +128,28 @@ addresses of clients and the paths of files.
 
 [API Reference](api.md) gives each parameter and the fields of the answer.
 
+## Read what a report of a bug needs
+
+`GET /api/debug-report` gives the version, the counters and the places of the warnings and errors in
+one answer. The API socket alone serves it, to an operator, to an admin, and to root or the user of
+the server with no credential.
+
+```bash
+sudo curl -s --unix-socket /run/tadoru/api.sock http://localhost/api/debug-report
+```
+
+- `counters.text` is what `/metrics` serves, and no connection to `metrics_listen` is necessary. It
+  is absent where `metrics_listen` is off since the start, or where its address did not bind.
+- `log_places` groups the warnings and the errors of the ring by the line of the source that logged
+  them, with a count and the first and the last time. It holds no text of a line. In a build by
+  `cargo install --git`, no place has a file, and one place holds all the lines of one part.
+- `log_since_ms` is the time of the first line that the ring holds. The places count no line that
+  came before it. Where the clock went back, a place can have an earlier time.
+- An answer has 30 seconds. Where bytes of it still wait for the client then, the server drops them
+  and closes the connection. An answer that fits in the buffers of the socket does not wait.
+- One read runs at a time for the whole server. A second gets `429 debug-report-busy`, with
+  `Retry-After: 1`.
+
 ## The log file
 
 Set `log_file_days` in `node.toml` to a number of days, from 1 to 365. The server then writes the

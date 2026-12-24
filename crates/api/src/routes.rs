@@ -115,7 +115,16 @@ pub use vocabulary::{
     RevisionOrigin, RevisionState, SearchEffect, SourceAction, SourceReportState,
 };
 
-/// Every route under `/api`.
+/// The routes under `/api` of `door`: those of every door, and on the socket the ones that it alone
+/// serves.
+pub(crate) fn router_of(door: crate::Door) -> Router<ApiState> {
+    match door {
+        crate::Door::Socket => router().route("/debug-report", get(crate::debug_report::read)),
+        crate::Door::Api | crate::Door::Console => router(),
+    }
+}
+
+/// The routes under `/api` that every door serves.
 pub fn router() -> Router<ApiState> {
     let router = Router::new()
         .route("/health", get(health::health))
@@ -306,6 +315,7 @@ const OTHER_PATHS: &[&str] = &[
     "/api/stats/top-blocked",
     "/api/stats/latency",
     "/api/logs",
+    crate::debug_report::PATH,
     "/api/blocking/catalog",
     "/api/forwarders/catalog",
     "/api/blocking/sources",
@@ -1253,6 +1263,7 @@ pub(crate) fn now_seconds() -> i64 {
         stats::top_blocked,
         stats::latency,
         crate::logs::route::logs,
+        crate::debug_report::read,
         crate::info::read,
         crate::search::search,
         crate::cache::browse,

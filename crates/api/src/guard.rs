@@ -248,6 +248,8 @@ pub struct Route {
     /// that a command of the command line needs. Over TCP only the role counts. A row changes with
     /// the check of its handler, in the same commit.
     pub socket: bool,
+    /// Whether the socket alone serves the route, so that a door of the network answers 404.
+    pub socket_alone: bool,
     /// The most body, in bytes, that the route reads. Zero for a route that reads none.
     pub body: usize,
     /// Whether the body holds a secret. The guard then takes the budget of the whole limit first,
@@ -286,6 +288,20 @@ const fn read(path: &'static str, needs: Needs, socket: bool) -> Route {
         path,
         needs,
         socket,
+        socket_alone: false,
+        body: 0,
+        wiped: false,
+    }
+}
+
+/// A read that the router of the socket alone has.
+const fn socket_read(path: &'static str, needs: Needs) -> Route {
+    Route {
+        method: Method::GET,
+        path,
+        needs,
+        socket: true,
+        socket_alone: true,
         body: 0,
         wiped: false,
     }
@@ -303,6 +319,7 @@ const fn change(
         path,
         needs,
         socket,
+        socket_alone: false,
         body,
         wiped: false,
     }
@@ -321,6 +338,7 @@ const fn secret_change(
         path,
         needs,
         socket,
+        socket_alone: false,
         body,
         wiped: true,
     }
@@ -370,6 +388,9 @@ pub const ROUTES: &[Route] = &[
     // The recent lines of the log hold the names of accounts, the addresses of clients and the
     // paths of files, so they need an operator, and the socket's word proves nobody.
     read("/api/logs", Needs::Operator, false),
+    // The counters and the places of the warnings and errors, for `tadoru debug-bundle`. No door of the
+    // network has it, because the counters name upstreams, zones and groups.
+    socket_read(crate::debug_report::PATH, Needs::Operator),
     read("/api/info", Needs::Viewer, false),
     read("/api/session", Needs::Own, false),
     read("/api/tokens", Needs::Own, false),
@@ -757,6 +778,7 @@ pub fn row(method: &Method, template: &str) -> Option<&'static Route> {
             path: "/api/door",
             needs: Needs::Open,
             socket: false,
+            socket_alone: false,
             body: 0,
             wiped: false,
         });
@@ -1390,12 +1412,14 @@ impl utoipa::Modify for TheGuardAnswers {
             let Some(operation) = operation else {
                 continue;
             };
-            add(
-                &mut operation.responses,
-                "400",
-                "On a TCP door, a proxy of `api_trust` named no single client in its header \
-                 (`proxy-header`). This comes before every other answer",
-            );
+            if !route.socket_alone {
+                add(
+                    &mut operation.responses,
+                    "400",
+                    "On a TCP door, a proxy of `api_trust` named no single client in its header \
+                     (`proxy-header`). This comes before every other answer",
+                );
+            }
             if route.body > 0 {
                 let limit = if route.body % (1024 * 1024) == 0 {
                     format!("{} MiB", route.body / (1024 * 1024))

@@ -29,13 +29,16 @@ mod hooks;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{Hold, Seen};
 mod page;
+mod places;
 mod read;
 pub(crate) mod route;
 mod watch;
+pub(crate) use page::counted;
 pub use page::{
     CursorParameter, LogLevel, LogLine, LogPage, LogsQuery, LogsQueryError, Miscounted, PAGE_BYTES,
     Paged, TimeParameter, decode, page,
 };
+pub use places::{LogPlace, Placed};
 pub use read::{Anchor, Cursor, Limit, Query, Snapshot, Source, Text};
 pub use route::Served;
 #[cfg(all(test, debug_assertions))]

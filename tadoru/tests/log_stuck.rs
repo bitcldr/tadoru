@@ -609,6 +609,50 @@ fn one_signal_that_the_collector_reads_first_is_no_second_one() {
     );
 }
 
+/// A stop closes the port of the metrics with the runtime, while the process still runs: the start is
+/// held once its first revision serves, and a scrape answers. Then SIGTERM comes, and the stop is held
+/// after its runtime, where nothing listens on the port. Break: a thread of the metrics that the stop
+/// does not end.
+#[cfg(debug_assertions)]
+#[test]
+fn the_stop_closes_the_port_of_the_metrics() {
+    let (dir, listen) = data_dir();
+    let metrics = format!("127.0.0.1:{}", common::port());
+    std::fs::write(
+        dir.path().join("config/node.toml"),
+        format!(
+            "listen = [\"{listen}\"]\nmetrics_listen = \"{metrics}\"\nclock_grace_minutes = 0\n"
+        ),
+    )
+    .expect("node.toml can be written");
+    let (mut server, path) =
+        spawned_marked(dir.path(), &["HOLD_AFTER_SERVE", "HOLD_AFTER_RUNTIME"]);
+    assert!(
+        appeared(&path("HOLD_AFTER_SERVE")),
+        "the start was not held: {}",
+        errors(dir.path())
+    );
+    let mut stream = std::net::TcpStream::connect(&metrics).expect("the metrics listen");
+    let limit = Some(Duration::from_secs(30));
+    stream.set_read_timeout(limit).expect("a read timeout");
+    write!(stream, "GET /metrics HTTP/1.0\r\nHost: localhost\r\n\r\n").expect("the request goes");
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).expect("the answer");
+    assert!(answer.starts_with("HTTP/1.0 200"), "{answer}");
+    terminated(&server);
+    std::fs::remove_file(path("HOLD_AFTER_SERVE")).expect("the hold of the start goes");
+    assert!(
+        appeared(&path("HOLD_AFTER_RUNTIME")),
+        "the stop did not begin: {}",
+        errors(dir.path())
+    );
+    std::net::TcpListener::bind(&metrics).expect("the port is free");
+    assert!(server.0.try_wait().expect("a status").is_none());
+    std::fs::remove_file(path("HOLD_AFTER_RUNTIME")).expect("the hold of the stop goes");
+    let status = ended(&mut server, STOP);
+    assert_eq!(status.and_then(|status| status.code()), Some(0));
+}
+
 /// A second signal that comes while the collector of the signals is held before its first read ends
 /// the stop once the collector goes on: the warning, and status 1. The start is held before its
 /// replay. The first SIGTERM comes, the start goes on, its look reads that signal, and its stop

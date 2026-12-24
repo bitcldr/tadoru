@@ -33,6 +33,11 @@ pub struct Served {
 }
 
 impl Served {
+    /// The end of the ring that this route reads.
+    pub(crate) fn reader(&self) -> Reader {
+        self.reader.clone()
+    }
+
     /// The most reads of the ring at once, for the whole server.
     pub const READS: usize = 2;
 
@@ -68,10 +73,10 @@ impl AsRef<[u8]> for Page {
 /// starts, and the end of the handler takes it back where it is still there. One lock decides who
 /// has it, so no read runs without its permit, and a read that was cancelled in the queue holds
 /// none.
-type Handoff = Arc<Mutex<Option<OwnedSemaphorePermit>>>;
+pub(crate) type Handoff = Arc<Mutex<Option<OwnedSemaphorePermit>>>;
 
 /// Take the permit out of `handoff`, whichever side asks.
-fn take(handoff: &Handoff) -> Option<OwnedSemaphorePermit> {
+pub(crate) fn take(handoff: &Handoff) -> Option<OwnedSemaphorePermit> {
     handoff
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -82,12 +87,12 @@ fn take(handoff: &Handoff) -> Option<OwnedSemaphorePermit> {
 /// or when the handler is dropped, aborts a task that has not started and gives the permit back
 /// where the task has not taken it. A task that runs goes on to its end, and its page drops with
 /// the result that nobody takes.
-struct Reading {
-    task: tokio::task::JoinHandle<Built>,
-    handoff: Handoff,
+pub(crate) struct Reading<T> {
+    pub(crate) task: tokio::task::JoinHandle<T>,
+    pub(crate) handoff: Handoff,
 }
 
-impl Drop for Reading {
+impl<T> Drop for Reading<T> {
     fn drop(&mut self) {
         self.task.abort();
         drop(take(&self.handoff));

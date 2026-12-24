@@ -1290,6 +1290,21 @@ fn the_socket_counts_for_viewer_and_operator_rows_and_the_secret_changes() {
     );
 }
 
+/// One route is on the socket alone, and the word of the kernel counts for it. Break: the field set on
+/// another row.
+#[test]
+fn the_debug_report_alone_is_on_the_socket_alone() {
+    let alone: Vec<_> = ROUTES
+        .iter()
+        .filter(|route| route.socket_alone)
+        .map(|route| (&route.method, route.path, route.needs, route.socket))
+        .collect();
+    assert_eq!(
+        alone,
+        [(&Method::GET, "/api/debug-report", Needs::Operator, true)]
+    );
+}
+
 /// The bodies of two rows alone go through the wiped path: the change of the PKCS #12 file and its
 /// password, at 16 KiB, and the `POST` of a TSIG key, at 4 KiB, whose bodies hold a secret. Break:
 /// set `wiped` on another row, or take it from one of these.

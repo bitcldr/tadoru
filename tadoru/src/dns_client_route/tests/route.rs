@@ -86,6 +86,7 @@ fn operator_state(dir: &Path, control: DnsClientControl) -> api::ApiState {
         expiry: None,
         lifted: Arc::default(),
         anchors: None,
+        debug_report: None,
         certificates: None,
         discovery: None,
         secrets: None,

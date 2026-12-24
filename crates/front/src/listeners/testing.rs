@@ -188,6 +188,7 @@ pub fn api_state() -> (tempfile::TempDir, api::ApiState) {
         checking: Arc::new(tokio::sync::Semaphore::new(api::CHECKING_AT_ONCE)),
         looking: Arc::new(tokio::sync::Semaphore::new(api::LOOKING_AT_ONCE)),
         hashing: Arc::new(tokio::sync::Semaphore::new(api::HASHING_AT_ONCE)),
+        debug_report: None,
         comparing: Arc::new(tokio::sync::Semaphore::new(
             api::difference::COMPARING_AT_ONCE,
         )),
@@ -301,7 +302,7 @@ pub async fn read_server(
         .map(|(answer, leaf)| (answer.status(), leaf))
 }
 
-/// The head of the answer of a door at `address` to a GET of `path` with a token, and the
+/// The head of the answer of a door at `address` to a GET of `path` with [`TOKEN`], and the
 /// leaf that the door showed.
 pub async fn read_path(
     address: SocketAddr,
@@ -310,11 +311,29 @@ pub async fn read_path(
     http::Response<hyper::body::Incoming>,
     rustls::pki_types::CertificateDer<'static>,
 )> {
+    read_with(address, http::Method::GET, path, Some(TOKEN)).await
+}
+
+/// What [`read_path`] gives, with `token` or with no credential.
+pub async fn read_with(
+    address: SocketAddr,
+    method: http::Method,
+    path: &str,
+    token: Option<&str>,
+) -> Option<(
+    http::Response<hyper::body::Incoming>,
+    rustls::pki_types::CertificateDer<'static>,
+)> {
     let stream = door_connection(address).await?;
     let leaf = stream.get_ref().1.peer_certificates()?.first()?.clone();
-    let request = http::Request::get(path)
-        .header("host", "dns.example.test")
-        .header("authorization", format!("Bearer {TOKEN}"))
+    let mut request = http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "dns.example.test");
+    if let Some(token) = token {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    let request = request
         .body(http_body_util::Empty::<bytes::Bytes>::new())
         .unwrap();
     let asked = async {
