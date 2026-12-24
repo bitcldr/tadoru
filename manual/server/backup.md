@@ -373,8 +373,10 @@ then says that values of unknown redactions can come back, and goes on. The serv
 empty list. A file of that name with no mark goes at the next run with `--yes` or the next start.
 
 A build before this one does not read the mark of this build. It refuses it as the mark of another
-archive, before it changes a file of the restore. So finish a restore with this build, or a later
-one, and do not go back to an older build while the mark stands.
+archive, before it places a file of the restore. It still stages the archive and removes the stale
+`.restore-stage-*` folders first, and it does not look for its archive in them. So finish a restore
+with this build, or a later one, and do not run an older build on a state root whose restore did
+not finish. Keep no archive inside a `.restore-stage-*` folder.
 
 Where the restored configuration keeps the query log in memory, or `telemetry.place` does not read,
 the restore leaves the whole tree in the archive, and the tree here stays.

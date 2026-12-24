@@ -241,12 +241,25 @@ fn a_restore_refused_before_its_mark_prints_no_line_of_the_query_log() {
         };
         let (dir, roots, archive) = archived_with(case == "a stub");
         if case == "no mark" {
-            let partial = Path::new(state::backup::UNFINISHED).with_extension("partial");
-            std::fs::create_dir(roots.state.path.join(partial)).unwrap();
+            // A directory at the temporary of the mark, made after the run removed a leftover
+            // temporary at its start, so the write of the mark fails.
+            let partial = roots
+                .state
+                .path
+                .join(Path::new(state::backup::UNFINISHED).with_extension("partial"));
+            let mut made = Some(partial);
+            let run: Box<dyn FnMut()> = Box::new(move || {
+                if let Some(partial) = made.take() {
+                    std::fs::create_dir(partial).unwrap();
+                }
+            });
+            crate::cli::restore::RESTORE_RUNS_AT
+                .with(|at| *at.borrow_mut() = Some(("after the preflight", run)));
         }
         let report = Shared::default();
         let refused = restore_reporting(&roots, &archive, None, true, "0.1.0", &mut report.clone())
             .unwrap_err();
+        crate::cli::restore::RESTORE_RUNS_AT.with(|at| *at.borrow_mut() = None);
         let said = report.text(dir.path());
         assert_eq!(
             said.lines().collect::<Vec<_>>(),

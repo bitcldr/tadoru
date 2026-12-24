@@ -74,7 +74,8 @@ sqlite-base = { workspace = true, features = ["test-support"] }
 # The hooks and the fixtures of the query log that the tests of the backup set.
 query-log = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
-# The count of the allocations of the check of the names of an archive (`archive_names_memory`).
+# The count of the allocations of the check of the names of an archive (`archive_names_memory`),
+# and the peak of the reader of the mark of a restore (`mark_memory`).
 dhat.workspace = true
 # The tests of the metrics of the serial witness read what a write records, as `/metrics` serves it.
 metrics-exporter-prometheus.workspace = true

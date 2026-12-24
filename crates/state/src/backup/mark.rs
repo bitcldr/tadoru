@@ -41,6 +41,27 @@ const LIST_MOST_BYTES: u64 = 44_739_244;
 /// the rest, which holds the path of the archive twice at most and short lines. Every mark that a build wrote fits, and a longer one is an error, not a cut mark.
 pub(super) const MOST_BYTES: u64 = MAX_MANIFEST_BYTES + LIST_MOST_BYTES + 64 * 1024;
 
+/// The most names of the sealed line of a mark: a run seals only entries of its manifest, and each
+/// entry takes at least 51 bytes of the JSON of a manifest, which a restore reads to
+/// [`MAX_MANIFEST_BYTES`].
+pub(super) const SEALED_MOST_NAMES: u64 = MAX_MANIFEST_BYTES / 51;
+
+/// The names of the sealed line `list`, where it parses and is no longer than a manifest can make
+/// it: at most [`MAX_MANIFEST_BYTES`] bytes and [`SEALED_MOST_NAMES`] names, which its quotes
+/// count before any name is made. A damaged line of many short names takes no memory past it.
+fn sealed_names(list: &str) -> Option<Vec<String>> {
+    let (mut quotes, mut escaped) = (0_u64, false);
+    for byte in list.bytes() {
+        (quotes, escaped) = match (escaped, byte) {
+            (false, b'\\') => (quotes, true),
+            (false, b'"') => (quotes.saturating_add(1), false),
+            _ => (quotes, false),
+        };
+    }
+    let fits = list.len() as u64 <= MAX_MANIFEST_BYTES && quotes / 2 <= SEALED_MOST_NAMES;
+    fits.then(|| serde_json::from_str(list).ok()).flatten()
+}
+
 /// The mark of a restore that did not finish, read once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
@@ -95,10 +116,21 @@ impl Mark {
             .take(MOST_BYTES.saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(|error| unread(error.to_string()))?;
+        // A mark of the fourth form that does not read gives the one way on, also where it is too
+        // long or is no text.
+        let fourth = bytes.starts_with(TAG.as_bytes());
         if bytes.len() as u64 > MOST_BYTES {
-            return Err(unread(format!("it holds more than {MOST_BYTES} bytes")));
+            let why = format!("it holds more than {MOST_BYTES} bytes");
+            return Err(match fourth {
+                true => damaged(&shown, &why),
+                false => unread(why),
+            });
         }
-        let text = String::from_utf8(bytes).map_err(|_| unread(String::from("it is no text")))?;
+        let text = String::from_utf8(bytes).map_err(|_| match fourth {
+            true => damaged(&shown, "it is no text"),
+            false => unread(String::from("it is no text")),
+        })?;
+        super::kept_list::reached("the mark read");
         Self::parsed(&text, &shown).map(Some)
     }
 
@@ -112,7 +144,7 @@ impl Mark {
         let sealed = lines
             .next()
             .and_then(|line| line.strip_prefix(SEALED))
-            .and_then(|list| serde_json::from_str(list).ok());
+            .and_then(sealed_names);
         let node = text
             .lines()
             .nth(2)
@@ -135,42 +167,60 @@ impl Mark {
         })
     }
 
-    /// The mark of the fourth form whose text after [`TAG`] is `rest`, line by line.
+    /// The mark of the fourth form whose text after [`TAG`] is `rest`, line by line. It takes only
+    /// what [`mark_unfinished_holding`] writes: seven whole lines, each in its place, a node line of
+    /// a value that it knows, a list of the redactions that reads, an absolute path of at most 4,096
+    /// bytes with no NUL or `absent`, the line for a person, and a line of advice that is not empty
+    /// and holds no control character, with the last line break and nothing after it. The words of
+    /// the advice are not compared, so a later build that words it otherwise still reads the mark.
+    /// It reads the seven lines one by one and refuses an eighth, with no list of the lines made.
     fn fourth(rest: &str, shown: &Path) -> Result<Self, StoreError> {
-        let unread = |why: &str| {
-            StoreError::failed(
-                "reading the mark a restore left",
-                &Message(format!("{} does not read: {why}", shown.display())),
-            )
+        let unread = |why: &str| damaged(shown, why);
+        let mut lines = rest
+            .strip_suffix('\n')
+            .ok_or_else(|| unread("it ends with no line break"))?
+            .split('\n');
+        let mut next = || {
+            lines
+                .next()
+                .ok_or_else(|| unread("it does not hold the seven lines of its form"))
         };
-        let mut lines = rest.split('\n');
-        let fingerprint = lines
-            .next()
-            .filter(|fingerprint| is_fingerprint(fingerprint))
-            .ok_or_else(|| unread("its first line names no archive"))?;
-        let sealed = lines
-            .next()
-            .and_then(|line| line.strip_prefix(SEALED))
-            .and_then(|list| serde_json::from_str(list).ok())
+        let (fingerprint, sealed, node, list) = (next()?, next()?, next()?, next()?);
+        let (archive, person, advice) = (next()?, next()?, next()?);
+        if lines.next().is_some() {
+            return Err(unread("it holds more than the seven lines of its form"));
+        }
+        if !is_fingerprint(fingerprint) {
+            return Err(unread("its first line names no archive"));
+        }
+        let sealed = sealed
+            .strip_prefix(SEALED)
+            .and_then(sealed_names)
             .ok_or_else(|| unread("its line of the sealed files does not read"))?;
-        let node = lines
-            .next()
-            .and_then(|line| line.strip_prefix(super::node_witness::NODE_WITNESS))
-            .ok_or_else(|| unread("it has no line of the witness of the node"))?;
-        let list = lines
-            .next()
-            .and_then(|line| line.strip_prefix(KEPT))
+        let node = node
+            .strip_prefix(super::node_witness::NODE_WITNESS)
+            .filter(|value| known_node(value))
+            .ok_or_else(|| unread("its line of the witness of the node does not read"))?;
+        let list = list
+            .strip_prefix(KEPT)
             .and_then(MarkList::of)
             .ok_or_else(|| unread("its line of the list of the redactions does not read"))?;
-        let hint = lines
-            .next()
-            .and_then(|line| line.strip_prefix(ARCHIVE))
+        let hint = archive
+            .strip_prefix(ARCHIVE)
             .and_then(archive_hint)
             .ok_or_else(|| unread("its line of the archive does not read"))?;
-        lines
-            .next()
-            .filter(|line| line.starts_with("A restore of "))
-            .ok_or_else(|| unread("it has no line that names the archive for a person"))?;
+        let whole_person = person
+            .strip_prefix("A restore of ")
+            .and_then(|line| line.strip_suffix(" started and did not finish."))
+            .is_some_and(|shown| !shown.chars().any(char::is_control));
+        if !whole_person {
+            return Err(unread(
+                "its line that names the archive for a person does not read",
+            ));
+        }
+        if advice.is_empty() || advice.chars().any(char::is_control) {
+            return Err(unread("its line of advice does not read"));
+        }
         Ok(Self {
             fingerprint: fingerprint.to_owned(),
             sealed: Some(sealed),
@@ -201,6 +251,44 @@ impl Mark {
     /// whose list is the file beside it.
     pub fn list(&self) -> Option<&MarkList> {
         self.list.as_ref()
+    }
+
+    /// The list of a mark of the fourth form, moved out of the mark.
+    pub fn into_list(self) -> Option<MarkList> {
+        self.list
+    }
+}
+
+/// The advice that this build writes as the last line of a mark of the fourth form. The reader does
+/// not compare it.
+pub(super) const ADVICE: &str = "Run the same archive again to finish it, with the passphrase file of the first \
+                      run where it had one. This server will not serve until it is gone. A build \
+                      older than the one that wrote this mark refuses it: finish it with this \
+                      build or a later one.";
+
+/// What a refusal says of a mark of the fourth form that does not read, with the way on.
+pub(super) const DAMAGED: &str = "Nothing was replaced. Keep the server stopped. Put back a copy of \
+                                  the mark if you have one, else move the state root aside and \
+                                  restore into an empty one.";
+
+/// The refusal of a mark of the fourth form at `shown` that does not read for `why`.
+fn damaged(shown: &Path, why: &str) -> StoreError {
+    StoreError::failed(
+        "reading the mark a restore left",
+        &Message(format!(
+            "{} does not read: {why}. {DAMAGED}",
+            shown.display()
+        )),
+    )
+}
+
+/// Whether `value` is a value of the node line that [`super::node_witness::line`] writes.
+fn known_node(value: &str) -> bool {
+    match value {
+        "first start" | "unknown" => true,
+        _ => value
+            .strip_prefix("since ")
+            .is_some_and(|at| at.parse::<i64>().is_ok()),
     }
 }
 /// The start of line 4 of a mark of the newer form, which holds its list of the redactions.
@@ -254,6 +342,9 @@ impl MarkList {
                 let list = base64::engine::general_purpose::STANDARD
                     .decode(encoded)
                     .ok()?;
+                // A list that a run read is a whole list of the form of the old file, never empty:
+                // `given up` is the one way to say that no list is there.
+                super::kept_list::framed(&list).ok()?;
                 Some(Self::By {
                     compared: compared.to_owned(),
                     list,
@@ -286,8 +377,9 @@ fn archive_line(archive: &Path) -> String {
     }
 }
 
-/// The hint of line 5 from its text after [`ARCHIVE`]: `Some(None)` for `absent` or a path that
-/// is not absolute, and `None` where the line does not read.
+/// The hint of line 5 from its text after [`ARCHIVE`]: `Some(None)` for `absent`, and `None` where
+/// the line does not read, also for a path that the writer cannot make: one that is not absolute,
+/// that is longer than [`PATH_MOST_BYTES`], or that holds a NUL.
 fn archive_hint(value: &str) -> Option<Option<PathBuf>> {
     use base64::Engine as _;
     use std::os::unix::ffi::OsStringExt as _;
@@ -300,14 +392,24 @@ fn archive_hint(value: &str) -> Option<Option<PathBuf>> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(value)
         .ok()?;
+    if bytes.len() > PATH_MOST_BYTES || bytes.contains(&0) {
+        return None;
+    }
     let path = PathBuf::from(std::ffi::OsString::from_vec(bytes));
-    Some(path.is_absolute().then_some(path))
+    path.is_absolute().then_some(Some(path))
 }
 
-/// The path of `archive` for a person, cut to its first [`PATH_MOST_BYTES`] bytes on the boundary
-/// of a character, with `...` where it was cut.
+/// The path of `archive` for a person, with each control character escaped, so the line is one
+/// line and the reader can check it whole, and cut to its first [`PATH_MOST_BYTES`] bytes on the
+/// boundary of a character, with `...` where it was cut.
 fn shown_archive(archive: &Path) -> String {
-    let shown = archive.display().to_string();
+    let mut shown = String::new();
+    for letter in archive.display().to_string().chars() {
+        match letter.is_control() {
+            true => shown.extend(letter.escape_default()),
+            false => shown.push(letter),
+        }
+    }
     if shown.len() <= PATH_MOST_BYTES {
         return shown;
     }
@@ -376,10 +478,7 @@ pub fn mark_unfinished_holding(
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
     let text = format!(
-        "{TAG}{}\n{SEALED}{}\n{}\n{}\n{}\nA restore of {} started and did not finish.\nRun the \
-         same archive again to finish it, with the passphrase file of the first run where it had \
-         one. This server will not serve until it is gone. A build older than the one that wrote \
-         this mark refuses it: finish it with this build or a later one.\n",
+        "{TAG}{}\n{SEALED}{}\n{}\n{}\n{}\nA restore of {} started and did not finish.\n{ADVICE}\n",
         fingerprint(manifest),
         serde_json::to_string(&sealed).unwrap_or_default(),
         super::node_witness::line(node),
@@ -436,6 +535,7 @@ fn written(root: &PinnedRoot, text: &str) -> Result<(), StoreError> {
         .and_then(|()| fresh.sync_all())
         .map_err(|error| StoreError::failed("marking a restore as started", &error))?;
     drop(fresh);
+    super::hooks::stops::abort_at("mark:partial");
     rustix::fs::renameat(
         root.handle(),
         partial.as_os_str(),
@@ -448,7 +548,34 @@ fn written(root: &PinnedRoot, text: &str) -> Result<(), StoreError> {
         .and_then(|()| rustix::fs::fsync(root.handle()))
         .map_err(|error| failed_at("marking a restore as started", &shown, error))?;
     super::kept_list::reached("the mark synced");
+    super::hooks::stops::abort_at("mark:synced");
     Ok(())
+}
+
+/// Remove a temporary of the mark, `restore-unfinished.partial`, that a run left where it stopped
+/// before its rename, and sync the root where one went. The mark and the lists stay. It holds the
+/// list of the redactions and the path of an archive, and its room counts against a run again, so a
+/// restore removes it before its checks of room, under its claim, and a start removes it too.
+/// Whether one stood.
+///
+/// # Errors
+///
+/// Where the removal or the sync fails.
+pub fn partial_removed(root: &PinnedRoot) -> Result<bool, StoreError> {
+    let partial = Path::new(UNFINISHED).with_extension("partial");
+    let shown = root.path().join(&partial);
+    match rustix::fs::unlinkat(
+        root.handle(),
+        partial.as_os_str(),
+        rustix::fs::AtFlags::empty(),
+    ) {
+        Ok(()) => {}
+        Err(rustix::io::Errno::NOENT) => return Ok(false),
+        Err(error) => return Err(failed_at("removing a leftover mark", &shown, error)),
+    }
+    rustix::fs::fsync(root.handle())
+        .map_err(|error| failed_at("removing a leftover mark", &shown, error))?;
+    Ok(true)
 }
 
 /// Refuse when a mark from a different archive is there, or from a run of this archive that
@@ -470,57 +597,74 @@ pub fn mark_allows(
     manifest: &Manifest,
     sealed: &[PathBuf],
 ) -> Result<(), StoreError> {
-    let shown = unfinished_path(root.path());
-    let Some(mark) = Mark::read(root)? else {
-        return Ok(());
-    };
-    let held = mark.fingerprint();
-    if held == fingerprint(manifest) {
-        // `None` for a mark of a build before the rule, which has no such line, or one that does
-        // not read: it names no file, so only a run that seals none finishes it.
-        let sealed_then = mark.sealed.as_ref();
-        let fewer: Vec<&PathBuf> = sealed
-            .iter()
-            .filter(|path| {
-                !sealed_then
-                    .into_iter()
-                    .flatten()
-                    .any(|then| Path::new(then) == path.as_path())
-            })
-            .collect();
-        let Some(first) = fewer.first() else {
-            return Ok(());
-        };
-        // A mark of an older build cannot say whether its run had the passphrase, so the way out is
-        // a run that opens every file. Review found the text of a new mark here.
-        let way_out = match sealed_then {
-            Some(_) => "Run it again with the passphrase file of the first run",
-            None => {
-                "The mark comes from an older build, which did not note which files its run \
+    match Mark::read(root)? {
+        Some(mark) => mark.allows(root, manifest, sealed),
+        None => Ok(()),
+    }
+}
+
+impl Mark {
+    /// [`mark_allows`] with this mark, read already, of the state root `root`.
+    ///
+    /// # Errors
+    ///
+    /// As [`mark_allows`].
+    pub fn allows(
+        &self,
+        root: &PinnedRoot,
+        manifest: &Manifest,
+        sealed: &[PathBuf],
+    ) -> Result<(), StoreError> {
+        let shown = unfinished_path(root.path());
+        let mark = self;
+        let held = mark.fingerprint();
+        if held == fingerprint(manifest) {
+            // `None` for a mark of a build before the rule, which has no such line, or one that does
+            // not read: it names no file, so only a run that seals none finishes it.
+            let sealed_then = mark.sealed.as_ref();
+            let fewer: Vec<&PathBuf> = sealed
+                .iter()
+                .filter(|path| {
+                    !sealed_then
+                        .into_iter()
+                        .flatten()
+                        .any(|then| Path::new(then) == path.as_path())
+                })
+                .collect();
+            let Some(first) = fewer.first() else {
+                return Ok(());
+            };
+            // A mark of an older build cannot say whether its run had the passphrase, so the way out is
+            // a run that opens every file. Review found the text of a new mark here.
+            let way_out = match sealed_then {
+                Some(_) => "Run it again with the passphrase file of the first run",
+                None => {
+                    "The mark comes from an older build, which did not note which files its run \
                  restored, so only a run that opens them all finishes it. Run it again with the \
                  passphrase file of the archive"
-            }
-        };
-        return Err(StoreError::failed(
-            "checking the mark a restore left",
-            &Message(format!(
-                "a restore of this archive started here and can have restored files that this run \
+                }
+            };
+            return Err(StoreError::failed(
+                "checking the mark a restore left",
+                &Message(format!(
+                    "a restore of this archive started here and can have restored files that this run \
                  cannot open, such as {} ({} in all), so this run would leave them as they were \
                  and clear the mark over part of one installation and part of another. {way_out}. \
                  The mark is {}",
-                first.display(),
-                fewer.len(),
-                shown.display()
-            )),
-        ));
-    }
-    Err(StoreError::failed(
-        "checking the mark a restore left",
-        &Message(format!(
-            "a restore of another archive started here and did not finish, so this \
+                    first.display(),
+                    fewer.len(),
+                    shown.display()
+                )),
+            ));
+        }
+        Err(StoreError::failed(
+            "checking the mark a restore left",
+            &Message(format!(
+                "a restore of another archive started here and did not finish, so this \
              state root is part one installation and part another. Finish that one \
              first, with the archive it names in {}",
-            shown.display()
-        )),
-    ))
+                shown.display()
+            )),
+        ))
+    }
 }

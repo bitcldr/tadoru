@@ -30,22 +30,36 @@ pub(super) fn line(mark: NodeMark) -> String {
 /// [`StoreError::Failed`] where the mark does not read, or holds the line with a value that this
 /// build does not know.
 pub fn marked_node_witness(root: &PinnedRoot) -> Result<Option<NodeMark>, StoreError> {
-    let shown = root.path().join(UNFINISHED);
-    let Some(value) = Mark::read(root)?.and_then(|mark| mark.node().map(str::to_owned)) else {
-        return Ok(None);
-    };
-    let since = value.strip_prefix("since ").map(str::parse::<i64>);
-    match (value.as_str(), since) {
-        ("first start", _) => Ok(Some(NodeMark::Known(None))),
-        ("unknown", _) => Ok(Some(NodeMark::Unknown)),
-        (_, Some(Ok(at))) => Ok(Some(NodeMark::Known(Some(UnixSeconds::new(at))))),
-        _ => Err(StoreError::failed(
-            "reading the mark a restore left",
-            &Message(format!(
-                "{} names the witness of the node as {value:?}, which this build does not read",
-                shown.display()
+    match Mark::read(root)? {
+        Some(mark) => mark.node_mark(root),
+        None => Ok(None),
+    }
+}
+
+impl Mark {
+    /// [`marked_node_witness`] of this mark, read already, of the state root `root`.
+    ///
+    /// # Errors
+    ///
+    /// As [`marked_node_witness`].
+    pub fn node_mark(&self, root: &PinnedRoot) -> Result<Option<NodeMark>, StoreError> {
+        let shown = root.path().join(UNFINISHED);
+        let Some(value) = self.node() else {
+            return Ok(None);
+        };
+        let since = value.strip_prefix("since ").map(str::parse::<i64>);
+        match (value, since) {
+            ("first start", _) => Ok(Some(NodeMark::Known(None))),
+            ("unknown", _) => Ok(Some(NodeMark::Unknown)),
+            (_, Some(Ok(at))) => Ok(Some(NodeMark::Known(Some(UnixSeconds::new(at))))),
+            _ => Err(StoreError::failed(
+                "reading the mark a restore left",
+                &Message(format!(
+                    "{} names the witness of the node as {value:?}, which this build does not read",
+                    shown.display()
+                )),
             )),
-        )),
+        }
     }
 }
 

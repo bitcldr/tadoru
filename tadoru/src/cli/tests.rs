@@ -221,8 +221,6 @@ mod restore_names;
 #[cfg(target_os = "linux")]
 mod restore_pkcs12;
 
-/// The record of the lists that a pass owes, which a restore deletes, and its way out.
-#[cfg(target_os = "linux")]
 /// The list of the redactions inside the mark. Its seams exist only with debug assertions.
 #[cfg(debug_assertions)]
 #[cfg(target_os = "linux")]
@@ -237,6 +235,8 @@ mod restore_onion;
 /// The order of the report of a restore against its steps, and of its refusals before the mark.
 #[cfg(target_os = "linux")]
 mod restore_order;
+/// The record of the lists that a pass owes, which a restore deletes, and its way out.
+#[cfg(target_os = "linux")]
 mod restore_pending;
 #[cfg(debug_assertions)]
 #[cfg(target_os = "linux")]

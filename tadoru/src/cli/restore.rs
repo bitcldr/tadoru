@@ -98,6 +98,12 @@ pub(super) fn restore_checking(
     // Bound whole: the state root, the lock of the accounts and the claim are held to the return.
     let claimed = claimed(roots, &inputs, report)?;
     let setup = setup_checked(&claimed.pinned, roots, "changed")?;
+    // A temporary of the mark that a run left where it stopped before its rename holds a list of
+    // the redactions and takes room that this run checks for, so it goes first, under the claim.
+    if yes {
+        state::backup::partial_removed(&claimed.pinned)
+            .map_err(|error| format!("this restore is refused: {error}. {ROOTS_STAY}"))?;
+    }
     // A staged password of a change of the PKCS #12 file here is a password that the next start
     // can put in place, so the check of the password below cannot judge what the next start
     // reads. Refused before the passphrase, the stage of the archive, a kept list or a wait for
@@ -124,7 +130,7 @@ pub(super) fn restore_checking(
             entry.path.display()
         ));
     }
-    let (retry, line) = mark_checked(&claimed.pinned, &staged, roots)?;
+    let (retry, line, mark) = mark_checked(&claimed.pinned, &staged, roots)?;
 
     // Intact is not the same as usable. The checksums say the archive is what it was
     // written as; these say the server can run on it. A configuration file that will
@@ -152,7 +158,7 @@ pub(super) fn restore_checking(
     // flushed before any change of the run, and what the mark of this run holds of it.
     let keep = redactions_reported(
         &staged,
-        &claimed.pinned,
+        (&claimed.pinned, mark),
         &roots.runtime.path,
         (yes, retry),
         report,
@@ -221,7 +227,8 @@ fn rest_of_run(
                 Ok(state::WitnessLook::Store { .. } | state::WitnessLook::Older { .. })
             );
             let at = state::backup::now().value();
-            return after_files(roots, claimed, staged, (holds, at), report);
+            let lost = matches!(keep, super::restore_query_log::Keep::LegacyLost);
+            return after_files(roots, claimed, staged, (holds, at, lost), report);
         }
         Publication::Build { finished } => finished,
     };
@@ -302,7 +309,8 @@ fn rest_of_run(
         files_placed(&claimed.pinned, prune.as_ref(), staged, query_log)?;
         published(claimed, restored, &preflown.built)?;
         let holds = config::restore_holds_witness(&preflown.restored, &roots.state.path);
-        after_files(roots, claimed, staged, (holds, at), report)
+        let lost = matches!(keep, super::restore_query_log::Keep::LegacyLost);
+        after_files(roots, claimed, staged, (holds, at, lost), report)
     };
     built().map_err(|error| match finished_first {
         true => finished_first_said(&error),
@@ -330,11 +338,16 @@ fn finished_first_said(refusal: &str) -> String {
 /// The steps after the files: the manager with the witness, the revision of the restore, the
 /// reconcile, and the clear of the mark. `holds` says that the state file holds a witness, which
 /// the process of the restore opens at `at`.
+///
+/// Once the mark is gone for good the restore finished, so no failed write of a report changes its
+/// exit status: a warning goes to the report, else to standard error, else nowhere. `lost` says that
+/// the mark was of an older form with no list of the redactions beside it that reads, while its
+/// archive carries the tree of the query log, so an earlier run may have placed that tree.
 fn after_files(
     roots: &Roots,
     claimed: &Claimed,
     staged: &state::backup::Staged,
-    (holds, at): (bool, i64),
+    (holds, at, lost): (bool, i64, bool),
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     let manager = manager_opened(roots, holds, at)?;
@@ -345,10 +358,36 @@ fn after_files(
     // Last, so everything before it is done. A failure here leaves a server that
     // refuses to start and an archive that finishes the job when it is run again,
     // which is the safe way round.
-    state::backup::mark_finished(&claimed.pinned).map_err(|error| {
+    let left = state::backup::mark_finished(&claimed.pinned).map_err(|error| {
         format!("the restore finished and the mark it left could not be cleared: {error}")
     })?;
+    if lost {
+        warned(
+            report,
+            "warning: the restore finished. No saved list of the redactions of this node is \
+             available, or the one beside the mark does not read. An earlier run of it may have \
+             placed the files of the query log, and if it did, values of redactions that this \
+             node made can have come back. Run the redactions that you know of again",
+        );
+    }
+    if let Some(left) = left {
+        warned(
+            report,
+            &format!("warning: the restore finished, and {left}"),
+        );
+    }
     Ok(())
+}
+
+/// Say `line` in `report`, or on standard error where the report fails, and nothing more where that
+/// fails too: the restore finished, and its words change no exit status.
+fn warned(report: &mut dyn std::io::Write, line: &str) {
+    if writeln!(report, "{line}")
+        .and_then(|()| report.flush())
+        .is_err()
+    {
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{line}\n"));
+    }
 }
 
 /// What a run does by the marker of a publication.
@@ -759,20 +798,27 @@ fn mark_checked(
     pinned: &state::backup::PinnedRoot,
     staged: &state::backup::Staged,
     roots: &Roots,
-) -> Result<(bool, Option<state::NodeMark>), String> {
+) -> Result<(bool, Option<state::NodeMark>, Option<state::backup::Mark>), String> {
     // A mark from another archive means a restore of something else started here and
     // did not finish. Finishing it with this archive would leave the files of this
     // one beside whatever of the other one this does not carry, and would clear the
     // mark that said so. Checked before the listing, so a dry run says it too. Found
     // by review.
-    state::backup::mark_allows(pinned, &staged.manifest, &staged.sealed)
-        .map_err(|error| error.to_string())?;
+    // The mark is read once for the run, and the one read goes on to the list of the redactions.
+    let mark = state::backup::Mark::read(pinned).map_err(|error| error.to_string())?;
+    if let Some(mark) = &mark {
+        mark.allows(pinned, &staged.manifest, &staged.sealed)
+            .map_err(|error| error.to_string())?;
+    }
     // A mark that stands here now is the mark of this archive: a run of a restore that did not
     // finish, which skips the refusals of the stub zones.
     let retry = state::backup::unfinished(&roots.state.path);
     // The node mark that the first run decided by, which a run again takes.
-    let line = state::backup::marked_node_witness(pinned).map_err(|error| error.to_string())?;
-    Ok((retry, line))
+    let line = match &mark {
+        Some(mark) => mark.node_mark(pinned).map_err(|error| error.to_string())?,
+        None => None,
+    };
+    Ok((retry, line, mark))
 }
 
 /// The plan of the query log of the archive, or none where a dry run holds it back, and the lines
@@ -1328,7 +1374,7 @@ fn marked(
                 )?;
             }
         }
-        super::restore_query_log::Keep::Legacy => {
+        super::restore_query_log::Keep::Legacy | super::restore_query_log::Keep::LegacyLost => {
             state::backup::mark_unfinished(pinned, archive, &staged.manifest, &staged.sealed, node)
                 .map_err(|error| error.to_string())?
         }

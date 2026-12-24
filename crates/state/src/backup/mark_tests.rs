@@ -219,7 +219,8 @@ fn a_mark_of_the_fourth_form_reads_with_its_list() {
     let fp = fingerprint(&manifest);
     let text = format!(
         "{TAG}{fp}\nsealed: []\nnode witness: unknown\nkept list: none\narchive: L2E=\nA restore \
-         of /a started and did not finish.\nRun the same archive again.\n"
+         of /a started and did not finish.\n{}\n",
+        super::mark::ADVICE
     );
     let (dir, pinned) = marked(text.as_bytes());
     mark_allows(&pinned, &manifest, &[]).unwrap();

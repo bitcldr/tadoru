@@ -58,6 +58,43 @@ pub fn encoded(lines: &[String]) -> Vec<u8> {
     text.into_bytes()
 }
 
+/// Whether `bytes` are a whole list of the form of this file, with no line in it read out: at most
+/// [`MOST_BYTES`], text, the tag on its first line, and a line break at the end. A list of no bytes
+/// is no such list.
+///
+/// # Errors
+///
+/// Why it is no such list.
+pub fn framed(bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err(String::from("it holds no byte"));
+    }
+    if bytes.len() as u64 > MOST_BYTES {
+        return Err(format!("it holds more than {MOST_BYTES} bytes"));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| String::from("it is no text"))?;
+    match text
+        .strip_prefix(TAG)
+        .is_some_and(|rest| rest.starts_with('\n'))
+        && text.ends_with('\n')
+    {
+        true => Ok(()),
+        false => Err(String::from("it is no whole list that a restore wrote")),
+    }
+}
+
+/// The lines of the whole list `bytes` ([`framed`]), borrowed from it, after the tag: no line is
+/// copied, so a list of many short lines takes no more room than its bytes.
+///
+/// # Errors
+///
+/// Why it is no whole list.
+pub fn lines(bytes: &[u8]) -> Result<impl Iterator<Item = &str>, String> {
+    framed(bytes)?;
+    let text = std::str::from_utf8(bytes).map_err(|_| String::from("it is no text"))?;
+    Ok(text.split_terminator('\n').skip(1))
+}
+
 /// The list in `bytes`, of the form of this file, or why it does not read.
 ///
 /// # Errors
@@ -67,15 +104,48 @@ pub fn parse(bytes: &[u8]) -> Result<Kept, String> {
     if bytes.is_empty() {
         return Ok(Kept::GivenUp);
     }
-    if bytes.len() as u64 > MOST_BYTES {
-        return Err(format!("it holds more than {MOST_BYTES} bytes"));
+    Ok(Kept::Lines(lines(bytes)?.map(str::to_owned).collect()))
+}
+
+/// The bytes of the list beside a mark of an older form in `root`, as they stand: `None` where no
+/// file stands at its name, and no bytes for a list that a person gave up. A list of bytes is a
+/// whole list ([`framed`]).
+///
+/// # Errors
+///
+/// Where a file stands there and does not read, is no regular file, or is no whole list.
+pub fn seen_bytes(root: &PinnedRoot) -> Result<Option<Vec<u8>>, StoreError> {
+    let shown = path(root.path());
+    let unread = |why: String| {
+        StoreError::failed(
+            "reading the kept list of the redactions",
+            &Message(format!("{}: {why}", shown.display())),
+        )
+    };
+    let opened = match rustix::fs::openat(
+        root.handle(),
+        KEPT_LIST,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(opened) => opened,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(unread(std::io::Error::from(error).to_string())),
+    };
+    let stat = rustix::fs::fstat(&opened)
+        .map_err(|error| unread(std::io::Error::from(error).to_string()))?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(unread(String::from("it is no regular file")));
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| String::from("it is no text"))?;
-    let mut lines = text.split_terminator('\n');
-    if lines.next() != Some(TAG) || !text.ends_with('\n') {
-        return Err(String::from("it is no whole list that a restore wrote"));
+    let mut bytes = Vec::new();
+    std::fs::File::from(opened)
+        .take(MOST_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| unread(error.to_string()))?;
+    if !bytes.is_empty() {
+        framed(&bytes).map_err(unread)?;
     }
-    Ok(Kept::Lines(lines.map(str::to_owned).collect()))
+    Ok(Some(bytes))
 }
 
 /// The list beside a mark of an older form in `root`: `None` where no file stands at its name.
@@ -134,20 +204,35 @@ fn read_or_missing(root: &PinnedRoot) -> Result<Result<Kept, StoreError>, StoreE
 
 /// Remove the kept list of `root` and its temporary, durably. Whether a list stood.
 pub fn removed(root: &PinnedRoot) -> Result<bool, StoreError> {
-    let shown = path(root.path());
-    let failed = |error| failed_at("removing the kept list of the redactions", &shown, error);
     let mut stood = false;
+    let mut removed_any = false;
     for name in [KEPT_LIST_NEW, KEPT_LIST] {
         match rustix::fs::unlinkat(root.handle(), name, AtFlags::empty()) {
             Ok(()) => {
                 reached("the list removed");
                 stood |= name == KEPT_LIST;
             }
-            Err(rustix::io::Errno::NOENT) => {}
-            Err(error) => return Err(failed(error)),
+            Err(rustix::io::Errno::NOENT) => continue,
+            // The error names the file that stays, the list or its temporary.
+            Err(error) => {
+                let shown = root.path().join(name);
+                return Err(failed_at(
+                    "removing the kept list of the redactions",
+                    &shown,
+                    error,
+                ));
+            }
         }
+        removed_any = true;
     }
-    rustix::fs::fsync(root.handle()).map_err(failed)?;
+    // A sync where nothing went would only add a way to fail.
+    if removed_any {
+        let shown = path(root.path());
+        rustix::fs::fsync(root.handle()).map_err(|error| {
+            failed_at("removing the kept list of the redactions", &shown, error)
+        })?;
+        reached("the list removal synced");
+    }
     Ok(stood)
 }
 
@@ -171,10 +256,15 @@ pub fn removed_with_no_mark(root: &PinnedRoot) -> Result<bool, StoreError> {
     removed(root)
 }
 
-/// The end of a restore: the mark goes, durably, and only then the kept list, durably. A cut
-/// between them leaves a list with no mark, which the next run with `--yes` and the next start
-/// remove.
-pub(super) fn finished(root: &PinnedRoot) -> Result<(), StoreError> {
+/// The end of a restore: the mark goes, durably, and only then a kept list of an older form beside
+/// it. The answer tells the two apart. An error is a mark that this run could not clear. `Some`
+/// words are a restore that finished, whose mark is gone for good, and a list that stays: a later
+/// run or start removes it.
+///
+/// # Errors
+///
+/// Where the removal of the mark or the sync after it fails.
+pub(super) fn finished(root: &PinnedRoot) -> Result<Option<String>, StoreError> {
     let shown = super::unfinished_path(root.path());
     let failed = |error| failed_at("clearing the mark a restore left", &shown, error);
     match rustix::fs::unlinkat(root.handle(), UNFINISHED, AtFlags::empty()) {
@@ -182,18 +272,19 @@ pub(super) fn finished(root: &PinnedRoot) -> Result<(), StoreError> {
         Err(error) => return Err(failed(error)),
     }
     super::hooks::stops::abort_at("finished:unlinked");
-    rustix::fs::fsync(root.handle()).map_err(failed)?;
+    before_the_sync(root)
+        .and_then(|()| rustix::fs::fsync(root.handle()))
+        .map_err(failed)?;
+    reached("the mark removal synced");
     hooks::stops::reached(hooks::stops::MARK_GONE)?;
-    removed(root).map_err(|error| {
-        StoreError::failed(
-            "removing the kept list of the redactions",
-            &Message(format!(
-                "{error}. The mark is gone, so a later run or start removes the list, and whether \
-                 its removal is durable is not known"
-            )),
-        )
-    })?;
-    hooks::stops::reached(hooks::stops::LIST_GONE)
+    if let Err(error) = removed(root) {
+        return Ok(Some(format!(
+            "the list of the redactions of an older form beside the mark was not removed, or its \
+             removal may not be durable: {error}. A later run or start removes it"
+        )));
+    }
+    hooks::stops::reached(hooks::stops::LIST_GONE)?;
+    Ok(None)
 }
 
 /// The stops of a restore at the steps of the kept list, which a test of the binary sets.

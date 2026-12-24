@@ -1444,6 +1444,8 @@ call	crates/state/src/backup/last.rs	put_placed	backup::hooks::sweep::writing	no
 call	crates/state/src/backup/mac.rs	fresh	backup::mac::hooks::write_cost	not(test)
 call	crates/state/src/backup/mac.rs	run	backup::mac::hooks::argon2_ran	not(test)
 call	crates/state/src/backup/mark.rs	written	backup::hooks::stops::abort_at	all(debug_assertions, feature = "test-support") | not(all(debug_assertions, feature = "test-support"))
+call	crates/state/src/backup/mark.rs	written	backup::hooks::stops::abort_at	all(debug_assertions, feature = "test-support") | not(all(debug_assertions, feature = "test-support"))
+call	crates/state/src/backup/mark.rs	written	backup::hooks::stops::abort_at	all(debug_assertions, feature = "test-support") | not(all(debug_assertions, feature = "test-support"))
 call	crates/state/src/backup/names.rs	checked	backup::hooks::names::whole_path	all(debug_assertions, any(test, feature = "test-support")) | not(all(debug_assertions, any(test, feature = "test-support")))
 call	crates/state/src/backup/query_log.rs	identity_of	backup::query_log::hooks::identity_of	not(test)
 call	crates/state/src/backup/query_log.rs	write_query_log_place	backup::hooks::stops::abort_at	all(debug_assertions, feature = "test-support") | not(all(debug_assertions, feature = "test-support"))

@@ -240,10 +240,12 @@ fn died_at(dir: &Path, archive: &Path, step: &str) {
     );
 }
 
-/// A process that dies at each cut of the mark loses no list: after the rename of the new mark and
-/// before its sync, after the sync and before the removal of the list of the older form, and after
-/// the removal of the mark at the end and before its sync. Each run again says the first list, or,
-/// where the mark is gone, runs as a first run, and ends with no mark and no list.
+/// A process that dies at each cut of the mark loses no list: after the sync of the temporary and
+/// before its rename, after the rename and before its sync, after the sync and before the removal of
+/// the list of the older form, and after the removal of the mark at the end and before its sync.
+/// Each run again says the first list, or, where the mark is gone, runs as a first run, and ends
+/// with no mark and no list. Break: write the mark in place, which the cut before the rename
+/// shows.
 #[cfg(debug_assertions)]
 #[test]
 fn a_death_at_each_cut_of_the_mark_loses_no_list() {
@@ -261,18 +263,53 @@ fn a_death_at_each_cut_of_the_mark_loses_no_list() {
         let _ = restored(&roots, Path::new(&archive), true);
         panic!("the child did not end at its step");
     }
-    for step in ["mark:renamed", "mark:written", "finished:unlinked"] {
+    // A first run that dies after the sync of its temporary and before its rename leaves no mark,
+    // and the temporary goes at the next start.
+    let (dir, roots, archive) = a_node_after_its_backup();
+    died_at(dir.path(), &archive, "mark:partial");
+    assert!(!state::backup::unfinished(&roots.state.path));
+    let partial = roots.state.path.join("restore-unfinished.partial");
+    assert!(
+        partial.exists(),
+        "the temporary of the mark is gone before its rename"
+    );
+    drop(crate::claim_state(&roots).unwrap());
+    assert!(
+        !partial.exists(),
+        "the start left the temporary of the mark"
+    );
+    for step in [
+        "mark:partial",
+        "mark:renamed",
+        "mark:written",
+        "finished:unlinked",
+    ] {
         let (dir, roots, archive) = a_node_after_its_backup();
         cut_at(&roots, &archive, &Cut::Files);
         let first = as_an_older_mark(&roots, &archive);
+        let mark = state::backup::unfinished_path(&roots.state.path);
+        let older = std::fs::read(&mark).unwrap();
         died_at(dir.path(), &archive, step);
         match step {
+            "mark:partial" => {
+                // The older mark and its list keep their bytes, and a run again says the list.
+                assert_eq!(std::fs::read(&mark).unwrap(), older, "{step}");
+                assert_eq!(std::fs::read(list_of(&roots)).unwrap(), first, "{step}");
+                let (ran, said) = restored(&roots, &archive, true);
+                ran.unwrap();
+                assert!(said.contains(KEPT), "{step}: {said}");
+                every_line_in(&said);
+                assert!(!state::backup::unfinished(&roots.state.path), "{step}");
+            }
             "finished:unlinked" => {
                 // The run moved the list into its mark, then placed every file, and died after the
-                // removal of that mark: no mark and no list stand, and the start runs.
+                // removal of that mark: no mark and no list stand. The start runs, and a run of the
+                // same archive again runs as a first run and ends.
                 assert!(!state::backup::unfinished(&roots.state.path), "{step}");
                 assert!(!list_of(&roots).exists(), "{step}");
                 drop(crate::claim_state(&roots).unwrap());
+                restored(&roots, &archive, true).0.unwrap();
+                assert!(!state::backup::unfinished(&roots.state.path), "{step}");
             }
             _ => {
                 assert!(state::backup::unfinished(&roots.state.path), "{step}");
@@ -294,4 +331,247 @@ fn a_death_at_each_cut_of_the_mark_loses_no_list() {
             }
         }
     }
+}
+
+/// The record `telemetry.place` of the state root of `roots`, made unreadable, so the plan of the
+/// query log leaves the tree out, and the bytes that it held.
+fn place_broken(roots: &Roots) -> Option<Vec<u8>> {
+    let place = roots.state.path.join("telemetry.place");
+    let before = std::fs::read(&place).ok();
+    std::fs::write(&place, b"not a place").unwrap();
+    before
+}
+
+/// The record `telemetry.place` of `roots` put back as [`place_broken`] found it.
+fn place_back(roots: &Roots, before: Option<Vec<u8>>) {
+    let place = roots.state.path.join("telemetry.place");
+    match before {
+        Some(bytes) => std::fs::write(&place, bytes).unwrap(),
+        None => std::fs::remove_file(&place).unwrap(),
+    }
+}
+
+/// A run that places no tree carries the list that the mark holds on, and `given up` too.
+#[test]
+fn a_run_with_no_tree_carries_the_list_and_given_up() {
+    let (_dir, roots, archive) = a_node_after_its_backup();
+    cut_at(&roots, &archive, &Cut::Step("after the mark"));
+    let held_then = held(&roots);
+    assert!(
+        matches!(held_then, Some(MarkList::By { .. })),
+        "{held_then:?}"
+    );
+    let before = place_broken(&roots);
+    cut_at(&roots, &archive, &Cut::Step("after the mark"));
+    assert_eq!(held(&roots), held_then);
+    rewritten(&roots, &archive, &MarkList::GivenUp);
+    cut_at(&roots, &archive, &Cut::Step("after the mark"));
+    assert_eq!(held(&roots), Some(MarkList::GivenUp));
+    place_back(&roots, before);
+}
+
+/// A mark of an older form whose archive carries a tree, with its list lost, stays of the older
+/// form at a run that places no tree, so the loss is never taken for no list. Once the record of
+/// the place reads again, a run that places the tree refuses with the way out of today: an empty
+/// file at the list. Break: take the missing list for none.
+#[test]
+fn a_lost_list_of_an_older_mark_never_becomes_none() {
+    let (_dir, roots, archive) = a_node_after_its_backup();
+    // The first run places the tree before its stop.
+    cut_at(&roots, &archive, &Cut::Files);
+    as_an_older_mark(&roots, &archive);
+    std::fs::remove_file(list_of(&roots)).unwrap();
+    let before = place_broken(&roots);
+    cut_at(&roots, &archive, &Cut::Step("after the mark"));
+    let mark = state::backup::unfinished_path(&roots.state.path);
+    assert!(
+        std::fs::read_to_string(&mark)
+            .unwrap()
+            .starts_with(&fingerprint_of(&archive)),
+        "the mark left its older form"
+    );
+    place_back(&roots, before);
+    let refused = restored(&roots, &archive, true).0.unwrap_err();
+    assert!(refused.contains("write an empty file"), "{refused}");
+    assert!(state::backup::unfinished(&roots.state.path));
+}
+
+/// The bytes of a list of an older form go into the new mark as they stand, a carriage return in a
+/// line too, and each run again says the same list. Break: carry the lines read in place of the
+/// bytes.
+#[test]
+fn a_list_of_an_older_form_moves_byte_for_byte() {
+    let (_dir, roots, archive) = a_node_after_its_backup();
+    cut_at(&roots, &archive, &Cut::Step("after the mark"));
+    let first = as_an_older_mark(&roots, &archive);
+    let text = String::from_utf8(first).unwrap();
+    let at = text.find("\n- ").unwrap() + 3;
+    let with_return = format!("{}\r{}", &text[..at], &text[at..]).into_bytes();
+    std::fs::write(list_of(&roots), &with_return).unwrap();
+    let said_first = cut_at(&roots, &archive, &Cut::Step("after the mark"));
+    let Some(MarkList::By { list, .. }) = held(&roots) else {
+        panic!("no list in the mark");
+    };
+    assert_eq!(list, with_return);
+    let said_again = cut_at(&roots, &archive, &Cut::Step("after the mark"));
+    let list_of_said = |said: &str| {
+        said.lines()
+            .skip_while(|line| !line.starts_with(KEPT))
+            .skip(1)
+            .take_while(|line| !line.starts_with("this archive carries"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(list_of_said(&said_first), list_of_said(&said_again));
+    assert!(said_again.contains('\r'), "{said_again}");
+}
+
+/// A run again reads the mark once.
+#[cfg(debug_assertions)]
+#[test]
+fn a_run_again_reads_the_mark_once() {
+    use state::backup::kept_list::stops_of_the_mark;
+    let (_dir, roots, archive) = a_node_after_its_backup();
+    cut_at(&roots, &archive, &Cut::Step("after the mark"));
+    stops_of_the_mark::recording(true);
+    cut_at(&roots, &archive, &Cut::Step("after the mark"));
+    let reads = stops_of_the_mark::events()
+        .iter()
+        .filter(|event| **event == "the mark read")
+        .count();
+    stops_of_the_mark::recording(false);
+    assert_eq!(reads, 1);
+}
+
+/// A list beside the mark that cannot go at the end leaves a restore that finished, with a warning
+/// that names the list and says it stays, not an error that the mark could not be cleared.
+#[test]
+fn a_list_that_stays_at_the_end_is_a_warning() {
+    let (_dir, roots, archive) = a_node_after_its_backup();
+    cut_at(&roots, &archive, &Cut::Files);
+    std::fs::create_dir(list_of(&roots)).unwrap();
+    std::fs::write(list_of(&roots).join("inside"), b"a file").unwrap();
+    let (ran, said) = restored(&roots, &archive, true);
+    ran.unwrap();
+    assert!(!state::backup::unfinished(&roots.state.path));
+    let path = list_of(&roots).display().to_string();
+    assert!(
+        said.contains("warning: the restore finished, and the list of the redactions")
+            && said.contains("was not removed, or its removal may not be durable")
+            && said.contains(&path),
+        "{said}"
+    );
+    assert!(!said.contains("could not be cleared"), "{said}");
+}
+
+/// A report that fails at each write that holds `fails_at`.
+struct FailsAt(&'static str, String);
+
+impl std::io::Write for FailsAt {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let text = String::from_utf8_lossy(bytes);
+        if text.contains(self.0) {
+            return Err(std::io::Error::other("the report broke"));
+        }
+        self.1.push_str(&text);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Once the mark is gone for good, a report that fails at the warning of the end changes no exit
+/// status: the restore finished. Break: pass on the error of the write of the warning.
+#[test]
+fn a_report_that_fails_at_the_end_changes_no_exit_status() {
+    let (_dir, roots, archive) = a_node_after_its_backup();
+    cut_at(&roots, &archive, &Cut::Files);
+    std::fs::create_dir(list_of(&roots)).unwrap();
+    std::fs::write(list_of(&roots).join("inside"), b"a file").unwrap();
+    let mut report = FailsAt("warning: the restore finished", String::new());
+    let ran =
+        crate::cli::restore::restore_reporting(&roots, &archive, None, true, "0.1.0", &mut report);
+    ran.unwrap();
+    assert!(!state::backup::unfinished(&roots.state.path));
+}
+
+/// A run again with no tree, under an older mark with no list beside it that reads while its
+/// archive carries the tree, finishes with a warning that no saved list is at hand and that an
+/// earlier run may have placed the files: where the list is lost after a run placed the tree, where
+/// it does not read, and where no list ever stood, as an older run that placed no tree leaves it.
+/// Breaks: no warning; no warning for a list that does not read.
+#[test]
+fn a_run_with_no_tree_over_a_lost_list_warns_at_its_end() {
+    for (case, first, list) in [
+        ("lost", Cut::Files, None),
+        ("not a list", Cut::Files, Some(&b"not a list"[..])),
+        ("never made", Cut::Step("after the mark"), None),
+    ] {
+        let (_dir, roots, archive) = a_node_after_its_backup();
+        let before = match first {
+            Cut::Files => None,
+            _ => Some(place_broken(&roots)),
+        };
+        cut_at(&roots, &archive, &first);
+        match before {
+            // A run that placed the tree holds a list, which the older mark carries beside it.
+            None => drop(as_an_older_mark(&roots, &archive)),
+            // A run that placed no tree holds none, and an older build wrote no list file then.
+            Some(_) => {
+                let pinned = PinnedRoot::open(&roots.state.path).unwrap();
+                let node = state::backup::marked_node_witness(&pinned)
+                    .unwrap()
+                    .unwrap();
+                let manifest = state::backup::manifest_of(&archive).unwrap();
+                state::backup::mark_unfinished(&pinned, &archive, &manifest, &[], node).unwrap();
+            }
+        }
+        match list {
+            Some(bytes) => std::fs::write(list_of(&roots), bytes).unwrap(),
+            None if list_of(&roots).exists() => std::fs::remove_file(list_of(&roots)).unwrap(),
+            None => {}
+        }
+        let before = before.unwrap_or_else(|| place_broken(&roots));
+        let (ran, said) = restored(&roots, &archive, true);
+        place_back(&roots, before);
+        ran.unwrap();
+        assert!(!state::backup::unfinished(&roots.state.path), "{case}");
+        assert!(!list_of(&roots).exists(), "{case}");
+        assert!(
+            said.contains(
+                "No saved list of the redactions of this node is available, or the one beside \
+                 the mark does not read. An earlier run of it may have placed the files of the \
+                 query log, and if it did,"
+            ),
+            "{case}: {said}"
+        );
+    }
+}
+
+/// A run with --yes removes a temporary of the mark under its claim before its checks of room: it is
+/// gone already when the archive stages, and the mark and the list of an older form stay. Break:
+/// no removal on the way of a restore.
+#[cfg(debug_assertions)]
+#[test]
+fn a_run_removes_the_temporary_of_the_mark_before_its_room_check() {
+    let (_dir, roots, archive) = a_node_after_its_backup();
+    cut_at(&roots, &archive, &Cut::Files);
+    let first = as_an_older_mark(&roots, &archive);
+    let mark = state::backup::unfinished_path(&roots.state.path);
+    let older = std::fs::read(&mark).unwrap();
+    let partial = roots.state.path.join("restore-unfinished.partial");
+    std::fs::write(&partial, b"a cut mark").unwrap();
+    let seen = std::rc::Rc::new(std::cell::Cell::new(None));
+    let told = std::rc::Rc::clone(&seen);
+    let at = partial.clone();
+    crate::cli::restore::STAGE_IN_HOOK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_: &Path| told.set(Some(at.exists()))));
+    });
+    cut_at(&roots, &archive, &Cut::Step("after the preflight"));
+    crate::cli::restore::STAGE_IN_HOOK.with(|hook| *hook.borrow_mut() = None);
+    assert_eq!(seen.get(), Some(false), "the temporary stood at the stage");
+    assert_eq!(std::fs::read(&mark).unwrap(), older);
+    assert_eq!(std::fs::read(list_of(&roots)).unwrap(), first);
 }

@@ -2788,7 +2788,12 @@ pub fn fingerprint(manifest: &Manifest) -> String {
 
 /// Say that the restore finished, through the pinned state root.
 /// The mark goes durably first, then its kept list of redactions ([`kept_list`]).
-pub fn mark_finished(root: &PinnedRoot) -> Result<(), StoreError> {
+///
+/// # Errors
+///
+/// Where the mark could not be cleared. `Some` words in the answer say that the restore finished and
+/// that a list of an older form beside the mark stays.
+pub fn mark_finished(root: &PinnedRoot) -> Result<Option<String>, StoreError> {
     kept_list::finished(root)
 }
 
@@ -2869,7 +2874,9 @@ mod mark;
 pub mod names;
 #[cfg(test)]
 mod names_tests;
-pub use mark::{Mark, MarkList, mark_allows, mark_unfinished, mark_unfinished_holding};
+pub use mark::{
+    Mark, MarkList, mark_allows, mark_unfinished, mark_unfinished_holding, partial_removed,
+};
 #[cfg(test)]
 mod mark_list_tests;
 #[cfg(test)]

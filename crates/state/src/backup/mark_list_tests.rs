@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use tadoru_core::{Revision, UnixSeconds};
 
-use super::mark::{MOST_BYTES, TAG};
+use super::mark::{MOST_BYTES, SEALED_MOST_NAMES, TAG};
 use super::{
     Manifest, Mark, MarkList, PinnedRoot, UNFINISHED, fingerprint, kept_list, mark_allows,
     mark_unfinished_holding, marked_node_witness,
@@ -236,6 +236,101 @@ fn a_mark_of_the_fourth_form_with_a_bad_line_refuses() {
     assert!(Mark::read(&pinned).is_err());
 }
 
+/// Each refusal of a mark of the fourth form that does not read gives the one way on, and the mark
+/// keeps its bytes.
+fn refuses_with_the_way_on(pinned: &PinnedRoot, text: &[u8], case: &str) {
+    std::fs::write(pinned.path().join(UNFINISHED), text).unwrap();
+    let refused = Mark::read(pinned).unwrap_err().to_string();
+    assert!(
+        refused.contains("does not read") && refused.contains(super::mark::DAMAGED),
+        "{case}: {refused}"
+    );
+    assert_eq!(
+        std::fs::read(pinned.path().join(UNFINISHED)).unwrap(),
+        text,
+        "{case}"
+    );
+}
+
+/// The reader of the fourth form takes only what its writer makes. A list in it must be a whole
+/// list of the form of the old file, of at most 32 MiB, and not empty: empty, of another tag, cut,
+/// and one byte over refuse. The path must be absolute, of at most 4,096 bytes, with no NUL. The
+/// node line must be a value that the writer writes. Each cut of the trailer, and bytes after it,
+/// refuse. Breaks: take any list that decodes; take a relative path for no hint; take a mark cut in
+/// its trailer.
+#[test]
+fn the_reader_of_the_fourth_form_takes_only_what_its_writer_makes() {
+    use base64::Engine as _;
+    let encoded = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let manifest = manifest();
+    let fp = fingerprint(&manifest);
+    let (_dir, pinned, archive) = a_root(b"a.tar.gz");
+    mark_unfinished_holding(
+        &pinned,
+        &archive,
+        (&manifest, &[]),
+        NodeMark::Unknown,
+        &MarkList::GivenUp,
+    )
+    .unwrap();
+    let good = text_of(&pinned);
+    let bound = usize::try_from(kept_list::MOST_BYTES).unwrap();
+    let mut over = b"tadoru-kept-redactions-1\n".to_vec();
+    over.resize(bound, b'x');
+    over.push(b'\n');
+    for (case, list) in [
+        ("empty", Vec::new()),
+        ("another tag", b"tadoru-kept-redactions-2\nline\n".to_vec()),
+        ("cut", b"tadoru-kept-redactions-1\nline".to_vec()),
+        ("one byte over", over),
+    ] {
+        let line = format!("kept list: by {fp} {}", encoded(&list));
+        let text = good.replacen("kept list: given up", &line, 1);
+        refuses_with_the_way_on(&pinned, text.as_bytes(), case);
+    }
+    let archive_line = good
+        .lines()
+        .find(|line| line.starts_with("archive: "))
+        .unwrap()
+        .to_owned();
+    for (case, path) in [
+        ("relative", b"a.tar.gz".to_vec()),
+        ("a NUL", b"/a\0b".to_vec()),
+        (
+            "past its budget",
+            [b"/".to_vec(), vec![b'a'; 4096]].concat(),
+        ),
+    ] {
+        let text = good.replacen(&archive_line, &format!("archive: {}", encoded(&path)), 1);
+        refuses_with_the_way_on(&pinned, text.as_bytes(), case);
+    }
+    let text = good.replacen("node witness: unknown", "node witness: sometime", 1);
+    refuses_with_the_way_on(&pinned, text.as_bytes(), "an unknown node line");
+    let person = good.find("A restore of ").unwrap();
+    for cut in person..good.len() {
+        refuses_with_the_way_on(&pinned, &good.as_bytes()[..cut], "a cut trailer");
+    }
+    refuses_with_the_way_on(&pinned, format!("{good}more").as_bytes(), "bytes after it");
+    std::fs::write(pinned.path().join(UNFINISHED), &good).unwrap();
+    assert!(Mark::read(&pinned).is_ok());
+}
+
+/// A list of 32 MiB of empty lines, the densest that a reader takes, is read by lines borrowed
+/// from its bytes: the count of its lines comes with no copy of a line.
+#[test]
+fn a_dense_list_is_read_by_borrowed_lines() {
+    let bound = usize::try_from(kept_list::MOST_BYTES).unwrap();
+    let mut list = b"tadoru-kept-redactions-1\n".to_vec();
+    let head = list.len();
+    list.resize(bound, b'\n');
+    let (mut count, mut bytes) = (0, 0);
+    for line in kept_list::lines(&list).unwrap() {
+        count += 1;
+        bytes += line.len();
+    }
+    assert_eq!((count, bytes), (bound - head, 0));
+}
+
 /// How the build before this one compared a mark with an archive: line 1, trimmed, against the
 /// fingerprint of the manifest. A copy of that reader, kept here as text so no commit of git needs
 /// to stand: the mark of the fourth form never passes it, whatever list it holds, so that build
@@ -268,7 +363,8 @@ fn the_build_before_this_one_refuses_the_mark_of_the_fourth_form() {
 }
 
 /// A list of an older form goes where no mark stands, after a sync of the root, and stays where a
-/// mark stands. A sync that fails removes nothing.
+/// mark stands. A sync that fails removes nothing. Its seam exists only with debug assertions.
+#[cfg(debug_assertions)]
 #[test]
 fn a_list_with_no_mark_goes_after_a_sync_and_a_list_under_a_mark_stays() {
     let manifest = manifest();
@@ -292,4 +388,200 @@ fn a_list_with_no_mark_goes_after_a_sync_and_a_list_under_a_mark_stays() {
     std::fs::remove_file(pinned.path().join(UNFINISHED)).unwrap();
     assert!(kept_list::removed_with_no_mark(&pinned).unwrap());
     assert!(!list.exists());
+}
+
+/// At the end of a restore under a mark of an older form, the removal of the mark is synced before
+/// the list beside it goes, and a sync that fails there keeps the list and is an error: the mark
+/// could come back. A list that cannot go after that sync leaves words, not an error. Breaks: no
+/// sync through the seam at the end; remove the list before that sync.
+#[cfg(debug_assertions)]
+#[test]
+fn the_end_syncs_the_removal_of_the_mark_before_the_list_goes() {
+    use super::kept_list::stops_of_the_mark;
+    let manifest = manifest();
+    let (_dir, pinned, archive) = a_root(b"a.tar.gz");
+    let older = || {
+        super::mark_unfinished(&pinned, &archive, &manifest, &[], NodeMark::Unknown).unwrap();
+        std::fs::write(
+            kept_list::path(pinned.path()),
+            b"tadoru-kept-redactions-1\nline\n",
+        )
+        .unwrap();
+    };
+    older();
+    stops_of_the_mark::recording(true);
+    assert_eq!(super::mark_finished(&pinned).unwrap(), None);
+    let events = stops_of_the_mark::events();
+    stops_of_the_mark::recording(false);
+    let synced = events.iter().position(|e| *e == "the mark removal synced");
+    let removed = events.iter().position(|e| *e == "the list removed");
+    assert!(synced.is_some() && synced < removed, "{events:?}");
+
+    older();
+    stops_of_the_mark::fail_the_sync(true);
+    let failed = super::mark_finished(&pinned);
+    stops_of_the_mark::fail_the_sync(false);
+    assert!(failed.is_err());
+    assert!(
+        kept_list::path(pinned.path()).exists(),
+        "the list went with no sync"
+    );
+
+    older();
+    std::fs::remove_file(kept_list::path(pinned.path())).unwrap();
+    std::fs::create_dir(kept_list::path(pinned.path())).unwrap();
+    std::fs::write(kept_list::path(pinned.path()).join("x"), b"x").unwrap();
+    let left = super::mark_finished(&pinned).unwrap().unwrap();
+    assert!(
+        left.contains("was not removed, or its removal may not be durable"),
+        "{left}"
+    );
+    assert!(!pinned.path().join(UNFINISHED).exists());
+}
+
+/// The temporary of the mark that a run left before its rename goes, and the mark and the list
+/// stay.
+#[test]
+fn the_temporary_of_the_mark_goes_and_the_mark_stays() {
+    let manifest = manifest();
+    let (_dir, pinned, archive) = a_root(b"a.tar.gz");
+    super::mark_unfinished(&pinned, &archive, &manifest, &[], NodeMark::Unknown).unwrap();
+    let list = kept_list::path(pinned.path());
+    std::fs::write(&list, b"tadoru-kept-redactions-1\nline\n").unwrap();
+    let partial = pinned.path().join("restore-unfinished.partial");
+    std::fs::write(&partial, b"a cut mark").unwrap();
+    assert!(super::partial_removed(&pinned).unwrap());
+    assert!(!partial.exists());
+    assert!(pinned.path().join(UNFINISHED).exists() && list.exists());
+    assert!(!super::partial_removed(&pinned).unwrap());
+}
+
+/// Each mark of the fourth form that does not read gives the one way on: a byte that is no UTF-8,
+/// a mark over its bound, and a mark just under its bound that is mostly line breaks, which the
+/// reader refuses at its eighth line. Break: refuse a mark that is no text with other words. The
+/// refusal of the mark of line breaks holds also where the reader collects its lines first, so the
+/// test of the memory of the reader of the mark holds that it makes no list of them.
+#[test]
+fn every_damaged_mark_of_the_fourth_form_gives_the_way_on() {
+    let manifest = manifest();
+    let (_dir, pinned, archive) = a_root(b"a.tar.gz");
+    mark_unfinished_holding(
+        &pinned,
+        &archive,
+        (&manifest, &[]),
+        NodeMark::Unknown,
+        &MarkList::GivenUp,
+    )
+    .unwrap();
+    let good = std::fs::read(pinned.path().join(UNFINISHED)).unwrap();
+    let mut not_text = good.clone();
+    let at = not_text.len() / 2;
+    not_text[at] |= 0x80;
+    refuses_with_the_way_on(&pinned, &not_text, "no UTF-8");
+    let bound = usize::try_from(MOST_BYTES).unwrap();
+    let mut over = good.clone();
+    over.resize(bound + 1, b'x');
+    refuses_with_the_way_on(&pinned, &over, "over its bound");
+    let mut breaks = format!("{TAG}{}\n", fingerprint(&manifest)).into_bytes();
+    breaks.resize(bound - 1, b'\n');
+    refuses_with_the_way_on(&pinned, &breaks, "mostly line breaks");
+}
+
+/// The sealed line of a mark names at most as many files as a manifest that a restore reads can
+/// hold: at that bound it reads, one name past it a mark of the fourth form refuses with the way
+/// on, and a mark of an older form reads with no sealed file named. Break: no bound on the names.
+#[test]
+fn the_sealed_line_holds_at_most_the_names_of_a_manifest() {
+    let manifest = manifest();
+    let (_dir, pinned, archive) = a_root(b"a.tar.gz");
+    let names = |count: u64| {
+        let count = usize::try_from(count).unwrap();
+        format!("sealed: [{}]", vec!["\"\""; count].join(","))
+    };
+    let with_line = |text: &str, line: &str| {
+        let mut lines: Vec<&str> = text.split('\n').collect();
+        lines[1] = line;
+        lines.join("\n")
+    };
+    mark_unfinished_holding(
+        &pinned,
+        &archive,
+        (&manifest, &[]),
+        NodeMark::Unknown,
+        &MarkList::GivenUp,
+    )
+    .unwrap();
+    let fourth = text_of(&pinned);
+    let at_bound = with_line(&fourth, &names(SEALED_MOST_NAMES));
+    std::fs::write(pinned.path().join(UNFINISHED), &at_bound).unwrap();
+    assert!(Mark::read(&pinned).unwrap().is_some());
+    let past = with_line(&fourth, &names(SEALED_MOST_NAMES + 1));
+    refuses_with_the_way_on(&pinned, past.as_bytes(), "past the bound of the names");
+    super::mark_unfinished(&pinned, &archive, &manifest, &[], NodeMark::Unknown).unwrap();
+    let older = with_line(&text_of(&pinned), &names(SEALED_MOST_NAMES + 1));
+    std::fs::write(pinned.path().join(UNFINISHED), &older).unwrap();
+    assert!(Mark::read(&pinned).unwrap().is_some());
+    let sealed = [PathBuf::from("secrets/one")];
+    let refused = mark_allows(&pinned, &manifest, &sealed).unwrap_err();
+    assert!(refused.to_string().contains("older build"), "{refused}");
+}
+
+/// The name of an archive with a control character keeps every byte in the mark, and the line for a
+/// person shows the character escaped, so the mark reads back. Another line of advice reads too, so
+/// a later build may word it otherwise.
+#[test]
+fn a_name_with_a_control_character_and_another_advice_read_back() {
+    let manifest = manifest();
+    let (_dir, pinned, archive) = a_root(b"a\tb.tar.gz");
+    mark_unfinished_holding(
+        &pinned,
+        &archive,
+        (&manifest, &[]),
+        NodeMark::Unknown,
+        &MarkList::None,
+    )
+    .unwrap();
+    let text = text_of(&pinned);
+    assert!(text.contains("a\\tb.tar.gz started"), "{text}");
+    let held = Mark::read(&pinned).unwrap().unwrap();
+    assert_eq!(
+        held.hint().unwrap().as_os_str().as_bytes(),
+        std::fs::canonicalize(&archive)
+            .unwrap()
+            .as_os_str()
+            .as_bytes()
+    );
+    let advice = text.lines().last().unwrap().to_owned();
+    std::fs::write(
+        pinned.path().join(UNFINISHED),
+        text.replacen(
+            &advice,
+            "Finish it with tadoru restore and this archive.",
+            1,
+        ),
+    )
+    .unwrap();
+    assert!(Mark::read(&pinned).is_ok());
+}
+
+/// The removal of a list syncs the root only where it removed a file.
+#[cfg(debug_assertions)]
+#[test]
+fn the_removal_of_a_list_syncs_only_where_a_file_went() {
+    use super::kept_list::stops_of_the_mark;
+    let (_dir, pinned, _archive) = a_root(b"a.tar.gz");
+    stops_of_the_mark::recording(true);
+    assert!(!kept_list::removed(&pinned).unwrap());
+    let none = stops_of_the_mark::events();
+    std::fs::write(
+        kept_list::path(pinned.path()),
+        b"tadoru-kept-redactions-1\nline\n",
+    )
+    .unwrap();
+    stops_of_the_mark::recording(true);
+    assert!(kept_list::removed(&pinned).unwrap());
+    let some = stops_of_the_mark::events();
+    stops_of_the_mark::recording(false);
+    assert!(!none.contains(&"the list removal synced"), "{none:?}");
+    assert!(some.contains(&"the list removal synced"), "{some:?}");
 }

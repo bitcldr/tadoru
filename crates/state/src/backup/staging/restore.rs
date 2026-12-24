@@ -93,6 +93,7 @@ pub(in crate::backup) fn for_restore(place: &Place, bytes: u64) -> Result<Folder
 pub fn restore_staging_swept(state_root: &Path) {
     let swept = PinnedRoot::open(state_root).and_then(|root| {
         let found = stale(&Place::state_root(&root)?, RESTORE_PREFIX, false)?;
+        crate::backup::partial_removed(&root)?;
         let list = crate::backup::kept_list::removed_with_no_mark(&root)?;
         Ok((found, list))
     });
