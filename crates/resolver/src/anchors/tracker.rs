@@ -3,6 +3,7 @@
 use super::*;
 use crate::crypto::testing::Signer;
 use crate::signature::signature_for_test;
+use dns_proto::text::Word;
 use dns_proto::{Name, Record, Rrsig};
 
 /// A day in September 2026, the start of each test.
@@ -1089,6 +1090,18 @@ fn a_whole_rollover_passes() {
     assert_eq!(tracker.keys().len(), 2, "K1 and K2, and never the zone key");
 }
 
+/// Whether the query path authenticates `set` at `at`: it matches the set against all of `anchors` at
+/// once, as `chase` does.
+fn anchored(set: &RecordSet, anchors: &TrustAnchors, at: SystemTime) -> bool {
+    let candidates = CandidateKeys::new(set, Support::default()).unwrap();
+    let DsMatch::Matched(entry) = candidates.match_anchor(&anchors.dnskeys()) else {
+        return false;
+    };
+    entry
+        .authenticate(SerialTime::new(serial(at)), &mut CryptoBudget::default())
+        .is_ok()
+}
+
 /// The root's DNSKEY set as `dig` fetched it in September 2026, with its one signature. The
 /// set holds KSK-2017, KSK-2024 and two zone keys. KSK-2017 signs it from 19 September 00:00
 /// UTC to 10 October 00:00 UTC, before KSK-2024 signs the root on 11 October.
@@ -1125,19 +1138,7 @@ fn the_real_root_validates_with_the_built_in_keys() {
     let captured = UNIX_EPOCH + Duration::from_secs(CAPTURED);
     let expired = UNIX_EPOCH + Duration::from_secs(EXPIRATION + 1);
 
-    // The query path matches the set against every anchor at once, as `chase` does.
-    let anchored = |at: SystemTime| {
-        let candidates = CandidateKeys::new(&set, Support::default()).unwrap();
-        let DsMatch::Matched(entry) =
-            candidates.match_anchor(&TrustAnchors::built_in(at).dnskeys())
-        else {
-            return false;
-        };
-        let serial = SerialTime::from_unix(at.duration_since(UNIX_EPOCH).unwrap().as_secs());
-        entry
-            .authenticate(serial, &mut CryptoBudget::default())
-            .is_ok()
-    };
+    let anchored = |at| anchored(&set, &TrustAnchors::built_in(at), at);
     assert!(anchored(captured));
     assert!(!anchored(expired), "one second after the expiration");
 
@@ -1176,4 +1177,103 @@ fn the_real_root_validates_with_the_built_in_keys() {
         Tracker::seeded(expired).observe(expired, None, &set, Support::default()),
         Observed::Unvalidated(Effect::Unchanged)
     );
+}
+
+/// The root's DNSKEY set of 23 December 2026, with its one signature, as the root zone file of IANA
+/// gives it. The set still holds KSK-2017, but KSK-2024 signs it since the rollover of 11 October.
+///
+/// So KSK-2024 carries the trust alone. A resolver that holds only KSK-2017 finds its key in the
+/// set, and no signature by it.
+#[test]
+fn the_real_root_after_the_rollover_validates_with_ksk_2024_alone() {
+    // 2026-12-20T00:00:00Z, 2026-12-24T00:00:00Z and 2027-01-10T00:00:00Z.
+    const INCEPTION: u64 = 1_797_724_800;
+    const INSIDE: u64 = 1_798_070_400;
+    const EXPIRATION: u64 = 1_799_539_200;
+    let file = include_str!("../../testdata/dnssec/root-dnskey-2026-12-23.zone");
+    let (mut keys, mut signatures) = (Vec::new(), Vec::new());
+    for line in file.lines() {
+        let words: Vec<Word> = line
+            .split_ascii_whitespace()
+            .map(|text| Word::new(text.to_owned(), false))
+            .collect();
+        let [owner, ttl, class, rtype, data @ ..] = &words[..] else {
+            panic!("an owner, a lifetime, a class and a type: {line}")
+        };
+        assert_eq!((owner.text(), class.text()), (".", "IN"));
+        let rtype = RecordType::parse(rtype.text()).unwrap();
+        let record = Record::new(
+            Name::root(),
+            Class::IN,
+            Ttl::new(ttl.text().parse().unwrap()).unwrap(),
+            RData::from_text(rtype, data, &Name::root()).unwrap(),
+        );
+        match rtype {
+            RecordType::DNSKEY => keys.push(record),
+            RecordType::RRSIG => signatures.push(record),
+            other => panic!("the file holds a {other}"),
+        }
+    }
+    assert_eq!(keys.len(), 4, "two key signing keys and two zone keys");
+    let [ksk_2017, ksk_2024] = ROOT_ANCHORS.map(|built_in| built_in.key().unwrap());
+    assert_eq!((ksk_2017.tag(), ksk_2024.tag()), (20326, 38696));
+    // The set holds both keys. So where one of them does not validate it, the signature is missing
+    // and not the key.
+    for anchor in [&ksk_2017, &ksk_2024] {
+        assert!(
+            keys.iter().any(|record| matches!(
+                &record.rdata,
+                RData::Dnskey(key) if anchor.matches(key)
+            )),
+            "{}",
+            anchor.tag()
+        );
+    }
+    let set = RecordSet::new(keys)
+        .unwrap()
+        .with_signatures(signatures)
+        .unwrap();
+    let [signature] = set.signatures() else {
+        panic!("one signature over the set")
+    };
+    assert_eq!(signature.key_tag(), 38696, "KSK-2024 signs the set");
+    assert_eq!(u64::from(signature.signature_inception()), INCEPTION);
+    assert_eq!(u64::from(signature.signature_expiration()), EXPIRATION);
+
+    let at = |seconds| UNIX_EPOCH + Duration::from_secs(seconds);
+    // What the query path and the refresh of the tracker each say with these anchors at this time.
+    let judge = |keys: &[&AnchorKey], now: SystemTime| {
+        let keys: Vec<AnchorKey> = keys.iter().map(|key| (*key).clone()).collect();
+        let mut tracker = Tracker {
+            keys: keys
+                .iter()
+                .map(|key| (key.clone(), KeyState::Valid))
+                .collect(),
+            ..Tracker::seeded(now)
+        };
+        (
+            anchored(&set, &TrustAnchors::keys(keys), now),
+            tracker.observe(now, None, &set, Support::default()),
+        )
+    };
+    let validated = (true, Observed::Validated(Effect::Unchanged));
+    let refused = (false, Observed::Unvalidated(Effect::Unchanged));
+
+    assert_eq!(judge(&[&ksk_2024], at(INSIDE)), validated, "KSK-2024 alone");
+    assert_eq!(
+        judge(&[&ksk_2017, &ksk_2024], at(INSIDE)),
+        validated,
+        "both built-in keys"
+    );
+    assert_eq!(judge(&[&ksk_2017], at(INSIDE)), refused, "KSK-2017 alone");
+
+    // The signature holds at both ends of its window, and not one second outside it.
+    for (seconds, expected) in [
+        (INCEPTION - 1, &refused),
+        (INCEPTION, &validated),
+        (EXPIRATION, &validated),
+        (EXPIRATION + 1, &refused),
+    ] {
+        assert_eq!(&judge(&[&ksk_2024], at(seconds)), expected, "{seconds}");
+    }
 }
