@@ -6,6 +6,7 @@ use crate::chase::{
     Cut, RebindRefusal, Rebound, alias_inside, chain_of, kept_before, traced_answer, upstream_of,
     upstream_of_walk, without_unread_bindings, without_volunteered,
 };
+use crate::pick::{Judgement, RaceEnd, RaceJudge, RacePick, RaceRuling, pick_in_race};
 use crate::policy::Policy;
 use crate::route::{RouteKind, RouteWalk};
 use crate::stop::Clock;
@@ -851,11 +852,107 @@ pub(crate) fn aged_to(answer: Answer<'static>, aged: u32, now: Instant) -> Answe
 /// A candidate of a race that did not pass ([`DnsService::race_forward`]): why, its answer, the
 /// verdict of rebinding protection where that refused it, and the seconds its judgement aged it.
 struct Failed {
-    entrant: resolver::Entrant,
     failure: Failure,
     answer: Answer<'static>,
     rebound: Rebound,
     aged: u32,
+}
+
+/// What the race of one question judges its candidates with: the judge of the forwarder, under the
+/// policy, the clock, the [`Judging`] and the [`Spend`] of the question, then rebinding protection.
+struct RaceContext<'j> {
+    service: &'j DnsService,
+    forwarder: &'j Forwarder,
+    request: &'j Request<'j>,
+    policy: &'j Arc<Policy>,
+    clock: &'j Clock,
+    judging: Judging,
+    spend: &'j Spend,
+    seen: Option<(tadoru_core::Seen, &'j Arc<tadoru_core::Flushes>)>,
+    traced: bool,
+}
+
+impl RaceContext<'_> {
+    /// The verdict of rebinding protection on one reply, with its refusal logged. A refusal of a
+    /// candidate that does not go out is logged and not counted.
+    fn verdict(&self, answer: &Answer<'_>) -> Rebound {
+        let service = self.service;
+        let rebound = service.rebound(
+            self.request,
+            answer,
+            self.policy,
+            (self.forwarder, self.clock),
+        );
+        if let Rebound::Refused(refusal) = &rebound {
+            refusal.log(service.names_at(self.policy), &self.request.question);
+        }
+        rebound
+    }
+}
+
+/// A new path of the question: one that records where `traced` holds.
+fn fresh(traced: bool) -> resolver::Path {
+    match traced {
+        true => resolver::Path::new(),
+        false => resolver::Path::off(),
+    }
+}
+
+impl RaceJudge for RaceContext<'_> {
+    type Judged = ForwardJudged;
+    type Passed = (Answer<'static>, Rebound);
+    type Failed = Failed;
+
+    fn judge(
+        &self,
+        candidate: resolver::Candidate,
+        after_another: bool,
+    ) -> Judgement<'_, ForwardJudged> {
+        // Read before the chase takes the share: a candidate after another fails alone where the
+        // one before it spent any of the budget.
+        let alone = self.judging.inherited || (after_another && self.spend.reduced());
+        let mut own_path = fresh(self.traced);
+        Box::pin(async move {
+            let judged = self
+                .forwarder
+                .judge(
+                    candidate.reply,
+                    candidate.arrived,
+                    &self.judging,
+                    alone,
+                    self.request,
+                    (self.policy, self.clock),
+                    self.seen,
+                    Some(self.spend),
+                    &mut own_path,
+                )
+                .await;
+            (judged, own_path)
+        })
+    }
+
+    /// A candidate passes where its judgement gave no failure and rebinding protection says
+    /// `Ordinary` or `Allowed`. A failed judgement is not read for rebinding here.
+    fn rule(&self, judged: ForwardJudged) -> RaceRuling<Self::Passed, Failed> {
+        let ForwardJudged {
+            answer,
+            failure,
+            aged,
+        } = judged;
+        let (failure, rebound) = match failure {
+            Some(failure) => (failure, Rebound::Ordinary),
+            None => match self.verdict(&answer) {
+                Rebound::Refused(refusal) => (Failure::Refused, Rebound::Refused(refusal)),
+                rebound => return RaceRuling::Passed((answer, rebound)),
+            },
+        };
+        RaceRuling::Failed(Failed {
+            failure,
+            answer,
+            rebound,
+            aged,
+        })
+    }
 }
 
 /// Why a judged reply fails: a [`RaceFailure`] whose chase with no verdict says why in the terms
@@ -1321,16 +1418,12 @@ impl DnsService {
     /// The race of a forwarded question that a client waits for. Answers the reply that goes out,
     /// with its path, and what rebinding protection said of it.
     ///
-    /// The race gives each candidate in the order of arrival, and the candidates are judged one at
-    /// a time, with the one [`Judging`] and the one [`Spend`] of the question, so validation stays
+    /// [`pick_in_race`] judges the candidates one at a time in the order of arrival, with the one
+    /// [`Judging`] and the one [`Spend`] of the question ([`RaceContext`]), so validation stays
     /// sequential and no candidate gets a fresh budget. Where the caller gives no `Spend`, the race
-    /// makes one for the question. While a candidate is judged, `Race::next` is polled beside it,
-    /// so the other exchange goes on and its time is measured; a candidate that arrives meanwhile
-    /// waits in a queue. A candidate passes where its judgement gave no failure and rebinding
-    /// protection says `Ordinary` or `Allowed`; the first that passes wins, and `Race::settle`
-    /// drops the rest. A candidate after another, whose share was reduced before its judgement,
-    /// fails alone where it runs out (`alone`). Where none passes, [`fallback`] picks the reply.
-    /// The loop ends where the race can give no more candidates, no judgement runs and none waits.
+    /// makes one for the question. A candidate after another, whose share was reduced before its
+    /// judgement, fails alone where it runs out (`alone`). The first candidate that passes goes
+    /// out. Where none passes, [`fallback`] picks the reply.
     ///
     /// `dns_forward_races_total` counts the question where two of its exchanges went out at once:
     /// `first` where the first candidate to arrive passed the checks, `later` where it failed them
@@ -1354,153 +1447,67 @@ impl DnsService {
                 &own
             }
         };
-        let fresh = || match traced {
-            true => resolver::Path::new(),
-            false => resolver::Path::off(),
-        };
-        // The verdict of rebinding protection on one reply, with its refusal logged. A refusal of a
-        // candidate that does not go out is logged and not counted.
-        let verdict = |answer: &Answer<'_>| {
-            let rebound = self.rebound(request, answer, policy, (forwarder, clock));
-            if let Rebound::Refused(refusal) = &rebound {
-                refusal.log(self.names_at(policy), &request.question);
-            }
-            rebound
-        };
-        let mut path = fresh();
+        let mut path = fresh(traced);
         let (judging, race) = forwarder.race(request, Some(spend), &mut path).await;
+        let context = RaceContext {
+            service: self,
+            forwarder,
+            request,
+            policy,
+            clock,
+            judging,
+            spend,
+            seen,
+            traced,
+        };
+        let judging = &context.judging;
         let mut race = match race {
             Ok(race) => race,
             Err(error) => {
-                let answer = traced_answer(forwarder.unanswered(error, &judging), path);
-                let rebound = verdict(&answer);
+                let answer = traced_answer(forwarder.unanswered(error, judging), path);
+                let rebound = context.verdict(&answer);
                 return (answer, rebound);
             }
         };
-        type Judgement<'j> = std::pin::Pin<
-            Box<dyn std::future::Future<Output = (ForwardJudged, resolver::Path)> + Send + 'j>,
-        >;
-        let mut queue: std::collections::VecDeque<resolver::Candidate> =
-            std::collections::VecDeque::new();
-        let mut current: Option<(resolver::Entrant, Judgement<'_>)> = None;
-        let mut done = false;
-        let mut judged = 0usize;
-        let mut first: Option<resolver::Entrant> = None;
-        let mut paths: Vec<(resolver::Entrant, resolver::Path)> = Vec::new();
-        let mut failed: Vec<Failed> = Vec::new();
-        let mut winner: Option<(resolver::Entrant, Answer<'static>, Rebound)> = None;
-        loop {
-            if current.is_none()
-                && let Some(candidate) = queue.pop_front()
-            {
-                // Read before the chase takes the share: a candidate after another fails alone
-                // where the one before it spent any of the budget.
-                let alone = judging.inherited || (judged > 0 && spend.reduced());
-                judged += 1;
-                let mut own_path = fresh();
-                let judging = &judging;
-                let judgement: Judgement<'_> = Box::pin(async move {
-                    let judged = forwarder
-                        .judge(
-                            candidate.reply,
-                            candidate.arrived,
-                            judging,
-                            alone,
-                            request,
-                            (policy, clock),
-                            seen,
-                            Some(spend),
-                            &mut own_path,
-                        )
-                        .await;
-                    (judged, own_path)
-                });
-                current = Some((candidate.entrant, judgement));
-            }
-            if done && current.is_none() && queue.is_empty() {
-                break;
-            }
-            let active = current.is_some();
-            let judging_now = async {
-                match current.as_mut() {
-                    Some((_, judgement)) => judgement.as_mut().await,
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                (judged_reply, own_path) = judging_now, if active => {
-                    let Some((entrant, _)) = current.take() else {
-                        continue;
-                    };
-                    paths.push((entrant, own_path));
-                    let ForwardJudged {
-                        answer,
-                        failure,
-                        aged,
-                    } = judged_reply;
-                    let failure = match failure {
-                        Some(failure) => Some((failure, Rebound::Ordinary)),
-                        None => match verdict(&answer) {
-                            Rebound::Refused(refusal) => {
-                                Some((Failure::Refused, Rebound::Refused(refusal)))
-                            }
-                            rebound => {
-                                race.settle();
-                                winner = Some((entrant, answer, rebound));
-                                break;
-                            }
-                        },
-                    };
-                    if let Some((failure, rebound)) = failure {
-                        failed.push(Failed {
-                            entrant,
-                            failure,
-                            answer,
-                            rebound,
-                            aged,
-                        });
-                    }
-                }
-                next = race.next(), if !done => match next {
-                    Some(candidate) => {
-                        first.get_or_insert(candidate.entrant);
-                        queue.push_back(candidate);
-                    }
-                    None => done = true,
-                },
-            }
-        }
+        let RacePick {
+            end,
+            first,
+            judged: paths,
+        } = pick_in_race(&mut race, &context).await;
         let raced = race.raced();
         let count = |outcome: &'static str| {
             if raced {
                 counter!(telemetry::FORWARD_RACES, "outcome" => outcome).increment(1);
             }
         };
-        if let Some((entrant, answer, rebound)) = winner {
-            count(match first == Some(entrant) {
-                true => "first",
-                false => "later",
-            });
-            race.join(Some(entrant), paths, &mut path);
-            return (traced_answer(answer, path), rebound);
-        }
+        let mut failed = match end {
+            RaceEnd::Won(entrant, (answer, rebound)) => {
+                count(match first == Some(entrant) {
+                    true => "first",
+                    false => "later",
+                });
+                race.join(Some(entrant), paths, &mut path);
+                return (traced_answer(answer, path), rebound);
+            }
+            RaceEnd::NonePassed(failed) => failed,
+        };
         count("none");
-        let failures: Vec<Failure> = failed.iter().map(|failed| failed.failure).collect();
+        let failures: Vec<Failure> = failed.iter().map(|(_, failed)| failed.failure).collect();
         if let Some(at) = fallback(&failures) {
+            let (entrant, failed) = failed.swap_remove(at);
             let Failed {
-                entrant,
                 failure,
                 answer,
                 rebound,
                 aged,
-            } = failed.swap_remove(at);
+            } = failed;
             race.join(Some(entrant), paths, &mut path);
             // It waited after its judgement for the rest of the race.
             let answer = traced_answer(aged_to(answer, aged, Instant::now()), path);
             // A refused candidate was read once; any other is read now, as one reply is today.
             let rebound = match failure {
                 Failure::Refused => rebound,
-                _ => verdict(&answer),
+                _ => context.verdict(&answer),
             };
             return (answer, rebound);
         }
@@ -1513,7 +1520,7 @@ impl DnsService {
                     .judge(
                         reply,
                         Instant::now(),
-                        &judging,
+                        judging,
                         judging.inherited,
                         request,
                         (policy, clock),
@@ -1524,11 +1531,11 @@ impl DnsService {
                     .await
                     .answer
             }
-            Err(error) => forwarder.unanswered(error, &judging),
+            Err(error) => forwarder.unanswered(error, judging),
         };
         race.join(selected, paths, &mut path);
         let answer = traced_answer(answer, path);
-        let rebound = verdict(&answer);
+        let rebound = context.verdict(&answer);
         (answer, rebound)
     }
 

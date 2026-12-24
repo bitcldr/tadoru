@@ -203,3 +203,20 @@ fn a_hidden_dependency_on_state_is_found() {
         "[dependencies]\ncache.workspace = true\nquery-log.workspace = true\n"
     ));
 }
+
+/// The race of a forwarded question leaves the loop over its candidates to `pick_in_race`: it
+/// awaits that call, and polls neither the race nor a judgement itself. So the order between the
+/// two stays in one place. Break: take the next candidate of the race in `race_forward`.
+#[test]
+fn a_forward_race_leaves_the_loop_to_the_picker() {
+    const FORWARD: &str = include_str!("../src/forward.rs");
+    let (_, after) = FORWARD
+        .split_once("    async fn race_forward(")
+        .expect("the race of a forward");
+    let (body, _) = after.split_once("\n    }\n").expect("the end of the race");
+    let body: String = body.split_whitespace().collect();
+    assert!(body.contains("pick_in_race(&mutrace,&context).await"));
+    for own in ["select!", ".next()"] {
+        assert!(!body.contains(own), "{own}");
+    }
+}
