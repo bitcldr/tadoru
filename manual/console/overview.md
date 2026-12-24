@@ -6,7 +6,7 @@ how many queries it answered. To open it, click "Overview" in the sidebar.
 From top to bottom, the page shows the title with the status icon, then the time range and the
 poll bar on one row, then three grouped cards. On a narrow screen, such as a phone, the poll bar is under
 the time range. Under the cards are the chart "Queries per hour, by answer" and the panel "Active
-devices per hour". Under them are three top lists. At the bottom are four rings: "How answered",
+devices per hour", then the panel "Upstream servers". Under them are three top lists. At the bottom are four rings: "How answered",
 "Record types", "Response codes" and "Transports". On a wide screen, they stand two to a row.
 
 On a new server, or when no device asked it in the time range, a box above the cards says what to do
@@ -423,6 +423,73 @@ queries in this range".
 A screen reader reads the busiest hour and its number of devices, for example "The most devices in
 one hour: 7, at 14:00.", and how many hours were not counted.
 
+## Upstream servers
+
+An upstream server is a server that this one asks when it does not know an answer, such as one of the
+"Forwarders" in the DNS settings. The panel "Upstream servers" shows how fast each one answered in the last
+hour, and how often it failed. Use it to find the server that makes your network slow.
+
+The time range of the page does not change this panel. The server counts these numbers in memory, so
+they show with the query log off too. Each role sees them.
+
+Each upstream server has one row, in the order of your settings. The columns are:
+
+- "Server": the address and the port, or the name and the port.
+- "Names": which names go to this server. "All other names" means each name that no entry of
+  "Forwarding by name" holds. The column shows only if such an entry has a server.
+- "Transport": how this server asks it, such as "UDP" or "DoT".
+- "State": "In use", "Suspect" or "Resting". The text under this list says more.
+- "p50": half the usable answers took less than this time.
+- "p95": 95 of 100 usable answers took less than this time.
+- "Asked": how many times the server asked. An answer from the cache asks nobody.
+- "Answered": how many of those attempts brought a usable answer.
+- "Failed": how many brought none. Examples are no reply in time, an error code such as SERVFAIL, and
+  a connection that broke.
+- "Dropped": how many the server stopped because another server answered first. The column shows only
+  if there is such an attempt.
+
+"Asked" is the sum of "Answered", "Failed" and "Dropped". Click a dotted word to read its meaning.
+
+As on "Response time", a time is the upper end of a band, such as "<18 ms". A "–" in place of a time
+means that no usable answer came. If "Answered" is a small number, such as 5, one slow answer can
+change the times a lot.
+
+Read these points before you compare two servers:
+
+- A failed attempt has no time. So a server with good times can still fail often. Look at "Failed" too.
+- A server that is "Suspect" gave no reply three times in a row. This server then checks it with a question of
+  its own. If no reply comes, it is "Resting": this server asks it only if the others fail, until
+  it replies again. These checks are not counted. So "Failed" can stay at 0 while a resting server is down.
+- If all the servers for the same names rest, there is no other server to ask. This always happens when your only
+  forwarder rests. Each question that the cache cannot answer then fails with SERVFAIL, and only the
+  checks go out. After the server comes back, names can still fail for up to five minutes, until the next check.
+- A connection that is refused before the question leaves is not always counted, and it does not make a server
+  "Suspect". So a server that is "In use" with 0 in "Asked" can be down. An example is a forwarder over TCP
+  whose port is closed.
+- If "Forwarders asked at once" is above 1, the first good answer wins and the server drops the slower attempt. A
+  server that finds answers itself also asks a second name server if the first is slow, as "Ask a second
+  server when slow" says. A dropped attempt has no time. So a row with many dropped attempts is slower than its
+  times say. A gray line under the table then says so.
+
+If the server finds answers itself, the last row is "All name servers, from the root down". It adds up
+every server that it asked, because there can be thousands of them. The row has no transport and no state. The
+questions for the list of the root servers are not counted. So "Asked" can stay at 0 while no root server
+replies.
+
+Beside the title, a gray line says "Last hour". The counts are kept in steps of 5 minutes, so they
+can cover up to 65 minutes. A restart of the server empties them, and the line then names the time of the
+restart, for example "Since 14:05", for about an hour. If you add or change one upstream server, only
+its counts start again. The column "Counts since" then gives the start of each row. If every row then covers
+less than an hour, no line stands beside the title.
+
+The page compares the start with the clock of your device. If that clock is more than two minutes behind the
+clock of the server, the line can say "Since" with no restart.
+
+If the server has no forwarders and does not ask from the root servers down, the panel says so in
+place of the table.
+
+On a phone, each server is a block: the address, then each value with its name before it.
+
 ## The top lists
 
 Three panels side by side list what was busiest in the time range. On a phone, they show one
@@ -737,11 +804,11 @@ once. A screen reader reads the number alone.
 ## Errors
 
 - While the page reads for the first time, the status icon is a gray circle, and the cards, the
-  charts, the top lists and the rings show gray bars.
+  charts, the upstream servers, the top lists and the rings show gray bars.
 - If the first read of the health fails, the status icon is a red question mark. Its panel says
   "The health of the server is not known", names the problem, and shows "Try again". Click it to
   read again.
-- If the first read of a card, a chart, a top list or a ring fails, it names the problem in
+- If the first read of a card, a chart, the upstream servers, a top list or a ring fails, it names the problem in
   red, for example "The console cannot reach the server.", and shows "Try again". Click it to
   read again. While a read runs, "Try again" is gray and waits for it. The next read of the poll
   also tries again.
@@ -749,4 +816,6 @@ once. A screen reader reads the number alone.
   failed:" and names the problem. It counts down to the next try, for example "Next try in 12 s".
 - The cards of queries can say "The server is busy. Try again soon.". The usual cause is a query
   log of the server that does not run. The server then has no counts to give.
+- "Upstream servers" can say "Another request of this kind is running". The server reads these numbers for
+  one page at a time, and another open page read them at the same moment. The next read tries again.
 - If your session ends, the console opens the "Log in to Tadoru" page.

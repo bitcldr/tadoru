@@ -1,8 +1,9 @@
-// The statistics routes: the hourly buckets, the response times of a range, the top lists and the
-// top blocked names. A query log that does not run answers 503. Tests give their own fetch as the
-// last parameter.
+// The statistics routes: the hourly buckets, the response times of a range, the top lists, the top
+// blocked names and the upstreams of the last hour. A query log that does not run answers 503, except
+// on the route of the upstreams, which counts in memory. Tests give their own fetch as the last
+// parameter.
 import { call, type Result } from "./client.ts"
-import { hourly, latency, top, topBlocked } from "./gen/sdk.gen.ts"
+import { hourly, latency, top, topBlocked, upstreams } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
 
@@ -30,6 +31,13 @@ export type BlockedRank = Gen.BlockedRank
 // How the rows behind a list, a count of devices or a percentile were kept, under `keep_one_row_in`:
 // `all`, `one_in` with `one_in` as N, `mixed`, or `counts_alone`, where no row holds the questions.
 export type Kept = Gen.Kept
+// How each upstream did in the last hour: a row for each upstream in the order of the settings, and
+// `walk`, all the name servers that a server that recurses asked, added up.
+export type Upstreams = Gen.Upstreams
+export type UpstreamRow = Gen.UpstreamRow
+// The attempts of a row by their end, the band of time of p50 and p95, and `since`, where the
+// counts start.
+export type Attempts = Gen.Attempts
 
 // A time range in milliseconds since the Unix epoch. Both ends are inside.
 export type Range = { from: number; to: number }
@@ -89,4 +97,10 @@ export async function readTopBlocked(
     return { ok: false, problem: consoleProblem(BAD_BODY_PROBLEM_TYPE, "the answer holds no names") }
   }
   return answer
+}
+
+// GET /api/stats/upstreams. It takes no range: the server counts the last hour in memory, and a
+// start empties the counts. It lets one read run at a time, and answers a second one with a 429.
+export function readUpstreams(signal?: AbortSignal, send?: typeof fetch): Promise<Result<Upstreams>> {
+  return call(upstreams({ signal, fetch: send }))
 }

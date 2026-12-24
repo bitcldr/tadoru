@@ -1,7 +1,13 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { hourlyQuery, latencyQuery, topBlockedQuery, topQuery } from "../../../features/overview/reads.ts"
+import {
+  hourlyQuery,
+  latencyQuery,
+  topBlockedQuery,
+  topQuery,
+  upstreamsQuery,
+} from "../../../features/overview/reads.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import { rangeOf } from "../../../lib/polling/overview-range.ts"
 import { json, stubFetch } from "../../helpers.ts"
@@ -84,3 +90,32 @@ test("a failed read of the hours throws its problem", async () => {
     return error.status === 503
   })
 })
+
+const BUSY = { type: "/problems/busy", title: "Another request of this kind is running", status: 429 }
+
+// The server lets one read of the upstreams run at a time, so a second open page can get a 429.
+test("a busy answer for the upstreams gets one more read after a second, under a key with no range", async () => {
+  const answer = { window_seconds: 3600, upstreams: [] }
+  let tries = 0
+  const { calls, send } = stubFetch(() => (++tries === 1 ? json(BUSY, 429) : json(answer)))
+  const query = upstreamsQuery(send)
+  assert.deepEqual(query.queryKey, ["stats", "upstreams"])
+  assert.equal(query.retryDelay(0, { ...BUSY }), 1000)
+  const read = await makeQueryClient().query({ ...query, retryDelay: 0 })
+  assert.deepEqual(read, answer)
+  assert.equal(calls.length, 2)
+})
+
+for (const [name, status, reads] of [
+  ["a second busy answer", 429, 2],
+  ["a server that does not answer the route", 503, 1],
+] as const) {
+  test(`the upstreams throw the problem of ${name}, after ${reads} reads`, async () => {
+    const { calls, send } = stubFetch(() => json({ ...BUSY, status }, status))
+    await assert.rejects(
+      makeQueryClient().query({ ...upstreamsQuery(send), retryDelay: 0 }),
+      (error: { status: number }) => error.status === status,
+    )
+    assert.equal(calls.length, reads)
+  })
+}

@@ -7,13 +7,14 @@
 import assert from "node:assert/strict"
 
 import { screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { test } from "vitest"
 
 import { Overview } from "@/features/overview/page"
 import i18n from "@/i18n"
 import { formatHour } from "@/lib/format"
 
-import { english, json } from "../../helpers.ts"
+import { english, json, problem } from "../../helpers.ts"
 import {
   DOCUMENT_READS,
   DOCUMENT_WORDS,
@@ -237,4 +238,36 @@ test("each top list and the chart of devices say that they rest on one query in 
   await drawn(words("overview.devices"), (section) => {
     assert.equal(within(section).queryByText(words("overview.sample.devices")) !== null, true)
   })
+})
+
+// The upstreams count in memory, so their panel draws where the query log is off and every other
+// statistic fails. A later read that fails keeps the figures, and the poll bar names the problem.
+test("the upstream servers show with the query log off, and stay after a later read that fails", async () => {
+  const user = userEvent.setup()
+  let down = false
+  const upstream = { route: "ordinary", upstream: "192.0.2.1:53", protocol: "udp", state: "in-use" }
+  const counts = { since: Date.now() - 62 * 60_000, asked: 9, answered: 8, failed: 1, dropped: 0 }
+  const refused = () => problem(503, { type: "/problems/503", title: "No query log" })
+  serve((_request, path) => {
+    if (path === "/api/openapi.json") return documentAnswer("loaded")
+    if (path === "/api/stats/upstreams")
+      return down
+        ? problem(503, { type: "/problems/503", title: "The upstreams do not answer" })
+        : json({ window_seconds: 3600, upstreams: [{ ...upstream, ...counts }] })
+    return path.startsWith("/api/stats/") ? refused() : undefined
+  })
+  renderPage(Overview, { route: "/", at: "/?range=30d" })
+  const title = words("overview.upstreams.title")
+  const shown = (section: HTMLElement) => {
+    assert.equal(within(section).queryByText("192.0.2.1:53") !== null, true)
+    assert.equal(within(section).queryByText(words("overview.upstreams.lastHour")) !== null, true)
+  }
+  await drawn(title, shown)
+  await waitFor(() =>
+    assert.equal(screen.getByRole<HTMLButtonElement>("button", { name: words("poll.now") }).disabled, false),
+  )
+  down = true
+  await user.click(screen.getByRole("button", { name: words("poll.now") }))
+  await screen.findByText(/The upstreams do not answer/)
+  await drawn(title, shown)
 })

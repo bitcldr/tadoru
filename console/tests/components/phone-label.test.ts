@@ -106,6 +106,18 @@ const LABELS: Readonly<Record<string, readonly string[]>> = {
     "serverLog.source",
     "serverLog.column.message",
   ],
+  "features/overview/upstreams-table.tsx": [
+    "overview.upstreams.names",
+    "overview.upstreams.transport",
+    "overview.upstreams.state",
+    "overview.upstreams.p50",
+    "overview.upstreams.p95",
+    "overview.upstreams.asked",
+    "overview.upstreams.answered",
+    "overview.upstreams.failed",
+    "overview.upstreams.dropped",
+    "overview.upstreams.countsSince",
+  ],
   "features/shared-keys/table.tsx": [
     "sharedKeys.algorithm",
     "sharedKeys.secret",

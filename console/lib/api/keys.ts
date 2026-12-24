@@ -18,6 +18,7 @@ export const keys = {
   latency: (span: string) => ["stats", "latency", span],
   top: (list: string, span: string) => ["stats", "top", list, span],
   topBlocked: (span: string) => ["stats", "top-blocked", span],
+  upstreams: ["stats", "upstreams"],
   logDevices: (range: string) => ["stats", "top", "devices", "log", range],
   devicesSeen: ["stats", "top", "devices", "seen"],
   blocking: ["blocking"],

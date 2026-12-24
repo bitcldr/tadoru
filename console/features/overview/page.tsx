@@ -12,6 +12,7 @@ import { HealthProblems, HealthStatus } from "@/features/overview/health-status"
 import { NextSteps } from "@/features/overview/next-steps"
 import { QueriesChart } from "@/features/overview/queries-chart"
 import { BlockedTable, TopTable } from "@/features/overview/top-table"
+import { UpstreamsTable } from "@/features/overview/upstreams-table"
 import { NavLink } from "@/components/nav/link"
 import { PollBar } from "@/components/polling/poll-bar"
 import { RangeControl } from "@/components/polling/range-control"
@@ -43,16 +44,18 @@ import {
   type TopBlockedRead,
   topQuery,
   type TopRead,
+  upstreamsQuery,
 } from "@/features/overview/reads"
 import { logHref } from "@/lib/polling/log-filters"
 import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange } from "@/lib/polling/overview-range"
 import { chartBehind, hasQueries, hourlySeries } from "@/features/overview/series"
+import { upstreamsPanel } from "@/features/overview/upstream-rows"
 import { blockedRows, topRows } from "@/lib/top-rows"
 import { type Panel, panelOf, pollFailure } from "@/lib/polling/panel"
 
 // The overview: the title with the status icon, the range control, the poll
-// bar, the cards, the chart, the top lists and the four donuts, two to a
-// row on a wide screen.
+// bar, the cards, the charts, the upstream servers, the top lists and the
+// four donuts, two to a row on a wide screen.
 export function Overview() {
   return (
     <Page>
@@ -104,6 +107,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const named = useMemo(() => (policy ? deviceNames(policy) : null), [policy])
   const blocked = useQuery({ ...topBlockedQuery(range), select: blockedViewOf })
   const latencyRead = useQuery(latencyQuery(range))
+  const upstreamsRead = useQuery(upstreamsQuery())
   const polling = usePolling({
     keys: [
       keys.health,
@@ -114,6 +118,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
       keys.top("names", range),
       keys.top("devices", range),
       keys.topBlocked(range),
+      keys.upstreams,
       keys.settings("clients"),
     ],
   })
@@ -145,6 +150,11 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const activeDevices = panelOf({ data: devicePoints, error: hourly.error })
   const rules = rulesCard(sources)
   const latency = latencyPanel(panelOf({ data: latencyRead.data, error: latencyRead.error }))
+  const { data: report, error: upstreamsError, dataUpdatedAt: reportAt } = upstreamsRead
+  const upstreams = useMemo(
+    () => upstreamsPanel(panelOf({ data: report, error: upstreamsError }), reportAt),
+    [report, upstreamsError, reportAt],
+  )
   const topNames = panelOf({ data: names.data?.rows, error: names.error })
   const topDevices = panelOf({ data: devices.data?.rows, error: devices.error })
   const topBlocked = panelOf({ data: blocked.data?.rows, error: blocked.error })
@@ -181,12 +191,13 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
         {control}
         <PollBar
           polling={polling}
-          failure={pollFailure([health, hours, latency, rules, topNames, topDevices, topBlocked])}
+          failure={pollFailure([health, hours, latency, rules, upstreams, topNames, topDevices, topBlocked])}
         />
       </div>
       <Cards hours={hours} latency={latency} rules={rules} range={range} retry={retry} />
       <QueriesChart panel={series} range={range} behind={behind} retry={retry} />
       <DevicesChart panel={activeDevices} range={range} retry={retry} />
+      <UpstreamsTable panel={upstreams} retry={retry} />
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         <TopTable
           title={t("overview.top.names")}

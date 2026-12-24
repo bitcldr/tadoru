@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { BAD_BODY_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { readHourly, readLatency, readTop, readTopBlocked } from "../../../lib/api/stats.ts"
+import { readHourly, readLatency, readTop, readTopBlocked, readUpstreams } from "../../../lib/api/stats.ts"
 import { followsSignal, heldFetch, json, stubFetch } from "../../helpers.ts"
 
 const FROM = 1789134000000
@@ -189,4 +189,25 @@ test("readTopBlocked gives the problem of a 503", async () => {
   const result = await readTopBlocked({ from: FROM, to: TO, limit: 10 }, undefined, send)
   assert.ok(!result.ok)
   assert.equal(result.problem.status, 503)
+})
+
+const UPSTREAMS = {
+  window_seconds: 3600,
+  upstreams: [],
+  walk: { since: FROM, asked: 0, answered: 0, failed: 0, dropped: 0 },
+}
+
+test("readUpstreams sends GET /api/stats/upstreams with no range, and gives the whole answer", async () => {
+  const { calls, send } = stubFetch(() => json(UPSTREAMS))
+  const result = await readUpstreams(undefined, send)
+  assert.equal(calls[0]?.url, "/api/stats/upstreams")
+  assert.equal(calls[0]?.init.method, "GET")
+  assert.deepEqual(result, { ok: true, data: UPSTREAMS, etag: undefined })
+})
+
+test("readUpstreams passes its signal to fetch", async () => {
+  const { nextCall, send } = heldFetch()
+  const controller = new AbortController()
+  void readUpstreams(controller.signal, send)
+  assert.ok(followsSignal(await nextCall(), controller))
 })
