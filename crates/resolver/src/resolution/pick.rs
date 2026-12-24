@@ -4,15 +4,16 @@
 //! order between the two and no rule of its own: it does not rank a failure, holds no budget and
 //! counts nothing.
 
+use crate as resolver;
 use resolver::{Candidate, Entrant, Path, Race};
 use std::collections::VecDeque;
 use std::pin::Pin;
 
 /// A judgement under way, which gives what the reply is and the path of its own questions.
-pub(crate) type Judgement<'s, T> = Pin<Box<dyn Future<Output = (T, Path)> + Send + 's>>;
+pub type Judgement<'s, T> = Pin<Box<dyn Future<Output = (T, Path)> + Send + 's>>;
 
 /// The judge of the candidates of one race.
-pub(crate) trait RaceJudge {
+pub trait RaceJudge {
     /// What a judgement gives.
     type Judged: Send;
     /// A candidate that goes out.
@@ -30,13 +31,13 @@ pub(crate) trait RaceJudge {
 }
 
 /// What the judge says of one candidate.
-pub(crate) enum RaceRuling<P, F> {
+pub enum RaceRuling<P, F> {
     Passed(P),
     Failed(F),
 }
 
 /// How the pick ended.
-pub(crate) enum RaceEnd<P, F> {
+pub enum RaceEnd<P, F> {
     /// The first candidate that passed. The race is settled.
     Won(Entrant, P),
     /// No candidate passed, and the race has none to give any more: each failure, in the order
@@ -45,12 +46,12 @@ pub(crate) enum RaceEnd<P, F> {
 }
 
 /// What [`pick_in_race`] gives back beside the race.
-pub(crate) struct RacePick<P, F> {
-    pub(crate) end: RaceEnd<P, F>,
+pub struct RacePick<P, F> {
+    pub end: RaceEnd<P, F>,
     /// The first candidate to arrive, whatever it came to.
-    pub(crate) first: Option<Entrant>,
+    pub first: Option<Entrant>,
     /// The path of each judgement that ended, in the order judged.
-    pub(crate) judged: Vec<(Entrant, Path)>,
+    pub judged: Vec<(Entrant, Path)>,
 }
 
 /// Judge the candidates of `race` until one passes or no more can come.
@@ -61,7 +62,7 @@ pub(crate) struct RacePick<P, F> {
 /// a queue. The first that passes wins, and [`Race::settle`] drops the rest.
 ///
 /// Dropped before its end, it drops the judgement and the queue and settles nothing.
-pub(crate) async fn pick_in_race<J: RaceJudge + Sync>(
+pub async fn pick_in_race<J: RaceJudge + Sync>(
     race: &mut Race<'_>,
     judge: &J,
 ) -> RacePick<J::Passed, J::Failed> {

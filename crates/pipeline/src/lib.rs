@@ -59,7 +59,6 @@ mod identity;
 mod meters;
 mod notify;
 mod path_text;
-mod pick;
 mod policy;
 pub mod rate;
 mod relayed;

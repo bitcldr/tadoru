@@ -10,10 +10,12 @@
 //! longer than the pipeline will wait, so the resolver's own limit would never
 //! apply. A deadline states the worst case directly.
 
+mod pick;
 mod race;
 mod rank;
 mod schedule;
 
+pub use pick::{Judgement, RaceEnd, RaceJudge, RacePick, RaceRuling, pick_in_race};
 pub use race::{Candidate, Entrant, Race};
 pub use rank::{RaceFailure, fallback};
 

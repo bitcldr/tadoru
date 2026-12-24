@@ -119,7 +119,8 @@ pub use priming::{DEFAULT_RETRY_FLOOR, PrimingError, ROOT_HINTS, Refused, primed
 pub use proxy::ProxyPassword;
 pub use request::{Recursion, Request, Sending};
 pub use resolution::{
-    Candidate, Entrant, Race, RaceFailure, Resolution, RetryPolicy, fallback, is_failure_code,
+    Candidate, Entrant, Judgement, Race, RaceEnd, RaceFailure, RaceJudge, RacePick, RaceRuling,
+    Resolution, RetryPolicy, fallback, is_failure_code, pick_in_race,
 };
 pub use selection::{Family, ServerHealth};
 pub use serial_time::{SerialTime, Window};

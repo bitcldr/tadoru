@@ -6,7 +6,6 @@ use crate::chase::{
     Cut, RebindRefusal, Rebound, alias_inside, chain_of, kept_before, traced_answer, upstream_of,
     upstream_of_walk, without_unread_bindings, without_volunteered,
 };
-use crate::pick::{Judgement, RaceEnd, RaceJudge, RacePick, RaceRuling, pick_in_race};
 use crate::policy::Policy;
 use crate::route::{RouteKind, RouteWalk};
 use crate::stop::Clock;
@@ -19,8 +18,8 @@ use dns_proto::{Message, Name, Question, Rcode, RecordType, Ttl};
 use metrics::counter;
 use query_log::Source;
 use resolver::{
-    RaceFailure, Request, Resolution, Spend, Upstream, UpstreamHealth, cacheable, fallback,
-    offer_of,
+    Judgement, RaceEnd, RaceFailure, RaceJudge, RacePick, RaceRuling, Request, Resolution, Spend,
+    Upstream, UpstreamHealth, cacheable, fallback, offer_of, pick_in_race,
 };
 use std::sync::Arc;
 use std::time::Instant;
