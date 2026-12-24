@@ -7,13 +7,13 @@ import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "
 import { TextField } from "@/components/forms/text-field"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Textarea } from "@/components/ui/textarea"
 import { CatalogScopeFields } from "@/features/zones/catalog-scope-fields"
 import { KindBar } from "@/features/zones/kind-bar"
 import { RecordsChoice } from "@/features/zones/records-choice"
 import { SchemeChoice } from "@/features/zones/scheme-choice"
-import { addressesIdOf } from "@/features/zones/stub/stub-servers"
+import { addressesIdOf, serverNameIdOf } from "@/features/zones/stub/stub-servers"
 import { SecondarySource, secondaryFieldId } from "@/features/zones/secondary-source"
 import { StubSource } from "@/features/zones/stub/stub-source"
 import type { Problem } from "@/lib/api/problem"
@@ -34,6 +34,7 @@ import {
   pendingAfterSend,
   missingAddress,
   sentFor,
+  serverRowOf,
   startPending,
   withFile,
   withId,
@@ -43,7 +44,7 @@ import {
   type ZonePending,
 } from "@/features/zones/add"
 import { fileProblem, IMPORT_LIMIT, importProblem, importText } from "@/features/zones/import/import"
-import { fieldRefusal, showsField, type ZoneField, zoneOutcome } from "@/features/zones/outcome"
+import { fieldRefusal, refusedServer, showsField, type ZoneField, zoneOutcome } from "@/features/zones/outcome"
 import { changeOf, runZoneChange, zoneChange } from "@/features/zones/reads"
 import { needsAddresses } from "@/features/zones/view"
 
@@ -130,18 +131,24 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
   const { mutateAsync, reset } = useMutation(zoneChange())
   const [draft, setDraftState] = useState(EMPTY_ADD)
   const [problem, setProblem] = useState<Problem | null>(null)
-  // The words of the server under a field.
-  const [fieldError, setFieldError] = useState<{ field: ZoneField; text: string } | null>(null)
+  // The words of the server under a field. `row` is the row of a refused server.
+  const [fieldError, setFieldError] = useState<{ field: ZoneField; text: string; row?: number } | null>(null)
   const idError = fieldError?.field === "id" ? fieldError.text : null
   const nameError = fieldError?.field === "name" ? fieldError.text : null
+  const nameServerError = fieldError?.field === "nameServer" ? fieldError.text : null
+  const addressesError = fieldError?.field === "addresses" ? fieldError.text : null
+  const serverError = fieldError?.row === undefined ? null : { row: fieldError.row, text: fieldError.text }
   const [unknown, setUnknown] = useState(false)
   // The row of the servers that has no address, until the user edits the form.
   const [missing, setMissing] = useState<number | null>(null)
-  // Every edit of the form goes through here, and clears the refusal.
+  // Every edit of the form goes through here, and clears the refusal of a row of the servers: a row
+  // that goes moves the rows after it, so the words would stand at another server.
   function setDraft(next: AddDraft) {
     setMissing(null)
+    setFieldError((error) => (error?.row === undefined ? error : null))
     setDraftState(next)
   }
+  const nameServerId = useId()
   const addressesId = useId()
   const rootId = useId()
   // A local root always takes the name of the root zone, so its form has no Name.
@@ -163,15 +170,25 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
   // above the fields.
   useEffect(() => {
     if (refused === 0) return
-    const field = fieldError?.field
-    const target =
-      field === "id"
-        ? idRef.current
-        : field === "name"
-          ? nameRef.current
-          : document.getElementById(field === undefined ? PROBLEM_ID : secondaryFieldId(SECONDARY_ID, field))
-    target?.focus()
-  }, [refused, fieldError])
+    const target = () => {
+      if (fieldError === null) return document.getElementById(PROBLEM_ID)
+      switch (fieldError.field) {
+        case "id":
+          return idRef.current
+        case "name":
+          return nameRef.current
+        case "nameServer":
+          return document.getElementById(nameServerId)
+        case "addresses":
+          return document.getElementById(addressesId)
+        case "server":
+          return document.getElementById(serverNameIdOf(SERVER_ID, fieldError.row ?? 0))
+        default:
+          return document.getElementById(secondaryFieldId(SECONDARY_ID, fieldError.field))
+      }
+    }
+    target()?.focus()
+  }, [refused, fieldError, nameServerId, addressesId])
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -237,17 +254,19 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
       return
     }
     const result = zoneOutcome("add", outcome, body.name)
+    const above = (refusal: Problem) =>
+      setProblem(fromFile && draft.file ? importProblem(refusal, draft.file.name) : refusal)
     switch (result.kind) {
-      case "field":
-        // A refusal of a field that the form of this kind does not show goes above the fields.
-        if (!showsField(draft.kind, result.field)) setProblem(result.problem)
-        else {
-          const text = fieldRefusal(result.problem, lines(draft.primaries), t)
-          setFieldError({ field: result.field, text })
-        }
+      case "field": {
+        // A refusal of a field or a row that the form does not show goes above the fields.
+        const at = refusedServer(result.problem)
+        const row = at === null ? undefined : serverRowOf(draft.servers, at)
+        if (row === null || !showsField(draft, result.field)) above(result.problem)
+        else setFieldError({ field: result.field, text: fieldRefusal(result.problem, lines(draft.primaries), t), row })
         break
+      }
       case "form":
-        setProblem(fromFile && draft.file ? importProblem(result.problem, draft.file.name) : result.problem)
+        above(result.problem)
         break
       case "unknown":
         setProblem(result.problem)
@@ -301,7 +320,7 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
             inputRef={idRef}
           />
           {draft.kind === "catalog" ? null : draft.kind === "stub" ? (
-            <StubSource draft={draft} onDraft={setDraft} missing={missing} idPrefix={SERVER_ID} />
+            <StubSource draft={draft} onDraft={setDraft} missing={missing} refusal={serverError} idPrefix={SERVER_ID} />
           ) : draft.kind === "secondary" || draft.kind === "secondary_catalog" ? (
             <>
               {draft.kind === "secondary_catalog" ? (
@@ -354,9 +373,11 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
                     value={draft.nameServer}
                     onChange={(nameServer) => setDraft({ ...draft, nameServer })}
                     autoComplete="off"
+                    error={nameServerError}
+                    inputId={nameServerId}
                   />
                   {needsAddresses(draft.name, draft.nameServer) ? (
-                    <Field>
+                    <Field data-invalid={addressesError === null ? undefined : true}>
                       <FieldLabel htmlFor={addressesId}>{t("zones.addresses")}</FieldLabel>
                       <Textarea
                         id={addressesId}
@@ -366,9 +387,13 @@ function AddZoneForm({ onClose, pendingRef, onAdded, signal, flight }: FormProps
                         spellCheck={false}
                         autoComplete="off"
                         className="font-mono"
-                        aria-describedby={`${addressesId}-help`}
+                        aria-invalid={addressesError === null ? undefined : true}
+                        aria-describedby={`${addressesId}-help${addressesError === null ? "" : ` ${addressesId}-error`}`}
                       />
                       <FieldDescription id={`${addressesId}-help`}>{t("zones.addressesHelp")}</FieldDescription>
+                      {addressesError === null ? null : (
+                        <FieldError id={`${addressesId}-error`}>{addressesError}</FieldError>
+                      )}
                     </Field>
                   ) : null}
                 </>

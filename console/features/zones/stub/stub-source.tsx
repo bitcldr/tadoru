@@ -5,7 +5,7 @@ import { Field, FieldDescription, FieldLabel, FieldLegend, FieldSet } from "@/co
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Textarea } from "@/components/ui/textarea"
-import { StubServers } from "@/features/zones/stub/stub-servers"
+import { type ServerRefusal, StubServers } from "@/features/zones/stub/stub-servers"
 import type { AddDraft, StubSourceKind } from "@/features/zones/add"
 
 const SOURCES: { value: StubSourceKind; label: string; help: string }[] = [
@@ -18,12 +18,14 @@ type StubSourceProps = {
   onDraft: (draft: AddDraft) => void
   // The row of the servers that the dialog refused for want of an address.
   missing: number | null
+  // The row of the servers whose name the server refused, with its words.
+  refusal?: ServerRefusal | null
   idPrefix: string
 }
 
 // The fields of a new stub: the choice of Source, and the fields of the
 // chosen source. The other source keeps its text, but the body leaves it out.
-export function StubSource({ draft, onDraft, missing, idPrefix }: StubSourceProps) {
+export function StubSource({ draft, onDraft, missing, refusal, idPrefix }: StubSourceProps) {
   const { t } = useTranslation()
   const id = useId()
   return (
@@ -73,6 +75,7 @@ export function StubSource({ draft, onDraft, missing, idPrefix }: StubSourceProp
           onServers={(servers) => onDraft({ ...draft, servers })}
           idPrefix={idPrefix}
           missing={missing}
+          refusal={refusal}
         />
       )}
       <p className="text-muted-foreground text-sm">{t("zones.stub.defaults")}</p>

@@ -1,0 +1,143 @@
+// The refusals of "Add zone" that name a field of a primary or a server of a stub, through the Zones
+// page: AddZoneDialog of features/zones/add-dialog.tsx. The words of the server stand under the field
+// that it names, the focus goes there, and a refusal of a field that does not show goes above the
+// fields. Each assert compares a text or a count, never an element.
+import assert from "node:assert/strict"
+
+import { screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { test } from "vitest"
+
+import { Zones } from "@/features/zones/page"
+
+import { english, json, problem } from "../../helpers.ts"
+import { callsTo, renderPage, serve } from "../../render-page.tsx"
+
+const words = (key: string, values: Record<string, string | number> = {}) =>
+  Object.entries(values).reduce(
+    (text, [name, value]) => text.replace(`{{${name}}}`, String(value)),
+    String(english(key)),
+  )
+
+const DETAIL = "the server says why"
+
+// Opens "Add zone" on a server that refuses each add with `setting`, or with none, and types the name of the zone.
+async function openAdd(setting?: string, type = "/problems/new-zone") {
+  const { calls } = serve((request, path) => {
+    if (path !== "/api/zones") return undefined
+    if (request.method === "GET") return json([])
+    return problem(422, { type, title: "Refused", detail: DETAIL, setting })
+  })
+  const user = userEvent.setup()
+  renderPage(Zones, { route: "zones", at: "/zones/" })
+  // An empty list offers the button twice.
+  const [open] = await screen.findAllByRole("button", { name: words("zones.add") })
+  assert.ok(open)
+  await user.click(open)
+  const drawer = await screen.findByRole("dialog")
+  await user.type(box(drawer, words("zones.name")), "corp.example")
+  const send = async () => {
+    await user.click(within(drawer).getByRole("button", { name: words("zones.add") }))
+    await within(drawer).findByText(new RegExp(DETAIL))
+  }
+  return { user, drawer, calls, send }
+}
+
+const box = (drawer: HTMLElement, name: string) => within(drawer).getByRole("textbox", { name })
+const boxes = (drawer: HTMLElement) => within(drawer).getAllByRole("textbox")
+// The names of the fields that are invalid, by the label of each.
+const invalid = (drawer: HTMLElement) =>
+  boxes(drawer)
+    .filter((each) => each.getAttribute("aria-invalid") === "true")
+    .map((each) => drawer.querySelector(`label[for="${each.id}"]`)?.textContent)
+// The text that describes a field to a screen reader.
+const described = (field: HTMLElement) =>
+  (field.getAttribute("aria-describedby") ?? "")
+    .split(" ")
+    .map((id) => document.getElementById(id)?.textContent)
+    .join(" ")
+const focused = () => document.activeElement?.id
+
+test.each([
+  ["name_server", "zones.nameServer"],
+  ["addresses", "zones.addresses"],
+])("a refusal of %s shows under its field, with the focus on it", async (setting, label) => {
+  const { drawer, send } = await openAdd(setting)
+  await send()
+  assert.deepEqual(invalid(drawer), [words(label)])
+  const field = box(drawer, words(label))
+  assert.equal(described(field).includes(`Refused: ${DETAIL}`), true)
+  await waitFor(() => assert.equal(focused(), field.id))
+})
+
+test("a refusal of the addresses goes above the fields where the form does not show them", async () => {
+  const { user, drawer, send } = await openAdd("addresses")
+  await user.type(box(drawer, words("zones.nameServer")), "ns.example.net")
+  await send()
+  assert.deepEqual(invalid(drawer), [])
+  await waitFor(() => assert.equal(focused(), "add-zone-problem"))
+})
+
+// An entry that is no IP address fails before the server reads the zone, so it names no setting.
+test("a refusal of a body that does not read marks no field and goes above the fields", async () => {
+  const { user, drawer, send } = await openAdd(undefined, "/problems/unreadable-body")
+  await user.type(box(drawer, words("zones.addresses")), "192.168.1.300")
+  await send()
+  assert.deepEqual(invalid(drawer), [])
+  await waitFor(() => assert.equal(focused(), "add-zone-problem"))
+})
+
+// Opens a stub with four rows of servers, the second one with no name.
+async function openStub(setting: string) {
+  const add = await openAdd(setting)
+  const { user, drawer } = add
+  await user.click(within(drawer).getByText(words("zones.kindWord.stub")))
+  await user.click(within(drawer).getByRole("radio", { name: words("zones.stub.listed") }))
+  for (let more = 0; more < 3; more++) {
+    await user.click(within(drawer).getByRole("button", { name: words("zones.stub.addServer") }))
+  }
+  for (const [number, name] of [
+    [1, "a.example.net"],
+    [3, "b.example.net"],
+    [4, "c.example.net"],
+  ] as const) {
+    await user.type(box(drawer, server(number)), name)
+  }
+  return add
+}
+const server = (number: number) => words("zones.stub.server", { number })
+
+test("a refusal of the third server marks the third row with a name", async () => {
+  const { drawer, calls, send } = await openStub("servers[2].name")
+  await send()
+  const [call] = callsTo(calls, "POST", "/api/zones")
+  const body = JSON.parse(String(call?.init.body)) as { servers: { name: string }[] }
+  assert.equal(body.servers[2]?.name, "c.example.net")
+  assert.deepEqual(invalid(drawer), [server(4)])
+  assert.equal(described(box(drawer, server(4))).includes(`Refused: ${DETAIL}`), true)
+  await waitFor(() => assert.equal(focused(), box(drawer, server(4)).id))
+})
+
+// Without the clear, the words would stand at the server that moves into the row.
+test("a removed row clears the refusal of a server, and so does a new name", async () => {
+  const { user, drawer, send } = await openStub("servers[1].name")
+  await send()
+  assert.deepEqual(invalid(drawer), [server(3)])
+  await user.click(within(drawer).getByRole("button", { name: words("zones.stub.removeServer", { number: 2 }) }))
+  assert.deepEqual(invalid(drawer), [])
+  assert.equal(within(drawer).queryAllByText(new RegExp(DETAIL)).length, 0)
+  await send()
+  assert.deepEqual(invalid(drawer), [server(2)])
+  await user.type(box(drawer, server(2)), "x")
+  assert.deepEqual(invalid(drawer), [])
+})
+
+test.each(["servers", "servers[9].name", "kind"])(
+  "a refusal of %s has no row, so it goes above the fields",
+  async (at) => {
+    const { drawer, send } = await openStub(at)
+    await send()
+    assert.deepEqual(invalid(drawer), [])
+    await waitFor(() => assert.equal(focused(), "add-zone-problem"))
+  },
+)

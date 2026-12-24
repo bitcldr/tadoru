@@ -3,9 +3,11 @@ import { test } from "node:test"
 
 import type { Problem } from "../../../lib/api/problem.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
+import { EMPTY_ADD } from "../../../features/zones/add.ts"
 import {
   fieldOfZoneProblem,
   fieldRefusal,
+  refusedServer,
   showsField,
   type ZoneAction,
   zoneOutcome,
@@ -230,20 +232,56 @@ test("fieldRefusal gives the title, the entry from 1 and the detail, and says wh
 })
 
 test("showsField gives Name to each kind but a local root, and the fields of a secondary to it and to a secondary catalog alone", () => {
-  assert.equal(showsField("local_root", "id"), true)
-  assert.equal(showsField("local_root", "name"), false)
-  assert.equal(showsField("secondary", "name"), true)
+  assert.equal(showsField({ ...EMPTY_ADD, kind: "local_root" }, "id"), true)
+  assert.equal(showsField({ ...EMPTY_ADD, kind: "local_root" }, "name"), false)
+  assert.equal(showsField({ ...EMPTY_ADD, kind: "secondary" }, "name"), true)
   for (const field of ["primaries", "primaryKey", "zonemd", "pins", "clientCertificate"] as const) {
-    assert.equal(showsField("secondary", field), true, field)
-    assert.equal(showsField("secondary_catalog", field), true, field)
+    assert.equal(showsField({ ...EMPTY_ADD, kind: "secondary" }, field), true, field)
+    assert.equal(showsField({ ...EMPTY_ADD, kind: "secondary_catalog" }, field), true, field)
     for (const kind of ["primary", "stub", "catalog", "local_root"] as const) {
-      assert.equal(showsField(kind, field), false, `${kind} ${field}`)
+      assert.equal(showsField({ ...EMPTY_ADD, kind }, field), false, `${kind} ${field}`)
     }
   }
   for (const field of ["memberNames", "maxMembers"] as const) {
-    assert.equal(showsField("secondary_catalog", field), true, field)
+    assert.equal(showsField({ ...EMPTY_ADD, kind: "secondary_catalog" }, field), true, field)
     for (const kind of ["primary", "stub", "secondary", "catalog", "local_root"] as const) {
-      assert.equal(showsField(kind, field), false, `${kind} ${field}`)
+      assert.equal(showsField({ ...EMPTY_ADD, kind }, field), false, `${kind} ${field}`)
     }
   }
+})
+
+test("fieldOfZoneProblem of the name server, its addresses and the name of one server of a stub", () => {
+  const field = (setting: string) => fieldOfZoneProblem(problem(422, "invalid-zone", { setting }))
+  assert.equal(field("name_server"), "nameServer")
+  assert.equal(field("addresses"), "addresses")
+  assert.equal(field("servers[2].name"), "server")
+  // The whole list, and a part of a server with no field of its own, show above the fields.
+  assert.equal(field("servers"), null)
+  assert.equal(field("servers[2]"), null)
+  assert.equal(field("servers[2].addresses"), null)
+})
+
+test("the words of a refused server have no number, because they stand in its row", () => {
+  const t = (key: string, values: object = {}) => [key, ...Object.values(values)].join("|")
+  const refusal = problem(422, "invalid-zone", { title: "T", detail: "D", setting: "servers[2].name" })
+  assert.equal(refusedServer(refusal), 2)
+  assert.equal(fieldRefusal(refusal, [], t), "zones.refusedField|T|D")
+  assert.equal(refusedServer(problem(422, "invalid-zone", { setting: "primaries[2]" })), null)
+})
+
+test("showsField gives the fields of an empty primary and the rows of a listed stub only where the form has them", () => {
+  const primary = { ...EMPTY_ADD, name: "home.arpa" }
+  const outside = { ...primary, nameServer: "ns.example.net" }
+  const file = { ...primary, records: "file" } as const
+  const stub = { ...primary, kind: "stub", source: "listed" } as const
+  assert.equal(showsField(primary, "nameServer"), true)
+  assert.equal(showsField(primary, "addresses"), true)
+  assert.equal(showsField(outside, "nameServer"), true)
+  assert.equal(showsField(outside, "addresses"), false)
+  assert.equal(showsField(file, "nameServer"), false)
+  assert.equal(showsField(file, "addresses"), false)
+  assert.equal(showsField(primary, "server"), false)
+  assert.equal(showsField(stub, "server"), true)
+  assert.equal(showsField({ ...stub, source: "learned" }, "server"), false)
+  assert.equal(showsField(stub, "nameServer"), false)
 })

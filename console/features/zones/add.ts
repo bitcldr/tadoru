@@ -240,6 +240,13 @@ export function serversBody(rows: readonly ServerRow[], apex: string): NewStubSe
     .map(({ name, addresses }) => (insideZone(name, apex) && addresses.length > 0 ? { name, addresses } : { name }))
 }
 
+// The row of the form that holds the server at `at` of the body, or null. The body leaves out a row
+// with an empty name, so its third server can be the fourth row.
+export function serverRowOf(rows: readonly ServerRow[], at: number): number | null {
+  const named = rows.flatMap((row, index) => (row.name.trim() === "" ? [] : [index]))
+  return named[at] ?? null
+}
+
 // The index of the first row with a server inside the zone and no address, or
 // null. Rows with an empty name do not count, as in serversBody. The server
 // takes such a server beside a reachable one and only logs a warning, so the

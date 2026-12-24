@@ -12,6 +12,7 @@ import {
   withoutServer,
   withServerRow,
   missingAddress,
+  serverRowOf,
   serversBody,
   EMPTY_ADD,
   keepPending,
@@ -620,4 +621,13 @@ test("the check of a zone keeps each warning about the zone, whatever file the s
   })
   // The toast of an add keeps the warnings of zone.toml alone.
   assert.deepEqual(zoneWarnings("home", warnings, []), [])
+})
+
+test("serverRowOf finds the row of a server of the body, past the rows with no name", () => {
+  const rows = ["a.example", " ", "b.example", "", "c.example"].map((name) => ({ name, addresses: "" }))
+  assert.deepEqual(
+    [0, 1, 2].map((at) => serverRowOf(rows, at)),
+    [0, 2, 4],
+  )
+  assert.equal(serverRowOf(rows, 3), null)
 })

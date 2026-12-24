@@ -19,6 +19,15 @@ type StubServersProps = {
   idPrefix: string
   // The row that the dialog refused for want of an address, or null.
   missing: number | null
+  // The row whose name the server refused, with its words.
+  refusal?: ServerRefusal | null
+}
+
+export type ServerRefusal = { row: number; text: string }
+
+// The id of the Name field of a row.
+export function serverNameIdOf(idPrefix: string, index: number): string {
+  return `${idPrefix}-name-${index}`
 }
 
 // The id of the Addresses field of a row.
@@ -29,12 +38,12 @@ export function addressesIdOf(idPrefix: string, index: number): string {
 // The rows of the servers of a static stub. A row has a Name, and Addresses
 // where the name is inside the zone. After an add or a remove, the focus goes
 // to a Name field, so a keyboard user does not lose the place.
-export function StubServers({ apex, servers, onServers, idPrefix, missing }: StubServersProps) {
+export function StubServers({ apex, servers, onServers, idPrefix, missing, refusal = null }: StubServersProps) {
   const { t } = useTranslation()
   const focusRow = useRef<number | null>(null)
   useEffect(() => {
     if (focusRow.current === null) return
-    document.getElementById(`${idPrefix}-name-${focusRow.current}`)?.focus()
+    document.getElementById(serverNameIdOf(idPrefix, focusRow.current))?.focus()
     focusRow.current = null
   }, [servers.length, idPrefix])
 
@@ -44,12 +53,18 @@ export function StubServers({ apex, servers, onServers, idPrefix, missing }: Stu
         const number = index + 1
         const inside = insideZone(row.name, apex)
         const suggestion = oneLabel(row.name, apex)
-        const nameId = `${idPrefix}-name-${index}`
+        const nameId = serverNameIdOf(idPrefix, index)
         const addressesId = addressesIdOf(idPrefix, index)
         const refused = missing === index
+        const nameError = refusal?.row === index ? refusal.text : null
+        const nameHelp = [
+          `${nameId}-help`,
+          suggestion === null ? "" : `${nameId}-hint`,
+          nameError === null ? "" : `${nameId}-error`,
+        ]
         return (
           <div key={index} role="group" aria-labelledby={`${nameId}-label`} className="flex flex-col gap-3">
-            <Field>
+            <Field data-invalid={nameError === null ? undefined : true}>
               <FieldLabel id={`${nameId}-label`} htmlFor={nameId}>
                 {t("zones.stub.server", { number })}
               </FieldLabel>
@@ -60,7 +75,8 @@ export function StubServers({ apex, servers, onServers, idPrefix, missing }: Stu
                   onChange={(event) => onServers(withServerRow(servers, index, { name: event.target.value }))}
                   autoComplete="off"
                   spellCheck={false}
-                  aria-describedby={`${nameId}-help${suggestion === null ? "" : ` ${nameId}-hint`}`}
+                  aria-invalid={nameError === null ? undefined : true}
+                  aria-describedby={nameHelp.filter(Boolean).join(" ")}
                 />
                 {servers.length > 1 ? (
                   <Button
@@ -83,6 +99,7 @@ export function StubServers({ apex, servers, onServers, idPrefix, missing }: Stu
                   {t("zones.stub.oneLabel", { name: row.name.trim(), inside: suggestion })}
                 </p>
               )}
+              {nameError === null ? null : <FieldError id={`${nameId}-error`}>{nameError}</FieldError>}
             </Field>
             {inside ? (
               <Field data-invalid={refused ? true : undefined}>
