@@ -37,6 +37,38 @@ pub fn page() -> String {
     }
 }
 
+/// The schema document this build serves, or null for one that does not serialize.
+pub fn document() -> Value {
+    use utoipa::OpenApi as _;
+
+    serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap_or_default()
+}
+
+/// The words of the closed set `schema` of the document, or none where it has no such set.
+pub fn words(schema: &str) -> &'static [String] {
+    use utoipa::OpenApi as _;
+    use utoipa::openapi::{RefOr, Schema};
+
+    static SETS: std::sync::LazyLock<std::collections::BTreeMap<String, Vec<String>>> =
+        std::sync::LazyLock::new(|| {
+            let components = crate::routes::ApiDoc::openapi().components;
+            let schemas = components.map(|components| components.schemas);
+            schemas
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(name, schema)| match schema {
+                    RefOr::T(Schema::Object(object)) => Some((name, object.enum_values?)),
+                    _ => None,
+                })
+                .map(|(name, words)| {
+                    let text = |word: &serde_json::Value| word.as_str().map(str::to_owned);
+                    (name, words.iter().filter_map(text).collect())
+                })
+                .collect()
+        });
+    SETS.get(schema).map_or(&[], Vec::as_slice)
+}
+
 /// The order the groups appear in, which is the order somebody meets them.
 const GROUPS: &[&str] = &[
     "health",

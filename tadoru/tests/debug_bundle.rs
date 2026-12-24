@@ -101,9 +101,32 @@ fn with_secrets(dir: &Path) {
     assert!(set.status.success(), "{}", said(&set));
 }
 
+/// Whether the system shows which process holds the lock of a state root. Where it does not, the parts
+/// of a server are `unproven`.
+const PROVES: bool = cfg!(target_os = "linux");
+
+/// The parts of a server, each missing with the word `why`.
+fn no_live(why: &str) -> Value {
+    json!(
+        [
+            "server version",
+            "counters",
+            "log places",
+            "health",
+            "revisions",
+        ]
+        .map(|part| json!({"part": part, "why": why}))
+    )
+}
+
 /// Write a report of `dir` to `name` beside its roots.
 fn report(dir: &Path, name: &str) -> (PathBuf, Output) {
-    let path = dir.join(name);
+    report_to(dir, dir, name)
+}
+
+/// Write a report of `dir` to `name` in `folder`.
+fn report_to(dir: &Path, folder: &Path, name: &str) -> (PathBuf, Output) {
+    let path = folder.join(name);
     let output = command(
         dir,
         &[
@@ -115,8 +138,26 @@ fn report(dir: &Path, name: &str) -> (PathBuf, Output) {
     (path, output)
 }
 
-/// Each marker is in the path, a name or the bytes of an entry of `dir`, so its absence from an archive
-/// says something.
+/// Texts of the operator, each in a file of the config root of its own setting.
+const PLANTED: [(&str, &str); 14] = [
+    ("server.toml", "a.marker.example"),
+    ("server.toml", "b.marker.example"),
+    ("server.toml", "198.51.100.7"),
+    ("server.toml", "# a marker of a comment"),
+    ("blocking.toml", "ads.marker.example"),
+    ("blocking.toml", "note = \"a marker\""),
+    ("clients.toml", "name = \"marker-kids\""),
+    ("clients.toml", "marker-tv"),
+    ("clients.toml", "192.168.77.20"),
+    ("clients.toml", "2001:db8::77"),
+    ("zones/lab-test/zone.toml", "lab.test"),
+    ("zones/lab-test/records.zone", "192.0.2"),
+    ("zones/marker-lan/zone.toml", "marker-lan.test"),
+    ("zones/marker-lan/zone.toml", "192.168.77.0/24"),
+];
+
+/// Each marker is in the path, a name or the bytes of an entry of `dir`, and each text of [`PLANTED`] is
+/// in its file, so their absence from an archive says something.
 fn planted(dir: &Path) {
     let mut held = dir.display().to_string();
     let mut folders = vec![dir.to_path_buf()];
@@ -136,6 +177,27 @@ fn planted(dir: &Path) {
     let held = held.to_ascii_lowercase();
     for marker in MARKERS {
         assert!(held.contains(marker), "{marker} is not planted");
+    }
+    for (file, text) in PLANTED {
+        let held = std::fs::read_to_string(dir.join("config").join(file)).expect("a file");
+        assert!(held.contains(text), "{text} is not in {file}");
+    }
+}
+
+/// The answers of the server of `dir` hold a name of a zone in the counters, and a path and a summary
+/// in the changes. `a_zone_has_one_stand_in_in_every_file` has a text in the health.
+fn planted_in_the_answers(dir: &Path) {
+    for (path, text) in [
+        ("/api/debug-report", "{zone=\\\"marker-lan\\\"}"),
+        ("/api/revisions?limit=50", "zones/marker-lan/"),
+        (
+            "/api/revisions?limit=50",
+            "replace zones/marker-lan/records.zone",
+        ),
+    ] {
+        let (status, body) = asked(dir, path);
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains(text), "{text} is not in {path}: {body}");
     }
 }
 
@@ -216,6 +278,27 @@ fn answered(mut stream: impl std::io::Read + std::io::Write, path: &str) -> (u16
     let (head, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
     let status = head.split(' ').nth(1).and_then(|code| code.parse().ok());
     (status.expect("a status"), body.to_owned())
+}
+
+/// Change the zone of the folder `id` of `dir` by hand, and wait until the first server of `dir` is done
+/// with it. The pointer names the new revision before that: the server then still writes the revision
+/// into the config root, and it puts back a file that somebody saves in between.
+fn change_zone(dir: &Path, id: &str) {
+    let done = || {
+        witness::logged(dir, 1)
+            .matches("an edit became a revision")
+            .count()
+    };
+    let before = done();
+    witness::records_of(dir, id, 2);
+    let began = std::time::Instant::now();
+    while done() == before {
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(60),
+            "no revision took the change"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// A server with its metrics on, on the roots of `dir`, and the address of its metrics.
@@ -375,16 +458,145 @@ fn everything(root: &Path) -> BTreeMap<PathBuf, Entry> {
     found
 }
 
+/// The parts that only a running server gives.
+fn assert_live(files: &BTreeMap<String, String>) {
+    let server = &parsed(files, "versions.json")["server"];
+    assert_eq!(server["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(server["waits_for_restart"], json!([]));
+    let health = parsed(files, "health.json");
+    assert_eq!(health["live"], json!(true));
+    assert!(health.get("unlisted").is_none(), "{health}");
+    let counters = &files["counters.txt"];
+    assert!(counters.contains("# TYPE dns_"), "{counters}");
+    assert!(!counters.contains("unlisted"), "{counters}");
+    assert!(!counters.contains("no row"), "{counters}");
+    let places = parsed(files, "log-places.json");
+    assert!(places["since_ms"].as_u64().is_some(), "{places}");
+    for place in places["places"].as_array().expect("a list") {
+        assert!(place["line"].as_u64().is_some(), "{place}");
+        for key in ["level", "target", "file"] {
+            assert_ne!(place[key], json!("other"), "{place}");
+        }
+    }
+    let revisions = parsed(files, "revisions.json");
+    let newest = &revisions["revisions"][0];
+    assert_eq!(newest["running"], json!(true), "{revisions}");
+    assert_eq!(newest["state"], json!("activated"));
+    assert!(newest.get("actor").is_none() && newest.get("summary").is_none());
+}
+
+/// A name has one stand-in in the files of the configuration and in the parts of the server. The
+/// metrics are off, so the last change is the first part of the server that names a zone, and it names
+/// the second zone alone. No word of a refused change goes out. A run that numbers those parts on their
+/// own gives it the number of the first. The counters are then missing, with their word. Break: the
+/// stand-ins of the server numbered on their own.
+#[test]
+fn a_zone_has_one_stand_in_in_every_file() {
+    let dir = configured();
+    let (server, _) = started(dir.path(), 1);
+    change_zone(dir.path(), "marker-lan");
+    // A change that the server refuses, whose words in the health name the text of the operator.
+    std::fs::write(
+        dir.path().join("config/blocking.toml"),
+        "mode = \"marker-mode\"\n",
+    )
+    .expect("a file");
+    let began = std::time::Instant::now();
+    while !asked(dir.path(), "/api/health").1.contains("marker-mode") {
+        assert!(
+            began.elapsed().as_secs() < 60,
+            "the health names no refusal"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (path, output) = report(dir.path(), "report.tar.gz");
+    stop(server);
+    assert!(output.status.success(), "{}", said(&output));
+    let files = unpacked(&path);
+    let zones: Vec<_> = parsed(&files, "config.json")["settings"]["files"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(|file| file["zone"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(zones, ["zone-1", "zone-2"]);
+    if !PROVES {
+        let manifest = parsed(&files, "manifest.json");
+        assert_eq!(manifest["missing"], no_live("unproven"));
+        return;
+    }
+    let revisions = parsed(&files, "revisions.json");
+    let rows = revisions["revisions"].as_array().expect("a list");
+    let changed: Vec<_> = rows
+        .iter()
+        .filter_map(|row| row["files"][0]["of"]["zone"].as_str())
+        .collect();
+    assert_eq!(changed, ["zone-2"], "{revisions}");
+    let health = parsed(&files, "health.json");
+    assert!(health["last_failure"]["at"].as_u64().is_some(), "{health}");
+    assert!(health["last_failure"].get("problem").is_none(), "{health}");
+    assert_eq!(
+        parsed(&files, "manifest.json")["missing"],
+        json!([{"part": "counters", "why": "not_measured"}])
+    );
+}
+
+/// The archive with the state root of one server and the runtime directory of another holds the
+/// configuration of the first and nothing of the second. A server that runs another revision than the
+/// saved one is said to. Breaks: the socket asked with no look at the lock, `true` for each revision.
+#[test]
+fn the_archive_mixes_no_two_servers_and_no_two_revisions() {
+    let (dir, other) = (configured(), configured());
+    let (server, _) = started(dir.path(), 1);
+    let (second, _) = started(other.path(), 1);
+    let path = dir.path().join("mixed.tar.gz");
+    let output = Command::new(BINARY)
+        .args(["debug-bundle", "--data-dir"])
+        .arg(dir.path())
+        .arg("--runtime-dir")
+        .arg(other.path().join("run"))
+        .arg("--output")
+        .arg(&path)
+        .output()
+        .expect("the command runs");
+    assert!(output.status.success(), "{}", said(&output));
+    let files = unpacked(&path);
+    let manifest = parsed(&files, "manifest.json");
+    assert_eq!(manifest["server"], json!("unknown"));
+    assert_eq!(manifest["same_revision"], json!(null));
+    let why = if PROVES { "other_server" } else { "unproven" };
+    assert_eq!(manifest["missing"], no_live(why));
+    assert!(files.contains_key("config.json") && !files.contains_key("health.json"));
+    stop(second);
+
+    // The pointer goes back to the revision before, as it moves ahead of the server in a change.
+    let pointer = dir.path().join("state/generations/current");
+    let before = std::fs::read(&pointer).expect("the pointer");
+    change_zone(dir.path(), "marker-lan");
+    std::fs::write(&pointer, before).expect("the pointer goes back");
+    let (path, output) = report(dir.path(), "behind.tar.gz");
+    stop(server);
+    assert!(output.status.success(), "{}", said(&output));
+    let manifest = parsed(&unpacked(&path), "manifest.json");
+    let same = PROVES.then_some(false);
+    assert_eq!(manifest["same_revision"], json!(same), "{manifest}");
+}
+
 /// The archive of a running server and of the same server stopped: the files, the words, and no text
 /// of the operator. Breaks: a path of a root kept in the manifest, a name in a header, the server
 /// `connected` always, a name of a zone kept.
 #[test]
 fn the_archive_says_what_runs_and_names_nothing() {
     let dir = configured();
-    let (server, _) = started(dir.path(), 1);
+    let (server, _) = measured(dir.path());
     with_secrets(dir.path());
+    change_zone(dir.path(), "marker-lan");
     planted(dir.path());
-    let (live, output) = report(dir.path(), "live.tar.gz");
+    planted_in_the_answers(dir.path());
+    // The path of the output has no marker, so what the command prints has none either.
+    let folder = tempfile::tempdir().expect("a folder");
+    let (live, output) = report_to(dir.path(), folder.path(), "live.tar.gz");
+    assert_no_marker(&said(&output));
     assert!(output.status.success(), "{}", said(&output));
     let printed = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(printed.contains("read it before you share it"), "{printed}");
@@ -395,22 +607,36 @@ fn the_archive_says_what_runs_and_names_nothing() {
     );
     assert!(printed.contains(&owner), "{printed}");
     stop(server);
-    let (still, output) = report(dir.path(), "stopped.tar.gz");
+    let (still, output) = report_to(dir.path(), folder.path(), "stopped.tar.gz");
+    assert_no_marker(&said(&output));
     assert!(output.status.success(), "{}", said(&output));
 
-    for (path, state) in [(&live, "connected"), (&still, "not_connected")] {
+    let running = if PROVES { "connected" } else { "unknown" };
+    for (path, state) in [(&live, running), (&still, "not_connected")] {
         let mode = std::fs::metadata(path).expect("the archive").permissions();
         assert_eq!(mode.mode() & 0o777, 0o600);
         let files = unpacked(path);
         let names: Vec<_> = files.keys().map(String::as_str).collect();
         assert_eq!(
             names,
-            [
-                "README.txt",
-                "config.json",
-                "manifest.json",
-                "versions.json"
-            ]
+            match state {
+                "connected" => vec![
+                    "README.txt",
+                    "config.json",
+                    "counters.txt",
+                    "health.json",
+                    "log-places.json",
+                    "manifest.json",
+                    "revisions.json",
+                    "versions.json",
+                ],
+                _ => vec![
+                    "README.txt",
+                    "config.json",
+                    "manifest.json",
+                    "versions.json"
+                ],
+            }
         );
         for text in files.values() {
             assert_no_marker(text);
@@ -420,15 +646,23 @@ fn the_archive_says_what_runs_and_names_nothing() {
         assert_eq!(manifest["format"], json!(1));
         assert_eq!(manifest["server"], json!(state));
         assert_eq!(manifest["log_text"], json!(false));
-        let missing = [
-            "server version",
-            "health",
-            "counters",
-            "log places",
-            "revisions",
-        ]
-        .map(|part| json!({"part": part, "why": "not_in_this_version"}));
-        assert_eq!(manifest["missing"], json!(missing));
+        let same = (state == "connected").then_some(true);
+        assert_eq!(manifest["same_revision"], json!(same));
+        match state {
+            "connected" => {
+                assert_eq!(manifest["missing"], json!([]));
+                assert_live(&files);
+            }
+            _ => {
+                let why = if state == "unknown" {
+                    "unproven"
+                } else {
+                    "no_server"
+                };
+                assert_eq!(manifest["missing"], no_live(why));
+                assert_eq!(parsed(&files, "versions.json")["server"], json!(null));
+            }
+        }
         for held in manifest["files"].as_array().expect("a list") {
             let text = &files[held["name"].as_str().expect("a name")];
             assert_eq!(held["bytes"], json!(text.len()));
@@ -491,28 +725,41 @@ fn the_command_changes_no_root_and_opens_no_secret() {
         .collect();
     assert!(secrets.len() >= 2, "the key and the password: {secrets:?}");
 
-    Opens::wait_for_none(&[&config, &state]);
-    let watch = Opens::of(&[&config, &state]);
-    let (path, output) = report(dir.path(), "report.tar.gz");
-    assert!(output.status.success(), "{}", said(&output));
-    let opened = watch.seen();
-    for file in &opened {
+    let is_configuration = |file: &Path| {
         let name = file.file_name().expect("a name").to_string_lossy();
-        assert!(
-            [
-                "current",
-                "node.toml",
-                "server.toml",
-                "blocking.toml",
-                "clients.toml",
-                "zone.toml"
-            ]
-            .contains(&&*name)
-                || name.ends_with(".zone"),
-            "the command opened {}",
-            file.display()
-        );
+        [
+            "current",
+            "node.toml",
+            "server.toml",
+            "blocking.toml",
+            "clients.toml",
+            "zone.toml",
+        ]
+        .contains(&&*name)
+            || name.ends_with(".zone")
+    };
+    // The command opens the same files in each run, and a scanner of the machine opens one file once. So
+    // the command opened what each run shows.
+    let run = |name: &str| {
+        Opens::wait_for_none(&[&config, &state]);
+        let watch = Opens::of(&[&config, &state]);
+        let (path, output) = report(dir.path(), name);
+        assert!(output.status.success(), "{}", said(&output));
+        (path, watch.seen())
+    };
+    let (path, mut opened) = run("report.tar.gz");
+    for again in ["again-1.tar.gz", "again-2.tar.gz"] {
+        if opened.iter().all(|file| is_configuration(file)) {
+            break;
+        }
+        let (_, then) = run(again);
+        opened.retain(|file| then.contains(file));
     }
+    let others: Vec<_> = opened
+        .iter()
+        .filter(|file| !is_configuration(file))
+        .collect();
+    assert!(others.is_empty(), "the command opened {others:?}");
     assert!(opened.contains(&config.join("server.toml")), "{opened:?}");
     assert_eq!(before, [everything(&config), everything(&state)]);
 
@@ -678,8 +925,8 @@ fn a_server_that_never_started_has_a_report() {
 }
 
 /// A `bootstrap.toml` that does not read can be the bug, so it stops no report, and the manifest names
-/// it. The runtime directory is a guess where no flag names it, so its socket says nothing. Breaks: the
-/// command stops there, the manifest leaves the file out, a word of the socket for a guess.
+/// it. The runtime directory is a guess where no flag names it, so its socket is not asked. Breaks: the
+/// command stops there, the manifest leaves the file out, the socket of a guess asked.
 #[test]
 fn a_damaged_bootstrap_stops_no_report() {
     let dir = configured();
@@ -706,8 +953,60 @@ fn a_damaged_bootstrap_stops_no_report() {
         .expect("the command runs");
     assert!(output.status.success(), "{}", said(&output));
     let manifest = parsed(&unpacked(&path), "manifest.json");
-    assert_eq!(manifest["missing"][0], named);
     assert_eq!(manifest["server"], json!("unknown"));
+    let missing = manifest["missing"].as_array().expect("a list");
+    assert_eq!(missing[0], named);
+    let not_asked = |part: &&Value| part["why"] == "not_asked";
+    assert_eq!(missing.iter().filter(not_asked).count(), 5, "{manifest}");
+}
+
+/// Run `command` to its end, which comes in a short time with the pipe `pipe` in the place of a file.
+fn ends(command: &mut Command, pipe: &Path) {
+    let mut process = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the command starts");
+    let began = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = process.try_wait().expect("a status") {
+            break status;
+        }
+        if began.elapsed() > std::time::Duration::from_secs(20) {
+            let _ = process.kill();
+            let _ = process.wait();
+            panic!("the command waits on {}", pipe.display());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(status.success(), "{status}");
+}
+
+/// A named pipe in the place of the state root holds no report, and the parts of the disk are there.
+/// Break: an open that waits for a writer.
+#[test]
+fn a_pipe_as_the_state_root_holds_no_report() {
+    let dir = configured();
+    let pipe = dir.path().join("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.expect("mkfifo runs").success());
+    let path = dir.path().join("report.tar.gz");
+    ends(
+        Command::new(BINARY)
+            .args(["debug-bundle", "--config-dir"])
+            .arg(dir.path().join("config"))
+            .arg("--state-dir")
+            .arg(&pipe)
+            .arg("--runtime-dir")
+            .arg(dir.path().join("run"))
+            .arg("--output")
+            .arg(&path),
+        &pipe,
+    );
+    let files = unpacked(&path);
+    assert!(files.contains_key("config.json"));
+    let manifest = parsed(&files, "manifest.json");
+    assert_eq!(manifest["server"], json!("not_connected"));
 }
 
 /// A named pipe in the place of `bootstrap.toml` or of the pointer holds no report. Break: a plain
@@ -724,30 +1023,16 @@ fn a_pipe_in_a_root_holds_no_report() {
         let made = Command::new("mkfifo").arg(&pipe).status();
         assert!(made.expect("mkfifo runs").success());
         let path = dir.path().join("report.tar.gz");
-        let mut process = Command::new(BINARY)
-            .args(["debug-bundle", "--data-dir"])
-            .arg(dir.path())
-            .arg("--runtime-dir")
-            .arg(dir.path().join("run"))
-            .arg("--output")
-            .arg(&path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("the command starts");
-        let began = std::time::Instant::now();
-        let status = loop {
-            if let Some(status) = process.try_wait().expect("a status") {
-                break status;
-            }
-            if began.elapsed() > std::time::Duration::from_secs(20) {
-                let _ = process.kill();
-                let _ = process.wait();
-                panic!("the command waits on {}", pipe.display());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        };
-        assert!(status.success(), "{status}");
+        ends(
+            Command::new(BINARY)
+                .args(["debug-bundle", "--data-dir"])
+                .arg(dir.path())
+                .arg("--runtime-dir")
+                .arg(dir.path().join("run"))
+                .arg("--output")
+                .arg(&path),
+            &pipe,
+        );
         let manifest = parsed(&unpacked(&path), "manifest.json");
         assert_eq!(
             manifest["missing"][0],

@@ -84,7 +84,7 @@ one command's own.
 | `tsig list`, `tsig add`, `tsig remove` | Works. The server lists, adds or removes the TSIG key, sent over its socket |
 | `transfer identity` | Works. It asks the server over its socket, or reads the files with the server stopped. `--make` and `--replace` need the server running |
 | `health`            | Needs it. It reads the running server over the socket           |
-| `debug-bundle`      | Works. It reads the files of the configuration and takes no lock |
+| `debug-bundle`      | Works. It then leaves out what only a running server knows |
 | `dig`               | Works. It asks from its own process, and needs no server        |
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
@@ -2212,24 +2212,33 @@ directory, under a name with the time.
 | --------------- | ------------------------------------------------------------------------- |
 | `README.txt`    | What each file is, and how to read it                                     |
 | `manifest.json` | The files, whether a connect to the socket of the server worked, and each missing part with the reason |
-| `versions.json` | The version of the command, the system, the kernel, the memory and the free room of each root |
+| `versions.json` | The versions of the command and of the server, the system, the kernel, the memory and the free room of each root |
 | `config.json`   | The settings of the saved revision, and the check of each file of the config root |
+| `health.json`   | The health of the server, with no words of a problem                      |
+| `counters.txt`  | The metrics, in the text form of Prometheus                               |
+| `log-places.json` | Each place in the source that logged a warning or an error, with a count and two times |
+| `revisions.json` | The newest 50 changes of the configuration: the files and the settings of each, and no value |
 
 A stand-in, such as `zone-1` or `private4-2`, replaces each name and each address. One name has one
-stand-in in the whole archive, so a reader sees that two settings name the same zone. The label
+stand-in in the whole archive, so a reader sees that two settings name the same zone. The end of a
+certificate shows as its day alone, because the exact second finds it in public logs. The label
 says what it is: `private4` is a private IPv4 address. Passwords, keys, notes, paths and the names
 of your own block and allow entries are not in the archive. A text that the command does not know
 shows as `other`.
 
 `server` in the manifest is `connected` where a connect to the socket worked and `not_connected`
 where nothing listens there. It is `unknown` where the command cannot tell, for example because
-`bootstrap.toml` does not read and no flag names the runtime directory.
+`bootstrap.toml` does not read and no flag names the runtime directory. The command asks a server
+only where the process on the socket holds the lock of the state root, as `tadoru secret` does. So
+the archive never holds the configuration of one server and the health of another.
 
 `config.json` holds the saved revision, which is the one that the pointer in the state root names.
-The command does not ask the server which revision it serves. During a change that can be another
-one, and some settings act only after a restart. Where there is no saved revision, or where it does
-not read, `settings` holds the files of the config root, and `from` says so. An absent file shows
-its defaults. A file that the command did not reach is `not_seen` and shows no settings.
+`same_revision` in the manifest says whether the server ran that revision, and it is `null` where
+one of the two is not known. During a change they can differ. A zone whose name differs between them
+can then have two stand-ins. Some settings act only after a restart. Where there is no saved
+revision, or where it does not read, `settings` holds the files of the config root, and `from` says
+so. An absent file shows its defaults. A file that the command did not reach is `not_seen` and shows
+no settings.
 
 For each file of the config root, `config.json` says what the check refuses in it, and
 `same_as_saved` says whether the saved revision holds the same bytes. It is `null` where the two
@@ -2249,8 +2258,24 @@ The command reads both sources again where a change of the configuration comes i
 manifest says `changed` where another change follows. It looks at 20,000 names of each source at
 most, and says `too_many_names` where there are more.
 
-The archive does not hold the health, the counters, the revisions or the places of the log of a
-running server. The manifest names each of these parts as missing.
+The last four files and the version of the server come from a running server, through its API
+socket. `counters.txt` needs `metrics_listen`, because the server counts nothing without it. A
+metric, a label or a field of the health that the command does not know stays out, and
+`unlisted` counts it. A part that does not come never stops the others. The command prints it as
+missing, and the manifest holds the same word:
+
+| The word       | Why the part is missing                                                    |
+| -------------- | -------------------------------------------------------------------------- |
+| `no_server`    | Nothing listens on the socket                                              |
+| `other_server` | The process on the socket does not hold the state root that the command reads. Name both with `--data-dir`, or with `--state-dir` and `--runtime-dir` |
+| `unproven`     | The command could not see whether the process on the socket holds the state root, or there is no state root. Run it on Linux, as the user of the server or as root, in the container of the server where it has one |
+| `no_answer`    | The server did not answer in 40 seconds. The command then asks nothing more |
+| `broken_off`   | The connection ended before the whole answer came. The command still asks for the other parts |
+| `not_asked`    | `bootstrap.toml` does not read, so the socket can be that of another server. Name the runtime directory with `--runtime-dir` |
+| `refused`      | The server refused the request. A server of an older version has no such route, and another report can run now |
+| `damaged`      | The answer is not one that this command reads                              |
+| `not_measured` | The server keeps no counters, because `metrics_listen` is off or did not bind |
+| `too_large`    | The part is past its bound. `left_out` counts the entries that stayed out. It is absent where the server cut the counters itself, and where the whole part stayed out: the health past 256 KiB, or an answer past 4 MiB |
 
 The output is a new file with mode 0600, and the account that runs the command owns it. The command
 refuses a path that exists, a link too, and a path in the config root or the state root. It does

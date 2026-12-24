@@ -6,6 +6,8 @@ use serde::Serialize;
 #[derive(Debug, Serialize)]
 pub(super) struct Versions {
     command: Build,
+    /// The server that answered, which can be another build than this command.
+    pub(super) server: Option<super::live::Server>,
     system: System,
     /// The free bytes of the file system of each root, for a user that is not root.
     free_bytes: Free,
@@ -41,6 +43,7 @@ impl Versions {
                 version: crate::RELEASE_VERSION,
                 build: crate::BUILD,
             },
+            server: None,
             system: System {
                 os: std::env::consts::OS,
                 arch: std::env::consts::ARCH,

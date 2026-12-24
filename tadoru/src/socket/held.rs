@@ -76,6 +76,39 @@ pub(crate) enum Unanswered {
     MayHaveLeft(String),
 }
 
+/// What ended a request without a whole answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cause {
+    /// Its time passed.
+    Deadline,
+    /// The answer was past its limit.
+    TooLarge,
+    /// The connection ended, or what came was no HTTP.
+    Broken,
+}
+
+/// The end of a request without a whole answer: whether it left, and what ended it.
+struct Failed {
+    unanswered: Unanswered,
+    cause: Cause,
+}
+
+impl Cause {
+    fn not_sent(self, why: String) -> Failed {
+        Failed {
+            unanswered: Unanswered::NotSent(why),
+            cause: self,
+        }
+    }
+
+    fn may_have_left(self, why: String) -> Failed {
+        Failed {
+            unanswered: Unanswered::MayHaveLeft(why),
+            cause: self,
+        }
+    }
+}
+
 /// A connection to the process that answers on the socket.
 pub(crate) struct Held {
     path: PathBuf,
@@ -177,8 +210,25 @@ impl Held {
         body: Option<Zeroizing<Vec<u8>>>,
         limit: usize,
     ) -> Result<Answered, Unanswered> {
+        let asked = self.asked(method, route, body, limit).await;
+        asked.map_err(|failed| failed.unanswered)
+    }
+
+    /// The answer of `GET route`, as [`Held::ask`] gives it, or what ended the request.
+    pub(crate) async fn read(&mut self, route: &str, limit: usize) -> Result<Answered, Cause> {
+        let asked = self.asked(hyper::Method::GET, route, None, limit).await;
+        asked.map_err(|failed| failed.cause)
+    }
+
+    async fn asked(
+        &mut self,
+        method: hyper::Method,
+        route: &str,
+        body: Option<Zeroizing<Vec<u8>>>,
+        limit: usize,
+    ) -> Result<Answered, Failed> {
         let outcome = match self.pump {
-            None => Err(Unanswered::NotSent(format!(
+            None => Err(Cause::Broken.not_sent(format!(
                 "{}: the connection ended before this",
                 self.path.display()
             ))),
@@ -196,7 +246,7 @@ impl Held {
         route: &str,
         body: Option<Zeroizing<Vec<u8>>>,
         limit: usize,
-    ) -> Result<Answered, Unanswered> {
+    ) -> Result<Answered, Failed> {
         let path = self.path.display().to_string();
         let mut request = hyper::Request::builder()
             .method(method)
@@ -210,22 +260,20 @@ impl Held {
                 body.map_or_else(Wiped::empty, Wiped::new),
             ))
             .map_err(|error| {
-                Unanswered::NotSent(format!("this request cannot be built: {error}"))
+                Cause::Broken.not_sent(format!("this request cannot be built: {error}"))
             })?;
         // The other end closed the connection, as a server that stopped while the value was asked:
         // nothing goes. `hyper` may not have read the close yet, and would write into it. A poll
         // that does not wait says `POLLHUP` once the other end is closed whole.
         if closed(&self.probe) {
-            return Err(Unanswered::NotSent(format!(
-                "{path}: the server closed the connection"
-            )));
+            return Err(Cause::Broken.not_sent(format!("{path}: the server closed the connection")));
         }
         let end = tokio::time::Instant::now() + DEADLINE;
         match tokio::time::timeout_at(end, self.sender.ready()).await {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => return Err(Unanswered::NotSent(format!("{path}: {error}"))),
+            Ok(Err(error)) => return Err(Cause::Broken.not_sent(format!("{path}: {error}"))),
             Err(_) => {
-                return Err(Unanswered::NotSent(format!(
+                return Err(Cause::Deadline.not_sent(format!(
                     "{path}: the connection had no room for the request in {} seconds",
                     DEADLINE.as_secs()
                 )));
@@ -240,8 +288,8 @@ impl Held {
                     let unsent = refused.take_message().is_some();
                     let error = format!("{path}: {}", refused.into_error());
                     return Err(match unsent {
-                        true => Unanswered::NotSent(error),
-                        false => Unanswered::MayHaveLeft(error),
+                        true => Cause::Broken.not_sent(error),
+                        false => Cause::Broken.may_have_left(error),
                     });
                 }
             };
@@ -251,9 +299,11 @@ impl Held {
             let mut body = Zeroizing::new(Vec::with_capacity(limit));
             while let Some(frame) = incoming.frame().await {
                 let frame = frame.map_err(|error| {
-                    Unanswered::MayHaveLeft(format!(
-                        "{path}: the answer could not be read: {error}"
-                    ))
+                    let cause = match error.is::<http_body_util::LengthLimitError>() {
+                        true => Cause::TooLarge,
+                        false => Cause::Broken,
+                    };
+                    cause.may_have_left(format!("{path}: the answer could not be read: {error}"))
                 })?;
                 if let Ok(data) = frame.into_data() {
                     body.extend_from_slice(&data);
@@ -264,7 +314,7 @@ impl Held {
         .await;
         match sent {
             Ok(answered) => answered,
-            Err(_) => Err(Unanswered::MayHaveLeft(format!(
+            Err(_) => Err(Cause::Deadline.may_have_left(format!(
                 "{path}: no answer in {} seconds",
                 DEADLINE.as_secs()
             ))),
@@ -325,6 +375,20 @@ mod tests {
         wiped.advance(100);
         assert_eq!(wiped.remaining(), 0);
         assert_eq!(format!("{wiped:?}"), "Wiped(<redacted>)");
+    }
+
+    /// A process that takes the connection and never answers costs one deadline, and the cause says so.
+    /// The clock goes on by itself. Break: a stall that counts as a connection that broke.
+    #[tokio::test(start_paused = true)]
+    async fn a_stall_ends_at_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("api.sock");
+        let _listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let mut held = Held::on(&path).await.unwrap().expect("a listener");
+        let began = tokio::time::Instant::now();
+        let read = held.read("/api/health", ANSWER_LIMIT).await;
+        assert_eq!(read.err(), Some(Cause::Deadline));
+        assert!(began.elapsed() >= DEADLINE);
     }
 
     /// A missing name, and a name with no listener, are nobody. The uid and the pid of the process

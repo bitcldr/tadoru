@@ -2,18 +2,21 @@
 //!
 //! Each value in it is a constant of this program, a number, a word of a closed list or a stand-in,
 //! such as `zone-1`. The command opens no network socket and no file of a secret, takes no lock and
-//! makes no root. It asks the socket of the server only whether one answers, and writes one new
-//! file.
+//! makes no root. It reads three answers from the socket of the server, and writes one new file.
 
 use std::io::Write as _;
 use std::path::PathBuf;
 
 use config::{Bootstrap, RootArgs, Roots, Source};
 use serde::Serialize;
+use settings::shareable::StandIns;
 
-use super::{answering, say};
+use super::say;
 
 mod configuration;
+mod counters;
+mod health;
+mod live;
 mod versions;
 
 /// The number of the form of the archive, for a reader of it.
@@ -26,9 +29,15 @@ This archive describes a Tadoru server for a report of a bug.
 READ IT BEFORE YOU SHARE IT. Each file is text. Nothing was sent anywhere.
 
 manifest.json   What is here, and each part that is missing, with the reason.
-versions.json   The version of the command, the system, the memory and the free room.
+versions.json   The versions of the command and of the server, the system, the
+                memory and the free room.
 config.json     The settings of the saved revision, and what the check says of each
                 file of the config root.
+health.json     The health of the server, with no words of a problem.
+counters.txt    The metrics, in the text form of Prometheus.
+log-places.json Each place in the source that logged a warning or an error, with a
+                count. It holds no text of the log.
+revisions.json  The newest changes of the configuration: which settings, and no value.
 
 A stand-in, such as zone-1 or private4-2, replaces each name and each address of
 yours. One name has one stand-in in the whole archive. The label says what it is:
@@ -36,16 +45,19 @@ private4 is a private IPv4 address, and public6 is a public IPv6 address. The
 numbers have no meaning outside this archive. Passwords, keys, notes, paths and
 the names in your block and allow lists are not here. A text that this program
 does not know shows as \"other\". A setting that no file sets shows as its default
-or as null. A file that did not read has null in place of its settings.
+or as null. A file that did not read has null in place of its settings. The end of a
+certificate shows as its day alone.
 
 In manifest.json, \"server\" says whether a connect to the socket of the server
-worked: connected, not_connected, or unknown where the command cannot tell.
+worked: connected, not_connected, or unknown where the command cannot tell. The last
+four files come from a running server alone, and only where it holds the state root.
 
 In config.json, \"settings\" holds the saved revision: the one that a pointer on the
-disk names. The command did not ask the server which one it serves. During a change
-that can be another one, and some settings act only after a restart. Where there is
-no saved revision, or where it does not read, \"settings\" holds the files of the
-config root, and \"from\" says so.
+disk names. In manifest.json, \"same_revision\" says whether the server ran that
+revision, and null says that this is not known. Where it is false, a zone that
+changed its name can have two stand-ins. Some settings act only after a restart.
+Where there is no saved revision, or where it does not read, \"settings\" holds the
+files of the config root, and \"from\" says so.
 
 \"config_root\" holds the check of each file as it is on the disk now.
 \"same_as_saved\" says whether the saved revision holds the same bytes, and null
@@ -77,17 +89,14 @@ impl Missing {
     }
 }
 
-/// The parts that a running server holds. This version of the command does not ask for them.
+/// The parts that a running server holds, in the order in which the command asks for them.
 const LIVE: [&str; 5] = [
     "server version",
-    "health",
     "counters",
     "log places",
+    "health",
     "revisions",
 ];
-
-/// Why the parts of [`LIVE`] are missing, with a server running or stopped.
-const NOT_COLLECTED: &str = "not_in_this_version";
 
 #[derive(Serialize)]
 struct Manifest<'a> {
@@ -96,6 +105,8 @@ struct Manifest<'a> {
     /// Whether a connect to the socket worked: `connected`, `not_connected`, or `unknown` where the
     /// socket does not say or where it can be that of another server.
     server: &'static str,
+    /// Whether the server ran the saved revision, where both are known.
+    same_revision: Option<bool>,
     /// Whether the archive holds text of the log.
     log_text: bool,
     files: Vec<Held<'a>>,
@@ -210,32 +221,43 @@ type Files = Vec<(&'static str, Vec<u8>)>;
 /// The files of the archive in their order, and what is missing. `damaged` says that
 /// `bootstrap.toml` did not read.
 fn parts(roots: &Roots, damaged: bool, made_at: i64) -> Result<(Files, Vec<Missing>), String> {
-    // The damaged file can name another runtime directory, so the socket of the default one says
-    // nothing of this server.
-    let guessed = damaged && roots.runtime.source != Source::Flag;
-    let server = match (guessed, answering(roots)) {
-        (false, Ok(Some(_))) => "connected",
-        (false, Ok(None)) => "not_connected",
-        (true, _) | (_, Err(_)) => "unknown",
-    };
+    // Before the read of the saved revision, so the server is one of the directory that was read.
+    let state_root = live::state_root(&roots.state.path);
     let mut missing = Vec::new();
     if damaged {
         missing.push(Missing::new("bootstrap.toml", "unreadable"));
     }
-    let configuration = configuration::read(roots, &mut missing);
-    let versions = versions::Versions::read(roots);
+    // One value of stand-ins serves every file. The configuration comes first, because it gives the
+    // id and the name of a zone one stand-in, and the server gives one of the two.
+    let mut stand_ins = StandIns::default();
+    let configuration = configuration::read(roots, &mut stand_ins, &mut missing);
+    // The damaged file can name another runtime directory, so the socket of the default one can be
+    // that of another server.
+    let live = if damaged && roots.runtime.source != Source::Flag {
+        live::Live::none("unknown", "not_asked")
+    } else {
+        live::read(roots, state_root.as_ref(), &mut stand_ins)?
+    };
+    let same_revision = configuration
+        .revision()
+        .zip(live.revision)
+        .map(|(saved, served)| saved == served);
+    let mut versions = versions::Versions::read(roots);
+    versions.server = live.version;
     let unmeasured = versions.unmeasured();
     missing.extend(unmeasured.map(|part| Missing::new(part, "not_measured")));
-    missing.extend(LIVE.map(|part| Missing::new(part, NOT_COLLECTED)));
+    missing.extend(live.missing);
     let mut files = vec![
         ("README.txt", README.as_bytes().to_vec()),
         ("versions.json", json(&versions)?),
         ("config.json", json(&configuration)?),
     ];
+    files.extend(live.files);
     let manifest = Manifest {
         format: FORMAT,
         made_at,
-        server,
+        server: live.server,
+        same_revision,
         log_text: false,
         files: files
             .iter()

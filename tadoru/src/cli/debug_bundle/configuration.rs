@@ -41,28 +41,38 @@ struct ConfigRoot {
     only_in_saved: Option<usize>,
 }
 
+impl Configuration {
+    /// The saved revision that `settings` holds.
+    pub(super) fn revision(&self) -> Option<u64> {
+        self.settings.as_ref()?.revision
+    }
+}
+
 /// The saved revision, or why there is none, in a word of the manifest.
 type Saved = Result<Revision, &'static str>;
 
 /// Read both, and add to `missing` what is not here.
-pub(super) fn read(roots: &Roots, missing: &mut Vec<Missing>) -> Configuration {
+pub(super) fn read(
+    roots: &Roots,
+    stand_ins: &mut StandIns,
+    missing: &mut Vec<Missing>,
+) -> Configuration {
     let generations = Generations::new(&roots.state.path);
     let saved = || match generations.current_for_report() {
         Ok(Some(revision)) => Ok(revision),
         Ok(None) => Err("no_revision"),
         Err(_) => Err("unreadable"),
     };
-    read_with(roots, saved, missing)
+    read_with(roots, saved, stand_ins, missing)
 }
 
-/// [`read`] with `current` as the reader of the pointer, so a test can move it. One value of
-/// stand-ins serves both sources.
+/// [`read`] with `current` as the reader of the pointer, so a test can move it.
 pub(super) fn read_with(
     roots: &Roots,
     mut current: impl FnMut() -> Saved,
+    stand_ins: &mut StandIns,
     missing: &mut Vec<Missing>,
 ) -> Configuration {
-    let mut stand_ins = StandIns::default();
     let first = current();
     let mut both = |at: Saved| {
         let directory = |at| Generations::new(&roots.state.path).directory(at);
@@ -120,18 +130,18 @@ pub(super) fn read_with(
         (None, None) => None,
     };
     let settings = source.map(|(from, revision, files, judged)| {
-        let shown = settings_of(roots, files, judged, &mut stand_ins);
+        let shown = settings_of(roots, files, judged, stand_ins);
         Settings {
             from,
             revision,
-            files: fitted("settings", shown, SETTINGS_BYTES, missing),
+            files: fitted("settings", shown, SETTINGS_BYTES, 0, missing).0,
         }
     });
     let config_root = on_disk.map(|files| {
         let saved = saved.as_ref().map(|(_, files)| files);
-        let shown = checks_of(roots, &files, saved, &mut stand_ins);
+        let shown = checks_of(roots, &files, saved, stand_ins);
         ConfigRoot {
-            files: fitted(CONFIG_ROOT, shown, CHECKS_BYTES, missing),
+            files: fitted(CONFIG_ROOT, shown, CHECKS_BYTES, 0, missing).0,
             not_opened: files.others,
             only_in_saved: saved.and_then(|saved| only_in(saved, &files)),
         }
@@ -299,14 +309,16 @@ fn with<const N: usize>(shown: &impl Serialize, more: [(&str, Value); N]) -> Val
     value
 }
 
-/// The first of `entries` that take at most `room` bytes together. The manifest says of `part` how
-/// many did not fit.
+/// The first of `entries` that take at most `room` bytes together, and how many are not here: those
+/// that did not fit and the `before` that somebody left out before this. The manifest says the same
+/// number of `part`.
 pub(super) fn fitted(
     part: &'static str,
     mut entries: Vec<Value>,
     room: usize,
+    before: usize,
     missing: &mut Vec<Missing>,
-) -> Vec<Value> {
+) -> (Vec<Value>, usize) {
     // Each line of an entry stands three levels deep in the file, with a comma after the entry.
     let written = |entry: &Value| {
         serde_json::to_string_pretty(entry)
@@ -320,13 +332,13 @@ pub(super) fn fitted(
             used <= room
         })
         .count();
-    let left_out = entries.len() - fit;
+    let left_out = before.saturating_add(entries.len() - fit);
+    entries.truncate(fit);
     if left_out > 0 {
-        entries.truncate(fit);
         missing.push(Missing {
             left_out: Some(left_out),
             ..Missing::new(part, "too_large")
         });
     }
-    entries
+    (entries, left_out)
 }

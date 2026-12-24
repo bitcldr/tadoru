@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 use super::reply::{self, Entry, Failure, Kind, Reload};
 use super::value::read_value;
 use super::{Change, Said, Stop, terminal};
-use crate::socket::held::{ANSWER_LIMIT, Answered, Held, Unanswered};
+use crate::socket::held::{ANSWER_LIMIT, Answered, Cause, Held, Unanswered};
 
 /// The route of the list.
 const LIST: &str = "/api/node/secrets";
@@ -34,7 +34,7 @@ pub(in crate::cli) struct Online {
 }
 
 /// What the socket gave.
-pub(super) enum Reached {
+pub(in crate::cli) enum Reached {
     /// The process that holds the lock of the state root answers, as its owner.
     Server(Online),
     /// Nobody answers.
@@ -49,7 +49,7 @@ pub(super) enum Reached {
 }
 
 /// Ask the socket of `roots` for the server of the state root `root`, which `owner` owns.
-pub(super) fn reach(roots: &Roots, root: BorrowedFd<'_>, owner: u32) -> Reached {
+pub(in crate::cli) fn reach(roots: &Roots, root: BorrowedFd<'_>, owner: u32) -> Reached {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -173,6 +173,12 @@ impl Online {
     ) -> Result<Answered, Unanswered> {
         let Self { held, runtime } = self;
         runtime.block_on(held.ask(method, route, body, limit))
+    }
+
+    /// The answer of `GET route`, as [`Held::read`] says.
+    pub(in crate::cli) fn read(&mut self, route: &str, limit: usize) -> Result<Answered, Cause> {
+        let Self { held, runtime } = self;
+        runtime.block_on(held.read(route, limit))
     }
 
     /// End the connection, with every copy of a body that it holds.

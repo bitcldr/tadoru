@@ -24,6 +24,7 @@ use crate::{ConfigError, Node, Server, cross_file, node, raw, server};
 
 mod entry_rows;
 mod files;
+mod live;
 mod place;
 mod rows;
 mod stand_ins;
@@ -32,6 +33,7 @@ pub use files::{
     FileKind, Judged, SharedCheck, SharedFile, SharedRefusal, SharedSetting, shared_check,
     shared_settings,
 };
+pub use live::{Named, SharedChange, shared_change, shared_setting};
 pub use place::{SharedAddress, SharedPlace};
 pub use stand_ins::{StandIn, StandIns};
 

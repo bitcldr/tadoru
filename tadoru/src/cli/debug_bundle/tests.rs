@@ -44,15 +44,17 @@ fn the_memory_is_in_bytes() {
 }
 
 /// A list of the file stays under its bound, as the bytes that the file holds, and the manifest says
-/// how many entries did not fit. Breaks: no bound, the count left out, the indent not counted.
+/// how many entries did not fit, with those that somebody left out before. Breaks: no bound, the count left out, the indent not counted.
 #[test]
 fn a_long_list_is_cut_and_counted() {
     let entries: Vec<Value> = (0..200).map(|n| json!({"file": "zone", "n": n})).collect();
     let room = 2_000;
     let mut missing = Vec::new();
-    let kept = configuration::fitted("settings", entries.clone(), room, &mut missing);
+    let (kept, left_out) =
+        configuration::fitted("settings", entries.clone(), room, 3, &mut missing);
     assert!(!kept.is_empty() && kept.len() < 200, "{}", kept.len());
     assert_eq!(kept, entries[..kept.len()]);
+    assert_eq!(left_out, 203 - kept.len());
     let written = |list: &[Value]| {
         let whole = json(&json!({"settings": {"files": list}})).unwrap();
         let empty = json(&json!({"settings": {"files": []}})).unwrap();
@@ -64,12 +66,12 @@ fn a_long_list_is_cut_and_counted() {
         [Missing {
             part: "settings",
             why: "too_large",
-            left_out: Some(200 - kept.len()),
+            left_out: Some(left_out),
         }]
     );
 
     let mut missing = Vec::new();
-    let all = configuration::fitted("settings", entries.clone(), 1 << 20, &mut missing);
+    let (all, _) = configuration::fitted("settings", entries.clone(), 1 << 20, 0, &mut missing);
     assert_eq!(all, entries);
     assert_eq!(missing, []);
 }
@@ -88,11 +90,22 @@ fn the_readme_says_what_to_know() {
         "Where there is no saved revision, or where it does not read",
         "null says that the two were not compared",
         "Where manifest.json names bootstrap.toml as unreadable",
+        "The end of a certificate shows as its day alone",
+        "\"same_revision\" says whether the server ran that revision",
+        "revisions.json The newest changes of the configuration: which settings, and no value",
     ] {
         assert!(one_line.contains(text), "{text}");
     }
     assert!(README.is_ascii());
-    for name in ["manifest.json", "versions.json", "config.json"] {
+    for name in [
+        "manifest.json",
+        "versions.json",
+        "config.json",
+        "health.json",
+        "counters.txt",
+        "log-places.json",
+        "revisions.json",
+    ] {
         assert!(README.contains(name), "{name}");
     }
 }
@@ -104,13 +117,18 @@ fn the_readme_says_what_to_know() {
 fn no_file_of_the_command_names_the_network() {
     let parts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/debug_bundle");
     let mut files = vec![parts.with_extension("rs")];
-    files.extend(
-        std::fs::read_dir(&parts)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| !path.ends_with("tests.rs")),
-    );
-    assert!(files.len() >= 3, "{files:?}");
+    let mut folders = vec![parts];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            match path.is_dir() {
+                true => folders.push(path),
+                false if path.ends_with("tests.rs") => {}
+                false => files.push(path),
+            }
+        }
+    }
+    assert!(files.len() >= 8, "{files:?}");
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();
         for word in [
@@ -155,7 +173,9 @@ fn read_at(roots: &Roots, pointers: &[u64]) -> (Value, Vec<Missing>) {
         .iter()
         .map(|number| tadoru_core::Revision::new(*number));
     let mut missing = Vec::new();
-    let read = configuration::read_with(roots, || Ok(pointers.next().unwrap()), &mut missing);
+    let current = || Ok(pointers.next().unwrap());
+    let mut stand_ins = StandIns::default();
+    let read = configuration::read_with(roots, current, &mut stand_ins, &mut missing);
     assert_eq!(pointers.next(), None, "a read of the pointer left out");
     (serde_json::to_value(read).unwrap(), missing)
 }

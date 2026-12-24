@@ -219,7 +219,7 @@ pub(crate) const SERVER_CRATES: [&str; 25] = [
 /// Whether `target` belongs to a crate of [`SERVER_CRATES`]: its first segment is one of them. The
 /// target of the four lines about a fault of one resolution is the server's too: its crates write
 /// it, and each line keeps its guard of `store_names`.
-fn of_the_server(target: &str) -> bool {
+pub(crate) fn of_the_server(target: &str) -> bool {
     let root = target.split("::").next().unwrap_or_default();
     SERVER_CRATES.contains(&root) || root == resolver::RESOLUTION_TARGET
 }

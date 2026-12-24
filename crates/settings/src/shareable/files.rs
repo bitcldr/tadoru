@@ -46,7 +46,7 @@ impl FileKind {
         }
     }
 
-    const fn rows(self) -> &'static [Row] {
+    pub(super) const fn rows(self) -> &'static [Row] {
         match self {
             Self::Node => NODE,
             Self::Server => SERVER,
@@ -155,8 +155,8 @@ pub fn shared_settings(
 
 /// What the check of one file says of each of `files`, by its path in the config root `root` and its
 /// text, in their order. It reads one file at a time, so a conflict between two files is not here. A
-/// file that the server does not read is not checked. `judged` says how the others are. The check of a list with a `path` looks at
-/// each step of it under `root`.
+/// file that the server does not read is not checked. `judged` says how the others are. The check of
+/// a list with a `path` looks at each step of it under `root`.
 pub fn shared_check(
     root: &Path,
     files: &[(&str, &str)],
@@ -198,7 +198,7 @@ fn link_zones(files: &[(&str, &str)], stand_ins: &mut StandIns) {
 }
 
 /// What the file at `path` is, and the zone that it is of.
-fn placed(path: &str) -> (FileKind, Option<zone::ZoneId>) {
+pub(super) fn placed(path: &str) -> (FileKind, Option<zone::ZoneId>) {
     match zones::placement_of(Path::new(path)) {
         Err(_) => (FileKind::Stray, None),
         Ok(Placement::Part(id, part)) => {
@@ -222,7 +222,7 @@ fn placed(path: &str) -> (FileKind, Option<zone::ZoneId>) {
     }
 }
 
-fn zone_of(path: &str, stand_ins: &mut StandIns) -> Option<StandIn> {
+pub(super) fn zone_of(path: &str, stand_ins: &mut StandIns) -> Option<StandIn> {
     placed(path)
         .1
         .map(|id| stand_ins.name(Kind::ZoneId, id.as_str()))
@@ -297,8 +297,13 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path, text: &str) -> Result<T, Co
 }
 
 impl SharedSetting {
+    /// Whether no row names the place.
+    pub(super) fn is_other(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// The place `setting` of a refusal, by the keys of `rows`.
-    fn of(rows: &'static [Row], setting: &str) -> Self {
+    pub(super) fn of(rows: &'static [Row], setting: &str) -> Self {
         let parts: Vec<(&str, Option<usize>)> = setting.split('.').map(part).collect();
         let mut place = Vec::new();
         let (mut rows, mut rest) = (rows, parts.as_slice());
@@ -348,7 +353,7 @@ fn key_below(rows: &'static [Row], key: &str) -> Option<&'static str> {
 
 impl std::fmt::Display for SharedSetting {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.0.is_empty() {
+        if self.is_other() {
             return formatter.write_str("other");
         }
         for (step, (key, at)) in self.0.iter().enumerate() {
