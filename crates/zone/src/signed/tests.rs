@@ -434,6 +434,26 @@ fn each_field_of_a_signature_fits_its_owner_and_the_set_that_it_covers() {
             );
         }
     }
+    // A signature with no octets signs nothing.
+    let mut empty = rrsig("www.example.test", RecordType::A, 1);
+    if let RData::Rrsig(rrsig) = &mut empty.rdata {
+        *rrsig = Rrsig::new(
+            rrsig.type_covered(),
+            rrsig.algorithm(),
+            rrsig.labels(),
+            rrsig.original_ttl(),
+            rrsig.signature_expiration(),
+            rrsig.signature_inception(),
+            rrsig.key_tag(),
+            rrsig.signer_name().clone(),
+            Vec::new(),
+        );
+    }
+    let refused = SignedError::EmptySignature {
+        name: name("www.example.test"),
+        covered: RecordType::A,
+    };
+    assert_eq!(with(empty).unwrap_err(), refused);
     // The signer is compared as a name, in any case.
     let mut shouted = fields("www.example.test", RecordType::A);
     shouted.signer = "EXAMPLE.test";
@@ -471,7 +491,7 @@ fn the_count_of_a_signed_form_takes_the_source_and_its_records_turned_off() {
     assert_eq!(count, source().records() + 1 + overlay(1).len());
     let under = |limit| {
         zone.clone()
-            .with_signed_under(soa(&zone, N), overlay(1), limit)
+            .with_signed_under(soa(&zone, N), overlay(1), None, limit)
     };
     let signed = under(count).unwrap();
     let mut budget = Budget::default();

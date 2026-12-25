@@ -145,8 +145,9 @@ fn makers(zone: &Zone, algorithm: SigningAlgorithm) -> BTreeMap<Vec<u8>, usize> 
     made
 }
 
-/// NS, two A sets, MX, DNSKEY and SOA. The delegation and its glue have none.
-const SETS: usize = 6;
+/// NS, two A sets, MX, DNSKEY and SOA, and the NSEC records of the apex, `ns`, `www`, the wildcard
+/// and the delegation. The NS set of the delegation and its glue have none.
+const SETS: usize = 6 + 5;
 
 /// Two keys of one algorithm for each algorithm, at once in one zone.
 #[test]
@@ -239,7 +240,7 @@ fn a_signature_of_a_wildcard_mx_covers_these_octets() {
         .filter(|record| record.record_type() == RecordType::MX)
         .collect();
     let rrsig = found.iter().find_map(|record| match &record.rdata {
-        RData::Rrsig(rrsig) => Some(rrsig),
+        RData::Rrsig(rrsig) if rrsig.type_covered() == RecordType::MX => Some(rrsig),
         _ => None,
     });
     let (rrsig, tag) = (rrsig.unwrap(), keys[0].dnskey().key_tag().to_be_bytes());
@@ -346,7 +347,7 @@ fn a_due_signature_of_the_soa_alone_moves_the_serial_with_p256() {
         let mut added = records(zone);
         added.retain(|record| match record.record_type() {
             RecordType::RRSIG => of_soa(record) == soa,
-            RecordType::DNSKEY => !soa,
+            RecordType::DNSKEY | RecordType::NSEC => !soa,
             _ => false,
         });
         added

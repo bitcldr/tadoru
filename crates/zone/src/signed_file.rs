@@ -665,6 +665,8 @@ pub struct Encoded {
     apex: Name<'static>,
     source: ContentDigest,
     version: VersionId,
+    /// The form of the chain of the version.
+    denial: Option<Denial>,
     forms: Vec<Vec<u8>>,
     octets: u64,
 }
@@ -715,6 +717,7 @@ impl Encoded {
                 serial: zone.served_soa().serial,
                 digest: hasher.finish(&[]),
             },
+            denial: signed.denial(),
             forms,
             octets,
         })
@@ -734,8 +737,16 @@ impl Encoded {
     ///
     /// # Errors
     ///
-    /// A write that failed, and a `made` that no header holds.
+    /// A write that failed, and a `made` that no header holds or that names another chain than the
+    /// version has.
     pub fn write_to(&self, made: &Made, out: &mut impl Write) -> io::Result<Header> {
+        if self
+            .denial
+            .is_some_and(|denial| denial != made.policy.denial)
+        {
+            let error = SignedError::OtherDenial;
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, error));
+        }
         let mut apex = Vec::with_capacity(self.apex.wire_len());
         write_lowercase(&self.apex, &mut apex);
         let apex = Name::parse(&apex, 0)
@@ -775,7 +786,7 @@ pub enum OtherSource {
 pub struct SignedFile {
     header: Header,
     soa: Record<'static>,
-    /// The records that the signer made: the DNSKEY records and the signatures.
+    /// The records that the signer made: the DNSKEY records, the chain and the signatures.
     overlay: Vec<Record<'static>>,
 }
 
@@ -903,7 +914,7 @@ impl SignedFile {
             return Err(OtherSource::Source);
         }
         let zone = source
-            .with_signed(self.soa, self.overlay)
+            .with_signed_by(self.soa, self.overlay, self.header.made.policy.denial)
             .map_err(OtherSource::Refused)?;
         if zone.digest() != self.header.version.digest {
             return Err(OtherSource::Digest);

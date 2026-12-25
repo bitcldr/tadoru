@@ -2,16 +2,17 @@
 //! stays, DS sets, keys that come, change what they sign and go, key tags that two keys share, time, and the days of a signature.
 //!
 //! After each step, a run that keeps old signatures serves what a run with none serves, but for the
-//! times and the octets of the signatures, and each signature is right. The version is the same
+//! times and the octets of the signatures, and each signature is right. The NSEC chain is the one
+//! that the model says, and it proves each answer of the source to a few names. The version is the same
 //! exactly where the digest stays with the old SOA and the signatures of that SOA can stay.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::tests::{FREE, NOW, TestKey, at, base, check, days, draft};
 use super::*;
-use crate::ZoneId;
 use crate::digest::wire_form;
 use crate::testing::Draw;
+use crate::{Found, ZoneId};
 
 const DAY: u64 = 86_400;
 
@@ -27,6 +28,22 @@ struct Model {
     /// The numbers whose `ns.cN` has an address: glue under a cut, and else data of the zone. Its
     /// data and its lifetime never change.
     hosts: BTreeSet<usize>,
+    /// The one record of `o` and of `p.o`: `None`, or whether it is turned on.
+    offs: [Option<bool>; 2],
+}
+
+/// How often the source gave each kind of answer.
+type Seen = BTreeMap<&'static str, usize>;
+
+/// The labels of a name below the apex, from the right. Their order is the canonical one.
+type Labels = Vec<Vec<u8>>;
+
+fn labels(owner: &str) -> Labels {
+    let labels = owner.split('.').filter(|label| !label.is_empty());
+    labels
+        .rev()
+        .map(|label| label.to_ascii_lowercase().into_bytes())
+        .collect()
 }
 
 impl Model {
@@ -49,8 +66,187 @@ impl Model {
         for host in &self.hosts {
             text += &format!("ns.c{host} IN A 192.0.2.{host}\n");
         }
+        for (owner, on) in ["o", "p.o"].into_iter().zip(self.offs) {
+            match on {
+                Some(true) => text += &format!("{owner} IN A 192.0.2.7\n"),
+                Some(false) => text += &format!(";off {owner} IN A 192.0.2.7\n"),
+                None => {}
+            }
+        }
         let apex = Name::from_text("home.arpa").unwrap();
         Arc::new(Zone::read(ZoneId::new("home-arpa").unwrap(), apex, &text).unwrap())
+    }
+
+    /// The owners that need an NSEC record, each with the types that the record names.
+    fn chain(&self) -> BTreeMap<Labels, BTreeSet<RecordType>> {
+        use RecordType as T;
+        let mut chain: BTreeMap<Labels, BTreeSet<T>> = BTreeMap::new();
+        let mut add = |owner: &str, types: &[T]| {
+            let held = chain.entry(labels(owner)).or_default();
+            held.extend(types.iter().chain(&[T::RRSIG, T::NSEC]));
+        };
+        add("", &[T::SOA, T::NS, T::DNSKEY]);
+        add("ns", &[T::A]);
+        for ((owner, rtype), (_, data)) in &self.sets {
+            if !data.is_empty() {
+                let rtype = match *rtype {
+                    "A" => T::A,
+                    "TXT" => T::TXT,
+                    "HTTPS" => T::HTTPS,
+                    "DNAME" => T::DNAME,
+                    other => panic!("{other}"),
+                };
+                add(owner, &[rtype]);
+            }
+        }
+        for (cut, ds) in &self.cuts {
+            add(&format!("c{cut}"), &[T::NS]);
+            if ds.is_some() {
+                add(&format!("c{cut}"), &[T::DS]);
+            }
+        }
+        for host in self
+            .hosts
+            .iter()
+            .filter(|host| !self.cuts.contains_key(host))
+        {
+            add(&format!("ns.c{host}"), &[T::A]);
+        }
+        for (owner, on) in ["o", "p.o"].into_iter().zip(self.offs) {
+            if on == Some(true) {
+                add(owner, &[T::A]);
+            }
+        }
+        chain
+    }
+
+    /// Holds that the chain of `zone` is that of the model, and that it proves what the source
+    /// answers to names that are there, that are not, below a cut, a DNAME or a wildcard.
+    fn holds_chain(&self, source: &Zone, zone: &Zone, seen: &mut Seen) {
+        let chain = self.chain();
+        let owners: Vec<&Labels> = chain.keys().collect();
+        let ttl = self.minimum.min(300);
+        let mut found = BTreeMap::new();
+        for record in zone.served_records() {
+            if let RData::Nsec(nsec) = &record.rdata {
+                assert_eq!(record.ttl.seconds(), ttl);
+                let below = |name: &Name<'_>| {
+                    let text = name.to_string();
+                    labels(text.strip_suffix("home.arpa.").unwrap())
+                };
+                let next = below(&nsec.next_domain_name);
+                let types: BTreeSet<RecordType> = nsec.type_bit_maps.types().collect();
+                let twice = found.insert(below(&record.name), (next, types));
+                assert!(twice.is_none(), "{}", record.name);
+            }
+        }
+        let expected: BTreeMap<Labels, (Labels, BTreeSet<RecordType>)> = owners
+            .iter()
+            .enumerate()
+            .map(|(at, owner)| {
+                let next = owners[(at + 1) % owners.len()];
+                ((*owner).clone(), (next.clone(), chain[*owner].clone()))
+            })
+            .collect();
+        assert_eq!(found, expected);
+
+        for asked in [
+            "", "h", "q.h", "h.x", "x", "g", "a.g", "a.b.g", "*.g", "a.g.x", "c0", "ns.c0", "z.c1",
+            "c2", "o", "p.o", "q.o", "ns", "t", "u.t", "zz",
+        ] {
+            let name = Name::from_text(format!("{asked}.home.arpa").trim_start_matches('.'));
+            let (name, at) = (name.unwrap(), labels(asked));
+            let below = |owner: &Labels| owner.len() > at.len() && owner.starts_with(&at);
+            // The closest name above that is there, and the wildcard below it.
+            let encloser = (0..=at.len())
+                .rev()
+                .map(|count| &at[..count])
+                .find(|above| owners.iter().any(|owner| owner.starts_with(above)))
+                .unwrap();
+            let wildcard: Labels = [encloser, &[b"*".to_vec()]].concat();
+            let there = encloser.len() == at.len();
+            // The model alone says which cut or DNAME answers. No cut is below another one or below
+            // the DNAME.
+            let mut cuts = self.cuts.keys().map(|cut| labels(&format!("c{cut}")));
+            let cut = cuts.find(|cut| at.starts_with(cut));
+            let dname = self
+                .sets
+                .get(&(String::from("t"), "DNAME"))
+                .filter(|(_, data)| !data.is_empty())
+                .map(|_| labels("t"))
+                .filter(|dname| at.starts_with(dname) && at != *dname);
+            let owner = |name: &Name<'_>| {
+                let text = name.to_string();
+                Some(labels(text.strip_suffix("home.arpa.").unwrap()))
+            };
+            for rtype in [RecordType::A, RecordType::TXT, RecordType::DS] {
+                let has = |owner: &Labels| chain.get(owner).map(|types| types.contains(&rtype));
+                let found = source.look_up(&name, rtype);
+                // The parent side has the DS set of a cut, so the cut itself answers for it.
+                let referred = cut
+                    .as_ref()
+                    .filter(|cut| rtype != RecordType::DS || at != **cut);
+                assert_eq!(
+                    matches!(found, Found::Referral(_)),
+                    referred.is_some(),
+                    "{asked} {rtype}"
+                );
+                assert_eq!(
+                    matches!(found, Found::Rewritten { .. }),
+                    dname.is_some(),
+                    "{asked} {rtype}"
+                );
+                let outcome = match found {
+                    Found::Data(_) => {
+                        assert_eq!(has(&at), Some(true), "{asked} {rtype}");
+                        "data"
+                    }
+                    Found::NoData => {
+                        let empty = there
+                            && !chain.contains_key(&at)
+                            && owners.iter().any(|owner| below(owner));
+                        let proved = match there {
+                            true => empty || has(&at) == Some(false),
+                            false => has(&wildcard) == Some(false),
+                        };
+                        assert!(proved, "{asked} {rtype}");
+                        match (there, empty) {
+                            (true, true) => "no data at an empty name",
+                            (true, false) => "no data at a name",
+                            (false, _) => "no data at a wildcard",
+                        }
+                    }
+                    Found::Missing => {
+                        // One record covers the name, and no name of the zone can answer for it.
+                        let before = owners.iter().rev().find(|owner| ***owner <= at).unwrap();
+                        assert!(**before != at && !there, "{asked} {rtype}");
+                        assert!(!owners.iter().any(|owner| below(owner)), "{asked}");
+                        assert_eq!(has(&wildcard), None, "{asked} {rtype}");
+                        "no name"
+                    }
+                    Found::Made(_) => {
+                        assert!(!there && has(&wildcard) == Some(true), "{asked} {rtype}");
+                        "made by a wildcard"
+                    }
+                    Found::Referral(cut) => {
+                        let of = owner(&cut.name);
+                        assert_eq!(of.as_ref(), referred, "{asked} {rtype}");
+                        let types = &chain[&of.unwrap()];
+                        assert!(types.contains(&RecordType::NS), "{asked}");
+                        assert!(!types.contains(&RecordType::SOA), "{asked}");
+                        "a referral"
+                    }
+                    Found::Rewritten { dname: record, .. } => {
+                        let of = owner(&record.name);
+                        assert_eq!(of, dname, "{asked} {rtype}");
+                        assert!(chain[&of.unwrap()].contains(&RecordType::DNAME), "{asked}");
+                        "a name below a DNAME"
+                    }
+                    other => panic!("{asked} {rtype}: {other:?}"),
+                };
+                *seen.entry(outcome).or_default() += 1;
+            }
+        }
     }
 
     fn edit(&mut self, draw: &mut Draw) {
@@ -81,6 +277,12 @@ impl Model {
             _ => {
                 set.1.insert(data);
             }
+        }
+        self.offs[draw.below(2)] = [None, Some(false), Some(true)][draw.below(3)];
+        if draw.below(3) == 0 {
+            let target = [None, Some("example.net."), Some("example.org.")][draw.below(3)];
+            let data = target.map(str::to_owned).into_iter().collect();
+            self.sets.insert(("t".into(), "DNAME"), (300, data));
         }
         match draw.below(6) {
             0 => self.minimum = [300, 60][draw.below(2)],
@@ -250,6 +452,7 @@ fn full(source: &Arc<Zone>, keys: &[TestKey], now: u64) -> Zone {
 fn a_run_that_keeps_signatures_serves_what_a_full_run_serves() {
     let (mut sames, mut changes, mut kept, mut checked_soa) = (0, 0, 0, 0);
     let mut crossed = Crossed::default();
+    let mut answers = Seen::new();
     let signers = |keys: &[TestKey]| keys.iter().filter(|key| key.signs(Covered::Rest)).count();
     for seed in 1..=150u64 {
         let mut draw = Draw(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
@@ -259,6 +462,7 @@ fn a_run_that_keeps_signatures_serves_what_a_full_run_serves() {
             sets: BTreeMap::new(),
             cuts: BTreeMap::new(),
             hosts: BTreeSet::from([0, 1, 2]),
+            offs: [None; 2],
         };
         let mut now = NOW;
         let mut list = keys(&mut draw);
@@ -323,6 +527,7 @@ fn a_run_that_keeps_signatures_serves_what_a_full_run_serves() {
             };
             assert_eq!(stripped(&zone), stripped(&whole), "seed {seed}");
             check(&zone, &list, now);
+            model.holds_chain(&source, &zone, &mut answers);
             let (old, signed) = &before;
             crossed.see((old, &served, *signed), (&model, &zone, signers(&list)));
             served = Arc::new(zone);
@@ -337,6 +542,8 @@ fn a_run_that_keeps_signatures_serves_what_a_full_run_serves() {
         crossed.to_glue > 40 && crossed.to_data > 40 && crossed.ds_alone > 40,
         "{crossed:?}"
     );
+    assert_eq!(answers.len(), 8, "{answers:?}");
+    assert!(answers.values().all(|count| *count > 500), "{answers:?}");
 }
 
 fn last_days(days: SignatureDays) -> u16 {

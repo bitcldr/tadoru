@@ -1,8 +1,9 @@
 //! The signatures of a zone (RFC 4034 section 3, RFC 4035 section 2).
 //!
-//! [`Draft::of`] signs each set of a source but the SOA. [`Draft::judge`] says if the zone that is
-//! served would change. Where it would not, the served SOA and its signature stay as they are.
-//! Where it would, [`Changed::finish`] signs the SOA with a new serial. A signature of ECDSA is
+//! [`Draft::of`] makes the NSEC chain, and signs it and each set of a source but the SOA.
+//! [`Draft::judge`] says if the zone that is served would change. Where it would not, the served SOA
+//! and its signature stay as they are. Where it would, [`Changed::finish`] signs the SOA with a new
+//! serial. A signature of ECDSA is
 //! another one each time, so a second signature of one SOA is other content under one serial. No
 //! call here makes one at a serial that [`Base`] names.
 //!
@@ -21,6 +22,7 @@ use crate::difference::{Shown, same_records};
 use crate::master::SIGNED;
 use crate::{ContentDigest, RowState, SignedError, Witnessed, Zone, key_of};
 
+mod nsec;
 mod size;
 mod times;
 
@@ -339,6 +341,13 @@ impl<'a> Old<'a> {
             let data = self.keys.iter().map(|record| &record.rdata);
             return CanonicalSet::new(owner, Class::IN, rtype, data).ok();
         }
+        // The signer makes it, so it is in the overlay, also at a cut. There is one at an owner.
+        if rtype == RecordType::NSEC {
+            let nsec = overlay_at(self.overlay, key)
+                .iter()
+                .find(|record| record.record_type() == rtype)?;
+            return Set::new(&[], std::slice::from_ref(nsec))?.canonical().ok();
+        }
         let records = match (zone.cuts.get(key), zone.names.get(key)) {
             (Some(cut), _) if rtype == RecordType::DS => cut.ds(),
             (Some(_), _) | (None, None) => return None,
@@ -577,8 +586,8 @@ pub struct Draft {
 }
 
 impl Draft {
-    /// Signs each set of `source` that gets a signature, but the SOA, with each of `keys` that signs
-    /// it. A signature of `reuse` stays where it still covers its set and has more than half of
+    /// Makes the NSEC chain of `source`. Signs it, and each set of `source` that gets a signature but
+    /// the SOA, with each of `keys` that signs it. A signature of `reuse` stays where it still covers its set and has more than half of
     /// `days` and one hour left. Every key of `keys` goes into the DNSKEY set.
     ///
     /// # Errors
@@ -604,6 +613,7 @@ impl Draft {
                 Record::new(source.apex.clone(), Class::IN, DNSKEY_TTL, data)
             })
             .collect();
+        let chain = nsec::chain(&source, limit)?;
         let reuses = !matches!(reuse, Reuse::Nothing);
         let mut run = Run {
             apex: &source.apex,
@@ -616,7 +626,11 @@ impl Draft {
             before: Vec::new(),
         };
         let mut overlay = Overlay::new();
-        for set in source_sets(&source).chain(Set::new(&apex_key, &dnskeys)) {
+        let made = chain
+            .iter()
+            .filter_map(|(key, nsec)| Set::new(key, std::slice::from_ref(nsec)));
+        let sets = source_sets(&source).chain(Set::new(&apex_key, &dnskeys));
+        for set in sets.chain(made) {
             let signed = run.cover(&set, keys)?;
             match overlay.get_mut(set.key) {
                 Some(held) => held.extend(signed),
@@ -627,6 +641,9 @@ impl Draft {
         }
         let work = run.work;
         overlay.entry(apex_key).or_default().extend(dnskeys);
+        for (key, nsec) in chain {
+            overlay.entry(key).or_default().push(nsec);
+        }
         Ok(Self {
             source,
             overlay,
@@ -919,9 +936,17 @@ impl Version {
     }
 }
 
-/// Refuse a source that a signer leaves alone, by what it is and what it holds.
-fn takes_signature(source: &Zone) -> Result<(), DraftError> {
+/// Refuse a source that a signer leaves alone, by what it is and what it holds. It needs no key, so a
+/// caller can ask it before it makes one. [`Draft::of`] asks it too.
+///
+/// # Errors
+///
+/// [`DraftError`] with the name that is in the way.
+pub fn takes_signature(source: &Zone) -> Result<(), DraftError> {
     source.takes_signature()?;
+    if let Some(name) = source.empty_wildcard() {
+        return Err(SignedError::EmptyWildcard { name }.into());
+    }
     if let Some(record) = source
         .holds()
         .find(|record| SIGNED.contains(&record.record_type()))

@@ -1,21 +1,25 @@
 //! The signed form of a zone: the source records, unchanged, with an overlay beside them.
 //!
 //! A signed zone has two serials. The serial of the source is in [`Zone::soa`], and the served
-//! serial is in [`Zone::served_soa`]. The overlay holds the served SOA, the DNSKEY set and the
-//! signatures. Every other record that the zone serves is a record of the source. So an overlay is
-//! right only for the source records that it was made for, and a change of them drops it
+//! serial is in [`Zone::served_soa`]. The overlay holds the served SOA, the DNSKEY set, the NSEC
+//! chain and the signatures. Every other record that the zone serves is a record of the source. So
+//! an overlay is right only for the source records that it was made for, and a change of them drops it
 //! ([`Zone::carry_signed`]).
 //!
 //! [`Zone::soa`], [`Zone::holds`] and [`Zone::source_digest`] read the source. A transfer, a
 //! difference, [`Zone::digest`], an answer at the apex and NOTIFY read the served form. For a zone
 //! with no overlay the two are the same.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use dns_proto::{Class, MAX_MESSAGE_LEN, Name, RData, Record, RecordType, Rrsig, Soa, Ttl};
+use dns_proto::{
+    Class, MAX_MESSAGE_LEN, Name, RData, Record, RecordType, Rrsig, Soa, Ttl, TypeBitmap,
+};
 
 use crate::digest::wire_form;
+use crate::signed_file::Denial;
 use crate::{Found, MAX_SET_RECORDS, Origin, Zone, key_of, record_key};
 
 /// The octets of a transfer message that a record of the overlay leaves free: for the header, the
@@ -33,7 +37,7 @@ pub struct Signed {
     pub(crate) soa: Record<'static>,
     /// The fields of `soa`.
     pub(crate) fields: Soa<'static>,
-    /// The DNSKEY records and the RRSIG records, by the key of their owner, sorted by type and
+    /// The DNSKEY, the NSEC and the RRSIG records, by the key of their owner, sorted by type and
     /// data, so the order in which they came does not tell two equal overlays apart.
     pub(crate) owners: HashMap<Vec<u8>, Vec<Record<'static>>>,
     /// The answer to ANY at the apex: the source records there with the served SOA, and the DNSKEY
@@ -56,6 +60,14 @@ impl Signed {
     /// The records at the owner of `key`.
     fn at(&self, key: &[u8]) -> &[Record<'static>] {
         self.owners.get(key).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// The form of the chain that the overlay holds.
+    pub(crate) fn denial(&self) -> Option<Denial> {
+        self.at(&key_of(&self.soa.name))
+            .iter()
+            .any(|record| record.record_type() == RecordType::NSEC)
+            .then_some(Denial::Nsec)
     }
 
     /// The records of the overlay, without the served SOA.
@@ -105,6 +117,18 @@ pub enum SignedError {
         name: Name<'static>,
         covered: RecordType,
     },
+    #[error("the signature over {covered} at {name} is empty")]
+    EmptySignature {
+        name: Name<'static>,
+        covered: RecordType,
+    },
+    #[error(
+        "the {rtype} record at {name} belongs to the chain and holds a name in capital letters"
+    )]
+    Capitals {
+        name: Name<'static>,
+        rtype: RecordType,
+    },
     #[error("a {rtype} record at {name} is no record of a signed form")]
     Type {
         name: Name<'static>,
@@ -135,6 +159,21 @@ pub enum SignedError {
         name: Name<'static>,
         covered: RecordType,
     },
+    #[error("the signed form has another chain than the one that was asked for")]
+    OtherDenial,
+    #[error("the NSEC chain breaks at {name}")]
+    Chain { name: Name<'static> },
+    #[error("the NSEC record at {name} does not name the types that the zone has there")]
+    ChainTypes { name: Name<'static> },
+    #[error("the NSEC record at {name} has no signature")]
+    ChainUnsigned { name: Name<'static> },
+    #[error("a zone with NSEC takes no wildcard that only names below it make, such as {name}")]
+    EmptyWildcard { name: Name<'static> },
+}
+
+/// Whether `record` is a signature over an NSEC set.
+fn covers_nsec(record: &Record<'_>) -> bool {
+    matches!(&record.rdata, RData::Rrsig(rrsig) if rrsig.type_covered() == RecordType::NSEC)
 }
 
 /// The TTL of the DNSKEY set at `apex` in `records`, which hold one.
@@ -160,10 +199,17 @@ pub(crate) fn check_set_ttl(
     Err(SignedError::Ttl { name, rtype })
 }
 
+/// Whether `name` has a capital letter. The length of a label is below the code of each letter.
+fn has_capitals(name: &Name<'_>) -> bool {
+    name.wire().iter().any(u8::is_ascii_uppercase)
+}
+
 /// What one record of an overlay must be, whatever the source holds: a DNSKEY record of the set
-/// at `apex`, whose TTL is `keys_ttl`, or an RRSIG record whose signer is `apex` and that counts
-/// the labels of its owner. Each is of class IN and short enough for a transfer. The signature of
-/// an RRSIG record is returned, for the checks against the set that it covers.
+/// at `apex`, whose TTL is `keys_ttl`, an NSEC record, or an RRSIG record that holds a signature,
+/// whose signer is `apex` and that counts the labels of its owner. Each is of class IN and short
+/// enough for a transfer. A record of the chain and a signature of one have their names in lower
+/// case, as the signer writes them, so the next run finds the same octets. The signature of an RRSIG
+/// record is returned, for the checks against the set that it covers.
 pub(crate) fn check_overlay_record<'r>(
     record: &'r Record<'static>,
     apex: &Name<'_>,
@@ -172,7 +218,7 @@ pub(crate) fn check_overlay_record<'r>(
     let (name, rtype) = (record.name.clone(), record.record_type());
     let signature = match &record.rdata {
         RData::Rrsig(signature) => Some(signature),
-        RData::Dnskey(_) => None,
+        RData::Dnskey(_) | RData::Nsec(_) => None,
         _ => return Err(SignedError::Type { name, rtype }),
     };
     if record.class != Class::IN {
@@ -182,6 +228,12 @@ pub(crate) fn check_overlay_record<'r>(
         return Err(SignedError::TooLong { name, rtype });
     }
     let Some(signature) = signature else {
+        if let RData::Nsec(nsec) = &record.rdata {
+            return match has_capitals(&record.name) || has_capitals(&nsec.next_domain_name) {
+                true => Err(SignedError::Capitals { name, rtype }),
+                false => Ok(None),
+            };
+        }
         return match (record.name == *apex, record.ttl == keys_ttl) {
             (false, _) => Err(SignedError::Owner { name, rtype }),
             (true, false) => Err(SignedError::Ttl { name, rtype }),
@@ -195,20 +247,33 @@ pub(crate) fn check_overlay_record<'r>(
     if usize::from(signature.labels()) != record.name.rrsig_label_count() {
         return Err(SignedError::Labels { name, covered });
     }
+    if signature.signature().is_empty() {
+        return Err(SignedError::EmptySignature { name, covered });
+    }
+    if covered == RecordType::NSEC && has_capitals(&record.name) {
+        return Err(SignedError::Capitals { name, rtype });
+    }
     Ok(Some(signature))
 }
 
 impl Zone {
     /// This zone with a signed form: `soa` as the served SOA, and `records`, the DNSKEY records of
-    /// the apex and the RRSIG records. It takes the place of a signed form that the zone has.
+    /// the apex, the NSEC records and the RRSIG records. It takes the place of a signed form that the
+    /// zone has.
     ///
     /// The served SOA is the SOA of the zone, octet for octet, but for its serial, which can be
     /// the same serial. The apex holds a DNSKEY set of one TTL. A signature stands beside a set
-    /// that the zone has authority for: a set of a name, the DNSKEY set of the apex, or the DS set
-    /// of a delegation. Its TTL and its Original TTL are those of that set, its Signer's Name is
-    /// the apex, and its Labels field counts the labels of its owner.
+    /// that the zone has authority for: a set of a name, the DNSKEY set of the apex, or the DS or
+    /// the NSEC set of a delegation. Its TTL and its Original TTL are those of that set, its Signer's
+    /// Name is the apex, its Labels field counts the labels of its owner, and its Signature field is
+    /// not empty.
     ///
-    /// Not checked: the signature itself, its two times, its algorithm and key tag against the
+    /// The NSEC records are one whole chain, or there is none. A whole chain has one signed record at
+    /// each name with a record and at each delegation. Each record names the next of these names in
+    /// canonical order, and the types that the zone has at its owner. The names of these records are
+    /// in lower case.
+    ///
+    /// Not checked: whether the signature is right, its two times, its algorithm and key tag against the
     /// DNSKEY set, and that each set has a signature. The caller that signs judges these. No
     /// serial is judged here: the serial witness judges the serial.
     ///
@@ -220,15 +285,27 @@ impl Zone {
         soa: Record<'static>,
         records: Vec<Record<'static>>,
     ) -> Result<Self, SignedError> {
-        self.with_signed_under(soa, records, MAX_SET_RECORDS)
+        self.with_signed_under(soa, records, None, MAX_SET_RECORDS)
     }
 
-    /// [`Zone::with_signed`] with the limit of records of a set, so a test holds the boundary
-    /// without a million records.
+    /// [`Zone::with_signed`] for a version whose maker named the form of its chain. A chain of
+    /// another form is refused.
+    pub(crate) fn with_signed_by(
+        self,
+        soa: Record<'static>,
+        records: Vec<Record<'static>>,
+        denial: Denial,
+    ) -> Result<Self, SignedError> {
+        self.with_signed_under(soa, records, Some(denial), MAX_SET_RECORDS)
+    }
+
+    /// The limit of records of a set is a parameter, so a test holds the boundary without a million
+    /// records.
     fn with_signed_under(
         mut self,
         soa: Record<'static>,
         records: Vec<Record<'static>>,
+        denial: Option<Denial>,
         limit: usize,
     ) -> Result<Self, SignedError> {
         self.takes_signature()?;
@@ -277,6 +354,7 @@ impl Zone {
             set.shrink_to_fit();
         }
         owners.shrink_to_fit();
+        self.check_chain(&owners, denial)?;
         let keys = owners
             .get(&apex_key)
             .into_iter()
@@ -338,15 +416,24 @@ impl Zone {
         apex_key: &[u8],
         keys_ttl: Ttl,
     ) -> Result<(), SignedError> {
-        let Some(signature) = check_overlay_record(record, &self.apex, keys_ttl)? else {
-            return Ok(());
-        };
+        let signature = check_overlay_record(record, &self.apex, keys_ttl)?;
         let (name, rtype) = (record.name.clone(), record.record_type());
         let key = key_of(&record.name);
+        let Some(signature) = signature else {
+            // The apex and the lifetime of a DNSKEY record need no source.
+            return match rtype {
+                RecordType::NSEC if !self.has_nsec(&key) => Err(SignedError::Owner { name, rtype }),
+                RecordType::NSEC if record.ttl != self.denial_ttl() => {
+                    Err(SignedError::Ttl { name, rtype })
+                }
+                _ => Ok(()),
+            };
+        };
         let covered = signature.type_covered();
         // The NS set of a delegation and its glue get no signature, also where the delegation
         // names itself as its server.
         let set_ttl = match (self.cuts.get(&key), self.names.get(&key)) {
+            (Some(_), _) | (_, Some(_)) if covered == RecordType::NSEC => Some(self.denial_ttl()),
             (Some(cut), _) if covered == RecordType::DS => cut.ds.first().map(|record| record.ttl),
             (Some(_), _) => None,
             (None, Some(_)) if covered == RecordType::DNSKEY && key == apex_key => Some(keys_ttl),
@@ -357,6 +444,103 @@ impl Zone {
             return Err(SignedError::Covered { name, covered });
         };
         check_set_ttl(record, signature, set_ttl)
+    }
+
+    /// Whether the name of `key` has an NSEC record in a zone with a chain.
+    fn has_nsec(&self, key: &[u8]) -> bool {
+        self.names.contains_key(key) || self.cuts.contains_key(key)
+    }
+
+    /// Refuse the NSEC records of `overlay` where they are not one whole chain of this source.
+    ///
+    /// The walk starts at the apex and each step goes ahead, so it ends. Where it visits as many
+    /// names as need a record, it visits each of them, and each record names the direct successor.
+    fn check_chain(
+        &self,
+        overlay: &HashMap<Vec<u8>, Vec<Record<'static>>>,
+        denial: Option<Denial>,
+    ) -> Result<(), SignedError> {
+        let mut records = overlay.values().flatten();
+        if !records
+            .clone()
+            .any(|record| record.record_type() == RecordType::NSEC)
+        {
+            return match records.find(|record| covers_nsec(record)) {
+                Some(record) => Err(SignedError::Covered {
+                    name: record.name.clone(),
+                    covered: RecordType::NSEC,
+                }),
+                None => Ok(()),
+            };
+        }
+        if denial.is_some_and(|denial| denial != Denial::Nsec) {
+            return Err(SignedError::OtherDenial);
+        }
+        if let Some(name) = self.empty_wildcard() {
+            return Err(SignedError::EmptyWildcard { name });
+        }
+        let mut at = &self.apex;
+        let mut steps = 0;
+        loop {
+            let name = || at.clone();
+            let key = key_of(at);
+            let held = overlay.get(&key).map(Vec::as_slice).unwrap_or_default();
+            let mut nsecs = held.iter().filter_map(|record| match &record.rdata {
+                RData::Nsec(nsec) => Some(nsec),
+                _ => None,
+            });
+            let (Some(nsec), None) = (nsecs.next(), nsecs.next()) else {
+                return Err(SignedError::Chain { name: name() });
+            };
+            if !held.iter().any(covers_nsec) {
+                return Err(SignedError::ChainUnsigned { name: name() });
+            }
+            if nsec.type_bit_maps != self.types_shown(&key, held) {
+                return Err(SignedError::ChainTypes { name: name() });
+            }
+            steps += 1;
+            let next = &nsec.next_domain_name;
+            let last = *next == self.apex;
+            if last && steps == self.names.len() + self.cuts.len() {
+                return Ok(());
+            }
+            if last || next.canonical_cmp(at) != Ordering::Greater {
+                return Err(SignedError::Chain { name: name() });
+            }
+            at = next;
+        }
+    }
+
+    /// The types of the records that the zone shows at the owner of `key`, where `overlay` are those
+    /// that the signed form adds there. Glue is no data of the zone, so a delegation shows its NS and
+    /// DS sets alone.
+    fn types_shown(&self, key: &[u8], overlay: &[Record<'static>]) -> TypeBitmap<'static> {
+        let (one, other) = match (self.cuts.get(key), self.names.get(key)) {
+            (Some(cut), _) => (cut.ns(), cut.ds()),
+            (None, Some(held)) => (held.records.as_slice(), Default::default()),
+            (None, None) => Default::default(),
+        };
+        let types: Vec<RecordType> = [one, other, overlay]
+            .into_iter()
+            .flatten()
+            .map(Record::record_type)
+            .collect();
+        TypeBitmap::from_types(&types)
+    }
+
+    /// The first wildcard, in canonical order, that exists only because of a name below it. NSEC has
+    /// no record at such a name, so a validator finds no proof for an answer that it gives.
+    pub(crate) fn empty_wildcard(&self) -> Option<Name<'static>> {
+        self.empty
+            .iter()
+            .filter(|key| key.starts_with(b"\x01*"))
+            .filter_map(|key| {
+                let wire = [key.as_slice(), &[0]].concat();
+                Name::parse(&wire, 0)
+                    .ok()
+                    .map(|(name, _)| name.into_owned())
+            })
+            .min_by(Name::canonical_cmp)
     }
 
     /// The signed form, or `None` for a zone that is not signed. A stopped zone keeps one that
@@ -374,21 +558,23 @@ impl Zone {
         }
     }
 
-    /// The SOA record a negative answer carries in its authority section.
-    ///
-    /// Its lifetime is the smaller of the SOA record's own TTL and the SOA's minimum field
-    /// (RFC 2308 section 5), which is the same rule the resolver uses for the negative answers
-    /// it caches.
+    /// The lifetime of what proves that something is not there: the smaller of the SOA record's own
+    /// TTL and the SOA's minimum field. A negative answer has it (RFC 2308 section 5), and the NSEC
+    /// records have it too (RFC 9077 section 3).
+    pub(crate) fn denial_ttl(&self) -> Ttl {
+        // The smaller of two lifetimes, one of which is already a lifetime, so this cannot be out
+        // of range. The fallback keeps the promise without an `expect`.
+        Ttl::new(self.soa_ttl.seconds().min(self.soa.minimum)).unwrap_or(self.soa_ttl)
+    }
+
+    /// The SOA record a negative answer carries in its authority section, with the lifetime that
+    /// the resolver uses too for the negative answers it caches.
     pub fn negative_soa(&self) -> Record<'static> {
-        let soa = self.served_soa();
-        let seconds = self.soa_ttl.seconds().min(soa.minimum);
         Record::new(
             self.apex.clone(),
             Class::IN,
-            // The smaller of two lifetimes, one of which is already a lifetime, so this cannot
-            // be out of range. The fallback keeps the promise without an `expect`.
-            Ttl::new(seconds).unwrap_or(self.soa_ttl),
-            RData::Soa(soa.clone()),
+            self.denial_ttl(),
+            RData::Soa(self.served_soa().clone()),
         )
     }
 

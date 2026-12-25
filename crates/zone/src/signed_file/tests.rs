@@ -1,7 +1,8 @@
 //! The files of a signed version: what a write gives, and each way a read can fail.
 
 use dns_proto::{
-    Algorithm, Class, Dnskey, DnskeyFlags, Name, RData, Record, RecordType, Rrsig, Serial, Ttl,
+    Algorithm, Class, Dnskey, DnskeyFlags, Name, Nsec, RData, Record, RecordType, Rrsig, Serial,
+    Ttl, TypeBitmap,
 };
 
 use super::{
@@ -190,6 +191,7 @@ fn crafted(forms: Vec<Vec<u8>>) -> Vec<u8> {
             serial: Serial::new(N),
             digest: hasher.finish(&[]),
         },
+        denial: None,
         octets: forms.iter().map(|form| form.len() as u64).sum(),
         forms,
     };
@@ -200,7 +202,10 @@ fn crafted(forms: Vec<Vec<u8>>) -> Vec<u8> {
 
 /// The sorted forms of the signed zone of the tests, after `change`.
 fn changed(change: impl FnOnce(&mut Vec<Record<'static>>)) -> Vec<Vec<u8>> {
-    let zone = signed();
+    changed_from(&signed(), change)
+}
+
+fn changed_from(zone: &Zone, change: impl FnOnce(&mut Vec<Record<'static>>)) -> Vec<Vec<u8>> {
     let mut records: Vec<Record<'static>> = zone.served_records().cloned().collect();
     change(&mut records);
     let mut forms: Vec<Vec<u8>> = records.iter().map(wire_form).collect();
@@ -719,6 +724,149 @@ fn a_file_whose_records_do_not_fit_the_source_gives_no_zone() {
         ));
     });
     assert_eq!(error, OtherSource::Digest);
+}
+
+/// The signed zone of the tests with its NSEC chain, in canonical order.
+fn chained() -> Zone {
+    use RecordType as T;
+    let names: [(&str, &[T]); 5] = [
+        ("example.test", &[T::NS, T::SOA, T::DNSKEY]),
+        ("mixed.example.test", &[T::TXT]),
+        ("ns.example.test", &[T::A]),
+        ("sub.example.test", &[T::NS, T::DS]),
+        ("www.example.test", &[T::A]),
+    ];
+    let mut records = overlay(7);
+    for (at, (owner, types)) in names.iter().enumerate() {
+        let nsec = Nsec {
+            next_domain_name: name(names[(at + 1) % names.len()].0),
+            type_bit_maps: TypeBitmap::from_types(&[*types, &[T::RRSIG, T::NSEC]].concat()),
+        };
+        records.push(record(owner, 300, RData::Nsec(nsec)));
+        records.push(rrsig(owner, T::NSEC, 7));
+    }
+    let zone = source();
+    let soa = soa(&zone, N);
+    zone.with_signed(soa, records).unwrap()
+}
+
+#[test]
+fn a_version_with_a_chain_comes_back_through_its_file() {
+    let zone = chained();
+    let file = file_of(&zone, &made());
+    let back = read(&file).unwrap().onto(source()).unwrap();
+    assert_eq!(back.signed(), zone.signed());
+    assert_eq!(back.digest(), zone.digest());
+    assert_eq!(file_of(&back, &made()), file);
+
+    // The file goes through the gate: a chain that does not fit the source gives no zone.
+    let forms = changed_from(&zone, |records| {
+        records.retain(|record| {
+            let covered = match &record.rdata {
+                RData::Rrsig(rrsig) => rrsig.type_covered(),
+                _ => return true,
+            };
+            record.name != name("sub.example.test") || covered != RecordType::NSEC
+        });
+    });
+    let error = read(&crafted(forms)).unwrap().onto(source()).unwrap_err();
+    let unsigned = SignedError::ChainUnsigned {
+        name: name("sub.example.test"),
+    };
+    assert_eq!(error, OtherSource::Refused(unsigned));
+}
+
+/// What is wrong with one record alone is refused in the file and by the gate in the same words.
+#[test]
+fn an_empty_signature_and_a_capital_in_the_chain_are_refused_in_a_file_and_by_the_gate() {
+    use RecordType as T;
+    let covers = |record: &Record<'_>, rtype| matches!(&record.rdata, RData::Rrsig(rrsig) if rrsig.type_covered() == rtype);
+    type Edit = Box<dyn Fn(&mut Record<'static>)>;
+    let emptied = |owner: &'static str, covered| -> Edit {
+        Box::new(move |record| {
+            if record.name == name(owner) && covers(record, covered) {
+                let mut fields = fitting(covered, 7);
+                fields.ttl = record.ttl.seconds();
+                fields.octets.clear();
+                *record = signature_of(owner, covered, fields);
+            }
+        })
+    };
+    let empty = |owner: &str, covered| SignedError::EmptySignature {
+        name: name(owner),
+        covered,
+    };
+    let (apex, sub, mixed) = ("example.test", "sub.example.test", "Mixed.example.test");
+    let mut cases: Vec<(Edit, SignedError)> = Vec::new();
+    for (owner, covered) in [
+        (apex, T::SOA),
+        (apex, T::DNSKEY),
+        (apex, T::NSEC),
+        (sub, T::DS),
+        (sub, T::NSEC),
+        (mixed, T::TXT),
+    ] {
+        cases.push((emptied(owner, covered), empty(owner, covered)));
+    }
+    let capitals = |rtype, owner| SignedError::Capitals {
+        name: name(owner),
+        rtype,
+    };
+    // The owner, the next name, and the owner of the signature.
+    cases.push((
+        Box::new(move |record| {
+            if record.name == name(mixed) && record.record_type() == T::NSEC {
+                record.name = name(mixed);
+            }
+        }),
+        capitals(T::NSEC, mixed),
+    ));
+    cases.push((
+        Box::new(move |record| {
+            if let (RData::Nsec(nsec), true) = (&mut record.rdata, record.name == name(apex)) {
+                nsec.next_domain_name = name(mixed);
+            }
+        }),
+        capitals(T::NSEC, apex),
+    ));
+    cases.push((
+        Box::new(move |record| {
+            if record.name == name(mixed) && covers(record, T::NSEC) {
+                record.name = name(mixed);
+            }
+        }),
+        capitals(T::RRSIG, mixed),
+    ));
+    let zone = chained();
+    for (edit, expected) in cases {
+        let mut records: Vec<Record<'static>> = zone.signed().unwrap().records().cloned().collect();
+        records.iter_mut().for_each(&edit);
+        let attached = source().with_signed(soa(&zone, N), records);
+        assert_eq!(attached.unwrap_err(), expected);
+        let forms = changed_from(&zone, |records| records.iter_mut().for_each(&edit));
+        match read(&crafted(forms)).unwrap_err() {
+            SignedFileError::Overlay(error) => assert_eq!(error, expected),
+            other => panic!("{other:?} and not {expected:?}"),
+        }
+    }
+}
+
+/// The writer makes no such file, so the test takes the form of the chain away from it.
+#[test]
+fn a_file_that_names_another_chain_than_it_has_is_not_written_and_gives_no_zone() {
+    let mut other = made();
+    other.policy.denial = Denial::Nsec3;
+    let mut encoded = Encoded::of(&chained()).unwrap();
+    let mut file = Vec::new();
+    assert!(encoded.write_to(&other, &mut file).is_err());
+    assert!(file.is_empty());
+    encoded.denial = None;
+    encoded.write_to(&other, &mut file).unwrap();
+    let error = read(&file).unwrap().onto(source()).unwrap_err();
+    assert_eq!(error, OtherSource::Refused(SignedError::OtherDenial));
+    // A version with no chain names either.
+    let plain = file_of(&signed(), &other);
+    assert!(read(&plain).unwrap().onto(source()).is_ok());
 }
 
 #[test]

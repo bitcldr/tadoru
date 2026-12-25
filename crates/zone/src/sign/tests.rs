@@ -126,15 +126,15 @@ impl ZoneKey for TestKey {
     }
 }
 
-fn made(keys: &[TestKey]) -> usize {
+pub(super) fn made(keys: &[TestKey]) -> usize {
     keys.iter().map(|key| key.signed.get()).sum()
 }
 
-fn name(text: &str) -> Name<'static> {
+pub(super) fn name(text: &str) -> Name<'static> {
     Name::from_text(text).unwrap()
 }
 
-fn read(serial: u32, body: &str) -> Arc<Zone> {
+pub(super) fn read(serial: u32, body: &str) -> Arc<Zone> {
     let text = format!(
         "$TTL 300\n@ 3600 IN SOA ns admin {serial} 3600 600 604800 300\n@ IN NS ns\n\
          ns IN A 192.0.2.1\n{body}"
@@ -166,7 +166,7 @@ pub(super) fn draft(source: &Arc<Zone>, reuse: Reuse<'_>, keys: &[TestKey], now:
 }
 
 /// The first version of `source`, with the serial `n`.
-fn first(source: &Arc<Zone>, keys: &[TestKey], n: u32) -> Arc<Zone> {
+pub(super) fn first(source: &Arc<Zone>, keys: &[TestKey], n: u32) -> Arc<Zone> {
     let draft = draft(source, Reuse::Nothing, keys, NOW);
     let changed = changed(draft.judge(Base::default(), keys, &FREE).unwrap());
     Arc::new(
@@ -199,20 +199,20 @@ pub(super) fn row(serial: u32, content: Option<&Zone>) -> Witnessed {
 }
 
 /// What the run after `served` says, `now`.
-fn next(source: &Arc<Zone>, served: &Arc<Zone>, keys: &[TestKey], now: u64) -> Judged {
+pub(super) fn next(source: &Arc<Zone>, served: &Arc<Zone>, keys: &[TestKey], now: u64) -> Judged {
     draft(source, Reuse::Signed(served), keys, now)
         .judge(base(served), keys, &FREE)
         .unwrap()
 }
 
-fn changed(judged: Judged) -> Changed {
+pub(super) fn changed(judged: Judged) -> Changed {
     match judged {
         Judged::Changed(changed) => changed,
         Judged::Same(_) => panic!("the version is the same"),
     }
 }
 
-fn same(judged: Judged) -> Version {
+pub(super) fn same(judged: Judged) -> Version {
     match judged {
         Judged::Same(version) => *version,
         Judged::Changed(_) => panic!("the version changed"),
@@ -291,7 +291,10 @@ pub(super) fn check(zone: &Zone, keys: &[TestKey], now: u64) {
     for record in zone.served_records() {
         let rtype = record.record_type();
         let signed = match zone.cut_at_or_above(&record.name) {
-            Some(cut) => cut.ns()[0].name == record.name && rtype == RecordType::DS,
+            Some(cut) => {
+                cut.ns()[0].name == record.name
+                    && [RecordType::DS, RecordType::NSEC].contains(&rtype)
+            }
             None => rtype != RecordType::RRSIG,
         };
         if signed {
@@ -374,7 +377,7 @@ fn fields(
 }
 
 #[test]
-fn a_signature_covers_each_set_of_the_zone_and_no_ns_of_a_cut_and_no_glue() {
+fn a_signature_covers_each_set_and_the_chain_and_no_ns_of_a_cut_and_no_glue() {
     let source = read(
         5,
         &format!(
@@ -389,16 +392,26 @@ fn a_signature_covers_each_set_of_the_zone_and_no_ns_of_a_cut_and_no_glue() {
     let zone = first(&source, &keys, 9);
     let mut expected: Vec<(String, u16)> = [
         ("*.wild.example.test.", 1),
+        ("*.wild.example.test.", 47),
         ("www.example.test.", 1),
         ("www.example.test.", 16),
+        ("www.example.test.", 47),
         ("a.b.empty.example.test.", 28),
+        ("a.b.empty.example.test.", 47),
         ("alias.example.test.", 5),
+        ("alias.example.test.", 47),
         ("example.test.", 2),
         ("example.test.", 6),
+        ("example.test.", 47),
         ("example.test.", 48),
         ("ns.example.test.", 1),
+        ("ns.example.test.", 47),
         ("sub.example.test.", 43),
+        ("sub.example.test.", 47),
+        ("bare.example.test.", 47),
+        ("self.example.test.", 47),
         ("tree.example.test.", 39),
+        ("tree.example.test.", 47),
     ]
     .map(|(owner, rtype)| (owner.to_owned(), rtype))
     .into();
@@ -425,8 +438,8 @@ fn a_change_of_the_ttl_alone_makes_a_new_signature_with_the_new_ttl() {
     let new = rrsig(version.zone(), "www.example.test", RecordType::A);
     assert_eq!(new.original_ttl(), 60);
     check(version.zone(), &keys, NOW);
-    // The NS, the address of `ns` and the DNSKEY set stay.
-    assert_eq!(version.work().kept, 3);
+    // The NS, the address of `ns`, the DNSKEY set and the chain of three names stay.
+    assert_eq!(version.work().kept, 3 + 3);
     assert_eq!(version.work().signatures, 2);
 }
 
@@ -456,12 +469,13 @@ fn a_run_with_no_change_signs_nothing_and_gives_the_same_digest() {
         Work {
             signatures: 0,
             octets: 0,
-            kept: 6
+            kept: 9
         }
     );
 }
 
-/// The DS set of a cut keeps its signature, and the glue beside it has none to look for.
+/// The DS set and the NSEC record of a cut keep their signatures, and the glue beside it has none to
+/// look for.
 #[test]
 fn a_run_with_no_change_signs_nothing_at_a_cut() {
     let keys = [TestKey::csk(1)];
@@ -469,7 +483,7 @@ fn a_run_with_no_change_signs_nothing_at_a_cut() {
     let source = read(5, &body);
     let served = first(&source, &keys, 5);
     let version = same(next(&source, &served, &keys, NOW));
-    assert_eq!((version.work().signatures, version.work().kept), (0, 5));
+    assert_eq!((version.work().signatures, version.work().kept), (0, 8));
 }
 
 #[test]
@@ -690,7 +704,7 @@ fn a_run_that_takes_nothing_old_keeps_no_signature_of_the_soa() {
     };
     let version = changed(judge(&served, Reuse::Nothing)).finish(Serial::new(6), &keys, &FREE);
     let version = version.unwrap();
-    assert_eq!((version.work().signatures, version.work().kept), (6, 0));
+    assert_eq!((version.work().signatures, version.work().kept), (9, 0));
     check(version.zone(), &keys, NOW);
     changed(judge(&good, Reuse::Nothing));
     // The control: with the promise the same version stays, so the SOA alone decides above.
@@ -919,7 +933,7 @@ fn two_keys_with_one_tag_in_one_set_keep_each_its_own_signatures() {
     let draft_after = draft(&source, Reuse::Signed(&served), &after, NOW);
     // The DNSKEY set and its signature stay. Each old signature of the rest was asked about.
     assert_eq!(draft_after.work().kept, 1);
-    assert_eq!(after[2].checked.get(), 4);
+    assert_eq!(after[2].checked.get(), 7);
     let version = changed(draft_after.judge(base(&served), &after, &FREE).unwrap())
         .finish(Serial::new(6), &after, &FREE)
         .unwrap();
@@ -970,7 +984,7 @@ fn a_signature_goes_when_half_of_its_days_and_one_hour_are_left() {
         };
         let old = run(Reuse::Nothing, NOW);
         let due = NOW + u64::from(last) * DAY / 2 - HOUR;
-        assert_eq!(run(Reuse::Draft(&old), due - 1).work().kept, 5, "{last}");
+        assert_eq!(run(Reuse::Draft(&old), due - 1).work().kept, 8, "{last}");
         assert_eq!(run(Reuse::Draft(&old), due).work().kept, 0, "{last}");
     }
     assert_eq!(SignatureDays::new(13), None);
@@ -1015,7 +1029,7 @@ fn a_due_signature_of_the_soa_alone_is_a_change() {
     let version = changed(next(&source, &Arc::new(short), &keys, NOW))
         .finish(Serial::new(6), &keys, &FREE)
         .unwrap();
-    assert_eq!((version.work().signatures, version.work().kept), (1, 5));
+    assert_eq!((version.work().signatures, version.work().kept), (1, 8));
     check(version.zone(), &keys, NOW);
 
     // Fewer days in the policy make nothing due.
@@ -1076,7 +1090,7 @@ fn a_run_works_in_the_first_hour_of_1970_and_past_the_turn_of_the_32_bits() {
             draft(&source, Reuse::Draft(&old), &keys, now + DAY)
                 .work()
                 .kept,
-            5
+            8
         );
         let zone = changed(old.judge(Base::default(), &keys, &FREE).unwrap())
             .finish(Serial::new(5), &keys, &FREE)
@@ -1206,9 +1220,9 @@ fn an_old_signature_with_another_field_is_made_again() {
     old.names = Zone::clone(&read(5, BROKEN)).names;
     assert_eq!(
         draft(&good, Reuse::Signed(&served), &keys, NOW).work().kept,
-        4
+        7
     );
-    assert_eq!(draft(&good, Reuse::Signed(&old), &keys, NOW).work().kept, 3);
+    assert_eq!(draft(&good, Reuse::Signed(&old), &keys, NOW).work().kept, 6);
     // A stopped zone holds no signature.
     let old = served.stopped_from("x".into());
     assert_eq!(
@@ -1323,15 +1337,16 @@ fn each_part_of_a_run_asks_whether_to_stop() {
     let new = |reuse: Reuse<'_>| {
         Draft::of(source.clone(), reuse, days(30), &keys, at(NOW), &limit).unwrap()
     };
-    // NS, A, A, TXT and DNSKEY, each with one signature.
+    // The builder of the chain, twice. Then NS, A, A, TXT, DNSKEY and three of the chain, each with
+    // one signature.
     let draft = new(Reuse::Nothing);
-    assert_eq!(asked.replace(0), 5 + 5);
+    assert_eq!(asked.replace(0), 2 + 8 + 8);
     let changed = changed(draft.judge(Base::default(), &keys, &limit).unwrap());
     assert_eq!(asked.replace(0), 1 + 1, "there is nothing to compare");
     changed.finish(Serial::new(6), &keys, &limit).unwrap();
     assert_eq!(asked.replace(0), 1 + 1 + 1);
     let draft = new(Reuse::Signed(&served));
-    assert_eq!(asked.replace(0), 5);
+    assert_eq!(asked.replace(0), 2 + 8);
     same(draft.judge(base(&served), &keys, &limit).unwrap());
     // The start, the SOA, then the apex, `ns` and `www`, and the version.
     assert_eq!(asked.get(), 1 + 1 + 3 + 1);
@@ -1342,13 +1357,17 @@ fn each_part_of_a_run_asks_whether_to_stop() {
 #[test]
 fn a_stop_during_the_last_signature_of_a_draft_ends_the_judgement() {
     let mut key = TestKey::csk(1);
-    key.raises = Some(RecordType::DNSKEY);
+    key.raises = Some(RecordType::NSEC);
     let keys = [key];
     let limit = Limit {
         stop: &|| RAISED.get(),
         ..FREE
     };
-    let source = plain(5);
+    // One name, so its NSEC record is the last set of `of`.
+    let text =
+        "$TTL 300\n@ IN SOA ns.example.net. a 5 3600 600 604800 300\n@ IN NS ns.example.net.\n";
+    let id = ZoneId::new("example-test").unwrap();
+    let source = Arc::new(Zone::read(id, name("example.test"), text).unwrap());
     let run = Draft::of(
         source.clone(),
         Reuse::Nothing,
@@ -1425,10 +1444,10 @@ fn a_run_ends_at_its_limit_and_not_before() {
         other => panic!("{other:?}"),
     };
     const MAX: usize = usize::MAX;
-    // NS, A, A, TXT, DNSKEY and SOA.
+    // NS, A, A, TXT, DNSKEY, three of the chain, and SOA.
     for (keys, count) in [
-        (vec![TestKey::csk(1)], 6),
-        (vec![TestKey::csk(1), TestKey::csk(2)], 12),
+        (vec![TestKey::csk(1)], 9),
+        (vec![TestKey::csk(1), TestKey::csk(2)], 18),
     ] {
         let work = run(&keys, Reuse::Nothing, Base::default(), count, MAX).unwrap();
         assert_eq!(work.signatures, count);
@@ -1448,7 +1467,7 @@ fn a_run_ends_at_its_limit_and_not_before() {
     let keys = [TestKey::csk(5), TestKey::twin(5)];
     let reuse = || Reuse::Signed(&served);
     let work = run(&keys, reuse(), base(&served), MAX, MAX).unwrap();
-    assert_eq!(work.kept, 12);
+    assert_eq!(work.kept, 18);
     assert_eq!(made(&keys), 0);
     let checks: usize = keys.iter().map(|key| key.checked.get()).sum();
     assert_eq!(work.signatures, checks);

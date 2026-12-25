@@ -152,7 +152,8 @@ fn stages(
             .map(|second| finish(second, base.clone(), 2, keys));
     })?;
     let version = version.unwrap();
-    assert_eq!(before.work().kept, version.work().kept);
+    // The record of the chain before the new name is another one.
+    assert_eq!(before.work().kept, version.work().kept + keys.len());
     let digest = whole(&mut || assert_ne!(version.zone().digest(), served.digest()))?;
     match stage {
         "of" => Ok(of),
@@ -162,8 +163,8 @@ fn stages(
     }
 }
 
-/// A draft of 5,000 sets by two keys holds each signature once: less than one and a half times the
-/// octets of its records. The control, two drafts, reaches twice the octets.
+/// A draft of 5,000 sets with their chain, by two keys, holds each record once: less than one and a
+/// half times the octets of its records. The control, two drafts, reaches twice the octets.
 #[test]
 fn a_draft_holds_each_signature_once() {
     const TEST: &str = "a_draft_holds_each_signature_once";
@@ -171,9 +172,11 @@ fn a_draft_holds_each_signature_once() {
         return;
     }
     let directory = std::env::temp_dir();
-    // The record, its owner, the name of the signer and the signature, then the key of each owner
-    // in the map and its place there.
-    let overlay = 10_000 * (136 + 150 + 14 + SIGNATURE as u64) + 5_000 * (150 + 48);
+    // The record, its owner, the name of the signer and the signature. Then an NSEC record, its
+    // owner, the next name and the types, and the key of each owner in the map and its place there.
+    let overlay = 20_000 * (136 + 150 + 14 + SIGNATURE as u64)
+        + 5_000 * (136 + 150 + 150 + 8)
+        + 5_000 * (150 + 48);
     let Some(control) = in_a_child(TEST, "5000:0:2:two drafts", &directory) else {
         return;
     };

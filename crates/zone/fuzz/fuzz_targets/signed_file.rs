@@ -2,8 +2,8 @@
 //! never a panic.
 //!
 //! The first octet chooses the input. Zero, the rest is the file as it is. Else the rest edits a
-//! valid file of one signed zone, three octets for each edit: where, and what. With the two low
-//! bits of the first octet, the target then puts a right checksum on the header and a right digest
+//! valid file of one signed zone, three octets for each edit: where, and what. With the bit 4 of
+//! the first octet that zone has its NSEC chain. With the two low bits of the first octet, the target then puts a right checksum on the header and a right digest
 //! on the body, as both stand after the edits, so the rules of the body are reached, which random
 //! octets never pass.
 //!
@@ -13,7 +13,8 @@
 use std::sync::OnceLock;
 
 use dns_proto::{
-    Algorithm, Class, Dnskey, DnskeyFlags, Name, RData, Record, RecordType, Rrsig, Serial, Ttl,
+    Algorithm, Class, Dnskey, DnskeyFlags, Name, Nsec, RData, Record, RecordType, Rrsig, Serial,
+    Ttl, TypeBitmap,
 };
 use libfuzzer_sys::fuzz_target;
 use zone::signed_file::{Base, Change, Denial, Encoded, Header, Made, Policy, SignedFile};
@@ -32,10 +33,21 @@ fn source() -> Zone {
     Zone::read(id, apex(), SOURCE).expect("a zone")
 }
 
-/// The signed zone of the source, and its file.
-fn valid() -> &'static [u8] {
-    static FILE: OnceLock<Vec<u8>> = OnceLock::new();
-    FILE.get_or_init(|| {
+/// The owners of the chain in canonical order, each with its types beside RRSIG and NSEC.
+const CHAIN: [(&str, &[RecordType]); 4] = [
+    (
+        "example.test",
+        &[RecordType::NS, RecordType::SOA, RecordType::DNSKEY],
+    ),
+    ("mixed.example.test", &[RecordType::TXT]),
+    ("ns.example.test", &[RecordType::A]),
+    ("sub.example.test", &[RecordType::NS]),
+];
+
+/// The file of the signed source, with no chain and with one.
+fn valid(chain: bool) -> &'static [u8] {
+    static FILES: [OnceLock<Vec<u8>>; 2] = [OnceLock::new(), OnceLock::new()];
+    FILES[usize::from(chain)].get_or_init(|| {
         let zone = source();
         let mut soa = zone
             .holds()
@@ -68,7 +80,7 @@ fn valid() -> &'static [u8] {
             let ttl = Ttl::new(ttl).expect("a ttl");
             Record::new(owner, Class::IN, ttl, RData::Rrsig(signature))
         };
-        let overlay = vec![
+        let mut overlay = vec![
             Record::new(
                 apex(),
                 Class::IN,
@@ -78,6 +90,22 @@ fn valid() -> &'static [u8] {
             signature("example.test", RecordType::SOA, 300),
             signature("Mixed.example.test", RecordType::TXT, 300),
         ];
+        let owners = if chain { &CHAIN[..] } else { &[] };
+        for (at, (owner, types)) in owners.iter().enumerate() {
+            let next = owners[(at + 1) % owners.len()].0;
+            let types = [*types, &[RecordType::RRSIG, RecordType::NSEC]].concat();
+            let nsec = Nsec {
+                next_domain_name: Name::from_text(next).expect("a name"),
+                type_bit_maps: TypeBitmap::from_types(&types),
+            };
+            overlay.push(Record::new(
+                Name::from_text(owner).expect("a name"),
+                Class::IN,
+                Ttl::new(300).expect("a ttl"),
+                RData::Nsec(nsec),
+            ));
+            overlay.push(signature(owner, RecordType::NSEC, 300));
+        }
         let zone = zone.with_signed(soa, overlay).expect("a signed zone");
         let made = Made {
             key: [3; 32],
@@ -139,7 +167,8 @@ fn seal(file: &mut [u8]) {
     let Some(forms) = forms(body) else {
         return;
     };
-    let mut digest = blake3::Hasher::new_derive_key("tadoru 2026-10-28 zone content digest version 1");
+    let mut digest =
+        blake3::Hasher::new_derive_key("tadoru 2026-10-28 zone content digest version 1");
     digest.update(&(forms.len() as u64).to_be_bytes());
     for form in &forms {
         digest.update(&(form.len() as u64).to_be_bytes());
@@ -194,7 +223,7 @@ fuzz_target!(|data: &[u8]| {
         check(rest);
         return;
     }
-    let mut file = valid().to_vec();
+    let mut file = valid(mode & 4 != 0).to_vec();
     for edit in rest.chunks_exact(3) {
         let at = usize::from(u16::from_be_bytes([edit[0], edit[1]])) % (file.len() + 1);
         match mode >> 6 {
