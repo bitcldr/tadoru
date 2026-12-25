@@ -24,15 +24,15 @@ shortest way. It sets up [the systemd unit](#the-systemd-unit). Run this line as
 `sudo`:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.5/tadoru-install.sh && sh tadoru-install.sh --version 0.1.0-alpha.5 --start
+curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.6/tadoru-install.sh && sh tadoru-install.sh --version 0.1.0-alpha.6 --start
 ```
 
 To read the script before you run it, use separate commands:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.5/tadoru-install.sh
+curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.6/tadoru-install.sh
 less tadoru-install.sh
-sh tadoru-install.sh --version 0.1.0-alpha.5 --start
+sh tadoru-install.sh --version 0.1.0-alpha.6 --start
 ```
 
 For another release, put its version in the address and after `--version`.
@@ -110,7 +110,7 @@ signature, nothing but the source of your files vouches for them.
 next to the script:
 
 ```bash
-curl --proto '=https' -fLO https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.5/SHA256SUMS
+curl --proto '=https' -fLO https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.6/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
@@ -143,11 +143,11 @@ export https_proxy=http://proxy.example:3128
 ### Upgrade with the script
 
 Read [Upgrade](#upgrade) first, and take the backup that it names. Then download the script of the new
-release, and run it with `--upgrade`. For version 0.1.0-alpha.5:
+release, and run it with `--upgrade`. For version 0.1.0-alpha.6:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.5/tadoru-install.sh
-sh tadoru-install.sh --version 0.1.0-alpha.5 --upgrade --start
+curl --proto '=https' --tlsv1.2 -fsSLo tadoru-install.sh https://github.com/bitcldr/tadoru/releases/download/v0.1.0-alpha.6/tadoru-install.sh
+sh tadoru-install.sh --version 0.1.0-alpha.6 --upgrade --start
 ```
 
 `--start` restarts the service. Without it, the old server runs until you restart it. If the installed

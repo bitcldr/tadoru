@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acme"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "arc-swap",
  "file-io",
@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "api"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "arc-swap",
  "axum",
@@ -412,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "blocklist"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "blake3",
  "criterion",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "blocklist-sources"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "arc-swap",
  "blake3",
@@ -470,7 +470,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cache"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "blake3",
  "criterion",
@@ -509,7 +509,7 @@ dependencies = [
 
 [[package]]
 name = "cert-files"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "aes",
  "cbc",
@@ -678,7 +678,7 @@ checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 
 [[package]]
 name = "config"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "arc-swap",
  "blake3",
@@ -710,7 +710,7 @@ dependencies = [
 
 [[package]]
 name = "console-files"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "rustix",
  "serde",
@@ -969,7 +969,7 @@ dependencies = [
 
 [[package]]
 name = "dns-proto"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "thiserror",
 ]
@@ -1039,7 +1039,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "file-io"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "tempfile",
  "thiserror",
@@ -1103,7 +1103,7 @@ dependencies = [
 
 [[package]]
 name = "front"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "acme",
  "api",
@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "http3-quic"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "bytes",
  "h3",
@@ -1963,7 +1963,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "outbound"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "base64",
  "tadoru-core",
@@ -2068,7 +2068,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pipeline"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "arc-swap",
  "blake3",
@@ -2182,7 +2182,7 @@ dependencies = [
 
 [[package]]
 name = "query-log"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "bytes",
  "dns-proto",
@@ -2425,7 +2425,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "resolver"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -2726,7 +2726,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "arc-swap",
  "base64",
@@ -2762,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "settings"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "arc-swap",
  "blake3",
@@ -2836,7 +2836,7 @@ dependencies = [
 
 [[package]]
 name = "signer"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "criterion",
  "dns-proto",
@@ -2892,7 +2892,7 @@ dependencies = [
 
 [[package]]
 name = "sqlite-base"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "rusqlite",
  "rustix",
@@ -2914,7 +2914,7 @@ dependencies = [
 
 [[package]]
 name = "state"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "argon2",
  "base64",
@@ -2996,7 +2996,7 @@ dependencies = [
 
 [[package]]
 name = "tadoru"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "acme",
  "api",
@@ -3053,7 +3053,7 @@ dependencies = [
 
 [[package]]
 name = "tadoru-core"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "argon2",
  "dhat",
@@ -3082,7 +3082,7 @@ dependencies = [
 
 [[package]]
 name = "tasks"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "api",
  "arc-swap",
@@ -3853,7 +3853,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "base64",
  "clap",
@@ -3925,7 +3925,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zone"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "blake3",
  "criterion",
@@ -3939,7 +3939,7 @@ dependencies = [
 
 [[package]]
 name = "zone-store"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "arc-swap",
  "blake3",

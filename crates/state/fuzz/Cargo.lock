@@ -253,7 +253,7 @@ dependencies = [
 
 [[package]]
 name = "dns-proto"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "thiserror",
 ]
@@ -632,7 +632,7 @@ dependencies = [
 
 [[package]]
 name = "query-log"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "dns-proto",
  "metrics",
@@ -867,7 +867,7 @@ checksum = "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8"
 
 [[package]]
 name = "sqlite-base"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "rusqlite",
  "rustix",
@@ -887,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "state"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "argon2",
  "base64",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "tadoru-core"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "argon2",
  "dns-proto",
