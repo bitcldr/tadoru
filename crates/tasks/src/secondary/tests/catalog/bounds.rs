@@ -45,6 +45,7 @@ async fn tried(running: &Running) -> String {
             zone: zone_id(CATALOG),
             full: false,
             root: None,
+            apex: None,
             reply: Box::new(move |asked| answer.send(asked).is_ok()),
         })
         .unwrap();

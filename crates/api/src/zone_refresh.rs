@@ -59,7 +59,7 @@ impl StubRefresh {
 
     /// Hand the ask for `zone` to the task, and wait [`ANSWER_WAIT`] at most for its answer.
     pub async fn ask(&self, zone: zone::ZoneId) -> Result<zone::RefreshAsked, Problem> {
-        asked(&self.asks, zone, false, None)
+        asked(&self.asks, zone, false, (None, None))
             .await
             .map_err(|unanswered| Refreshed::Stub.unanswered(unanswered))
     }
@@ -76,13 +76,14 @@ pub(crate) enum Unanswered {
     Busy,
 }
 
-/// Hand the ask for `zone`, with `full` and the token `root` of a local root, to the task at the
+/// Hand the ask for `zone`, with `full`, the token `root` of a local root and the `apex` that the
+/// caller was asked for, to the task at the
 /// other end of `asks`, and wait [`ANSWER_WAIT`] at most for its answer.
 pub(crate) async fn asked(
     asks: &tokio::sync::mpsc::Sender<zone::RefreshAsk>,
     zone: zone::ZoneId,
     full: bool,
-    root: Option<u64>,
+    (root, apex): (Option<u64>, Option<dns_proto::Name<'static>>),
 ) -> Result<zone::RefreshAsked, Unanswered> {
     let (answer, mut answered) = tokio::sync::oneshot::channel();
     let reply = Box::new(move |asked: zone::RefreshAsked| answer.send(asked).is_ok());
@@ -90,6 +91,7 @@ pub(crate) async fn asked(
         zone,
         full,
         root,
+        apex,
         reply,
     }) {
         Ok(()) => {}
@@ -226,9 +228,38 @@ async fn refreshed(
         now_seconds,
     )
     .await?;
+    refreshed_by(state, headers, &caller, path, body).await
+}
+
+/// [`refreshed`] for `caller`, whom the handler proved.
+async fn refreshed_by(
+    state: &ApiState,
+    headers: &HeaderMap,
+    caller: &auth::Caller,
+    path: Result<Path<String>, PathRejection>,
+    body: &[u8],
+) -> Result<RefreshAsked, Problem> {
     let id = crate::zones::zone_id(path)?;
     let full = full_of(headers, body)?;
-    let (kind, root) = kind_of(state, &id, full)?;
+    // The caller is asked for the zone in the view that gives its kind, and the task gets the apex of
+    // that view.
+    let view = state
+        .config
+        .zones()
+        .zone_view()
+        .ok_or_else(|| Problem::unavailable("the state of the zones is not published yet"))?;
+    caller
+        .may_change(state, &view.snapshot, &id)
+        .map_err(|refused| Problem::from(&refused))?;
+    let (kind, root) = kind_of(state, &view, &id, full)?;
+    // A right on one zone covers the refresh of a secondary. A stub and the local root say whom the
+    // resolver asks for a part of the names, so they take the right on all zones.
+    if kind != Refreshed::Secondary {
+        caller
+            .may_change_zones(state)
+            .map_err(|refused| Problem::from(&refused))?;
+    }
+    let apex = config::apex_in(&view.snapshot, &id);
     let ended = match kind {
         Refreshed::Stub => state.stub_refresh.is_none(),
         Refreshed::Secondary | Refreshed::LocalRoot => state.secondary_refresh.is_none(),
@@ -245,9 +276,11 @@ async fn refreshed(
         "an operator asked for a refresh of a zone now"
     );
     let asked = match (kind, &state.stub_refresh, &state.secondary_refresh) {
-        (Refreshed::Stub, Some(refresh), _) => asked(&refresh.asks, id.clone(), false, None).await,
+        (Refreshed::Stub, Some(refresh), _) => {
+            asked(&refresh.asks, id.clone(), false, (None, apex)).await
+        }
         (Refreshed::Secondary | Refreshed::LocalRoot, _, Some(refresh)) => {
-            refresh.ask(id.clone(), full, root).await
+            refresh.ask(id.clone(), full, (root, apex)).await
         }
         _ => Err(Unanswered::NotRunning),
     }
@@ -391,14 +424,10 @@ fn pending(kind: Refreshed, id: &zone::ZoneId) -> Problem {
 /// first, then whether the zone is on.
 fn kind_of(
     state: &ApiState,
+    view: &config::command::view::ZoneView,
     id: &zone::ZoneId,
     full: bool,
 ) -> Result<(Refreshed, Option<u64>), Problem> {
-    let view = state
-        .config
-        .zones()
-        .zone_view()
-        .ok_or_else(|| Problem::unavailable("the state of the zones is not published yet"))?;
     let kind = |detail: String| {
         Problem::new(
             StatusCode::CONFLICT,

@@ -118,7 +118,7 @@ fn note_www(manager: &ConfigManager, key: &str, comment: &str, expires_at: u64) 
         &IdempotencyKey::new(key).unwrap(),
         lists,
         None,
-        String::from("op"),
+        (String::from("op"), config::Authority::Socket),
         QuotaScope::Shared,
     )
     .unwrap();
@@ -406,7 +406,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
             &IdempotencyKey::new("k-listed").unwrap(),
             lists,
             None,
-            String::from("op"),
+            (String::from("op"), config::Authority::Socket),
             QuotaScope::Shared,
         )
         .unwrap();

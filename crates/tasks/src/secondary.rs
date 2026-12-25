@@ -2041,7 +2041,7 @@ impl Task {
         now: Now,
         revision: u64,
         full: bool,
-        root: Option<u64>,
+        (root, apex): (Option<u64>, Option<&Name<'static>>),
     ) -> (zone::RefreshAsked, Act) {
         let followed = match self.followed.get(id) {
             Some(followed)
@@ -2049,7 +2049,8 @@ impl Task {
                     && !self.unread
                     && self.client.is_some()
                     && self.revision == Some(revision)
-                    && self.asked_for(id, followed, root) =>
+                    && self.asked_for(id, followed, root)
+                    && apex.is_none_or(|apex| *apex == followed.definition.apex) =>
             {
                 followed
             }
@@ -2106,7 +2107,13 @@ impl Task {
     /// slots of NOTIFY first, so a try that it starts takes each NOTIFY that came before it.
     fn ask(&mut self, shared: &Arc<Shared>, ask: zone::RefreshAsk, now: Now, revision: u64) {
         self.drain();
-        let (answer, act) = self.decide(&ask.zone, now, revision, ask.full, ask.root);
+        let (answer, act) = self.decide(
+            &ask.zone,
+            now,
+            revision,
+            ask.full,
+            (ask.root, ask.apex.as_ref()),
+        );
         if !(ask.reply)(answer) {
             return;
         }

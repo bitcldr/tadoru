@@ -496,12 +496,25 @@ pub async fn change(
     };
     // A settled repeat answers before it takes a place among the writers.
     if let Some(answer) = settled(&state, &submission, charge.clone(), deadline).await {
-        return answer::response_of(answer, &id);
+        return answered(&state, &caller, answer, &id);
     }
-    if let Some(answer) = crate::zone_kind::record_refused(&state, &id) {
+    if let Err(answer) = crate::zone_kind::record_refused(&state, &caller, &id) {
         return answer;
     }
-    submitted(&state, &id, submission, charge, deadline).await
+    submitted(&state, &caller, &id, submission, charge, deadline).await
+}
+
+/// The response of `answer`, with a line in the log where `caller` lacked a right.
+fn answered(
+    state: &ApiState,
+    caller: &auth::Caller,
+    answer: RecordChangeAnswer,
+    id: &zone::ZoneId,
+) -> Response {
+    if let RecordChangeAnswer::NotAllowed { missing } = &answer {
+        caller.lacked(state, missing);
+    }
+    answer::response_of(answer, id)
 }
 
 /// The steps of a change of records after its reading and its settled lookup, which the merge of a
@@ -510,6 +523,7 @@ pub async fn change(
 /// still-writing`.
 async fn submitted(
     state: &ApiState,
+    caller: &auth::Caller,
     id: &zone::ZoneId,
     submission: Arc<RecordSubmission>,
     keep: Option<Arc<Charge>>,
@@ -523,7 +537,7 @@ async fn submitted(
     let Ok(place) = state.writing.clone().try_acquire_owned() else {
         // Every place is taken: the second lookup, and then 503.
         return match settled(state, &submission, keep, deadline).await {
-            Some(answer) => answer::response_of(answer, id),
+            Some(answer) => answered(state, caller, answer, id),
             None => crate::routes::too_many_changes().into_response(),
         };
     };
@@ -543,7 +557,7 @@ async fn submitted(
             .submit_record_change(&sent, &seconds_now, &still, &seconds_now)
     });
     match tokio::time::timeout_at(deadline, working).await {
-        Ok(Ok(RecordChangeOutcome::Answered(answer))) => answer::response_of(answer, id),
+        Ok(Ok(RecordChangeOutcome::Answered(answer))) => answered(state, caller, answer, id),
         Ok(Ok(RecordChangeOutcome::Abandoned)) => crate::routes::out_of_time().into_response(),
         Ok(Err(error)) => {
             tracing::error!(zone = %id, error = %crate::problem::ended(&error), "a change of records stopped inside the server");
@@ -607,6 +621,15 @@ pub struct RecordProblem {
 const DETAIL_OCTETS: usize = 1024;
 
 impl RecordProblem {
+    /// The `403` `not-permitted` of a change that the caller has no right to make, in the words of the
+    /// write path, which name no zone. No key keeps it.
+    pub(crate) fn not_permitted(refused: &config::CommandError) -> Self {
+        let problem = crate::problem::Problem::from(refused);
+        let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::FORBIDDEN);
+        let kind = problem.kind.trim_start_matches("/problems/").to_owned();
+        Self::new(status, &kind, &problem.title, problem.detail)
+    }
+
     /// A problem of `status`, with the type of `token`, its `title` and the `detail` of this one,
     /// cut at the last character boundary at or before octet [`DETAIL_OCTETS`].
     pub fn new(status: StatusCode, token: &str, title: &str, detail: impl Into<String>) -> Self {

@@ -121,6 +121,17 @@ pub async fn checkpoint(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
+    checkpointed(&state, &headers, &caller, path, body).await
+}
+
+/// The checkpoint for `caller`, whom the handler proved.
+async fn checkpointed(
+    state: &ApiState,
+    headers: &HeaderMap,
+    caller: &auth::Caller,
+    path: Result<Path<String>, PathRejection>,
+    body: axum::body::Body,
+) -> axum::response::Response {
     let id = match crate::zones::zone_id(path) {
         Ok(id) => id,
         Err(problem) => return problem.into_response(),
@@ -148,7 +159,7 @@ pub async fn checkpoint(
         path: std::path::Path::new(zone_store::zones::DIR).join(id.as_str()),
         content: String::from("tadoru zone checkpoint, form 1\n"),
     };
-    let keyed = match crate::routes::keyed_id(&headers, &identity, &caller) {
+    let keyed = match crate::routes::keyed_id(headers, &identity, caller) {
         Ok(keyed) => keyed,
         Err(problem) => return problem.into_response(),
     };
@@ -164,7 +175,7 @@ pub async fn checkpoint(
             match tokio::task::spawn_blocking(read).await {
                 Ok(Ok(row)) => row.is_some(),
                 Ok(Err(error)) => {
-                    caller.heard(&state, &error);
+                    caller.heard(state, &error);
                     return Problem::from(&error).into_response();
                 }
                 Err(error) => {
@@ -183,6 +194,9 @@ pub async fn checkpoint(
             return Problem::unavailable("the state of the zones is not published yet")
                 .into_response();
         };
+        if let Err(refused) = caller.may_change(state, &view.snapshot, &id) {
+            return Problem::from(&refused).into_response();
+        }
         // The kind first: the local root holds no zone of the set, and takes no checkpoint.
         if let Some(problem) = crate::zone_kind::refused(&view.snapshot, &id) {
             return problem.into_response();
@@ -208,11 +222,8 @@ pub async fn checkpoint(
     let zone = id.clone();
     let named = command.clone();
     let is_keyed = keyed.is_some();
-    let done = crate::zone_freeze::run_as(
-        &state,
-        deadline,
-        Some((&command, is_keyed)),
-        move |config| {
+    let done =
+        crate::zone_freeze::run_as(state, deadline, Some((&command, is_keyed)), move |config| {
             if is_keyed {
                 config.zones().checkpoint_keyed(
                     &zone,
@@ -228,13 +239,12 @@ pub async fn checkpoint(
                     tadoru_core::UnixSeconds::new(now_seconds()),
                 )
             }
-        },
-    )
-    .await;
+        })
+        .await;
     match done {
         Ok(Ok(done)) => Json(answer(&id, &done)).into_response(),
         Ok(Err(error)) => {
-            caller.heard(&state, &error);
+            caller.heard(state, &error);
             Problem::from(&error).into_response()
         }
         Err(answer) => answer,
@@ -293,6 +303,53 @@ mod tests {
     use tadoru_core::UnixSeconds;
 
     use crate::zones::tests::{call, four_zones_state};
+
+    /// The checkpoint asks its caller for the zone before it says that the zone is there or what it is:
+    /// with a right on another zone, each zone gets one answer to the byte, and nothing is kept. The twin
+    /// with the right gets the checkpoint. Break: read the view first.
+    #[tokio::test]
+    async fn a_checkpoint_asks_for_the_zone_first() {
+        use tadoru_core::rights::{Level, Rights};
+        let (_dir, state, manager) = four_zones_state(Role::Operator);
+        let on = |zone: &str| crate::auth::Caller {
+            rights: Rights::on_zone(dns_proto::Name::from_text(zone).unwrap(), Level::Modify),
+            how: crate::auth::How::Token,
+            role: Role::Limited,
+            ..crate::auth::Caller::local(crate::Local {
+                uid: 998,
+                pid: None,
+            })
+        };
+        let send = async |zone: &str, key: Option<&str>, caller: &crate::auth::Caller| {
+            let mut headers = axum::http::HeaderMap::new();
+            if let Some(key) = key {
+                headers.insert("idempotency-key", key.parse().unwrap());
+            }
+            let path = Ok(axum::extract::Path(zone.to_owned()));
+            let answer = super::checkpointed(&state, &headers, caller, path, Body::empty()).await;
+            let status = answer.status();
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+            (status, String::from_utf8(body.unwrap().to_vec()).unwrap())
+        };
+        let rows = || manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
+        let before = rows();
+        for key in [None, Some("k1")] {
+            let first = send("static-zone", key, &on("dynamic.test")).await;
+            assert_eq!(first.0, StatusCode::FORBIDDEN, "{}", first.1);
+            assert!(first.1.contains("/problems/not-permitted"), "{}", first.1);
+            for zone in ["frozen-zone", "off-zone"] {
+                assert_eq!(send(zone, key, &on("dynamic.test")).await, first, "{zone}");
+            }
+        }
+        // The words for a zone that is not there differ as long as a hidden zone is a `403` and no `404`.
+        let absent = send("no-zone", None, &on("dynamic.test")).await;
+        assert_eq!(absent.0, StatusCode::FORBIDDEN, "{}", absent.1);
+        assert_eq!(rows(), before);
+        let (status, body) = send("frozen-zone", None, &on("frozen.test")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let (status, body) = send("dynamic-zone", None, &on("dynamic.test")).await;
+        assert_ne!(status, StatusCode::FORBIDDEN, "{body}");
+    }
 
     /// The words of a checkpoint, as the route wrote them when they were `&str`, by hand.
     #[test]

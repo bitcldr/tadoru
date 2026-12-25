@@ -23,7 +23,9 @@ fn bases_failure(answer: RecordChangeAnswer) -> PruneFailure {
         RecordChangeAnswer::Again { detail, .. } | RecordChangeAnswer::Internal { detail, .. } => {
             detail
         }
-        RecordChangeAnswer::Stored(_) | RecordChangeAnswer::KeyReused { .. } => {
+        RecordChangeAnswer::Stored(_)
+        | RecordChangeAnswer::KeyReused { .. }
+        | RecordChangeAnswer::NotAllowed { .. } => {
             String::from("an answer that the bases do not give")
         }
     })

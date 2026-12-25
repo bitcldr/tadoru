@@ -99,7 +99,7 @@ impl ConfigManager {
             let applying = self.hold_for(Purpose::Write)?;
             // The word of the freeze covers all that it does: the checkpoint that it makes first is a
             // command of the server.
-            self.ask_zone(&by, zone)?;
+            self.ask_zone_held(&by, zone)?;
             // A change of signed zones that is not at its end has a row that waits, which refuses a
             // freeze below and keeps that refusal under the key. So its gate comes first.
             applying.locked().nothing_open()?;

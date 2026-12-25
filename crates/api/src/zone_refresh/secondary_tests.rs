@@ -203,6 +203,7 @@ async fn a_secondary_with_no_answer_is_busy_or_not_running() {
             zone: crate::zone_secondary::tests::copy_id(),
             full: false,
             root: None,
+            apex: None,
             reply: Box::new(|_| true),
         })
         .unwrap();
@@ -320,6 +321,7 @@ async fn the_words_of_each_answer_name_the_kind() {
                 zone: zone::ZoneId::new(id).unwrap(),
                 full: false,
                 root: None,
+                apex: None,
                 reply: Box::new(|_| true),
             })
             .unwrap();
@@ -339,4 +341,63 @@ async fn the_words_of_each_answer_name_the_kind() {
         "the queue of asks is full, or the task that refreshes the stub zones that learn their \
          servers did not answer within 2 seconds. Nothing started. Ask again"
     );
+}
+
+/// A caller with a right on one zone refreshes that zone where it is a secondary, and the task gets its
+/// apex. Another secondary, a primary and one that is off get one refusal, before their kind and their
+/// state. A stub takes the right on all zones, because it decides whom the resolver asks. Each refusal
+/// starts nothing. Break: ask for the zone after the kind, send no apex, or let a stub go by its own right.
+#[tokio::test]
+async fn a_right_on_a_zone_refreshes_a_secondary_alone() {
+    use tadoru_core::rights::{Level, Rights, Section};
+    let mut served = server(Role::Operator);
+    let (sender, mut asks) = tokio::sync::mpsc::channel::<zone::RefreshAsk>(4);
+    let _router = router_of(&mut served, Some(sender.clone()), Some(sender));
+    let with = |rights| crate::auth::Caller {
+        rights,
+        how: crate::auth::How::Token,
+        role: Role::Limited,
+        ..crate::auth::Caller::local(crate::Local {
+            uid: 998,
+            pid: None,
+        })
+    };
+    let name = |text: &str| dns_proto::Name::from_text(text).unwrap();
+    let on = |zone: &str| with(Rights::on_zone(name(zone), Level::Modify));
+    let headers = axum::http::HeaderMap::new();
+    let ask = async |zone: &str, caller: &crate::auth::Caller| {
+        let path = Ok(axum::extract::Path(zone.to_owned()));
+        crate::zone_refresh::refreshed_by(&served.state, &headers, caller, path, b"").await
+    };
+    let mut refusals = Vec::new();
+    for zone in ["copy-test", "off-test", "plain-test", "lab-stub"] {
+        let refused = ask(zone, &on("other.test")).await.unwrap_err();
+        assert_eq!(refused.status, 403, "{zone} {}", refused.detail);
+        refusals.push(serde_json::to_string(&refused).unwrap());
+    }
+    refusals.dedup();
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert!(refusals[0].contains("not-permitted"), "{refusals:?}");
+    let stub = ask("lab-stub", &on("lab.example")).await.unwrap_err();
+    assert_eq!(stub.status, 403, "{}", stub.detail);
+    assert!(
+        stub.detail.contains("`modify` on `zones`"),
+        "{}",
+        stub.detail
+    );
+    assert!(asks.try_recv().is_err(), "a refused ask was queued");
+
+    let every = with(Rights::on_section(Section::Zones, Level::Modify).unwrap());
+    for (zone, caller, apex) in [
+        ("copy-test", on("copy.test"), "copy.test"),
+        ("lab-stub", every, "lab.example"),
+    ] {
+        let took = async {
+            let ask = asks.recv().await.unwrap();
+            assert_eq!(ask.apex, Some(name(apex)));
+            assert!((ask.reply)(zone::RefreshAsked::Waiting));
+        };
+        let (asked, ()) = tokio::join!(ask(zone, &caller), took);
+        assert!(asked.is_ok(), "{zone}");
+    }
 }

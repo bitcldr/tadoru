@@ -615,7 +615,7 @@ pub(super) async fn noted(
         &config::command::record_change::IdempotencyKey::new(key).unwrap(),
         lists,
         None,
-        String::from("op"),
+        (String::from("op"), tadoru_core::rights::Authority::Socket),
         config::command::record_change::QuotaScope::Shared,
     )
     .unwrap();

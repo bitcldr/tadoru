@@ -77,6 +77,7 @@ fn ask(rooted: &Rooted, full: bool) -> tokio::sync::oneshot::Receiver<zone::Refr
             zone: id("root"),
             full,
             root: Some((rooted.live.local_root().since()).value()),
+            apex: None,
             reply: Box::new(move |asked| answer.send(asked).is_ok()),
         })
         .unwrap();

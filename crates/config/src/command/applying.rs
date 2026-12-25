@@ -347,7 +347,7 @@ impl ConfigManager {
         purpose: Purpose,
     ) -> Result<AfterTry<'_>, CommandError> {
         let applying = self.hold_for(purpose)?;
-        self.ask_zone(by, id)?;
+        self.ask_zone_held(by, id)?;
         Ok(applying.tried())
     }
 

@@ -720,6 +720,7 @@ async fn a_copy_that_the_walk_withdrew_stays_withdrawn() {
             zone: id("root"),
             full: false,
             root: Some((rooted.live.local_root().since()).value()),
+            apex: None,
             reply: Box::new(move |asked| answer.send(asked).is_ok()),
         })
         .unwrap();
@@ -757,6 +758,7 @@ async fn an_operator_ask_with_full_puts_a_withdrawn_copy_back() {
             zone: id("root"),
             full: true,
             root: Some((rooted.live.local_root().since()).value()),
+            apex: None,
             reply: Box::new(move |asked| answer.send(asked).is_ok()),
         })
         .unwrap();
@@ -1083,6 +1085,7 @@ async fn asked_with(rooted: &Rooted, root: Option<u64>) -> zone::RefreshAsked {
             zone: id("root"),
             full: true,
             root,
+            apex: None,
             reply: Box::new(move |asked| answer.send(asked).is_ok()),
         })
         .unwrap();

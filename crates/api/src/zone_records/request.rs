@@ -299,7 +299,7 @@ pub fn read(
         &key,
         lists,
         precondition,
-        caller.name.clone(),
+        (caller.name.clone(), caller.authority()),
         scope_of(caller),
     )
     .map_err(refusal_of)

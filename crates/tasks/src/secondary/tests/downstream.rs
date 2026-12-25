@@ -143,6 +143,7 @@ impl Running {
                 zone: zone_id(apex),
                 full: true,
                 root: None,
+                apex: None,
                 reply,
             })
             .expect("the queue of asks takes the ask");

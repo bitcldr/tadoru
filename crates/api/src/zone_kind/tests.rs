@@ -354,3 +354,50 @@ async fn a_refused_keyed_check_leaves_no_ledger_entry() {
     assert_eq!(status, StatusCode::CONFLICT, "{again}");
     assert_eq!(again["type"], "/problems/already-refused", "{again}");
 }
+
+/// The kind of a zone goes to a caller who has the right on it. Another caller gets the same `403` for
+/// a secondary and for a primary, with the name of the zone in the log alone. Break: say the kind first.
+#[tokio::test]
+async fn a_kind_goes_to_a_caller_with_the_right_alone() {
+    use tadoru_core::rights::{Level, Rights};
+    let served = operator();
+    served.load(5, "");
+    let caller = |zone: &str| {
+        let apex = dns_proto::Name::from_text(zone).unwrap();
+        crate::auth::Caller {
+            rights: Rights::on_zone(apex, Level::Modify),
+            how: crate::auth::How::Token,
+            role: Role::Limited,
+            ..crate::auth::Caller::local(crate::Local {
+                uid: 998,
+                pid: None,
+            })
+        }
+    };
+    let ask = async |id: &str, caller: &crate::auth::Caller| {
+        let id = zone::ZoneId::new(id).unwrap();
+        match super::record_refused(&served.state, caller, &id) {
+            Ok(_) => (StatusCode::OK, String::new()),
+            Err(answer) => {
+                let status = answer.status();
+                let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+                (status, String::from_utf8(body.unwrap().to_vec()).unwrap())
+            }
+        }
+    };
+    let (kept, guard) = crate::testing::capture();
+    let secondary = ask("copy-test", &caller("other.test")).await;
+    let primary = ask("plain-test", &caller("other.test")).await;
+    drop(guard);
+    assert_eq!(secondary.0, StatusCode::FORBIDDEN, "{}", secondary.1);
+    assert_eq!(secondary, primary);
+    let text = kept.text();
+    assert!(text.contains("`modify` on the zone copy.test"), "{text}");
+    let (status, body) = ask("copy-test", &caller("copy.test")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("zone-kind"), "{body}");
+    assert_eq!(
+        ask("plain-test", &caller("plain.test")).await.0,
+        StatusCode::OK
+    );
+}

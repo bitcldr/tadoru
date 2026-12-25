@@ -554,12 +554,19 @@ impl Task {
 
     /// What an ask for `id` gets at `now`, where the revision in force is `revision`, and what the
     /// task does once the reply is taken.
-    fn decide(&self, id: &zone::ZoneId, now: Now, revision: u64) -> (zone::RefreshAsked, Act) {
+    fn decide(
+        &self,
+        id: &zone::ZoneId,
+        now: Now,
+        revision: u64,
+        apex: Option<&dns_proto::Name<'static>>,
+    ) -> (zone::RefreshAsked, Act) {
         let followed = match self.followed.get(id) {
             Some(followed)
                 if !self.removals.contains(id)
                     && self.client.is_some()
-                    && self.revision == Some(revision) =>
+                    && self.revision == Some(revision)
+                    && apex.is_none_or(|apex| *apex == followed.identity.apex) =>
             {
                 followed
             }
@@ -603,7 +610,7 @@ impl Task {
     /// to the reply, and act only where the reply took it. An asker that gave up starts and marks
     /// nothing.
     fn ask(&mut self, ask: zone::RefreshAsk, now: Now, revision: u64) {
-        let (answer, act) = self.decide(&ask.zone, now, revision);
+        let (answer, act) = self.decide(&ask.zone, now, revision, ask.apex.as_ref());
         if !(ask.reply)(answer) {
             return;
         }

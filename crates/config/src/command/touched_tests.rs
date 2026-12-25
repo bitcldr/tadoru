@@ -728,6 +728,105 @@ fn the_names_of_a_key_take_the_rights_of_the_zones() {
     );
 }
 
+/// The snapshot gives each kind of zone the name that the record of its revision gives it, on and off,
+/// so the question for one zone is the same from both. Break: leave out a kind of zone.
+#[test]
+fn the_snapshot_names_each_kind_of_zone_as_its_files_do() {
+    use crate::command::journal::updates::tests::{generation, serving};
+    let (_dir, manager, live) = serving();
+    let kinds = [
+        (
+            "off",
+            "off.test",
+            "kind = \"primary\"\nenabled = false\n",
+            true,
+        ),
+        ("static-stub", "stub.test", "kind = \"stub\"\n", true),
+        (
+            "learned",
+            "learned.test",
+            "kind = \"stub\"\nprimaries = [\"192.0.2.53\"]\n",
+            false,
+        ),
+        (
+            "second",
+            "second.test",
+            "kind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n",
+            false,
+        ),
+        ("catalog", "catalog.test", "kind = \"catalog\"\n", false),
+        ("root", ".", "kind = \"local_root\"\n", false),
+    ];
+    for (id, name, meta, records) in kinds {
+        let create = |file: &str, content: String| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/{id}/{file}")),
+            content,
+        };
+        let mut files = vec![create("zone.toml", format!("name = \"{name}\"\n{meta}"))];
+        if records {
+            let text = match meta.contains("stub") {
+                true => "$TTL 300\n@ IN NS ns\nns IN A 192.0.2.1\n".to_owned(),
+                false => crate::command::tests::ZONE_RECORDS.replace("example.test", name),
+            };
+            files.push(create("records.zone", text));
+        }
+        generation(&manager, id, Payload::Batch(files), 200);
+    }
+    let snapshot = live.snapshot();
+    let on_record = |id: &zone::ZoneId| manager.running_side()?.apex(id)?.ok();
+    let ids = kinds.map(|(id, ..)| id);
+    for id in ids.into_iter().chain(["example-test"]) {
+        let zone = zone::ZoneId::new(id).unwrap();
+        let wanted = match id {
+            "example-test" => "example.test",
+            _ => kinds.iter().find(|kind| kind.0 == id).unwrap().1,
+        };
+        let wanted = dns_proto::Name::from_text(wanted).unwrap();
+        assert_eq!(
+            crate::apex_in(&snapshot, &zone),
+            Some(wanted.clone()),
+            "{id}"
+        );
+        assert_eq!(on_record(&zone), Some(wanted), "{id}");
+    }
+    let absent = zone::ZoneId::new("absent").unwrap();
+    assert_eq!(crate::apex_in(&snapshot, &absent), None);
+    assert_eq!(on_record(&absent), None);
+}
+
+/// A caller without the right on a zone does not hear that a block list lies in it: the zone is asked
+/// before the lists, from the snapshot and from the record. Break: ask for the two at once.
+#[test]
+fn a_zone_is_asked_before_the_lists_in_it() {
+    let source = "[[source]]\nid = \"own\"\npath = \"zones/b/records.zone\"\n";
+    let (_dir, manager) = two_zones();
+    let unpublished = manager;
+    submit(&unpublished, "source", replace("blocking.toml", source));
+    let id = zone::ZoneId::new("b").unwrap();
+    let by = |word| (ChangeOrigin::Api { user: "a".into() }, word);
+    let current = unpublished.generations.current().unwrap().unwrap();
+    let snapshot = super::super::tests::served_of(&unpublished, current.value());
+    let ways: [&dyn Fn(Authority) -> Result<(), CommandError>; 2] =
+        [&|word| unpublished.ask_zone(&by(word), &id), &|word| {
+            super::ask_in(&snapshot, &by(word), &id)
+        }];
+    for ask in ways {
+        let lacks = |word| match ask(word) {
+            Err(CommandError::NotAllowed { missing }) => missing,
+            other => panic!("{other:?}"),
+        };
+        let other = account(&[], &[("a.test", Level::Modify)]);
+        assert_eq!(lacks(other), zone("b.test", Level::Modify));
+        let own = account(&[], &[("b.test", Level::Modify)]);
+        assert_eq!(lacks(own), part(Section::Blocking, Level::Modify));
+        let both = account(
+            &[(Section::Blocking, Level::Modify)],
+            &[("b.test", Level::Modify)],
+        );
+        assert!(ask(both).is_ok());
+    }
+}
+
 /// The words of a refusal name a part of the server, and never a zone. Break: write the apex.
 #[test]
 fn the_words_of_a_refusal_name_no_zone() {

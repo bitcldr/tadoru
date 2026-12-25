@@ -24,6 +24,7 @@ impl Rig {
                         zone: root_id(),
                         full: true,
                         root: Some((self.live.local_root().since()).value()),
+                        apex: None,
                         reply: Box::new(move |asked| answer.send(asked).is_ok()),
                     })
                     .await

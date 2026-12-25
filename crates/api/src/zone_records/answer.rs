@@ -96,6 +96,10 @@ pub fn response_of(answer: RecordChangeAnswer, zone: &zone::ZoneId) -> Response 
             .with_rule()
             .into_response()
         }
+        RecordChangeAnswer::NotAllowed { missing } => {
+            RecordProblem::not_permitted(&config::CommandError::NotAllowed { missing })
+                .into_response()
+        }
     }
 }
 

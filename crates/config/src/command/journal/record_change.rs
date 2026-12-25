@@ -12,6 +12,7 @@
 //! against the apex of the zone, outside the lock. Its fingerprint is [`import_fingerprint`].
 
 use std::sync::Arc;
+use tadoru_core::rights::Authority;
 
 use sha2::Digest as _;
 
@@ -398,6 +399,9 @@ pub struct RecordSubmission {
     key: state::RecordKey,
     precondition: Option<Precondition>,
     user: String,
+    /// On whose word the records change. It is in no fingerprint and in no key, so a request again on a
+    /// word with fewer rights is the same request, and is refused for the right.
+    authority: Authority,
     scope: QuotaScope,
 }
 
@@ -411,7 +415,7 @@ impl RecordSubmission {
         key: &IdempotencyKey,
         lists: zone::Lists,
         precondition: Option<Precondition>,
-        user: String,
+        (user, authority): (String, Authority),
         scope: QuotaScope,
     ) -> Result<Self, RequestRefusal> {
         // The lines go into the edit, so a refusal quotes its line from a copy, made only for a
@@ -447,6 +451,7 @@ impl RecordSubmission {
             key,
             precondition,
             user,
+            authority,
             scope,
         })
     }
@@ -461,7 +466,7 @@ impl RecordSubmission {
         key: &IdempotencyKey,
         (text, replace): (Arc<str>, bool),
         precondition: Option<Precondition>,
-        user: String,
+        (user, authority): (String, Authority),
         scope: QuotaScope,
     ) -> Self {
         let fingerprint = import_fingerprint(&zone, replace, &text);
@@ -476,6 +481,7 @@ impl RecordSubmission {
             key,
             precondition,
             user,
+            authority,
             scope,
         }
     }
@@ -510,6 +516,15 @@ impl RecordSubmission {
 
     pub fn user(&self) -> &str {
         &self.user
+    }
+
+    /// Who asks and on whose word, as a command of the API names them.
+    pub(in crate::command) fn by(&self) -> (tadoru_core::ChangeOrigin, Authority) {
+        let user = self.user.clone();
+        (
+            tadoru_core::ChangeOrigin::Api { user },
+            self.authority.clone(),
+        )
     }
 
     pub fn scope(&self) -> QuotaScope {
@@ -766,7 +781,10 @@ mod tests {
             &IdempotencyKey::new(key).unwrap(),
             lists,
             None,
-            String::from("operator"),
+            (
+                String::from("operator"),
+                tadoru_core::rights::Authority::Socket,
+            ),
             QuotaScope::Shared,
         )
         .unwrap()
@@ -1011,7 +1029,10 @@ mod tests {
                 &IdempotencyKey::new("k").unwrap(),
                 lists,
                 None,
-                String::from("operator"),
+                (
+                    String::from("operator"),
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 QuotaScope::Shared,
             )
             .unwrap_err()
@@ -1464,7 +1485,10 @@ mod tests {
             &IdempotencyKey::new("k").unwrap(),
             (Arc::from(text), replace),
             None,
-            String::from("operator"),
+            (
+                String::from("operator"),
+                tadoru_core::rights::Authority::Socket,
+            ),
             QuotaScope::Shared,
         )
     }

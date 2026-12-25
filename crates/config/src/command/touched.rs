@@ -101,6 +101,63 @@ fn everything() -> impl Iterator<Item = Touched> {
     })
 }
 
+/// Whether the word of `by` allows a change of the records or of the state of zone `id` as `snapshot`
+/// holds it. It reads the snapshot alone, so a route asks it for the snapshot that its answer comes from,
+/// and nothing of the zone goes out before the question. An id that the snapshot does not hold takes the
+/// right on the section, as a new zone does. A caller without the right on the zone hears of the zone alone,
+/// and not that a block list lies in it.
+pub fn ask_in(
+    snapshot: &settings::Snapshot,
+    (origin, authority): &(ChangeOrigin, Authority),
+    id: &ZoneId,
+) -> Result<(), CommandError> {
+    fitting(origin, authority, false)?;
+    if !matches!(authority, Authority::Account { .. }) {
+        return Ok(());
+    }
+    ask(
+        authority,
+        &[match apex_in(snapshot, id) {
+            Some(apex) => Touched::Zone(apex, Level::Modify),
+            None => Touched::Section(Section::Zones, Level::Modify),
+        }],
+    )?;
+    // The lists after the zone, because a refusal for them says that the zone is there.
+    let directory = Path::new(crate::ZONES_DIR).join(id.as_str());
+    let mut lists = snapshot
+        .blocking
+        .sources()
+        .iter()
+        .filter_map(|source| source.list_path());
+    match lists.any(|list| list.starts_with(&directory)) {
+        true => ask(
+            authority,
+            &[Touched::Section(Section::Blocking, Level::Modify)],
+        ),
+        false => Ok(()),
+    }
+}
+
+/// The apex of zone `id` in `snapshot`: a zone of an operator, a secondary and a catalog among them, a
+/// stub zone, or the local root.
+pub fn apex_in(snapshot: &settings::Snapshot, id: &ZoneId) -> Option<Name<'static>> {
+    let zones = snapshot.zones.iter();
+    zones
+        .filter(|zone| zone.origin() == zone::Origin::Operator)
+        .find(|zone| zone.id() == id)
+        .map(|zone| zone.apex().clone())
+        .or_else(|| {
+            let mut stubs = snapshot.stubs.iter();
+            stubs
+                .find(|stub| stub.id() == id)
+                .map(|stub| stub.apex().clone())
+        })
+        .or_else(|| {
+            let root = snapshot.local_root.as_ref();
+            root.filter(|root| root.id() == id).map(|_| Name::root())
+        })
+}
+
 /// The files of one side of a comparison: their digests, and a way to read one.
 struct Side<'a> {
     digests: BTreeMap<PathBuf, [u8; 32]>,
@@ -457,13 +514,22 @@ impl ConfigManager {
         ask(&command.authority, &touched)
     }
 
-    /// Whether the word of `by` allows a change of the state of zone `id`: a freeze, a thaw, a
-    /// checkpoint. The apex is the one that the running revision gives the id at this moment.
+    /// Whether the word of `by` allows a change of the records or of the state of zone `id`: a change of
+    /// records, a freeze, a thaw, a checkpoint. The apex is the one that the published revision gives
+    /// the id at this moment ([`ask_in`]). A manager that published nothing, as with the server stopped,
+    /// reads the record of the running revision.
     pub(in crate::command) fn ask_zone(
         &self,
-        (origin, authority): &(ChangeOrigin, Authority),
+        by: &(ChangeOrigin, Authority),
         id: &ZoneId,
     ) -> Result<(), CommandError> {
+        let published = self.live.as_ref().map(|live| live.snapshot());
+        if let Some(published) = published
+            .filter(|published| published.revision != settings::live::Live::NOTHING_PUBLISHED)
+        {
+            return ask_in(&published, by, id);
+        }
+        let (origin, authority) = by;
         fitting(origin, authority, false)?;
         if !matches!(authority, Authority::Account { .. }) {
             return Ok(());
@@ -471,14 +537,83 @@ impl ConfigManager {
         let empty = FileSet::new();
         let running = self.running_side().unwrap_or_else(|| Side::of_set(&empty));
         let mut touched = Vec::new();
-        touch_zone(
-            &mut touched,
-            &running,
-            &Lists::of(&[&running]),
-            id,
-            Level::Modify,
-        );
+        let lists = Lists::of(&[&running]);
+        touch_zone(&mut touched, &running, &lists, id, Level::Modify);
+        // The zone first and the lists after it, as from the snapshot.
+        touched
+            .iter()
+            .try_for_each(|one| ask(authority, std::slice::from_ref(one)))
+    }
+
+    /// [`ConfigManager::ask_zone`] under the lock of the applier, for a step that reads the files of the
+    /// running revision. A publish that failed leaves the snapshot of the revision before it, which can
+    /// give the id another name, or not name a list that lies in the zone now. So where the two are not
+    /// one revision, it takes the right on every zone and on the lists.
+    pub(in crate::command) fn ask_zone_held(
+        &self,
+        by: &(ChangeOrigin, Authority),
+        id: &ZoneId,
+    ) -> Result<(), CommandError> {
+        self.ask_zone(by, id)?;
+        let Some(live) = &self.live else {
+            return Ok(());
+        };
+        let current = self.generations.current().map_err(CommandError::Invalid)?;
+        let published = live.revision();
+        match published == settings::live::Live::NOTHING_PUBLISHED || current == Some(published) {
+            true => Ok(()),
+            false => ask(
+                &by.1,
+                &[
+                    Touched::Section(Section::Zones, Level::Modify),
+                    Touched::Section(Section::Blocking, Level::Modify),
+                ],
+            ),
+        }
+    }
+
+    /// Whether the word of `by` allows the change that `row`, the row of a key, keeps, before that row
+    /// says anything. A caller has one set of keys for all zones, so the row can be of another zone than
+    /// the request names, or of a zone that had another name then: the ledger names the zone, and the
+    /// revision that the change read gives its apex ([`ConfigManager::apex_at`]). Where one of them does
+    /// not say, it takes the right on the section.
+    pub(in crate::command) fn ask_record_row(
+        &self,
+        by: &(ChangeOrigin, Authority),
+        row: &state::RecordChange,
+    ) -> Result<(), CommandError> {
+        let section = Touched::Section(Section::Zones, Level::Modify);
+        let authority = &by.1;
+        if authority.allows(&section) {
+            return Ok(());
+        }
+        let zones = self.control.zones_of(row.command()).unwrap_or_default();
+        let apex = |zone: &String| self.apex_at(row.revision(), &ZoneId::new(zone).ok()?);
+        let mut touched: Vec<Touched> = zones
+            .iter()
+            .map(|zone| match apex(zone) {
+                Some(apex) => Touched::Zone(apex, Level::Modify),
+                None => section.clone(),
+            })
+            .collect();
+        if touched.is_empty() {
+            touched.push(section);
+        }
         ask(authority, &touched)
+    }
+
+    /// The apex that `revision` gave zone `id`. The files of a revision go after ten later ones, and its
+    /// record stays, while the answer of a key is promised for a day. So where the file does not read, the
+    /// `zone.toml` that runs gives the apex, where the two records hold the same bytes of it.
+    fn apex_at(&self, revision: Revision, id: &ZoneId) -> Option<Name<'static>> {
+        let then = self.recorded_side(revision)?;
+        if let Ok(apex) = then.apex(id)? {
+            return Some(apex);
+        }
+        let now = self.running_side()?;
+        let meta = meta_of(id);
+        let same = then.digests.get(&meta)? == now.digests.get(&meta)?;
+        same.then(|| now.apex(id)?.ok()).flatten()
     }
 
     /// Whether `authority` allows the change from the running revision to `files`, for a step that

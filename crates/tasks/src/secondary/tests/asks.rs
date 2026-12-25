@@ -24,6 +24,7 @@ impl Running {
                 zone: zone_id(apex),
                 full,
                 root: None,
+                apex: None,
                 reply,
             })
             .expect("the queue of asks takes the ask");
@@ -359,6 +360,17 @@ fn asked(
     shared: &Arc<Shared>,
     apex: &str,
     full: bool,
+    at: (Now, u64),
+) -> zone::RefreshAsked {
+    asked_for(task, shared, (apex, None), full, at)
+}
+
+/// [`asked`] by an asker that was judged for the zone `judged`.
+fn asked_for(
+    task: &mut Task,
+    shared: &Arc<Shared>,
+    (apex, judged): (&str, Option<&str>),
+    full: bool,
     (now, revision): (Now, u64),
 ) -> zone::RefreshAsked {
     let answer = Arc::new(std::sync::Mutex::new(None));
@@ -371,11 +383,38 @@ fn asked(
         zone: id(apex),
         full,
         root: None,
+        apex: judged.map(|judged| dns_proto::Name::from_text(judged).unwrap()),
         reply,
     };
     task.ask(shared, ask, now, revision);
     let answer = *answer.lock().unwrap();
     answer.expect("the task replied")
+}
+
+/// An asker that was judged for another name than the zone has now starts and marks nothing, with every
+/// place taken too. Break: go by the id alone.
+#[tokio::test(start_paused = true)]
+async fn an_ask_for_another_apex_starts_and_marks_nothing() {
+    let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let mut task = task_of(&["a"], &[], wall);
+    let shared = shared();
+    let at = (
+        Now {
+            wall,
+            instant: tokio::time::Instant::now(),
+        },
+        1,
+    );
+    for places in [0, AT_ONCE] {
+        for place in 0..places {
+            hold(&mut task, &format!("h{place}"));
+        }
+        let answer = asked_for(&mut task, &shared, ("a", Some("b.test")), true, at);
+        assert_eq!(answer, zone::RefreshAsked::NotFollowed);
+        assert!(task.followed.values().all(|zone| zone.asked.is_none()));
+    }
+    let answer = asked_for(&mut task, &shared, ("a", Some("A.test")), true, at);
+    assert_eq!(answer, zone::RefreshAsked::Waiting);
 }
 
 /// The marks of the asks that wait keep the order of their first ask, and a later ask cannot
@@ -614,6 +653,7 @@ async fn an_ask_that_the_route_gave_up_starts_nothing() {
             zone: zone_id("copy.test"),
             full: true,
             root: None,
+            apex: None,
             reply,
         })
         .unwrap();

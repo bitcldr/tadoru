@@ -29,6 +29,11 @@ pub struct RefreshAsk {
     /// root with another token, a secondary in place of the local root, or the local root in place
     /// of a secondary.
     pub root: Option<u64>,
+    /// The apex of the zone that the asker was judged for, or `None` for an asker that no zone is
+    /// judged for. The task answers [`RefreshAsked::NotFollowed`] where the zone that it follows at the
+    /// id has another apex, so a revision between the judgment and the ask starts nothing. A zone that
+    /// gets another apex later is followed anew, with no mark of an ask before it.
+    pub apex: Option<dns_proto::Name<'static>>,
     /// Takes what the task did with the ask, and gives whether the asker took it. Where it gives
     /// `false` the asker gave up, so the task starts and marks nothing for this ask.
     pub reply: Box<dyn FnOnce(RefreshAsked) -> bool + Send>,
@@ -40,6 +45,7 @@ impl fmt::Debug for RefreshAsk {
             .field("zone", &self.zone)
             .field("full", &self.full)
             .field("root", &self.root)
+            .field("apex", &self.apex)
             .finish_non_exhaustive()
     }
 }

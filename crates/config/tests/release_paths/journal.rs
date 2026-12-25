@@ -220,7 +220,10 @@ fn add_record(key: &str, label: &str) -> RecordSubmission {
         &IdempotencyKey::new(key).unwrap(),
         lists,
         None,
-        String::from("operator"),
+        (
+            String::from("operator"),
+            tadoru_core::rights::Authority::Socket,
+        ),
         QuotaScope::Shared,
     )
     .unwrap()

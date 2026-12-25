@@ -23,6 +23,7 @@ async fn ask(
             zone,
             full: false,
             root: None,
+            apex: None,
             reply,
         })
         .await
@@ -141,6 +142,16 @@ fn asked(task: &mut Task, id: &str, now: Now) -> zone::RefreshAsked {
 
 /// The same, with the revision `revision` in force.
 fn asked_in(task: &mut Task, id: &str, now: Now, revision: u64) -> zone::RefreshAsked {
+    asked_for(task, id, now, (revision, None))
+}
+
+/// [`asked_in`] by an asker that was judged for the zone `apex`.
+fn asked_for(
+    task: &mut Task,
+    id: &str,
+    now: Now,
+    (revision, apex): (u64, Option<&str>),
+) -> zone::RefreshAsked {
     let answer = Arc::new(Mutex::new(None));
     let kept = Arc::clone(&answer);
     let reply = Box::new(move |asked: zone::RefreshAsked| {
@@ -153,6 +164,7 @@ fn asked_in(task: &mut Task, id: &str, now: Now, revision: u64) -> zone::Refresh
             zone,
             full: false,
             root: None,
+            apex: apex.map(name),
             reply,
         },
         now,
@@ -160,6 +172,25 @@ fn asked_in(task: &mut Task, id: &str, now: Now, revision: u64) -> zone::Refresh
     );
     let answer = *answer.lock().unwrap();
     answer.expect("the task replied")
+}
+
+/// An asker that was judged for another name than the stub has now starts and marks nothing. Break:
+/// go by the id alone.
+#[tokio::test]
+async fn an_ask_for_another_apex_starts_nothing() {
+    let mut task = task_of(&["a"], "192.0.2.1:53".parse().unwrap());
+    let now = Now {
+        wall: SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000),
+        instant: tokio::time::Instant::now(),
+    };
+    let answer = asked_for(&mut task, "a", now, (1, Some("b.example")));
+    assert_eq!(answer, zone::RefreshAsked::NotFollowed);
+    assert!(!running(&task, "a") && !task.followed.values().any(|stub| stub.marked));
+    let answer = asked_for(&mut task, "a", now, (1, Some("A.example")));
+    assert!(
+        matches!(answer, zone::RefreshAsked::Started { .. }),
+        "{answer:?}"
+    );
 }
 
 /// `now` moved on by `seconds` on both clocks.
@@ -524,6 +555,7 @@ async fn an_ask_whose_reply_is_closed_starts_nothing() {
                 zone,
                 full: false,
                 root: None,
+                apex: None,
                 reply,
             },
             now,
@@ -674,6 +706,7 @@ async fn a_learned_stub_takes_a_full_ask_as_any_ask() {
                 zone,
                 full,
                 root: None,
+                apex: None,
                 reply,
             },
             now,

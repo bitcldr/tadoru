@@ -428,6 +428,9 @@ async fn first_check(
                 Problem::unavailable("the state of the zones is not published yet").into_response(),
             );
         };
+        if let Err(refused) = caller.may_change(state, &view.snapshot, id) {
+            return Err(Problem::from(&refused).into_response());
+        }
         let statuses = view.zones().map_err(|why| {
             Problem::unavailable(format!("the state of the zones is not known: {why}"))
                 .into_response()
@@ -1151,6 +1154,74 @@ mod tests {
             uid: 998,
             pid: None,
         })
+    }
+
+    /// The freeze and the thaw ask the caller for the zone in each view, before they say its kind or its
+    /// state: with a right on another zone alone, a zone that is frozen and one that is not get one
+    /// answer to the byte, and nothing is kept. One that is not there gets other words as long as a
+    /// hidden zone is a `403` and no `404`. The twin with the right hears the state. Break: read the
+    /// state of the view first.
+    #[tokio::test]
+    async fn a_state_goes_to_a_caller_with_the_right_alone() {
+        use tadoru_core::rights::{Level, Rights};
+        let (_dir, state, manager) = crate::zones::tests::four_zones_state(Role::Operator);
+        let caller = |zone: &str| {
+            let apex = dns_proto::Name::from_text(zone).unwrap();
+            crate::auth::Caller {
+                rights: Rights::on_zone(apex, Level::Modify),
+                how: crate::auth::How::Token,
+                role: Role::Limited,
+                ..kernel()
+            }
+        };
+        let before = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("idempotency-key", "k1".parse().unwrap());
+        for keyed in [&axum::http::HeaderMap::new(), &headers] {
+            for verb in [super::Verb::Freeze, super::Verb::Thaw] {
+                let check = async |id: &str, caller: &crate::auth::Caller| {
+                    let id = zone::ZoneId::new(id).unwrap();
+                    let identity = super::identity_of(verb, &id, false);
+                    let answer =
+                        match super::first_check(&state, keyed, &identity, caller, verb, &id).await
+                        {
+                            Ok(_) => return (StatusCode::OK, String::new()),
+                            Err(answer) => answer,
+                        };
+                    let status = answer.status();
+                    let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+                    (status, String::from_utf8(body.unwrap().to_vec()).unwrap())
+                };
+                let frozen = check("frozen-zone", &caller("dynamic.test")).await;
+                assert_eq!(check("static-zone", &caller("dynamic.test")).await, frozen);
+                for id in ["frozen-zone", "static-zone"] {
+                    let (status, body) = check(id, &caller("dynamic.test")).await;
+                    assert_eq!(status, StatusCode::FORBIDDEN, "{id} {body}");
+                    assert!(body.contains("/problems/not-permitted"), "{body}");
+                    assert!(
+                        !body.contains("frozen") && !body.contains("static"),
+                        "{body}"
+                    );
+                }
+                let absent = check("no-zone", &caller("dynamic.test")).await;
+                assert_eq!(absent.0, StatusCode::FORBIDDEN, "{}", absent.1);
+                assert_eq!(
+                    manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
+                    before
+                );
+            }
+        }
+        let none = axum::http::HeaderMap::new();
+        for (id, zone, verb, status) in [
+            ("frozen-zone", "frozen.test", super::Verb::Freeze, 409),
+            ("static-zone", "static.test", super::Verb::Thaw, 409),
+        ] {
+            let id = zone::ZoneId::new(id).unwrap();
+            let identity = super::identity_of(verb, &id, false);
+            let caller = caller(zone);
+            let answer = super::first_check(&state, &none, &identity, &caller, verb, &id);
+            assert_eq!(answer.await.err().unwrap().status().as_u16(), status);
+        }
     }
 
     /// Two tries of one key sent at once both find no row: the first lands, and the second meets

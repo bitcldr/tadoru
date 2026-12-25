@@ -502,6 +502,7 @@ mod taken;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod telemetry_place;
 mod touched;
+pub use touched::{apex_in, ask_in};
 pub mod view;
 mod withheld;
 mod witness;

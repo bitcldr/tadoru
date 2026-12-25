@@ -346,6 +346,7 @@ async fn the_task_runs_on_after_the_wake_is_gone() {
             zone: zone_id("copy.test"),
             full: false,
             root: None,
+            apex: None,
             reply: Box::new(move |asked| {
                 reply
                     .lock()
@@ -591,6 +592,7 @@ async fn a_pending_wake_that_loses_to_an_ask_rides_its_try() {
         zone: zone_id("a.test"),
         full: false,
         root: None,
+        apex: None,
         reply: Box::new(move |asked| {
             *kept.lock().unwrap() = Some(asked);
             true

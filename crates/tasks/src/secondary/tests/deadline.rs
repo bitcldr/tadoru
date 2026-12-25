@@ -189,6 +189,7 @@ async fn asked(running: &Running, full: bool) -> zone::RefreshAsked {
             zone: copy_id(),
             full,
             root: None,
+            apex: None,
             reply,
         })
         .expect("the queue of asks takes the ask");

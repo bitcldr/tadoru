@@ -190,6 +190,27 @@ async fn each_answer_of_the_task_gives_its_body() {
     assert_eq!(json(&body)["type"], "/problems/zone-pending");
 }
 
+/// The ask names the apex that the caller was asked for, so the task can tell a zone that got another
+/// name since. Break: send no apex.
+#[tokio::test]
+async fn an_ask_names_the_apex_of_its_zone() {
+    let (sender, mut asks) = tokio::sync::mpsc::channel::<zone::RefreshAsk>(1);
+    let refresh_end = crate::StubRefresh::new(sender, crate::Published::default());
+    let (_dir, router) = zones_as(Role::Operator, Some(refresh_end));
+    let view = async {
+        let ask = asks.recv().await.unwrap();
+        let apex = ask.apex.clone();
+        assert!((ask.reply)(zone::RefreshAsked::Waiting));
+        apex
+    };
+    let ((status, _, body), apex) = tokio::join!(call(&router, post_refresh("lab-stub", "")), view);
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(
+        apex,
+        Some(dns_proto::Name::from_text("lab.example").unwrap())
+    );
+}
+
 /// A full queue is `503 refresh-busy`, and the queue holds the ask that filled it alone. Break:
 /// answer a full queue as `refresh-not-running`.
 #[tokio::test]
@@ -202,6 +223,7 @@ async fn a_full_queue_is_busy_and_starts_nothing() {
             zone: lab,
             full: false,
             root: None,
+            apex: None,
             reply,
         })
         .unwrap();

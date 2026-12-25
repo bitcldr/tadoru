@@ -37,7 +37,10 @@ fn no_policy_reads_a_record_change() {
         &IdempotencyKey::new("k").unwrap(),
         lists,
         None,
-        String::from("operator"),
+        (
+            String::from("operator"),
+            tadoru_core::rights::Authority::Socket,
+        ),
         QuotaScope::Shared,
     )
     .unwrap();

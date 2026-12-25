@@ -20,7 +20,7 @@ use tadoru_core::UnixSeconds;
 
 use axum::http::{HeaderMap, StatusCode, header};
 use state::TokenKind;
-use tadoru_core::rights::{Rights, Touched};
+use tadoru_core::rights::{Level, Rights, Section, Touched};
 use tadoru_core::{Presented, Role, Secret, token_matches};
 
 use crate::ApiState;
@@ -189,6 +189,32 @@ impl Caller {
     pub(crate) fn heard(&self, state: &ApiState, error: &config::CommandError) {
         if let config::CommandError::NotAllowed { missing } = error {
             self.lacked(state, missing);
+        }
+    }
+
+    /// Whether this caller can change the records or the state of zone `id` as `snapshot` holds it, and
+    /// where not, the refusal, with its line in the log. A route asks it for the snapshot that its answer
+    /// comes from, before the answer says anything of the zone.
+    pub(crate) fn may_change(
+        &self,
+        state: &ApiState,
+        snapshot: &settings::Snapshot,
+        id: &zone::ZoneId,
+    ) -> Result<(), config::CommandError> {
+        config::ask_in(snapshot, &self.by(), id).inspect_err(|error| self.heard(state, error))
+    }
+
+    /// Whether this caller can change every zone, for a change of one zone that a right on it does not
+    /// cover. The refusal has its line in the log.
+    pub(crate) fn may_change_zones(&self, state: &ApiState) -> Result<(), config::CommandError> {
+        let missing = Touched::Section(Section::Zones, Level::Modify);
+        match self.authority().allows(&missing) {
+            true => Ok(()),
+            false => {
+                let error = config::CommandError::NotAllowed { missing };
+                self.heard(state, &error);
+                Err(error)
+            }
         }
     }
 

@@ -153,7 +153,7 @@ pub(in crate::command) fn submission_of(
         &IdempotencyKey::new(key).unwrap(),
         lists,
         precondition.map(|text| Precondition::new(text).unwrap()),
-        user.to_owned(),
+        (user.to_owned(), tadoru_core::rights::Authority::Socket),
         QuotaScope::Shared,
     )
     .unwrap()

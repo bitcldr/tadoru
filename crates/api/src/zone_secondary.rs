@@ -142,16 +142,16 @@ impl CopyRefresh {
         }
     }
 
-    /// Hand the ask for `zone`, with `full` and the token `root` of the local root that the route
-    /// found there, to the task, and wait [`crate::zone_refresh::ANSWER_WAIT`] at most for its
+    /// Hand the ask for `zone`, with `full`, the token `root` of the local root that the route
+    /// found there and the `apex` that the caller was asked for, to the task, and wait [`crate::zone_refresh::ANSWER_WAIT`] at most for its
     /// answer.
     pub(crate) async fn ask(
         &self,
         zone: zone::ZoneId,
         full: bool,
-        root: Option<u64>,
+        (root, apex): (Option<u64>, Option<dns_proto::Name<'static>>),
     ) -> Result<zone::RefreshAsked, crate::zone_refresh::Unanswered> {
-        crate::zone_refresh::asked(&self.asks, zone, full, root).await
+        crate::zone_refresh::asked(&self.asks, zone, full, (root, apex)).await
     }
 }
 

@@ -29,6 +29,7 @@
 //! 17. The settlement, and the version after the change.
 
 use std::num::NonZeroU64;
+use tadoru_core::rights::{Level, Section, Touched};
 use tadoru_core::{Revision, UnixSeconds};
 
 use dns_proto::Serial;
@@ -38,6 +39,8 @@ use tadoru_core::CommandId;
 mod crashes;
 #[cfg(test)]
 mod imports;
+#[cfg(test)]
+mod rights_tests;
 pub(in crate::command::journal) mod settle;
 
 #[cfg(test)]
@@ -280,6 +283,23 @@ pub enum RecordChangeAnswer {
     /// `500`, which stores nothing and names no row: `row-unread`, `key-collision`, or a step
     /// that this build does not hold yet.
     Internal { rule: &'static str, detail: String },
+    /// `403` `not-permitted`, which stores nothing and counts against no quota: the word of the request
+    /// does not allow `missing`. The key stays as it was.
+    NotAllowed { missing: Touched },
+}
+
+/// The answer of a word that was asked for a zone and does not allow the change.
+fn unasked(error: &crate::CommandError) -> RecordChangeAnswer {
+    match error {
+        crate::CommandError::NotAllowed { missing } => RecordChangeAnswer::NotAllowed {
+            missing: missing.clone(),
+        },
+        // An origin that does not fit its word is a fault of the code of this server.
+        other => RecordChangeAnswer::Internal {
+            rule: "internal",
+            detail: other.to_string(),
+        },
+    }
 }
 
 impl RecordChangeAnswer {
@@ -365,7 +385,8 @@ pub const PANICKED: &str = "the change stopped inside the server, and it can hav
 /// among the writers is taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordRepeat {
-    /// A settled row of the same caller answers: its stored answer, or `key-reused`.
+    /// A settled row of the same caller answers: its stored answer, or `key-reused`. Or the word of
+    /// the request does not allow the change, which ends it too.
     Settled(RecordChangeAnswer),
     /// The request goes on to the lock: no row of the key, a pending one whatever its lines, one
     /// that does not read, one of another caller, or a ledger that failed. The lookup under the lock holds a zone for a
@@ -664,6 +685,12 @@ impl ConfigManager {
         let answered = RecordChangeOutcome::Answered;
         let change = submission.change();
         let (caller, fingerprint) = (change.caller().as_str(), change.fingerprint());
+        let by = submission.by();
+        // The word of the request, for the zone that it names and for the zone of the row of its key,
+        // before either says anything.
+        if let Err(refused) = self.ask_zone(&by, change.zone()) {
+            return answered(unasked(&refused));
+        }
         let lookup = |now: i64| {
             self.control
                 .stored_record_change(&submission.key(), UnixSeconds::new(now))
@@ -679,6 +706,9 @@ impl ConfigManager {
             }) => {}
             Err(error) => return answered(store_answer(&error)),
             Ok(row) => {
+                if let Some(refused) = self.row_unasked(&by, row.as_ref(), caller) {
+                    return answered(refused);
+                }
                 if let Some(answer) = before_the_lock(row.as_ref(), caller, fingerprint) {
                     return answered(answer);
                 }
@@ -703,6 +733,20 @@ impl ConfigManager {
                 });
             }
         };
+        // The zone again, now that nothing moves: its id can have another name since. Before the try of
+        // what the zone owes, so a refused request settles nothing.
+        if let Err(refused) = self.ask_zone(&by, change.zone()) {
+            return answered(unasked(&refused));
+        }
+        // The row of the key too, for one that came while the request waited. A word for every zone
+        // needs no look at it. A ledger that fails says so at the lookup below.
+        let section = Touched::Section(Section::Zones, Level::Modify);
+        if !by.1.allows(&section)
+            && let Ok(row) = lookup(clock())
+            && let Some(refused) = self.row_unasked(&by, row.as_ref(), caller)
+        {
+            return answered(refused);
+        }
         // Step 1, first under the lock: a zone that owes the result of a change of records tries
         // it, at the clock of the request, and takes no change where it stays owed. A
         // pending row that a start left waits for a start.
@@ -1413,17 +1457,20 @@ impl ZonesHandle<'_> {
         now: UnixSeconds,
     ) -> Option<RecordChangeAnswer> {
         let change = submission.change();
+        let (caller, by) = (change.caller().as_str(), submission.by());
+        if let Err(refused) = self.manager.ask_zone(&by, change.zone()) {
+            return Some(unasked(&refused));
+        }
         match self
             .manager
             .control
             .stored_record_change(&submission.key(), now)
         {
             Err(error) => Some(store_answer(&error)),
-            Ok(row) => answer_of(repeat_of(
-                row.as_ref(),
-                change.caller().as_str(),
-                change.fingerprint(),
-            )),
+            Ok(row) => self
+                .manager
+                .row_unasked(&by, row.as_ref(), caller)
+                .or_else(|| answer_of(repeat_of(row.as_ref(), caller, change.fingerprint()))),
         }
     }
 
@@ -1434,6 +1481,10 @@ impl ZonesHandle<'_> {
     /// nothing and holds nothing.
     pub fn record_repeat(self, submission: &RecordSubmission, now: UnixSeconds) -> RecordRepeat {
         let change = submission.change();
+        let (caller, by) = (change.caller().as_str(), submission.by());
+        if let Err(refused) = self.manager.ask_zone(&by, change.zone()) {
+            return RecordRepeat::Settled(unasked(&refused));
+        }
         let Ok(row) = self
             .manager
             .control
@@ -1441,7 +1492,10 @@ impl ZonesHandle<'_> {
         else {
             return RecordRepeat::Continue;
         };
-        match before_the_lock(row.as_ref(), change.caller().as_str(), change.fingerprint()) {
+        if let Some(refused) = self.manager.row_unasked(&by, row.as_ref(), caller) {
+            return RecordRepeat::Settled(refused);
+        }
+        match before_the_lock(row.as_ref(), caller, change.fingerprint()) {
             Some(answer) => RecordRepeat::Settled(answer),
             None => RecordRepeat::Continue,
         }
@@ -1449,17 +1503,37 @@ impl ZonesHandle<'_> {
 }
 
 impl ConfigManager {
+    /// The refusal of `row`, the row of the key, where the word of `by` does not allow the change that
+    /// it keeps, or `None`. A row of another caller shows nothing of itself, so nothing is asked for it.
+    fn row_unasked(
+        &self,
+        by: &(tadoru_core::ChangeOrigin, tadoru_core::rights::Authority),
+        row: Option<&state::RecordChange>,
+        caller: &str,
+    ) -> Option<RecordChangeAnswer> {
+        let row = row.filter(|row| row.caller() == caller)?;
+        self.ask_record_row(by, row)
+            .err()
+            .map(|refused| unasked(&refused))
+    }
+
     /// The answer of a repeat of `row` under the lock, for the change of `submission`, where the
     /// request does not go on. A pending row, of this request or of another under the same key,
     /// which another writer of the ledger started, holds its zone as owing its result
     /// (`Owed::Started`) before the answer, so no writer of the zone's journal passes it until a
     /// start decides it. A zone that owes a result already keeps it.
+    ///
+    /// The word of the request is asked for the zone of the row first, whatever way led to the row, so
+    /// a refused request holds nothing and hears nothing of it.
     fn locked_repeat(
         &self,
         row: Option<&state::RecordChange>,
         submission: &RecordSubmission,
     ) -> Option<RecordChangeAnswer> {
         let change = submission.change();
+        if let Some(refused) = self.row_unasked(&submission.by(), row, change.caller().as_str()) {
+            return Some(refused);
+        }
         if let Some(row) = row
             && let state::RecordResult::Pending { place, .. } = row.result()
         {

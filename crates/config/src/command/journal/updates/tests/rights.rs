@@ -49,7 +49,7 @@ fn state_of(
     manager: &ConfigManager,
 ) -> (Vec<u8>, Option<Revision>, usize) {
     (
-        std::fs::read(journal(dir)).unwrap(),
+        std::fs::read(journal(dir)).unwrap_or_default(),
         manager.generations.current().unwrap(),
         manager.audit(at(0), 1000).unwrap().len(),
     )
@@ -153,6 +153,55 @@ fn a_freeze_of_a_stopped_zone_asks_for_the_zone_first() {
     assert_eq!(state_of(&dir, &manager), before);
     let stopped = freeze(own(Level::Modify)).unwrap_err().to_string();
     assert!(stopped.contains("the zone is stopped"), "{stopped}");
+}
+
+/// The pointer names a revision that was not published, in which the id has another name. A checkpoint
+/// reads the files of that revision, so the name in the snapshot is not enough. Break: ask the snapshot
+/// alone.
+#[test]
+fn a_checkpoint_between_two_revisions_takes_the_section() {
+    crate::command::hand_edit::uncheck_hand_edits();
+    let (dir, manager, live) = serving();
+    let before = live.snapshot();
+    let renamed = |file: &str, text: &str| {
+        let path = format!("zones/example-test/{file}");
+        crate::command::tests::replace(&path, &text.replace("example.test", "other.test"))
+    };
+    let files = vec![
+        renamed("zone.toml", ZONE_META),
+        renamed("records.zone", ZONE_RECORDS),
+    ];
+    generation(&manager, "rename", Payload::Batch(files), 200);
+    // As after a publish that failed: the revision before serves.
+    live.publish((*before).clone());
+    let (zone, zones) = (example_test(), manager.zones());
+    let section = Touched::Section(Section::Zones, Level::Modify);
+    let at_start = state_of(&dir, &manager);
+    lacks(
+        zones.checkpoint(&zone, by(own(Level::Modify)), at(300)),
+        &section,
+    );
+    lacks(
+        zones.freeze(&zone, id("f"), by(own(Level::Modify)), at(300)),
+        &section,
+    );
+    assert_eq!(state_of(&dir, &manager), at_start);
+    // The lists of the revision that is not published can lie in the zone.
+    let zones_alone = account(&[(Section::Zones, Level::Modify)], &[]);
+    let lists = Touched::Section(Section::Blocking, Level::Modify);
+    lacks(zones.checkpoint(&zone, by(zones_alone), at(300)), &lists);
+    let all = account(
+        &[
+            (Section::Zones, Level::Modify),
+            (Section::Blocking, Level::Modify),
+        ],
+        &[],
+    );
+    let sent = zones.checkpoint(&zone, by(all), at(300));
+    assert!(
+        !matches!(sent, Err(CommandError::NotAllowed { .. })),
+        "{sent:?}"
+    );
 }
 
 /// A thaw brings the files that a person wrote into the server. Their settings and a new name are

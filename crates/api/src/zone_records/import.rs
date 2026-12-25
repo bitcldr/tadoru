@@ -24,7 +24,7 @@ use serde::Serialize;
 
 use super::request::{caller_of, key_of, precondition_of, scope_of};
 use super::{
-    ChangeResult, READS, RecordProblem, RecordRefusal, answer, read_on_a_place, settled, submitted,
+    ChangeResult, READS, RecordProblem, RecordRefusal, read_on_a_place, settled, submitted,
 };
 use crate::guard::Charge;
 use crate::routes::now_seconds;
@@ -177,14 +177,15 @@ pub async fn merge(
         Err(answer) => return answer,
     };
     if let Some(answer) = settled(&state, &unread, charge.clone(), deadline).await {
-        return answer::response_of(answer, &id);
+        return super::answered(&state, &caller, answer, &id);
     }
-    if let Some(answer) = crate::zone_kind::record_refused(&state, &id) {
-        return answer;
-    }
-    // The file, against the apex of the zone that the snapshot holds now. A zone that it does not
+    let view = match crate::zone_kind::record_refused(&state, &caller, &id) {
+        Ok(view) => view,
+        Err(answer) => return answer,
+    };
+    // The file, against the apex of the zone in the view that the caller was asked for. A zone that it does not
     // hold leaves the file unread, and the gates answer it under the lock.
-    let apex = state.config.zones().zone_view().and_then(|view| {
+    let apex = view.and_then(|view| {
         view.snapshot
             .zones
             .iter()
@@ -223,12 +224,14 @@ pub async fn merge(
             };
             match read_on_a_place(&READS, deadline, &id, parse).await {
                 Ok(Parsed::Read(read)) => Arc::from(read),
-                Ok(Parsed::Answered(answer)) => return answer::response_of(answer, &id),
+                Ok(Parsed::Answered(answer)) => {
+                    return super::answered(&state, &caller, answer, &id);
+                }
                 Err(answer) => return answer,
             }
         }
     };
-    submitted(&state, &id, submission, charge, deadline).await
+    submitted(&state, &caller, &id, submission, charge, deadline).await
 }
 
 /// What the read of the file against the apex gives: the submission with its file read, or the
@@ -269,7 +272,7 @@ fn read(
         &key,
         (Arc::from(text), replace),
         precondition,
-        caller.name.clone(),
+        (caller.name.clone(), caller.authority()),
         scope_of(caller),
     ))
 }

@@ -71,10 +71,24 @@ pub(crate) fn refused(snapshot: &settings::Snapshot, id: &zone::ZoneId) -> Optio
 /// its key, so a key that landed before keeps its answer. No key keeps this one. A zone that turns
 /// into one of these kinds after the view meets the rule `kind` of the applier, a `422` that its
 /// key keeps.
-pub(crate) fn record_refused(state: &ApiState, id: &zone::ZoneId) -> Option<Response> {
-    let view = state.config.zones().zone_view()?;
-    words_of(&view.snapshot, id).map(|words| {
-        crate::zone_records::RecordProblem {
+///
+/// `caller` is asked for the zone first, as the view holds it, so a caller without the right hears
+/// nothing of the zone. `Ok` gives the view of the question, or `None` where none is published, and the
+/// route reads what else it needs of the zone from it.
+pub(crate) fn record_refused(
+    state: &ApiState,
+    caller: &crate::auth::Caller,
+    id: &zone::ZoneId,
+) -> Result<Option<std::sync::Arc<config::command::view::ZoneView>>, Response> {
+    let Some(view) = state.config.zones().zone_view() else {
+        return Ok(None);
+    };
+    if let Err(refused) = caller.may_change(state, &view.snapshot, id) {
+        return Err(crate::zone_records::RecordProblem::not_permitted(&refused).into_response());
+    }
+    match words_of(&view.snapshot, id) {
+        None => Ok(Some(view)),
+        Some(words) => Err(crate::zone_records::RecordProblem {
             rule: Some(String::from("kind")),
             ..crate::zone_records::RecordProblem::new(
                 StatusCode::CONFLICT,
@@ -83,8 +97,8 @@ pub(crate) fn record_refused(state: &ApiState, id: &zone::ZoneId) -> Option<Resp
                 words,
             )
         }
-        .into_response()
-    })
+        .into_response()),
+    }
 }
 
 #[cfg(all(test, debug_assertions))]

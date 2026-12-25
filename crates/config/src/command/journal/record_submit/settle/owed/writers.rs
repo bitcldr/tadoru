@@ -280,6 +280,80 @@ fn a_refused_command_leaves_nothing_of_its_own_beside_an_owed_result() {
     }
 }
 
+/// A change of records without the right settles nothing that its zone owes: the zone is asked before
+/// the try, and so is the row of the key, where another writer of the ledger started it while the request
+/// waited for the lock. Break: ask for one of the two after the try.
+#[test]
+fn a_refused_change_of_records_settles_nothing() {
+    use crate::command::journal::record_submit::tests::{adds, pending, start};
+    use crate::command::journal::record_submit::{
+        QuotaScope, RecordChangeAnswer, RecordChangeOutcome, RecordSubmission,
+    };
+    use tadoru_core::rights::{Authority, Level, Rights};
+    let word = |zone: &str| Authority::Account {
+        rights: Rights::on_zone(dns_proto::Name::from_text(zone).unwrap(), Level::Modify),
+        proved: false,
+    };
+    let sent = |zone: &str, word| {
+        RecordSubmission::new(
+            zone::ZoneId::new(zone).unwrap(),
+            crate::command::journal::record_change::CallerId::new("acct-1").unwrap(),
+            &crate::command::journal::record_change::IdempotencyKey::new("late").unwrap(),
+            adds(1),
+            None,
+            (String::from("op"), word),
+            QuotaScope::Shared,
+        )
+        .unwrap()
+    };
+    let refused = |outcome| {
+        matches!(
+            outcome,
+            RecordChangeOutcome::Answered(RecordChangeAnswer::NotAllowed { .. })
+        )
+    };
+    let clock = || UnixSeconds::new(REQUEST);
+    let owing = owing(false);
+    let zones = owing.manager.zones();
+    let none = sent("example-test", word("other.test"));
+    assert!(refused(zones.submit_record_change(
+        &none,
+        &clock,
+        &|| true,
+        &clock
+    )));
+    assert!(owing.owed());
+
+    // The row of the key is of a zone that the server does not hold, which no name of a zone covers. It
+    // comes with the second read of the clock, which is the first under the lock.
+    let first = sent("gone-test", Authority::Socket);
+    let own = sent("example-test", word("example.test"));
+    let reads = std::cell::Cell::new(0);
+    let late = || {
+        reads.set(reads.get() + 1);
+        if reads.get() == 2 {
+            start(&owing.manager, &first, REQUEST, |_| pending());
+        }
+        clock()
+    };
+    assert!(refused(zones.submit_record_change(
+        &own,
+        &late,
+        &|| true,
+        &clock
+    )));
+    assert!(reads.get() >= 2 && owing.owed());
+    // The twin with the right on every zone settles it.
+    let every = sent("example-test", Authority::Socket);
+    assert!(!refused(zones.submit_record_change(
+        &every,
+        &clock,
+        &|| true,
+        &clock
+    )));
+    assert!(!owing.owed());
+}
+
 /// Each writer of the journal of a zone whose try finds a ledger that still fails is refused as
 /// the barrier refuses it, with the result still owed and the row still pending. A second change
 /// of records waits the same way, with `503` `unsettled`.

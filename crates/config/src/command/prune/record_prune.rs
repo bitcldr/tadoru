@@ -271,7 +271,7 @@ pub(in crate::command) mod tests {
             &IdempotencyKey::new(key).unwrap(),
             lists,
             None,
-            String::from("op"),
+            (String::from("op"), tadoru_core::rights::Authority::Socket),
             QuotaScope::Shared,
         )
         .unwrap()

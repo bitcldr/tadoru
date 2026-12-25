@@ -1178,7 +1178,7 @@ fn a_merge_that_times_the_last_apex_ns_is_apex_ns_expiry() {
         &IdempotencyKey::new("k1").unwrap(),
         (Arc::from(format!("$TTL 300\n{line}\n")), true),
         None,
-        String::from("op"),
+        (String::from("op"), tadoru_core::rights::Authority::Socket),
         QuotaScope::Shared,
     )
     .read_import(dns_proto::Name::from_text("example.test.").unwrap())
