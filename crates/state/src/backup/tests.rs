@@ -29,7 +29,7 @@ pub(super) fn a_server() -> (tempfile::TempDir, What) {
     let store = crate::state_file::testing::control(&state_root).unwrap();
     drop(store);
     std::fs::create_dir_all(state_root.join("generations/1")).unwrap();
-    std::fs::create_dir_all(state_root.join("secrets/dnssec")).unwrap();
+    std::fs::create_dir_all(state_root.join("secrets/tsig")).unwrap();
 
     std::fs::write(
         state_root.join("generations/1/server.toml"),
@@ -37,7 +37,7 @@ pub(super) fn a_server() -> (tempfile::TempDir, What) {
     )
     .unwrap();
     std::fs::write(state_root.join("generations/current"), "1").unwrap();
-    std::fs::write(state_root.join("secrets/dnssec/key"), "a signing key").unwrap();
+    std::fs::write(state_root.join("secrets/tsig/key"), "a signing key").unwrap();
 
     // The lock of the prune, which the server makes at its start.
     crate::prune_lock::PruneLock::make(&state_root).unwrap();
@@ -69,11 +69,11 @@ pub(super) fn a_server_with_telemetry() -> (tempfile::TempDir, What) {
 }
 
 /// [`a_server`] with a database that a restore puts in place, the file and its side files, and its
-/// path: `secrets/dnssec/keys.sqlite`, sealed in the archive, with one row. The file of the old query
+/// path: `secrets/tsig/keys.sqlite`, sealed in the archive, with one row. The file of the old query
 /// log is no longer one: no archive carries it.
 pub(super) fn a_server_with_a_database() -> (tempfile::TempDir, What, PathBuf) {
     let (dir, what) = a_server();
-    let database = what.state_root.join("secrets/dnssec/keys.sqlite");
+    let database = what.state_root.join("secrets/tsig/keys.sqlite");
     let connection = rusqlite::Connection::open(&database).unwrap();
     connection
         .execute_batch("CREATE TABLE keys (name TEXT); INSERT INTO keys VALUES ('a key');")
@@ -96,10 +96,10 @@ pub(super) fn planted_at_the_put(
             hooks::WRITING.with(|hook| *hook.borrow_mut() = None);
         }
     }
-    let database = state_root.join("secrets/dnssec/keys.sqlite");
+    let database = state_root.join("secrets/tsig/keys.sqlite");
     hooks::WRITING.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move |relative: &Path| {
-            if relative == Path::new("secrets/dnssec/keys.sqlite") {
+            if relative == Path::new("secrets/tsig/keys.sqlite") {
                 plant(&database);
             }
         }));
@@ -276,7 +276,7 @@ fn a_round_trip_restores_what_was_backed_up() {
     );
     // The secret is back as itself, not as ciphertext.
     assert_eq!(
-        std::fs::read_to_string(what.state_root.join("secrets/dnssec/key")).unwrap(),
+        std::fs::read_to_string(what.state_root.join("secrets/tsig/key")).unwrap(),
         "a signing key"
     );
     // And the ledger of the archive opens, which a file copy of a live one does not promise.
@@ -300,7 +300,7 @@ fn the_secret_is_not_in_the_archive_in_the_clear() {
     tar::Archive::new(flate2::read::GzDecoder::new(file))
         .unpack(unpacked.path())
         .unwrap();
-    let sealed = std::fs::read(unpacked.path().join("state/secrets/dnssec/key")).unwrap();
+    let sealed = std::fs::read(unpacked.path().join("state/secrets/tsig/key")).unwrap();
     assert!(
         !String::from_utf8_lossy(&sealed).contains("a signing key"),
         "the key is in the archive in the clear"
@@ -320,7 +320,7 @@ fn without_the_passphrase_the_secrets_are_skipped() {
     // The key, and the copy of the accounts, which goes with the passphrase.
     assert_eq!(
         staged.sealed,
-        [accounts_entry(), PathBuf::from("secrets/dnssec/key")],
+        [accounts_entry(), PathBuf::from("secrets/tsig/key")],
         "{:?}",
         staged.sealed
     );
@@ -328,7 +328,7 @@ fn without_the_passphrase_the_secrets_are_skipped() {
 
     assert!(what.state_root.join("generations/1/server.toml").exists());
     assert!(
-        !what.state_root.join("secrets/dnssec/key").exists(),
+        !what.state_root.join("secrets/tsig/key").exists(),
         "a secret was written back as ciphertext"
     );
 }
@@ -603,9 +603,9 @@ fn a_path_that_names_a_dot_is_refused() {
     let backed = write(&what, &archive).unwrap();
     for (spelled, plain, twice) in [
         ("./parts/control.sqlite", "parts/control.sqlite", true),
-        ("./secrets/dnssec/key", "secrets/dnssec/key", false),
+        ("./secrets/tsig/key", "secrets/tsig/key", false),
         ("./generations/current", "generations/current", true),
-        ("secrets/./dnssec/key", "secrets/dnssec/key", false),
+        ("secrets/./tsig/key", "secrets/tsig/key", false),
         ("generations//current", "generations/current", true),
         ("generations/current/", "generations/current", true),
     ] {
@@ -797,11 +797,7 @@ fn a_path_is_checked_by_one_identity_whatever_its_case() {
             "generations/1/server.toml",
             "in another case",
         ),
-        (
-            "SECRETS/dnssec/key",
-            "secrets/dnssec/key",
-            "in another case",
-        ),
+        ("SECRETS/tsig/key", "secrets/tsig/key", "in another case"),
         (
             "generations/1/SERVER.TOML",
             "generations/1/server.toml",
@@ -906,9 +902,9 @@ fn a_first_part_outside_ascii_is_refused_before_any_other_check() {
 #[test]
 fn two_secrets_with_one_name_stay_apart() {
     let (dir, what) = a_server();
-    std::fs::create_dir_all(what.state_root.join("secrets/dnssec/second")).unwrap();
+    std::fs::create_dir_all(what.state_root.join("secrets/tsig/second")).unwrap();
     std::fs::write(
-        what.state_root.join("secrets/dnssec/second/key"),
+        what.state_root.join("secrets/tsig/second/key"),
         "the second key",
     )
     .unwrap();
@@ -921,11 +917,11 @@ fn two_secrets_with_one_name_stay_apart() {
     placed(&staged, &what.state_root).unwrap();
 
     assert_eq!(
-        std::fs::read_to_string(what.state_root.join("secrets/dnssec/key")).unwrap(),
+        std::fs::read_to_string(what.state_root.join("secrets/tsig/key")).unwrap(),
         "a signing key"
     );
     assert_eq!(
-        std::fs::read_to_string(what.state_root.join("secrets/dnssec/second/key")).unwrap(),
+        std::fs::read_to_string(what.state_root.join("secrets/tsig/second/key")).unwrap(),
         "the second key"
     );
 }
@@ -935,7 +931,7 @@ fn two_secrets_with_one_name_stay_apart() {
 #[test]
 fn a_secret_moved_to_another_name_does_not_open() {
     let (dir, what) = a_server();
-    std::fs::write(what.state_root.join("secrets/dnssec/other"), "another key").unwrap();
+    std::fs::write(what.state_root.join("secrets/tsig/other"), "another key").unwrap();
     let archive = dir.path().join("backup.tar.gz");
     let backed = write(&what, &archive).unwrap();
 
@@ -1049,7 +1045,7 @@ fn a_restore_removes_the_directories_that_the_archive_does_not_carry() {
     }
     assert!(generations.join("1/server.toml").exists());
     assert!(generations.join("current").exists());
-    assert!(what.state_root.join("secrets/dnssec").is_dir());
+    assert!(what.state_root.join("secrets/tsig").is_dir());
 }
 
 /// An entry that is neither a file nor a directory, in a directory that the archive does not
@@ -1230,7 +1226,7 @@ fn a_state_root_swapped_for_a_link_during_the_writes_writes_nothing_into_its_tar
         "max_retries = 4\n",
         "the root that was opened did not get the restored file"
     );
-    assert!(moved.join("secrets/dnssec/key").exists());
+    assert!(moved.join("secrets/tsig/key").exists());
     assert!(
         !moved.join("generations/1/blocking.toml").exists(),
         "the root that was opened was not swept"
@@ -1369,7 +1365,7 @@ fn a_manifest_whose_flag_contradicts_the_layout_is_refused() {
     let archive = dir.path().join("backup.tar.gz");
     let backed = write(&what, &archive).unwrap();
     for (name, flag) in [
-        ("secrets/dnssec/key", false),
+        ("secrets/tsig/key", false),
         ("generations/1/server.toml", true),
     ] {
         let mut manifest = backed.manifest.clone();
@@ -1451,7 +1447,7 @@ fn a_secret_directory_is_swept_only_where_the_archive_opens_it() {
     let (dir, what) = a_server();
     let archive = dir.path().join("backup.tar.gz");
     write(&what, &archive).unwrap();
-    let other = what.state_root.join("secrets/dnssec/other");
+    let other = what.state_root.join("secrets/tsig/other");
 
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("key"), "another key").unwrap();
@@ -1473,7 +1469,7 @@ fn a_secret_directory_is_swept_only_where_the_archive_opens_it() {
         !other.exists(),
         "a secret directory the archive lacks stayed"
     );
-    assert!(what.state_root.join("secrets/dnssec/key").exists());
+    assert!(what.state_root.join("secrets/tsig/key").exists());
 }
 
 /// The root's trust anchor file belongs to the machine, so the archive does not carry it and a
@@ -1996,7 +1992,7 @@ fn a_restored_secret_is_owner_only() {
     let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
     placed(&staged, &what.state_root).unwrap();
 
-    let mode = std::fs::metadata(what.state_root.join("secrets/dnssec/key"))
+    let mode = std::fs::metadata(what.state_root.join("secrets/tsig/key"))
         .unwrap()
         .permissions()
         .mode();
@@ -2899,14 +2895,10 @@ fn a_backup_refuses_a_secret_of_the_reserved_form() {
         let archive = dir.path().join("backup.tar.gz");
         write(&what, &archive).unwrap();
         let before = std::fs::read(&archive).unwrap();
-        std::fs::write(
-            what.state_root.join("secrets/dnssec").join(name),
-            "a bundle",
-        )
-        .unwrap();
+        std::fs::write(what.state_root.join("secrets/tsig").join(name), "a bundle").unwrap();
         let refused = write(&what, &archive).unwrap_err().to_string();
         assert!(
-            refused.contains(&format!("secrets/dnssec/{name}"))
+            refused.contains(&format!("secrets/tsig/{name}"))
                 && refused.contains(last::RESERVED_IN_A_BACKUP),
             "{name}: {refused}"
         );

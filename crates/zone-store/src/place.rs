@@ -291,6 +291,34 @@ pub(super) fn zone_to_change(
     }
 }
 
+/// The directory of the zone `id` under `zones` with the names in it that `listed` gives, for the
+/// delete of a restore. It opens as [`zone_to_change`] opens it, and a refusal stands where there is
+/// a name to delete. Where there is none, a mount gives `None`, as a delete never crossed it. With
+/// no `openat2`, the directory of the plain open comes with no name, so the caller syncs it: a run
+/// before, which had `openat2`, can have deleted there and stopped before its sync.
+pub(super) fn zone_to_sweep(
+    zones: &Directory,
+    id: &str,
+    listed: impl Fn(&Directory) -> Result<Vec<String>, PlaceError>,
+) -> Result<Option<(Directory, Vec<String>)>, PlaceError> {
+    let refused = match zones.beneath(id) {
+        Err(refused @ (PlaceError::MountPoint(_) | PlaceError::NoBeneath(_))) => refused,
+        opened => {
+            return opened?
+                .map(|directory| listed(&directory).map(|names| (directory, names)))
+                .transpose();
+        }
+    };
+    let Some(look) = zones.below(id)? else {
+        return Ok(None);
+    };
+    match (listed(&look)?, &refused) {
+        (names, PlaceError::NoBeneath(_)) if names.is_empty() => Ok(Some((look, names))),
+        (names, _) if names.is_empty() => Ok(None),
+        _ => Err(refused),
+    }
+}
+
 /// The mount at the directory of the zone `id`, where one stands: an open beneath `zones` that
 /// meets it, or on a system with no `openat2` a directory on another device than `zones`. `None`
 /// where none is found, or where the directory, `zones` or the state root is not there.
@@ -366,7 +394,7 @@ impl Directory {
     /// The directory `name` in this one, never through a link. `None` where it is not there.
     pub(super) fn below(&self, name: &str) -> Result<Option<Self>, PlaceError> {
         let path = self.path_of(name);
-        match rustix::fs::openat(&self.held, name, BELOW, Mode::empty()) {
+        match rustix::fs::openat(&self.held, hooks::found(name), BELOW, Mode::empty()) {
             Ok(held) => Ok(Some(Self { held, path })),
             Err(Errno::NOENT) => Ok(None),
             // A link with `O_NOFOLLOW` and `O_DIRECTORY` gives `ELOOP` or `ENOTDIR` by platform,
@@ -387,7 +415,7 @@ impl Directory {
         let path = self.path_of(name);
         let opened = match hooks::beneath(name) {
             Some(errno) => Err(errno),
-            None => open_beneath(&self.held, name),
+            None => open_beneath(&self.held, hooks::found(name)),
         };
         match opened {
             Ok(held) => Ok(Some(Self { held, path })),
@@ -449,12 +477,15 @@ impl Directory {
     }
 
     /// What `name` is in this directory, with no link followed, or `None` where nothing stands
-    /// there. A look that fails for another reason is an error: it does not say that nothing is
-    /// there.
+    /// there. The file system finds it, so a directory that folds case finds it in any spelling. A
+    /// look that fails for another reason is an error: it does not say that nothing is there.
     pub(crate) fn look(&self, name: &str) -> Result<Option<FileType>, PlaceError> {
         let looked = match hooks::look(name) {
             Some(errno) => Err(errno),
-            None => rustix::fs::statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW),
+            None => {
+                let found = hooks::found(name);
+                rustix::fs::statat(&self.held, found, AtFlags::SYMLINK_NOFOLLOW)
+            }
         };
         match looked {
             Ok(stat) => Ok(Some(FileType::from_raw_mode(stat.st_mode))),
@@ -465,7 +496,7 @@ impl Directory {
 
     /// What `name` is in this directory, with no link followed, where a look can say.
     fn kind(&self, name: &str) -> Option<FileType> {
-        rustix::fs::statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW)
+        rustix::fs::statat(&self.held, hooks::found(name), AtFlags::SYMLINK_NOFOLLOW)
             .ok()
             .map(|stat| FileType::from_raw_mode(stat.st_mode))
     }
@@ -750,7 +781,7 @@ impl Directory {
     /// Delete the file `name` from this directory, with no sync. Whether it was there. A directory
     /// at its name is [`PlaceError::Directory`], and stays.
     pub(super) fn remove(&self, name: &str) -> Result<bool, PlaceError> {
-        match rustix::fs::unlinkat(&self.held, name, AtFlags::empty()) {
+        match rustix::fs::unlinkat(&self.held, hooks::found(name), AtFlags::empty()) {
             Ok(()) => Ok(true),
             Err(Errno::NOENT) => Ok(false),
             Err(Errno::ISDIR | Errno::PERM) if self.kind(name) == Some(FileType::Directory) => {
@@ -880,7 +911,7 @@ fn io(path: PathBuf, errno: Errno) -> PlaceError {
     }
 }
 
-/// Outside the tests of this crate, no look or open runs a hook, no open beneath gives an errno of
+/// Outside the tests of this crate, no name finds another, no look or open runs a hook, no open beneath gives an errno of
 /// a test, and no write, rename or sync of a directory fails for a test.
 #[cfg(not(test))]
 mod hooks {
@@ -889,6 +920,11 @@ mod hooks {
     #[inline(always)]
     pub(super) fn beneath(_: &str) -> Option<rustix::io::Errno> {
         None
+    }
+
+    #[inline(always)]
+    pub(super) fn found(name: &str) -> &str {
+        name
     }
 
     #[inline(always)]
@@ -979,6 +1015,18 @@ pub(super) mod hooks {
         /// How many bodies of a file of this thread were decoded.
         pub(in super::super) static BODIES: std::cell::Cell<usize> =
             const { std::cell::Cell::new(0) };
+        /// A name with the name on the disk that a look, an open or a delete of it finds, as in a
+        /// directory that folds case.
+        pub(in super::super) static FOUND: std::cell::Cell<Option<(&'static str, &'static str)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// The name on the disk that `name` finds.
+    pub(super) fn found(name: &str) -> &str {
+        match FOUND.with(std::cell::Cell::get) {
+            Some((at, listed)) if at == name => listed,
+            _ => name,
+        }
     }
 
     /// What a test does with each path that was synced.

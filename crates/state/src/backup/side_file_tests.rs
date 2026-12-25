@@ -78,7 +78,7 @@ fn a_side_file_named_in_the_manifest_is_refused() {
         "other.sqlite-journal",
         "CONTROL.SQLITE-WAL",
         "witness-copy/other.sqlite-wal",
-        "secrets/dnssec/zones.sqlite-journal",
+        "secrets/tsig/zones.sqlite-journal",
     ] {
         for front in [true, false] {
             let mut manifest = backed.manifest.clone();
@@ -452,7 +452,7 @@ fn a_name_outside_ascii_where_a_database_opens_is_refused() {
             "{name}: {error}"
         );
     }
-    let error = check_path(Path::new("secrets/dnssec/k\u{e9}y")).expect_err("a deeper part");
+    let error = check_path(Path::new("secrets/tsig/k\u{e9}y")).expect_err("a deeper part");
     assert!(
         refusal(&error).contains("holds a part outside ASCII"),
         "{error}"
@@ -531,8 +531,8 @@ fn a_side_file_that_is_no_file_blocks_the_restore_and_is_named() {
     );
 }
 
-/// A link whose spelling differs from the path of the manifest, `state/secrets/DNSSEC` beside the
-/// listed `secrets/dnssec/key`, and a link that the manifest never names, are each refused: on a
+/// A link whose spelling differs from the path of the manifest, `state/secrets/TSIG` beside the
+/// listed `secrets/tsig/key`, and a link that the manifest never names, are each refused: on a
 /// volume that ignores case the first stands for the listed directory, and the restore would write
 /// the opened secret through it. The bytes outside stay as they are. Break: refuse
 /// a link only where its exact path is an ancestor of a listed file, as before, and both stage.
@@ -546,7 +546,7 @@ fn every_link_in_the_archive_is_refused() {
     std::fs::write(outside.join("key"), b"bytes of another file").unwrap();
     let crafted = dir.path().join("crafted.tar.gz");
     for (name, shown) in [
-        ("state/secrets/DNSSEC", "secrets/DNSSEC"),
+        ("state/secrets/TSIG", "secrets/TSIG"),
         ("state/generations/elsewhere", "generations/elsewhere"),
     ] {
         with_unlisted(&archive, &crafted, a_link(name, &outside));

@@ -8,8 +8,8 @@ use crate::cli::tests::adopted;
 #[test]
 fn a_backup_with_secrets_needs_a_passphrase() {
     let (dir, roots) = adopted();
-    std::fs::create_dir_all(roots.state.path.join("secrets/dnssec")).unwrap();
-    std::fs::write(roots.state.path.join("secrets/dnssec/key"), "a key").unwrap();
+    std::fs::create_dir_all(roots.state.path.join("secrets/tsig")).unwrap();
+    std::fs::write(roots.state.path.join("secrets/tsig/key"), "a key").unwrap();
     let archive = dir.path().join("backup.tar.gz");
 
     let problem = backup(&roots, Some(archive.clone()), false, None, "0.1.0")

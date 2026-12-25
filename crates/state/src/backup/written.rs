@@ -118,6 +118,7 @@ fn written(
     let sealed = what.passphrase.is_some();
     tree::sizes(
         &what.state_root,
+        &what.carry,
         with_wal(&what.state_root),
         sealed,
         telemetry,

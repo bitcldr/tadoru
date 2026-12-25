@@ -302,17 +302,10 @@ pub(super) fn checked(
             over.shown()
         )));
     }
-    if let Some(directory) = state::backup::takeover::secrets_left(staged, pinned)
-        .map_err(|error| refused(error.to_string()))?
-    {
-        return Err(refused(format!(
-            "{} holds files that the restore of {} may have put there, and this archive does not \
-             replace them, so they would stay beside its files. Move {} out of the state root with \
-             the server stopped, keep it until the restore checks out, and run this again",
-            directory.display(),
-            over.shown(),
-            directory.display()
-        )));
+    let left = state::backup::takeover::secrets_left(staged, pinned)
+        .map_err(|error| refused(error.to_string()))?;
+    if !left.is_empty() {
+        return Err(refused(secrets_left_said(&left, &over.shown())));
     }
     let marker = state::publish::pending_in(pinned.descriptor(), pinned.path())
         .map_err(|error| refused(error.to_string()))?;
@@ -360,4 +353,26 @@ pub(super) fn unfinished_refusal(error: &state::publish::PublishError) -> String
              restore here finishes. Run this again."
         ),
     }
+}
+
+/// Why a run that replaces the restore of `other` stops at `left`, the entries of the secrets that
+/// would stay beside the files of its archive. The words name only these, and never `secrets/` as a
+/// whole: the keys of the signed zones are there, and a move of them stops the signing.
+fn secrets_left_said(left: &[std::path::PathBuf], other: &str) -> String {
+    let (it, holds) = match left.len() {
+        1 => ("it", "is or holds a file"),
+        _ => ("them", "are or hold files"),
+    };
+    let named = left
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{named} {holds} that the restore of {other} may have put there, and this archive does not \
+         replace {it}, so {it2} would stay beside its files. Move {it} out of the state root with \
+         the server stopped, and move nothing else: the keys of the signed zones in secrets/dnssec \
+         must stay in place. Keep {it} until the restore checks out, and run this again",
+        it2 = if left.len() == 1 { "it" } else { "they" },
+    )
 }

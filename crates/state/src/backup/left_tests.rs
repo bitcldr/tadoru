@@ -68,7 +68,7 @@ fn literal_mode(relative: &Path) -> u32 {
 /// drop the test of `left_in_archive` in `placed`, and the sealed key is `Placed`; (b) drop the
 /// test of an owned directory in `left_at`, and the file the archive lacks stays; (c) drop the
 /// rule of the side effects, and `generations/1/server.toml` is `Placed`; (d) put the rule of
-/// `Removed` before the rule of the kind, and the link and the directory in `secrets/dnssec` are
+/// `Removed` before the rule of the kind, and the link and the directory in `secrets/tsig` are
 /// `Removed`.
 #[test]
 fn left_at_says_what_a_real_restore_leaves() {
@@ -76,26 +76,26 @@ fn left_at_says_what_a_real_restore_leaves() {
     let root = what.state_root.clone();
     let archive = dir.path().join("backup.tar.gz");
     write(&what, &archive).unwrap();
-    std::fs::write(root.join("secrets/dnssec/key"), "a newer key").unwrap();
-    std::fs::write(root.join("secrets/dnssec/other"), "a key the archive lacks").unwrap();
-    std::fs::create_dir_all(root.join("secrets/dnssec/dir")).unwrap();
-    std::os::unix::fs::symlink("key", root.join("secrets/dnssec/link")).unwrap();
+    std::fs::write(root.join("secrets/tsig/key"), "a newer key").unwrap();
+    std::fs::write(root.join("secrets/tsig/other"), "a key the archive lacks").unwrap();
+    std::fs::create_dir_all(root.join("secrets/tsig/dir")).unwrap();
+    std::os::unix::fs::symlink("key", root.join("secrets/tsig/link")).unwrap();
     std::os::unix::fs::symlink("/", root.join("secrets/away")).unwrap();
     std::fs::create_dir_all(root.join("pki")).unwrap();
     std::fs::write(root.join("pki/server.p12"), "a bundle").unwrap();
 
     let cases: [(&str, Left); 14] = [
         (
-            "secrets/dnssec/key",
+            "secrets/tsig/key",
             Left::Placed {
                 staged: PathBuf::new(),
                 mode: 0o600,
             },
         ),
-        ("secrets/dnssec/other", Left::Removed),
-        ("secrets/dnssec/gone", Left::Removed),
-        ("secrets/dnssec/dir", Left::Unknown(Why::NotAFile)),
-        ("secrets/dnssec/link", Left::Unknown(Why::NotAFile)),
+        ("secrets/tsig/other", Left::Removed),
+        ("secrets/tsig/gone", Left::Removed),
+        ("secrets/tsig/dir", Left::Unknown(Why::NotAFile)),
+        ("secrets/tsig/link", Left::Unknown(Why::NotAFile)),
         ("secrets/away/x", Left::Unknown(Why::NotAFile)),
         ("pki/server.p12", Left::Stays),
         ("zones/x.p12", Left::Stays),
@@ -138,9 +138,9 @@ fn left_at_says_what_a_real_restore_leaves() {
         );
     }
 
-    std::fs::write(root.join("secrets/dnssec/key"), "a newer key").unwrap();
+    std::fs::write(root.join("secrets/tsig/key"), "a newer key").unwrap();
     let sealed = stage(&archive, "0.1.0", None).unwrap();
-    let key = Path::new("secrets/dnssec/key");
+    let key = Path::new("secrets/tsig/key");
     assert_eq!(left_at(&sealed, &pinned, key), Left::Stays);
     put_placed(&sealed, &root).unwrap();
     assert_eq!(std::fs::read(root.join(key)).unwrap(), b"a newer key");
@@ -196,7 +196,7 @@ impl Draws {
 /// directories that a restore owns.
 const DIRECTORIES: [&str; 8] = [
     "generations/1",
-    "secrets/dnssec",
+    "secrets/tsig",
     "secrets/node",
     "pki",
     "pki/inner",
@@ -250,7 +250,7 @@ fn left_at_agrees_with_a_real_restore_over_random_trees() {
         }
         let count = draws.next() % 6;
         paths.extend(random_files(&mut draws, &root, count));
-        paths.insert(PathBuf::from("secrets/dnssec/key"));
+        paths.insert(PathBuf::from("secrets/tsig/key"));
 
         let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
         let pinned = PinnedRoot::open(&root).unwrap();

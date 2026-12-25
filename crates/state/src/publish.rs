@@ -46,13 +46,14 @@ mod tests;
 
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use hooks::{
-    ACTS_OF_A_PUBLICATION, stop_after_act, stop_after_the_marker, stop_after_the_move_of_the_file,
+    ACTS_OF_A_PUBLICATION, fail_next_meeting, stop_after_act, stop_after_the_marker,
+    stop_after_the_move_of_the_file,
 };
 pub use marker::{Marker, asides_with_no_file};
 pub use recovery::{AtStart, Finished, at_start, clear_staged, finish, finishes};
 pub use restore::{
-    OverFinished, PendingReport, RestoreFinished, Seen, finish_restore, finish_restore_over,
-    pending_report, restore_marker_seen,
+    Met, OverFinished, PendingReport, RestoreFinished, Seen, finish_restore, finish_restore_over,
+    pending_report, restore_marker_met, restore_marker_seen,
 };
 
 /// The name of the new file of a start, for a first start or a loss, and of a salvage.
@@ -583,7 +584,7 @@ fn disk(doing: &'static str, path: &Path, error: std::io::Error) -> PublishError
 }
 
 /// A build without the hooks of the tests has their fallbacks: no sync fails, no act stops the
-/// steps, and each change of a mode runs.
+/// steps, and each change of a mode and each read of a marker runs.
 #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
 mod hooks {
     use std::path::Path;
@@ -602,6 +603,11 @@ mod hooks {
 
     #[inline(always)]
     pub(super) fn narrowing(_: &Path) -> Result<(), PublishError> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn meeting(_: &Path) -> Result<(), PublishError> {
         Ok(())
     }
 }

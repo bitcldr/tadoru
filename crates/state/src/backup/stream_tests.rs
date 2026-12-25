@@ -425,16 +425,20 @@ fn the_walk_of_the_stage_takes_no_file_of_a_left_out_revision() {
 fn the_sweep_drops_the_left_out_revision_alone() {
     let mut listed = files();
     listed.push(("telemetry.sqlite", b"the query log of an older build"));
-    listed.push(("secrets/dnssec/key", b"sealed"));
+    listed.push(("secrets/tsig/key", b"sealed"));
     let mut manifest = listing(&listed);
     for entry in &mut manifest.entries {
         entry.encrypted = entry.path.starts_with("secrets");
     }
     let (staged_with, _, dir) = staged(&manifest, &entries_of(&listed), Leave::Clashing);
     let staged_with = staged_with.unwrap();
-    assert_eq!(staged_with.sealed, [PathBuf::from("secrets/dnssec/key")]);
-    let sweep = Sweep::of(&staged_with, &dir.path().join("state"));
-    assert!(sweep.keeps(Path::new("secrets/dnssec/key")));
+    assert_eq!(staged_with.sealed, [PathBuf::from("secrets/tsig/key")]);
+    let sweep = Sweep::of(
+        &staged_with,
+        &dir.path().join("state"),
+        super::keys::OnDisk::default(),
+    );
+    assert!(sweep.keeps(Path::new("secrets/tsig/key")));
     assert!(sweep.keeps(Path::new("telemetry.sqlite")));
     assert!(!sweep.keeps(Path::new("generations/2")));
     assert!(sweep.keeps(Path::new("generations/20")));

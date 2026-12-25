@@ -561,15 +561,21 @@ The copy of a secondary zone is never in the archive, and neither is the copy of
 It is `secondary.zone` in the directory of the zone under `zones/` of the state root. Its check
 `secondary.checked` is not in the archive either, nor `secondary.zone.damaged`, which a start set aside, nor a temporary file of the first
 two. A copy holds serials that this node served, which the serial witness of the archive never saw.
+`signed.next`, the next signed version of a zone, is not in the archive either, nor its temporary
+file. After a restore, nothing says that this version is good to serve.
 So a restore with `--yes` deletes each of these files, in the directory of every zone, under its
 mark and at each run:
 
 - It deletes them through the state root that it opened. It follows no link, and it crosses no
-  mount point at the directory of a zone. `zones` itself can be a mount.
+  mount point at the directory of a zone. A server runs with `zones` on a mount, but a restore
+  refuses each mount point below the state root, `zones` too, as
+  [The supported setup](#the-supported-setup) says.
 - It moves a directory at one of the names aside, as `<name>.aside`.
 - The preview names each file in `this deletes`.
-- Where `zones` does not read, such as a link, it refuses before it replaces anything, and the
+- Where `zones` or the directory of a zone does not read, such as a link at `zones`, it refuses before it replaces anything, and the
   preview names the cause.
+- A run that only finishes the publication of a new state file deletes them too, before the finish.
+  Its preview names them.
 - Where the delete fails or stops, its mark stays, and a start refuses. Run the same archive again,
   which deletes the rest.
 
@@ -577,6 +583,25 @@ After the restore, each secondary zone serves nothing until it transfers again f
 The local root has no copy either. Where the server walks from the root, the walk asks the root
 servers until the local root transfers again. The preview and the run name each secondary zone and
 the local root.
+
+`signed.zone`, the signed version of a zone, is not in the archive. A restore keeps the file of this
+machine and does not serve it. The preview names each one that stays. A link or a directory at that
+name stays too, and the preview says what it is. This list refuses no restore: where only the look at
+a `signed.zone` fails, a warning says so, and the restore goes on.
+
+A restore refuses an archive that names a file under `zones/`, in any case, because no backup writes
+one. It also refuses an archive that names a file under `secrets/dnssec/`, the directory for the keys
+of signed zones. No backup writes these keys yet. A restore leaves the keys of this machine as they
+are, also where it replaces the other secrets. Where that directory does not read, a backup and a
+restore still work.
+
+Change nothing below `secrets/` while a restore runs. A key that you move there in that time can be
+lost.
+
+A backup of an older version can hold a file under `secrets/dnssec/` that a person put there. This
+version refuses such an archive. To get its other files back, restore it with the version that wrote
+it, into a new and empty state root and config root. Then move `secrets/dnssec/` out of that state
+root, and make a new backup.
 
 Each refusal of a name of the machine covers two things. One is a name of the manifest. The other is
 a file that an archive unpacks and that its manifest does not list.
@@ -639,9 +664,10 @@ there.
 
 ## The passphrase
 
-A passphrase encrypts the secrets. Give one, and the signing keys, the node key and the
-credentials database travel encrypted. Leave it out, and a state root holding signing keys
-is refused, so those never leave in the clear.
+A passphrase encrypts the secrets. Give one, and the TSIG keys, the node key and the credentials
+database travel encrypted. Leave it out, and a state root that holds secrets is refused, so those
+never leave in the clear. The keys of signed zones, in `secrets/dnssec/`, are not in the archive.
+Keep a copy of them yourself.
 
 A server that gets its certificate through ACME holds the key of its account and the key of its
 certificate under `pki/acme/`. The server writes the account key when it starts its first order,
@@ -1111,8 +1137,10 @@ nothing changed where no restore stands unfinished, where the restore that stand
 archive, and where a copy of the archive of that mark lies in the state root or the config root,
 since the run could delete it. Move such a copy out of both roots first. Under the lock it refuses,
 with nothing replaced, where it would leave a file of this archive sealed, where the archive carries
-no accounts or no ledger, and where a directory of the secrets holds a file that the other restore
-may have put there and that this archive does not replace. Each refusal says what to do next.
+no accounts or no ledger, and where the secrets hold a file that the other restore may have put
+there and that this archive does not replace. Each refusal says what to do next. The last one names
+each file or directory to move out of the state root. Move only those. Leave `secrets/dnssec/`, the
+keys of the signed zones, in place.
 
 A publication of a new state file that the other restore left between its steps is finished
 first, and with `--yes` the list of the redactions comes after it. Where the archive places the
@@ -1228,7 +1256,12 @@ The check has limits:
 - It reads the mounts of its own mount namespace. Run the restore in the mount namespace of the
   server. A unit with bind paths of its own runs the server in another one.
 - On Linux it needs a kernel of 5.8 or later, which gives the mount ID of an open directory.
-- A mount made after its last check is not seen. Make no mount under a root while a restore runs.
+- A mount made after its last check is not seen. Make no mount under a root while a restore runs. A
+  restore can delete the files below such a mount, also the signing keys of another directory.
+  With no `openat2`, it can sync the directory of such a mount in place of the one of a zone, so a delete
+  there can come back after a power loss.
+- A directory under `zones/` that a folding file system takes for the directory of a zone, but whose
+  name differs in more than case, such as by an invisible character, is not found, and its files stay.
 - A FUSE file system that mirrors a root has a device of its own, and is not seen.
 - A directory inside a root that folds case of its own, as `chattr +F` makes on ext4, passes the
   check. The check of the PKCS #12 file reads that flag on the directories of the file and of its

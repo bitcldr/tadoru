@@ -15,8 +15,15 @@ use crate::cli::restore::{deletion_lines, restore, restore_reporting};
 const ZONES: [&str; 2] = ["home-arpa", "lab-test"];
 
 /// The files of a copy that stand in the directory of each zone of [`ZONES`] after the backup, as
-/// a run of a secondary leaves them: the copy, its check, a damaged copy and a temporary file.
-const FILES: [&str; 4] = [COPY, CHECKED, DAMAGED, ".secondary.zone.77.1.tmp"];
+/// a run of a secondary leaves them: the copy, its check, a damaged copy and a temporary file. Then
+/// the next signed version of a primary.
+const FILES: [&str; 5] = [
+    COPY,
+    CHECKED,
+    DAMAGED,
+    ".secondary.zone.77.1.tmp",
+    "signed.next",
+];
 
 /// A node that served `home.arpa` through one start, its archive, and then the files of a copy in
 /// the directories of [`ZONES`], which no archive holds. The paths of those files.
@@ -92,6 +99,54 @@ fn a_restore_deletes_the_copies_that_its_preview_names() {
     assert_eq!(names_of_zone(&roots, "home-arpa"), kept);
     assert!(names_of_zone(&roots, "lab-test").is_empty());
     super::witness_commands::a_start(&roots);
+}
+
+/// The lines of a restore name a signed version of a zone, a link and a directory at that name,
+/// each as what it is. A directory of a zone that does not read is a warning and no refusal. The run
+/// keeps each octet, also those of the target of the link. Break: call every entry a version.
+#[test]
+fn a_restore_keeps_a_signed_version_and_says_so() {
+    let (dir, roots, archive, _) = copied();
+    let zones = roots.state.path.join("zones");
+    let signed = zones.join("home-arpa/signed.zone");
+    std::fs::write(&signed, "a signed version\n").unwrap();
+    let target = dir.path().join("target");
+    std::fs::write(&target, "another file\n").unwrap();
+    let link = zones.join("lab-test/signed.zone");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+    let lines = deletion_lines(&staged, &roots.state.path, None).unwrap();
+    drop(staged);
+    let named: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("signed.zone"))
+        .collect();
+    let said = [
+        format!("{} stays. It is a signed version", signed.display()),
+        format!("{} stays. It is a symbolic link", link.display()),
+    ];
+    assert_eq!(named.len(), said.len(), "{lines:#?}");
+    for (line, said) in named.iter().zip(&said) {
+        assert!(line.starts_with(said), "{lines:#?}");
+    }
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    assert_eq!(std::fs::read(&signed).unwrap(), b"a signed version\n");
+    assert!(link.is_symlink());
+    assert_eq!(std::fs::read(&target).unwrap(), b"another file\n");
+}
+
+/// A `zones` that does not read gives a warning in the lines of the kept versions, not a refusal.
+/// Break: drop what does not read.
+#[test]
+fn a_kept_version_that_does_not_read_is_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("/nowhere", dir.path().join("zones")).unwrap();
+    let lines = crate::cli::restore_zones::kept_signed_lines(dir.path());
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert!(
+        lines[0].starts_with("warning: this restore cannot say which signed versions"),
+        "{lines:#?}"
+    );
 }
 
 /// A restore cut short after its mark or before the delete of the copies leaves every file, and

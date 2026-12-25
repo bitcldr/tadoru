@@ -13,6 +13,9 @@ pub(in crate::backup) mod sweep {
     pub(in crate::backup) fn listed(_: &Path) {}
 
     #[inline(always)]
+    pub(in crate::backup) fn judged(_: &Path) {}
+
+    #[inline(always)]
     pub(in crate::backup) fn removed(_: &Path) -> Result<(), crate::error::StoreError> {
         Ok(())
     }
@@ -34,6 +37,11 @@ pub(in crate::backup) mod sweep {
 
     #[inline(always)]
     pub(in crate::backup) fn staging_asked(_: u64) {}
+
+    #[inline(always)]
+    pub(in crate::backup) fn keys_name(name: &'static str) -> &'static str {
+        name
+    }
 }
 
 /// The points where a test of another crate stops the files of a restore, as a crash would there:
@@ -161,13 +169,31 @@ pub(crate) mod sweep {
 
     thread_local! {
         pub(crate) static LISTED: RefCell<Option<Listed>> = RefCell::new(None);
+        /// What a test does after a walk judged an entry by its name, before it opens it.
+        pub(crate) static JUDGED: RefCell<Option<Listed>> = RefCell::new(None);
         pub(crate) static WRITING: RefCell<Option<Listed>> = RefCell::new(None);
         pub(crate) static FAIL_AFTER: RefCell<Option<usize>> = const { RefCell::new(None) };
         pub(crate) static FLUSHED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+        /// The name that a look for the directory of the keys of the signed zones finds, as a
+        /// directory that folds case finds one that it lists in another spelling.
+        pub(crate) static KEYS_NAME: std::cell::Cell<Option<&'static str>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    pub(in crate::backup) fn keys_name(name: &'static str) -> &'static str {
+        KEYS_NAME.with(std::cell::Cell::get).unwrap_or(name)
     }
 
     pub(in crate::backup) fn listed(relative: &Path) {
         LISTED.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(relative);
+            }
+        });
+    }
+
+    pub(in crate::backup) fn judged(relative: &Path) {
+        JUDGED.with(|hook| {
             if let Some(hook) = hook.borrow_mut().as_mut() {
                 hook(relative);
             }

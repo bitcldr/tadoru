@@ -24,11 +24,17 @@ fn seeded(top: &Path) -> (PathBuf, Vec<PathBuf>) {
         (&corp, DAMAGED),
         (&corp, ".secondary.zone.12.3.tmp"),
         (&corp, ".secondary.checked.12.4.tmp"),
+        (&corp, NEXT),
+        (&corp, ".signed.next.12.5.tmp"),
+        (&corp, COMMITTED),
+        (&corp, "signed.zone.damaged"),
+        (&corp, "signed.next.foreign"),
         (&corp, "journal"),
         (&corp, "stub.zone"),
         (&lab, COPY),
         (&zones.join("not an id"), COPY),
         (&top.join("outside"), COPY),
+        (&top.join("outside"), COMMITTED),
     ] {
         std::fs::write(directory.join(name), name).unwrap();
     }
@@ -37,9 +43,11 @@ fn seeded(top: &Path) -> (PathBuf, Vec<PathBuf>) {
     let deleted = [
         ".secondary.checked.12.4.tmp",
         ".secondary.zone.12.3.tmp",
+        ".signed.next.12.5.tmp",
         CHECKED,
         COPY,
         DAMAGED,
+        NEXT,
     ]
     .iter()
     .map(|name| corp.join(name))
@@ -64,8 +72,9 @@ fn names_in(directory: &Path) -> Vec<String> {
     names
 }
 
-/// The delete of a restore takes every file of a secondary of every zone: the copy, its check,
-/// the damaged copy and the temporary files. It keeps the journal, the stub, a directory set aside,
+/// The delete of a restore takes every file of a secondary of every zone, the copy, its check, the
+/// damaged copy and the temporary files, and the next signed version with its temporary file. It
+/// keeps the signed version, its damaged copy, the journal, the stub, a directory set aside,
 /// a name that is no id and the target of a link at the name of a zone. The listing of the preview
 /// names exactly what the delete removes, and a run again finds nothing. Break: leave
 /// `secondary.zone.damaged` out of the delete, and the listing and the delete disagree.
@@ -78,13 +87,157 @@ fn a_restore_deletes_every_file_of_a_secondary_and_keeps_the_rest() {
     let zones = root.join(crate::zones::DIR);
     assert_eq!(
         names_in(&zones.join("corp")),
-        ["journal", "secondary.checked.aside", "stub.zone"]
+        [
+            "journal",
+            "secondary.checked.aside",
+            "signed.next.foreign",
+            COMMITTED,
+            "signed.zone.damaged",
+            "stub.zone"
+        ]
     );
     assert!(names_in(&zones.join("lab")).is_empty());
     assert_eq!(names_in(&zones.join("not an id")), [COPY]);
-    assert_eq!(names_in(&top.path().join("outside")), [COPY]);
+    assert_eq!(names_in(&top.path().join("outside")), [COPY, COMMITTED]);
     assert!(restore_deletes(&root).unwrap().is_empty());
     assert!(removed(&root).unwrap().is_empty());
+}
+
+/// What [`kept_signed`] lists under `root`: each path, with what stands there where it is no file.
+fn kept(root: &Path) -> Vec<(PathBuf, Option<&'static str>)> {
+    kept_signed(root)
+        .into_iter()
+        .map(|kept| match kept {
+            KeptSigned::File(path) => (path, None),
+            KeptSigned::Other(path, what) => (path, Some(what)),
+            KeptSigned::Unread(error) => panic!("{error}"),
+        })
+        .collect()
+}
+
+/// The listing of the signed versions that a restore keeps names the `signed.zone` of each zone,
+/// before and after the delete, and nothing where no `zones` stands. The target of a link at the
+/// name of a zone is not one. A link and a directory at the name are named as what they are, and
+/// the target of the link stays as it is. Breaks: list the names that the delete takes; call every
+/// entry a file.
+#[test]
+fn the_signed_versions_that_a_restore_keeps_are_listed() {
+    let top = tempfile::tempdir().unwrap();
+    assert!(kept(top.path()).is_empty());
+    let (root, _) = seeded(top.path());
+    let zones = root.join(crate::zones::DIR);
+    let target = top.path().join("outside").join(COMMITTED);
+    std::os::unix::fs::symlink(&target, zones.join("lab").join(COMMITTED)).unwrap();
+    std::fs::create_dir_all(zones.join("mid").join(COMMITTED)).unwrap();
+    let expected = [
+        (zones.join("corp").join(COMMITTED), None),
+        (zones.join("lab").join(COMMITTED), Some("a symbolic link")),
+        (zones.join("mid").join(COMMITTED), Some("a directory")),
+    ];
+    assert_eq!(kept(&root), expected);
+    removed(&root).unwrap();
+    assert_eq!(kept(&root), expected);
+    assert_eq!(std::fs::read(&target).unwrap(), COMMITTED.as_bytes());
+}
+
+/// The listing of the kept versions reads alone: with no `openat2` and with a mount at the zone,
+/// it names the file where nothing is to delete, and the delete finds nothing to refuse. Where a
+/// `signed.next` stands there too, the delete still refuses. A `zones` that does not read is one
+/// entry of the listing and no refusal. Break: open the zone of the listing as a delete opens it.
+#[test]
+fn a_listing_of_the_kept_versions_refuses_nothing() {
+    use super::place::hooks::BENEATH;
+    use rustix::io::Errno;
+    let top = tempfile::tempdir().unwrap();
+    let root = top.path().join("state");
+    let corp = root.join("zones/corp");
+    std::fs::create_dir_all(&corp).unwrap();
+    std::fs::write(corp.join(COMMITTED), COMMITTED).unwrap();
+    let refusing =
+        |errno| BENEATH.with(|next| *next.borrow_mut() = Some((String::from("corp"), errno)));
+    for errno in [Errno::NOSYS, Errno::PERM, Errno::XDEV] {
+        refusing(errno);
+        assert_eq!(kept(&root), [(corp.join(COMMITTED), None)], "{errno}");
+        assert!(restore_deletes(&root).unwrap().is_empty(), "{errno}");
+        std::fs::write(corp.join(NEXT), NEXT).unwrap();
+        refusing(errno);
+        assert_eq!(kept(&root), [(corp.join(COMMITTED), None)], "{errno}");
+        restore_deletes(&root).unwrap_err();
+        std::fs::remove_file(corp.join(NEXT)).unwrap();
+    }
+    let elsewhere = top.path().join("elsewhere");
+    std::fs::rename(root.join("zones"), &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, root.join("zones")).unwrap();
+    assert!(matches!(
+        kept_signed(&root).as_slice(),
+        [KeptSigned::Unread(PlaceError::DirectoryLink(_))]
+    ));
+}
+
+/// The files of a restore are known by what their names find on the disk. Where the directory of a
+/// zone folds case, `signed.next` finds a `SIGNED.NEXT`, which the preview names and the delete
+/// removes, and `signed.zone` finds a `SIGNED.ZONE`, which is listed as kept: the hook of the look
+/// stands for that. The control, with no hook: a disk that tells the two apart keeps the file in
+/// upper case, which nothing reads. Break: compare the names of the listing alone.
+#[test]
+fn a_file_of_a_zone_is_known_by_what_its_name_finds() {
+    use super::place::hooks::FOUND;
+    let top = tempfile::tempdir().unwrap();
+    let root = top.path().join("state");
+    let corp = root.join("zones/corp");
+    std::fs::create_dir_all(&corp).unwrap();
+    let upper = [corp.join("SIGNED.NEXT"), corp.join("SIGNED.ZONE")];
+    for path in &upper {
+        std::fs::write(path, "a version").unwrap();
+    }
+    let folds = corp.join(NEXT).exists();
+    if !folds {
+        assert!(restore_deletes(&root).unwrap().is_empty());
+        assert!(kept(&root).is_empty());
+        assert!(removed(&root).unwrap().is_empty());
+        assert!(upper[0].exists());
+    }
+    FOUND.with(|found| found.set(Some((COMMITTED, "SIGNED.ZONE"))));
+    assert_eq!(kept(&root), [(corp.join(COMMITTED), None)]);
+    FOUND.with(|found| found.set(Some((NEXT, "SIGNED.NEXT"))));
+    assert_eq!(restore_deletes(&root).unwrap(), [corp.join(NEXT)]);
+    assert_eq!(removed(&root).unwrap(), [corp.join(NEXT)]);
+    FOUND.with(|found| found.set(None));
+    assert!(!upper[0].exists() && upper[1].exists());
+}
+
+/// The directory of a zone whose name is an id only in lower case is the directory of that id
+/// where `zones` folds case. Where it does not, nothing reads it and it stays. The two names beside
+/// each other give one directory. Break: take the names that are ids as they stand alone.
+#[test]
+fn a_zone_directory_in_upper_case_is_the_zone_where_the_disk_folds_case() {
+    let names = ["CORP", "corp", "Lab", "K\u{212a}", "a b"].map(String::from);
+    let ids: Vec<String> = ids_of(&names)
+        .iter()
+        .map(|id| id.as_str().to_owned())
+        .collect();
+    assert_eq!(ids, ["corp", "kk", "lab"]);
+    let top = tempfile::tempdir().unwrap();
+    let root = top.path().join("state");
+    let upper = root.join("zones/CORP");
+    std::fs::create_dir_all(&upper).unwrap();
+    std::fs::write(upper.join(NEXT), NEXT).unwrap();
+    let folds = root.join("zones/corp").exists();
+    assert_eq!(removed(&root).unwrap().len(), usize::from(folds));
+    assert_eq!(upper.join(NEXT).exists(), !folds);
+
+    // The hook of the open stands for a directory that folds case, in the listing of what goes, the
+    // delete and the listing of what stays.
+    for name in [NEXT, COMMITTED] {
+        std::fs::write(upper.join(name), name).unwrap();
+    }
+    let corp = root.join("zones/corp");
+    super::place::hooks::FOUND.with(|found| found.set(Some(("corp", "CORP"))));
+    assert_eq!(restore_deletes(&root).unwrap(), [corp.join(NEXT)]);
+    assert_eq!(kept(&root), [(corp.join(COMMITTED), None)]);
+    assert_eq!(removed(&root).unwrap(), [corp.join(NEXT)]);
+    super::place::hooks::FOUND.with(|found| found.set(None));
+    assert_eq!(names_in(&upper), [COMMITTED]);
 }
 
 /// A directory at the name of the copy or of the damaged copy moves aside, as no deletion of a
@@ -144,7 +297,7 @@ fn the_delete_goes_through_the_pinned_root() {
     let (target, _) = seeded(other.path());
     std::os::unix::fs::symlink(&target, &root).unwrap();
     let gone = remove_for_restore(held.as_fd(), &root).unwrap();
-    assert_eq!(gone.len(), 6);
+    assert_eq!(gone.len(), 8);
     assert!(names_in(&moved.join("zones/lab")).is_empty());
     assert_eq!(names_in(&target.join("zones/lab")), [COPY]);
     assert!(target.join("zones/corp").join(DAMAGED).exists());
@@ -206,6 +359,39 @@ fn a_run_again_syncs_a_directory_whose_files_went_before() {
         "{error}"
     );
     assert!(removed(&root).unwrap().is_empty());
+}
+
+/// A run again with no `openat2` syncs the directory of a zone with nothing left to delete too: the
+/// run before can have had `openat2`, deleted the one file and stopped before its sync. The sync
+/// that fails keeps the mark, and the run that ends synced that directory. Breaks: pass such a
+/// directory over, and give it back with no sync.
+#[test]
+fn a_run_again_with_no_openat2_syncs_a_directory_with_nothing_to_delete() {
+    use super::place::hooks::{FAIL_SYNC_OF, SYNCED};
+    let top = tempfile::tempdir().unwrap();
+    let root = top.path().join("state");
+    let corp = root.join("zones/corp");
+    std::fs::create_dir_all(&corp).unwrap();
+    std::fs::write(corp.join(NEXT), NEXT).unwrap();
+    fail_next_restore_delete_at(RestoreFault::Sync);
+    removed(&root).unwrap_err();
+    assert!(names_in(&corp).is_empty(), "the file went");
+    // The fault is in the sync of this directory itself.
+    FAIL_SYNC_OF.with(|next| *next.borrow_mut() = Some(corp.clone()));
+    with_no_openat2();
+    let error = removed(&root).unwrap_err().to_string();
+    assert!(error.contains("Sync failed in a test"), "{error}");
+    let synced = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = std::rc::Rc::clone(&synced);
+    SYNCED.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |path: &Path| {
+            seen.borrow_mut().push(path.to_path_buf());
+        }));
+    });
+    with_no_openat2();
+    assert!(removed(&root).unwrap().is_empty());
+    SYNCED.with(|hook| *hook.borrow_mut() = None);
+    assert_eq!(*synced.borrow(), [corp]);
 }
 
 /// [`remove`], as a reset calls it, syncs the directory of the zone also where its files went in a

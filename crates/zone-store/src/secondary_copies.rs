@@ -34,10 +34,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dns_proto::{Name, Serial};
 use file_io::file_error::FileError;
+use rustix::fs::FileType;
 use zone::ZoneId;
 use zone::copy::{Copy, CopyHeader, CopyMark, CopyOver, CopyReadError, RootRecords};
 
 use crate::place;
+use crate::signed_zones::{self, COMMITTED, NEXT};
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 mod hooks;
 pub use crate::place::PlaceError;
@@ -949,17 +951,89 @@ pub fn remove_all_but(state_root: &Path, kept: &BTreeSet<ZoneId>) -> Result<Swep
     Ok(swept)
 }
 
-/// Whether `name` is a file of a secondary that a restore deletes: the copy, its check, the damaged
-/// copy, and the temporary files of the first two. An archive holds none of them.
+/// Whether `name` is a file of a zone that a restore deletes: the copy of a secondary, its check,
+/// the damaged copy, the next signed version, which no decision names after a restore, and the
+/// temporary files of all but the damaged one. An archive holds none of them.
 fn restore_deletes_name(name: &str) -> bool {
-    name == COPY || name == CHECKED || name == DAMAGED || stray(name)
+    RESTORE_DELETES.contains(&name) || stray(name) || signed_zones::stray(name)
 }
 
-/// The path of each file of a secondary that a restore deletes under the state root at
+/// The files of a zone that a restore deletes under one fixed name.
+const RESTORE_DELETES: [&str; 4] = [COPY, CHECKED, DAMAGED, NEXT];
+
+/// The names in `directory` that a restore deletes, in order: each name of the listing that
+/// [`restore_deletes_name`] takes, and each fixed name that the file system finds where the listing
+/// spells it in another way, as in a directory that folds case. The server opens these files by
+/// their fixed names, so what such a name finds is the file.
+fn restore_deletes_in(directory: &place::Directory) -> Result<Vec<String>, PlaceError> {
+    let mut found: Vec<String> = directory
+        .names()?
+        .into_iter()
+        .filter(|name| restore_deletes_name(name))
+        .collect();
+    for name in RESTORE_DELETES {
+        if !found.iter().any(|listed| listed == name) && directory.look(name)?.is_some() {
+            found.push(name.to_owned());
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// What stands at the name `signed.zone` in the directory of a zone, which a restore keeps, or why
+/// a directory did not read.
+#[derive(Debug)]
+pub enum KeptSigned {
+    /// A file: a signed version of the zone.
+    File(PathBuf),
+    /// Anything else, with what it is.
+    Other(PathBuf, &'static str),
+    /// `zones`, or the directory of a zone, that does not read.
+    Unread(PlaceError),
+}
+
+/// What stands at each `signed.zone` under `state_root`, in order. A restore keeps them: one can be
+/// the version that ends the hold of its zone, after the judgment of that version. It only reads,
+/// with no link followed, and a mount or a system with no `openat2` does not matter, because
+/// nothing there changes. So nothing here is a ground to refuse a restore.
+pub fn kept_signed(state_root: &Path) -> Vec<KeptSigned> {
+    let zones = match place::zones(state_root) {
+        Ok(Some(zones)) => zones,
+        Ok(None) => return Vec::new(),
+        Err(error) => return vec![KeptSigned::Unread(error)],
+    };
+    let names = match zones.names() {
+        Ok(names) => names,
+        Err(error) => return vec![KeptSigned::Unread(error)],
+    };
+    ids_of(&names)
+        .iter()
+        .filter_map(|id| match zones.below(id.as_str()) {
+            Ok(directory) => {
+                let directory = directory?;
+                let path = directory.path_of(COMMITTED);
+                match directory.look(COMMITTED) {
+                    Ok(kind) => kind.map(|kind| match kind {
+                        FileType::RegularFile => KeptSigned::File(path),
+                        FileType::Symlink => KeptSigned::Other(path, "a symbolic link"),
+                        FileType::Directory => KeptSigned::Other(path, "a directory"),
+                        _ => KeptSigned::Other(path, "no regular file"),
+                    }),
+                    Err(error) => Some(KeptSigned::Unread(error)),
+                }
+            }
+            Err(PlaceError::DirectoryLink(_) | PlaceError::NotDirectory(_)) => None,
+            Err(error) => Some(KeptSigned::Unread(error)),
+        })
+        .collect()
+}
+
+/// The path of each file of a zone that a restore deletes under the state root at
 /// `state_root`, in the order of the zones and of the names ([`remove_for_restore`]): in each
-/// directory of a zone, `secondary.zone`, `secondary.checked`, `secondary.zone.damaged` and the
-/// temporary files of the first two. A directory at one of those names is in it too, which the
-/// delete moves aside. It reads by the path, as the preview of a restore reads what it deletes.
+/// directory of a zone, `secondary.zone`, `secondary.checked`, `secondary.zone.damaged`,
+/// `signed.next` and the temporary files of all but the third. A directory at one of those names is
+/// in it too, which the delete moves aside. It reads by the path, as the preview of a restore reads
+/// what it deletes.
 ///
 /// # Errors
 ///
@@ -969,42 +1043,47 @@ pub fn restore_deletes(state_root: &Path) -> Result<Vec<PathBuf>, PlaceError> {
     let Some(zones) = place::zones(state_root)? else {
         return Ok(Vec::new());
     };
-    Ok(restore_files(&zones)?
+    Ok(files_of_zones(&zones)?
         .iter()
         .flat_map(|(directory, names)| names.iter().map(|name| directory.path_of(name)))
         .collect())
+}
+
+/// The id of each name in a listing of `zones`, in order. A name that is an id only once its case
+/// is folded gives that id: where `zones` folds case, the id finds that directory, and elsewhere it
+/// finds nothing, or the directory that the listing names too.
+fn ids_of(names: &[String]) -> BTreeSet<ZoneId> {
+    names
+        .iter()
+        .filter_map(|name| {
+            ZoneId::new(name)
+                .or_else(|_| ZoneId::new(&name.to_uppercase().to_lowercase()))
+                .ok()
+        })
+        .collect()
 }
 
 /// Each directory of a zone under `zones`, held, with the names in it that a restore deletes, in
 /// order, also a directory with none, which the delete still syncs. A name that is not the id of a
 /// zone, and a link or something that is not a directory at the name of a zone, hold nothing of
 /// this module and are passed over, as [`remove_all_but`] passes them over. A mount at the name of
-/// a zone, or a system with no `openat2`, is refused where a file that a restore deletes stands
-/// there, and passed over where none stands ([`place::zone_to_change`]).
-fn restore_files(
+/// a zone, or a system with no `openat2`, is refused where a file to delete stands there
+/// ([`place::zone_to_sweep`]).
+fn files_of_zones(
     zones: &place::Directory,
 ) -> Result<Vec<(place::Directory, Vec<String>)>, PlaceError> {
     let mut found = Vec::new();
-    for name in zones.names()? {
-        let Ok(id) = ZoneId::new(&name) else {
-            continue;
-        };
-        let directory = match place::zone_to_change(zones, id.as_str(), restore_deletes_name) {
-            Ok(Some(directory)) => directory,
-            Ok(None) | Err(PlaceError::DirectoryLink(_) | PlaceError::NotDirectory(_)) => continue,
+    for id in ids_of(&zones.names()?) {
+        match place::zone_to_sweep(zones, id.as_str(), restore_deletes_in) {
+            Ok(Some(swept)) => found.push(swept),
+            Ok(None) | Err(PlaceError::DirectoryLink(_) | PlaceError::NotDirectory(_)) => {}
             Err(error) => return Err(error),
-        };
-        let names: Vec<String> = directory
-            .names()?
-            .into_iter()
-            .filter(|name| restore_deletes_name(name))
-            .collect();
-        found.push((directory, names));
+        }
     }
     Ok(found)
 }
 
-/// Delete each file of a secondary that [`restore_deletes`] lists, under the state root that
+/// Delete each file of a zone that [`restore_deletes`] lists, under the state root that
 /// `root` holds open, and sync each directory of a zone, also one with nothing left to delete.
 /// `root_path` names the root in the words of an error alone: nothing opens it again, so a path
 /// that names another directory now sends no delete there. No link is followed and no mount is
@@ -1025,7 +1104,7 @@ pub fn remove_for_restore(
         return Ok(Vec::new());
     };
     let mut gone = Vec::new();
-    for (directory, names) in restore_files(&zones)? {
+    for (directory, names) in files_of_zones(&zones)? {
         for name in names {
             hooks::restore_fault(&directory, &name, hooks::RestoreFault::Unlink)?;
             match directory.holds_directory(&name) {

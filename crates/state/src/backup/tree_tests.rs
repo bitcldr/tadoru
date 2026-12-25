@@ -560,3 +560,49 @@ fn a_backup_waits_at_its_cut_for_a_writer_of_the_months() {
         .unwrap();
     backing.join().unwrap();
 }
+
+/// The room of a backup beside a running server counts each revision by the path that its copy uses,
+/// also where `generations` is a link to an intact tree, which such a backup carries. The bytes and
+/// the count are those of the same tree with no link. A revision that is gone counts nothing, and
+/// one that is itself a link or does not open is an error, not zero. Breaks: a measure of
+/// `generations` itself, and an error of the first open as nothing.
+#[cfg(unix)]
+#[test]
+fn the_room_counts_the_generations_by_the_paths_of_their_copy() {
+    let (dir, mut what) = super::tests::a_server();
+    let generations = what.state_root.join("generations");
+    std::fs::write(generations.join("1/server.toml"), vec![b'#'; 70_000]).unwrap();
+    let sizes = |carry: &Carry| tree::sizes(&what.state_root, carry, 0, true, false);
+    let running = super::tests::the_running_revision();
+    let without = sizes(&Carry::These(Vec::new())).unwrap();
+    let gone = Wanted {
+        revision: Revision::new(7),
+        files: Vec::new(),
+    };
+    assert_eq!(sizes(&Carry::These(vec![gone])).unwrap(), without);
+
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::rename(&generations, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &generations).unwrap();
+    let linked = sizes(&running).unwrap();
+    assert_eq!(linked.files, without.files + 70_000);
+    assert_eq!(linked.count, without.count + 1);
+    let refused = sizes(&Carry::Everything).unwrap_err().to_string();
+    assert!(refused.contains("is a link"), "{refused}");
+
+    std::fs::rename(elsewhere.join("1"), elsewhere.join("2")).unwrap();
+    std::os::unix::fs::symlink("2", elsewhere.join("1")).unwrap();
+    let refused = sizes(&running).unwrap_err().to_string();
+    assert!(refused.contains("generations/1 is a link"), "{refused}");
+    std::fs::remove_file(elsewhere.join("1")).unwrap();
+    std::fs::rename(elsewhere.join("2"), elsewhere.join("1")).unwrap();
+
+    what.carry = running;
+    let backed = write(&what, &dir.path().join("linked.tar.gz")).unwrap();
+    let carried = backed.manifest.entries.iter();
+    assert!(
+        carried
+            .filter(|entry| entry.bytes == 70_000)
+            .any(|entry| entry.path == Path::new("generations/1/server.toml"))
+    );
+}

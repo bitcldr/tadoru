@@ -25,10 +25,10 @@ fn a_backup_and_its_restore_go_through_every_fallback_of_the_backup() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("state");
     std::fs::create_dir_all(root.join("generations/1")).unwrap();
-    std::fs::create_dir_all(root.join("secrets/dnssec")).unwrap();
+    std::fs::create_dir_all(root.join("secrets/tsig")).unwrap();
     std::fs::write(root.join("generations/1/server.toml"), "max_retries = 4\n").unwrap();
     std::fs::write(root.join("generations/current"), "1").unwrap();
-    std::fs::write(root.join("secrets/dnssec/key"), "a signing key").unwrap();
+    std::fs::write(root.join("secrets/tsig/key"), "a signing key").unwrap();
     let mut opened = state::state_file::open_at_start(&root, &mut |_| {}).unwrap();
     drop(opened.control().unwrap());
     let what = What {
@@ -70,7 +70,7 @@ fn a_backup_and_its_restore_go_through_every_fallback_of_the_backup() {
         "max_retries = 4\n"
     );
     assert_eq!(
-        std::fs::read_to_string(root.join("secrets/dnssec/key")).unwrap(),
+        std::fs::read_to_string(root.join("secrets/tsig/key")).unwrap(),
         "a signing key"
     );
     assert!(

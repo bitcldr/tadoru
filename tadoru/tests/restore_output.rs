@@ -357,3 +357,31 @@ fn the_binary_takes_the_flag_that_leaves_out_a_clashing_revision() {
         said(&previewed)
     );
 }
+
+/// The dry run and the run with `--yes` both print the line of a signed version that stays, once,
+/// after the lines of what goes, and the file keeps its octets. A `signed.next` beside it is among
+/// what goes. Break: leave the lines of the kept versions out of what the command prints.
+#[test]
+fn a_restore_prints_the_signed_version_that_stays() {
+    let (dir, archive) = backed_up();
+    let zone = dir.path().join("state/zones/lab-test");
+    std::fs::create_dir_all(&zone).expect("a directory");
+    let signed = zone.join("signed.zone");
+    std::fs::write(&signed, "a signed version").expect("a file");
+    std::fs::write(zone.join("signed.next"), "a next version").expect("a file");
+    let path = archive.to_str().expect("a path");
+    let said_so = "<dir>/state/zones/lab-test/signed.zone stays. It is a signed version of its \
+                   zone, and this restore does not serve it: only the end of the hold of the zone can";
+    for words in [vec!["restore", path], vec!["restore", path, "--yes"]] {
+        let ran = command(dir.path(), &words);
+        assert!(ran.status.success(), "{}", said(&ran));
+        let (out, _) = streams(&ran, dir.path());
+        let at = |line: &str| out.iter().position(|said| said == line);
+        let kept = at(said_so).expect("the line of the kept version");
+        let goes = at("  <dir>/state/zones/lab-test/signed.next").expect("the line of what goes");
+        assert!(goes < kept, "{out:#?}");
+        assert_eq!(out.iter().filter(|line| *line == said_so).count(), 1);
+    }
+    assert_eq!(std::fs::read(&signed).expect("a file"), b"a signed version");
+    assert!(!zone.join("signed.next").exists());
+}

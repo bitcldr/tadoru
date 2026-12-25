@@ -723,6 +723,11 @@ fn publication(
     if !yes {
         match state::publish::restore_marker_seen(root, restored) {
             // The report below names the marker of another archive and its restore.
+            Ok(state::publish::Seen::Same) if run == Run::Again => {
+                for line in super::restore_zones::resumed_lines(root)? {
+                    reported(report, &line)?;
+                }
+            }
             Ok(_) | Err(PublishError::OtherArchive { .. }) => {}
             Err(refused @ PublishError::NoMark { .. }) => {
                 reported(report, &refusal_with_yes(&no_mark_refusal(&refused)))?;
@@ -773,7 +778,17 @@ fn publication(
             finished: finished_any,
         });
     }
-    let finished = state::publish::finish_restore(root, &claimed.accounts, restored)
+    // The run that left the marker can be one of a build that kept the next signed versions, or can
+    // have stopped before a sync. While the marker stands, so a clean-up that fails leaves the
+    // published file to the next run, which then builds nothing. The marker is read once, so no
+    // finish follows a read that failed.
+    let met = state::publish::restore_marker_met(root, restored)
+        .map_err(|error| refused(&error, &PublishError::to_string))?;
+    if run == Run::Again && met.seen() == state::publish::Seen::Same {
+        super::restore_zones::zones_cleaned(&claimed.pinned)?;
+    }
+    let finished = met
+        .finish(root, &claimed.accounts)
         .map_err(|error| refused(&error, &PublishError::to_string))?;
     // The finish goes by the path, so the path must have named the state root that the restore
     // pinned and locked all the time. A finish in a directory put at the path in between acts on a
@@ -2071,27 +2086,8 @@ fn files_placed(
     // replaces, so it goes too, under the mark and at each run.
     restore_step("before the owed lists")?;
     state::backup::remove_pending_lists(pinned).map_err(|error| error.to_string())?;
-    // The copy of each secondary zone, its check and what a start set aside: an archive holds none,
-    // and a copy of this node judged against the rows that the restore brings would serve a serial
-    // that its row never saw. Through the pinned state root, under the mark and at each run, so a
-    // run after a crash deletes what the run before left, and the next start finds no copy.
     restore_step("before the copies")?;
-    let copies = zone_store::secondary_copies::remove_for_restore(
-        pinned.descriptor(),
-        pinned.path(),
-    )
-    .map_err(|error| {
-        format!(
-            "the files are not restored yet, and the copies of the secondary zones were not \
-                 all deleted: {error}. Run the same archive again"
-        )
-    })?;
-    if !copies.is_empty() {
-        println!(
-            "deleted {} files of the copies of secondary zones",
-            copies.len()
-        );
-    }
+    super::restore_zones::zones_cleaned(pinned)?;
     // `telemetry.place` for the state root before the files, where the plan moves the place or the
     // file is missing: a run of the same archive after a crash then reads the state root as the
     // place that ran, and finds no move and no old copy to refuse.
@@ -2410,7 +2406,7 @@ fn listing(what: &str, paths: &[PathBuf], (one, many): (&str, &str)) -> Vec<Stri
 /// The lines of the files and the directories that a restore deletes, read from both lists
 /// together, so the preview never says that nothing is deleted where a directory goes. Review
 /// found "nothing here will be deleted" above the directories that it removed.
-fn deletions(files: &[PathBuf], directories: &[PathBuf]) -> Vec<String> {
+pub(super) fn deletions(files: &[PathBuf], directories: &[PathBuf]) -> Vec<String> {
     if files.is_empty() && directories.is_empty() {
         return vec![String::from("nothing here will be deleted")];
     }
@@ -2425,9 +2421,10 @@ fn deletions(files: &[PathBuf], directories: &[PathBuf]) -> Vec<String> {
 
 /// The lines of what a restore deletes in `state_root`: the record of the owed lists first, then
 /// the files of the copies of the secondary zones, then the files that the sweep removes, then its
-/// directories, then the state file whose times of records it empties, where `times` gives its
-/// plan. The run with `--yes` takes its lines from here, so a test reads what it says. A dry run
-/// passes no plan, and says the line of the state file after its build, which can refuse.
+/// directories, then each signed version that it keeps, then the state file whose times of records
+/// it empties, where `times` gives its plan. The run with `--yes` takes its lines from here, so a
+/// test reads what it says. A dry run passes no plan, and says the line of the state file after its
+/// build, which can refuse.
 pub(super) fn deletion_lines(
     staged: &state::backup::Staged,
     state_root: &Path,
@@ -2436,13 +2433,7 @@ pub(super) fn deletion_lines(
     let mut removing = state::backup::would_remove_pending_lists(state_root);
     // The files of the copies of the secondary zones, which the restore deletes after the record
     // of the owed lists. A `zones` that does not read refuses the restore here, before its mark.
-    removing.extend(
-        zone_store::secondary_copies::restore_deletes(state_root).map_err(|error| {
-            format!(
-                "the copies of the secondary zones that a restore deletes cannot be read: {error}"
-            )
-        })?,
-    );
+    removing.extend(super::restore_zones::zone_deletes(state_root)?);
     removing.extend(
         state::backup::would_remove(staged, state_root)
             .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?,
@@ -2475,6 +2466,7 @@ pub(super) fn deletion_lines(
             path.display()
         ));
     }
+    lines.extend(super::restore_zones::kept_signed_lines(state_root));
     lines.extend(times_lines(times));
     Ok(lines)
 }

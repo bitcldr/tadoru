@@ -350,11 +350,11 @@ fn the_line_of_a_wanted_revision_names_its_paths_in_the_state_root() {
 #[test]
 fn a_bad_name_refuses_the_backup_in_its_own_words() {
     let (dir, what) = a_server();
-    std::fs::write(what.state_root.join("secrets/dnssec/café"), "a key").unwrap();
+    std::fs::write(what.state_root.join("secrets/tsig/café"), "a key").unwrap();
     let archive = dir.path().join("backup.tar.gz");
     let refused = refused_over_an_archive(&what, &archive);
     assert!(
-        refused.contains("In the state root, secrets/dnssec/café"),
+        refused.contains("In the state root, secrets/tsig/café"),
         "{refused}"
     );
     assert!(refused.contains("move that file aside"), "{refused}");

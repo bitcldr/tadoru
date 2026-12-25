@@ -307,9 +307,10 @@ crates/settings/src/zones/catalog_member.rs	%name	1
 crates/state/src/auth.rs	%error	1
 crates/state/src/auth.rs	%path	3
 crates/state/src/auth.rs	%problem	1
-crates/state/src/backup.rs	%path	6
+crates/state/src/backup.rs	%path	4
 crates/state/src/backup.rs	%problem	1
 crates/state/src/backup/acme.rs	%path	2
+crates/state/src/backup/listed.rs	%path	2
 crates/state/src/backup/parts.rs	%problem	1
 crates/state/src/backup/parts.rs	%state_root	1
 crates/state/src/backup/query_log.rs	%path	1

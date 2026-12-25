@@ -19,6 +19,8 @@ struct Hook {
     stop: Option<Event>,
     /// Whether the next change of a mode fails, once.
     narrowing: bool,
+    /// Whether the next read of a marker for a restore fails, once.
+    meeting: bool,
 }
 
 thread_local! {
@@ -40,6 +42,7 @@ pub(crate) fn set(fail: Option<Event>, stop: Option<Event>) {
             fail,
             stop,
             narrowing: false,
+            meeting: false,
         };
     });
 }
@@ -67,6 +70,27 @@ pub(super) fn narrowing(path: &Path) -> Result<(), PublishError> {
             false => Ok(()),
         }
     })
+}
+
+/// The words of the error of a read of a marker that a test fails.
+const MEETING_FAILED: &str = "the test fails this read of the marker";
+
+/// Fail the next read of the marker of a publication for a restore on this thread once.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub fn fail_next_meeting() {
+    HOOK.with(|hook| hook.borrow_mut().meeting = true);
+}
+
+/// The start of a read of the marker in `root` for a restore: it fails where the test asks.
+pub(super) fn meeting(root: &Path) -> Result<(), PublishError> {
+    match HOOK.with(|hook| std::mem::take(&mut hook.borrow_mut().meeting)) {
+        true => Err(super::disk(
+            "reading",
+            &root.join(super::MARKER),
+            std::io::Error::other(MEETING_FAILED),
+        )),
+        false => Ok(()),
+    }
 }
 
 /// The acts since the last [`set`], or the last call, and a new record.

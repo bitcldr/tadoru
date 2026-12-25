@@ -26,10 +26,10 @@ fn a_restore_under_a_narrow_umask_gives_the_modes_that_the_server_writes() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("state");
         std::fs::create_dir_all(root.join("generations/1")).unwrap();
-        std::fs::create_dir_all(root.join("secrets/dnssec")).unwrap();
+        std::fs::create_dir_all(root.join("secrets/tsig")).unwrap();
         std::fs::write(root.join("generations/1/server.toml"), "max_retries = 4\n").unwrap();
         std::fs::write(root.join("generations/current"), "1").unwrap();
-        std::fs::write(root.join("secrets/dnssec/key"), "a signing key").unwrap();
+        std::fs::write(root.join("secrets/tsig/key"), "a signing key").unwrap();
         drop(ledger(&root));
         let what = What {
             carry: Carry::Everything,
@@ -74,8 +74,8 @@ fn a_restore_under_a_narrow_umask_gives_the_modes_that_the_server_writes() {
             ("generations/1", 0o750),
             ("generations/1/server.toml", 0o640),
             ("secrets", 0o700),
-            ("secrets/dnssec", 0o700),
-            ("secrets/dnssec/key", 0o600),
+            ("secrets/tsig", 0o700),
+            ("secrets/tsig/key", 0o600),
         ] {
             assert_eq!(mode(&root.join(path)), expected, "umask {narrow:o}: {path}");
         }

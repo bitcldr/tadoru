@@ -373,6 +373,71 @@ pub(super) fn stub_lines(
         .collect()
 }
 
+/// The line of what stands at each `signed.zone`, which a restore keeps. It only informs, so a
+/// directory that does not read is a line too, and no refusal.
+pub(super) fn kept_signed_lines(state_root: &Path) -> Vec<String> {
+    use zone_store::secondary_copies::KeptSigned;
+    let line = |kept: &KeptSigned| match kept {
+        KeptSigned::File(path) => format!(
+            "{} stays. It is a signed version of its zone, and this restore does not serve it: only \
+             the end of the hold of the zone can",
+            path.display()
+        ),
+        KeptSigned::Other(path, what) => format!(
+            "{} stays. It is {what}, and no signed version of a zone, so the server does not read \
+             it",
+            path.display()
+        ),
+        KeptSigned::Unread(error) => format!(
+            "warning: this restore cannot say which signed versions of zones stay ({error}). It \
+             changes none of them"
+        ),
+    };
+    zone_store::secondary_copies::kept_signed(state_root)
+        .iter()
+        .map(line)
+        .collect()
+}
+
+/// The files of the zones that [`zones_cleaned`] deletes, for saying so before it does.
+pub(super) fn zone_deletes(state_root: &Path) -> Result<Vec<std::path::PathBuf>, String> {
+    zone_store::secondary_copies::restore_deletes(state_root).map_err(|error| {
+        format!("the copies of the secondary zones that a restore deletes cannot be read: {error}")
+    })
+}
+
+/// What the run that only finishes a publication of this restore deletes and keeps of the zones.
+pub(super) fn resumed_lines(state_root: &Path) -> Result<Vec<String>, String> {
+    let mut lines = super::restore::deletions(&zone_deletes(state_root)?, &[]);
+    lines.extend(kept_signed_lines(state_root));
+    Ok(lines)
+}
+
+/// The copy of each secondary zone, its check and what a start set aside: an archive holds none,
+/// and a copy of this node judged against the rows that the restore brings would serve a serial
+/// that its row never saw. Through the pinned state root, under the mark and at each run, so a
+/// run after a crash deletes what the run before left, and the next start finds no copy.
+///
+/// The run that finishes a publication of this restore calls it too, before the finish: a build
+/// before this one can have placed the files and left a next signed version.
+pub(super) fn zones_cleaned(pinned: &state::backup::PinnedRoot) -> Result<(), String> {
+    let copies =
+        zone_store::secondary_copies::remove_for_restore(pinned.descriptor(), pinned.path())
+            .map_err(|error| {
+                format!(
+                    "this restore is not finished, and the copies of the secondary zones were not \
+                 all deleted, or a next signed version was not: {error}. Run the same archive again"
+                )
+            })?;
+    if !copies.is_empty() {
+        println!(
+            "deleted {} files of the copies of secondary zones and of next signed versions",
+            copies.len()
+        );
+    }
+    Ok(())
+}
+
 /// What a restore with `--yes` says of the stub zones of the running revision ([`stub_lines`]):
 /// the first refusal is the one it gives back, and where none is, each warning goes on `report`.
 /// It reads the copy of the ledger of the node in `ledger`, as [`frozen_at_restore`] does, so it

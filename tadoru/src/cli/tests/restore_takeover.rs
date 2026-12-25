@@ -367,7 +367,7 @@ fn each_case_that_a_run_may_not_replace_refuses_with_a_way_on() {
     let (ran, _) = taken_over(&roots, &b, true);
     let refused = ran.unwrap_err();
     assert!(
-        refused.contains(&format!("{} holds files", cluster.display()))
+        refused.contains(&format!("{} is or holds a file", cluster.display()))
             && refused.contains("Move")
             && refused.contains(super::super::restore_takeover::TAKEOVER_STAYS),
         "{refused}"
@@ -493,6 +493,37 @@ fn an_older_mark_with_no_list_is_replaced_with_a_fresh_read() {
     let (ran, said) = taken_over(&roots, &other, true);
     ran.unwrap_or_else(|error| panic!("{error}\n{said}"));
     assert!(!state::backup::unfinished(&roots.state.path));
+}
+
+/// A takeover that stops at a file of the secrets names that file's directory to move and says to
+/// leave the keys of the signed zones in place. A person who does what it says finishes the next
+/// run with each key as it was. Break: name `secrets/` as a whole.
+#[test]
+fn a_takeover_that_stops_at_the_secrets_leaves_the_signing_keys() {
+    let (dir, roots, a, b) = a_node_with_two_archives();
+    cut_at(&roots, &a, &Cut::Files);
+    let secrets = roots.state.path.join("secrets");
+    let key = secrets.join("dnssec/lab-test/keys.toml");
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, "a signing key").unwrap();
+    let node = secrets.join("node");
+    std::fs::create_dir_all(&node).unwrap();
+    std::fs::write(node.join("outbound_proxy_password"), "a password").unwrap();
+    let (ran, _) = taken_over(&roots, &b, true);
+    let refused = ran.unwrap_err();
+    let moves = "Move it out of the state root with the server stopped, and move nothing else: the \
+                 keys of the signed zones in secrets/dnssec must stay in place";
+    assert!(
+        refused.contains(&format!("{} is or holds a file", node.display()))
+            && refused.contains(moves)
+            && !refused.contains(&format!("{} ", secrets.display())),
+        "{refused}"
+    );
+    std::fs::rename(&node, dir.path().join("node.moved")).unwrap();
+    let (ran, _) = taken_over(&roots, &b, true);
+    ran.unwrap();
+    assert!(!state::backup::unfinished(&roots.state.path));
+    assert_eq!(std::fs::read(&key).unwrap(), b"a signing key");
 }
 
 /// A staged password of the PKCS #12 file beside the mark of a restore refuses a run, with a way

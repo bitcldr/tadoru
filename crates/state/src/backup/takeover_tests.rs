@@ -21,7 +21,7 @@ use crate::control::NodeMark;
 fn a_directory_of_secrets_with_an_entry_that_stays_refuses() {
     let (dir, what) = a_server();
     // A second file of the secrets, so `secrets/` stays carried where the first is sealed.
-    std::fs::write(what.state_root.join("secrets/dnssec/other"), b"another key").unwrap();
+    std::fs::write(what.state_root.join("secrets/tsig/other"), b"another key").unwrap();
     let archive = dir.path().join("plain.tar.gz");
     write(&what, &archive).unwrap();
     // With its passphrase the archive opens whole, so it carries `secrets/`.
@@ -38,38 +38,38 @@ fn a_directory_of_secrets_with_an_entry_that_stays_refuses() {
         std::fs::create_dir_all(what.state_root.join(name).join("deep")).unwrap();
     }
     let left = |staged: &super::Staged| takeover::secrets_left(staged, &root).unwrap();
-    assert_eq!(left(&staged), None, "an empty directory refused");
+    assert!(left(&staged).is_empty(), "an empty directory refused");
     let secrets = what.state_root.join("secrets");
     std::fs::write(
-        secrets.join("dnssec/old.key"),
+        secrets.join("tsig/old.key"),
         b"a key that the sweep removes",
     )
     .unwrap();
-    assert_eq!(left(&staged), None);
-    let a_link = secrets.join("dnssec/a link");
+    assert!(left(&staged).is_empty());
+    let a_link = secrets.join("tsig/a link");
     std::os::unix::fs::symlink("key", &a_link).unwrap();
-    assert_eq!(left(&staged), Some(secrets.clone()), "a link");
+    assert_eq!(left(&staged), [secrets.join("tsig")], "a link");
     std::fs::remove_file(&a_link).unwrap();
     let pipe = secrets.join("a pipe");
     fifo(&pipe);
-    assert_eq!(left(&staged), Some(secrets.clone()), "a pipe");
+    assert_eq!(left(&staged), std::slice::from_ref(&pipe), "a pipe");
     std::fs::remove_file(&pipe).unwrap();
     let socket = std::os::unix::net::UnixListener::bind(secrets.join("s")).unwrap();
-    assert_eq!(left(&staged), Some(secrets.clone()), "a socket");
+    assert_eq!(left(&staged), [secrets.join("s")], "a socket");
     drop(socket);
     std::fs::remove_file(secrets.join("s")).unwrap();
-    assert_eq!(left(&staged), None);
+    assert!(left(&staged).is_empty());
     staged
         .sealed
-        .push(std::path::PathBuf::from("secrets/dnssec/key"));
+        .push(std::path::PathBuf::from("secrets/tsig/key"));
     assert!(super::owned_names(&staged).contains(&"secrets"));
-    assert_eq!(left(&staged), Some(secrets.clone()), "a sealed file");
+    assert_eq!(left(&staged), [secrets.join("tsig")], "a sealed file");
     staged.sealed.clear();
     std::fs::write(what.state_root.join("pki/deep/a.key"), b"a key").unwrap();
-    assert_eq!(left(&staged), Some(what.state_root.join("pki")));
+    assert_eq!(left(&staged), [what.state_root.join("pki")]);
     std::fs::remove_file(what.state_root.join("pki/deep/a.key")).unwrap();
     std::os::unix::fs::symlink("/nowhere", what.state_root.join("cluster/deep/a link")).unwrap();
-    assert_eq!(left(&staged), Some(what.state_root.join("cluster")));
+    assert_eq!(left(&staged), [what.state_root.join("cluster")]);
 }
 
 /// The walk of a directory of the secrets goes as deep as the walk of the mounts and no deeper: at
@@ -93,7 +93,7 @@ fn the_walk_of_the_secrets_stops_at_the_depth_of_the_mounts() {
     std::fs::write(deepest.join("a.key"), b"a key").unwrap();
     assert_eq!(
         takeover::secrets_left(&staged, &root).unwrap(),
-        Some(what.state_root.join("pki"))
+        [what.state_root.join("pki")]
     );
     std::fs::remove_file(deepest.join("a.key")).unwrap();
     std::fs::create_dir(deepest.join("d")).unwrap();

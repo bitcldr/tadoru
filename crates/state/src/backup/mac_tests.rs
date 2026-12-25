@@ -135,13 +135,13 @@ fn the_settings_and_the_mac_are_written() {
     let made = Cost::ARCHIVE.run(&passphrase(), &encryption.salt).unwrap();
     let sealed = &entries
         .iter()
-        .find(|(name, _, _)| name == "state/secrets/dnssec/key")
+        .find(|(name, _, _)| name == "state/secrets/tsig/key")
         .unwrap()
         .2;
     let copy = dir.path().join("sealed");
     for (key, opens) in [(split(&made).unwrap().0, true), (made, false)] {
         std::fs::write(&copy, sealed).unwrap();
-        let opened = open_sealed(&copy, &key, Path::new("secrets/dnssec/key"));
+        let opened = open_sealed(&copy, &key, Path::new("secrets/tsig/key"));
         assert_eq!(opened.is_ok(), opens);
     }
     let staged = stage(&archive, "0.1.0", Some(&passphrase())).unwrap();
@@ -183,7 +183,7 @@ fn a_changed_file_and_its_checksum_are_refused() {
             "generations/1/server.toml",
             b"forwarders = [\"192.0.2.1\"]\n".to_vec(),
         ),
-        ("secrets/dnssec/key", vec![7u8; 64]),
+        ("secrets/tsig/key", vec![7u8; 64]),
     ] {
         let mut manifest = backed.manifest.clone();
         let entry = manifest
@@ -224,7 +224,7 @@ fn a_changed_file_and_its_checksum_are_refused() {
         let staged = stage(&resigned, "0.1.0", Some(&passphrase()));
         match path {
             // A sealed file of the attacker's does not open with the key of the archive.
-            "secrets/dnssec/key" => assert!(refusal(staged).contains("does not open")),
+            "secrets/tsig/key" => assert!(refusal(staged).contains("does not open")),
             _ => assert_eq!(staged.unwrap().checked, Checked::Mac),
         }
     }
@@ -515,7 +515,7 @@ fn a_refused_setting_runs_no_argon2() {
 #[test]
 fn a_backup_and_a_restore_run_argon2_once() {
     let (dir, what) = a_server();
-    std::fs::write(what.state_root.join("secrets/dnssec/other"), "another key").unwrap();
+    std::fs::write(what.state_root.join("secrets/tsig/other"), "another key").unwrap();
     crate::state_file::testing::command_store(&what.state_root).unwrap();
     let archive = dir.path().join("backup.tar.gz");
     WRITE_COST.with(|set| set.set(Some(CHEAP)));
@@ -565,7 +565,7 @@ fn without_a_passphrase_nothing_is_checked() {
     assert_eq!(staged.checked, Checked::NoPassphrase);
     assert_eq!(
         staged.sealed,
-        [accounts_entry(), PathBuf::from("secrets/dnssec/key")]
+        [accounts_entry(), PathBuf::from("secrets/tsig/key")]
     );
 }
 

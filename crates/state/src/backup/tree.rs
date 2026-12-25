@@ -7,6 +7,8 @@ use std::path::Path;
 use ::query_log::backup::{Copied, CopyError, CutHold, ROLLUPS_LOCK, TREE};
 use rustix::fs::{FlockOperation, Mode, OFlags};
 
+use super::keys::OnDisk;
+use super::listed::entries_of;
 use super::staging::{Place, SLACK};
 use super::{Carry, Report, SECRET_DIRECTORIES, SLACK_PER_ENTRY, StoreError};
 
@@ -89,9 +91,10 @@ impl Sizes {
 
 /// The sizes of a backup of `state_root`, with `state_file` the bytes of the state file and its
 /// `-wal`, `sealed` where a passphrase seals the accounts, and `telemetry` where it carries the
-/// tree.
+/// tree. `carry` names the generations, which are measured by the paths that their copy uses.
 pub(super) fn sizes(
     state_root: &Path,
+    carry: &Carry,
     state_file: u64,
     sealed: bool,
     telemetry: bool,
@@ -102,11 +105,22 @@ pub(super) fn sizes(
         files: 0,
         count: 8,
     };
-    let (bytes, count) = under(&state_root.join("generations"), 0);
-    sizes.files = sizes.files.saturating_add(bytes);
-    sizes.count = sizes.count.saturating_add(count);
+    let generations = state_root.join("generations");
+    let carried = match carry {
+        Carry::Everything => vec![generations],
+        Carry::These(revisions) => revisions
+            .iter()
+            .map(|wanted| generations.join(wanted.revision.to_string()))
+            .collect(),
+    };
+    for folder in carried {
+        let (bytes, count) = under(&folder, 0, &OnDisk::default())?;
+        sizes.files = sizes.files.saturating_add(bytes);
+        sizes.count = sizes.count.saturating_add(count);
+    }
+    let keys = OnDisk::at(state_root)?;
     for name in SECRET_DIRECTORIES {
-        let (bytes, count) = under(&state_root.join(name), SEAL_BYTES);
+        let (bytes, count) = under(&state_root.join(name), SEAL_BYTES, &keys)?;
         sizes.files = sizes.files.saturating_add(bytes);
         sizes.count = sizes.count.saturating_add(count);
     }
@@ -115,36 +129,46 @@ pub(super) fn sizes(
             StoreError::failed("measuring the query log for the backup", &error)
         })?;
         sizes.files = sizes.files.saturating_add(bytes);
-        sizes.count = sizes
-            .count
-            .saturating_add(under(&state_root.join(TREE), 0).1);
+        let (_, count) = under(&state_root.join(TREE), 0, &OnDisk::default())?;
+        sizes.count = sizes.count.saturating_add(count);
     }
     Ok(sizes)
 }
 
 /// The bytes of the files below `folder`, each with `more` bytes, and how many, by a walk of the
-/// path with no link followed. A folder that is not there holds none. What does not read counts as
-/// nothing: the copy refuses it later with its reason.
-fn under(folder: &Path, more: u64) -> (u64, u64) {
+/// path with no link followed below `folder`, and none at its last part. A `folder` that is not there
+/// holds none, and one that does not read is an error. Below it, what does not read counts as
+/// nothing: the copy refuses it later with its reason, and a prune can delete there while this
+/// walks. The directory `keys`, which no backup writes, is not opened.
+fn under(folder: &Path, more: u64, keys: &OnDisk) -> Result<(u64, u64), StoreError> {
     let mut found = (0u64, 0u64);
     let mut waiting = vec![folder.to_path_buf()];
     while let Some(next) = waiting.pop() {
-        let Ok(entries) = std::fs::read_dir(&next) else {
-            continue;
+        let entries = match entries_of(&next, keys, "measuring a directory for the backup") {
+            Ok(Some(entries)) => entries,
+            Ok(None) => continue,
+            // Looked at after the open, so a folder that a prune deleted before it is none.
+            Err(error) if next == folder && !gone(folder) => return Err(error),
+            Err(_) => continue,
         };
-        for entry in entries.flatten() {
-            let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
+        for (path, _) in entries {
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
                 continue;
             };
             if metadata.is_dir() {
-                waiting.push(entry.path());
+                waiting.push(path);
             } else if metadata.is_file() {
                 found.0 = found.0.saturating_add(metadata.len()).saturating_add(more);
                 found.1 = found.1.saturating_add(1);
             }
         }
     }
-    found
+    Ok(found)
+}
+
+/// Whether nothing is at `path`.
+fn gone(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Copy the tree of `state_root` into the staging folder `staging`. The caller holds `prune.lock`

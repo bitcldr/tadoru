@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use sqlite_base::part::MARKER;
 
 use super::{
-    Event, Finished, Kind, Marker, PublishError, RESTORE_FILE, Restored, disk, finish, pending,
-    pending_in,
+    Event, Finished, Kind, Marker, PublishError, RESTORE_FILE, Restored, disk, finish, hooks,
+    pending, pending_in,
 };
 use crate::auth_lock::AuthLock;
 use crate::backup::{Mark, PinnedRoot};
@@ -44,6 +44,38 @@ pub enum Seen {
     Reselected { marked: Vec<String> },
 }
 
+/// The marker that one read found in a state root, if any, with its class for a run of a restore: a
+/// run looks at the class first and then finishes that marker, with no second read between.
+#[derive(Debug)]
+pub struct Met(Option<(Marker, Seen)>);
+
+impl Met {
+    /// The class of the marker.
+    pub fn seen(&self) -> Seen {
+        self.0
+            .as_ref()
+            .map_or(Seen::Nothing, |(_, seen)| seen.clone())
+    }
+
+    /// Finish the publication of this marker in `root`, as [`finish_restore`] says.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`finish`].
+    pub fn finish(self, root: &Path, held: &AuthLock) -> Result<RestoreFinished, PublishError> {
+        let Some((marker, seen)) = self.0 else {
+            return Ok(RestoreFinished::Nothing);
+        };
+        let finished = finish(root, &marker, held)?;
+        Ok(match seen {
+            Seen::Same => RestoreFinished::Same(finished),
+            Seen::Reselected { marked } => RestoreFinished::Reselected { finished, marked },
+            // `restore_marker_met` gives no `Nothing` beside a marker.
+            Seen::Other | Seen::Nothing => RestoreFinished::Other(finished),
+        })
+    }
+}
+
 /// How the marker that stands in `root` meets a run of the restore that `restored` holds: the
 /// class that [`finish_restore`] then finishes, by the same code. It reads the marker alone and
 /// changes nothing.
@@ -54,15 +86,19 @@ pub enum Seen {
 /// [`PublishError::NoMark`] where its new file stands with no mark of the restore, and the errors of
 /// [`pending`].
 pub fn restore_marker_seen(root: &Path, restored: &Restored) -> Result<Seen, PublishError> {
-    Ok(classified(root, restored)?.map_or(Seen::Nothing, |(_, seen)| seen))
+    Ok(restore_marker_met(root, restored)?.seen())
 }
 
-/// The marker that stands in `root`, if any, and its class for `restored`, which is never
-/// [`Seen::Nothing`].
-fn classified(root: &Path, restored: &Restored) -> Result<Option<(Marker, Seen)>, PublishError> {
+/// The marker that stands in `root`, if any, read once, with its class for `restored`.
+///
+/// # Errors
+///
+/// As [`restore_marker_seen`].
+pub fn restore_marker_met(root: &Path, restored: &Restored) -> Result<Met, PublishError> {
     let opened = opened(root)?;
+    hooks::meeting(root)?;
     let Some(marker) = pending_in(opened.descriptor(), root)? else {
-        return Ok(None);
+        return Ok(Met(None));
     };
     let seen = match marker.kind() {
         Kind::Restore(marked) if marked.fingerprint != restored.fingerprint => {
@@ -79,7 +115,7 @@ fn classified(root: &Path, restored: &Restored) -> Result<Option<(Marker, Seen)>
         Kind::Made | Kind::Salvage => Seen::Other,
     };
     marked(&opened, &marker)?;
-    Ok(Some((marker, seen)))
+    Ok(Met(Some((marker, seen))))
 }
 
 /// The directory at `root`, held open, so the marker, its new file and the mark of the restore are
@@ -129,16 +165,7 @@ pub fn finish_restore(
     held: &AuthLock,
     restored: &Restored,
 ) -> Result<RestoreFinished, PublishError> {
-    let Some((marker, seen)) = classified(root, restored)? else {
-        return Ok(RestoreFinished::Nothing);
-    };
-    let finished = finish(root, &marker, held)?;
-    Ok(match seen {
-        Seen::Same => RestoreFinished::Same(finished),
-        Seen::Reselected { marked } => RestoreFinished::Reselected { finished, marked },
-        // `classified` gives no `Nothing` beside a marker.
-        Seen::Other | Seen::Nothing => RestoreFinished::Other(finished),
-    })
+    restore_marker_met(root, restored)?.finish(root, held)
 }
 
 /// What [`pending_report`] found: a marker, its kind with the archive of a restore, and the name

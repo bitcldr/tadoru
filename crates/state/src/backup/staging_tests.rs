@@ -438,7 +438,7 @@ fn the_room_counts_the_generations_the_secrets_and_the_tree_and_not_the_old_log(
     };
     grow(&tree.join("rollups/2026-12.rollup"), 32 * mib);
     grow(&what.state_root.join("generations/1/server.toml"), 16 * mib);
-    grow(&what.state_root.join("secrets/dnssec/key"), 8 * mib);
+    grow(&what.state_root.join("secrets/tsig/key"), 8 * mib);
     let size = |path: &Path| std::fs::metadata(path).map_or(0, |found| found.len());
     let with_wal = |path: PathBuf| {
         let mut wal = path.clone().into_os_string();

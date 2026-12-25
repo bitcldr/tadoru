@@ -5,24 +5,32 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 
+use super::keys::OnDisk;
 use super::mount_walk::MOST_DEPTH;
 use super::{PinnedRoot, SECRET_DIRECTORIES, Staged, Sweep, failed_at, owned_names};
 use crate::error::StoreError;
 
-/// The first directory of the secrets of the state root, `secrets/`, `pki/` or `cluster/`, where an
-/// entry of the node would stay beside the files of the archive of `staged`. The restore of the other
-/// archive may have put it there. In a directory that the archive does not carry, each entry that is
-/// no directory stays, at any depth, since the sweep does not walk it. In one that it carries, an
-/// entry stays where the sweep does not remove it and the archive does not place a file over it:
-/// a link, a pipe, a socket or a device, and a file at a path that the archive leaves sealed. A
-/// directory that holds no such entry passes, and so does one that is missing.
+/// The entries of the secrets of the state root, below `secrets/`, `pki/` or `cluster/`, where an
+/// entry of the node would stay beside the files of the archive of `staged`. The restore of the
+/// other archive may have put it there. In a directory that the archive does not carry, each entry
+/// that is no directory stays, at any depth, since the sweep does not walk it. In one that it
+/// carries, an entry stays where the sweep does not remove it and the archive does not place a file
+/// over it: a link, a pipe, a socket or a device, and a file at a path that the archive leaves
+/// sealed. A directory that holds no such entry passes, and so does one that is missing.
+///
+/// `pki/` and `cluster/` are answered as a whole. Of `secrets/`, the answer is each entry in it, in
+/// order, because the caller asks for a move of what this gives, and the keys of the signed zones
+/// must stay where they are. Those keys are never in the answer and are not opened. A restore of an
+/// older build can have placed a file there from its archive: it stays.
 ///
 /// # Errors
 ///
 /// A directory on the way that does not read, or a tree deeper than the walk of the mounts goes.
-pub fn secrets_left(staged: &Staged, root: &PinnedRoot) -> Result<Option<PathBuf>, StoreError> {
+pub fn secrets_left(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, StoreError> {
+    let keys = OnDisk::under(root)?;
     let owned = owned_names(staged);
-    let sweep = Sweep::of(staged, root.path());
+    let sweep = Sweep::of(staged, root.path(), keys.clone());
+    let mut left = Vec::new();
     for directory in SECRET_DIRECTORIES {
         let carried = owned.contains(directory);
         let stays = |relative: &Path, kind: FileType| match (carried, kind) {
@@ -32,34 +40,40 @@ pub fn secrets_left(staged: &Staged, root: &PinnedRoot) -> Result<Option<PathBuf
             }
             _ => true,
         };
-        if holds_one_that_stays(root, Path::new(directory), stays)? {
-            return Ok(Some(root.path().join(directory)));
-        }
+        left.extend(entries_that_stay(root, Path::new(directory), &keys, stays)?);
     }
-    Ok(None)
+    Ok(left)
 }
 
-/// Whether the directory `relative` of `root` holds an entry that is no directory and that `stays`
-/// takes, by its path relative to the root and its type, at any depth to the depth that the walk of
-/// the mounts goes. No link is followed: a link is an entry that the directory holds, and so is one
-/// at the name of the directory.
-fn holds_one_that_stays(
+/// The paths below `root` to move away for the entries of the directory `relative` that are no
+/// directory and that `stays` takes, by the path relative to the root and the type, at any depth to
+/// the depth that the walk of the mounts goes: each entry of `secrets/` that is or holds one, and
+/// any other directory as a whole. No link is followed: a link is an entry that the directory
+/// holds, and so is one at the name of the directory. The directory `keys` is passed over, unopened.
+fn entries_that_stay(
     root: &PinnedRoot,
     relative: &Path,
+    keys: &OnDisk,
     stays: impl Fn(&Path, FileType) -> bool,
-) -> Result<bool, StoreError> {
+) -> Result<Vec<PathBuf>, StoreError> {
+    let whole = || Ok(vec![root.path().join(relative)]);
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let failed = |at: &Path, error| failed_at("reading a directory of the secrets", at, error);
     let top = match rustix::fs::openat(root.descriptor(), relative, flags, Mode::empty()) {
         Ok(top) => top,
-        Err(rustix::io::Errno::NOENT) => return Ok(false),
-        Err(rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP) => return Ok(true),
+        Err(rustix::io::Errno::NOENT) => return Ok(Vec::new()),
+        Err(rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP) => return whole(),
         Err(error) => return Err(failed(&root.path().join(relative), error)),
     };
+    if keys.is_open(&top, relative)? {
+        return Ok(Vec::new());
+    }
     let mut open = vec![(
         Dir::new(top).map_err(|error| failed(&root.path().join(relative), error))?,
         relative.to_path_buf(),
     )];
+    let each = relative == Path::new("secrets");
+    let mut left = Vec::new();
     while let Some(depth) = open.len().checked_sub(1) {
         let (listing, at) = &mut open[depth];
         let entry = match listing.next() {
@@ -74,9 +88,13 @@ fn holds_one_that_stays(
         if matches!(name.to_bytes(), b"." | b"..") {
             continue;
         }
-        let here = at.join(std::ffi::OsStr::from_bytes(name.to_bytes()));
+        let os_name = std::ffi::OsStr::from_bytes(name.to_bytes());
+        let here = at.join(os_name);
         let shown = root.path().join(&here);
         let parent = listing.fd().map_err(|error| failed(&shown, error))?;
+        if keys.is_entry(parent, os_name, &here)? {
+            continue;
+        }
         let found = match rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(found) => found,
             Err(rustix::io::Errno::NOENT) => continue,
@@ -84,8 +102,14 @@ fn holds_one_that_stays(
         };
         let kind = FileType::from_raw_mode(found.st_mode);
         if kind != FileType::Directory {
-            if stays(&here, kind) {
-                return Ok(true);
+            match stays(&here, kind) {
+                false => {}
+                true if !each => return whole(),
+                // One is enough for its entry of the directory, so the walk goes on at the next.
+                true => {
+                    left.push(root.path().join(relative.join(entry_of(relative, &here))));
+                    open.truncate(1);
+                }
             }
             continue;
         }
@@ -100,9 +124,19 @@ fn holds_one_that_stays(
             ));
         }
         let below = rustix::fs::openat(parent, name, flags, Mode::empty())
-            .and_then(Dir::new)
             .map_err(|error| failed(&shown, error))?;
+        if keys.is_open(&below, &here)? {
+            continue;
+        }
+        let below = Dir::new(below).map_err(|error| failed(&shown, error))?;
         open.push((below, here));
     }
-    Ok(false)
+    left.sort();
+    Ok(left)
+}
+
+/// The name in the directory `relative` that leads to `here`, a path below it.
+fn entry_of(relative: &Path, here: &Path) -> PathBuf {
+    let below = here.strip_prefix(relative).unwrap_or(here);
+    below.components().take(1).collect()
 }

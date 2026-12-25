@@ -45,9 +45,13 @@ pub enum Why {
 
 /// Whether the restore puts the entry `path` of its archive in place: not left in the archive
 /// (sealed, held back, or of a revision that it leaves out), not under the copy of the serial
-/// witness, and not under `parts/`, which goes in through the copy of a part.
+/// witness, not under `parts/`, which goes in through the copy of a part, and no key of a signed
+/// zone.
 pub(super) fn placed(staged: &Staged, path: &Path) -> bool {
-    !staged.left_in_archive(path) && !under_witness_copy(path) && !under_parts(path)
+    !staged.left_in_archive(path)
+        && !under_witness_copy(path)
+        && !under_parts(path)
+        && !super::keys::holds(path)
 }
 
 /// The mode that the restore gives the file that it places at `path`: owner-only for a secret, a
@@ -104,9 +108,17 @@ pub fn left_at(staged: &Staged, root: &PinnedRoot, relative: &Path) -> Left {
     let owned = owned_names(staged)
         .into_iter()
         .any(|owned| relative.starts_with(owned));
-    match owned && Sweep::of(staged, root.path()).removes_file(relative) {
-        true => Left::Removed,
-        false => Left::Stays,
+    // The sweep passes over the directory of the keys of the signed zones and what it holds.
+    match super::keys::OnDisk::under(root).and_then(|keys| keys.holds(root, relative)) {
+        Err(_) => Left::Unknown(Why::Unread),
+        Ok(true) => Left::Stays,
+        Ok(false) => {
+            let sweep = Sweep::of(staged, root.path(), super::keys::OnDisk::default());
+            match owned && sweep.removes_file(relative) {
+                true => Left::Removed,
+                false => Left::Stays,
+            }
+        }
     }
 }
 
@@ -191,7 +203,8 @@ pub fn passphrase_can_be_left_out(root: &PinnedRoot, manifest: &Manifest) -> boo
 
 impl Sweep {
     /// Whether the sweep removes the file at `relative` in a directory that it owns: the archive
-    /// does not carry that exact path, and it is not a file that the sweep of the tree keeps.
+    /// does not carry that exact path, and it is no file that the sweep of the tree keeps. The walks
+    /// of the sweep pass over the keys of the signed zones before they ask.
     pub(super) fn removes_file(&self, relative: &Path) -> bool {
         !self.carried.contains(relative) && !super::tree::stays(relative)
     }

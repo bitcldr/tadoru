@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     Manifest, Message, OUTSIDE_ASCII_REFUSAL, SIDE_FILE_REFUSAL, StoreError, UNLISTED_REFUSAL,
-    database_place, query_log, reserved, side_file,
+    database_place, keys, query_log, reserved, side_file,
 };
 
 /// Refuse what `tar` unpacked beside the manifest, whether the manifest lists it or not, before any
@@ -137,6 +137,10 @@ pub(super) fn unpacked_entries(
                 if side_file(&text) {
                     return Err(refused(&inside, SIDE_FILE_REFUSAL));
                 }
+            }
+            // Before the entries that no manifest lists: the words of the keys say more.
+            if kind != FileType::Symlink && keys::holds(&inside) {
+                return Err(refused(&inside, keys::REFUSAL));
             }
             match kind {
                 // No backup writes a link, and a link under any spelling can stand for a directory

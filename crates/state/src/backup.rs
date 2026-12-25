@@ -505,9 +505,10 @@ fn packed(
         // ([`acme::copy`]) and the store of the certificate that the node makes under its lock
         // ([`self_signed::copy`]), so this walk by the path never enters it.
         let pki = what.state_root.join("pki");
+        let keys = keys::OnDisk::at(&what.state_root)?;
         let mut found = Vec::new();
         for root in secret_roots.iter().filter(|root| **root != pki) {
-            found.extend(walk(root, &what.state_root)?);
+            found.extend(walk_but(root, &what.state_root, &keys)?);
         }
         // A name of the reserved form refuses: no name alone tells a leftover of a cut restore.
         last::refused_in_a_backup(&found)?;
@@ -1327,7 +1328,10 @@ pub fn put_in_place(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, 
     // refuses before its first removal. The caller asks first, before its mark
     // ([`sweep_blockers`]), and this asks again for a link made since. Review found the restore
     // stopped after the sweep, and a run of the same archive stopped there again.
-    let blockers = sweep_blockers(staged, root)?;
+    // One look finds the directory of the keys of the signed zones for this and for the sweep, so an
+    // exchange of two names in between does not make another directory of it.
+    let keys = keys::OnDisk::under(root)?;
+    let blockers = blockers_but(staged, root, keys.clone())?;
     if let Some(first) = blockers.first() {
         return Err(blocked(first, blockers.len()));
     }
@@ -1343,13 +1347,15 @@ pub fn put_in_place(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, 
     // The password of the PKCS #12 file goes last, after every other file is durable, so a cut
     // leaves the old password beside the old file ([`last`]).
     let last = changed_last();
-    let sweep = Sweep::of(staged, state_root).deferring(&last);
+    let sweep = Sweep::of(staged, state_root, keys).deferring(&last);
     let state = root.handle();
     let owned = owned_names(staged);
     for owned in &owned {
         let relative = Path::new(owned);
         match open_directory(state, relative, &state_root.join(relative)) {
-            Ok(opened) => sweep.directory(&opened, relative)?,
+            Ok(opened) => {
+                sweep.directory(&opened, relative)?;
+            }
             Err(error) if error.missing => continue,
             Err(error) => return Err(error.into()),
         }
@@ -1571,12 +1577,13 @@ fn carried_paths(staged: &Staged, state_root: &Path) -> std::collections::BTreeS
 /// The names of the directories a restore owns, under the state root: the generation store, and
 /// each secret directory that [`owned_directories`] gives.
 fn owned_names(staged: &Staged) -> Vec<&'static str> {
-    let carries_secrets =
-        |directory: &str| {
-            staged.manifest.entries.iter().any(|entry| {
-                entry.path.starts_with(directory) && !staged.sealed.contains(&entry.path)
-            })
-        };
+    let carries_secrets = |directory: &str| {
+        staged.manifest.entries.iter().any(|entry| {
+            entry.path.starts_with(directory)
+                && !keys::holds(&entry.path)
+                && !staged.sealed.contains(&entry.path)
+        })
+    };
     let mut owned = vec!["generations"];
     owned.extend(tree::placed(staged).then_some(TREE));
     owned.extend(
@@ -1599,12 +1606,13 @@ fn owned_names(staged: &Staged) -> Vec<&'static str> {
 /// The config root is not swept, and is not in the archive either. It is a checkout of
 /// the generation, and a restore projects it from the generation it restored.
 fn owned_directories(staged: &Staged, state_root: &Path) -> Vec<PathBuf> {
-    let carries_secrets =
-        |directory: &str| {
-            staged.manifest.entries.iter().any(|entry| {
-                entry.path.starts_with(directory) && !staged.sealed.contains(&entry.path)
-            })
-        };
+    let carries_secrets = |directory: &str| {
+        staged.manifest.entries.iter().any(|entry| {
+            entry.path.starts_with(directory)
+                && !keys::holds(&entry.path)
+                && !staged.sealed.contains(&entry.path)
+        })
+    };
     let mut owned = vec![state_root.join("generations")];
     owned.extend(tree::placed(staged).then(|| state_root.join(TREE)));
     for directory in SECRET_DIRECTORIES {
@@ -1636,7 +1644,7 @@ pub fn would_replace(staged: &Staged, state_root: &Path) -> Vec<PathBuf> {
 /// the preview said nothing about those: an operator was told about the files that would
 /// be replaced and not about the ones that would go. Found by review.
 pub fn would_remove(staged: &Staged, state_root: &Path) -> Result<Vec<PathBuf>, StoreError> {
-    let sweep = Sweep::of(staged, state_root);
+    let sweep = Sweep::of(staged, state_root, keys::OnDisk::at(state_root)?);
     let mut going = Vec::new();
     for owned in owned_directories(staged, state_root) {
         if !owned.exists() {
@@ -1646,7 +1654,7 @@ pub fn would_remove(staged: &Staged, state_root: &Path) -> Result<Vec<PathBuf>, 
         // made the preview a second, weaker plan than the sweep: the sweep would walk the
         // same directory, succeed or fail on its own, and delete files the preview never
         // listed. Found by review.
-        for (_, path) in walk(&owned, &owned)? {
+        for (_, path) in walk_but(&owned, &owned, &sweep.keys)? {
             let relative = path.strip_prefix(state_root).unwrap_or(&path);
             if sweep.removes_file(relative) {
                 going.push(path);
@@ -1667,12 +1675,13 @@ pub fn would_remove_directories(
     state_root: &Path,
 ) -> Result<Vec<PathBuf>, StoreError> {
     let carried = carried_paths(staged, state_root);
+    let keys = keys::OnDisk::at(state_root)?;
     let mut going = Vec::new();
     for owned in owned_directories(staged, state_root) {
         if !owned.exists() {
             continue;
         }
-        for directory in directories_in(&owned)? {
+        for directory in directories_in(&owned, &keys)? {
             if !carried.iter().any(|path| path.starts_with(&directory)) {
                 going.push(directory);
             }
@@ -1800,7 +1809,16 @@ pub fn record_times_blockers(root: &PinnedRoot) -> Result<Vec<PathBuf>, StoreErr
 /// one, and the sweep follows no link. One in a directory that stays is left alone, as the sweep
 /// always left it. Read through the pinned root, as the sweep reads it.
 pub fn sweep_blockers(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, StoreError> {
-    let sweep = Sweep::of(staged, root.path());
+    blockers_but(staged, root, keys::OnDisk::under(root)?)
+}
+
+/// [`sweep_blockers`] that passes over the directory `keys`.
+fn blockers_but(
+    staged: &Staged,
+    root: &PinnedRoot,
+    keys: keys::OnDisk,
+) -> Result<Vec<PathBuf>, StoreError> {
+    let sweep = Sweep::of(staged, root.path(), keys);
     let mut found = Vec::new();
     for owned in owned_names(staged) {
         let relative = Path::new(owned);
@@ -1843,6 +1861,8 @@ struct Sweep {
     root: PathBuf,
     /// The file that the sweep leaves to [`Sweep::last`], with the directories on its way.
     deferred: Option<PathBuf>,
+    /// The directory of the keys of the signed zones, which the sweep neither opens nor removes.
+    keys: keys::OnDisk,
 }
 
 /// Why a directory of the sweep did not open, and whether it is missing.
@@ -2059,7 +2079,7 @@ fn flush_directory(directory: impl std::os::fd::AsFd, relative: &Path) -> Result
 }
 
 impl Sweep {
-    fn of(staged: &Staged, state_root: &Path) -> Self {
+    fn of(staged: &Staged, state_root: &Path, keys: keys::OnDisk) -> Self {
         Self {
             carried: staged
                 .manifest
@@ -2070,6 +2090,7 @@ impl Sweep {
                 .collect(),
             root: state_root.to_path_buf(),
             deferred: None,
+            keys,
         }
     }
 
@@ -2088,6 +2109,9 @@ impl Sweep {
     ) -> Result<(), StoreError> {
         use rustix::fs::{AtFlags, FileType};
         use std::os::unix::ffi::OsStrExt as _;
+        if self.keys.is_open(directory, relative)? {
+            return Ok(());
+        }
         let listing = rustix::fs::Dir::read_from(directory).map_err(|error| {
             failed_at(
                 "reading a directory a restore owns",
@@ -2109,6 +2133,9 @@ impl Sweep {
                 continue;
             }
             let path = relative.join(&name);
+            if self.keys.is_entry(directory, &name, &path)? {
+                continue;
+            }
             let mut kind = entry.file_type();
             if kind == FileType::Unknown {
                 let stat =
@@ -2138,10 +2165,14 @@ impl Sweep {
 
     /// Sweep the open directory `directory`, which `relative` names under the state root: remove
     /// each file and each directory below it that the archive does not carry, the deepest first,
-    /// and flush it once its entries are settled.
-    fn directory(&self, directory: &OwnedFd, relative: &Path) -> Result<(), StoreError> {
+    /// and flush it once its entries are settled. `false` where it is the directory of the keys of
+    /// the signed zones, which a rename put here since the look at the name: nothing in it goes.
+    fn directory(&self, directory: &OwnedFd, relative: &Path) -> Result<bool, StoreError> {
         use rustix::fs::{AtFlags, FileType};
         use std::os::unix::ffi::OsStrExt as _;
+        if self.keys.is_open(directory, relative)? {
+            return Ok(false);
+        }
         let mut entries = Vec::new();
         let listing = rustix::fs::Dir::read_from(directory)
             .map_err(|error| failed_at("reading a directory a restore owns", relative, error))?;
@@ -2160,6 +2191,9 @@ impl Sweep {
         let kept = self.keeps(relative);
         for (name, mut kind) in entries {
             let path = relative.join(&name);
+            if self.keys.is_entry(directory, &name, &path)? {
+                continue;
+            }
             if kind == FileType::Unknown {
                 let stat =
                     rustix::fs::statat(directory, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW)
@@ -2185,9 +2219,9 @@ impl Sweep {
                 FileType::Directory => {
                     let child =
                         open_directory(directory, Path::new(&name), &self.root.join(&path))?;
-                    self.directory(&child, &path)?;
+                    let swept = self.directory(&child, &path)?;
                     drop(child);
-                    if !self.keeps(&path) && !self.defers_above(&path) {
+                    if swept && !self.keeps(&path) && !self.defers_above(&path) {
                         rustix::fs::unlinkat(directory, name.as_os_str(), AtFlags::REMOVEDIR)
                             .map_err(|error| {
                                 failed_at(
@@ -2209,41 +2243,9 @@ impl Sweep {
                 ),
             }
         }
-        flush_directory(directory, relative)
+        flush_directory(directory, relative)?;
+        Ok(true)
     }
-}
-
-/// Every directory below `directory`, not following a link, and not `directory` itself.
-fn directories_in(directory: &Path) -> Result<Vec<PathBuf>, StoreError> {
-    let start = std::fs::symlink_metadata(directory)
-        .map_err(|error| StoreError::failed("reading a directory a restore owns", &error))?;
-    if start.file_type().is_symlink() {
-        return Err(StoreError::failed(
-            "reading a directory a restore owns",
-            &Message(format!(
-                "{} is a link, and a restore does not follow one",
-                directory.display()
-            )),
-        ));
-    }
-    let mut found = Vec::new();
-    let mut waiting = vec![directory.to_path_buf()];
-    while let Some(next) = waiting.pop() {
-        let entries = std::fs::read_dir(&next)
-            .map_err(|error| StoreError::failed("reading a directory a restore owns", &error))?;
-        for entry in entries {
-            let entry =
-                entry.map_err(|error| StoreError::failed("reading a directory entry", &error))?;
-            let kind = entry
-                .file_type()
-                .map_err(|error| StoreError::failed("reading what a directory entry is", &error))?;
-            if kind.is_dir() {
-                found.push(entry.path());
-                waiting.push(entry.path());
-            }
-        }
-    }
-    Ok(found)
 }
 
 /// Refuse a path that would write outside the root it is joined onto.
@@ -2317,6 +2319,9 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
     // below the name of the old query log, which an archive holds as one file at most.
     if let Some(why) = reserved(first).or(query_log::below_old_log(path)) {
         return Err(refused(why));
+    }
+    if keys::holds(path) {
+        return Err(refused(keys::REFUSAL));
     }
 
     // Where a database can open or be put in place, so anywhere but under `generations/`: every
@@ -2431,6 +2436,11 @@ fn reserved(first: &str) -> Option<&'static str> {
     // place, as times that no change of this node gave, or stand where a publication moves a file.
     if first.starts_with(sqlite_base::part::FILE) {
         return Some(STATE_FILE_REFUSAL);
+    }
+    // The files of the zones of this node: journals, copies and signed versions. No backup writes
+    // one, and a planted signed version could end the hold of its zone.
+    if first == "zones" {
+        return Some("is a file of the zones of the node, which no archive holds");
     }
     // The copies of overwritten edits and the record of what this server wrote into the config root
     // belong to the node, and no backup writes them. A restore leaves both as they are, so a
@@ -2642,70 +2652,6 @@ fn checksum(path: &Path) -> Result<String, StoreError> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
-/// Every file under a directory, as (path relative to `against`, full path).
-fn walk(directory: &Path, against: &Path) -> Result<Vec<(PathBuf, PathBuf)>, StoreError> {
-    // The directory this starts from, before anything is read out of it. Every entry
-    // inside is checked for being a link, and the root itself was not: a `generations`
-    // replaced by a link to somewhere else was read through, so a backup copied files
-    // from outside the state root and the restore's sweep **deleted** them. The test
-    // that was supposed to catch it counted the files left in the other directory, which
-    // cannot tell "wrote nothing" from "deleted everything". Found by review.
-    let start = std::fs::symlink_metadata(directory)
-        .map_err(|error| StoreError::failed("reading a directory to back it up", &error))?;
-    if start.file_type().is_symlink() {
-        return Err(StoreError::failed(
-            "reading a directory to back it up",
-            &Message(format!(
-                "{} is a link, and neither a backup nor a restore follows one",
-                directory.display()
-            )),
-        ));
-    }
-
-    let mut found = Vec::new();
-    let mut waiting = vec![directory.to_path_buf()];
-    while let Some(next) = waiting.pop() {
-        let entries = std::fs::read_dir(&next)
-            .map_err(|error| StoreError::failed("reading a directory to back it up", &error))?;
-        for entry in entries {
-            let entry =
-                entry.map_err(|error| StoreError::failed("reading a directory entry", &error))?;
-            // The entry's own type, which does not follow a link. `is_dir` does follow
-            // one, so a symlinked directory here was descended into: a backup then
-            // copied whatever it pointed at, and the restore's removal sweep deleted
-            // files outside both roots on the way past. A link is skipped rather than
-            // followed, and rather than being treated as the file it names. Found by
-            // review, and it was the worst defect in this file.
-            let kind = entry
-                .file_type()
-                .map_err(|error| StoreError::failed("reading what a directory entry is", &error))?;
-            let path = entry.path();
-            if kind.is_symlink() {
-                tracing::warn!(
-                    path = %path.display(),
-                    "a link inside a storage root is skipped rather than followed"
-                );
-                continue;
-            }
-            if kind.is_dir() {
-                waiting.push(path);
-                continue;
-            }
-            if !kind.is_file() {
-                tracing::warn!(
-                    path = %path.display(),
-                    "something inside a storage root is not a file, so it is skipped"
-                );
-                continue;
-            }
-            let relative = path.strip_prefix(against).unwrap_or(&path).to_path_buf();
-            found.push((relative, path));
-        }
-    }
-    found.sort();
-    Ok(found)
-}
-
 /// Encrypt one file in place, into `to`.
 ///
 /// The nonce goes in front of the ciphertext, because a reader needs it and it is
@@ -2886,13 +2832,16 @@ pub mod acme;
 mod clock;
 mod hooks;
 pub mod inputs;
+mod keys;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use hooks::stops;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use hooks::{names as names_testing, older_archive};
 pub mod kept_list;
 mod last;
+mod listed;
 use last::{changed_last, temporary_form};
+use listed::{directories_in, walk, walk_but};
 mod left;
 pub use left::{Left, Why, directory_mode_left, left_at, passphrase_can_be_left_out};
 mod mac;

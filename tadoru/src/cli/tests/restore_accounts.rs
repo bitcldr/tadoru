@@ -146,9 +146,9 @@ fn a_run_without_the_passphrase_does_not_finish_a_run_with_it() {
     );
 }
 
-/// The key of DNSSEC under the state root, a secret that an archive seals.
+/// The key of a transfer under the state root, a secret that an archive seals.
 #[cfg(debug_assertions)]
-const KEY: &str = "secrets/dnssec/key";
+const KEY: &str = "secrets/tsig/key";
 
 /// The octets of the key in the archive of [`archived_with_a_key`], and on the node after it.
 #[cfg(debug_assertions)]
@@ -329,6 +329,96 @@ fn a_run_again_finishes_its_publication_and_builds_nothing() {
         }
         assert!(!marked.is_empty(), "{with_it}");
     }
+}
+
+/// The inode of the state file that a restore built: at its new name, or in place once the rename of
+/// the publication ran.
+#[cfg(debug_assertions)]
+fn published_inode(root: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    let built = root.join(state::publish::RESTORE_FILE);
+    let at = match built.exists() {
+        true => built,
+        false => root.join(state::STATE_FILE),
+    };
+    std::fs::metadata(at).unwrap().ino()
+}
+
+/// The run that finishes a publication of its archive cleans the zones before it clears the mark: a
+/// build before this one, or a stop, can have left a `signed.next` past the files. At each act that
+/// leaves a marker, the preview names the file, and a read of the marker, a delete or a sync that
+/// fails keeps the mark and the marker. So the next run publishes the file that the marker names, deletes the next version,
+/// and keeps `signed.zone`. Breaks: no clean-up on this path, one after the finish, or a finish
+/// that reads the marker again.
+#[cfg(debug_assertions)]
+#[test]
+fn a_run_that_finishes_a_publication_cleans_the_zones_first() {
+    use crate::cli::restore::restore_reporting;
+    use zone_store::secondary_copies::{RestoreFault, fail_next_restore_delete_at};
+    let mut marked = 0;
+    for act in 0..state::publish::ACTS_OF_A_PUBLICATION {
+        let (_dir, roots, archive, passphrase) = archived_with_a_key();
+        let root = &roots.state.path;
+        state::publish::stop_after_act(act);
+        let stopped = restore(&roots, &archive, Some(&passphrase), true, "0.1.0");
+        if stopped.is_ok() || !root.join(state::publish::MARKER).exists() {
+            continue;
+        }
+        marked += 1;
+        let zone = root.join("zones/home-arpa");
+        std::fs::create_dir_all(&zone).unwrap();
+        let (next, signed) = (zone.join("signed.next"), zone.join("signed.zone"));
+        std::fs::write(&next, "a next version").unwrap();
+        std::fs::write(&signed, "a signed version").unwrap();
+        let mut said = Vec::new();
+        restore_reporting(
+            &roots,
+            &archive,
+            Some(&passphrase),
+            false,
+            "0.1.0",
+            &mut said,
+        )
+        .unwrap();
+        let said = String::from_utf8(said).unwrap();
+        for path in [&next, &signed] {
+            let path = path.display().to_string();
+            assert!(said.contains(&path), "{act}: {said}");
+        }
+        let published = published_inode(root);
+        let kept = || {
+            assert!(state::backup::unfinished(root), "{act}");
+            assert!(root.join(state::publish::MARKER).exists(), "{act}");
+            assert_eq!(published_inode(root), published, "{act}");
+        };
+        // The read of the marker fails once: no clean-up ran, so nothing is finished.
+        let hooks = &crate::cli::restore::hooks::BEFORE_THE_FINISH;
+        crate::cli::restore::hooks::set(hooks, state::publish::fail_next_meeting);
+        let said = restore(&roots, &archive, Some(&passphrase), true, "0.1.0").unwrap_err();
+        assert!(said.contains("fails this read"), "{act}: {said}");
+        kept();
+        assert!(next.exists(), "{act}");
+        for fault in [RestoreFault::Unlink, RestoreFault::Sync] {
+            fail_next_restore_delete_at(fault);
+            let said = restore(&roots, &archive, Some(&passphrase), true, "0.1.0").unwrap_err();
+            assert!(
+                said.contains("a next signed version was not"),
+                "{act}: {said}"
+            );
+            kept();
+        }
+        restore(&roots, &archive, Some(&passphrase), true, "0.1.0")
+            .unwrap_or_else(|error| panic!("{act}: {error}"));
+        assert!(!state::backup::unfinished(root), "{act}");
+        assert!(!next.exists(), "{act}");
+        assert_eq!(published_inode(root), published, "{act}");
+        assert_eq!(
+            std::fs::read(&signed).unwrap(),
+            b"a signed version",
+            "{act}"
+        );
+    }
+    assert!(marked > 0);
 }
 
 /// What `list` and a change of a role give back, run now on this thread.

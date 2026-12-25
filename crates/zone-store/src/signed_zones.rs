@@ -528,7 +528,7 @@ pub fn remove_strays(state_root: &Path, id: &ZoneId) -> Result<Vec<String>, Plac
 }
 
 /// Whether `name` is a temporary file of [`prepare`].
-fn stray(name: &str) -> bool {
+pub(crate) fn stray(name: &str) -> bool {
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     name.strip_prefix('.')
         .and_then(|rest| rest.strip_prefix(NEXT))
