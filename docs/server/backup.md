@@ -819,10 +819,14 @@ print the steps that end each hold, in order. They depend on the key file at its
 
 The serial witness can stop the zone too. The steps then name its command first, with the server
 stopped: `tadoru zone witness raise` where the zone is fenced or has no row after a loss, and
-`tadoru zone witness reset` where its history has no serial left for a raise. A frozen zone is thawed
-before you end its signing. The step gives the thaw `--serial-bump` where the serial witness needs a
-new serial. The commands `tadoru zone signing` that the
-steps name come with the build that signs zones.
+`tadoru zone witness reset` where its history has no serial left for a raise. For a fenced zone, the
+step gives the range of serials that the raise takes. If a secondary holds a serial that no serial of
+the range is past, run the reset first, and then the raise. A frozen zone is thawed before you end its
+signing. The step gives the thaw `--serial-bump` where the serial witness needs a new serial. Where a
+damaged frame follows the freeze in the journal of the zone, the start stops the zone, and after a
+restore no thaw and no command of the journal takes it. The steps then move the journal to another
+name, and make an empty one with `tadoru zone journal remake`. The commands `tadoru zone signing` that
+the steps name come with the build that signs zones.
 
 A restore that stopped can have put a key in place. A restore over it keeps that key, says that it is
 not known to be of this node, and holds its zone.

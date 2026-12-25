@@ -384,7 +384,7 @@ fn arguments(line: &str) -> Vec<String> {
 fn runs_as_it_says(command: &config::PrintedCommand<'_>) {
     use config::PrintedCommand as Printed;
 
-    use crate::cli::zone_command::{ZoneCommand, ZoneWitnessCommand};
+    use crate::cli::zone_command::{ZoneCommand, ZoneJournalCommand, ZoneWitnessCommand};
 
     let text = command.to_string();
     let words = arguments(&text.replace("<serial>", "8"));
@@ -436,6 +436,12 @@ fn runs_as_it_says(command: &config::PrintedCommand<'_>) {
             }
             read => panic!("{text}: {read:?}"),
         },
+        Printed::Remake { zone } => match zone_command() {
+            ZoneCommand::Journal {
+                what: ZoneJournalCommand::Remake { zone: read },
+            } => assert_eq!(zone::ZoneId::new(&read).as_ref(), Ok(*zone), "{text}"),
+            read => panic!("{text}: {read:?}"),
+        },
         Printed::Import => not_yet(&["import"]),
         Printed::Serve { apex } => {
             same(&words[4], apex);
@@ -483,6 +489,7 @@ fn each_printed_command_does_what_its_step_says() {
             },
         ];
         known.extend([false, true].map(|bump| Printed::Thaw { zone: &id, bump }));
+        known.push(Printed::Remake { zone: &id });
         known.iter().for_each(runs_as_it_says);
         let known: Vec<String> = known.iter().map(ToString::to_string).collect();
 
@@ -501,10 +508,18 @@ fn each_printed_command_does_what_its_step_says() {
             zone: id.clone(),
             bump,
         }));
+        zones.push(HeldZone::Damaged {
+            zone: id.clone(),
+            journal: PathBuf::from(&from),
+            aside: PathBuf::from(&to),
+        });
         let serial = dns_proto::Serial::new(7);
         let rows = [
             HeldRow::Serves,
-            HeldRow::Fenced(serial),
+            HeldRow::Fenced {
+                lowest: serial,
+                highest: serial,
+            },
             HeldRow::Missing,
             HeldRow::Ended,
         ];
@@ -686,6 +701,83 @@ fn a_zone_held_after_a_stop_alone_can_leave() {
     assert!(preview.contains(leave), "{preview}");
     cut.restore(&archive, false, true).unwrap();
     assert_eq!(word(&cut.roots), Some(HoldWord::Archive));
+}
+
+/// The run above, stopped after its publication: a whole run held nothing, and the next one holds the
+/// zone of the key that stands. So it builds again, and says so for the missing hold, because no key
+/// file changed. Break: a line that names a change of the key files.
+#[test]
+fn a_publication_that_lacks_a_hold_is_built_again() {
+    let source = Node::new();
+    put_key(&source.roots, &new_key().0);
+    let archive = source.archive("a.tar.gz");
+    let mut marked = 0;
+    for act in 0..state::publish::ACTS_OF_A_PUBLICATION {
+        let node = Node {
+            passphrase: source.passphrase.clone(),
+            ..Node::new()
+        };
+        state::publish::stop_after_act(act);
+        let stopped = node.restore(&archive, false, true);
+        let marker = node.roots.state.path.join(state::publish::MARKER);
+        if stopped.is_ok() || !marker.exists() {
+            continue;
+        }
+        marked += 1;
+        let key = key_at(&node.roots);
+        assert!(key.is_some(), "{act}");
+        let said = node.restore(&archive, false, true).unwrap();
+        let line = "the state file that a stopped run published does not hold each zone that this \
+                    run holds, or not with the key files as they are now, so this run builds again";
+        assert_eq!(said.matches(line).count(), 1, "{act}: {said}");
+        assert_eq!(key_at(&node.roots), key, "{act}");
+        assert_eq!(word(&node.roots), Some(HoldWord::Archive), "{act}");
+    }
+    assert!(marked > 0);
+}
+
+/// A damaged frame after the freeze of a zone lets the restore go on, and the start then stops the
+/// zone. After the restore no journal command and no thaw takes that journal, so the steps of a hold
+/// move it away and make an empty one. The control: a node that signs nothing, where these commands
+/// end the stop and the zone takes a freeze again. Break: the thaw of a whole journal.
+#[test]
+fn a_held_zone_with_a_damaged_frozen_journal_moves_it_away() {
+    use crate::cli::zone_command as zone;
+    let id = "home-arpa";
+    for signed in [true, false] {
+        let node = Node::new();
+        let archive = node.archive("a.tar.gz");
+        zone::freeze_zone(&node.roots, id).unwrap();
+        let journal = node.roots.state.path.join("zones/home-arpa/updates.jnl");
+        let mut bytes = std::fs::read(&journal).unwrap();
+        bytes.extend_from_slice(&[0xff; 64]);
+        std::fs::write(&journal, bytes).unwrap();
+        // No command freezes a zone that is served signed yet.
+        if signed {
+            let (key, identity) = new_key();
+            put_key(&node.roots, &key);
+            served_signed(&node.roots, Some(&identity));
+            let preview = node.restore(&archive, false, false).unwrap();
+            let journal = journal.display();
+            let repair = format!(
+                "with the server stopped, move the damaged journal of the zone out of the way: run \
+                 `mv -n -- {journal} {journal}.aside`. Then run `tadoru zone journal remake {id}`, \
+                 which makes an empty journal for the files of the archive. Then start the server. Then run `tadoru zone signing override \
+                 home.arpa."
+            );
+            assert_eq!(preview.matches(&repair).count(), 2, "{preview}");
+            assert!(!preview.contains("tadoru zone thaw"), "{preview}");
+            continue;
+        }
+        node.restore(&archive, false, true).unwrap();
+        zone::cut_journal(&node.roots, id, None).unwrap_err();
+        zone::thaw_zone(&node.roots, id, config::ThawSerial::AsWritten).unwrap_err();
+        zone::remake_journal(&node.roots, id).unwrap_err();
+        std::fs::rename(&journal, journal.with_extension("jnl.aside")).unwrap();
+        zone::remake_journal(&node.roots, id).unwrap();
+        super::witness_commands::a_start(&node.roots);
+        zone::freeze_zone(&node.roots, id).unwrap();
+    }
 }
 
 /// A fenced row with one serial left: a raise needs room for one more, so the steps name the reset,

@@ -203,6 +203,14 @@ fn row_of(zone: &zone::Zone, state: WitnessState, (first, serial): (u32, u32)) -
     }
 }
 
+fn freeze_at(serial: u32) -> zone::journal::Frozen {
+    zone::journal::Frozen {
+        sequence: 1,
+        serial: Serial::new(serial),
+        since: 100,
+    }
+}
+
 /// The facts of `zone`, frozen at `head` where one is given, with the row `row` in a store that is
 /// `lost` or not.
 fn facts(
@@ -216,7 +224,7 @@ fn facts(
         ..WitnessRows::default()
     };
     let mut facts = HeldFacts::published(&rows, lost, &apex_key(zone.apex()));
-    facts.zone = Some((zone, head.map(Serial::new)));
+    facts.zone = Some((zone, head.map(|head| FrozenJournal::Whole(freeze_at(head)))));
     facts
 }
 
@@ -704,6 +712,8 @@ const RAISE: &str = "`tadoru zone witness raise example.com <serial>`";
 const RESET: &str = "`tadoru zone witness reset example.com`";
 const THAW: &str = "`tadoru zone thaw home-1`";
 const BUMP: &str = "`tadoru zone thaw --serial-bump home-1`";
+const ASIDE: &str = "`mv -n -- /s/updates.jnl /s/updates.jnl.aside`";
+const REMAKE: &str = "`tadoru zone journal remake home-1`";
 const IMPORT: &str = "`tadoru zone signing import`";
 const MOVE: &str = "`mv -n -- /s/keys.toml /s/keys.toml.aside`";
 const AGAIN: &str = "run this restore again";
@@ -712,7 +722,7 @@ const AGAIN: &str = "run this restore again";
 /// stops and starts.
 fn commands(steps: &str) -> Vec<&'static str> {
     let all = [
-        STOPPED, START, SERVE, LEAVE, RAISE, RESET, THAW, BUMP, IMPORT, MOVE, AGAIN,
+        STOPPED, START, SERVE, LEAVE, RAISE, RESET, THAW, BUMP, ASIDE, REMAKE, IMPORT, MOVE, AGAIN,
     ];
     let mut found: Vec<(usize, &str)> = all
         .into_iter()
@@ -737,14 +747,20 @@ fn blocked(archived: Archived) -> HeldSlot {
 /// Every slot, zone and row of the witness: each command of the steps in full and in its order. The
 /// table beside it is written out from the rule: a file goes out of the way, a run again or the row
 /// of the witness, a key, and then the start before `--serve`. The way out with no key has the row,
-/// the start and the thaw of its own, and stands beside each of the others but a run again. Breaks: a
-/// step that points at another one, no start before `--serve`, a row of the witness that the steps
+/// the start and the thaw of its own, and stands beside each of the others but a run again. A damaged
+/// journal is moved away before the row, and needs no thaw then. Breaks: a thaw of such a zone, a step that points at another one, no start before `--serve`, a row of the witness that the steps
 /// pass over, and no `--leave` beside a key that reads.
 #[test]
 fn the_steps_of_each_hold_are_whole_and_in_order() {
     let rows = [
         (HeldRow::Serves, &[][..]),
-        (HeldRow::Fenced(Serial::new(7)), &[STOPPED, RAISE]),
+        (
+            HeldRow::Fenced {
+                lowest: Serial::new(8),
+                highest: Serial::new(9),
+            },
+            &[STOPPED, RAISE, RESET],
+        ),
         (HeldRow::Missing, &[STOPPED, RAISE]),
         (HeldRow::Ended, &[STOPPED, RESET]),
     ];
@@ -791,18 +807,25 @@ fn the_steps_of_each_hold_are_whole_and_in_order() {
                 zone: id("home-1"),
                 bump,
             };
-            for (zone, thaw) in [
-                (HeldZone::There, None),
-                (frozen(false), Some(THAW)),
-                (frozen(true), Some(BUMP)),
+            let damaged = HeldZone::Damaged {
+                zone: id("home-1"),
+                journal: PathBuf::from("/s/updates.jnl"),
+                aside: PathBuf::from("/s/updates.jnl.aside"),
+            };
+            for (zone, repair, thaw) in [
+                (HeldZone::There, &[][..], None),
+                (frozen(false), &[], Some(THAW)),
+                (frozen(true), &[], Some(BUMP)),
+                (damaged, &[STOPPED, ASIDE, REMAKE], None),
             ] {
                 let steps = hold_steps("example.com", &zone, slot, row);
                 let mut wanted = first.to_vec();
                 if *serves {
-                    wanted.extend(witness.iter().chain(*key).chain(&[START, SERVE]));
+                    let steps = repair.iter().chain(witness).chain(*key);
+                    wanted.extend(steps.chain(&[START, SERVE]));
                 }
-                if thaw.is_some() || *serves {
-                    wanted.extend(witness.iter().chain(&[START]));
+                if zone != HeldZone::There || *serves {
+                    wanted.extend(repair.iter().chain(witness).chain(&[START]));
                     wanted.extend(thaw);
                     wanted.push(LEAVE);
                 }
@@ -811,7 +834,7 @@ fn the_steps_of_each_hold_are_whole_and_in_order() {
                     steps.contains("Or, to end its signing, "),
                     wanted.contains(&LEAVE)
                 );
-                let past = steps.contains("past 7 and past each serial that a secondary holds");
+                let past = steps.contains("a serial from 8 to 9 that is past each serial");
                 let raises = wanted.contains(&RAISE) && row != HeldRow::Missing;
                 assert_eq!(past, raises, "{steps}");
             }
@@ -821,15 +844,19 @@ fn the_steps_of_each_hold_are_whole_and_in_order() {
 
 /// The row of a hold comes from the witness in the order of its stops. A fenced row that no raise can
 /// pass is reset: the last serial that a raise takes still needs one after it, and a frozen head
-/// bounds it too. Breaks: a fence before the mark of a spent history, whose reset ends the fence too,
+/// bounds it too. Where a raise has room, the step has the whole range, also of one serial. Breaks: a
+/// range that leaves out its end, a fence before the mark of a spent history, whose reset ends the fence too,
 /// and a raise by the bound of the row alone.
 #[test]
 fn the_row_of_a_hold_is_the_stop_of_the_witness() {
     const LAST: u32 = (1 << 31) - 1;
     let zone = zone_at("z1", "example.com.", 7);
     let row = |state, serials| Some(row_of(&zone, state, serials));
-    let says = |head, row, lost| facts(&zone, head, row, lost).judged().1;
-    let fenced = |serial| HeldRow::Fenced(Serial::new(serial));
+    let says = |head, row, lost| facts(&zone, head, row, lost).judged(Path::new("/s")).1;
+    let fenced = |lowest, highest| HeldRow::Fenced {
+        lowest: Serial::new(lowest),
+        highest: Serial::new(highest),
+    };
     for lost in [false, true] {
         for state in [WitnessState::Fenced, WitnessState::Served] {
             let mut spent = row_of(&zone, state, (1, 7));
@@ -839,12 +866,12 @@ fn the_row_of_a_hold_is_the_stop_of_the_witness() {
         let served = row(WitnessState::Served, (1, LAST));
         assert_eq!(says(None, served, lost), HeldRow::Serves);
         for (serial, head, wanted) in [
-            (7, None, fenced(7)),
-            (LAST - 1, None, fenced(LAST - 1)),
+            (7, None, fenced(8, LAST)),
+            (LAST - 1, None, fenced(LAST, LAST)),
             (LAST, None, HeldRow::Ended),
             // Past the head by the most that a frame reaches, and by one less.
             (LAST - 1, Some(0), HeldRow::Ended),
-            (LAST - 1, Some(1), fenced(LAST - 1)),
+            (LAST - 1, Some(1), fenced(LAST, LAST)),
         ] {
             let row = row(WitnessState::Fenced, (1, serial));
             assert_eq!(says(head, row, lost), wanted, "{serial} {head:?}");
@@ -862,12 +889,16 @@ fn the_row_of_a_hold_is_the_stop_of_the_witness() {
         ..WitnessRows::default()
     };
     let held = HeldFacts::published(&rows, false, &apex_key(zone.apex()));
-    assert_eq!(held.judged(), (HeldZone::Gone, HeldRow::Ended));
+    assert_eq!(
+        held.judged(Path::new("/s")),
+        (HeldZone::Gone, HeldRow::Ended)
+    );
 }
 
 /// The thaw of a frozen zone names the zone by its id, and moves the serial where the thaw itself
 /// needs it: after a raise, for a row ahead of the zone or with other records, and for files behind
-/// the head. Breaks: the apex in the place of the id, and no bump after a raise.
+/// the head. A row past its bound is reset at its serial, which the zone can be behind. Breaks: the
+/// apex in the place of the id, no bump after a raise, and none after the reset of such a row.
 #[test]
 fn the_thaw_of_a_held_zone_bumps_where_the_witness_needs_it() {
     let files = Files::new();
@@ -894,6 +925,19 @@ fn the_thaw_of_a_held_zone_bumps_where_the_witness_needs_it() {
         let steps = plan.steps(&apex_key(zone.apex()), &facts, files.root.path());
         assert!(steps.contains(wanted), "{case}: {steps}");
     }
+    let past = state::PastBoundRow {
+        apex: apex_key(zone.apex()),
+        first: Serial::new(8).minus(1 << 31),
+        serial: Serial::new(8),
+    };
+    let rows = WitnessRows {
+        past_bound: vec![past],
+        ..WitnessRows::default()
+    };
+    let mut held = HeldFacts::published(&rows, false, &apex_key(zone.apex()));
+    held.zone = Some((&zone, Some(FrozenJournal::Whole(freeze_at(6)))));
+    let steps = plan.steps(&apex_key(zone.apex()), &held, files.root.path());
+    assert!(steps.contains(BUMP), "past the bound: {steps}");
 }
 
 /// A path that no line shows as it is gets no command: a shell would act on the path that the line

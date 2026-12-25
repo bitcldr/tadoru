@@ -440,11 +440,12 @@ fn rest_of_run(
             // one.
             if let Some(keys) = resumed {
                 if !keys.fits(&roots.state.path)? {
-                    println!(
+                    reported(
+                        report,
                         "the state file that a stopped run published does not hold each zone that \
                          this run holds, or not with the key files as they are now, so this run \
-                         builds again"
-                    );
+                         builds again",
+                    )?;
                     break 'again true;
                 }
                 for line in keys.published_lines(roots, staged)? {

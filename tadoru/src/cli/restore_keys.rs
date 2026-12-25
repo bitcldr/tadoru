@@ -10,7 +10,6 @@ use std::sync::Arc;
 use config::{HeldFacts, RestoreKeys, Roots};
 use front::secrets::DnssecFiles;
 use state::backup::{PinnedRoot, Staged, StagedSigning};
-use zone_store::journal::FrozenJournal;
 
 use super::restore::{Run, restore_step};
 
@@ -207,13 +206,12 @@ impl Keys {
                 .zones
                 .iter()
                 .find(|zone| zone.apex().wire().eq_ignore_ascii_case(&hold.apex));
-            let head = |zone: &zone::Zone| {
+            let journal = |zone: &zone::Zone| {
                 let (_, journal) = frozen.iter().find(|(id, _)| id == zone.id())?;
-                let (FrozenJournal::Whole(freeze) | FrozenJournal::Damaged(freeze)) = journal;
-                Some(freeze.serial)
+                Some(*journal)
             };
             let mut facts = facts(&hold.apex);
-            facts.zone = zone.map(|zone| (zone, head(zone)));
+            facts.zone = zone.map(|zone| (zone, journal(zone)));
             self.plan.steps(&hold.apex, &facts, state_root)
         };
         held.iter().map(line).collect()
