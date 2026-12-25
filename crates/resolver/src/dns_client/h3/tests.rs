@@ -881,9 +881,9 @@ fn a_header_section_past_its_bound_names_no_one_size() {
     assert_eq!(broken_rule(&StreamError::RemoteClosing), None);
 }
 
-/// The client of HTTP/3 of the DNS client resumes no session. The client of the forwarders connects
-/// twice to a server whose store counts the lookups of resumption, and its second handshake asks
-/// the store, the control. Two attempts of the DNS client then answer, and the store is not asked
+/// The client of HTTP/3 of the DNS client resumes no session. The client of the forwarders connects to
+/// a server whose store counts the lookups of resumption, until its handshake asks the store, the
+/// control. Two attempts of the DNS client then answer, and the store is not asked
 /// again. Break: keep the resumption of the client of HTTP/3 in `Transports::with_tls`.
 #[tokio::test]
 async fn the_dns_client_resumes_no_session_over_http3() {
@@ -901,23 +901,8 @@ async fn the_dns_client_resumes_no_session_over_http3() {
             }
         }
     });
-    let quic = std::sync::Arc::clone(side.clients.quic_http3());
-    for _ in 0..2 {
-        let mut client = quinn::Endpoint::client(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
-        client.set_default_client_config(http3_quic::client_config(std::sync::Arc::clone(&quic)));
-        let connection = tokio::time::timeout(LIMIT, client.connect(address, NAME).unwrap())
-            .await
-            .unwrap()
-            .unwrap();
-        // Wait for the tickets that TLS 1.3 sends after the handshake.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        connection.close(VarInt::from_u32(0x100), b"");
-        tokio::time::timeout(LIMIT, client.wait_idle())
-            .await
-            .unwrap();
-    }
-    let warm = sessions.lookups.load(Ordering::SeqCst);
-    assert!(warm > 0, "the client of the forwarders resumed");
+    let client = http3_quic::client_config(std::sync::Arc::clone(side.clients.quic_http3()));
+    let warm = crate::dns_client::doq::tests::resumed(client, (address, NAME), &sessions).await;
     let transports = Transports::new(SocketBudget::new(4)).with_tls(&side.clients);
     for round in 0..2 {
         let attempt = ask(&h3_query(address), &transports, &Lingering::default()).await;

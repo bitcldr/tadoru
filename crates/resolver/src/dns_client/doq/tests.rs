@@ -74,6 +74,36 @@ pub(crate) struct Side {
     pub(crate) sessions: Arc<Counting>,
 }
 
+/// The most connections that [`resumed`] makes. The last of them stays open for five seconds.
+pub(crate) const RESUMING: u32 = 10;
+
+/// Connect `client` to the server `name` of `sessions` at `address` again and again, until a handshake asks its
+/// store for a session, and give the count of the lookups. That is the control of a test that a client
+/// resumes nothing: this one does. A client can resume only with a ticket, which TLS 1.3 sends after the
+/// handshake, and a busy machine sends it late. So no time is long enough for sure, and each connection
+/// stays open twice as long as the one before it.
+pub(crate) async fn resumed(
+    client: quinn::ClientConfig,
+    (address, name): (SocketAddr, &str),
+    sessions: &Counting,
+) -> usize {
+    for count in 0..RESUMING {
+        let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        endpoint.set_default_client_config(client.clone());
+        let connection = endpoint.connect(address, name).unwrap().await.unwrap();
+        let lookups = sessions.lookups.load(Ordering::SeqCst);
+        if lookups == 0 {
+            tokio::time::sleep(Duration::from_millis(10) * 2_u32.pow(count)).await;
+        }
+        connection.close(VarInt::from_u32(0), b"");
+        endpoint.wait_idle().await;
+        if lookups > 0 {
+            return lookups;
+        }
+    }
+    panic!("the client resumed no session in {RESUMING} connections");
+}
+
 /// A DoQ server of a certificate for `names` that offers `alpn`, and clients that trust it.
 pub(crate) fn side(names: &[&str], alpn: &[u8]) -> Side {
     let (certificate, key) = certified(names);
@@ -1145,28 +1175,19 @@ fn an_address_must_be_in_the_certificate() {
 }
 
 /// The DNS client resumes no session that the forwarders hold: the client of DoQ of the forwarders
-/// connects twice, and its second handshake asks the store of the server for a session, the
-/// control. The DNS client then connects, and the store is not asked again.
+/// connects until its handshake asks the store of the server for a session, the control
+/// ([`resumed`]). The DNS client then connects, and the store is not asked again.
 #[test]
 fn the_dns_client_resumes_no_session_of_the_forwarders() {
-    watchdog(20, false, || async {
+    watchdog(40, false, || async {
         let side = side(&[NAME], b"doq");
         let sessions = Arc::clone(&side.sessions);
         let quic = Arc::clone(side.clients.quic());
-        let (address, _) = serve(side.config, (0..3).map(|_| Plan::answering()).collect()).await;
-        for _ in 0..2 {
-            let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
-            endpoint.set_default_client_config(quinn::ClientConfig::new(
-                Arc::clone(&quic) as Arc<dyn quinn::crypto::ClientConfig>
-            ));
-            let connection = endpoint.connect(address, NAME).unwrap().await.unwrap();
-            // Wait for the tickets that TLS 1.3 sends after the handshake.
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            connection.close(VarInt::from_u32(0), b"");
-            endpoint.wait_idle().await;
-        }
-        let warm = sessions.lookups.load(Ordering::SeqCst);
-        assert!(warm > 0, "the forwarders' client resumed");
+        let plans = (0..=RESUMING).map(|_| Plan::answering()).collect();
+        let (address, _) = serve(side.config, plans).await;
+        let client =
+            quinn::ClientConfig::new(Arc::clone(&quic) as Arc<dyn quinn::crypto::ClientConfig>);
+        let warm = resumed(client, (address, NAME), &sessions).await;
         let attempt = ask(
             &doq_query(NAME, address),
             &quic_transports(&side.clients),
